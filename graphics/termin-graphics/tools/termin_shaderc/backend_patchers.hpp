@@ -17,7 +17,7 @@ namespace termin_shaderc::internal {
         std::string slang_glsl_symbol;
         std::string d3d11_register_class;
         uint32_t d3d11_register_index = 0;
-        uint32_t d3d11_register_count = 1;
+        uint32_t array_count = 1;
         uint32_t d3d11_sampler_register_index = 0;
         uint32_t set = 0;
         uint32_t binding = 0;

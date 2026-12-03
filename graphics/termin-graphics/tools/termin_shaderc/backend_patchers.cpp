@@ -793,7 +793,7 @@ namespace termin_shaderc::internal {
             const bool comparison_array =
                 combined && d3d11_hlsl_has_comparison_sampler_array_for_resource(decls, decl.resource_name);
             if (existing != resources.end()) {
-                existing->d3d11_register_count = decl.register_count;
+                existing->array_count = decl.register_count;
                 existing->d3d11_scalar_sampler_for_texture_array = comparison_array;
                 existing->slang_combined_texture |= combined;
                 continue;
@@ -815,7 +815,7 @@ namespace termin_shaderc::internal {
             binding.set = 0;
             binding.d3d11_register_class.clear();
             binding.d3d11_register_index = 0;
-            binding.d3d11_register_count = decl.register_count;
+            binding.array_count = decl.register_count;
             binding.slang_combined_texture |= combined;
             binding.d3d11_scalar_sampler_for_texture_array = comparison_array;
             binding.slang_split_texture = decl.kind == "texture" && !binding.slang_combined_texture;

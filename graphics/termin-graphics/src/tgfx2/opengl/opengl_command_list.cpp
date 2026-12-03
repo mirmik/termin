@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <numeric>
 
 #include <tcbase/tc_log.hpp>
 
@@ -210,7 +211,7 @@ namespace tgfx {
         current_topology_ = gl::to_gl_topology(pipe->desc.topology);
 
         // Shader program
-        glUseProgram(pipe->program);
+        glUseProgram(pipe->linked->program);
 
         // Raster state
         const auto& raster = pipe->desc.raster;
@@ -321,8 +322,9 @@ namespace tgfx {
     // --- Resource binding ---
 
     void bind_bound_resource_binding(OpenGLRenderDevice& device,
-                                     GLuint program,
+                                     GLSharedProgram& linked,
                                      const BoundResourceBinding& binding) {
+        const GLuint program = linked.program;
         const OpenGLBindingPlacement& placement = binding.slot.placement.opengl;
         switch (placement.binding_class) {
         case OpenGLBindingClass::UniformBuffer: {
@@ -367,17 +369,39 @@ namespace tgfx {
             break;
         }
         case OpenGLBindingClass::TextureUnit: {
+            const char* name = bound_resource_debug_name(binding);
+            const uint32_t base = placement.texture_unit;
+            const uint32_t limit = device.gl_features().max_texture_units;
+            if (base >= limit || binding.value.array_element >= limit - base) {
+                tc::Log::error("OpenGLCommandList::bind_resource_set: texture '%s' at unit %u + %u "
+                               "exceeds the device limit of %u texture units",
+                               name, base, binding.value.array_element, limit);
+                break;
+            }
+            auto it = linked.uniforms.find(name);
+            if (it != linked.uniforms.end()) {
+                GLActiveUniform& uniform = it->second;
+                if (static_cast<uint32_t>(uniform.count) > limit - base) {
+                    tc::Log::error("OpenGLCommandList::bind_resource_set: %d texture units for '%s' at %u "
+                                   "exceed the device limit of %u texture units",
+                                   uniform.count, name, base, limit);
+                    break;
+                }
+                if (uniform.assigned_texture_unit != static_cast<GLint>(base)) {
+                    // Set the entire active uniform even when this frame supplies only
+                    // some elements. Otherwise unused samplers still alias unit zero.
+                    std::vector<GLint> units(uniform.count);
+                    std::iota(units.begin(), units.end(), static_cast<GLint>(base));
+                    glUniform1iv(uniform.location, uniform.count, units.data());
+                    uniform.assigned_texture_unit = static_cast<GLint>(base);
+                }
+            } else if (device.shader_artifact_target() != ShaderArtifactTarget::OpenGL450) {
+                tc::Log::error("OpenGLCommandList::bind_resource_set: sampler uniform '%s' is absent from program %u",
+                               name, program);
+            }
             auto* tex = device.get_texture(binding.value.texture);
             if (tex) {
-                const GLuint unit = placement.texture_unit + binding.value.array_element;
-                const GLint location = glGetUniformLocation(program, bound_resource_debug_name(binding));
-                if (location >= 0) {
-                    glUniform1i(location, static_cast<GLint>(unit));
-                } else if (device.shader_artifact_target() != ShaderArtifactTarget::OpenGL450) {
-                    tc::Log::error("OpenGLCommandList::bind_resource_set: sampler uniform '%s' is absent from program %u",
-                                   bound_resource_debug_name(binding),
-                                   program);
-                }
+                const GLuint unit = base + binding.value.array_element;
                 glActiveTexture(GL_TEXTURE0 + unit);
                 glBindTexture(tex->target, tex->gl_id);
                 auto* samp = device.get_sampler(binding.value.sampler);
@@ -423,7 +447,7 @@ namespace tgfx {
         }
 
         for_each_dirty_bound_resource_binding(rs->bound_resources.view(), [&](const BoundResourceBinding& b) {
-            bind_bound_resource_binding(device_, pipeline->program, b);
+            bind_bound_resource_binding(device_, *pipeline->linked, b);
         });
     }
 

@@ -3,7 +3,6 @@ from pathlib import Path
 
 from shaderc_test_helpers import (
     _expected_scoped_binding,
-    _expected_scoped_bindings,
     _run_shaderc,
     _write_fake_slangc,
 )
@@ -174,11 +173,10 @@ def test_termin_shaderc_patches_opengl_slang_transient_texture_bindings(tmp_path
 
     assert result.returncode == 0, result.stderr
     glsl = output.read_text(encoding="utf-8")
-    font_binding = _expected_scoped_binding("u_font_atlas", "texture", "transient", target="opengl")
-    assert f"layout(binding = {font_binding}) uniform sampler2D u_font_atlas_0" in glsl
+    assert "layout(binding = 0) uniform sampler2D u_font_atlas_0" in glsl
     layout = json.loads((tmp_path / "out.frag.glsl.layout.json").read_text(encoding="utf-8"))
     assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        ("u_font_atlas", "transient", font_binding),
+        ("u_font_atlas", "transient", 0),
     ]
 
 def test_termin_shaderc_patches_opengl_slang_material_texture_bindings(tmp_path: Path) -> None:
@@ -248,19 +246,16 @@ def test_termin_shaderc_patches_opengl_slang_material_texture_bindings(tmp_path:
     material_binding = _expected_scoped_binding(
         "material", "constant_buffer", "material", target="opengl"
     )
-    albedo_binding = _expected_scoped_binding(
-        "albedo_texture", "texture", "material", target="opengl"
-    )
     assert f"layout(binding = {material_binding})\nlayout(std140) uniform block_MaterialParams_0" in glsl
-    assert f"layout(binding = {albedo_binding}) uniform sampler2D albedo_texture_0" in glsl
+    assert "layout(binding = 0) uniform sampler2D albedo_texture_0" in glsl
     layout = json.loads((tmp_path / "out.frag.glsl.layout.json").read_text(encoding="utf-8"))
     assert [(r["name"], r["binding"]) for r in layout["resources"]] == [
         ("material", material_binding),
-        ("albedo_texture", albedo_binding),
+        ("albedo_texture", 0),
     ]
 
 
-def test_termin_shaderc_allocates_opengl_material_range_for_pbr_texture_set(tmp_path: Path) -> None:
+def test_termin_shaderc_packs_opengl_pbr_material_texture_units(tmp_path: Path) -> None:
     texture_names = [
         "u_albedo_texture",
         "u_normal_texture",
@@ -326,21 +321,13 @@ def test_termin_shaderc_allocates_opengl_material_range_for_pbr_texture_set(tmp_
     ])
 
     assert result.returncode == 0, result.stderr
-    expected_bindings = _expected_scoped_bindings(
-        [(name, "texture", "material") for name in texture_names],
-        target="opengl",
-    )
-    assert len(set(expected_bindings.values())) == len(texture_names)
     glsl = output.read_text(encoding="utf-8")
-    for name in texture_names:
-        binding = expected_bindings[name]
-        assert f"layout(binding = {binding}) uniform sampler2D {name}_0" in glsl
-
     layout = json.loads((tmp_path / "out.frag.glsl.layout.json").read_text(encoding="utf-8"))
-    assert [(r["name"], r["scope"], r["binding"]) for r in layout["resources"]] == [
-        (name, "material", expected_bindings[name])
-        for name in texture_names
-    ]
+    assert {r["name"] for r in layout["resources"]} == set(texture_names)
+    assert sorted(r["binding"] for r in layout["resources"]) == list(range(len(texture_names)))
+    for resource in layout["resources"]:
+        assert resource["scope"] == "material"
+        assert f'layout(binding = {resource["binding"]}) uniform sampler2D {resource["name"]}_0' in glsl
 
 
 def test_termin_shaderc_filters_inactive_opengl_slang_reflection_resources(tmp_path: Path) -> None:

@@ -134,11 +134,12 @@ namespace tgfx {
         TGFX_REQUIRE_WEBGL2_PROC(glAttachShader);
         TGFX_REQUIRE_WEBGL2_PROC(glLinkProgram);
         TGFX_REQUIRE_WEBGL2_PROC(glGetProgramiv);
+        TGFX_REQUIRE_WEBGL2_PROC(glGetActiveUniform);
         TGFX_REQUIRE_WEBGL2_PROC(glUseProgram);
         TGFX_REQUIRE_WEBGL2_PROC(glGetUniformBlockIndex);
         TGFX_REQUIRE_WEBGL2_PROC(glUniformBlockBinding);
         TGFX_REQUIRE_WEBGL2_PROC(glGetUniformLocation);
-        TGFX_REQUIRE_WEBGL2_PROC(glUniform1i);
+        TGFX_REQUIRE_WEBGL2_PROC(glUniform1iv);
         TGFX_REQUIRE_WEBGL2_PROC(glGenVertexArrays);
         TGFX_REQUIRE_WEBGL2_PROC(glBindVertexArray);
         TGFX_REQUIRE_WEBGL2_PROC(glEnableVertexAttribArray);
@@ -1126,7 +1127,7 @@ namespace tgfx {
 
     // --- Pipeline ---
 
-    GLuint OpenGLRenderDevice::acquire_program(const PipelineDesc& desc) {
+    GLSharedProgram* OpenGLRenderDevice::acquire_program(const PipelineDesc& desc) {
         GLProgramKey key{
             desc.vertex_shader.id,
             desc.fragment_shader.id,
@@ -1135,7 +1136,7 @@ namespace tgfx {
         auto it = program_cache_.find(key);
         if (it != program_cache_.end()) {
             it->second.ref_count += 1;
-            return it->second.program;
+            return &it->second;
         }
 
         auto* vs = get_shader(desc.vertex_shader);
@@ -1182,9 +1183,29 @@ namespace tgfx {
                                      "' geometry='" + gs_name + "': " + log);
         }
 
-        program_cache_[key] = GLSharedProgram{program, 1};
+        auto& shared = program_cache_[key];
+        shared.program = program;
+        shared.ref_count = 1;
+        GLint uniform_count = 0;
+        GLint max_name_length = 0;
+        glGetProgramiv(program, GL_ACTIVE_UNIFORMS, &uniform_count);
+        glGetProgramiv(program, GL_ACTIVE_UNIFORM_MAX_LENGTH, &max_name_length);
+        std::vector<char> name(max_name_length);
+        for (GLint index = 0; index < uniform_count; ++index) {
+            GLsizei length = 0;
+            GLint count = 0;
+            GLenum type = 0;
+            glGetActiveUniform(program, index, max_name_length, &length, &count, &type, name.data());
+            const GLint location = glGetUniformLocation(program, name.data());
+            if (location < 0)
+                continue; // Uniform block member.
+            std::string symbol(name.data(), length);
+            if (symbol.ends_with("[0]"))
+                symbol.resize(symbol.size() - 3);
+            shared.uniforms.emplace(std::move(symbol), GLActiveUniform{location, count});
+        }
         program_to_key_[program] = key;
-        return program;
+        return &shared;
     }
 
     void OpenGLRenderDevice::release_program(GLuint program) {
@@ -1213,7 +1234,7 @@ namespace tgfx {
     PipelineHandle OpenGLRenderDevice::create_pipeline(const PipelineDesc& desc) {
         GLPipeline pipe;
         pipe.desc = desc;
-        pipe.program = acquire_program(desc);
+        pipe.linked = acquire_program(desc);
         return {pipelines_.add(std::move(pipe))};
     }
 
@@ -1322,7 +1343,7 @@ namespace tgfx {
 
     void OpenGLRenderDevice::destroy(PipelineHandle handle) {
         if (auto* p = pipelines_.get(handle.id)) {
-            release_program(p->program);
+            release_program(p->linked->program);
             pipelines_.remove(handle.id);
         }
     }

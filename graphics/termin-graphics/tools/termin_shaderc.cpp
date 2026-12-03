@@ -1,7 +1,7 @@
 #include "termin_shaderc/backend_patchers.hpp"
 #include "termin_shaderc/cli.hpp"
 #include "termin_shaderc/compiler_support.hpp"
-#include "termin_shaderc/d3d11_reflection.hpp"
+#include "termin_shaderc/slang_reflection.hpp"
 #include "termin_shaderc/glsl_cross_compiler.hpp"
 
 #ifdef TERMIN_SHADERC_HAS_SHADERC
@@ -92,29 +92,38 @@ namespace termin_shaderc::internal {
         return {};
     }
 
-    static bool assign_d3d11_register_placement(std::vector<ShaderResourceBinding>& resources,
-                                                const CompileOptions& options,
-                                                const std::vector<std::string>& common_slang_args,
-                                                const std::filesystem::path& reflection_path,
-                                                const std::string& slangc) {
+    static bool uses_gl_texture_unit(const ShaderResourceBinding& resource) {
+        return resource.kind == "texture" || resource.kind == "sampler";
+    }
+
+    static bool resolve_resource_array_counts(std::vector<ShaderResourceBinding>& resources,
+                                              const CompileOptions& options,
+                                              const std::vector<std::string>& common_slang_args,
+                                              const std::filesystem::path& reflection_path,
+                                              const std::string& slangc) {
         std::unordered_map<std::string, uint32_t> unresolved;
         for (const auto& resource : resources) {
-            if (resource.d3d11_register_count == 0)
+            if (resource.array_count == 0 && (options.target == "d3d11" || uses_gl_texture_unit(resource)))
                 unresolved.emplace(resource.name, 0);
         }
-        if (!unresolved.empty() &&
-            !collect_d3d11_program_array_counts(options, common_slang_args, reflection_path, slangc, unresolved))
+        if (!collect_program_array_counts(options, common_slang_args, reflection_path, slangc, unresolved))
             return false;
+        for (auto& resource : resources) {
+            const auto found = unresolved.find(resource.name);
+            if (found != unresolved.end())
+                resource.array_count = found->second;
+        }
+        return true;
+    }
 
+    static bool assign_d3d11_register_placement(std::vector<ShaderResourceBinding>& resources) {
         uint32_t next_constant_buffer = 0;
         uint32_t next_texture = 0;
         uint32_t next_sampler = 0;
         uint32_t next_unordered_access = 0;
 
         for (ShaderResourceBinding& resource : resources) {
-            if (resource.d3d11_register_count == 0)
-                resource.d3d11_register_count = unresolved.at(resource.name);
-            const uint32_t count = resource.d3d11_register_count;
+            const uint32_t count = resource.array_count;
             if (count == 0 || count > 128) {
                 std::cerr << "termin_shaderc: invalid D3D11 resource array size " << count << " for '" << resource.name
                           << "'\n";
@@ -347,7 +356,6 @@ namespace termin_shaderc::internal {
             // blocks and sampler uniforms after link.
             uint32_t next_uniform_buffer = 0;
             uint32_t next_storage_buffer = 0;
-            uint32_t next_texture_unit = 0;
             uint32_t next_image_unit = 0;
             for (ShaderResourceBinding& resource : resources) {
                 resource.set = 0;
@@ -360,13 +368,8 @@ namespace termin_shaderc::internal {
                     resource.binding = next_storage_buffer++;
                     break;
                 case tgfx::ShaderResourceKind::Texture:
-                    resource.binding = next_texture_unit++;
-                    break;
                 case tgfx::ShaderResourceKind::Sampler:
-                    // Separate GLSL sampler objects share the texture-unit
-                    // namespace. Slang's combined image/sampler path normally
-                    // filters these entries before the sidecar is emitted.
-                    resource.binding = next_texture_unit++;
+                    // Program-wide texture unit placement follows reflection.
                     break;
                 case tgfx::ShaderResourceKind::StorageTexture:
                     resource.binding = next_image_unit++;
@@ -381,6 +384,8 @@ namespace termin_shaderc::internal {
             ShaderResourceBinding& resource = resources[index];
             resource.set = 0;
             const tgfx::ShaderResourceKind kind = shader_resource_kind_for_layout(resource.kind);
+            if (target == "opengl" && uses_gl_texture_unit(resource))
+                continue;
             const tgfx::ShaderResourceScope scope = shader_resource_scope_for_layout(resource.scope);
             if (!tgfx::shader_resource_scope_has_transitional_binding_range(scope)) {
                 continue;
@@ -438,8 +443,8 @@ namespace termin_shaderc::internal {
                 existing.slang_split_texture = existing.slang_split_texture || binding.slang_split_texture;
                 existing.slang_separate_sampler = existing.slang_separate_sampler || binding.slang_separate_sampler;
                 existing.slang_storage_texture = existing.slang_storage_texture || binding.slang_storage_texture;
-                if (binding.d3d11_register_count != 1)
-                    existing.d3d11_register_count = binding.d3d11_register_count;
+                if (binding.array_count != 1)
+                    existing.array_count = binding.array_count;
                 existing.d3d11_scalar_sampler_for_texture_array =
                     existing.d3d11_scalar_sampler_for_texture_array || binding.d3d11_scalar_sampler_for_texture_array;
                 return;
@@ -837,7 +842,8 @@ namespace termin_shaderc::internal {
         }
 
         if (type_kind == "array") {
-            trent_uint_field(*type, "elementCount", out_binding.d3d11_register_count);
+            out_binding.array_count = 0;
+            trent_uint_field(*type, "elementCount", out_binding.array_count);
             const nos::trent* element_type = trent_dict_get(*type, "elementType");
             std::string element_kind;
             if (!element_type || !element_type->is_dict() || !trent_string_field(*element_type, "kind", element_kind) ||
@@ -1023,7 +1029,7 @@ namespace termin_shaderc::internal {
                 const std::string type = match[2].str();
                 binding.name = match[3].str();
                 if (match[4].length() != 0) {
-                    binding.d3d11_register_count = 0; // Slang resolves constant expressions and target defines.
+                    binding.array_count = 0; // Slang resolves constant expressions and target defines.
                     binding.d3d11_scalar_sampler_for_texture_array = type.ends_with("Shadow");
                 }
                 if (!scope.empty() && is_valid_explicit_resource_scope(scope)) {
@@ -1169,6 +1175,23 @@ namespace termin_shaderc::internal {
         return resources;
     }
 
+    static bool assign_gl_texture_units(std::vector<ShaderResourceBinding>& resources) {
+        // All stages of a GL program share texture units. Each sampler
+        // array occupies consecutive units, including its inactive slots.
+        uint32_t next_unit = 0;
+        for (auto& resource : resources) {
+            if (!uses_gl_texture_unit(resource))
+                continue;
+            if (resource.array_count > std::numeric_limits<uint32_t>::max() - next_unit) {
+                std::cerr << "termin_shaderc: texture unit range overflow at '" << resource.name << "'\n";
+                return false;
+            }
+            resource.binding = next_unit;
+            next_unit += resource.array_count;
+        }
+        return true;
+    }
+
     static bool assign_program_resource_placement(const CompileOptions& options,
                                                   const std::vector<std::string>& include_dirs,
                                                   const std::vector<std::string>& common_slang_args,
@@ -1178,25 +1201,40 @@ namespace termin_shaderc::internal {
         constexpr uint32_t kD3D11PushConstantRegister = 13;
         const bool is_d3d11 = options.target == "d3d11";
         if (options.program_sources.empty()) {
-            return !is_d3d11 || assign_d3d11_register_placement(
-                                    stage_resources, options, common_slang_args, reflection_path, slangc);
+            if (!resolve_resource_array_counts(stage_resources, options, common_slang_args, reflection_path, slangc))
+                return false;
+            return is_d3d11 ? assign_d3d11_register_placement(stage_resources) : assign_gl_texture_units(stage_resources);
         }
 
         std::vector<ShaderResourceBinding> program_resources;
+        std::unordered_set<std::string> seen_sources;
         for (const std::string& source_path : options.program_sources) {
-            std::string source;
-            if (!read_file(source_path, source)) {
-                std::cerr << "termin_shaderc: failed to read program source: " << source_path << "\n";
-                return false;
+            if (!seen_sources.insert(source_path).second)
+                continue;
+            std::vector<ShaderResourceBinding> declared;
+            if (is_d3d11) {
+                std::string source;
+                if (!read_file(source_path, source))
+                    return false;
+                declared = collect_declared_slang_resource_bindings(source, options, include_dirs);
+            } else {
+                // Use the same target-preprocessed declarations for every stage.
+                // Source spelling alone misses aliases and includes disabled arrays.
+                std::string reflection;
+                if (!reflect_program_source(source_path, slangc, common_slang_args, options.output, reflection))
+                    return false;
+                bool ok = true;
+                declared = infer_resource_bindings_from_slang_reflection(reflection, options, ok);
+                if (!ok)
+                    return false;
             }
-            std::vector<ShaderResourceBinding> declared =
-                collect_declared_slang_resource_bindings(source, options, include_dirs);
             for (ShaderResourceBinding& resource : declared) {
                 append_unique_resource(program_resources, std::move(resource));
             }
         }
 
-        if (!canonicalize_shader_abi_resources(program_resources)) {
+        if (!canonicalize_shader_abi_resources(program_resources) ||
+            !resolve_resource_array_counts(program_resources, options, common_slang_args, reflection_path, slangc)) {
             return false;
         }
         assign_missing_resource_scopes(program_resources);
@@ -1207,14 +1245,13 @@ namespace termin_shaderc::internal {
                       return std::tie(a.scope, a.kind, a.name) < std::tie(b.scope, b.kind, b.name);
                   });
         normalize_scope_first_binding_slots(program_resources, true, options.target);
-        std::sort(program_resources.begin(),
-                  program_resources.end(),
-                  [](const ShaderResourceBinding& a, const ShaderResourceBinding& b) {
-                      return std::tie(a.binding, a.kind, a.name) < std::tie(b.binding, b.kind, b.name);
-                  });
         if (is_d3d11) {
-            if (!assign_d3d11_register_placement(
-                    program_resources, options, common_slang_args, reflection_path, slangc))
+            std::sort(program_resources.begin(),
+                      program_resources.end(),
+                      [](const ShaderResourceBinding& a, const ShaderResourceBinding& b) {
+                          return std::tie(a.binding, a.kind, a.name) < std::tie(b.binding, b.kind, b.name);
+                      });
+            if (!assign_d3d11_register_placement(program_resources))
                 return false;
             for (const ShaderResourceBinding& program_resource : program_resources) {
                 if (program_resource.d3d11_register_class == "b" &&
@@ -1225,6 +1262,8 @@ namespace termin_shaderc::internal {
                     return false;
                 }
             }
+        } else if (!assign_gl_texture_units(program_resources)) {
+            return false;
         }
 
         for (ShaderResourceBinding& stage_resource : stage_resources) {
@@ -1252,7 +1291,7 @@ namespace termin_shaderc::internal {
                 stage_resource.d3d11_register_class = placement->d3d11_register_class;
                 stage_resource.d3d11_register_index = placement->d3d11_register_index;
                 stage_resource.d3d11_sampler_register_index = placement->d3d11_sampler_register_index;
-                stage_resource.d3d11_register_count = placement->d3d11_register_count;
+                stage_resource.array_count = placement->array_count;
             }
         }
         return true;
@@ -1708,7 +1747,7 @@ namespace termin_shaderc::internal {
             return false;
         }
         const bool constrained_gl = options.target == "opengl330" || options.target == "webgl2";
-        if (constrained_gl && !assign_program_resource_placement(
+        if ((constrained_gl || options.target == "opengl") && !assign_program_resource_placement(
                                   options, include_dirs, common_slang_args, reflection_path, *slangc, resources)) {
             std::error_code ec;
             std::filesystem::remove(reflection_path, ec);

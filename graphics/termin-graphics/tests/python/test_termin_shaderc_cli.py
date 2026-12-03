@@ -257,7 +257,10 @@ def test_builtin_shadow_helper_compiles_with_filtering_and_cascades(tmp_path: Pa
     assert Path(f"{output}.layout.json").is_file()
 
 
-def test_opengl330_shadow_helper_uses_constrained_static_sampler_budget(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("target", "shadow_count"), [("opengl", 16), ("opengl330", 8), ("webgl2", 8)])
+def test_gl_shadow_array_and_ibl_share_program_texture_units(
+    tmp_path: Path, target: str, shadow_count: int
+) -> None:
     slangc_value = os.environ.get("TERMIN_SLANGC") or shutil.which("slangc")
     if not slangc_value or not Path(slangc_value).is_file():
         pytest.skip("slangc is not available")
@@ -268,46 +271,70 @@ def test_opengl330_shadow_helper_uses_constrained_static_sampler_budget(tmp_path
         / "resources"
         / "builtin_shaders"
     )
-    shader = tmp_path / "shadow-budget.slang"
-    shader.write_text(
+    fragment = tmp_path / "shadow-budget.frag.slang"
+    fragment.write_text(
         "import termin_shadows;\n"
+        "import termin_ibl;\n"
         "struct FragmentInput { float3 world_pos : TEXCOORD0; };\n"
         "[shader(\"fragment\")]\n"
         "float4 fs_main(FragmentInput input) : SV_Target0 {\n"
         "    float visibility = compute_shadow_auto(0, input.world_pos);\n"
-        "    return float4(visibility, visibility, visibility, 1.0);\n"
+        "    float3 diffuse = sample_ibl_diffuse_irradiance(input.world_pos);\n"
+        "    float3 specular = sample_ibl_prefiltered_specular(input.world_pos, 1.0);\n"
+        "    return float4((diffuse + specular) * visibility, 1.0);\n"
         "}\n",
         encoding="utf-8",
     )
-    output = tmp_path / "shadow-budget.frag.glsl"
-    result = _run_shaderc(
-        [
-            "compile",
-            "--language",
-            "slang",
-            "--target",
-            "opengl330",
-            "--stage",
-            "fragment",
-            "--entry",
-            "fs_main",
-            "--input",
-            str(shader),
-            "--output",
-            str(output),
-            "--slangc",
-            str(slangc_value),
-            "--include-dir",
-            str(source_root),
-        ]
+    vertex = tmp_path / "shadow-budget.vert.slang"
+    vertex.write_text(
+        "import termin_ibl;\n"
+        'typedef Sampler2D OffsetSampler;\n'
+        '[[TerminScope("transient")]] OffsetSampler vertex_offset;\n'
+        '#if 0\nSampler2D unused_textures[32];\n#endif\n'
+        "struct VertexOutput { float4 position : SV_Position; float3 world_pos : TEXCOORD0; };\n"
+        '[shader("vertex")] VertexOutput vs_main(float3 p : POSITION) {\n'
+        "    VertexOutput o;\n"
+        "    o.world_pos = p + sample_ibl_prefiltered_specular(p, 1.0);\n"
+        "    o.position = float4(o.world_pos + vertex_offset.SampleLevel(p.xy, 0).xyz, 1.0);\n"
+        "    return o;\n"
+        "}\n",
+        encoding="utf-8",
     )
+    bindings = {}
+    for stage, source, entry in (("fragment", fragment, "fs_main"), ("vertex", vertex, "vs_main")):
+        output = tmp_path / f"{stage}.glsl"
+        result = _run_shaderc([
+            "compile", "--language", "slang", "--target", target,
+            "--stage", stage, "--entry", entry, "--input", str(source), "--output", str(output),
+            "--slangc", str(slangc_value), "--include-dir", str(source_root),
+            "--program-source", str(fragment), "--program-source", str(vertex),
+        ])
+        assert result.returncode == 0, result.stderr
+        layout = json.loads(Path(f"{output}.layout.json").read_text(encoding="utf-8"))
+        bindings[stage] = {
+            r["name"]: r["binding"] for r in layout["resources"] if r["kind"] == "texture"
+        }
+        glsl = output.read_text(encoding="utf-8")
+        if stage == "fragment":
+            assert re.search(rf"sampler2DShadow\s+shadow_maps(?:_0)?\[{shadow_count}\]", glsl)
+        if target == "opengl":
+            for name, binding in bindings[stage].items():
+                assert re.search(
+                    rf"layout\s*\(\s*binding\s*=\s*{binding}\s*\)\s*uniform\s+sampler2D(?:Shadow)?\s+{name}_0\b",
+                    glsl,
+                )
 
-    assert result.returncode == 0, result.stderr
-    source = output.read_text(encoding="utf-8")
-    assert re.search(r"uniform\s+sampler2DShadow\s+shadow_maps\[8\]", source)
-    assert "shadow_maps[15]" not in source
-    layout = json.loads(Path(f"{output}.layout.json").read_text(encoding="utf-8"))
-    assert any(resource["name"] == "shadow_maps" for resource in layout["resources"])
+    textures = bindings["fragment"]
+    shadow_slots = range(textures["shadow_maps"], textures["shadow_maps"] + shadow_count)
+    scalar_slots = {
+        textures["ibl_diffuse_irradiance"], textures["ibl_prefiltered_specular"],
+        bindings["vertex"]["vertex_offset"],
+    }
+    assert len(scalar_slots) == 3
+    assert scalar_slots.isdisjoint(shadow_slots)
+    assert bindings["vertex"]["ibl_prefiltered_specular"] == textures["ibl_prefiltered_specular"]
+    if target in {"opengl330", "webgl2"}:
+        assert max(*scalar_slots, shadow_slots[-1]) < 16
 
 
 @pytest.mark.parametrize(

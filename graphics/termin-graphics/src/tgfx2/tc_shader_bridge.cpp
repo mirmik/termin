@@ -414,12 +414,17 @@ namespace termin {
         return true;
     }
 
+    static bool requires_program_sources(tc_shader_language language, tgfx::BackendType backend) {
+        return language == TC_SHADER_LANGUAGE_SLANG &&
+               (backend == tgfx::BackendType::D3D11 || backend == tgfx::BackendType::OpenGL);
+    }
+
     static bool shader_program_dependency_fingerprint(const tc_shader* shader,
                                                       tgfx::BackendType backend,
                                                       tgfx::ShaderStage stage,
                                                       std::string& out) {
         const tc_shader_language language = (tc_shader_language)shader->language;
-        if (backend != tgfx::BackendType::D3D11 || language != TC_SHADER_LANGUAGE_SLANG) {
+        if (!requires_program_sources(language, backend)) {
             const char* source = shader_stage_source(shader, stage);
             return shader_dependency_fingerprint(language, source ? std::string_view(source) : std::string_view(), out);
         }
@@ -1552,7 +1557,7 @@ namespace termin {
         else if (stage == tgfx::ShaderStage::Geometry && shader->geometry_entry && shader->geometry_entry[0])
             entry = shader->geometry_entry;
         prepare_compile_args(request, *compiler, language, target, stage, entry, source_path);
-        if (backend == tgfx::BackendType::D3D11 && language == TC_SHADER_LANGUAGE_SLANG) {
+        if (requires_program_sources(language, backend)) {
             for (const auto program_stage : {tgfx::ShaderStage::Vertex, tgfx::ShaderStage::Fragment,
                                              tgfx::ShaderStage::Geometry}) {
                 const char* program_source = shader_stage_source(shader, program_stage);

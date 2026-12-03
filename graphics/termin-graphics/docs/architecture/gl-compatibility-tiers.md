@@ -46,11 +46,16 @@ entry-point bridge and declared feature set are platform-specific. Optional GL
 operations belong behind the shared GL platform-operation boundary, with a
 clear rejection log when a requested operation is unavailable.
 
-GLSL 3.30 / GLSL ES 3.00 artifacts use symbolic uniform-block and sampler
-names at runtime. Their sidecars contain compact per-program native binding
-indices rather than the wider cross-backend logical slots. Cross-stage
-varyings are normalized from SPIR-V locations to identical GLSL names because
-these language versions cannot use modern inter-stage location qualifiers.
+All GL tiers use one texture-unit layout across the stages of a program. The
+compiler reserves consecutive units for the full declared length of each sampler
+array. GLSL 4.50 embeds those base units in the sampler binding qualifiers and
+the artifact sidecar.
+
+GLSL 3.30 and GLSL ES 3.00 use symbolic uniform-block and sampler names with
+compact binding indices from the sidecar. The runtime reads the active array
+length at link time and assigns the whole active range on first bind, even when
+a frame supplies fewer shadow maps. Cross-stage varyings use identical GLSL
+names derived from their SPIR-V locations.
 
 The SDK build compiles and installs `opengl330` built-ins whenever desktop
 OpenGL is enabled. Runtime loading is offline: neither `slangc` nor

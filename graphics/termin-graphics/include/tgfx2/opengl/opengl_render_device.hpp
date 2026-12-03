@@ -59,11 +59,6 @@ namespace tgfx {
         std::string debug_name;
     };
 
-    struct GLPipeline {
-        GLuint program = 0;
-        PipelineDesc desc;
-    };
-
     struct GLProgramKey {
         uint32_t vertex_shader = 0;
         uint32_t fragment_shader = 0;
@@ -75,9 +70,21 @@ namespace tgfx {
         }
     };
 
+    struct GLActiveUniform {
+        GLint location = -1;
+        GLint count = 0;
+        GLint assigned_texture_unit = -1;
+    };
+
     struct GLSharedProgram {
         GLuint program = 0;
         uint32_t ref_count = 0;
+        std::map<std::string, GLActiveUniform, std::less<>> uniforms;
+    };
+
+    struct GLPipeline {
+        GLSharedProgram* linked = nullptr;
+        PipelineDesc desc;
     };
 
     struct GLProgramKeyHash {
@@ -422,7 +429,7 @@ namespace tgfx {
         bool pixel_readback_ready(PixelReadbackSlot& slot, bool log_failure);
         void release_pixel_readback_slot(PixelReadbackSlot& slot);
         void destroy_pixel_readback_resources();
-        GLuint acquire_program(const PipelineDesc& desc);
+        GLSharedProgram* acquire_program(const PipelineDesc& desc);
         void release_program(GLuint program);
         void query_capabilities();
         void ensure_push_ring();

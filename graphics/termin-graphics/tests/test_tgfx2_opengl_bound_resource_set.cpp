@@ -15,6 +15,7 @@
 #define SDL_MAIN_HANDLED
 #endif
 #include <SDL.h>
+#include <glad/glad.h>
 
 #include "tgfx2/backend_binding_plan.hpp"
 #include "tgfx2/descriptors.hpp"
@@ -179,6 +180,108 @@ namespace {
                 return false;
         }
         return true;
+    }
+
+    bool run_shadow_ibl_sampling(tgfx::IRenderDevice& device,
+                                 tgfx::PipelineDesc pipeline_desc,
+                                 const tgfx::RenderPassDesc& pass,
+                                 tgfx::BufferHandle vertex_buffer) {
+        tgfx::ShaderDesc fragment_desc;
+        fragment_desc.stage = tgfx::ShaderStage::Fragment;
+        fragment_desc.debug_name = "opengl-shadow-ibl:fragment";
+        fragment_desc.source = R"(
+#version 420 core
+uniform sampler2DShadow shadow_maps[3];
+uniform sampler2D ibl_diffuse_irradiance;
+uniform sampler2D ibl_prefiltered_specular;
+out vec4 FragColor;
+void main() {
+    // Keep an unused cascade active even though this draw only supplies two depth maps.
+    float visibility = gl_FragCoord.x > 100.0 ? texture(shadow_maps[2], vec3(0.5))
+                                             : texture(shadow_maps[0], vec3(0.5));
+    FragColor = vec4(visibility,
+                     texture(shadow_maps[1], vec3(0.5)),
+                     texture(ibl_diffuse_irradiance, vec2(0.5)).r,
+                     texture(ibl_prefiltered_specular, vec2(0.5)).r);
+}
+)";
+        pipeline_desc.fragment_shader = device.create_shader(fragment_desc);
+        const auto pipeline = device.create_pipeline(pipeline_desc);
+        tgfx::TextureDesc texture_desc;
+        texture_desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
+        texture_desc.format = tgfx::PixelFormat::D32F;
+        const auto near_map = device.create_texture(texture_desc);
+        const auto far_map = device.create_texture(texture_desc);
+        const float lit = 0.75f, occluded = 0.25f;
+        device.upload_texture(near_map, {reinterpret_cast<const uint8_t*>(&lit), sizeof(lit)});
+        device.upload_texture(far_map, {reinterpret_cast<const uint8_t*>(&occluded), sizeof(occluded)});
+        texture_desc.format = tgfx::PixelFormat::RGBA8_UNorm;
+        const auto diffuse = device.create_texture(texture_desc);
+        const auto specular = device.create_texture(texture_desc);
+        device.upload_texture(diffuse, Rgba8{64, 0, 0, 255});
+        device.upload_texture(specular, Rgba8{192, 0, 0, 255});
+        const auto sampler = device.create_sampler({});
+        tgfx::SamplerDesc comparison_desc;
+        comparison_desc.compare_enable = true;
+        comparison_desc.compare_op = tgfx::CompareOp::LessEqual;
+        const auto comparison = device.create_sampler(comparison_desc);
+
+        const auto texture_slot = [](const char* name, uint32_t first_unit, uint32_t count) {
+            tgfx::BackendBoundResourceSlot slot;
+            slot.debug_name = name;
+            slot.kind = tgfx::ShaderResourceKind::Texture;
+            slot.scope = tgfx::ShaderResourceScope::Pass;
+            slot.stage_mask = TC_SHADER_STAGE_FRAGMENT;
+            slot.array_count = count;
+            slot.placement.kind = tgfx::BackendPlacementKind::OpenGLBinding;
+            slot.placement.opengl.binding_class = tgfx::OpenGLBindingClass::TextureUnit;
+            slot.placement.opengl.texture_unit = first_unit;
+            return slot;
+        };
+        const auto shadow_slot = texture_slot("shadow_maps", 2, 3);
+        const tgfx::BoundResourceBinding bindings[] = {
+            {shadow_slot, {.kind = tgfx::BoundResourceKind::SampledTexture, .texture = near_map, .sampler = comparison}},
+            {shadow_slot, {.kind = tgfx::BoundResourceKind::SampledTexture, .texture = far_map, .sampler = comparison,
+                           .array_element = 1}},
+            {texture_slot("ibl_diffuse_irradiance", 0, 1),
+             {.kind = tgfx::BoundResourceKind::SampledTexture, .texture = diffuse, .sampler = sampler}},
+            {texture_slot("ibl_prefiltered_specular", 5, 1),
+             {.kind = tgfx::BoundResourceKind::SampledTexture, .texture = specular, .sampler = sampler}},
+        };
+        tgfx::BoundResourceSetStorage storage;
+        storage.set_resource_layout_token(device.pipeline_resource_layout_token(pipeline));
+        storage.append_group(tgfx::ShaderResourceScope::Pass, true, bindings, std::size(bindings));
+        const auto resource_set = device.create_bound_resource_set(storage.view());
+        auto cmd = device.create_command_list();
+        cmd->begin();
+        cmd->begin_render_pass(pass);
+        cmd->set_viewport(0, 0, kWidth, kHeight);
+        cmd->bind_pipeline(pipeline);
+        cmd->bind_resource_set(resource_set);
+        cmd->bind_vertex_buffer(0, vertex_buffer);
+        cmd->draw(3);
+        cmd->end_render_pass();
+        cmd->end();
+        device.submit(*cmd);
+        GLint program = 0;
+        glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+        const GLint location = glGetUniformLocation(program, "shadow_maps[2]");
+        GLint unused_unit = -1;
+        if (location >= 0)
+            glGetUniformiv(program, location, &unused_unit);
+        float pixel[4]{};
+        const bool ok = device.read_pixel_rgba8(pass.colors.front().texture, kWidth / 2, kHeight / 2, pixel) &&
+                        pixel_matches(pixel, Rgba8{255, 0, 64, 192}) && unused_unit == 4;
+        std::printf("OpenGL shadow array and IBL sampling: %s (%.3f %.3f %.3f %.3f), shadow_maps[2] unit %d\n",
+                    ok ? "ok" : "failed", pixel[0], pixel[1], pixel[2], pixel[3], unused_unit);
+        device.destroy(resource_set);
+        device.destroy(comparison);
+        device.destroy(sampler);
+        for (auto texture : {near_map, far_map, diffuse, specular})
+            device.destroy(texture);
+        device.destroy(pipeline);
+        device.destroy(pipeline_desc.fragment_shader);
+        return ok;
     }
 
     struct SamplingCase {
@@ -670,6 +773,7 @@ int main() {
                 linear_pixel[2],
                 linear_pixel[3]);
 
+    const bool shadow_ibl_ok = run_shadow_ibl_sampling(*device, pipeline_desc, pass, vb);
     device->destroy(linear_texture_set);
     device->destroy(srgb_texture_set);
     device->destroy(sampler);
@@ -687,7 +791,7 @@ int main() {
     device->destroy(fs);
     device.reset();
 
-    if (!pass_ok || !srgb_sampling_ok || !linear_sampling_ok || !ordered_mrt_ok || !sampling_origin_ok) {
+    if (!pass_ok || !srgb_sampling_ok || !linear_sampling_ok || !ordered_mrt_ok || !sampling_origin_ok || !shadow_ibl_ok) {
         std::fprintf(stderr, "OpenGL bound resource set smoke failed\n");
         return 1;
     }

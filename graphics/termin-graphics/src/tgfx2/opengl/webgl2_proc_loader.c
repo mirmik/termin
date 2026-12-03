@@ -81,6 +81,7 @@ void* tgfx_webgl2_get_proc_address(const char* name) {
     TGFX_WEBGL2_PROC(glGenSamplers);
     TGFX_WEBGL2_PROC(glGenTextures);
     TGFX_WEBGL2_PROC(glGenVertexArrays);
+    TGFX_WEBGL2_PROC(glGetActiveUniform);
     TGFX_WEBGL2_PROC(glGetBooleanv);
     TGFX_WEBGL2_PROC(glGetError);
     TGFX_WEBGL2_PROC(glGetIntegerv);
@@ -107,7 +108,7 @@ void* tgfx_webgl2_get_proc_address(const char* name) {
     TGFX_WEBGL2_PROC(glTexImage2D);
     TGFX_WEBGL2_PROC(glTexParameteri);
     TGFX_WEBGL2_PROC(glTexSubImage2D);
-    TGFX_WEBGL2_PROC(glUniform1i);
+    TGFX_WEBGL2_PROC(glUniform1iv);
     TGFX_WEBGL2_PROC(glUniformBlockBinding);
     TGFX_WEBGL2_PROC(glUnmapBuffer);
     TGFX_WEBGL2_PROC(glUseProgram);
