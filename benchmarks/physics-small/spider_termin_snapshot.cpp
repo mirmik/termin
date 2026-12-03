@@ -13,6 +13,13 @@ namespace {
 } // namespace
 
 NB_MODULE(_spider_termin_snapshot, m) {
+    m.def("mass_matrix", [](const termin::robotics::Articulation3D& tree) {
+        std::vector<double> mass;
+        if (!tree.mass_matrix(mass)) {
+            throw std::runtime_error("Failed to assemble the articulation mass matrix");
+        }
+        return mass;
+    });
     m.def("read", [](const termin::robotics::Articulation3D& tree) {
         const auto& base = tree.floating_base().value();
         const auto& q = base.pose_world.ang;
