@@ -322,7 +322,7 @@ namespace termin {
         friend class FEMRigidBodyComponent;
         friend class FEMFixedJointComponent;
         friend class FEMRevoluteJointComponent;
-        std::unique_ptr<physics_world::WorldBackend> backend_;
+        std::shared_ptr<physics_world::WorldBackend> backend_;
         std::string active_backend_id_;
         std::vector<FEMRigidBodyComponent*> bodies_;
         std::vector<FEMFixedJointComponent*> fixed_joints_;

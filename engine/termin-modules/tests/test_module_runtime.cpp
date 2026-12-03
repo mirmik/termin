@@ -1252,6 +1252,13 @@ namespace {
         const std::filesystem::path artifact = write_shadow_test_descriptor(tmp.path, "shadow_test");
         const std::filesystem::path shadow_root = tmp.path / "shadow-cache";
 
+        const auto dependency = std::filesystem::path(TERMIN_MODULES_TEST_SHADOW_DEPENDENCY).filename();
+        write_text_file(tmp.path / "shadow_test.module",
+                        "name: shadow_test\nbuild:\n  output: build/" + artifact.filename().string() +
+                        "\n  runtime_files: [" + dependency.string() + ", NOTICE.txt]\n");
+        write_text_file(artifact.parent_path() / "NOTICE.txt", "module notices");
+        write_text_file(artifact.parent_path() / "unused.so", "");
+
         ModuleEnvironment environment;
         environment.native_shadow_root = shadow_root;
         ModuleRuntime runtime;
@@ -1268,9 +1275,13 @@ namespace {
             expect(handle->loaded_path.string().starts_with(shadow_root.string()),
                    "shadow must live under configured root");
             expect(std::filesystem::exists(handle->loaded_path), "shadow file should exist while loaded");
+            const auto directory = handle->loaded_path.parent_path();
+            expect(std::filesystem::exists(directory / "NOTICE.txt"), "declared companion should be staged");
+            expect(!std::filesystem::exists(directory / "unused.so"), "unlisted library should stay outside shadow");
 #ifdef _WIN32
-            expect(count_regular_files(handle->loaded_path.parent_path()) == 1,
-                   "Windows shadow directory must own only the uniquely loaded module, not sibling DLL dependencies");
+            expect(!std::filesystem::exists(directory / dependency), "Windows resolves sibling DLLs in place");
+#else
+            expect(std::filesystem::exists(directory / dependency), "declared library should be staged");
 #endif
             const std::filesystem::path loaded_path = handle->loaded_path;
 
@@ -1737,6 +1748,19 @@ TEST_CASE("native ABI propagates structured init failure exactly once") {
 
 TEST_CASE("native init failure retains its library until owner cleanup completes") {
     test_native_init_failure_retains_library_until_owner_cleanup_completes();
+}
+
+TEST_CASE("failed native init retains the module when its shutdown is busy") {
+    TempDir tmp;
+    write_native_abi_descriptor(tmp.path, "abi_busy_rollback", TERMIN_MODULES_TEST_ABI_BUSY_ROLLBACK);
+    ModuleRuntime runtime;
+    runtime.register_backend(std::make_shared<CppModuleBackend>());
+    REQUIRE(runtime.discover(tmp.path));
+    CHECK(!runtime.load_module("abi_busy_rollback"));
+    REQUIRE(runtime.find("abi_busy_rollback")->handle != nullptr);
+    CHECK(runtime.last_error().find("backend still owns a live world") != std::string::npos);
+    CHECK(runtime.unload_module("abi_busy_rollback"));
+    CHECK(runtime.find("abi_busy_rollback")->handle == nullptr);
 }
 
 TEST_CASE("native ABI exposes metadata and retries fallible shutdown") {

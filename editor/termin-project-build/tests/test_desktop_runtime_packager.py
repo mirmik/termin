@@ -605,6 +605,22 @@ def test_build_desktop_project_rejects_target_package_error_diagnostics(
         )
 
 
+@pytest.mark.parametrize("windows", [False, True])
+def test_packages_validator_for_native_modules(tmp_path: Path, windows: bool) -> None:
+    sdk = _write_fake_windows_desktop_sdk(tmp_path) if windows else _write_fake_desktop_sdk(tmp_path)
+    name = "termin_module_native_validator.exe" if windows else "termin_module_native_validator"
+    validator = sdk / "bin" / name
+    validator.write_bytes(b"native-validator")
+    validator.chmod(0o755)
+    dist_dir = tmp_path / "dist"
+
+    result = package_desktop_runtime(dist_dir, [], sdk_root=sdk, include_native_module_validator=True)
+
+    assert result.diagnostics == []
+    target = (dist_dir if windows else dist_dir / "bin") / name
+    assert target.read_bytes() == b"native-validator"
+
+
 def test_desktop_runtime_packager_accepts_windows_sdk_layout(tmp_path: Path) -> None:
     dist_dir = tmp_path / "dist" / "WindowsGame"
 

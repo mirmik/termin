@@ -1,6 +1,14 @@
 version: '3'
 
 tasks:
+  test:physics:mujoco:
+    desc: Build the MuJoCo project module and test world lifetime and physics against the installed SDK
+    platforms: [linux/amd64]
+    cmds:
+      - task: package:physics:mujoco
+        vars: {CLI_ARGS: '-DBUILD_TESTING=ON'}
+      - ctest --test-dir build/modules/mujoco --output-on-failure
+
   benchmark:physics-small:
     desc: Measure native small-system dynamics and kernels against the installed SDK
     cmds:

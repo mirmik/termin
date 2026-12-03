@@ -1,14 +1,20 @@
 #include "guard_main.h"
 
 #include "fem_test_support.hpp"
+#ifdef TERMIN_TEST_MUJOCO_PACKAGE
+#include "mujoco_test_module.hpp"
+#endif
 
 GUARD_TEST_MAIN();
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <semaphore>
+#include <thread>
 
 #include <components/articulation_component.hpp>
 #include <components/collider_component.hpp>
@@ -390,6 +396,47 @@ TEST_CASE("FEM articulation cannot be split across physics worlds") {
     fixture.scene.destroy();
 }
 
+namespace {
+    using namespace termin;
+    using namespace termin::physics_world;
+
+    // A passive backend for lifecycle tests. The scene keeps its initial pose.
+    class LifecycleTestWorld final : public WorldBackend {
+    public:
+        explicit LifecycleTestWorld(void (*on_destroy)() = nullptr) : on_destroy_(on_destroy) {}
+        ~LifecycleTestWorld() override {
+            if (on_destroy_) {
+                on_destroy_();
+            }
+        }
+
+        bool configure(std::span<const BackendOption>) override { return true; }
+        BodyId add_body(const SpatialInertia3&, BodyState, Vec3, std::string_view) override { return {0}; }
+        bool add_revolute_joint(const RevoluteJoint&, std::string_view) override { return true; }
+        ArticulationId add_articulation(robotics::Articulation3D&, std::span<const ActuatorModel>, Vec3,
+                                        std::string_view) override { return {0}; }
+        bool finalize(const WorldModel*, std::string_view) override { return true; }
+        BodyState body_state(BodyId) const noexcept override { return {}; }
+        bool set_body_velocity(BodyId, Screw3) noexcept override { return true; }
+        bool set_base_velocity(ArticulationId, Screw3) noexcept override { return true; }
+        void set_body_wrench(BodyId, Screw3) noexcept override {}
+        double body_energy(BodyId) const noexcept override { return 0; }
+        double articulation_energy(ArticulationId) const noexcept override { return 0; }
+        Vec3 articulation_gravity(ArticulationId) const noexcept override { return Vec3::zero(); }
+        ActuatorState actuator_state(ArticulationId, std::size_t) const noexcept override { return {}; }
+        bool set_actuator_command(ArticulationId, std::size_t, double, std::optional<double>) noexcept override {
+            return true;
+        }
+        bool uses_scene_contacts() const noexcept override { return false; }
+        bool set_contacts(std::span<const Contact>, std::vector<std::uint64_t>) override { return true; }
+        ContactSummary contact_summary() const noexcept override { return {}; }
+        bool step(double) override { return true; }
+
+    private:
+        void (*on_destroy_)();
+    };
+}
+
 TEST_CASE("FEM world selects a registered backend when starting a run") {
     using namespace termin;
 
@@ -397,17 +444,13 @@ TEST_CASE("FEM world selects a registered backend when starting a run") {
     static int created = 0;
     constexpr auto create = []() -> std::unique_ptr<physics_world::WorldBackend> {
         ++created;
-        return physics_world::create_world_backend(FEMPhysicsWorldComponent::default_backend_id);
+        return std::make_unique<LifecycleTestWorld>();
     };
     REQUIRE(physics_world::register_world_backend("test.world", create));
     CHECK(!physics_world::register_world_backend("test.world", create));
 
     FloatingTreeScene fixture = make_floating_tree_scene();
-#if TERMIN_ENABLE_MUJOCO_WORLD
-    fixture.world->backend_id = "test.unavailable";
-#else
     fixture.world->backend_id = "mujoco";
-#endif
     fixture.world->start();
     CHECK(!fixture.world->telemetry().initialized);
     CHECK(!fixture.base->initialized());
@@ -427,6 +470,56 @@ TEST_CASE("FEM world selects a registered backend when starting a run") {
     CHECK(fixture.world->telemetry().initialized);
     CHECK(created == 1);
     fixture.scene.destroy();
+}
+
+TEST_CASE("module registration pins factory calls and world destruction through shutdown") {
+    using namespace termin;
+    using namespace physics_world;
+    using namespace std::chrono_literals;
+
+    register_test_component_types();
+    static std::binary_semaphore in_factory{0};
+    static std::binary_semaphore finish_factory{0};
+    static std::binary_semaphore in_destructor{0};
+    static std::binary_semaphore finish_destructor{0};
+    WorldBackendRegistration registration;
+    constexpr auto create = []() -> std::unique_ptr<WorldBackend> {
+        in_factory.release();
+        if (!finish_factory.try_acquire_for(5s)) {
+            return nullptr;
+        }
+        return std::make_unique<LifecycleTestWorld>([] {
+            in_destructor.release();
+            finish_destructor.try_acquire_for(5s);
+        });
+    };
+    REQUIRE(registration.register_factory("test.lifetime", create));
+    WorldBackendRegistration other;
+    CHECK(!other.register_factory("test.lifetime", create));
+    CHECK(other.try_unregister());
+    CHECK(!registration.register_factory("test.second", create));
+
+    std::shared_ptr<WorldBackend> world;
+    std::thread constructing([&world] { world = acquire_world_backend("test.lifetime"); });
+    CHECK(in_factory.try_acquire_for(5s));
+    CHECK(!registration.try_unregister());
+    finish_factory.release();
+    constructing.join();
+    REQUIRE(world != nullptr);
+    CHECK(!registration.try_unregister());
+
+    std::thread destroying([&world] { world.reset(); });
+    CHECK(in_destructor.try_acquire_for(5s));
+    CHECK(!registration.try_unregister());
+    finish_destructor.release();
+    destroying.join();
+
+    CHECK(registration.try_unregister());
+    CHECK(acquire_world_backend("test.lifetime") == nullptr);
+    REQUIRE(other.register_factory("test.lifetime", []() -> std::unique_ptr<WorldBackend> { return nullptr; }));
+    CHECK(registration.try_unregister());
+    CHECK(acquire_world_backend("test.lifetime") == nullptr);
+    CHECK(other.try_unregister());
 }
 
 TEST_CASE("native FEM component settings round-trip through inspect") {
@@ -861,10 +954,11 @@ TEST_CASE("FEM reports unsupported world geometry while the native solver remain
     fixture.scene.destroy();
 }
 
-#if TERMIN_ENABLE_MUJOCO_WORLD
+#ifdef TERMIN_TEST_MUJOCO_PACKAGE
 TEST_CASE("FEM MuJoCo rejects geometry and joints outside the supported scene model") {
     using namespace termin;
 
+    physics_fem::test::MujocoTestModule module;
     register_test_component_types();
     FloatingTreeScene fixture = make_floating_tree_scene();
     auto* collider = new ColliderComponent();

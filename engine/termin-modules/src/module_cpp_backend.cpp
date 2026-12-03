@@ -287,6 +287,12 @@ namespace termin_modules {
                 return installed;
             }
 
+            // A Windows desktop bundle keeps executables beside the runtime DLLs at its root.
+            const auto bundled = environment.sdk_prefix / "termin_module_native_validator.exe";
+            if (std::filesystem::is_regular_file(bundled)) {
+                return bundled;
+            }
+
             // CMake multi-config build trees place runtime tools in bin/<config>.
             // Accept that layout only when it resolves unambiguously; installed SDKs
             // continue to use the canonical flat bin directory above.
@@ -414,8 +420,14 @@ namespace termin_modules {
 
             std::string output;
             std::string error;
-            const std::string command = shell_quote(validator) + " " + shell_quote(artifact_path) + " " +
-                                        shell_quote(std::filesystem::path(record.spec.id)) + " 2>&1";
+            std::string command = shell_quote(validator) + " " + shell_quote(artifact_path) + " " +
+                                  shell_quote(std::filesystem::path(record.spec.id)) + " 2>&1";
+#ifdef __linux__
+            // The validator is a separate process. Unlike the engine, it has not
+            // already loaded the SDK libraries on which a project module depends.
+            command = "LD_LIBRARY_PATH=" + shell_quote(std::filesystem::absolute(environment.sdk_prefix) / "lib") +
+                      "${LD_LIBRARY_PATH:+:\"$LD_LIBRARY_PATH\"} " + command;
+#endif
             if (run_shell_command_capture(command, artifact_path.parent_path(), output, error)) {
                 return true;
             }
@@ -608,47 +620,44 @@ namespace termin_modules {
         return load_dir / artifact_path.filename();
     }
 
-    bool CppModuleBackend::stage_sibling_libraries(ModuleRecord& record,
-                                                   const std::filesystem::path& artifact_path,
-                                                   const std::filesystem::path& load_dir) {
-#ifdef _WIN32
-        // Windows resolves adjacent dependencies from the original artifact
-        // directory through AddDllDirectory while loading the private module copy.
-        // Copying every sibling DLL into the shadow directory gives this backend
-        // ownership of libraries that may remain loaded by Python extensions or
-        // other modules, making deterministic directory cleanup impossible.
-        (void)record;
-        (void)artifact_path;
-        (void)load_dir;
-        return true;
-#else
+    bool CppModuleBackend::stage_runtime_files(ModuleRecord& record,
+                                               const CppModuleConfig& config,
+                                               const std::filesystem::path& load_dir) {
+        const auto directory = config.artifact_path.parent_path();
+        auto files = config.runtime_files;
         std::error_code ec;
-        std::filesystem::directory_iterator it(artifact_path.parent_path(), ec);
-        if (ec) {
-            record.error_message = "Failed to enumerate native module dependency directory '" +
-                                   artifact_path.parent_path().string() + "': " + ec.message();
-            return false;
-        }
-
-        for (const auto& entry : it) {
-            if (!entry.is_regular_file(ec) || ec) {
-                ec.clear();
-                continue;
-            }
-            if (entry.path().filename() == artifact_path.filename() || !is_dynamic_library_file(entry.path())) {
-                continue;
-            }
-
-            const std::filesystem::path destination = load_dir / entry.path().filename();
-            std::filesystem::copy_file(entry.path(), destination, std::filesystem::copy_options::none, ec);
+#ifndef _WIN32
+        if (files.empty()) {
+            // Existing modules may rely on adjacent shared libraries discovered during load.
+            std::filesystem::directory_iterator it(directory, ec);
             if (ec) {
-                record.error_message =
-                    "Failed to stage native module dependency '" + entry.path().string() + "': " + ec.message();
+                record.error_message = "Failed to enumerate native module dependency directory '" +
+                                       directory.string() + "': " + ec.message();
+                return false;
+            }
+            for (const auto& entry : it) {
+                if (entry.path() != config.artifact_path && is_dynamic_library_file(entry.path()) &&
+                    entry.is_regular_file(ec)) {
+                    files.push_back(entry.path().filename().string());
+                }
+            }
+        }
+#endif
+        for (const auto& file : files) {
+#ifdef _WIN32
+            // AddDllDirectory resolves adjacent DLLs in place. A DLL retained by a Python
+            // extension must not keep this module's private shadow directory alive.
+            if (is_dynamic_library_file(file))
+                continue;
+#endif
+            const auto source = directory / file;
+            std::filesystem::copy_file(source, load_dir / file, std::filesystem::copy_options::none, ec);
+            if (ec) {
+                record.error_message = "Failed to stage native module file '" + source.string() + "': " + ec.message();
                 return false;
             }
         }
         return true;
-#endif
     }
 
     bool CppModuleBackend::remove_shadow_artifacts(ModuleRecord& record, const std::filesystem::path& path) {
@@ -860,6 +869,15 @@ namespace termin_modules {
             return false;
         }
 
+        for (const auto& filename : config->runtime_files) {
+            const auto source = config->artifact_path.parent_path() / filename;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(source, ec)) {
+                record.error_message = "Missing runtime file for module '" + record.spec.id + "': " + source.string();
+                return false;
+            }
+        }
+
         if (!validate_native_artifact(record, environment, config->artifact_path)) {
             return false;
         }
@@ -880,7 +898,7 @@ namespace termin_modules {
             remove_shadow_artifacts(record, load_path);
             return false;
         }
-        if (!stage_sibling_libraries(record, config->artifact_path, load_path.parent_path())) {
+        if (!stage_runtime_files(record, *config, load_path.parent_path())) {
             remove_shadow_artifacts(record, load_path);
             return false;
         }
@@ -948,7 +966,8 @@ namespace termin_modules {
                 sizeof(termin_native_module_error), shutdown_buffer, sizeof(shutdown_buffer)};
             try {
                 const int32_t shutdown_status = descriptor->shutdown(&handle->host_api, &shutdown_error);
-                if (shutdown_status != 0) {
+                handle->shutdown_called = shutdown_status == 0;
+                if (!handle->shutdown_called) {
                     record.diagnostics += "\n" + native_module_error_message(shutdown_status,
                                                                              "cleanup after failed native module init",
                                                                              shutdown_buffer);
@@ -962,12 +981,13 @@ namespace termin_modules {
                 contributions_clean =
                     environment.on_cpp_module_load_failure(record, record.error_message, contribution_cleanup_error);
             }
-            handle->shutdown_called = true;
             if (!contributions_clean) {
                 if (contribution_cleanup_error.empty()) {
                     contribution_cleanup_error = "owner contribution cleanup failed after native module init failure";
                 }
                 record.error_message += "; " + contribution_cleanup_error;
+            }
+            if (!handle->shutdown_called || !contributions_clean) {
                 record.handle = handle;
                 return false;
             }

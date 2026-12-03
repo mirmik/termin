@@ -118,45 +118,51 @@ def _package_record(
     descriptor_target = output_dir / "descriptors" / f"{record.id}{descriptor_suffix}"
 
     if record.kind == ModuleKind.Cpp:
-        artifact_source = Path(record.native_artifact_path).resolve()
-        if not _is_under(artifact_source, project_root):
-            diagnostics.append(
-                _error(descriptor_identity,
-                       f"Native artifact for module '{record.id}' must stay inside the project")
-            )
-            return None
-        if not artifact_source.is_file():
-            diagnostics.append(
-                _error(descriptor_identity,
-                       f"Native artifact for module '{record.id}' does not exist: {artifact_source}")
-            )
-            return None
-        artifact_target = output_dir / "native" / artifact_source.name
-        if not _claim_target(artifact_target, record.id, claimed_targets, diagnostics):
-            return None
-        _copy_file(artifact_source, artifact_target)
-        descriptor_data = {
+        artifact = Path(record.native_artifact_path)
+        runtime_files = sorted(set(record.native_runtime_files))
+        sources = [artifact, *(artifact.parent / name for name in runtime_files)]
+        native_dir = output_dir / "native"
+        for source in sources:
+            if not _is_under(source.resolve(), project_root):
+                diagnostics.append(
+                    _error(descriptor_identity,
+                           f"Native file for module '{record.id}' must stay inside the project: {source}")
+                )
+                return None
+            if not source.is_file():
+                diagnostics.append(
+                    _error(descriptor_identity, f"Native file for module '{record.id}' does not exist: {source}")
+                )
+                return None
+
+        for source in sources:
+            if not _claim_target(native_dir / source.name, record.id, claimed_targets, diagnostics):
+                return None
+        for source in sources:
+            _copy_file(source, native_dir / source.name)
+
+        build: dict[str, object] = {
+            "command": "",
+            "clean_command": "",
+            "output": f"../native/{artifact.name}",
+        }
+        if runtime_files:
+            build["runtime_files"] = runtime_files
+        _write_json(descriptor_target, {
             "name": record.id,
             "type": "cpp",
             "dependencies": list(dependencies),
-            "build": {
-                "command": "",
-                "clean_command": "",
-                "output": f"../native/{artifact_source.name}",
-            },
-        }
-        _write_json(descriptor_target, descriptor_data)
-        files = (
-            descriptor_target.relative_to(output_dir).as_posix(),
-            artifact_target.relative_to(output_dir).as_posix(),
-        )
+            "build": build,
+        })
+        descriptor = descriptor_target.relative_to(output_dir).as_posix()
+        native_files = [(native_dir / source.name).relative_to(output_dir).as_posix() for source in sources]
         return ProjectModuleBundle(
             name=record.id,
             kind="cpp",
             dependencies=dependencies,
-            descriptor=files[0],
-            files=tuple(sorted(files)),
-            native_artifact=files[1],
+            descriptor=descriptor,
+            files=tuple(sorted([descriptor, *native_files])),
+            native_artifact=native_files[0],
         )
 
     python_root = Path(record.python_root).resolve()

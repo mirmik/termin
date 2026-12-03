@@ -112,6 +112,7 @@ def package_desktop_runtime(
     sdk_root: str | Path | None = None,
     requirement_search_paths: list[str | Path] | None = None,
     python_package_policy: str = MINIMAL_PYTHON_PACKAGE_POLICY,
+    include_native_module_validator: bool = False,
 ) -> DesktopRuntimeBundleResult:
     """Copy the SDK runtime needed by the bundle-local C++ player."""
     dist_dir_path = Path(dist_dir).resolve()
@@ -166,6 +167,17 @@ def package_desktop_runtime(
         app_name or dist_dir_path.name,
         diagnostics,
     )
+    if include_native_module_validator:
+        windows_sdk = _is_windows_desktop_sdk_layout(resolved_sdk_root)
+        name = "termin_module_native_validator.exe" if windows_sdk else "termin_module_native_validator"
+        validator = resolved_sdk_root / "bin" / name
+        target = (dist_dir_path if windows_sdk else bin_dir) / name
+        if not validator.is_file():
+            diagnostics.append(RuntimePackageExportDiagnostic("error", "runtime", f"Missing SDK tool: {validator}"))
+        elif target == launcher_path:
+            diagnostics.append(RuntimePackageExportDiagnostic("error", "runtime", f"Launcher name conflicts with {name}"))
+        else:
+            shutil.copy2(validator, target)
     _copy_native_libraries(resolved_sdk_root, dist_dir_path, bin_dir, lib_dir, diagnostics)
     python_runtime = _copy_python_home(
         resolved_sdk_root,

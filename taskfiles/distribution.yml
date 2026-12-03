@@ -1,6 +1,14 @@
 version: '3'
 
 tasks:
+  package:physics:mujoco:
+    desc: Build the Linux x86-64 MuJoCo project module using the installed SDK and TERMIN_MUJOCO_ROOT
+    platforms: [linux/amd64]
+    cmds:
+      - cmake -S physics/termin-physics-world-mujoco -B build/modules/mujoco -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF -DCMAKE_PREFIX_PATH="$PWD/sdk" -DTERMIN_MUJOCO_ROOT="${TERMIN_MUJOCO_ROOT:?Set the path to the MuJoCo release or wheel package}" {{.CLI_ARGS}}
+      - cmake --build build/modules/mujoco --parallel
+      - cmake --install build/modules/mujoco --prefix "$PWD/build/packages/mujoco"
+
   package:web:project:
     desc: Export a Termin project scene as standalone HTML for WebGPU and WebGL2
     platforms: [linux]

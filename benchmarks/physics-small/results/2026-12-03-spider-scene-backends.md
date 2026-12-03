@@ -35,8 +35,10 @@ and gained 116.5 mm. The integrated normal impulse differs by less than
 
 The script writes sampled base poses, foot positions, joint angles, applied
 efforts, contact statistics and scene-update times to NPZ. Build the SDK with
-`TERMIN_MUJOCO_ROOT` pointing to an existing MuJoCo installation, then run each
-backend and scenario against the same scene file:
+`task build`, then build the MuJoCo package with `task package:physics:mujoco`
+and `TERMIN_MUJOCO_ROOT` pointing to the MuJoCo installation. The runner
+loads the module from `build/packages/mujoco`. Use `--mujoco-package DIR`
+for a package installed elsewhere. Both backends accept the same scene file.
 
 ```bash
 taskset -c 2 sdk/bin/termin_python benchmarks/physics-small/spider_scene_backends.py \

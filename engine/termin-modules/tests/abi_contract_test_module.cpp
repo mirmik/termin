@@ -50,6 +50,19 @@ extern "C" TERMIN_NATIVE_MODULE_EXPORT const termin_native_module_descriptor_v1_
 #elif defined(TERMIN_ABI_TEST_INIT_FAILURE)
 TERMIN_NATIVE_MODULE_DESCRIPTOR_V1(
     "abi_init_failure", "1.0.0", "abi-init-failure-test", TERMIN_NATIVE_MODULE_CAP_NONE, failing_init, ok_shutdown);
+#elif defined(TERMIN_ABI_TEST_BUSY_ROLLBACK)
+namespace {
+    int32_t busy_rollback(const termin_native_module_host_v1*, termin_native_module_error* error) {
+        // Both rollback in load() and the runtime's immediate cleanup retry see a live owner.
+        if (++g_shutdown_attempts <= 2) {
+            termin_native_module_set_error(error, "backend still owns a live world");
+            return 29;
+        }
+        return 0;
+    }
+}
+TERMIN_NATIVE_MODULE_DESCRIPTOR_V1(
+    "abi_busy_rollback", "1.0.0", "busy-rollback-test", TERMIN_NATIVE_MODULE_CAP_NONE, failing_init, busy_rollback);
 #elif defined(TERMIN_ABI_TEST_SHUTDOWN_RETRY)
 TERMIN_NATIVE_MODULE_DESCRIPTOR_V1("abi_shutdown_retry",
                                    "1.0.0",

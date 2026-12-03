@@ -21,9 +21,6 @@
 #if TERMIN_ENABLE_QOPT_WORLD
 #include <termin/physics_world_qopt/register.hpp>
 #endif
-#if TERMIN_ENABLE_MUJOCO_WORLD
-#include <termin/physics_world_mujoco/register.hpp>
-#endif
 
 #include <termin/render/debug_geometry.hpp>
 #include <termin/tc_scene.hpp>
@@ -695,11 +692,6 @@ namespace termin {
             tc::Log::error("[FEMPhysicsWorldComponent] could not register the built-in QOpt backend");
         }
 #endif
-#if TERMIN_ENABLE_MUJOCO_WORLD
-        if (!physics_world_mujoco::register_backend()) {
-            tc::Log::error("[FEMPhysicsWorldComponent] could not register the MuJoCo backend");
-        }
-#endif
         auto descriptor = ComponentTypeDescriptorBuilder::native<FEMPhysicsWorldComponent>(
             "FEMPhysicsWorldComponent", module_owner, "Component");
         descriptor.category("Physics");
@@ -838,7 +830,7 @@ namespace termin {
                            contact_friction_coefficient);
             return false;
         }
-        backend_ = physics_world::create_world_backend(backend_id);
+        backend_ = physics_world::acquire_world_backend(backend_id);
         if (!backend_) {
             tc::Log::error("[FEMPhysicsWorldComponent] physics backend '%s' is unavailable", backend_id.c_str());
             return false;
