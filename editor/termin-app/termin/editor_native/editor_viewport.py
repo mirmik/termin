@@ -311,6 +311,8 @@ class NativeEditorViewport:
 
     def after_render(self) -> None:
         self.interaction.after_render()
+        if self._camera_overlay is not None:
+            self._camera_overlay.refresh_debug_geometry_menu()
         if self._overlay_drawer is not None and self._overlay_drawer():
             self._request_render()
 

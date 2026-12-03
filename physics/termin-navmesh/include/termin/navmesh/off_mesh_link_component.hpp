@@ -18,7 +18,6 @@
 #include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx/tgfx_mesh_handle.hpp>
 
-#include <render/tc_render_category_flags.h>
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
 #include <termin/navmesh/termin_navmesh_components_api.hpp>
 
@@ -64,6 +63,9 @@ namespace termin {
         mutable tc_vec3 _mesh_end = {0.0, 0.0, 0.0};
         mutable bool _mesh_bidirectional = false;
 
+        enum class CollectionMode { None, Picking, Debug };
+        CollectionMode collection_mode(const tc_render_item_collect_context& context) const;
+
     public:
         void center_entity();
 
@@ -101,7 +103,7 @@ namespace termin {
         }
 
         tc_phase_mask get_phase_mask() const override {
-            return TC_PHASE_EDITOR_DEBUG | TC_PHASE_ID;
+            return TC_PHASE_EDITOR_DEBUG_TRANSPARENT | TC_PHASE_ID;
         }
 
         // Geometry is refreshed once before dependency planning, never by enumeration.
@@ -114,7 +116,7 @@ namespace termin {
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] cannot emit materials: sink callback is null");
                 return false;
             }
-            return visit_material_phases(context, [&](tc_material_phase*) {
+            return visit_material_phases(collection_mode(context), [&](tc_material_phase*) {
                 return sink.emit(_debug_material.handle, sink.user_data);
             });
         }
@@ -124,10 +126,11 @@ namespace termin {
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] cannot emit render items: sink callback is null");
                 return false;
             }
-            if (!accepts_collect_context(context) || !ensure_debug_resources()) {
+            const CollectionMode mode = collection_mode(context);
+            if (mode == CollectionMode::None || !ensure_debug_resources()) {
                 return true;
             }
-            return visit_material_phases(context, [&](tc_material_phase* phase) {
+            return visit_material_phases(mode, [&](tc_material_phase* phase) {
                 tc_render_item item{};
                 item.kind = TC_RENDER_ITEM_KIND_MESH;
                 item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
@@ -149,18 +152,9 @@ namespace termin {
         }
 
     private:
-        static bool accepts_collect_context(const tc_render_item_collect_context& context) {
-            const bool collect_all_phases = context.phase == TC_PHASE_NONE;
-            const bool is_id = context.phase == TC_PHASE_ID;
-            return (collect_all_phases || is_id || context.phase == TC_PHASE_EDITOR_DEBUG) &&
-                   (collect_all_phases || is_id || (context.render_category_mask & TC_RENDER_CATEGORY_NAVMESH) != 0);
-        }
-
         template <typename Visit>
-        bool visit_material_phases(const tc_render_item_collect_context& context, Visit&& visit) {
-            const bool collect_all_phases = context.phase == TC_PHASE_NONE;
-            const bool is_id = context.phase == TC_PHASE_ID;
-            if (!accepts_collect_context(context) || (!collect_all_phases && !enabled && !is_id)) {
+        bool visit_material_phases(CollectionMode mode, Visit&& visit) {
+            if (mode == CollectionMode::None) {
                 return true;
             }
             const tc_mesh* mesh = _debug_mesh.get();
@@ -168,12 +162,12 @@ namespace termin {
             if (!mesh || mesh->index_count == 0 || !material) {
                 return true;
             }
-            if (is_id) {
-                return (context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) == 0u || visit(nullptr);
+            if (mode == CollectionMode::Picking) {
+                return visit(nullptr);
             }
             tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
-            const size_t count =
-                tc_material_get_phases_for_phase(material, TC_PHASE_EDITOR_DEBUG, phases, TC_MATERIAL_MAX_PHASES);
+            const size_t count = tc_material_get_phases_for_phase(
+                material, TC_PHASE_EDITOR_DEBUG_TRANSPARENT, phases, TC_MATERIAL_MAX_PHASES);
             for (size_t i = 0; i < count; ++i) {
                 if (!visit(phases[i])) {
                     return false;
@@ -232,6 +226,7 @@ namespace termin {
             }
 
             tc_vertex_layout layout = tc_vertex_layout_pos_normal_uv();
+            mesh->draw_mode = TC_DRAW_LINES;
             if (!tc_mesh_set_data(mesh,
                                   vertices.data(),
                                   vertices.size(),
@@ -243,7 +238,6 @@ namespace termin {
                 return false;
             }
 
-            mesh->draw_mode = TC_DRAW_LINES;
             _mesh_start = start_local;
             _mesh_end = end_local;
             _mesh_bidirectional = bidirectional;

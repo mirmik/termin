@@ -10,7 +10,6 @@ from termin.base import log
 from termin.editor._editor_native import EditorCameraComponent
 from termin.geombase import Pose3, Quat, Vec3
 from termin.inspect import InspectField
-from termin.render import RENDER_CATEGORY_NAVMESH
 from termin.scene import PythonComponent
 
 if TYPE_CHECKING:
@@ -28,14 +27,8 @@ class EditorCameraUIController(PythonComponent):
 
     component_category = "Editor/Internal"
     inspect_fields = {
-        "colliders_enabled": InspectField(
-            path="colliders_enabled", kind="bool", is_serializable=True, is_inspectable=True
-        ),
         "wireframe_enabled": InspectField(
             path="wireframe_enabled", kind="bool", is_serializable=True, is_inspectable=True
-        ),
-        "navmesh_enabled": InspectField(
-            path="navmesh_enabled", kind="bool", is_serializable=True, is_inspectable=True
         ),
         "ortho_enabled": InspectField(
             path="ortho_enabled", kind="bool", is_serializable=True, is_inspectable=True
@@ -51,13 +44,10 @@ class EditorCameraUIController(PythonComponent):
     def __init__(self) -> None:
         super().__init__(enabled=True)
         self.active_in_editor = True
-        self._colliders_enabled = False
-        self.navmesh_enabled = True
         self.wireframe_enabled = False
         self.ortho_enabled = False
         self.gizmo_world_orientation_enabled = False
         self._camera: CameraComponent | None = None
-        self._debug_geometry = None
         self._gizmo = None
         self._request_render: Callable[[], None] | None = None
         self._set_editor_work_plane: Callable[[Pose3 | None], None] | None = None
@@ -65,22 +55,6 @@ class EditorCameraUIController(PythonComponent):
     @property
     def camera(self) -> CameraComponent | None:
         return self._camera
-
-    @property
-    def colliders_enabled(self) -> bool:
-        if self._debug_geometry is None:
-            return self._colliders_enabled
-        return bool(
-            self._debug_geometry.debug_geometry_enabled("physics.colliders")
-        )
-
-    @colliders_enabled.setter
-    def colliders_enabled(self, enabled: bool) -> None:
-        self._colliders_enabled = bool(enabled)
-        if self._debug_geometry is not None:
-            self._debug_geometry.set_debug_geometry_enabled(
-                "physics.colliders", self._colliders_enabled
-            )
 
     @property
     def gizmo_orientation_mode(self) -> str:
@@ -104,7 +78,6 @@ class EditorCameraUIController(PythonComponent):
         self,
         *,
         camera: CameraComponent | None,
-        debug_geometry,
         gizmo,
         request_render: Callable[[], None] | None,
         set_editor_work_plane: Callable[[Pose3 | None], None] | None = None,
@@ -113,40 +86,32 @@ class EditorCameraUIController(PythonComponent):
 
         if camera is None:
             log.error("[EditorCameraUIController] camera capability is unavailable")
-        if debug_geometry is None:
-            log.error("[EditorCameraUIController] debug geometry capability is unavailable")
         if gizmo is None:
             log.error("[EditorCameraUIController] transform gizmo capability is unavailable")
         if request_render is None:
             log.error("[EditorCameraUIController] render-update callback is unavailable")
         self._camera = camera
-        self._debug_geometry = debug_geometry
         self._gizmo = gizmo
         self._request_render = request_render
         self._set_editor_work_plane = set_editor_work_plane
         self.resync()
         return (
             camera is not None
-            and debug_geometry is not None
             and gizmo is not None
             and request_render is not None
         )
 
     def unbind_runtime(self) -> None:
-        self._colliders_enabled = self.colliders_enabled
         if self._set_editor_work_plane is not None:
             self._set_editor_work_plane(None)
         self._set_editor_work_plane = None
         self._camera = None
-        self._debug_geometry = None
         self._gizmo = None
         self._request_render = None
 
     def resync(self) -> None:
-        """Apply all five persisted modes to currently injected capabilities."""
+        """Apply persisted camera and gizmo modes to the bound runtime."""
 
-        self.colliders_enabled = self._colliders_enabled
-        self._set_render_category(RENDER_CATEGORY_NAVMESH, self.navmesh_enabled)
         self._apply_wireframe()
         if self._camera is None:
             log.error("[EditorCameraUIController] cannot apply projection without camera")
@@ -164,15 +129,6 @@ class EditorCameraUIController(PythonComponent):
             log.error("[EditorCameraUIController] cannot apply orientation without transform gizmo")
         else:
             self._gizmo.set_orientation_mode(self.gizmo_orientation_mode)
-
-    def toggle_colliders(self) -> None:
-        self.colliders_enabled = not self.colliders_enabled
-        self._request_update()
-
-    def toggle_navmesh(self) -> None:
-        self.navmesh_enabled = not self.navmesh_enabled
-        self._set_render_category(RENDER_CATEGORY_NAVMESH, self.navmesh_enabled)
-        self._request_update()
 
     def toggle_wireframe(self) -> None:
         self.wireframe_enabled = not self.wireframe_enabled
@@ -220,13 +176,6 @@ class EditorCameraUIController(PythonComponent):
         else:
             self._gizmo.set_orientation_mode(self.gizmo_orientation_mode)
         self._request_update()
-
-    def _set_render_category(self, category: int, enabled: bool) -> None:
-        if self._camera is None:
-            log.error("[EditorCameraUIController] cannot change render category without camera")
-            return
-        mask = int(self._camera.render_category_mask)
-        self._camera.render_category_mask = mask | int(category) if enabled else mask & ~int(category)
 
     def _apply_wireframe(self) -> None:
         color_pass = self._find_pass("Color")

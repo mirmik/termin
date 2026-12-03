@@ -222,19 +222,12 @@ class NativeScenePropertiesDialog:
                     "Failed to destroy debug geometry settings row: %s",
                     child.debug_name,
                 )
-        for item in sorted(
-            snapshot.debug_geometry,
-            key=lambda value: (value.category, value.display_name),
-        ):
-            label = (
-                f"{item.category} / {item.display_name}"
-                if item.category else item.display_name
-            )
+        for item in snapshot.debug_geometry:
             row = self.document.create_hstack(
                 f"debug-geometry-{item.stable_id.replace('.', '-')}"
             )
             row.set_layout_spacing(EDITOR_UI_METRICS.spacing)
-            row.add_stretch_child(self.document.create_label(label))
+            row.add_stretch_child(self.document.create_label(item.label))
             checkbox = self.document.create_checkbox(item.enabled)
             row.add_fixed_child(_ref(self.document, checkbox), 28.0)
             stable_id = item.stable_id

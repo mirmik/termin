@@ -6,10 +6,11 @@ from dataclasses import dataclass
 import math
 from typing import Callable
 
+from termin.editor_core.debug_geometry import DebugGeometrySettingSnapshot, debug_geometry_settings
 from termin.editor_core.editor_commands import ScenePropertyEditCommand, SkyboxTypeEditCommand
 from termin.geombase import SrgbColor
 from termin.project.settings import ProjectSettingsManager
-from termin.render import debug_geometry_types, scene_render_mount, scene_render_state
+from termin.render import scene_render_mount, scene_render_state
 
 
 _NAME_COUNT = 64
@@ -126,14 +127,6 @@ class ScenePipelineSnapshot:
 
 
 @dataclass(frozen=True)
-class DebugGeometrySettingSnapshot:
-    stable_id: str
-    display_name: str
-    category: str
-    enabled: bool
-
-
-@dataclass(frozen=True)
 class ScenePropertiesSnapshot:
     fixed_update_frequency: float
     time_scale: float
@@ -179,15 +172,6 @@ class ScenePropertiesController:
             )
             for handle in handles
         )
-        debug_geometry = tuple(
-            DebugGeometrySettingSnapshot(
-                stable_id=str(item["stable_id"]),
-                display_name=str(item["display_name"]),
-                category=str(item["category"]),
-                enabled=bool(mount.debug_geometry_enabled(str(item["stable_id"]))),
-            )
-            for item in debug_geometry_types()
-        )
         return ScenePropertiesSnapshot(
             fixed_update_frequency=1.0 / float(self._scene.fixed_timestep),
             time_scale=float(self._scene.time_scale),
@@ -202,7 +186,7 @@ class ScenePropertiesController:
             skybox_top_exponent=float(state.skybox_top_exponent),
             skybox_bottom_exponent=float(state.skybox_bottom_exponent),
             pipelines=pipelines,
-            debug_geometry=debug_geometry,
+            debug_geometry=debug_geometry_settings(mount),
         )
 
     def set_debug_geometry_enabled(

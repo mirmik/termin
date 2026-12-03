@@ -8,10 +8,6 @@ from termin.bootstrap import bootstrap_editor, shutdown_editor
 from termin.editor_core.editor_camera import EditorCameraManager
 from termin.editor_core.editor_camera_ui_controller import EditorCameraUIController
 from termin.editor_core.resource_loader import register_editor_builtin_resources
-from termin.render import (
-    RENDER_CATEGORY_ALL,
-    RENDER_CATEGORY_NAVMESH,
-)
 
 
 class _TransformGizmo:
@@ -29,17 +25,6 @@ class _Pass:
 
     def to_python(self):
         return self
-
-
-class _DebugGeometry:
-    def __init__(self) -> None:
-        self.values = {"physics.colliders": False}
-
-    def debug_geometry_enabled(self, stable_id: str) -> bool:
-        return self.values[stable_id]
-
-    def set_debug_geometry_enabled(self, stable_id: str, enabled: bool) -> None:
-        self.values[stable_id] = enabled
 
 
 class _ResourceManager:
@@ -65,14 +50,12 @@ def _runtime():
     render_target = SimpleNamespace(pipeline=pipeline)
     viewport = SimpleNamespace(render_target=render_target)
     camera = SimpleNamespace(
-        render_category_mask=RENDER_CATEGORY_ALL,
         projection_type="perspective",
         viewport=viewport,
     )
     gizmo = _TransformGizmo()
-    debug_geometry = _DebugGeometry()
     renders: list[bool] = []
-    return camera, debug_geometry, gizmo, renders, passes
+    return camera, gizmo, renders, passes
 
 
 def test_editor_builtin_resources_register_camera_ui_controller() -> None:
@@ -91,53 +74,41 @@ def test_editor_builtin_resources_register_camera_ui_controller() -> None:
         shutdown_editor()
 
 
-def test_controller_applies_and_toggles_all_five_modes() -> None:
-    camera, debug_geometry, gizmo, renders, passes = _runtime()
+def test_controller_applies_and_toggles_camera_and_gizmo_modes() -> None:
+    camera, gizmo, renders, passes = _runtime()
     controller = EditorCameraUIController()
 
     assert controller.bind_runtime(
         camera=camera,
-        debug_geometry=debug_geometry,
         gizmo=gizmo,
         request_render=lambda: renders.append(True),
     )
-    assert not debug_geometry.debug_geometry_enabled("physics.colliders")
-    assert camera.render_category_mask & RENDER_CATEGORY_NAVMESH
     assert camera.projection_type == "perspective"
     assert gizmo.modes == ["local"]
 
-    controller.toggle_colliders()
-    controller.toggle_navmesh()
     controller.toggle_wireframe()
     controller.toggle_projection()
     controller.toggle_gizmo_orientation()
 
-    assert debug_geometry.debug_geometry_enabled("physics.colliders")
-    assert camera.render_category_mask & RENDER_CATEGORY_NAVMESH == 0
     assert all(render_pass.wireframe for render_pass in passes)
     assert camera.projection_type == "orthographic"
     assert gizmo.modes == ["local", "world"]
-    assert len(renders) == 5
+    assert len(renders) == 3
 
 
 def test_controller_resyncs_serialized_state_after_runtime_rebind() -> None:
-    camera, debug_geometry, gizmo, renders, passes = _runtime()
+    camera, gizmo, renders, passes = _runtime()
     controller = EditorCameraUIController()
-    controller.colliders_enabled = True
-    controller.navmesh_enabled = False
     controller.wireframe_enabled = True
     controller.ortho_enabled = True
     controller.gizmo_world_orientation_enabled = True
 
     controller.bind_runtime(
         camera=camera,
-        debug_geometry=debug_geometry,
         gizmo=gizmo,
         request_render=lambda: renders.append(True),
     )
 
-    assert debug_geometry.debug_geometry_enabled("physics.colliders")
-    assert camera.render_category_mask & RENDER_CATEGORY_NAVMESH == 0
     assert all(render_pass.wireframe for render_pass in passes)
     assert camera.projection_type == "orthographic"
     assert gizmo.modes == ["world"]

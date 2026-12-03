@@ -20,6 +20,8 @@ namespace {
     nb::object typed_uiscript_widget(const PythonMaterializedWidget& materialized) {
         WidgetRef ref{materialized.state, materialized.value.handle};
         const std::string& type = materialized.value.type_name;
+        if (type == "termin.gui.Button")
+            return nb::cast(ButtonRef{ref});
         if (type == "termin.gui.IconButton")
             return nb::cast(IconButtonRef{ref});
         if (type == "termin.gui.OverlayLayout")

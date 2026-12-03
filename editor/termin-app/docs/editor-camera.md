@@ -41,6 +41,13 @@ resumes, preserving the target and camera rotation. If zoom is applied during
 the entry animation and that animation is immediately reversed, its scale
 instead eases back to perspective at the existing distance.
 
+## Debug geometry
+
+Open **Debug Geometry** at the top left of the viewport to show colliders,
+NavMesh or other visualizations registered by the project. The same checkboxes
+are available in **Scene Properties**. Their values are saved with the
+scene's editor state.
+
 ## Projection contract
 
 Let `P` be the perspective matrix and `d` the distance to the orbit target.

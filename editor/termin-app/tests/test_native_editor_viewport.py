@@ -280,6 +280,9 @@ def test_native_editor_viewport_owns_render_input_and_shutdown_chain(monkeypatch
         def unbind_camera(self) -> None:
             self.unbind_count += 1
 
+        def refresh_debug_geometry_menu(self) -> None:
+            pass
+
         def close(self) -> None:
             self.closed = True
 

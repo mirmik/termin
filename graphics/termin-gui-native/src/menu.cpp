@@ -363,8 +363,15 @@ namespace termin::gui_native {
             const float baseline = y + height * 0.68f;
             float prefix_x = bounds().x + padding_x_;
             if (has_check) {
-                if (data.checkable && data.checked)
-                    tc_ui_painter_draw_text(context, "✓", tc_ui_point{prefix_x, baseline}, style.font_size, foreground);
+                if (data.checkable && data.checked) {
+                    const float center_y = y + height * 0.5f;
+                    const float unit = item_height_ * 0.16f;
+                    const tc_ui_point start{prefix_x + unit * 0.25f, center_y};
+                    const tc_ui_point turn{prefix_x + unit, center_y + unit * 0.70f};
+                    const tc_ui_point end{prefix_x + unit * 2.45f, center_y - unit};
+                    tc_ui_painter_draw_line(context, start, turn, foreground, 1.5f);
+                    tc_ui_painter_draw_line(context, turn, end, foreground, 1.5f);
+                }
                 prefix_x += item_height_ * 0.55f;
             }
             if (has_icon) {

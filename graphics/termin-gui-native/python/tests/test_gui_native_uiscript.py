@@ -437,26 +437,27 @@ def test_editor_camera_uiscript_is_in_the_supported_v2_dialect():
     description = UiScriptLoader().parser.parse(script.read_text(encoding="utf-8"))
     assert description.root.name == "editor_camera_root"
     assert {child.name for child in description.root.children} == {
-        "bottom_left_panel",
+        "debug_geometry_panel",
         "top_right_panel",
     }
 
     sys.modules.pop("tcgui", None)
     loaded = UiScriptLoader().load(script)
-    assert loaded.document.live_widget_count == 8
-    assert loaded.named("colliders_btn").widget.stable_id == "colliders_btn"
+    assert loaded.document.live_widget_count == 10
+    assert loaded.named("debug_geometry_btn").widget.stable_id == "debug_geometry_btn"
     assert loaded.named("ortho_btn").widget.stable_id == "ortho_btn"
     assert "tcgui" not in sys.modules
 
     loaded.document.layout_roots(Rect(0.0, 0.0, 800.0, 600.0))
-    colliders = loaded.named("colliders_btn").widget
+    debug_geometry = loaded.named("debug_geometry_btn").widget
     ortho = loaded.named("ortho_btn").widget
-    assert (colliders.bounds.x, colliders.bounds.y) == pytest.approx((10.0, 564.0))
+    assert (debug_geometry.bounds.x, debug_geometry.bounds.y) == pytest.approx((10.0, 10.0))
+    assert (debug_geometry.bounds.width, debug_geometry.bounds.height) == pytest.approx((116.0, 28.0))
     assert (ortho.bounds.x, ortho.bounds.y) == pytest.approx((764.0, 10.0))
     assert loaded.document.hit_test(777.0, 23.0) == ortho.handle
     assert not loaded.document.hit_test(400.0, 300.0).valid
 
     loaded.document.layout_roots(Rect(5.0, 7.0, 1000.0, 700.0))
-    assert (colliders.bounds.x, colliders.bounds.y) == pytest.approx((15.0, 671.0))
+    assert (debug_geometry.bounds.x, debug_geometry.bounds.y) == pytest.approx((15.0, 17.0))
     assert (ortho.bounds.x, ortho.bounds.y) == pytest.approx((969.0, 17.0))
     loaded.close()

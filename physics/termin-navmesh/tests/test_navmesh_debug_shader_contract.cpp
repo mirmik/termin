@@ -2,7 +2,12 @@
 
 GUARD_TEST_MAIN();
 
+#include <core/tc_scene_render_mount.h>
+#include <render/tc_render_category_flags.h>
+#include <termin/entity/unknown_component.hpp>
+#include <termin/navmesh/components_bootstrap.hpp>
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
+#include <termin/navmesh/detour_navmesh_build.hpp>
 #include <termin/navmesh/navmesh_keeper_component.hpp>
 #include <termin/navmesh/off_mesh_link_component.hpp>
 #include <termin/navmesh/recast_navmesh_builder_component.hpp>
@@ -11,6 +16,7 @@ GUARD_TEST_MAIN();
 #include <termin/tc_scene.hpp>
 #include <termin/render/render_task.hpp>
 #include <termin/render/vertex_transform_contracts.hpp>
+#include <termin_scene/internal/tc_scene_extension_registry.h>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>
 #include <tgfx/resources/tc_shader_registry.h>
@@ -160,6 +166,9 @@ TEST_CASE("OffMeshLink material enumeration consumes prepared geometry without r
         REQUIRE_EQ(items.items.size(), 1u);
         tc_mesh* mesh = tc_mesh_get(items.items[0].payload.mesh.mesh_handle);
         REQUIRE(mesh != nullptr);
+        const tc_submesh* submesh = tc_mesh_get_submesh(mesh, 0);
+        REQUIRE(submesh != nullptr);
+        CHECK_EQ(submesh->draw_mode, TC_DRAW_LINES);
         const uint32_t version = mesh->header.version;
         link.end_local = {2.0, 3.0, 4.0};
         materials = enumerate_materials(link, context);
@@ -176,7 +185,7 @@ TEST_CASE("OffMeshLink material enumeration consumes prepared geometry without r
         context.phase = TC_PHASE_OPAQUE;
         CHECK(enumerate_materials(link, context).empty());
         check_materials_match_render_items(link, context);
-        context.phase = TC_PHASE_EDITOR_DEBUG;
+        context.phase = TC_PHASE_EDITOR_DEBUG_TRANSPARENT;
         context.render_category_mask = 0;
         CHECK(enumerate_materials(link, context).empty());
         check_materials_match_render_items(link, context);
@@ -195,7 +204,7 @@ TEST_CASE("Empty native navmesh producers enumerate no dependencies") {
         termin::RecastNavMeshBuilderComponent builder;
         tc_render_item_collect_context context{};
         context.phase = TC_PHASE_EDITOR_DEBUG;
-        context.render_category_mask = TC_RENDER_CATEGORY_NAVMESH;
+        context.render_category_mask = TC_RENDER_CATEGORY_DEBUG_GEOMETRY;
         keeper.prepare_render(termin::RenderPrepareContext(TC_SCENE_HANDLE_INVALID));
         CHECK(enumerate_materials(keeper, context).empty());
         check_materials_match_render_items(keeper, context);
@@ -203,6 +212,108 @@ TEST_CASE("Empty native navmesh producers enumerate no dependencies") {
         CHECK(enumerate_materials(builder, context).empty());
         check_materials_match_render_items(builder, context);
     }
+    tc_mesh_shutdown();
+    tc_material_shutdown();
+    tc_shader_shutdown();
+}
+
+TEST_CASE("NavMesh registry setting controls native overlays while preserving link picking") {
+    using namespace termin;
+
+    tc_shader_init();
+    tc_material_init();
+    tc_mesh_init();
+    tc_navmesh_init();
+    tc_scene_ext_registry_init();
+    tc_scene_render_mount_extension_init();
+    register_builtin_scene_component_types();
+    register_builtin_navmesh_component_types();
+
+    TcSceneRef scene = TcSceneRef::create("Navigation debug");
+    REQUIRE(tc_scene_render_mount_ensure(scene.handle()));
+    const auto type = tc_debug_geometry_type_find("navigation.navmesh");
+    REQUIRE(type != TC_DEBUG_GEOMETRY_TYPE_INVALID);
+    CHECK_FALSE(tc_scene_debug_geometry_enabled(scene.handle(), type));
+
+    Entity entity = scene.create_entity("Navigation");
+    auto* builder = new RecastNavMeshBuilderComponent();
+    entity.add_component(builder);
+    builder->show_input_mesh = true;
+    builder->capture_contours = true;
+    builder->show_contours = true;
+    constexpr float floor[] = {0, 0, 0, 0, 0, 8, 8, 0, 8, 8, 0, 0};
+    constexpr int triangles[] = {0, 1, 2, 0, 2, 3};
+    const auto build = builder->build(floor, 4, triangles, 2);
+    REQUIRE(build.success);
+    auto tile = builder->build_detour_tile_data(build);
+    REQUIRE(tile.success);
+    const auto handle = tc_navmesh_create("navigation-debug-test");
+    const tc_navmesh_tile stored{0, 0, 0, tile.data.data(), tile.data.size()};
+    REQUIRE(tc_navmesh_set_tiles(tc_navmesh_get(handle), &stored, 1));
+
+    auto* keeper = new NavMeshKeeperComponent();
+    keeper->navmesh_uuid = "navigation-debug-test";
+    entity.add_component(keeper);
+    auto* link = new OffMeshLinkComponent();
+    entity.add_component(link);
+    link->prepare_render(RenderPrepareContext(scene.handle()));
+    CHECK_EQ(link->get_phase_mask(), TC_PHASE_EDITOR_DEBUG_TRANSPARENT | TC_PHASE_ID);
+
+    tc_render_item_collect_context context{};
+    context.phase = TC_PHASE_EDITOR_DEBUG;
+    context.render_category_mask = TC_RENDER_CATEGORY_DEBUG_GEOMETRY;
+    auto check_visible = [&](bool visible) {
+        const size_t count = visible ? 1u : 0u;
+        keeper->prepare_render(RenderPrepareContext(scene.handle()));
+        context.phase = TC_PHASE_EDITOR_DEBUG;
+        const auto generated = check_materials_match_render_items(*builder, context);
+        REQUIRE_EQ(generated.items.size(), count * 2u);
+        if (visible) {
+            tc_mesh* contour_mesh = tc_mesh_get(generated.items[1].payload.mesh.mesh_handle);
+            REQUIRE(contour_mesh != nullptr);
+            const tc_submesh* contour = tc_mesh_get_submesh(contour_mesh, 0);
+            REQUIRE(contour != nullptr);
+            CHECK_EQ(contour->draw_mode, TC_DRAW_LINES);
+        }
+        CHECK_EQ(check_materials_match_render_items(*keeper, context).items.size(), count);
+        CHECK(check_materials_match_render_items(*link, context).items.empty());
+        context.phase = TC_PHASE_EDITOR_DEBUG_TRANSPARENT;
+        const auto arrow = check_materials_match_render_items(*link, context);
+        REQUIRE_EQ(arrow.items.size(), count);
+        if (visible) {
+            REQUIRE(arrow.items[0].material_phase != nullptr);
+            CHECK(arrow.items[0].material_phase->phase == TC_PHASE_EDITOR_DEBUG_TRANSPARENT);
+        }
+    };
+    check_visible(false);
+    REQUIRE(tc_scene_debug_geometry_set_enabled(scene.handle(), type, true));
+    check_visible(true);
+    link->enabled = false;
+    CHECK(check_materials_match_render_items(*link, context).items.empty());
+    link->enabled = true;
+    context.phase = TC_PHASE_NONE;
+    context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
+    const auto visible_snapshot = check_materials_match_render_items(*link, context);
+    REQUIRE_EQ(visible_snapshot.items.size(), 1u);
+    REQUIRE(visible_snapshot.items[0].material_phase != nullptr);
+    CHECK(visible_snapshot.items[0].material_phase->phase == TC_PHASE_EDITOR_DEBUG_TRANSPARENT);
+
+    context.render_category_mask = 0;
+    check_visible(false);
+    context.render_category_mask = TC_RENDER_CATEGORY_DEBUG_GEOMETRY;
+    REQUIRE(tc_scene_debug_geometry_set_enabled(scene.handle(), type, false));
+    check_visible(false);
+
+    context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
+    for (const auto phase : {TC_PHASE_ID, TC_PHASE_NONE}) {
+        context.phase = phase;
+        const auto collection = check_materials_match_render_items(*link, context);
+        REQUIRE_EQ(collection.items.size(), 1u);
+        CHECK_FALSE(collection.items[0].flags & TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE);
+    }
+
+    scene.destroy();
+    tc_navmesh_shutdown();
     tc_mesh_shutdown();
     tc_material_shutdown();
     tc_shader_shutdown();

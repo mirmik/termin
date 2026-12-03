@@ -11,6 +11,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Callable
 
 from termin.base import log
+from termin.editor_core.debug_geometry import (
+    legacy_debug_geometry,
+    restore_debug_geometry,
+    scene_debug_geometry_flags,
+)
 
 if TYPE_CHECKING:
     from termin.editor_core.editor_scene_attachment import EditorSceneAttachment
@@ -20,7 +25,7 @@ if TYPE_CHECKING:
 class EditorStateIO:
     """UI-independent editor state serialization.
 
-    Collects/applies: camera, selection, expanded entities, displays.
+    Collects/applies camera, selection, expanded entities, displays and debug geometry.
     File format matches ``data["editor"]`` section of ``.scene`` files.
 
     Usage::
@@ -60,10 +65,7 @@ class EditorStateIO:
     # ------------------------------------------------------------------
 
     def collect(self) -> dict:
-        """Collect current editor state for saving.
-
-        Returns dict with keys: camera, selected_entity, displays, expanded_entities.
-        """
+        """Collect current editor state for saving."""
         editor_data: dict = {}
 
         # Camera. The top-level editor section is the sole persisted owner;
@@ -72,6 +74,10 @@ class EditorStateIO:
             camera_data = self._attachment.get_camera_data()
             if camera_data is not None:
                 editor_data["camera"] = camera_data
+
+        scene = self.get_scene() if self.get_scene is not None else None
+        if scene is not None:
+            editor_data["debug_geometry"] = scene_debug_geometry_flags(scene)
 
         # Selection
         if self._interaction is not None:
@@ -104,17 +110,23 @@ class EditorStateIO:
         if camera_data is not None and self._attachment is not None:
             self._attachment.set_camera_data(camera_data)
 
+        scene = self.get_scene() if self.get_scene is not None else None
+        if scene is not None:
+            values = (
+                editor_data["debug_geometry"]
+                if "debug_geometry" in editor_data else legacy_debug_geometry(camera_data)
+            )
+            restore_debug_geometry(scene, values)
+
         # Selection
         selected_uuid = editor_data.get("selected_entity")
-        if selected_uuid and self.get_scene is not None:
-            scene = self.get_scene()
-            if scene is not None:
-                entity = scene.get_entity(selected_uuid)
-                if entity is not None and entity.selectable:
-                    if self._interaction is not None:
-                        self._interaction.selection.select(entity)
-                    if self.on_entity_selected is not None:
-                        self.on_entity_selected(entity)
+        if selected_uuid and scene is not None:
+            entity = scene.get_entity(selected_uuid)
+            if entity is not None and entity.selectable:
+                if self._interaction is not None:
+                    self._interaction.selection.select(entity)
+                if self.on_entity_selected is not None:
+                    self.on_entity_selected(entity)
 
         # Displays (always call — may need to attach viewport_configs)
         if self.set_displays_data is not None:
@@ -170,6 +182,8 @@ class EditorStateIO:
                         camera_data = editor_metadata.get("entities_data")
         if camera_data is not None:
             result["camera"] = camera_data
+        if "debug_geometry" in editor_data:
+            result["debug_geometry"] = editor_data["debug_geometry"]
 
         # Selection
         selected = editor_data.get("selected_entity")

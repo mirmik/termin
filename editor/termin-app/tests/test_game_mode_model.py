@@ -797,6 +797,7 @@ def test_game_mode_model_supports_repeated_play_stop_cycles():
 
 def test_editor_scene_attachment_reuses_editor_render_target(monkeypatch):
     from termin.editor_core import editor_camera
+    from termin.render import DebugGeometryTypeRegistration, scene_render_mount
     import termin.render_framework._render_framework_native as render_framework_native
 
     EditorSceneAttachment = _load_source_module(
@@ -814,11 +815,17 @@ def test_editor_scene_attachment_reuses_editor_render_target(monkeypatch):
 
     monkeypatch.setattr(render_framework_native, "render_target_new", _new_render_target)
 
+    bootstrap_runtime()
+    debug_id = "tests.editor.game-mode-debug"
+    registration = DebugGeometryTypeRegistration(debug_id, "Play Probe", "Tests", False)
+    assert registration
     scene_manager = SceneManager()
     scene = scene_manager.create_scene(_authoring_key("Editor"), [])
     game_scene = scene_manager.create_scene(_runtime_key("Editor"), [])
     assert scene is not None
     assert game_scene is not None
+    scene_render_mount(scene).set_debug_geometry_enabled(debug_id, True)
+    assert not scene_render_mount(game_scene).debug_geometry_enabled(debug_id)
 
     rendering = _RenderingControllerForAttachment()
     pipeline = _Pipeline()
@@ -836,6 +843,7 @@ def test_editor_scene_attachment_reuses_editor_render_target(monkeypatch):
         attachment.attach(game_scene, transfer_camera_state=True)
 
         assert attachment.scene is game_scene
+        assert scene_render_mount(game_scene).debug_geometry_enabled(debug_id)
         assert attachment.viewport is not None
         assert attachment.viewport.render_target is first_rt
         assert len(render_targets) == 1

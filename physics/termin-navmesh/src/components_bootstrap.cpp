@@ -9,10 +9,13 @@
 #include <termin/navmesh/world_navmesh_link_component.hpp>
 #include <termin/navmesh/world_navmesh_seam_component.hpp>
 
+#include "navmesh_debug_geometry.hpp"
+
 namespace termin {
 
     void register_builtin_navmesh_component_types() {
         tc_pathfinding_world_extension_init();
+        (void)navmesh_debug_geometry_type();
         NavMeshKeeperComponent::register_type();
         DetourPathfindingWorldComponent::register_type();
         OffMeshLinkComponent::register_type();

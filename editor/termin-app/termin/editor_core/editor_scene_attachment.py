@@ -11,6 +11,12 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Callable
 
+from termin.editor_core.debug_geometry import (
+    legacy_debug_geometry,
+    restore_debug_geometry,
+    scene_debug_geometry_flags,
+)
+
 if TYPE_CHECKING:
     from termin.scene import TcScene as Scene
     from termin.render_components.camera import CameraComponent
@@ -127,10 +133,13 @@ class EditorSceneAttachment:
             transfer_camera_state: If True, transfer camera state from previous scene
                                    (ignores restore_state).
         """
-        # Save state from previous scene for potential transfer
+        # Preserve visibility when the editor view follows a runtime scene.
         old_camera_data = None
+        old_debug_geometry = {}
         if transfer_camera_state and self._camera_manager is not None:
             old_camera_data = self._camera_manager.get_camera_data()
+            if self._attached_scene is not None:
+                old_debug_geometry = scene_debug_geometry_flags(self._attached_scene)
 
         if self._attached_scene is not None:
             self.detach(save_state=True)
@@ -150,6 +159,7 @@ class EditorSceneAttachment:
         # cache, which in turn wins over legacy serialized scene metadata.
         if transfer_camera_state and old_camera_data is not None:
             self._camera_manager.set_camera_data(old_camera_data)
+            restore_debug_geometry(scene, old_debug_geometry)
         elif restore_state:
             cached_camera_data = self._camera_state_by_scene.get(
                 self._scene_identity(scene)
@@ -158,6 +168,7 @@ class EditorSceneAttachment:
                 self._camera_manager.set_camera_data(cached_camera_data)
             elif isinstance(legacy_camera_data, dict):
                 self._camera_manager.set_camera_data(legacy_camera_data)
+                restore_debug_geometry(scene, legacy_debug_geometry(legacy_camera_data))
 
         # Remove any existing viewports from this display
         self._remove_display_viewports()

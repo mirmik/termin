@@ -4,6 +4,7 @@ import json
 
 from termin.editor_core.editor_state_io import EditorStateIO
 from termin.editor_core.editor_scene_attachment import EditorSceneAttachment
+from termin.editor_core.debug_geometry import legacy_debug_geometry
 
 
 def test_extract_prefers_canonical_camera_over_legacy_scene_metadata(tmp_path) -> None:
@@ -48,6 +49,16 @@ def test_extract_migrates_legacy_camera_from_scene_metadata(tmp_path) -> None:
     )
 
     assert EditorStateIO.extract_from_file(str(path))["camera"] == legacy
+
+
+def test_migrate_legacy_colliders_and_navmesh_camera_fields() -> None:
+    fields = {
+        "type": "EditorCameraUIController",
+        "data": {"colliders_enabled": True, "navmesh_enabled": False, "ortho_enabled": True},
+    }
+    expected = {"physics.colliders": True, "navigation.navmesh": False}
+    assert legacy_debug_geometry({"editor_entities": {"camera": [fields]}}) == expected
+    assert legacy_debug_geometry({"editor_ui": [fields]}) == expected
 
 
 def test_collect_keeps_camera_only_in_canonical_editor_state() -> None:

@@ -1,10 +1,29 @@
 #include <termin/navmesh/off_mesh_link_component.hpp>
 
 #include <tc_inspect_cpp.hpp>
+#include <termin/tc_scene.hpp>
 
 #include <limits>
 
+#include "navmesh_debug_geometry.hpp"
+
 namespace termin {
+
+    OffMeshLinkComponent::CollectionMode
+    OffMeshLinkComponent::collection_mode(const tc_render_item_collect_context& context) const {
+        const bool snapshot = context.phase == TC_PHASE_NONE;
+        if ((snapshot || context.phase == TC_PHASE_EDITOR_DEBUG_TRANSPARENT) && enabled &&
+            navmesh_debug_geometry_visible(entity().scene().handle(), context.render_category_mask)) {
+            return CollectionMode::Debug;
+        }
+        // A phase-less snapshot item remains available to the ID pass when
+        // the coloured debug overlay is hidden.
+        if ((snapshot || context.phase == TC_PHASE_ID) &&
+            (context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) != 0) {
+            return CollectionMode::Picking;
+        }
+        return CollectionMode::None;
+    }
 
     void OffMeshLinkComponent::register_type() {
         auto descriptor = ComponentTypeDescriptorBuilder::native<OffMeshLinkComponent>(

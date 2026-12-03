@@ -19,9 +19,7 @@
 #include <utility>
 #include <vector>
 
-extern "C" {
-#include <render/tc_render_category_flags.h>
-}
+#include "navmesh_debug_geometry.hpp"
 
 namespace termin {
 
@@ -542,7 +540,7 @@ namespace termin {
         if (context.phase != TC_PHASE_NONE && context.phase != TC_PHASE_EDITOR_DEBUG) {
             return true;
         }
-        if ((context.render_category_mask & TC_RENDER_CATEGORY_NAVMESH) == 0) {
+        if (!navmesh_debug_geometry_visible(entity().scene().handle(), context.render_category_mask)) {
             return true;
         }
 
@@ -1270,9 +1268,9 @@ namespace termin {
 
         // Set data if mesh is new
         if (m->vertex_count == 0) {
+            m->draw_mode = TC_DRAW_LINES;
             tc_mesh_set_data(
                 m, vertices.data(), vertices.size(), &layout, indices.data(), indices.size(), "navmesh_debug_contours");
-            m->draw_mode = TC_DRAW_LINES;
         }
 
         _contours_mesh = TcMesh(h);

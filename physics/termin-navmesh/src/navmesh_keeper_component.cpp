@@ -6,11 +6,10 @@
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
 #include <termin/navmesh/navmesh_query_space.hpp>
 #include <termin/navmesh/tc_navmesh_handle.hpp>
+#include <termin/tc_scene.hpp>
 #include <utility>
 
-extern "C" {
-#include <render/tc_render_category_flags.h>
-}
+#include "navmesh_debug_geometry.hpp"
 
 namespace termin {
 
@@ -95,8 +94,8 @@ namespace termin {
         return TC_PHASE_EDITOR_DEBUG;
     }
 
-    void NavMeshKeeperComponent::prepare_render(const RenderPrepareContext&) {
-        if (ensure_debug_mesh_loaded()) {
+    void NavMeshKeeperComponent::prepare_render(const RenderPrepareContext& context) {
+        if (navmesh_debug_geometry_enabled(context.scene()) && ensure_debug_mesh_loaded()) {
             get_or_create_navmesh_debug_material(_navmesh_debug_material);
         }
     }
@@ -106,7 +105,7 @@ namespace termin {
         if (context.phase != TC_PHASE_NONE && context.phase != TC_PHASE_EDITOR_DEBUG) {
             return true;
         }
-        if ((context.render_category_mask & TC_RENDER_CATEGORY_NAVMESH) == 0) {
+        if (!navmesh_debug_geometry_visible(entity().scene().handle(), context.render_category_mask)) {
             return true;
         }
         if (_loaded_navmesh_uuid != navmesh_uuid || !_navmesh_debug_mesh.is_valid()) {
@@ -149,7 +148,8 @@ namespace termin {
         }
         // Preserve lazy collection for standalone callers outside the scene lifecycle.
         if ((context.phase == TC_PHASE_NONE || context.phase == TC_PHASE_EDITOR_DEBUG) &&
-            (context.render_category_mask & TC_RENDER_CATEGORY_NAVMESH) != 0 && ensure_debug_mesh_loaded()) {
+            navmesh_debug_geometry_visible(entity().scene().handle(), context.render_category_mask) &&
+            ensure_debug_mesh_loaded()) {
             get_or_create_navmesh_debug_material(_navmesh_debug_material);
         }
         Mat44f model;

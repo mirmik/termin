@@ -1,6 +1,7 @@
 import pytest
 
 from termin.bootstrap import bootstrap_player, shutdown_player
+from termin.editor_core.editor_state_io import EditorStateIO
 from termin.editor_core.scene_settings_model import (
     SKYBOX_TYPES,
     EntityClassificationController,
@@ -201,3 +202,23 @@ def test_scene_properties_controller_discovers_and_toggles_debug_geometry(scene)
     )
     assert toggled.enabled is False
     assert changed == [True]
+
+
+def test_debug_geometry_visibility_round_trips_as_editor_scene_state(scene, tmp_path):
+    import json
+
+    stable_id = "tests.scene-settings.saved-debug"
+    registration = DebugGeometryTypeRegistration(stable_id, "Saved Probe", "Tests", False)
+    assert registration
+    settings = ScenePropertiesController(scene)
+    state_io = EditorStateIO(None)
+    state_io.get_scene = lambda: scene
+    settings.set_debug_geometry_enabled(stable_id, True)
+
+    editor_data = state_io.collect()
+    assert editor_data["debug_geometry"][stable_id] is True
+    path = tmp_path / "debug.scene"
+    path.write_text(json.dumps({"editor": editor_data}), encoding="utf-8")
+    settings.set_debug_geometry_enabled(stable_id, False)
+    state_io.apply(EditorStateIO.extract_from_file(str(path)))
+    assert next(item.enabled for item in settings.load().debug_geometry if item.stable_id == stable_id)
