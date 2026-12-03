@@ -1,13 +1,15 @@
 #include <termin/physics_fem/components.hpp>
 
+#include <termin/robotics/articulation3d.hpp>
+
 #include <algorithm>
 #include <cmath>
-#include <limits>
 
 #include <components/kinematic_unit_component.hpp>
 
 namespace termin {
     FEMPhysicsTelemetry FEMPhysicsWorldComponent::telemetry() const noexcept {
+        const auto contacts = backend_ ? backend_->contact_summary() : physics_world::ContactSummary{};
         return {
             .initialized = initialized_,
             .simulated_time = simulated_time_,
@@ -56,114 +58,19 @@ namespace termin {
                     }
                     return result;
                 }(),
-            .contact_count = contacts_ != nullptr ? contacts_->contacts().size() : 0,
-            .active_contact_count =
-                [this]() {
-                    std::size_t result = 0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result += state.active ? 1U : 0U;
-                        }
-                    }
-                    return result;
-                }(),
-            .sliding_contact_count =
-                [this]() {
-                    std::size_t result = 0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result += state.sliding ? 1U : 0U;
-                        }
-                    }
-                    return result;
-                }(),
-            .cached_contact_count = contacts_ != nullptr ? contacts_->cached_contact_count() : 0,
-            .warm_started_contact_count = contacts_ != nullptr ? contacts_->warm_started_contact_count() : 0,
-            .minimum_contact_gap =
-                [this]() {
-                    if (contacts_ == nullptr || contacts_->states().empty()) {
-                        return 0.0;
-                    }
-                    double result = std::numeric_limits<double>::infinity();
-                    for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                        result = std::min(result, state.signed_gap);
-                    }
-                    return result;
-                }(),
-            .normal_impulse_sum =
-                [this]() {
-                    double result = 0.0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result += std::max(state.normal_impulse, 0.0);
-                        }
-                    }
-                    return result;
-                }(),
-            .normal_reaction_sum =
-                [this]() {
-                    double result = 0.0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result += std::max(state.normal_reaction, 0.0);
-                        }
-                    }
-                    return result;
-                }(),
-            .normal_reaction_linf =
-                [this]() {
-                    double result = 0.0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result = std::max(result, std::abs(state.normal_reaction));
-                        }
-                    }
-                    return result;
-                }(),
-            .tangent_impulse_sum =
-                [this]() {
-                    double result = 0.0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result += state.tangent_impulse_world.norm();
-                        }
-                    }
-                    return result;
-                }(),
-            .tangent_speed_linf =
-                [this]() {
-                    double result = 0.0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result = std::max(result, state.tangent_velocity_world.norm());
-                        }
-                    }
-                    return result;
-                }(),
-            .friction_capacity_sum =
-                [this]() {
-                    double result = 0.0;
-                    if (contacts_ != nullptr) {
-                        const auto& contacts = contacts_->contacts();
-                        const auto& states = contacts_->states();
-                        const std::size_t count = std::min(contacts.size(), states.size());
-                        for (std::size_t index = 0; index < count; ++index) {
-                            result +=
-                                contacts[index].friction_coefficient * std::max(states[index].normal_impulse, 0.0);
-                        }
-                    }
-                    return result;
-                }(),
-            .friction_work =
-                [this]() {
-                    double result = 0.0;
-                    if (contacts_ != nullptr) {
-                        for (const physics_qopt::ContactState3D& state : contacts_->states()) {
-                            result += state.friction_work;
-                        }
-                    }
-                    return result;
-                }(),
+            .contact_count = contacts.count,
+            .active_contact_count = contacts.active_count,
+            .sliding_contact_count = contacts.sliding_count,
+            .cached_contact_count = contacts.cached_count,
+            .warm_started_contact_count = contacts.warm_started_count,
+            .minimum_contact_gap = contacts.minimum_gap,
+            .normal_impulse_sum = contacts.normal_impulse_sum,
+            .normal_reaction_sum = contacts.normal_reaction_sum,
+            .normal_reaction_linf = contacts.normal_reaction_linf,
+            .tangent_impulse_sum = contacts.tangent_impulse_sum,
+            .tangent_speed_linf = contacts.tangent_speed_linf,
+            .friction_capacity_sum = contacts.friction_capacity_sum,
+            .friction_work = contacts.friction_work,
             .motor_effort_linf =
                 [this]() {
                     double result = 0.0;
@@ -179,46 +86,48 @@ namespace termin {
                     }
                     return result;
                 }(),
-            .motor_power =
-                [this]() {
-                    double result = 0.0;
-                    for (const FEMArticulationComponent* articulation : articulations_) {
-                        if (articulation == nullptr) {
-                            continue;
-                        }
-                        for (const FEMArticulationMotorComponent* motor : articulation->motors_) {
-                            if (motor != nullptr) {
-                                const double power = motor->power();
-                                if (std::isfinite(power)) {
-                                    result += power;
-                                }
-                            }
-                        }
-                    }
-                    return result;
-                }(),
+            .motor_power = motor_power(),
             .motor_work = motor_work_,
             .initial_total_energy = initial_total_energy_,
             .total_energy = total_energy(),
         };
     }
+
+    double FEMPhysicsWorldComponent::motor_power() const noexcept {
+        double result = 0.0;
+        for (const FEMArticulationComponent* articulation : articulations_) {
+            if (articulation == nullptr) {
+                continue;
+            }
+            for (const FEMArticulationMotorComponent* motor : articulation->motors_) {
+                if (motor != nullptr) {
+                    const double power = motor->power();
+                    if (std::isfinite(power)) {
+                        result += power;
+                    }
+                }
+            }
+        }
+        return result;
+    }
+
     double FEMPhysicsWorldComponent::total_energy() const noexcept {
         double result = 0.0;
         for (const FEMRigidBodyComponent* body : bodies_) {
-            if (body != nullptr && body->body_ != nullptr) {
-                result += body->body_->total_energy();
+            if (body != nullptr && body->body_) {
+                result += backend_->body_energy(body->body_);
             }
         }
         for (const FEMArticulationComponent* articulation : articulations_) {
-            if (articulation != nullptr && articulation->dynamics_ != nullptr) {
-                result += articulation->dynamics_->total_energy();
+            if (articulation != nullptr && articulation->backend_articulation_) {
+                result += articulation->total_energy();
             }
         }
         return result;
     }
 
     bool FEMPhysicsWorldComponent::runtime_topology_enabled() const noexcept {
-        if (scope != active_scope_ || scope_has_dynamic_ancestor()) {
+        if (backend_id != active_backend_id_ || scope != active_scope_ || scope_has_dynamic_ancestor()) {
             return false;
         }
         for (const FEMRigidBodyComponent* body : bodies_) {
@@ -262,10 +171,9 @@ namespace termin {
 
     void FEMPhysicsWorldComponent::invalidate_simulation() noexcept {
         initialized_ = false;
-        // Contributions borrow each other and scene-owned articulation data.
-        // Destroy the complete solver while every component link is still
-        // valid, then clear the non-owning links on those components.
-        system_ = physics_qopt::Multibody3DSystem();
+        // The backend borrows compiled articulation data. Destroy it before
+        // invalidating the scene bindings and releasing their data.
+        backend_.reset();
         clear_runtime_links();
     }
 
@@ -275,7 +183,6 @@ namespace termin {
         initial_total_energy_ = 0.0;
         successful_steps_ = 0;
         motor_work_ = 0.0;
-        contacts_ = nullptr;
         warned_contact_colliders_.clear();
     }
 
@@ -283,9 +190,9 @@ namespace termin {
         for (FEMRigidBodyComponent* body : bodies_) {
             if (body != nullptr && body->world_ == this) {
                 body->world_ = nullptr;
-                body->body_ = nullptr;
-                body->force_ = nullptr;
+                body->body_ = {};
                 body->articulation_ = nullptr;
+                body->backend_articulation_ = {};
                 body->articulation_unit_index_ = robotics::articulation_root_frame;
                 body->articulation_base_ = false;
             }
@@ -293,16 +200,14 @@ namespace termin {
         for (FEMFixedJointComponent* joint : fixed_joints_) {
             if (joint != nullptr && joint->world_ == this) {
                 joint->world_ = nullptr;
-                joint->joint_ = nullptr;
-                joint->body_ = nullptr;
+                joint->body_ = {};
             }
         }
         for (FEMRevoluteJointComponent* joint : revolute_joints_) {
             if (joint != nullptr && joint->world_ == this) {
                 joint->world_ = nullptr;
-                joint->joint_ = nullptr;
-                joint->body_a_ = nullptr;
-                joint->body_b_ = nullptr;
+                joint->body_a_ = {};
+                joint->body_b_ = {};
             }
         }
         for (FEMArticulationComponent* articulation : articulations_) {
@@ -311,9 +216,9 @@ namespace termin {
             }
             if (articulation->base_body_ != nullptr && articulation->base_body_->world_ == this) {
                 articulation->base_body_->world_ = nullptr;
-                articulation->base_body_->body_ = nullptr;
-                articulation->base_body_->force_ = nullptr;
+                articulation->base_body_->body_ = {};
                 articulation->base_body_->articulation_ = nullptr;
+                articulation->base_body_->backend_articulation_ = {};
                 articulation->base_body_->articulation_unit_index_ = robotics::articulation_root_frame;
                 articulation->base_body_->articulation_base_ = false;
             }
@@ -321,9 +226,9 @@ namespace termin {
             for (FEMRigidBodyComponent* body : articulation->bodies_) {
                 if (body != nullptr && body->world_ == this) {
                     body->world_ = nullptr;
-                    body->body_ = nullptr;
-                    body->force_ = nullptr;
+                    body->body_ = {};
                     body->articulation_ = nullptr;
+                    body->backend_articulation_ = {};
                     body->articulation_unit_index_ = robotics::articulation_root_frame;
                     body->articulation_base_ = false;
                 }
@@ -335,7 +240,7 @@ namespace termin {
                 if (motor != nullptr && motor->world_ == this) {
                     motor->world_ = nullptr;
                     motor->articulation_ = nullptr;
-                    motor->motor_ = nullptr;
+                    motor->backend_articulation_ = {};
                 }
             }
             articulation->motors_.clear();
@@ -352,8 +257,7 @@ namespace termin {
                 }
             }
             articulation->servos_.clear();
-            articulation->motor_ = nullptr;
-            articulation->dynamics_ = nullptr;
+            articulation->backend_articulation_ = {};
             articulation->articulation_ = nullptr;
             articulation->articulation_owner_ = nullptr;
             articulation->world_ = nullptr;
@@ -362,11 +266,11 @@ namespace termin {
         fixed_joints_.clear();
         revolute_joints_.clear();
         articulations_.clear();
+        active_backend_id_.clear();
         subtree_world_roots_.clear();
         has_scene_world_ = false;
         initial_model_.reset();
         initial_model_diagnostic_.clear();
-        contacts_ = nullptr;
         warned_contact_colliders_.clear();
     }
 

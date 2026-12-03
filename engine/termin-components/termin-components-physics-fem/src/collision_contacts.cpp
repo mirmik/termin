@@ -12,6 +12,7 @@
 #include <tcbase/tc_log.hpp>
 #include <termin/collision/collision_world.hpp>
 #include <termin/tc_scene.hpp>
+#include <termin/robotics/articulation3d.hpp>
 
 namespace termin {
     namespace {
@@ -38,13 +39,15 @@ namespace termin {
             // Scene-local entity identity keeps contact row ordering stable
             // across allocator layouts while remaining persistent per entity.
             std::uint64_t stable_id = 0;
-            physics_qopt::RigidBody3DContribution* body = nullptr;
-            physics_qopt::Articulation3DDynamicsContribution* articulation = nullptr;
+            physics_world::BodyId body;
+            physics_world::ArticulationId articulation;
+            const robotics::Articulation3D* kinematics = nullptr;
             std::size_t unit_index = 0;
         };
 
         struct ArticulationBinding {
-            physics_qopt::Articulation3DDynamicsContribution* articulation = nullptr;
+            physics_world::ArticulationId articulation;
+            const robotics::Articulation3D* kinematics = nullptr;
             std::size_t unit_index = 0;
             bool base = false;
         };
@@ -98,8 +101,8 @@ namespace termin {
                 contacts.push_back({
                     .key = contact_key(a, b, point.features, point_index, patch_group_key),
                     .group_key = patch_group_key,
-                    .endpoint_a = make_endpoint(a, point.point_on_a_world),
-                    .endpoint_b = make_endpoint(b, point.point_on_b_world),
+                    .point_a = make_point(a, point.point_on_a_world),
+                    .point_b = make_point(b, point.point_on_b_world),
                     .normal_from_a_to_b_world = patch.normal_world,
                     .signed_gap = point.signed_gap,
                     .friction_coefficient = friction_coefficient,
@@ -110,9 +113,8 @@ namespace termin {
         std::unordered_map<FEMRigidBodyComponent*, ArticulationBinding> articulation_bindings;
         std::unordered_map<KinematicUnitComponent*, ArticulationBinding> shared_unit_bindings;
         EndpointMap endpoint_owners;
-        std::vector<std::pair<physics_qopt::RigidBody3DContribution*, physics_qopt::RigidBody3DContribution*>>
-            connected_maximal_body_pairs;
-        std::vector<physics_qopt::Contact3D> contacts;
+        std::vector<std::pair<physics_world::BodyId, physics_world::BodyId>> connected_maximal_body_pairs;
+        std::vector<physics_world::Contact> contacts;
         std::vector<std::uint64_t> live_groups;
 
     private:
@@ -138,11 +140,11 @@ namespace termin {
             const bool b_belongs_to_articulation =
                 b.kind == EndpointKind::ArticulationBase || b.kind == EndpointKind::ArticulationUnit;
             if (allow_adjacent_unit_collision || !a_belongs_to_articulation || !b_belongs_to_articulation ||
-                a.articulation != b.articulation || a.articulation == nullptr) {
+                a.articulation != b.articulation || !a.articulation) {
                 return false;
             }
 
-            const auto& links = a.articulation->units();
+            const auto& links = a.kinematics->units();
             if (a.kind == EndpointKind::ArticulationBase || b.kind == EndpointKind::ArticulationBase) {
                 const EndpointOwner& link = a.kind == EndpointKind::ArticulationUnit ? a : b;
                 return link.kind == EndpointKind::ArticulationUnit && link.unit_index < links.size() &&
@@ -166,28 +168,15 @@ namespace termin {
                 });
         }
 
-        [[nodiscard]] static physics_qopt::ContactEndpoint3D make_endpoint(const EndpointOwner& endpoint,
-                                                                           const Vec3& point_world) {
-            switch (endpoint.kind) {
-            case EndpointKind::Static:
-                return physics_qopt::ContactEndpoint3D::static_world(point_world);
-            case EndpointKind::RigidBody:
-                return physics_qopt::ContactEndpoint3D::rigid_body(
-                    *endpoint.body, endpoint.body->state().pose.inverse_transform_point(point_world));
-            case EndpointKind::ArticulationBase:
-                return physics_qopt::ContactEndpoint3D::articulation_base(
-                    *endpoint.articulation,
-                    endpoint.articulation->floating_base()->pose_world.inverse_transform_point(point_world));
-            case EndpointKind::ArticulationUnit:
-                return physics_qopt::ContactEndpoint3D::articulation_unit(
-                    *endpoint.articulation,
-                    endpoint.unit_index,
-                    endpoint.articulation->unit_poses_world()[endpoint.unit_index].inverse_transform_point(
-                        point_world));
-            case EndpointKind::Ignored:
-                return physics_qopt::ContactEndpoint3D{};
-            }
-            return physics_qopt::ContactEndpoint3D{};
+        [[nodiscard]] static physics_world::ContactPoint make_point(const EndpointOwner& endpoint,
+                                                                    const Vec3& point_world) {
+            return {
+                .body = endpoint.body,
+                .articulation = endpoint.articulation,
+                .unit = endpoint.kind == EndpointKind::ArticulationUnit
+                            ? endpoint.unit_index : robotics::articulation_root_frame,
+                .position_world = point_world,
+            };
         }
 
         [[nodiscard]] static std::uint64_t group_key(const EndpointOwner& a, const EndpointOwner& b) {
@@ -238,13 +227,14 @@ namespace termin {
 
     bool FEMPhysicsWorldComponent::collect_contact_endpoints(const TcSceneRef& scene, ContactRefreshState& state) {
         for (FEMArticulationComponent* articulation : articulations_) {
-            if (articulation == nullptr || articulation->dynamics_ == nullptr) {
+            if (articulation == nullptr || !articulation->backend_articulation_) {
                 continue;
             }
             if (articulation->base_body_ != nullptr && !state.articulation_bindings
                                                             .emplace(articulation->base_body_,
                                                                      ContactRefreshState::ArticulationBinding{
-                                                                         .articulation = articulation->dynamics_,
+                                                                         .articulation = articulation->backend_articulation_,
+                                                                         .kinematics = articulation->articulation_,
                                                                          .base = true,
                                                                      })
                                                             .second) {
@@ -260,7 +250,8 @@ namespace termin {
                 if (!state.articulation_bindings
                          .emplace(body,
                                   ContactRefreshState::ArticulationBinding{
-                                      .articulation = articulation->dynamics_,
+                                      .articulation = articulation->backend_articulation_,
+                                      .kinematics = articulation->articulation_,
                                       .unit_index = unit_index,
                                   })
                          .second) {
@@ -272,7 +263,7 @@ namespace termin {
             if (articulation->articulation_owner_ == nullptr) {
                 continue;
             }
-            if (articulation->joint_entities_.size() != articulation->dynamics_->units().size()) {
+            if (articulation->joint_entities_.size() != articulation->articulation_->units().size()) {
                 tc::Log::error("[FEMPhysicsWorldComponent] shared articulation contact "
                                "binding size mismatch");
                 return false;
@@ -284,7 +275,8 @@ namespace termin {
                 if (unit == nullptr || !state.shared_unit_bindings
                                             .emplace(unit,
                                                      ContactRefreshState::ArticulationBinding{
-                                                         .articulation = articulation->dynamics_,
+                                                         .articulation = articulation->backend_articulation_,
+                                                         .kinematics = articulation->articulation_,
                                                          .unit_index = unit_index,
                                                      })
                                             .second) {
@@ -340,7 +332,7 @@ namespace termin {
                 }
 
                 const auto articulation_binding = state.articulation_bindings.find(body);
-                const bool owns_maximal_body = body->body_ != nullptr;
+                const bool owns_maximal_body = static_cast<bool>(body->body_);
                 const bool owns_articulation_unit = articulation_binding != state.articulation_bindings.end();
                 if (owns_maximal_body == owns_articulation_unit) {
                     warn_contact_collider_once(collider,
@@ -358,6 +350,7 @@ namespace termin {
                                              ? ContactRefreshState::EndpointKind::ArticulationBase
                                              : ContactRefreshState::EndpointKind::ArticulationUnit;
                     body_endpoint.articulation = articulation_binding->second.articulation;
+                    body_endpoint.kinematics = articulation_binding->second.kinematics;
                     body_endpoint.unit_index = articulation_binding->second.unit_index;
                 }
                 has_body_endpoint = true;
@@ -370,6 +363,7 @@ namespace termin {
                 if (unit_binding != state.shared_unit_bindings.end()) {
                     unit_endpoint.kind = ContactRefreshState::EndpointKind::ArticulationUnit;
                     unit_endpoint.articulation = unit_binding->second.articulation;
+                    unit_endpoint.kinematics = unit_binding->second.kinematics;
                     unit_endpoint.unit_index = unit_binding->second.unit_index;
                     has_unit_endpoint = true;
                 } else if (!has_body_endpoint) {
@@ -409,15 +403,10 @@ namespace termin {
     }
 
     bool FEMPhysicsWorldComponent::refresh_contacts() {
-        if (contacts_ == nullptr) {
-            tc::Log::error("[FEMPhysicsWorldComponent] contact contribution is missing");
-            return false;
-        }
-
         const TcSceneRef scene = entity().scene();
         collision::CollisionWorld* collision_world = collision::CollisionWorld::from_scene(scene.handle());
         if (collision_world == nullptr) {
-            return contacts_->set_contacts({}) == physics_qopt::Contact3DDiagnostic::None;
+            return backend_->set_contacts({}, {});
         }
 
         ContactRefreshState state{adjacent_unit_collision_enabled, contact_friction_coefficient};
@@ -441,15 +430,7 @@ namespace termin {
             state.append_contacts(patch, owner_a->second, owner_b->second);
         }
 
-        const physics_qopt::Contact3DDiagnostic diagnostic =
-            contacts_->set_contacts(std::move(state.contacts), std::move(state.live_groups));
-        if (diagnostic != physics_qopt::Contact3DDiagnostic::None) {
-            tc::Log::error("[FEMPhysicsWorldComponent] scene contact conversion failed: "
-                           "%s",
-                           physics_qopt::contact3d_diagnostic_name(diagnostic).data());
-            return false;
-        }
-        return true;
+        return backend_->set_contacts(state.contacts, std::move(state.live_groups));
     }
 
 } // namespace termin

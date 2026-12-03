@@ -48,6 +48,8 @@
         "termin-physics",
         "termin-physics-fem",
         "termin-physics-qopt",
+        "termin-physics-world",
+        "termin-physics-world-qopt",
         "termin-robotics",
         "termin-navmesh"
       ]

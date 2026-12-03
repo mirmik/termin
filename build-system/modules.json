@@ -93,6 +93,16 @@
       ]
     },
     {
+      "id": "termin-physics-world",
+      "path": "physics/termin-physics-world",
+      "kinds": ["cmake"]
+    },
+    {
+      "id": "termin-physics-world-qopt",
+      "path": "physics/termin-physics-world-qopt",
+      "kinds": ["cmake"]
+    },
+    {
       "id": "termin-physics-qopt",
       "path": "physics/termin-physics-qopt",
       "kinds": [

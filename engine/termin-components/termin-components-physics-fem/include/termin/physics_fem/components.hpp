@@ -10,15 +10,15 @@
 
 #include <termin/entity/component.hpp>
 #include <termin/physics_fem/world_model.hpp>
-#include <termin/physics_qopt/articulation3d_motor.hpp>
-#include <termin/physics_qopt/contact3d.hpp>
-#include <termin/physics_qopt/multibody3d.hpp>
+#include <termin/physics_world/backend.hpp>
 #include <termin/render/render_lifecycle.hpp>
-#include <termin/robotics/articulation3d.hpp>
-#include <termin/robotics/inverse_dynamics_control.hpp>
 
 extern "C" {
 #include <tc_types.h>
+}
+
+namespace termin::robotics {
+    struct InverseDynamicsControlResult3D;
 }
 
 namespace termin {
@@ -78,7 +78,7 @@ namespace termin {
         int base_mode = static_cast<int>(FEMArticulationBaseMode::Fixed);
 
         FEMArticulationComponent();
-        ~FEMArticulationComponent() override = default;
+        ~FEMArticulationComponent() override;
 
         static void register_type();
         void on_destroy() override;
@@ -103,13 +103,12 @@ namespace termin {
         std::shared_ptr<robotics::Articulation3D> shared_articulation_;
         std::unique_ptr<robotics::Articulation3D> legacy_articulation_;
         robotics::Articulation3D* articulation_ = nullptr;
-        physics_qopt::Articulation3DDynamicsContribution* dynamics_ = nullptr;
+        physics_world::ArticulationId backend_articulation_;
         FEMPhysicsWorldComponent* world_ = nullptr;
         FEMRigidBodyComponent* base_body_ = nullptr;
         std::vector<FEMRigidBodyComponent*> bodies_;
         std::vector<Entity> joint_entities_;
         std::vector<double> joint_coordinate_scales_;
-        physics_qopt::ArticulationMotorContribution* motor_ = nullptr;
         std::vector<FEMArticulationMotorComponent*> motors_;
         std::vector<FEMJointServoComponent*> servos_;
     };
@@ -135,9 +134,10 @@ namespace termin {
 
     private:
         friend class FEMPhysicsWorldComponent;
+        friend class FEMArticulationComponent;
         FEMPhysicsWorldComponent* world_ = nullptr;
-        physics_qopt::Articulation3DDynamicsContribution* articulation_ = nullptr;
-        physics_qopt::ArticulationMotorContribution* motor_ = nullptr;
+        robotics::Articulation3D* articulation_ = nullptr;
+        physics_world::ArticulationId backend_articulation_;
         std::size_t dof_index_ = 0;
         std::size_t joint_index_ = 0;
         std::size_t channel_index_ = 0;
@@ -193,7 +193,7 @@ namespace termin {
         FEMPhysicsWorldComponent* world_ = nullptr;
         Entity joint_entity_;
         FEMArticulationMotorComponent* motor_component_ = nullptr;
-        physics_qopt::Articulation3DDynamicsContribution* articulation_ = nullptr;
+        robotics::Articulation3D* articulation_ = nullptr;
         std::size_t dof_index_ = 0;
         double coordinate_scale_ = 1.0;
         double position_effort_ = 0.0;
@@ -222,9 +222,9 @@ namespace termin {
 
     private:
         friend class FEMPhysicsWorldComponent;
-        physics_qopt::RigidBody3DContribution* body_ = nullptr;
-        physics_qopt::ForceOnBody3DContribution* force_ = nullptr;
-        physics_qopt::Articulation3DDynamicsContribution* articulation_ = nullptr;
+        physics_world::BodyId body_;
+        robotics::Articulation3D* articulation_ = nullptr;
+        physics_world::ArticulationId backend_articulation_;
         std::size_t articulation_unit_index_ = robotics::articulation_root_frame;
         bool articulation_base_ = false;
         FEMPhysicsWorldComponent* world_ = nullptr;
@@ -246,8 +246,7 @@ namespace termin {
 
     private:
         friend class FEMPhysicsWorldComponent;
-        physics_qopt::FixedRevoluteJoint3DContribution* joint_ = nullptr;
-        physics_qopt::RigidBody3DContribution* body_ = nullptr;
+        physics_world::BodyId body_;
         FEMPhysicsWorldComponent* world_ = nullptr;
     };
 
@@ -269,14 +268,16 @@ namespace termin {
 
     private:
         friend class FEMPhysicsWorldComponent;
-        physics_qopt::RevoluteJoint3DContribution* joint_ = nullptr;
-        physics_qopt::RigidBody3DContribution* body_a_ = nullptr;
-        physics_qopt::RigidBody3DContribution* body_b_ = nullptr;
+        physics_world::BodyId body_a_;
+        physics_world::BodyId body_b_;
         FEMPhysicsWorldComponent* world_ = nullptr;
     };
 
     class ENTITY_API FEMPhysicsWorldComponent final : public CxxComponent {
     public:
+        static constexpr std::string_view default_backend_id = "termin.qopt";
+
+        std::string backend_id{default_backend_id};
         int scope = static_cast<int>(FEMPhysicsWorldScope::Scene);
         tc_vec3 gravity = {0.0, 0.0, -9.81};
         // Default remains frictionless for scene compatibility. This is the
@@ -318,7 +319,8 @@ namespace termin {
         friend class FEMRigidBodyComponent;
         friend class FEMFixedJointComponent;
         friend class FEMRevoluteJointComponent;
-        physics_qopt::Multibody3DSystem system_;
+        std::unique_ptr<physics_world::WorldBackend> backend_;
+        std::string active_backend_id_;
         std::vector<FEMRigidBodyComponent*> bodies_;
         std::vector<FEMFixedJointComponent*> fixed_joints_;
         std::vector<FEMRevoluteJointComponent*> revolute_joints_;
@@ -328,7 +330,6 @@ namespace termin {
         bool has_scene_world_ = false;
         std::optional<FEMWorldModel> initial_model_;
         std::string initial_model_diagnostic_;
-        physics_qopt::ContactSet3DContribution* contacts_ = nullptr;
         std::vector<const void*> warned_contact_colliders_;
         double simulated_time_ = 0.0;
         double initial_total_energy_ = 0.0;
@@ -337,6 +338,7 @@ namespace termin {
         bool initialized_ = false;
 
         bool rebuild_simulation();
+        bool configure_backend();
         bool configure_world_scope(const std::vector<Entity>& entities);
         [[nodiscard]] bool owns_entity(Entity candidate) const noexcept;
         [[nodiscard]] bool scope_has_dynamic_ancestor() const noexcept;
@@ -357,6 +359,7 @@ namespace termin {
         bool refresh_contacts();
         void step_simulation(double dt);
         [[nodiscard]] double total_energy() const noexcept;
+        [[nodiscard]] double motor_power() const noexcept;
         [[nodiscard]] bool runtime_topology_enabled() const noexcept;
         void invalidate_simulation() noexcept;
         void shutdown_simulation() noexcept;

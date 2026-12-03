@@ -2,6 +2,7 @@
 #include <termin/physics_fem/components.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -14,7 +15,12 @@
 #include <tcbase/tc_log.hpp>
 #include <termin/entity/component_registry.hpp>
 #include <termin/geom/general_transform3.hpp>
-#include <termin/physics_qopt/robotics_control.hpp>
+#include <termin/robotics/articulation3d.hpp>
+#include <termin/robotics/inverse_dynamics_control.hpp>
+
+#if TERMIN_ENABLE_QOPT_WORLD
+#include <termin/physics_world_qopt/register.hpp>
+#endif
 #include <termin/render/debug_geometry.hpp>
 #include <termin/tc_scene.hpp>
 
@@ -99,6 +105,8 @@ namespace termin {
     FEMArticulationComponent::FEMArticulationComponent()
         : CxxComponent("FEMArticulationComponent") {}
 
+    FEMArticulationComponent::~FEMArticulationComponent() = default;
+
     void FEMArticulationComponent::register_type() {
         auto descriptor = ComponentTypeDescriptorBuilder::native<FEMArticulationComponent>(
             "FEMArticulationComponent", module_owner, "Component");
@@ -132,7 +140,7 @@ namespace termin {
     }
 
     bool FEMArticulationComponent::initialized() const noexcept {
-        return articulation_ != nullptr && dynamics_ != nullptr;
+        return articulation_ != nullptr && static_cast<bool>(backend_articulation_);
     }
 
     std::size_t FEMArticulationComponent::unit_count() const noexcept {
@@ -140,7 +148,8 @@ namespace termin {
     }
 
     double FEMArticulationComponent::total_energy() const noexcept {
-        return dynamics_ != nullptr ? dynamics_->total_energy() : std::numeric_limits<double>::quiet_NaN();
+        return initialized() ? world_->backend_->articulation_energy(backend_articulation_)
+                             : std::numeric_limits<double>::quiet_NaN();
     }
 
     robotics::Articulation3D* FEMArticulationComponent::articulation() noexcept {
@@ -152,53 +161,45 @@ namespace termin {
     }
 
     Vec3 FEMArticulationComponent::gravity_world() const noexcept {
-        return dynamics_ != nullptr ? dynamics_->gravity_world() : Vec3::zero();
+        return initialized() ? world_->backend_->articulation_gravity(backend_articulation_) : Vec3::zero();
     }
 
     std::vector<std::size_t> FEMArticulationComponent::actuator_dof_indices() const {
         std::vector<std::size_t> result;
-        if (motor_ == nullptr) {
-            return result;
-        }
-        result.reserve(motor_->channel_count());
-        for (const physics_qopt::ArticulationMotorChannel& channel : motor_->channels()) {
-            result.push_back(channel.dof_index);
+        result.reserve(motors_.size());
+        for (const auto* motor : motors_) {
+            result.push_back(motor->dof_index_);
         }
         return result;
     }
 
     std::vector<double> FEMArticulationComponent::actuator_effort_limits() const {
         std::vector<double> result;
-        if (motor_ == nullptr) {
-            return result;
-        }
-        result.reserve(motor_->channel_count());
-        for (const physics_qopt::ArticulationMotorChannel& channel : motor_->channels()) {
-            result.push_back(channel.effort_limit);
+        result.reserve(motors_.size());
+        for (const auto* motor : motors_) {
+            result.push_back(world_->backend_->actuator_state(backend_articulation_, motor->channel_index_).effort_limit);
         }
         return result;
     }
 
     bool FEMArticulationComponent::apply_inverse_dynamics_control(
         const robotics::InverseDynamicsControlResult3D& control) noexcept {
-        if (motor_ == nullptr || motor_->channel_count() != motors_.size() ||
+        if (motors_.empty() || !control.ok() || control.actuator_dofs.size() != motors_.size() ||
             control.actuator_effort.size() != motors_.size()) {
-            tc::Log::error("[FEMArticulationComponent] rejected inverse-dynamics "
-                           "motor commands");
+            tc::Log::error("[FEMArticulationComponent] rejected inverse-dynamics motor commands");
             return false;
         }
         for (std::size_t index = 0; index < motors_.size(); ++index) {
-            FEMArticulationMotorComponent* motor = motors_[index];
-            if (motor == nullptr || !std::isfinite(control.actuator_effort[index])) {
-                tc::Log::error("[FEMArticulationComponent] invalid actuator binding");
+            const auto* motor = motors_[index];
+            if (motor->dof_index_ != control.actuator_dofs[index] || !std::isfinite(control.actuator_effort[index])) {
+                tc::Log::error("[FEMArticulationComponent] invalid inverse-dynamics actuator binding or effort");
                 return false;
             }
         }
-        if (physics_qopt::apply_inverse_dynamics_motor_commands(*motor_, control) !=
-            physics_qopt::RoboticsControlAdapterDiagnostic3D::None) {
-            tc::Log::error("[FEMArticulationComponent] rejected inverse-dynamics "
-                           "motor commands");
-            return false;
+        for (std::size_t index = 0; index < motors_.size(); ++index) {
+            if (!world_->backend_->set_actuator_command(backend_articulation_, index, control.actuator_effort[index])) {
+                return false;
+            }
         }
         for (std::size_t index = 0; index < motors_.size(); ++index) {
             motors_[index]->commanded_effort = control.actuator_effort[index];
@@ -248,11 +249,12 @@ namespace termin {
     }
 
     bool FEMArticulationMotorComponent::initialized() const noexcept {
-        return world_ != nullptr && articulation_ != nullptr && motor_ != nullptr;
+        return world_ != nullptr && articulation_ != nullptr && static_cast<bool>(backend_articulation_);
     }
 
     double FEMArticulationMotorComponent::applied_effort() const noexcept {
-        return initialized() ? motor_->applied_effort(channel_index_) : std::numeric_limits<double>::quiet_NaN();
+        return initialized() ? world_->backend_->actuator_state(backend_articulation_, channel_index_).applied_effort
+                             : std::numeric_limits<double>::quiet_NaN();
     }
 
     double FEMArticulationMotorComponent::power() const noexcept {
@@ -267,7 +269,7 @@ namespace termin {
     }
 
     bool FEMArticulationMotorComponent::saturated() const noexcept {
-        return initialized() && motor_->saturated(channel_index_);
+        return initialized() && world_->backend_->actuator_state(backend_articulation_, channel_index_).saturated;
     }
 
     FEMJointLimitComponent::FEMJointLimitComponent()
@@ -481,12 +483,12 @@ namespace termin {
     }
 
     bool FEMRigidBodyComponent::initialized() const noexcept {
-        return world_ != nullptr && (body_ != nullptr || articulation_ != nullptr);
+        return world_ != nullptr && (body_ || articulation_ != nullptr);
     }
 
     Screw3 FEMRigidBodyComponent::velocity_local() const noexcept {
-        if (body_ != nullptr) {
-            return body_->state().velocity_local;
+        if (body_) {
+            return world_->backend_->body_state(body_).velocity_local;
         }
         if (articulation_ == nullptr) {
             return Screw3::zero();
@@ -500,33 +502,11 @@ namespace termin {
     }
 
     bool FEMRigidBodyComponent::set_velocity_local(Screw3 velocity) noexcept {
-        if (body_ != nullptr) {
-            physics_qopt::RigidBody3DState state = body_->state();
-            state.velocity_local = velocity;
-            const physics_qopt::Multibody3DDiagnostic diagnostic = body_->set_state(state);
-            if (diagnostic != physics_qopt::Multibody3DDiagnostic::None) {
-                tc::Log::error("[FEMRigidBodyComponent] rejected local velocity: %s",
-                               physics_qopt::multibody3d_diagnostic_name(diagnostic).data());
-                return false;
-            }
-            return true;
+        if (body_) {
+            return world_->backend_->set_body_velocity(body_, velocity);
         }
         if (articulation_ != nullptr && articulation_base_) {
-            const auto& base = articulation_->floating_base();
-            if (!base.has_value()) {
-                tc::Log::error("[FEMRigidBodyComponent] floating-base binding has no "
-                               "base state");
-                return false;
-            }
-            const robotics::Articulation3DDiagnostic diagnostic =
-                articulation_->set_floating_base_state(base->pose_world, velocity);
-            if (diagnostic != robotics::Articulation3DDiagnostic::None) {
-                tc::Log::error("[FEMRigidBodyComponent] rejected floating-base local "
-                               "velocity: %s",
-                               robotics::articulation3d_diagnostic_name(diagnostic).data());
-                return false;
-            }
-            return true;
+            return world_->backend_->set_base_velocity(backend_articulation_, velocity);
         }
         if (articulation_ != nullptr) {
             tc::Log::error("[FEMRigidBodyComponent] articulation unit velocity is "
@@ -595,8 +575,8 @@ namespace termin {
 
         const Vec3 anchor = entity().transform().global_position();
         Vec3 body_position;
-        if (body_ != nullptr) {
-            body_position = body_->state().pose.lin;
+        if (body_) {
+            body_position = world_->backend_->body_state(body_).pose.lin;
         } else {
             const Entity body_entity = entity().scene().find_entity_by_name(body_entity_name);
             if (!body_entity.valid()) {
@@ -677,10 +657,11 @@ namespace termin {
         Vec3 joint_position;
         Vec3 body_a_position;
         Vec3 body_b_position;
-        if (body_a_ != nullptr && body_b_ != nullptr) {
-            joint_position = body_a_->state().pose.transform_point(vec3(joint_offset_in_body_a));
-            body_a_position = body_a_->state().pose.lin;
-            body_b_position = body_b_->state().pose.lin;
+        if (body_a_ && body_b_) {
+            const Pose3 pose_a = world_->backend_->body_state(body_a_).pose;
+            joint_position = pose_a.transform_point(vec3(joint_offset_in_body_a));
+            body_a_position = pose_a.lin;
+            body_b_position = world_->backend_->body_state(body_b_).pose.lin;
         } else {
             const TcSceneRef scene = entity().scene();
             const Entity body_a_entity = scene.find_entity_by_name(body_a_entity_name);
@@ -705,10 +686,21 @@ namespace termin {
     }
 
     void FEMPhysicsWorldComponent::register_type() {
+#if TERMIN_ENABLE_QOPT_WORLD
+        if (!physics_world_qopt::register_backend()) {
+            tc::Log::error("[FEMPhysicsWorldComponent] could not register the built-in QOpt backend");
+        }
+#endif
         auto descriptor = ComponentTypeDescriptorBuilder::native<FEMPhysicsWorldComponent>(
             "FEMPhysicsWorldComponent", module_owner, "Component");
         descriptor.category("Physics");
         auto& inspect = descriptor.inspect();
+        tc::stage_inspect_field(inspect,
+                                &FEMPhysicsWorldComponent::backend_id,
+                                "FEMPhysicsWorldComponent",
+                                "backend_id",
+                                "Physics Backend",
+                                "string");
         tc::stage_inspect_field_choices(inspect,
                                         &FEMPhysicsWorldComponent::scope,
                                         "FEMPhysicsWorldComponent",
@@ -755,8 +747,7 @@ namespace termin {
         CxxComponent::start();
         initialized_ = rebuild_simulation();
         if (!initialized_) {
-            tc::Log::error("[FEMPhysicsWorldComponent] failed to build native "
-                           "multibody model");
+            tc::Log::error("[FEMPhysicsWorldComponent] could not initialize physics backend '%s'", backend_id.c_str());
         }
     }
 
@@ -826,16 +817,21 @@ namespace termin {
                            contact_friction_coefficient);
             return false;
         }
-        if (contact_friction_cone_facets < 4 || contact_friction_cone_facets % 2 != 0) {
-            tc::Log::error("[FEMPhysicsWorldComponent] invalid friction cone facet "
-                           "count %d; expected an even value >= 4",
-                           contact_friction_cone_facets);
+        backend_ = physics_world::create_world_backend(backend_id);
+        if (!backend_) {
+            tc::Log::error("[FEMPhysicsWorldComponent] physics backend '%s' is unavailable", backend_id.c_str());
+            return false;
+        }
+        active_backend_id_ = backend_id;
+        if (!configure_backend()) {
+            invalidate_simulation();
             return false;
         }
 
         std::vector<FEMRigidBodyComponent*> discovered_bodies;
         const std::vector<Entity> entities = scene.get_all_entities();
         if (!configure_world_scope(entities)) {
+            invalidate_simulation();
             return false;
         }
         for (Entity candidate : entities) {
@@ -860,7 +856,7 @@ namespace termin {
         if (discovered_bodies.empty() && articulations_.empty()) {
             tc::Log::error("[FEMPhysicsWorldComponent] scene contains no FEM bodies or "
                            "articulations");
-            clear_runtime_links();
+            invalidate_simulation();
             return false;
         }
         for (FEMArticulationComponent* articulation : articulations_) {
@@ -894,24 +890,24 @@ namespace termin {
                 return false;
             }
         }
-        auto contacts = std::make_unique<physics_qopt::ContactSet3DContribution>("scene_contacts");
-        contacts_ = contacts.get();
-        if (system_.add_contribution(std::move(contacts)) != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMPhysicsWorldComponent] failed to add scene contact "
-                           "contribution");
-            contacts_ = nullptr;
-            invalidate_simulation();
-            return false;
-        }
-        const physics_qopt::DynamicsSystemDiagnostic finalized = system_.finalize();
-        if (finalized != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMPhysicsWorldComponent] native model finalize failed: %s",
-                           physics_qopt::dynamics_system_diagnostic_name(finalized).data());
+        if (!backend_->finalize(initial_model_ ? &*initial_model_ : nullptr)) {
             invalidate_simulation();
             return false;
         }
         initial_total_energy_ = total_energy();
         return true;
+    }
+
+    bool FEMPhysicsWorldComponent::configure_backend() {
+        if (active_backend_id_ != default_backend_id) {
+            return true;
+        }
+        // Compatibility with the existing serialized QOpt scene fields.
+        const std::array<physics_world::BackendOption, 2> options{{
+            {"contact_friction_cone_facets", contact_friction_cone_facets},
+            {"experimental_single_pass_contacts", experimental_single_pass_contacts},
+        }};
+        return backend_->configure(options);
     }
 
     bool FEMPhysicsWorldComponent::register_body(FEMRigidBodyComponent& component) {
@@ -927,28 +923,9 @@ namespace termin {
         inertia.mass = component.mass;
         inertia.principal_moments = vec3(component.inertia_diagonal);
         inertia.inertia_frame = Pose3::identity();
-        physics_qopt::RigidBody3DState state;
-        state.pose = *pose;
-        auto body = std::make_unique<physics_qopt::RigidBody3DContribution>(
-            inertia, state, vec3(gravity), body_entity.name() ? body_entity.name() : "body");
-        if (body->diagnostic() != physics_qopt::Multibody3DDiagnostic::None) {
-            tc::Log::error("[FEMPhysicsWorldComponent] body '%s' registration failed: %s",
-                           body_entity.name(),
-                           physics_qopt::multibody3d_diagnostic_name(body->diagnostic()).data());
-            return false;
-        }
-        component.body_ = body.get();
-        if (system_.add_contribution(std::move(body)) != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMPhysicsWorldComponent] failed to add body contribution");
-            component.body_ = nullptr;
-            return false;
-        }
-        auto force = std::make_unique<physics_qopt::ForceOnBody3DContribution>(*component.body_);
-        component.force_ = force.get();
-        if (system_.add_contribution(std::move(force)) != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMPhysicsWorldComponent] failed to add force contribution");
-            component.body_ = nullptr;
-            component.force_ = nullptr;
+        component.body_ = backend_->add_body(inertia, {*pose, Screw3::zero()}, vec3(gravity),
+                                            body_entity.name() ? body_entity.name() : "body");
+        if (!component.body_) {
             return false;
         }
         component.world_ = this;
@@ -959,7 +936,7 @@ namespace termin {
     bool FEMPhysicsWorldComponent::register_fixed_joint(FEMFixedJointComponent& component) {
         const TcSceneRef scene = entity().scene();
         FEMRigidBodyComponent* body = find_body_component(scene, component.body_entity_name, "FEMFixedJointComponent");
-        if (body == nullptr || body->world_ != this || body->body_ == nullptr) {
+        if (body == nullptr || body->world_ != this || !body->body_) {
             tc::Log::error("[FEMFixedJointComponent] body '%s' is not "
                            "registered in this world",
                            component.body_entity_name.c_str());
@@ -973,22 +950,8 @@ namespace termin {
             return false;
         }
         const Vec3 world_axis = body->entity().transform().transform_direction(local_axis.normalized());
-        auto joint = std::make_unique<physics_qopt::FixedRevoluteJoint3DContribution>(
-            *body->body_,
-            local_anchor,
-            local_axis,
-            world_anchor,
-            world_axis,
-            component.entity().name() ? component.entity().name() : "fixed_joint");
-        if (joint->diagnostic() != physics_qopt::Multibody3DDiagnostic::None) {
-            tc::Log::error("[FEMFixedJointComponent] registration failed: %s",
-                           physics_qopt::multibody3d_diagnostic_name(joint->diagnostic()).data());
-            return false;
-        }
-        component.joint_ = joint.get();
-        if (system_.add_contribution(std::move(joint)) != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMFixedJointComponent] failed to add contribution");
-            component.joint_ = nullptr;
+        if (!backend_->add_revolute_joint({body->body_, local_anchor, local_axis, {}, world_anchor, world_axis},
+                                           component.entity().name() ? component.entity().name() : "fixed_joint")) {
             return false;
         }
         component.body_ = body->body_;
@@ -1003,7 +966,7 @@ namespace termin {
         FEMRigidBodyComponent* body_b =
             find_body_component(scene, component.body_b_entity_name, "FEMRevoluteJointComponent");
         if (body_a == nullptr || body_b == nullptr || body_a->world_ != this || body_b->world_ != this ||
-            body_a->body_ == nullptr || body_b->body_ == nullptr) {
+            !body_a->body_ || !body_b->body_) {
             tc::Log::error("[FEMRevoluteJointComponent] both bodies must be "
                            "registered in this world");
             return false;
@@ -1018,23 +981,9 @@ namespace termin {
         }
         const Vec3 world_axis = body_a->entity().transform().transform_direction(local_axis_a.normalized());
         const Vec3 local_axis_b = body_b->entity().transform().transform_direction_inverse(world_axis);
-        auto joint = std::make_unique<physics_qopt::RevoluteJoint3DContribution>(
-            *body_a->body_,
-            local_anchor_a,
-            local_axis_a,
-            *body_b->body_,
-            local_anchor_b,
-            local_axis_b,
-            component.entity().name() ? component.entity().name() : "revolute_joint");
-        if (joint->diagnostic() != physics_qopt::Multibody3DDiagnostic::None) {
-            tc::Log::error("[FEMRevoluteJointComponent] registration failed: %s",
-                           physics_qopt::multibody3d_diagnostic_name(joint->diagnostic()).data());
-            return false;
-        }
-        component.joint_ = joint.get();
-        if (system_.add_contribution(std::move(joint)) != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMRevoluteJointComponent] failed to add contribution");
-            component.joint_ = nullptr;
+        if (!backend_->add_revolute_joint(
+                {body_a->body_, local_anchor_a, local_axis_a, body_b->body_, local_anchor_b, local_axis_b},
+                component.entity().name() ? component.entity().name() : "revolute_joint")) {
             return false;
         }
         component.body_a_ = body_a->body_;
@@ -1166,46 +1115,12 @@ namespace termin {
 
         capture_initial_model(compiled, *articulation, actuators, discovered_body_count);
         const auto& actuator_models = initial_model_ ? initial_model_->actuators : actuators;
-        std::vector<physics_qopt::ArticulationMotorChannel> motor_channels;
-        motor_channels.reserve(actuator_models.size());
-        for (const auto& actuator : actuator_models) {
-            motor_channels.push_back({joint_dof_offset + actuator.joint_index,
-                                      actuator.effort_limit, actuator.diagnostic_name});
-        }
-        auto dynamics = std::make_unique<physics_qopt::Articulation3DDynamicsContribution>(
-            *articulation,
-            initial_model_ ? initial_model_->gravity : vec3(gravity),
+        const auto backend_articulation = backend_->add_articulation(
+            *articulation, actuator_models, initial_model_ ? initial_model_->gravity : vec3(gravity),
             component.entity().name() ? component.entity().name() : "articulation");
-        if (dynamics->diagnostic() != robotics::Articulation3DDiagnostic::None) {
-            tc::Log::error("[FEMArticulationComponent] dynamics adapter is invalid: %s",
-                           robotics::articulation3d_diagnostic_name(dynamics->diagnostic()).data());
-            return false;
-        }
-        physics_qopt::Articulation3DDynamicsContribution* dynamics_ptr = dynamics.get();
-        std::unique_ptr<physics_qopt::ArticulationMotorContribution> motor;
-        physics_qopt::ArticulationMotorContribution* motor_ptr = nullptr;
-        if (!motor_channels.empty()) {
-            motor = std::make_unique<physics_qopt::ArticulationMotorContribution>(
-                *dynamics_ptr,
-                std::move(motor_channels),
-                component.entity().name() ? component.entity().name() : "articulation-motors");
-            if (motor->diagnostic() != physics_qopt::ArticulationMotorDiagnostic::None) {
-                tc::Log::error("[FEMArticulationComponent] motor model is invalid: %s",
-                               physics_qopt::articulation_motor_diagnostic_name(motor->diagnostic()).data());
-                return false;
-            }
-            motor_ptr = motor.get();
-        }
-        if (system_.add_contribution(std::move(dynamics)) != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMArticulationComponent] failed to add contribution");
-            return false;
-        }
-        if (motor != nullptr &&
-            system_.add_contribution(std::move(motor)) != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMArticulationComponent] failed to add motor "
-                           "contribution");
-            // The installed dynamics contribution still borrows articulation.
-            // Release it before the local owner goes out of scope.
+        if (!backend_articulation) {
+            // Release any partially installed contributions before the borrowed
+            // articulation goes out of scope.
             invalidate_simulation();
             return false;
         }
@@ -1213,13 +1128,13 @@ namespace termin {
         component.shared_articulation_ = std::move(shared_articulation);
         component.legacy_articulation_ = std::move(legacy_articulation);
         component.articulation_ = articulation;
-        component.dynamics_ = dynamics_ptr;
-        component.motor_ = motor_ptr;
+        component.backend_articulation_ = backend_articulation;
         component.world_ = this;
         component.base_body_ = compiled.base_body;
         if (component.base_body_ != nullptr) {
             component.base_body_->world_ = this;
-            component.base_body_->articulation_ = component.dynamics_;
+            component.base_body_->articulation_ = articulation;
+            component.base_body_->backend_articulation_ = backend_articulation;
             component.base_body_->articulation_unit_index_ = robotics::articulation_root_frame;
             component.base_body_->articulation_base_ = true;
         }
@@ -1236,14 +1151,15 @@ namespace termin {
             component.joint_coordinate_scales_.push_back(binding.coordinate_scale);
             if (binding.body != nullptr) {
                 binding.body->world_ = this;
-                binding.body->articulation_ = component.dynamics_;
+                binding.body->articulation_ = articulation;
+                binding.body->backend_articulation_ = backend_articulation;
                 binding.body->articulation_unit_index_ = joint_index;
                 binding.body->articulation_base_ = false;
             }
             if (binding.motor != nullptr && binding.motor->enabled()) {
                 binding.motor->world_ = this;
-                binding.motor->articulation_ = component.dynamics_;
-                binding.motor->motor_ = component.motor_;
+                binding.motor->articulation_ = articulation;
+                binding.motor->backend_articulation_ = backend_articulation;
                 binding.motor->dof_index_ = joint_dof_offset + joint_index;
                 binding.motor->joint_index_ = joint_index;
                 binding.motor->channel_index_ = motor_channel++;
@@ -1253,7 +1169,7 @@ namespace termin {
                 binding.servo->world_ = this;
                 binding.servo->joint_entity_ = binding.joint_entity;
                 binding.servo->motor_component_ = binding.motor;
-                binding.servo->articulation_ = component.dynamics_;
+                binding.servo->articulation_ = articulation;
                 binding.servo->dof_index_ = joint_index;
                 binding.servo->coordinate_scale_ = binding.coordinate_scale;
                 binding.servo->position_effort_ = 0.0;
@@ -1371,13 +1287,11 @@ namespace termin {
                 servo->motor_component_->commanded_effort = effort;
             }
             for (FEMArticulationMotorComponent* motor : component->motors_) {
-                if (motor == nullptr || motor->motor_ == nullptr || !std::isfinite(motor->commanded_effort) ||
+                if (motor == nullptr || !motor->initialized() || !std::isfinite(motor->commanded_effort) ||
                     !std::isfinite(motor->maximum_effort) || motor->maximum_effort < 0.0 ||
-                    motor->motor_->set_effort_limit(motor->channel_index_, motor->maximum_effort) !=
-                        physics_qopt::ArticulationMotorDiagnostic::None ||
-                    motor->motor_->set_command(motor->channel_index_,
-                                               motor->enabled() ? motor->commanded_effort : 0.0) !=
-                        physics_qopt::ArticulationMotorDiagnostic::None) {
+                    !backend_->set_actuator_command(component->backend_articulation_, motor->channel_index_,
+                                                    motor->enabled() ? motor->commanded_effort : 0.0,
+                                                    motor->maximum_effort)) {
                     tc::Log::error("[FEMArticulationMotorComponent] failed to update "
                                    "motor command");
                     return false;
@@ -1389,20 +1303,24 @@ namespace termin {
 
     void FEMPhysicsWorldComponent::step_simulation(double dt) {
         std::vector<Screw3> wrenches_world(bodies_.size());
-        const auto body_index = [this](physics_qopt::RigidBody3DContribution* contribution) {
+        const auto body_index = [this](physics_world::BodyId id) {
             for (std::size_t index = 0; index < bodies_.size(); ++index) {
-                if (bodies_[index]->body_ == contribution) {
+                if (bodies_[index]->body_ == id) {
                     return index;
                 }
             }
             return bodies_.size();
         };
+        const auto velocity_at_origin_world = [this](physics_world::BodyId body) {
+            const auto state = backend_->body_state(body);
+            return state.velocity_local.rotated_by(state.pose.ang);
+        };
         for (std::size_t index = 0; index < bodies_.size(); ++index) {
             FEMRigidBodyComponent* body = bodies_[index];
-            if (body->body_ == nullptr || body->force_ == nullptr) {
+            if (!body->body_) {
                 continue;
             }
-            const Screw3 velocity_world = body->body_->velocity_at_body_origin_world();
+            const Screw3 velocity_world = velocity_at_origin_world(body->body_);
             wrenches_world[index] -= {
                 velocity_world.ang * body->angular_damping,
                 velocity_world.lin * body->linear_damping,
@@ -1413,7 +1331,7 @@ namespace termin {
             if (index == bodies_.size()) {
                 continue;
             }
-            const Screw3 velocity_world = joint->body_->velocity_at_body_origin_world();
+            const Screw3 velocity_world = velocity_at_origin_world(joint->body_);
             wrenches_world[index] -= {
                 velocity_world.ang * joint->damping,
                 Vec3::zero(),
@@ -1426,7 +1344,7 @@ namespace termin {
                 continue;
             }
             const Screw3 relative_velocity_world =
-                joint->body_a_->velocity_at_body_origin_world() - joint->body_b_->velocity_at_body_origin_world();
+                velocity_at_origin_world(joint->body_a_) - velocity_at_origin_world(joint->body_b_);
             const Screw3 damping_wrench{
                 relative_velocity_world.ang * joint->damping,
                 Vec3::zero(),
@@ -1435,81 +1353,23 @@ namespace termin {
             wrenches_world[index_b] += damping_wrench;
         }
         for (std::size_t index = 0; index < bodies_.size(); ++index) {
-            bodies_[index]->force_->set_wrench_at_body_origin_world(wrenches_world[index]);
+            backend_->set_body_wrench(bodies_[index]->body_, wrenches_world[index]);
         }
 
-        if (!update_motor_commands(dt)) {
-            initialized_ = false;
-            return;
-        }
-        if (!refresh_contacts()) {
-            initialized_ = false;
-            return;
-        }
-
-        physics_qopt::Multibody3DStepOptions options;
-        options.time_step = dt;
-        options.position_tolerance = 1.0e-8;
-        options.velocity_tolerance = 1.0e-8;
-        options.max_position_iterations = 8;
-        options.friction_cone_facets = static_cast<std::size_t>(contact_friction_cone_facets);
-        if (experimental_single_pass_contacts) {
-            options.contact_step_scheme = physics_qopt::ContactStepScheme::PredictedEndpoint;
-        }
-        const physics_qopt::Multibody3DStepResult result = system_.step(options);
-        if (result.status != physics_qopt::QpStatus::Optimal ||
-            result.diagnostic != physics_qopt::DynamicsSystemDiagnostic::None) {
-            tc::Log::error("[FEMPhysicsWorldComponent] native step failed: status=%s "
-                           "diagnostic=%s successful_steps=%llu contacts=%zu "
-                           "position_error=%g position_iterations=%zu "
-                           "position_qp_status=%s position_qp_diagnostic=%s "
-                           "position_qp_iterations=%zu position_qp_active=%zu "
-                           "position_qp_stationarity=%g position_qp_equality=%g "
-                           "position_qp_inequality=%g position_qp_dual=%g "
-                           "position_qp_complementarity=%g velocity_error=%g "
-                           "velocity_qp_status=%s velocity_qp_diagnostic=%s "
-                           "velocity_qp_iterations=%zu velocity_qp_active=%zu "
-                           "velocity_qp_stationarity=%g velocity_qp_equality=%g "
-                           "velocity_qp_inequality=%g velocity_qp_dual=%g "
-                           "velocity_qp_complementarity=%g",
-                           physics_qopt::qp_status_name(result.status).data(),
-                           physics_qopt::dynamics_system_diagnostic_name(result.diagnostic).data(),
-                           static_cast<unsigned long long>(successful_steps_),
-                           result.unilateral_constraint_count,
-                           result.position_constraint_linf,
-                           result.position_iterations,
-                           physics_qopt::qp_status_name(result.position_projection.status).data(),
-                           physics_qopt::qp_diagnostic_name(result.position_projection.diagnostic).data(),
-                           result.position_projection.iterations,
-                           result.position_projection.active_set_size,
-                           result.position_projection.stationarity_linf,
-                           result.position_projection.equality_linf,
-                           result.position_projection.inequality_linf,
-                           result.position_projection.dual_linf,
-                           result.position_projection.complementarity_linf,
-                           result.velocity_constraint_linf,
-                           physics_qopt::qp_status_name(result.velocity_projection.status).data(),
-                           physics_qopt::qp_diagnostic_name(result.velocity_projection.diagnostic).data(),
-                           result.velocity_projection.iterations,
-                           result.velocity_projection.active_set_size,
-                           result.velocity_projection.stationarity_linf,
-                           result.velocity_projection.equality_linf,
-                           result.velocity_projection.inequality_linf,
-                           result.velocity_projection.dual_linf,
-                           result.velocity_projection.complementarity_linf);
+        if (!configure_backend() || !update_motor_commands(dt) ||
+            (backend_->uses_scene_contacts() && !refresh_contacts()) || !backend_->step(dt)) {
             initialized_ = false;
             return;
         }
 
         for (FEMRigidBodyComponent* body : bodies_) {
-            body->entity().transform().set_global_pose(body->body_->state().pose);
+            body->entity().transform().set_global_pose(backend_->body_state(body->body_).pose);
         }
         synchronize_articulations();
         if (!initialized_) {
             return;
         }
-        const FEMPhysicsTelemetry current = telemetry();
-        motor_work_ += current.motor_power * dt;
+        motor_work_ += motor_power() * dt;
         simulated_time_ += dt;
         ++successful_steps_;
     }

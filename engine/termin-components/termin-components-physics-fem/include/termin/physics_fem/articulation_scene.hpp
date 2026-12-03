@@ -9,7 +9,6 @@
 
 #include <termin/entity/entity.hpp>
 #include <termin/physics_fem/components.hpp>
-#include <termin/robotics/articulation3d.hpp>
 
 namespace termin {
     class ArticulationComponent;

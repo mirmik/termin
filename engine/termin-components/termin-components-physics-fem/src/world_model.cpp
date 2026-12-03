@@ -8,6 +8,7 @@
 
 #include <components/collider_component.hpp>
 #include <components/kinematic_unit_component.hpp>
+#include <termin/robotics/articulation3d.hpp>
 #include <termin/tc_scene.hpp>
 
 namespace termin {

@@ -9,6 +9,7 @@
 #include <components/kinematic_unit_component.hpp>
 #include <components/rotator_component.hpp>
 #include <termin/geom/general_pose3.hpp>
+#include <termin/robotics/articulation3d.hpp>
 
 namespace termin {
     namespace {

@@ -5,6 +5,8 @@
 
 #include <termin/bindings/entity_helpers.hpp>
 #include <termin/physics_fem/components.hpp>
+#include <termin/robotics/articulation3d.hpp>
+#include <termin/robotics/inverse_dynamics_control.hpp>
 
 namespace nb = nanobind;
 using namespace termin;

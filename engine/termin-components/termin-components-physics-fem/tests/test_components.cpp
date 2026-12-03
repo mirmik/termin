@@ -561,7 +561,42 @@ TEST_CASE("FEM articulation cannot be split across physics worlds") {
     fixture.scene.destroy();
 }
 
-TEST_CASE("native FEM component doubles round-trip through inspect") {
+TEST_CASE("FEM world selects a registered backend when starting a run") {
+    using namespace termin;
+
+    register_test_component_types();
+    static int created = 0;
+    constexpr auto create = []() -> std::unique_ptr<physics_world::WorldBackend> {
+        ++created;
+        return physics_world::create_world_backend(FEMPhysicsWorldComponent::default_backend_id);
+    };
+    REQUIRE(physics_world::register_world_backend("test.world", create));
+    CHECK(!physics_world::register_world_backend("test.world", create));
+
+    FloatingTreeScene fixture = make_floating_tree_scene();
+    fixture.world->backend_id = "test.unavailable";
+    fixture.world->start();
+    CHECK(!fixture.world->telemetry().initialized);
+    CHECK(!fixture.base->initialized());
+
+    fixture.world->backend_id = "test.world";
+    fixture.world->start();
+    REQUIRE(fixture.world->telemetry().initialized);
+    CHECK(created == 1);
+    fixture.world->fixed_update(0.001F);
+    CHECK(fixture.world->telemetry().successful_steps == 1U);
+
+    fixture.world->backend_id = FEMPhysicsWorldComponent::default_backend_id;
+    fixture.world->fixed_update(0.001F);
+    CHECK(!fixture.world->telemetry().initialized);
+    CHECK(!fixture.base->initialized());
+    fixture.world->start();
+    CHECK(fixture.world->telemetry().initialized);
+    CHECK(created == 1);
+    fixture.scene.destroy();
+}
+
+TEST_CASE("native FEM component settings round-trip through inspect") {
     using namespace termin;
 
     register_test_component_types();
@@ -583,6 +618,7 @@ TEST_CASE("native FEM component doubles round-trip through inspect") {
     tc_value legacy_world_data = tc_value_dict_new();
     tc_value_dict_set(&legacy_world_data, "contact_friction_cone_facets", tc_value_int(8));
     world.deserialize_data(&legacy_world_data);
+    CHECK(world.backend_id == FEMPhysicsWorldComponent::default_backend_id);
     CHECK(world.scope == static_cast<int>(FEMPhysicsWorldScope::Scene));
     CHECK(world.contact_friction_cone_facets == 8);
     CHECK(!world.experimental_single_pass_contacts);
@@ -590,11 +626,13 @@ TEST_CASE("native FEM component doubles round-trip through inspect") {
 
     world.contact_friction_coefficient = 0.7;
     world.scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+    world.backend_id = "test.explicit";
     world.experimental_single_pass_contacts = true;
     tc_value world_data = world.serialize_data();
 
     FEMPhysicsWorldComponent restored_world;
     restored_world.deserialize_data(&world_data);
+    CHECK(restored_world.backend_id == "test.explicit");
     CHECK(restored_world.scope == static_cast<int>(FEMPhysicsWorldScope::Subtree));
     CHECK(std::abs(restored_world.contact_friction_coefficient - 0.7) < 1.0e-12);
     CHECK(restored_world.contact_friction_cone_facets == 8);
