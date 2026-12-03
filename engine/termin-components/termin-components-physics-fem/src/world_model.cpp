@@ -21,6 +21,10 @@ namespace termin {
         if (!initialized_) {
             return "physics world is not initialized";
         }
+        return model_compilation_diagnostic();
+    }
+
+    std::string_view FEMPhysicsWorldComponent::model_compilation_diagnostic() const noexcept {
         if (!initial_model_ && initial_model_diagnostic_.empty()) {
             return "world description requires one floating articulation and no independent bodies or joints";
         }

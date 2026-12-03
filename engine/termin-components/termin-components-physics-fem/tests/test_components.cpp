@@ -574,7 +574,11 @@ TEST_CASE("FEM world selects a registered backend when starting a run") {
     CHECK(!physics_world::register_world_backend("test.world", create));
 
     FloatingTreeScene fixture = make_floating_tree_scene();
+#if TERMIN_ENABLE_MUJOCO_WORLD
     fixture.world->backend_id = "test.unavailable";
+#else
+    fixture.world->backend_id = "mujoco";
+#endif
     fixture.world->start();
     CHECK(!fixture.world->telemetry().initialized);
     CHECK(!fixture.base->initialized());
@@ -626,17 +630,23 @@ TEST_CASE("native FEM component settings round-trip through inspect") {
 
     world.contact_friction_coefficient = 0.7;
     world.scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
-    world.backend_id = "test.explicit";
+    world.backend_id = "mujoco";
     world.experimental_single_pass_contacts = true;
+    world.mujoco_contact_time_constant = 0.015;
+    world.mujoco_contact_damping_ratio = 1.1;
+    world.mujoco_noslip_iterations = 10;
     tc_value world_data = world.serialize_data();
 
     FEMPhysicsWorldComponent restored_world;
     restored_world.deserialize_data(&world_data);
-    CHECK(restored_world.backend_id == "test.explicit");
+    CHECK(restored_world.backend_id == "mujoco");
     CHECK(restored_world.scope == static_cast<int>(FEMPhysicsWorldScope::Subtree));
     CHECK(std::abs(restored_world.contact_friction_coefficient - 0.7) < 1.0e-12);
     CHECK(restored_world.contact_friction_cone_facets == 8);
     CHECK(restored_world.experimental_single_pass_contacts);
+    CHECK(restored_world.mujoco_contact_time_constant == 0.015);
+    CHECK(restored_world.mujoco_contact_damping_ratio == 1.1);
+    CHECK(restored_world.mujoco_noslip_iterations == 10);
     tc_value_free(&world_data);
 
     FEMArticulationComponent articulation;
@@ -1107,6 +1117,85 @@ TEST_CASE("FEM reports unsupported world geometry while the native solver remain
     CHECK(fixture.world->telemetry().successful_steps == 1U);
     fixture.scene.destroy();
 }
+
+#if TERMIN_ENABLE_MUJOCO_WORLD
+TEST_CASE("FEM MuJoCo runs a floating robot with contacts and scene effort limits") {
+    using namespace termin;
+
+    register_test_component_types();
+    StandingRobotScene fixture = make_standing_robot_scene();
+    fixture.world->backend_id = "mujoco";
+    Entity qopt_root = fixture.scene.create_entity("QOpt World");
+    auto* qopt = new FEMPhysicsWorldComponent();
+    qopt->scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+    qopt->gravity = Vec3::zero();
+    qopt_root.add_component(qopt);
+    Entity qopt_body = qopt_root.create_child("QOpt Body");
+    qopt_body.transform().set_local_position(fixture.root.transform().global_position());
+    qopt_body.add_component(new FEMRigidBodyComponent());
+    add_sphere_collider(qopt_body, "QOpt Sphere", Vec3::zero());
+    qopt->start();
+    fixture.world->start();
+    REQUIRE(fixture.world->telemetry().initialized);
+    REQUIRE(fixture.base->initialized());
+    REQUIRE(qopt->telemetry().initialized);
+    qopt->fixed_update(0.002F);
+    CHECK(qopt->telemetry().successful_steps == 1U);
+    CHECK(qopt->telemetry().contact_count == 0U);
+    constexpr int steps = 1500;
+    double impulse = 0.0;
+    for (int step = 0; step < steps; ++step) {
+        fixture.world->fixed_update(0.002F);
+        impulse += fixture.world->telemetry().normal_impulse_sum;
+    }
+    CHECK(fixture.world->telemetry().successful_steps == steps);
+    CHECK(impulse > 200.0);
+    CHECK(fixture.world->telemetry().active_contact_count >= 4U);
+    CHECK(fixture.root.transform().global_position().z > 1.25);
+
+    fixture.servos[0]->position_control_enabled = false;
+    fixture.servos[0]->velocity_gain = 0.0;
+    fixture.servos[0]->feed_forward_effort = 2.0;
+    fixture.motors[0]->maximum_effort = 0.5;
+    REQUIRE(fixture.base->set_velocity_local({Vec3::zero(), {0.0, 0.0, 1.5}}));
+    fixture.world->fixed_update(0.002F);
+    CHECK(fixture.motors[0]->applied_effort() == 0.5);
+    CHECK(fixture.motors[0]->saturated());
+
+    bool airborne = false;
+    for (int step = 0; step < 100; ++step) {
+        fixture.world->fixed_update(0.002F);
+        airborne = airborne || fixture.world->telemetry().active_contact_count == 0;
+    }
+    CHECK(fixture.world->telemetry().initialized);
+    CHECK(airborne);
+    fixture.scene.destroy();
+}
+
+TEST_CASE("FEM MuJoCo rejects geometry and joints outside the supported scene model") {
+    using namespace termin;
+
+    register_test_component_types();
+    FloatingTreeScene fixture = make_floating_tree_scene();
+    auto* collider = new ColliderComponent();
+    collider->collider_type = "Capsule";
+    fixture.root.add_component(collider);
+    fixture.world->backend_id = "mujoco";
+    fixture.world->start();
+    CHECK(!fixture.world->telemetry().initialized);
+    CHECK(!fixture.base->initialized());
+
+    collider->set_enabled(false);
+    auto* limit = new FEMJointLimitComponent();
+    limit->minimum_enabled = true;
+    limit->minimum_coordinate = -1.0;
+    fixture.joint_a->entity().add_component(limit);
+    fixture.world->start();
+    CHECK(!fixture.world->telemetry().initialized);
+    CHECK(!fixture.base->initialized());
+    fixture.scene.destroy();
+}
+#endif
 
 TEST_CASE("FEM floating robot stands on servo-controlled frictional legs") {
     using namespace termin;

@@ -11,6 +11,9 @@ preload_sdk_libs("nanobind", "termin_components_physics_fem")
 from termin.physics_fem._components_physics_fem_native import (  # noqa: E402
     FEMArticulationComponent,
     FEMArticulationMotorComponent,
+    FEMPhysicsTelemetry,
+    FEMPhysicsWorldComponent,
+    FEMRigidBodyComponent,
 )
 
 from termin.physics_fem.fem_fixed_joint_component import (
@@ -29,6 +32,9 @@ from termin.physics_fem.fem_rigid_body_component import (
 __all__ = [
     "FEMArticulationComponent",
     "FEMArticulationMotorComponent",
+    "FEMPhysicsTelemetry",
+    "FEMPhysicsWorldComponent",
+    "FEMRigidBodyComponent",
     "ReferenceFEMFixedJointComponent",
     "ReferenceFEMPhysicsWorldComponent",
     "ReferenceFEMRevoluteJointComponent",

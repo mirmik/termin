@@ -289,6 +289,9 @@ namespace termin {
         std::uint64_t collision_layer_mask = ~std::uint64_t{0};
         bool adjacent_unit_collision_enabled = false;
         bool experimental_single_pass_contacts = false;
+        double mujoco_contact_time_constant = 0.02;
+        double mujoco_contact_damping_ratio = 1.0;
+        int mujoco_noslip_iterations = 0;
 
         FEMPhysicsWorldComponent();
         ~FEMPhysicsWorldComponent() override = default;
@@ -350,6 +353,7 @@ namespace termin {
                                    const robotics::Articulation3D& articulation,
                                    const std::vector<FEMWorldActuatorModel>& actuators,
                                    std::size_t discovered_body_count);
+        [[nodiscard]] std::string_view model_compilation_diagnostic() const noexcept;
         [[nodiscard]] bool collider_in_world(Entity candidate, const ColliderComponent& collider) const noexcept;
         [[nodiscard]] static ColliderAttachment collider_attachment(Entity candidate) noexcept;
         void synchronize_articulations();

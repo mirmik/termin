@@ -106,7 +106,7 @@ namespace termin::physics_world {
                                                std::span<const ActuatorModel> actuators,
                                                Vec3 gravity, std::string_view name) = 0;
         // The portable snapshot is optional for worlds on the legacy path.
-        virtual bool finalize(const WorldModel* model) = 0;
+        virtual bool finalize(const WorldModel* model, std::string_view model_diagnostic = {}) = 0;
 
         [[nodiscard]] virtual BodyState body_state(BodyId body) const noexcept = 0;
         virtual bool set_body_velocity(BodyId body, Screw3 velocity_local) noexcept = 0;

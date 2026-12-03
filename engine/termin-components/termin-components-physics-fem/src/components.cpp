@@ -21,6 +21,10 @@
 #if TERMIN_ENABLE_QOPT_WORLD
 #include <termin/physics_world_qopt/register.hpp>
 #endif
+#if TERMIN_ENABLE_MUJOCO_WORLD
+#include <termin/physics_world_mujoco/register.hpp>
+#endif
+
 #include <termin/render/debug_geometry.hpp>
 #include <termin/tc_scene.hpp>
 
@@ -691,6 +695,11 @@ namespace termin {
             tc::Log::error("[FEMPhysicsWorldComponent] could not register the built-in QOpt backend");
         }
 #endif
+#if TERMIN_ENABLE_MUJOCO_WORLD
+        if (!physics_world_mujoco::register_backend()) {
+            tc::Log::error("[FEMPhysicsWorldComponent] could not register the MuJoCo backend");
+        }
+#endif
         auto descriptor = ComponentTypeDescriptorBuilder::native<FEMPhysicsWorldComponent>(
             "FEMPhysicsWorldComponent", module_owner, "Component");
         descriptor.category("Physics");
@@ -733,6 +742,18 @@ namespace termin {
                                 "experimental_single_pass_contacts",
                                 "Single-Pass Contacts (Experimental)",
                                 "bool");
+        stage_double(inspect,
+                     &FEMPhysicsWorldComponent::mujoco_contact_time_constant,
+                     "FEMPhysicsWorldComponent", "mujoco_contact_time_constant",
+                     "MuJoCo Contact Time Constant", 0.001, 1.0, 0.001);
+        stage_double(inspect,
+                     &FEMPhysicsWorldComponent::mujoco_contact_damping_ratio,
+                     "FEMPhysicsWorldComponent", "mujoco_contact_damping_ratio",
+                     "MuJoCo Contact Damping Ratio", 0.001, 10.0, 0.01);
+        tc::stage_inspect_field(inspect,
+                                &FEMPhysicsWorldComponent::mujoco_noslip_iterations,
+                                "FEMPhysicsWorldComponent", "mujoco_noslip_iterations",
+                                "MuJoCo NoSlip Iterations", "int", 0.0, 100.0, 1.0);
         register_collision_layer_mask_field(inspect);
         tc::stage_inspect_field(inspect,
                                 &FEMPhysicsWorldComponent::adjacent_unit_collision_enabled,
@@ -890,7 +911,7 @@ namespace termin {
                 return false;
             }
         }
-        if (!backend_->finalize(initial_model_ ? &*initial_model_ : nullptr)) {
+        if (!backend_->finalize(initial_model_ ? &*initial_model_ : nullptr, model_compilation_diagnostic())) {
             invalidate_simulation();
             return false;
         }
@@ -899,6 +920,16 @@ namespace termin {
     }
 
     bool FEMPhysicsWorldComponent::configure_backend() {
+        if (active_backend_id_ == "mujoco") {
+            const std::array<physics_world::BackendOption, 5> options{{
+                {"contact_friction_coefficient", contact_friction_coefficient},
+                {"adjacent_unit_collision_enabled", adjacent_unit_collision_enabled},
+                {"contact_time_constant", mujoco_contact_time_constant},
+                {"contact_damping_ratio", mujoco_contact_damping_ratio},
+                {"noslip_iterations", mujoco_noslip_iterations},
+            }};
+            return backend_->configure(options);
+        }
         if (active_backend_id_ != default_backend_id) {
             return true;
         }

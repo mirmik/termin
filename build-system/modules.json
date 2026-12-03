@@ -98,6 +98,11 @@
       "kinds": ["cmake"]
     },
     {
+      "id": "termin-physics-world-mujoco",
+      "path": "physics/termin-physics-world-mujoco",
+      "kinds": ["cmake"]
+    },
+    {
       "id": "termin-physics-world-qopt",
       "path": "physics/termin-physics-world-qopt",
       "kinds": ["cmake"]

@@ -50,6 +50,7 @@
         "termin-physics-qopt",
         "termin-physics-world",
         "termin-physics-world-qopt",
+        "termin-physics-world-mujoco",
         "termin-robotics",
         "termin-navmesh"
       ]

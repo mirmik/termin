@@ -25,7 +25,7 @@ namespace termin::physics_world_qopt {
             ArticulationId add_articulation(robotics::Articulation3D& kinematics,
                                            std::span<const ActuatorModel> actuators, Vec3 gravity,
                                            std::string_view name) override;
-            bool finalize(const WorldModel*) override;
+            bool finalize(const WorldModel*, std::string_view) override;
 
             BodyState body_state(BodyId body) const noexcept override;
             bool set_body_velocity(BodyId body, Screw3 velocity) noexcept override;
@@ -176,7 +176,7 @@ namespace termin::physics_world_qopt {
             return id;
         }
 
-        bool QOptWorld::finalize(const WorldModel*) {
+        bool QOptWorld::finalize(const WorldModel*, std::string_view) {
             auto contacts = std::make_unique<ContactSet3DContribution>("scene_contacts");
             contacts_ = contacts.get();
             if (!add(std::move(contacts))) {
