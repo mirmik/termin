@@ -416,11 +416,12 @@ def run_case(args: argparse.Namespace, root: Path, fps: int, vsync: bool, base_e
                TERMIN_EDITOR_MCP_SESSION_FILE=str(session))
     for key in ("TERMIN_EDITOR_NATIVE_SMOKE_FRAMES", "TERMIN_EDITOR_MCP_TOKEN"):
         env.pop(key, None)
+    editor_log = case_root / "editor.log"
     result = {"fps_limit": fps, "vsync": vsync, "case_dir": str(case_root), "passed": False}
     print(f"Case FPS={fps or 'Unlimited'}, VSync={vsync}", flush=True)
     try:
         with ExitStack() as stack:
-            log = stack.enter_context((case_root / "editor.log").open("w"))
+            log = stack.enter_context(editor_log.open("w"))
             managed = ManagedProcess.start([str(args.sdk / "bin" / "termin_editor"), str(projects[0])],
                                            cwd=REPO_ROOT, env=env, stdout=log, stderr=log)
             stack.callback(managed.close)
@@ -469,6 +470,9 @@ def run_case(args: argparse.Namespace, root: Path, fps: int, vsync: bool, base_e
             result["shutdown_s"] = time.monotonic() - shutdown_started
             if result["exit_code"] != 0:
                 raise SmokeError(f"editor shutdown failed with code {result['exit_code']}")
+            log_text = editor_log.read_text(encoding="utf-8", errors="replace")
+            if "UI document has no text measurement service" in log_text:
+                raise SmokeError(f"editor requested text measurement without a service; see {editor_log}")
             if result["idle"]["cpu_percent_one_core"] > args.max_cpu:
                 raise SmokeError(f"idle CPU exceeded {args.max_cpu}% of one core")
             if "post_probe_idle" in result and result["post_probe_idle"]["cpu_percent_one_core"] > args.max_cpu:

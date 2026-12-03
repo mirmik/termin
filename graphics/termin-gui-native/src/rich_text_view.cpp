@@ -473,7 +473,9 @@ namespace termin::gui_native {
     }
 
     tc_ui_event_result RichTextView::pointer_event(tc_ui_document_handle document, const tc_ui_pointer_event* event) {
-        if (!event)
+        // Hover transitions need no text layout. A leave can also arrive when
+        // the document destroys a hovered widget after its renderer has closed.
+        if (!event || event->type == TC_UI_POINTER_ENTER || event->type == TC_UI_POINTER_LEAVE)
             return TC_UI_EVENT_IGNORED;
         if (event->type == TC_UI_POINTER_CANCEL) {
             const bool active = selecting_ || dragging_scrollbar_;
