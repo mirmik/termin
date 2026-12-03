@@ -89,6 +89,14 @@ namespace termin::nodegraph {
             RootWidget(termin::visual::TcVisualScene scene, Impl& owner)
                 : SceneView(scene), owner_(owner) {}
 
+            void layout(tc_ui_document_handle document, tc_ui_rect rect) override {
+                // Parameter observers can change graph topology. Rebuild during
+                // layout, after the parameter widget has finished its event.
+                if (owner_.projection_is_stale())
+                    owner_.rebuild();
+                SceneView::layout(document, rect);
+            }
+
             void on_destroy(tc_ui_document_handle document) override {
                 SceneView::on_destroy(document);
                 owner_.close(false);
@@ -139,6 +147,11 @@ namespace termin::nodegraph {
 
         bool open() const {
             return !is_closed && document.valid() && view != nullptr && !projection.closed();
+        }
+
+        bool projection_is_stale() const {
+            const auto* graph = projection.graph();
+            return graph && graph->revision() != projection.projected_revision();
         }
 
         void initialize() {
@@ -551,7 +564,7 @@ namespace termin::nodegraph {
             if (!open() || event.type == TC_UI_POINTER_WHEEL || event.type == TC_UI_POINTER_ENTER ||
                 event.type == TC_UI_POINTER_LEAVE)
                 return false;
-            if (projection.graph() && projection.graph()->revision() != projection.projected_revision() && !rebuild())
+            if (projection_is_stale() && !rebuild())
                 return false;
             const PointerInput input{
                 pointer_phase(event.type), pointer_button(event.button), world.x, world.y, view->zoom()};
@@ -663,11 +676,7 @@ namespace termin::nodegraph {
     }
 
     bool NodeGraphView::sync() {
-        if (closed() || graph() == nullptr)
-            return false;
-        if (graph()->revision() == impl_->projection.projected_revision())
-            return false;
-        return impl_->rebuild();
+        return !closed() && impl_->projection_is_stale() && impl_->rebuild();
     }
 
     tc_widget_handle NodeGraphView::parameter_widget(NodeHandle node, const std::string& name) const {

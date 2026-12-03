@@ -51,16 +51,13 @@ _EDGE_WIDTH = 2.6
 _SELECTED_EDGE_WIDTH = 5.0
 _EDGE_HIT_RADIUS_PX = 8.0
 _SELECTED_EDGE_COLOR = SrgbColor(1.0, 0.82, 0.30, 1.0)
+_SOCKET_COLOR = SrgbColor(0.68, 0.68, 0.70, 1.0)
+_NODE_PALETTE = (
+    SrgbColor(0.17, 0.20, 0.27, 1.0),
+    SrgbColor(0.24, 0.28, 0.38, 1.0),
+    SrgbColor(0.32, 0.36, 0.48, 1.0),
+)
 _log = logging.getLogger(__name__)
-_SOCKET_COLORS = {
-    "fbo": SrgbColor(0.39, 0.70, 0.39, 1.0),
-    "color_texture": SrgbColor(0.30, 0.62, 0.92, 1.0),
-    "depth_texture": SrgbColor(0.74, 0.56, 0.28, 1.0),
-    "texture": SrgbColor(0.78, 0.62, 0.35, 1.0),
-    "shadow": SrgbColor(0.45, 0.45, 0.70, 1.0),
-    "flow": SrgbColor(0.88, 0.88, 0.90, 1.0),
-    "any": SrgbColor(0.68, 0.68, 0.70, 1.0),
-}
 
 
 def _color(value: SrgbColor) -> SrgbColor:
@@ -77,40 +74,6 @@ def _point(value: Point) -> tuple[float, float]:
 
 def _points(values: list[Point]) -> list[tuple[float, float]]:
     return [_point(value) for value in values]
-
-
-def _node_palette(node: Node) -> tuple[SrgbColor, SrgbColor, SrgbColor]:
-    kind = str(node.data.get("node_type", node.kind))
-    graph_type = str(node.data.get("graph_type", node.title))
-    if kind == "resource":
-        if graph_type == "Shadow Maps":
-            return (
-                SrgbColor(0.22, 0.20, 0.30, 1.0),
-                SrgbColor(0.34, 0.30, 0.47, 1.0),
-                SrgbColor(0.48, 0.44, 0.62, 1.0),
-            )
-        return (
-            SrgbColor(0.18, 0.24, 0.20, 1.0),
-            SrgbColor(0.26, 0.37, 0.28, 1.0),
-            SrgbColor(0.40, 0.52, 0.41, 1.0),
-        )
-    if kind == "effect":
-        return (
-            SrgbColor(0.28, 0.23, 0.18, 1.0),
-            SrgbColor(0.42, 0.31, 0.22, 1.0),
-            SrgbColor(0.56, 0.43, 0.32, 1.0),
-        )
-    if kind in ("output", "pipeline_output"):
-        return (
-            SrgbColor(0.21, 0.17, 0.24, 1.0),
-            SrgbColor(0.36, 0.23, 0.42, 1.0),
-            SrgbColor(0.54, 0.37, 0.62, 1.0),
-        )
-    return (
-        SrgbColor(0.17, 0.20, 0.27, 1.0),
-        SrgbColor(0.24, 0.28, 0.38, 1.0),
-        SrgbColor(0.32, 0.36, 0.48, 1.0),
-    )
 
 
 def _socket_position(node: Node, socket_name: str, *, output: bool) -> Point | None:
@@ -224,7 +187,7 @@ class NativeNodeGraphView:
             self._register_semantic(item, f"group:{group.id}")
         for node in self.graph.nodes.values():
             height = self._node_height(node)
-            fill, title, border = _node_palette(node)
+            fill, title, border = _NODE_PALETTE
             item = self.scene.create_rounded_rect(
                 _rect(Rect(0.0, 0.0, node.width, height)),
                 5.0,
@@ -312,7 +275,7 @@ class NativeNodeGraphView:
                 )
                 marker = self.scene.create_ellipse(
                     _rect(Rect(local.x - 4.0, local.y - 4.0, 8.0, 8.0)),
-                    _color(_SOCKET_COLORS.get(socket.socket_type, _SOCKET_COLORS["any"])),
+                    _color(_SOCKET_COLOR),
                     None,
                     1.0,
                     parent,
@@ -859,7 +822,7 @@ class NativeNodeGraphView:
     def _edge_style(self, edge: Edge) -> tuple[SrgbColor, float]:
         if self._edge_is_selected(edge.id):
             return _SELECTED_EDGE_COLOR, _SELECTED_EDGE_WIDTH
-        return self._edge_color(edge), _EDGE_WIDTH
+        return _SOCKET_COLOR, _EDGE_WIDTH
 
     @staticmethod
     def _handle_key(item: GraphicItemRef2D) -> tuple[int, int, int]:
@@ -890,14 +853,6 @@ class NativeNodeGraphView:
         self._drag_id = None
         self._drag_start_world = None
         self._drag_start_position = None
-
-    def _edge_color(self, edge: Edge) -> SrgbColor:
-        node = self.graph.nodes.get(edge.src_node_id)
-        if node is not None:
-            for socket in node.outputs:
-                if socket.name == edge.src_socket:
-                    return _SOCKET_COLORS.get(socket.socket_type, _SOCKET_COLORS["any"])
-        return _SOCKET_COLORS["any"]
 
     def _node_height(self, node: Node) -> float:
         if bool(node.data.get("explicit_size", False)):

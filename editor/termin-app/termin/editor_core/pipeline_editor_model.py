@@ -102,7 +102,11 @@ def _material_choices() -> list[tuple[str, str]]:
 
 
 def _material_reference_for_editor(value: object) -> str:
-    """Convert a persisted material handle into the UUID used by editor widgets."""
+    """Convert native and authored material references into editor UUIDs."""
+    from termin.materials import TcMaterial
+
+    if isinstance(value, TcMaterial):
+        return value.uuid if value.is_valid else ""
     if isinstance(value, dict):
         uuid = value.get("uuid")
         if isinstance(uuid, str) and uuid:
@@ -167,6 +171,7 @@ def _add_node_param(
     if name in _SOCKET_PARAM_NAMES:
         return
     if kind == "tc_material":
+        default = _material_reference_for_editor(default)
         kind = "enum"
         choices = _material_choices()
     elif choices:
@@ -601,6 +606,8 @@ def pass_list_to_pipeline_graph(data: dict) -> Graph:
         if not isinstance(pass_values, dict):
             raise ValueError(f"pipeline pass {index} data must be an object")
         node.params.update(pass_values)
+        if graph_type == "MaterialPass" and "material" in pass_values:
+            node.params["material"] = _material_reference_for_editor(pass_values["material"])
         controller.update_node(node.id, params=node.params, data=node.data)
         sync_material_pass_inputs(controller, graph.nodes[node.id])
     return graph

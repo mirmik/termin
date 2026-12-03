@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise two isolated no-display editor MCP sessions and PNG readback."""
+"""Exercise two isolated offscreen MCP sessions and the native pipeline editor."""
 
 from __future__ import annotations
 
@@ -398,12 +398,19 @@ def _probe_instance(
         f"{instance.name} MCP editor command",
     )
     _parse_probe(probe, instance)
+    _capture_editor(helper, instance, instance.screenshot_file, width=width, height=height)
+
+
+def _capture_editor(
+    helper: Path,
+    instance: EditorInstance,
+    path: Path,
+    *,
+    width: int,
+    height: int,
+) -> None:
     capture = _require_success(
-        _run_helper(
-            helper,
-            instance,
-            ["screenshot", "--path", str(instance.screenshot_file)],
-        ),
+        _run_helper(helper, instance, ["screenshot", "--path", str(path)]),
         f"{instance.name} MCP screenshot",
     )
     expected_extent = f"({width}x{height})"
@@ -412,10 +419,94 @@ def _probe_instance(
             f"{instance.name} screenshot response lacks {expected_extent}:\n{capture}"
         )
     _require_non_empty_rgba8_png(
-        instance.screenshot_file,
+        path,
         expected_width=width,
         expected_height=height,
     )
+
+
+def _probe_pipeline_editor(
+    helper: Path,
+    instance: EditorInstance,
+    *,
+    width: int,
+    height: int,
+) -> None:
+    pipeline_path = instance.root / "probe.pipeline"
+    pipeline_path.write_text(
+        json.dumps({
+            "uuid": "offscreen-pipeline-probe",
+            "nodes": [{
+                "type": "UIWidgetPass",
+                "node_type": "pass",
+                "name": "Offscreen UI",
+                "x": -420,
+                "y": -278,
+                "params": {"include_internal_entities": True},
+            }],
+            "connections": [],
+        }),
+        encoding="utf-8",
+    )
+    script = f"""
+from termin.gui_native import EventResult, KeyCode, KeyEvent, KeyEventType
+from termin.nodegraph.cpp_view import CppNodeGraphView
+
+pipeline_editor.load({str(pipeline_path)!r})
+pipeline_editor.show()
+assert pipeline_editor.dialog.open
+view = pipeline_editor.graph_view
+assert isinstance(view, CppNodeGraphView)
+assert view.controller is pipeline_editor_controller.graph_controller
+document = pipeline_editor.document
+document.layout_roots(pipeline_editor.viewport())
+parameter = view.parameter_widget("node_0", "include_internal_entities")
+assert parameter is not None
+bounds = parameter.bounds_in_document
+assert bounds.width > 0 and bounds.height > 0
+assert document.hit_test(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2) == parameter.handle
+assert document.set_focus(parameter.handle)
+event = KeyEvent()
+event.type = KeyEventType.Down
+event.key = KeyCode.Enter
+assert document.dispatch_key_event(event) == EventResult.Handled
+assert view.controller.graph.nodes["node_0"].params["include_internal_entities"] is False
+pipeline_editor.save()
+print("__TERMIN_PIPELINE_EDITED__")
+"""
+    edited = _require_success(
+        _run_helper(helper, instance, ["exec", script]),
+        f"{instance.name} MCP pipeline edit",
+    )
+    if "__TERMIN_PIPELINE_EDITED__" not in edited:
+        raise SmokeError(f"{instance.name} pipeline edit did not complete:\n{edited}")
+    saved = json.loads(pipeline_path.read_text(encoding="utf-8"))
+    if saved["uuid"] != "offscreen-pipeline-probe" or saved["nodes"][0]["params"]["include_internal_entities"]:
+        raise SmokeError(f"{instance.name} pipeline parameter or UUID did not round-trip")
+
+    screenshot = instance.root / "pipeline.png"
+    _capture_editor(helper, instance, screenshot, width=width, height=height)
+    if screenshot.read_bytes() == instance.screenshot_file.read_bytes():
+        raise SmokeError(f"{instance.name} pipeline screenshot matches the editor before opening the dialog")
+
+    closed = _require_success(
+        _run_helper(helper, instance, ["exec", """
+view = pipeline_editor.graph_view
+document = pipeline_editor.document
+root = view.root_handle
+parameter = view.parameter_widget("node_0", "include_internal_entities")
+pipeline_editor.close()
+assert view.closed
+assert not document.is_alive(root)
+assert not parameter.alive
+assert not document.is_alive(pipeline_editor.dialog.handle)
+print("__TERMIN_PIPELINE_CLOSED__")
+"""]),
+        f"{instance.name} MCP pipeline close",
+    )
+    if "__TERMIN_PIPELINE_CLOSED__" not in closed:
+        raise SmokeError(f"{instance.name} pipeline close did not complete:\n{closed}")
+    print("[offscreen-mcp-smoke] native Pipeline Editor probe passed", flush=True)
 
 
 def _request_shutdown(helper: Path, instance: EditorInstance) -> None:
@@ -550,6 +641,7 @@ def main() -> int:
                 width=args.width,
                 height=args.height,
             )
+        _probe_pipeline_editor(helper, instances[0], width=args.width, height=args.height)
         _request_shutdown(helper, instances[0])
         _request_sigint(instances[1])
         _wait_for_clean_shutdown(instances[0])

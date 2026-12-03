@@ -7,7 +7,8 @@ from pathlib import Path
 from typing import Callable
 import weakref
 
-from termin.nodegraph.native_view import build_native_node_graph_view
+from termin.nodegraph.cpp_view import CppNodeGraphView
+from termin.nodegraph.model import Node
 from termin.editor_core.pipeline_editor_model import PipelineEditorController
 from termin.gui_native import (
     CommandData,
@@ -23,6 +24,7 @@ from termin.gui_native import (
 )
 
 from .dialog_service import NativeDialogService
+from .pipeline_nodegraph_presentation import pipeline_node_palette, pipeline_socket_color
 
 
 _PIPELINE_FILTER = "Pipeline | *.pipeline"
@@ -38,7 +40,7 @@ class NativePipelineEditor:
     toolbar: object
     path_label: object
     status_bar: object
-    graph_view: object
+    graph_view: CppNodeGraphView
     context_model: CommandModel
     context_menu: object
     viewport: Callable[[], Rect]
@@ -55,16 +57,15 @@ class NativePipelineEditor:
         self.request_render()
 
     def load(self, path: str | Path) -> None:
-        graph = self.controller.load(path)
-        self.graph_view.set_graph(graph)
-        self._sync_labels()
+        self.controller.load(path)
+        self.refresh()
 
     def save(self, path: str | Path | None = None) -> None:
         self.controller.save(path)
         self._sync_labels()
 
     def refresh(self) -> None:
-        self.graph_view.rebuild()
+        self.graph_view.set_graph(self.controller.graph)
         self._sync_labels()
 
     def execute_toolbar(self, stable_id: str) -> None:
@@ -78,11 +79,12 @@ class NativePipelineEditor:
         elif stable_id == "save-as":
             self._show_save()
 
-    def show_context(self, world: Point, stable_id: str | None) -> None:
+    def show_context(self, event: dict) -> None:
+        world = Point(event["world_x"], event["world_y"])
         commands = []
         self._context_actions.clear()
-        if stable_id is not None and stable_id.startswith("node:"):
-            node_id = stable_id[5:]
+        if event["kind"] == "node":
+            node_id = event["node_id"]
             commands.extend(
                 [
                     CommandData("delete-node", "Delete Node"),
@@ -92,8 +94,8 @@ class NativePipelineEditor:
             )
             self._context_actions["delete-node"] = lambda: self._delete_node(node_id)
             self._context_actions["rename-node"] = lambda: self._rename_node(node_id)
-        elif stable_id is not None and stable_id.startswith("edge:"):
-            edge_id = stable_id[5:]
+        elif event["kind"] == "edge":
+            edge_id = event["edge_id"]
             commands.extend(
                 [
                     CommandData("delete-edge", "Delete Connection"),
@@ -103,7 +105,7 @@ class NativePipelineEditor:
             self._context_actions["delete-edge"] = lambda: self._delete_edge(edge_id)
         commands.extend(self._create_commands(world))
         self.context_model.set_commands(commands)
-        screen = self.graph_view.view.world_to_screen(world)
+        screen = Point(*self.graph_view.world_to_screen(world.x, world.y))
         if not self.context_menu.show(screen, self.viewport()):
             raise RuntimeError("failed to show native pipeline context menu")
         self.request_render()
@@ -125,7 +127,7 @@ class NativePipelineEditor:
         if self.document.is_alive(self.context_menu.handle):
             self.document.destroy_widget_recursive(self.context_menu.handle)
         if self.document.is_alive(self.dialog.handle):
-            self.document.destroy_widget_recursive(self.dialog.handle)
+            self.document.destroy_widget(self.dialog.handle)
 
     def _create_commands(self, world: Point) -> list[CommandData]:
         specs = [
@@ -255,13 +257,30 @@ def build_native_pipeline_editor(
     content.add_fixed_child(toolbar.widget, 36.0)
     path_label = document.create_status_bar("(no file)")
     content.add_fixed_child(path_label.widget, 24.0)
-    graph_view = build_native_node_graph_view(
+    weak_result: weakref.ReferenceType[NativePipelineEditor] | None = None
+
+    def context_requested(event: dict) -> None:
+        owner = weak_result() if weak_result is not None else None
+        if owner is not None:
+            owner.show_context(event)
+
+    def param_changed(node: Node, _name: str, _value: object) -> None:
+        controller.synchronize_param(node)
+
+    def graph_changed(_revision: int) -> None:
+        controller.notify_graph_changed()
+
+    graph_view = CppNodeGraphView(
         document,
-        controller.graph,
-        request_render=request_render,
-        controller=controller.graph_controller,
+        controller.graph_controller,
+        node_palette=pipeline_node_palette,
+        socket_color=pipeline_socket_color,
+        on_context=context_requested,
+        on_param_changed=param_changed,
+        on_graph_changed=graph_changed,
+        on_request_render=request_render,
     )
-    content.add_stretch_child(graph_view.root)
+    content.add_stretch_child(document.ref(graph_view.root_handle))
     status = document.create_status_bar(controller.status)
     content.add_fixed_child(status.widget, 24.0)
     dialog = document.create_dialog("Pipeline Editor")
@@ -297,27 +316,8 @@ def build_native_pipeline_editor(
         if owner is not None:
             owner.execute_context(command.stable_id)
 
-    def context_requested(world: Point, stable_id: str | None) -> None:
-        owner = weak_result()
-        if owner is not None:
-            owner.show_context(world, stable_id)
-
-    def param_changed(node, name: str, value: object) -> None:
-        owner = weak_result()
-        if owner is not None:
-            owner.controller.synchronize_param(node)
-            owner.refresh()
-
-    def graph_changed() -> None:
-        owner = weak_result()
-        if owner is not None:
-            owner.controller.notify_graph_changed()
-
     toolbar.connect_activated(toolbar_action)
     context_menu.connect_activated(context_action)
-    graph_view.on_context_requested = context_requested
-    graph_view.on_param_changed = param_changed
-    graph_view.on_graph_changed = graph_changed
     return result
 
 

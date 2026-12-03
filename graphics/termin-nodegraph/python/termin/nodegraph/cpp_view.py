@@ -124,7 +124,8 @@ class CppNodeGraphView:
         if not isinstance(graph, Graph):
             raise TypeError("replacement must be a nodegraph Graph")
         self._view.check_mutation()
-        self.controller.replace_graph(graph)
+        if self.controller.graph is not graph:
+            self.controller.replace_graph(graph)
         self._view.set_graph(graph._native)
 
     def rebuild(self) -> bool:

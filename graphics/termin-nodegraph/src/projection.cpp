@@ -739,8 +739,8 @@ namespace termin::nodegraph {
                 }
             }
             const bool explicit_size = node.data.view().get("explicit_size").as_bool(false);
-            if (explicit_size && required_height > node.height)
-                return fail("presented node content does not fit explicit node height");
+            if (explicit_size && body_layout && required_height > node.height)
+                return fail("node body does not fit explicit node height");
             const float height = explicit_size ? node.height : std::max(node.height, required_height);
             const NodePalette palette = impl_->node_palette(node);
             const auto body_fill = fill(palette.body);
