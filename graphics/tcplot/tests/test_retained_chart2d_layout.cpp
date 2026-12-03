@@ -224,10 +224,10 @@ namespace {
                              &host, {5, 7, 640, 480}, {-4, 8, -2, 6}, 2, 0, 4, TCPLOT_TEST_FONT, 1.5f, &theme),
                          tc_retained_multi_chart2d_destroy);
         require(chart != nullptr, "multi-chart creation failed");
-        auto* first =
-            tc_retained_multi_chart2d_panel_chart(chart.get(), tc_retained_multi_chart2d_panel_at(chart.get(), 0));
-        auto* second =
-            tc_retained_multi_chart2d_panel_chart(chart.get(), tc_retained_multi_chart2d_panel_at(chart.get(), 1));
+        const auto first_handle = tc_retained_multi_chart2d_panel_at(chart.get(), 0);
+        const auto second_handle = tc_retained_multi_chart2d_panel_at(chart.get(), 1);
+        auto* first = tc_retained_multi_chart2d_panel_chart(chart.get(), first_handle);
+        auto* second = tc_retained_multi_chart2d_panel_chart(chart.get(), second_handle);
         require(first && second && tc_retained_chart2d_set_range(second, {-4, 8, -7, 7}),
                 "multi-chart panel setup failed");
         const double x[]{-3, 3}, y[]{-120, 80};
@@ -267,6 +267,61 @@ namespace {
                     right_projection.projection.range.y_min == -180 && right_projection.projection.range.y_max == 180 &&
                     close(right_projection.projection.plot_area.width, layout.plot_area.width),
                 "multi-chart viewport and shared X must reach the right series projection");
+
+        const auto original_item = series.item;
+        const auto scene = tc_retained_multi_chart2d_scene(chart.get());
+        const auto root = tc_retained_multi_chart2d_root(chart.get());
+        const auto inserted = tc_retained_multi_chart2d_insert_panel(chart.get(), 1);
+        auto* middle = tc_retained_multi_chart2d_panel_chart(chart.get(), inserted);
+        require(middle != nullptr && tc_retained_chart2d_layout(first, &layout) &&
+                    close(layout.viewport.height, (240 - 8) / 3.0f),
+                "inserting in the middle must resize the first distributed panel");
+        const auto require_order = [&](size_t index, tc_retained_chart2d* expected) {
+            const auto handle = tc_retained_multi_chart2d_panel_at(chart.get(), index);
+            require(tc_retained_multi_chart2d_panel_chart(chart.get(), handle) == expected,
+                    "multi-chart panel is at the wrong index");
+            const auto actual_root = tc_visual_scene_item_child_at(scene, root, index);
+            const auto expected_root = tc_retained_chart2d_part_handle(expected, TC_CHART2D_PART_ROOT);
+            require(actual_root.scene_id == expected_root.scene_id && actual_root.index == expected_root.index &&
+                        actual_root.generation == expected_root.generation,
+                    "retained root order must agree with the panel layout order");
+        };
+        require_order(0, first);
+        require_order(1, middle);
+        require_order(2, second);
+        require(tc_retained_multi_chart2d_move_panel(chart.get(), 0, 2),
+                "moving the first panel down failed");
+        require_order(0, middle);
+        require_order(1, second);
+        require_order(2, first);
+        require(tc_retained_chart2d_layout(first, &layout) &&
+                    close(layout.viewport.y, 200 + 2 * (layout.viewport.height + 4)),
+                "moved panel must use its new viewport");
+        require(tc_retained_multi_chart2d_move_panel(chart.get(), 2, 0) &&
+                    tc_retained_multi_chart2d_remove_panel(chart.get(), 1),
+                "moving a panel up and removing a middle panel must succeed");
+        require_order(0, first);
+        require_order(1, second);
+        require(tc_retained_chart2d_layout(first, &layout) && close(layout.viewport.height, 118),
+                "removing the middle panel must restore the distributed height");
+        require(!tc_retained_multi_chart2d_panel_is_valid(chart.get(), inserted) &&
+                    tc_retained_multi_chart2d_panel_chart(chart.get(), inserted) == nullptr,
+                "the removed panel handle must become stale");
+
+        const auto replacement = tc_retained_multi_chart2d_insert_panel(chart.get(), 1);
+        require(tc_retained_multi_chart2d_panel_is_valid(chart.get(), replacement) &&
+                    replacement.index == inserted.index && replacement.generation != inserted.generation &&
+                    !tc_retained_multi_chart2d_panel_is_valid(chart.get(), inserted),
+                "reusing a panel slot must keep the removed handle stale");
+        require(tc_retained_multi_chart2d_set_panel_count(chart.get(), 2) &&
+                    tc_retained_multi_chart2d_panel_is_valid(chart.get(), replacement) &&
+                    !tc_retained_multi_chart2d_panel_is_valid(chart.get(), second_handle),
+                "truncating the chart must remove the last panel in layout order");
+        require(tc_retained_multi_chart2d_panel_chart(chart.get(), first_handle) == first &&
+                    tc_retained_chart2d_series_snapshot(first, right, &series) &&
+                    series.item.scene_id == original_item.scene_id && series.item.index == original_item.index &&
+                    series.item.generation == original_item.generation,
+                "panel edits must preserve retained series and the original panel handle");
     }
 
     int run(tgfx::BackendType backend) {

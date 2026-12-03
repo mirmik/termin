@@ -158,6 +158,34 @@ using var peerMultiRenderer = new RetainedSceneRenderer2D(
 multiGroup.ScrollOffset = 0;
 uint multiTopTexture = multiRenderer.RenderToTextureHandleId(640, 480);
 uint peerTopTexture = peerMultiRenderer.RenderToTextureHandleId(640, 480);
+
+var retainedSeries = leftSeries[0].Item.Handle;
+var insertedPanel = multi.InsertPanel(1);
+if (insertedPanel.Index != 1 || !insertedPanel.IsValid ||
+    !ReferenceEquals(stablePanel, multi.Panels[0]))
+    throw new InvalidOperationException("Inserting a middle panel changed an existing panel.");
+
+int lastIndex = multi.Panels.Count - 1;
+multi.MovePanel(0, lastIndex);
+if (stablePanel.Index != lastIndex || !ReferenceEquals(stablePanel, multi.Panels[^1]) ||
+    stablePanel.Chart.Root.Visible)
+    throw new InvalidOperationException("Moving the first panel did not update virtualization.");
+multi.SetSharedX(39, 49);
+multi.ScrollOffset = multi.Snapshot.MaximumScrollOffset;
+PlotRange2D movedRange = stablePanel.Chart.Range;
+if (!stablePanel.Chart.Root.Visible || movedRange.XMin != 39 || movedRange.XMax != 49 ||
+    movedRange.YMin != -2 || movedRange.YMax != 2)
+    throw new InvalidOperationException("A moved panel lost its shared X or independent Y range.");
+
+multi.MovePanel(lastIndex, 0);
+multi.RemovePanel(1);
+multiGroup.ScrollOffset = 0;
+if (insertedPanel.IsValid || insertedPanel.Index != -1 || stablePanel.Index != 0 ||
+    !ReferenceEquals(stablePanel, multi.Panels[0]) ||
+    leftSeries[0].Item.Handle != retainedSeries || leftSeries[0].Item.Snapshot.PointCount != 3)
+    throw new InvalidOperationException("Panel edits invalidated an unaffected series or retained a removed handle.");
+Console.WriteLine("MULTI_CHART_PANEL_EDITS_OK insert, move, remove, stable series and shared X");
+
 for (int index = 0; index < multiPanelCount; ++index)
 {
     leftSeries[index].Item.Append(

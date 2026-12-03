@@ -101,7 +101,7 @@ namespace {
                 scroll_offset_,
                 total_virtual_height(),
                 maximum_scroll_offset(),
-                panel_count_,
+                panel_order_.size(),
                 layout_revision_,
             };
         }
@@ -119,32 +119,79 @@ namespace {
         void set_panel_count(size_t panel_count) {
             if (panel_count > std::numeric_limits<uint32_t>::max())
                 throw std::invalid_argument("multi-chart has too many panels");
-            if (panel_count == panel_count_) {
+            const size_t old_count = panel_order_.size();
+            if (panel_count == old_count) {
                 apply_layout(false);
                 return;
             }
 
-            const size_t old_count = panel_count_;
-            if (panel_count < old_count) {
-                for (size_t index = panel_count; index < old_count; ++index)
-                    destroy_panel(index);
-                panel_count_ = panel_count;
-                apply_layout(false);
-                return;
-            }
-
-            if (panels_.size() < panel_count)
-                panels_.resize(panel_count);
-            size_t created = old_count;
+            std::vector<uint32_t> next(panel_order_.begin(), panel_order_.begin() + std::min(old_count, panel_count));
+            next.reserve(panel_count);
             try {
-                for (; created < panel_count; ++created)
-                    create_panel(created);
-                panel_count_ = panel_count;
-                apply_layout(false);
+                size_t first_free = 0;
+                while (next.size() < panel_count) {
+                    const uint32_t slot = create_panel(first_free, tc_visual_scene_item_child_count(scene_, root_));
+                    next.push_back(slot);
+                    first_free = static_cast<size_t>(slot) + 1;
+                }
+                apply_panel_order(next);
             } catch (...) {
-                for (size_t index = old_count; index < created; ++index)
-                    destroy_panel(index);
-                panel_count_ = old_count;
+                for (size_t index = old_count; index < next.size(); ++index)
+                    destroy_panel(next[index]);
+                throw;
+            }
+            for (size_t index = panel_count; index < next.size(); ++index)
+                destroy_panel(next[index]);
+        }
+
+        tc_multi_chart_panel_handle2d insert_panel(size_t index) {
+            if (index > panel_order_.size())
+                throw std::out_of_range("multi-chart insertion index is out of range");
+
+            const size_t child = index == panel_order_.size()
+                                     ? tc_visual_scene_item_child_count(scene_, root_)
+                                     : panel_child_index(panel_order_[index]);
+            auto next = panel_order_;
+            next.reserve(next.size() + 1);
+            const uint32_t slot = create_panel(0, child);
+            next.insert(next.begin() + index, slot);
+            try {
+                apply_panel_order(next);
+            } catch (...) {
+                destroy_panel(slot);
+                throw;
+            }
+            return panel_handle(slot);
+        }
+
+        void remove_panel(size_t index) {
+            const uint32_t slot = panel_order_.at(index);
+            auto next = panel_order_;
+            next.erase(next.begin() + index);
+            apply_panel_order(next);
+            destroy_panel(slot);
+        }
+
+        void move_panel(size_t from, size_t to) {
+            const uint32_t moved = panel_order_.at(from);
+            const uint32_t target = panel_order_.at(to);
+            if (from == to)
+                return;
+
+            auto next = panel_order_;
+            next.erase(next.begin() + from);
+            next.insert(next.begin() + to, moved);
+            const size_t old_child = panel_child_index(moved);
+            const size_t new_child = panel_child_index(target);
+            const auto root = panel_root(moved);
+            // Same-parent insertion uses the index after detaching the item.
+            if (!tc_visual_scene_item_set_parent(scene_, root, root_, new_child))
+                throw std::runtime_error("failed to reorder multi-chart panel root");
+            try {
+                apply_panel_order(next);
+            } catch (...) {
+                if (!tc_visual_scene_item_set_parent(scene_, root, root_, old_child))
+                    tc::Log::error("RetainedMultiChart2D: failed to restore panel root order");
                 throw;
             }
         }
@@ -169,8 +216,8 @@ namespace {
                 throw std::invalid_argument("multi-chart shared X range is invalid");
             shared_x_min_ = x_min;
             shared_x_max_ = x_max;
-            for (size_t index = 0; index < panel_count_; ++index) {
-                PanelSlot& panel = panels_[index];
+            for (const uint32_t slot : panel_order_) {
+                PanelSlot& panel = panels_[slot];
                 if (!panel.visible)
                     continue;
                 tc_plot_range2d range{};
@@ -184,17 +231,15 @@ namespace {
         }
 
         void set_theme(tc_chart2d_theme theme) {
-            for (size_t index = 0; index < panel_count_; ++index) {
-                if (!tc_retained_chart2d_set_theme(panels_[index].chart, &theme))
+            for (const uint32_t slot : panel_order_) {
+                if (!tc_retained_chart2d_set_theme(panels_[slot].chart, &theme))
                     throw std::runtime_error("failed to update multi-chart theme");
             }
             theme_ = theme;
         }
 
         tc_multi_chart_panel_handle2d panel_at(size_t index) const {
-            if (index >= panel_count_ || !panels_[index].alive)
-                return invalid_panel();
-            return panel_handle(panels_[index]);
+            return index < panel_order_.size() ? panel_handle(panel_order_[index]) : invalid_panel();
         }
 
         bool panel_valid(tc_multi_chart_panel_handle2d panel) const {
@@ -202,38 +247,54 @@ namespace {
         }
 
         tc_retained_chart2d* panel_chart(tc_multi_chart_panel_handle2d panel) {
-            PanelSlot* slot = resolve(panel);
+            const PanelSlot* slot = resolve(panel);
             return slot ? slot->chart : nullptr;
         }
 
     private:
         struct PanelSlot {
-            uint32_t index = 0;
             uint32_t generation = 1;
-            bool alive = false;
             bool visible = false;
-            tc_plot_rect2d desired_viewport{};
             tc_retained_chart2d* chart = nullptr;
         };
 
-        tc_multi_chart_panel_handle2d panel_handle(const PanelSlot& slot) const {
-            return {id_, slot.index, slot.generation};
-        }
-
-        PanelSlot* resolve(tc_multi_chart_panel_handle2d panel) {
-            if (panel.multi_chart_id != id_ || panel.index >= panel_count_ || panel.index >= panels_.size())
-                return nullptr;
-            PanelSlot& slot = panels_[panel.index];
-            return slot.alive && slot.generation == panel.generation ? &slot : nullptr;
+        tc_multi_chart_panel_handle2d panel_handle(uint32_t slot) const {
+            return {id_, slot, panels_[slot].generation};
         }
 
         const PanelSlot* resolve(tc_multi_chart_panel_handle2d panel) const {
-            return const_cast<RetainedMultiChart2D*>(this)->resolve(panel);
+            if (panel.multi_chart_id != id_ || panel.index >= panels_.size())
+                return nullptr;
+            const PanelSlot& slot = panels_[panel.index];
+            return slot.chart && slot.generation == panel.generation ? &slot : nullptr;
         }
 
-        void create_panel(size_t index) {
+        tc_graphic_item_handle panel_root(uint32_t slot) const {
+            return tc_retained_chart2d_part_handle(panels_[slot].chart, TC_CHART2D_PART_ROOT);
+        }
+
+        size_t panel_child_index(uint32_t slot) const {
+            const auto child = panel_root(slot);
+            const size_t count = tc_visual_scene_item_child_count(scene_, root_);
+            for (size_t index = 0; index < count; ++index) {
+                const auto sibling = tc_visual_scene_item_child_at(scene_, root_, index);
+                if (sibling.scene_id == child.scene_id && sibling.index == child.index &&
+                    sibling.generation == child.generation)
+                    return index;
+            }
+            throw std::runtime_error("multi-chart panel root is no longer a child of the multi-chart");
+        }
+
+        uint32_t create_panel(size_t first_free, size_t child_index) {
+            size_t index = first_free;
+            while (index < panels_.size() && panels_[index].chart)
+                ++index;
+            if (index == panels_.size()) {
+                if (index == std::numeric_limits<uint32_t>::max())
+                    throw std::length_error("multi-chart panel slot limit reached");
+                panels_.emplace_back();
+            }
             PanelSlot& panel = panels_[index];
-            panel.index = static_cast<uint32_t>(index);
             const tc_plot_rect2d provisional = {viewport_.x, viewport_.y, viewport_.width, 1.0f};
             panel.chart = tc_retained_chart2d_create_in_scene(
                 host_,
@@ -247,14 +308,12 @@ namespace {
                 throw std::runtime_error("failed to create retained multi-chart panel");
             const tc_graphic_item_handle panel_root =
                 tc_retained_chart2d_part_handle(panel.chart, TC_CHART2D_PART_ROOT);
-            const size_t child_index = tc_visual_scene_item_child_count(scene_, root_);
             if (!tc_visual_scene_item_set_parent(scene_, panel_root, root_, child_index)) {
                 tc_retained_chart2d_destroy(panel.chart);
                 panel.chart = nullptr;
                 throw std::runtime_error("failed to adopt retained multi-chart panel");
             }
-            panel.alive = true;
-            panel.visible = false;
+            return static_cast<uint32_t>(index);
         }
 
         void destroy_panel(size_t index) {
@@ -262,26 +321,43 @@ namespace {
             if (panel.chart)
                 tc_retained_chart2d_destroy(panel.chart);
             panel.chart = nullptr;
-            panel.alive = false;
             panel.visible = false;
             ++panel.generation;
             if (panel.generation == 0)
                 ++panel.generation;
         }
 
+        void apply_panel_order(std::vector<uint32_t>& next) {
+            const float previous_scroll_offset = scroll_offset_;
+            panel_order_.swap(next);
+            try {
+                apply_layout(false);
+            } catch (...) {
+                panel_order_.swap(next);
+                scroll_offset_ = previous_scroll_offset;
+                try {
+                    apply_layout(false);
+                } catch (...) {
+                    tc::Log::error("RetainedMultiChart2D: failed to restore panel layout");
+                }
+                throw;
+            }
+        }
+
         float resolved_panel_height() const {
-            if (panel_count_ == 0)
+            if (panel_order_.empty())
                 return 0.0f;
             if (panel_height_ > 0.0f)
                 return panel_height_;
-            const float gaps = panel_gap_ * static_cast<float>(panel_count_ - 1);
-            return std::max(1.0f, (viewport_.height - gaps) / panel_count_);
+            const float gaps = panel_gap_ * static_cast<float>(panel_order_.size() - 1);
+            return std::max(1.0f, (viewport_.height - gaps) / panel_order_.size());
         }
 
         float total_virtual_height() const {
-            if (panel_count_ == 0)
+            if (panel_order_.empty())
                 return 0.0f;
-            return resolved_panel_height() * panel_count_ + panel_gap_ * static_cast<float>(panel_count_ - 1);
+            const size_t count = panel_order_.size();
+            return resolved_panel_height() * count + panel_gap_ * static_cast<float>(count - 1);
         }
 
         float maximum_scroll_offset() const {
@@ -292,47 +368,46 @@ namespace {
             scroll_offset_ = std::clamp(scroll_offset_, 0.0f, maximum_scroll_offset());
             const float height = resolved_panel_height();
             const float viewport_bottom = viewport_.y + viewport_.height;
-            for (size_t index = 0; index < panel_count_; ++index) {
-                PanelSlot& panel = panels_[index];
-                panel.desired_viewport = {
+            for (size_t index = 0; index < panel_order_.size(); ++index) {
+                const uint32_t slot = panel_order_[index];
+                PanelSlot& panel = panels_[slot];
+                const tc_plot_rect2d desired_viewport = {
                     viewport_.x,
                     viewport_.y + static_cast<float>(index) * (height + panel_gap_) - scroll_offset_,
                     viewport_.width,
                     height,
                 };
-                const float panel_bottom = panel.desired_viewport.y + panel.desired_viewport.height;
-                const bool visible = panel_bottom > viewport_.y && panel.desired_viewport.y < viewport_bottom;
-                const tc_graphic_item_handle panel_root =
-                    tc_retained_chart2d_part_handle(panel.chart, TC_CHART2D_PART_ROOT);
+                const float panel_bottom = desired_viewport.y + desired_viewport.height;
+                const bool visible = panel_bottom > viewport_.y && desired_viewport.y < viewport_bottom;
                 if (visible) {
                     tc_plot_range2d range{};
                     if (!tc_retained_chart2d_range(panel.chart, &range))
                         throw std::runtime_error("failed to snapshot virtualized panel range");
                     const bool frame_changed =
-                        force_visible_layout || !panel.visible || panel.desired_viewport.y != panel_viewport_y(panel);
+                        force_visible_layout || !panel.visible || !panel_viewport_matches(panel, desired_viewport);
                     const bool x_changed = range.x_min != shared_x_min_ || range.x_max != shared_x_max_;
                     range.x_min = shared_x_min_;
                     range.x_max = shared_x_max_;
                     const bool updated =
                         frame_changed
-                            ? tc_retained_chart2d_set_frame(panel.chart, panel.desired_viewport, pixel_scale_, range)
+                            ? tc_retained_chart2d_set_frame(panel.chart, desired_viewport, pixel_scale_, range)
                         : x_changed ? tc_retained_chart2d_set_x_range(panel.chart, shared_x_min_, shared_x_max_)
                                     : true;
                     if (!updated)
                         throw std::runtime_error("failed to layout retained multi-chart panel");
                 }
-                if (!tc_visual_scene_item_set_visible(scene_, panel_root, visible))
+                if (!tc_visual_scene_item_set_visible(scene_, panel_root(slot), visible))
                     throw std::runtime_error("failed to virtualize retained multi-chart panel");
                 panel.visible = visible;
             }
             ++layout_revision_;
         }
 
-        static float panel_viewport_y(const PanelSlot& panel) {
+        static bool panel_viewport_matches(const PanelSlot& panel, tc_plot_rect2d desired) {
             tc_chart2d_layout layout{};
-            return panel.chart && tc_retained_chart2d_layout(panel.chart, &layout)
-                       ? layout.viewport.y
-                       : std::numeric_limits<float>::quiet_NaN();
+            return tc_retained_chart2d_layout(panel.chart, &layout) && layout.viewport.x == desired.x &&
+                   layout.viewport.y == desired.y && layout.viewport.width == desired.width &&
+                   layout.viewport.height == desired.height;
         }
 
         void cleanup() {
@@ -340,7 +415,6 @@ namespace {
                 if (panel.chart)
                     tc_retained_chart2d_destroy(panel.chart);
                 panel.chart = nullptr;
-                panel.alive = false;
             }
             if (tc_visual_scene_is_valid(scene_))
                 tc_visual_scene_destroy(scene_);
@@ -362,9 +436,9 @@ namespace {
         float pixel_scale_ = 1.0f;
         tc_chart2d_theme theme_{};
         uint64_t id_ = 0;
-        size_t panel_count_ = 0;
         uint64_t layout_revision_ = 0;
         std::vector<PanelSlot> panels_;
+        std::vector<uint32_t> panel_order_;
     };
 
     template <typename Result, typename Function>
@@ -462,6 +536,25 @@ bool tc_retained_multi_chart2d_set_viewport(tc_retained_multi_chart2d* chart,
 bool tc_retained_multi_chart2d_set_panel_count(tc_retained_multi_chart2d* chart, size_t panel_count) {
     return chart && logged("set_panel_count", false, [&] {
                chart->value.set_panel_count(panel_count);
+               return true;
+           });
+}
+
+tc_multi_chart_panel_handle2d tc_retained_multi_chart2d_insert_panel(tc_retained_multi_chart2d* chart, size_t index) {
+    return chart ? logged("insert_panel", invalid_panel(), [&] { return chart->value.insert_panel(index); })
+                 : invalid_panel();
+}
+
+bool tc_retained_multi_chart2d_remove_panel(tc_retained_multi_chart2d* chart, size_t index) {
+    return chart && logged("remove_panel", false, [&] {
+               chart->value.remove_panel(index);
+               return true;
+           });
+}
+
+bool tc_retained_multi_chart2d_move_panel(tc_retained_multi_chart2d* chart, size_t from, size_t to) {
+    return chart && logged("move_panel", false, [&] {
+               chart->value.move_panel(from, to);
                return true;
            });
 }
