@@ -56,6 +56,25 @@ int main() {
         {
             auto windows = std::make_unique<termin::SDLWindowSystem>();
             auto regular_graphics = windows->create_graphics_host();
+            SDL_Window* const bootstrap = SDL_GL_GetCurrentWindow();
+            const SDL_GLContext context = SDL_GL_GetCurrentContext();
+            auto primary = windows->create_window(*regular_graphics, {"primary", 320, 200});
+            auto secondary = windows->create_window(*regular_graphics, {"secondary", 240, 160});
+            auto diagnostic = windows->create_window(*regular_graphics, {"diagnostic", 240, 160});
+            auto* const diagnostic_drawable = static_cast<termin::SDLBackendWindow&>(*diagnostic).sdl_window();
+            if (!check(SDL_GL_GetCurrentWindow() == diagnostic_drawable, "diagnostic drawable is not current"))
+                return 1;
+
+            secondary.reset();
+            if (!check(SDL_GL_GetCurrentWindow() == diagnostic_drawable && SDL_GL_GetCurrentContext() == context,
+                       "closing a non-current window changed the GL binding"))
+                return 1;
+            diagnostic.reset();
+            if (!check(SDL_GL_GetCurrentWindow() == bootstrap && SDL_GL_GetCurrentContext() == context,
+                       "closing the current window did not restore the shared GL context on the bootstrap drawable"))
+                return 1;
+
+            primary.reset();
             windows->close(*regular_graphics);
             if (!check(has_no_current_gl_bootstrap(), "close left the GL bootstrap current"))
                 return 1;

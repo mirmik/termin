@@ -386,6 +386,16 @@ namespace termin {
             release_bootstrap_resources();
         }
 
+        void destroy_presentation_window(SDL_Window* window) const {
+            // SDL unbinds the context when its current drawable is destroyed.
+            // Keep the shared device usable for offscreen rendering and teardown.
+            if (gl_context && SDL_GL_GetCurrentWindow() == window &&
+                SDL_GL_MakeCurrent(gl_bootstrap_window, gl_context) != 0) {
+                tc_log_error("[SDLWindowSystem] could not restore the GL bootstrap drawable: %s", SDL_GetError());
+            }
+            SDL_DestroyWindow(window);
+        }
+
         void release_bootstrap_resources() noexcept {
             // The device must die while its platform context is still valid.
             prepared_device.reset();
@@ -825,7 +835,7 @@ namespace termin {
             }
 #endif
             if (window_) {
-                SDL_DestroyWindow(window_);
+                window_system.impl_->destroy_presentation_window(window_);
                 window_ = nullptr;
             }
             impl_->device_ref = nullptr;
@@ -1000,7 +1010,7 @@ namespace termin {
         impl_->device_ref = nullptr;
         impl_->graphics_host = nullptr;
         if (window_) {
-            SDL_DestroyWindow(window_);
+            impl_->window_system->impl_->destroy_presentation_window(window_);
             window_ = nullptr;
         }
         if (impl_->window_system) {
