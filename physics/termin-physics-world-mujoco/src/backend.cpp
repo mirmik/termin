@@ -1,4 +1,4 @@
-#include <termin/physics_world_mujoco/register.hpp>
+#include <termin_modules/native_module_abi.h>
 
 #include <algorithm>
 #include <cmath>
@@ -239,9 +239,6 @@ namespace termin::physics_world_mujoco {
         }
 
         bool MuJoCoWorld::finalize(const WorldModel* description, std::string_view diagnostic) {
-            if (mj_version() != mjVERSION_HEADER) {
-                return error("MuJoCo headers and runtime library versions differ");
-            }
             if (!description || !kinematics_) {
                 tc::Log::error("[MuJoCoWorld] scene model unavailable: %.*s",
                                static_cast<int>(diagnostic.size()), diagnostic.empty() ? "" : diagnostic.data());
@@ -479,13 +476,33 @@ namespace termin::physics_world_mujoco {
             read_contacts(dt);
             return true;
         }
+
+        WorldBackendRegistration registration;
+
+        int32_t init(const termin_native_module_host_v1*, termin_native_module_error* error) {
+            if (mj_version() != mjVERSION_HEADER) {
+                termin_native_module_set_error(error, "MuJoCo library version differs from the module headers");
+                return 1;
+            }
+            if (!registration.register_factory("mujoco", []() -> std::unique_ptr<WorldBackend> {
+                    return std::make_unique<MuJoCoWorld>();
+                })) {
+                termin_native_module_set_error(error, "physics world backend 'mujoco' is already registered");
+                return 1;
+            }
+            return 0;
+        }
+
+        int32_t shutdown(const termin_native_module_host_v1*, termin_native_module_error* error) {
+            if (!registration.try_unregister()) {
+                termin_native_module_set_error(error, "physics world backend 'mujoco' still has active worlds");
+                return 1;
+            }
+            return 0;
+        }
     }
 
-    bool register_backend() {
-        static const bool registered = register_world_backend(backend_id, []() -> std::unique_ptr<WorldBackend> {
-            return std::make_unique<MuJoCoWorld>();
-        });
-        return registered;
-    }
-
+    TERMIN_NATIVE_MODULE_DESCRIPTOR_V1(
+        "physics_world_mujoco", "1.0.0", "mujoco-" TERMIN_MODULE_STRINGIFY(mjVERSION_HEADER),
+        TERMIN_NATIVE_MODULE_CAP_PHYSICS_WORLD_BACKENDS, init, shutdown);
 } // namespace termin::physics_world_mujoco

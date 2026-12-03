@@ -129,11 +129,24 @@ namespace termin::physics_world {
 
     using WorldBackendFactory = std::unique_ptr<WorldBackend> (*)();
 
-    // Backend IDs are stable scene data. Registration is process-wide and
-    // rejects duplicate IDs. A registered factory stays loaded for the process.
+    // A native module keeps this object at a stable address from init until
+    // shutdown. One registration owns one stable scene backend ID.
+    class TERMIN_PHYSICS_WORLD_EXPORT WorldBackendRegistration {
+    public:
+        WorldBackendRegistration() = default;
+        WorldBackendRegistration(const WorldBackendRegistration&) = delete;
+        WorldBackendRegistration& operator=(const WorldBackendRegistration&) = delete;
+
+        [[nodiscard]] bool register_factory(std::string_view id, WorldBackendFactory factory);
+        // Busy factories remain registered. Retry after all world handles have
+        // been destroyed. A successful call permits unloading the module.
+        [[nodiscard]] bool try_unregister();
+    };
+
+    // Process-lifetime registration for built-in backends.
     [[nodiscard]] TERMIN_PHYSICS_WORLD_EXPORT bool
     register_world_backend(std::string_view id, WorldBackendFactory factory);
-    [[nodiscard]] TERMIN_PHYSICS_WORLD_EXPORT std::unique_ptr<WorldBackend>
-    create_world_backend(std::string_view id);
+    [[nodiscard]] TERMIN_PHYSICS_WORLD_EXPORT std::shared_ptr<WorldBackend>
+    acquire_world_backend(std::string_view id);
 
 } // namespace termin::physics_world

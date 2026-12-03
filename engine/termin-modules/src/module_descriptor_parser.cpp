@@ -6,6 +6,7 @@
 
 #include <fstream>
 #include <iterator>
+#include <set>
 
 namespace termin_modules {
     namespace {
@@ -222,6 +223,25 @@ namespace termin_modules {
             config->artifact_path = std::filesystem::path(*output);
             if (config->artifact_path.is_relative()) {
                 config->artifact_path = path.parent_path() / config->artifact_path;
+            }
+            config->runtime_files = get_optional_string_list(build, "runtime_files", error);
+            if (!error.empty()) {
+                error += " in " + path.string();
+                return std::nullopt;
+            }
+            std::set<std::string> seen_files;
+            for (const auto& filename : config->runtime_files) {
+                if (!seen_files.insert(filename).second) {
+                    error = "Duplicate build.runtime_files entry '" + filename + "' in " + path.string();
+                    return std::nullopt;
+                }
+                if (filename.empty() || filename == "." || filename == ".." ||
+                    filename.find_first_of("/\\:") != std::string::npos || filename.find('\0') != std::string::npos ||
+                    filename == config->artifact_path.filename()) {
+                    error = "Expected a sibling filename in build.runtime_files: '" + filename +
+                            "' in " + path.string();
+                    return std::nullopt;
+                }
             }
             const std::vector<std::string> rebuild_inputs = get_optional_string_list(build, "inputs", error);
             if (!error.empty()) {

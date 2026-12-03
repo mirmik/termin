@@ -76,16 +76,6 @@ if(TERMIN_ENABLE_QOPT_WORLD)
     target_compile_definitions(termin_components_physics_fem PRIVATE TERMIN_ENABLE_QOPT_WORLD=1)
 endif()
 
-if(TERMIN_MUJOCO_ROOT)
-    if(COMMAND termin_require_package)
-        termin_require_package(termin_physics_world_mujoco termin_physics_world_mujoco::termin_physics_world_mujoco)
-    else()
-        find_package(termin_physics_world_mujoco CONFIG REQUIRED)
-    endif()
-    target_link_libraries(termin_components_physics_fem PRIVATE termin_physics_world_mujoco::termin_physics_world_mujoco)
-    target_compile_definitions(termin_components_physics_fem PRIVATE TERMIN_ENABLE_MUJOCO_WORLD=1)
-endif()
-
 if(MSVC)
     target_compile_options(termin_components_physics_fem PRIVATE /wd4251 /wd4275)
 endif()
@@ -115,9 +105,6 @@ if(TERMIN_BUILD_TESTS AND TERMIN_ENABLE_QOPT_WORLD)
         termin_components_physics_fem
         termin_components_collision::termin_components_collision
     )
-    if(TERMIN_MUJOCO_ROOT)
-        target_compile_definitions(termin_components_physics_fem_component_test PRIVATE TERMIN_ENABLE_MUJOCO_WORLD=1)
-    endif()
     set_target_properties(termin_components_physics_fem_component_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )

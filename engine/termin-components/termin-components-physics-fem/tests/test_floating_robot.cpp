@@ -1,6 +1,9 @@
 #include "guard_main.h"
 
 #include "fem_test_support.hpp"
+#ifdef TERMIN_TEST_MUJOCO_PACKAGE
+#include "mujoco_test_module.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -244,10 +247,11 @@ TEST_CASE("FEM publishes a floating robot model with frame-local collision geome
     fixture.scene.destroy();
 }
 
-#if TERMIN_ENABLE_MUJOCO_WORLD
+#ifdef TERMIN_TEST_MUJOCO_PACKAGE
 TEST_CASE("FEM MuJoCo runs a floating robot with contacts and scene effort limits") {
     using namespace termin;
 
+    physics_fem::test::MujocoTestModule module;
     register_test_component_types();
     StandingRobotScene fixture = make_standing_robot_scene();
     fixture.world->backend_id = "mujoco";
@@ -295,7 +299,21 @@ TEST_CASE("FEM MuJoCo runs a floating robot with contacts and scene effort limit
     }
     CHECK(fixture.world->telemetry().initialized);
     CHECK(airborne);
+    CHECK(!module.runtime.unload_module(module.id));
+    CHECK(module.runtime.last_error().find("active worlds") != std::string::npos);
+    fixture.world->fixed_update(0.002F);
+    CHECK(fixture.world->telemetry().initialized);
     fixture.scene.destroy();
+    REQUIRE(module.runtime.unload_module(module.id));
+    CHECK(!physics_world::acquire_world_backend("mujoco"));
+    REQUIRE(module.runtime.load_module(module.id));
+    StandingRobotScene second = make_standing_robot_scene();
+    second.world->backend_id = "mujoco";
+    second.world->start();
+    second.world->fixed_update(0.002F);
+    CHECK(second.world->telemetry().successful_steps == 1U);
+    second.scene.destroy();
+    CHECK(module.runtime.unload_module(module.id));
 }
 #endif
 

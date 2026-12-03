@@ -6,6 +6,7 @@ from pathlib import Path
 from time import perf_counter_ns
 
 import numpy as np
+from termin_modules import CppModuleBackend, ModuleRuntime
 from termin.bootstrap import bootstrap_player, shutdown_runtime
 from termin.engine._engine_native.scene import SceneMode
 from termin.geombase import Screw3, Vec3
@@ -165,14 +166,22 @@ def main():
     parser.add_argument("--backend", choices=("termin.qopt", "mujoco"), required=True)
     parser.add_argument("--case", choices=("hold", "sweep", "slide", "lift"), default="sweep")
     parser.add_argument("--dt", type=float, choices=(0.0005, 0.001, 0.002, 0.005), default=0.001)
+    parser.add_argument("--mujoco-package", type=Path,
+                        default=Path(__file__).resolve().parents[2] / "build/packages/mujoco",
+                        help="Directory containing physics_world_mujoco.module")
     parser.add_argument("--mujoco-noslip-iterations", type=int, default=0)
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()
     source, world_name, joints = physics_scene(args.scene, args.backend, args.case, args.mujoco_noslip_iterations)
 
     bootstrap_player()
+    runtime = ModuleRuntime()
     scene = TcScene.create("Spider backend comparison")
     try:
+        if args.backend == "mujoco":
+            runtime.register_cpp_backend(CppModuleBackend())
+            if not runtime.discover(str(args.mujoco_package)) or not runtime.load_module("physics_world_mujoco"):
+                raise RuntimeError(f"Failed to load MuJoCo package {args.mujoco_package}: {runtime.last_error}")
         scene.load_from_data(source)
         scene.fixed_timestep = args.dt
         scene.time_scale = 1.0
@@ -184,7 +193,11 @@ def main():
         record(scene, world, args, joints)
     finally:
         scene.destroy()
-        shutdown_runtime()
+        try:
+            if not runtime.shutdown():
+                raise RuntimeError(runtime.last_error)
+        finally:
+            shutdown_runtime()
 
 
 if __name__ == "__main__":

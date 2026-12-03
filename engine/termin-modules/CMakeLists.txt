@@ -62,7 +62,7 @@ add_executable(termin_module_native_validator
     tools/native_validator.cpp
 )
 target_link_libraries(termin_module_native_validator PRIVATE termin_modules ${CMAKE_DL_LIBS})
-termin_set_rpath_tool(termin_module_native_validator)
+termin_set_rpath_relocatable_tool(termin_module_native_validator)
 set_target_properties(termin_module_native_validator PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
@@ -196,7 +196,7 @@ if(TERMIN_BUILD_TESTS)
         PROPERTIES BUILD_RPATH "$ORIGIN"
     )
 
-    foreach(abi_case IN ITEMS missing_descriptor mismatch init_failure shutdown_retry)
+    foreach(abi_case IN ITEMS missing_descriptor mismatch init_failure busy_rollback shutdown_retry)
         add_library(termin_modules_abi_${abi_case} SHARED
             tests/abi_contract_test_module.cpp
         )
@@ -229,6 +229,7 @@ if(TERMIN_BUILD_TESTS)
         termin_modules_abi_missing_descriptor
         termin_modules_abi_mismatch
         termin_modules_abi_init_failure
+        termin_modules_abi_busy_rollback
         termin_modules_abi_shutdown_retry
     )
     target_compile_definitions(termin_modules_runtime_test PRIVATE
@@ -239,6 +240,7 @@ if(TERMIN_BUILD_TESTS)
         TERMIN_MODULES_TEST_ABI_MISSING="$<TARGET_FILE:termin_modules_abi_missing_descriptor>"
         TERMIN_MODULES_TEST_ABI_MISMATCH="$<TARGET_FILE:termin_modules_abi_mismatch>"
         TERMIN_MODULES_TEST_ABI_INIT_FAILURE="$<TARGET_FILE:termin_modules_abi_init_failure>"
+        TERMIN_MODULES_TEST_ABI_BUSY_ROLLBACK="$<TARGET_FILE:termin_modules_abi_busy_rollback>"
         TERMIN_MODULES_TEST_ABI_SHUTDOWN_RETRY="$<TARGET_FILE:termin_modules_abi_shutdown_retry>"
     )
     set_target_properties(termin_modules_runtime_test PROPERTIES

@@ -1,0 +1,9 @@
+{
+  "name": "physics_world_mujoco",
+  "type": "cpp",
+  "build": {
+    "command": "",
+    "output": "lib/libphysics_world_mujoco.so",
+    "runtime_files": [@mujoco_runtime_files@]
+  }
+}

@@ -56,9 +56,9 @@ namespace termin_modules {
         std::filesystem::path next_shadow_path(const std::filesystem::path& artifact_path,
                                                const ModuleEnvironment& environment,
                                                std::string& error);
-        bool stage_sibling_libraries(ModuleRecord& record,
-                                     const std::filesystem::path& artifact_path,
-                                     const std::filesystem::path& load_dir);
+        bool stage_runtime_files(ModuleRecord& record,
+                                 const CppModuleConfig& config,
+                                 const std::filesystem::path& load_dir);
         bool remove_shadow_artifacts(ModuleRecord& record, const std::filesystem::path& path);
         bool run_build_command(const std::string& module_id,
                                const std::string& command,

@@ -177,6 +177,7 @@ def _package_desktop_target(
         app_name=context.project_name,
         sdk_root=preflight_result.sdk_root,
         requirement_search_paths=_project_requirement_search_paths(context.project_root),
+        include_native_module_validator=any(module.kind == "cpp" for module in module_result.modules),
         python_package_policy=python_package_policy,
     )
     app_manifest_path = context.dist_dir / "app.json"

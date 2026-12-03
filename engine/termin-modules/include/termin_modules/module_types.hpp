@@ -48,6 +48,7 @@ namespace termin_modules {
         std::string clean_command;
         std::filesystem::path artifact_path;
         std::vector<std::filesystem::path> rebuild_inputs;
+        std::vector<std::string> runtime_files;
         bool ignored = false;
     };
 

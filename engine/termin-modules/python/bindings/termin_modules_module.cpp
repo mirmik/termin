@@ -112,6 +112,10 @@ NB_MODULE(_termin_modules_native, m) {
                          auto config = std::dynamic_pointer_cast<CppModuleConfig>(self.spec.config);
                          return config ? config->artifact_path.string() : "";
                      })
+        .def_prop_ro("native_runtime_files", [](const ModuleRecord& self) -> std::vector<std::string> {
+            auto config = std::dynamic_pointer_cast<CppModuleConfig>(self.spec.config);
+            return config ? config->runtime_files : std::vector<std::string>{};
+        })
         .def_prop_ro("ignored",
                      [](const ModuleRecord& self) {
                          if (self.spec.kind == ModuleKind::Cpp) {

@@ -59,7 +59,8 @@ enum termin_native_module_capability {
     TERMIN_NATIVE_MODULE_CAP_NONE = 0,
     TERMIN_NATIVE_MODULE_CAP_COMPONENTS = 1ull << 0,
     TERMIN_NATIVE_MODULE_CAP_FRAME_PASSES = 1ull << 1,
-    TERMIN_NATIVE_MODULE_CAP_INSPECT_TYPES = 1ull << 2
+    TERMIN_NATIVE_MODULE_CAP_INSPECT_TYPES = 1ull << 2,
+    TERMIN_NATIVE_MODULE_CAP_PHYSICS_WORLD_BACKENDS = 1ull << 3
 };
 
 enum termin_native_module_log_level {
