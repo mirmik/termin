@@ -68,7 +68,7 @@ class GLBRuntimePlugin:
             source_path=result.path,
         )
 
-    def reload(self, context: "AssetContext", result: "PreLoadResult") -> None:
+    def reload(self, context: "AssetContext", result: "PreLoadResult") -> bool | None:
         rm = context.resource_manager
         asset = rm.get_runtime_asset_by_uuid(self.type_id, context.uuid)
         if asset is None:
@@ -81,7 +81,7 @@ class GLBRuntimePlugin:
             return
 
         asset.parse_spec(result.spec_data)
-        asset.reload()
+        return asset.reload()
 
     def unregister(self, context: "AssetContext", result: "PreLoadResult") -> None:
         context.resource_manager.unregister_runtime_asset_by_uuid(self.type_id, context.uuid)

@@ -747,24 +747,73 @@ def test_project_file_watcher_rescan_preserves_existing_plugin_asset(tmp_path: P
     assert rm.external_assets.removed_paths == []
 
 
-def test_project_file_watcher_created_file_registers_plugin_asset(tmp_path: Path) -> None:
+def test_project_file_watcher_registers_asset_once_after_create_modify_burst(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
     texture_path = tmp_path / "Albedo.png"
+    meta_path = tmp_path / "Albedo.png.meta"
     texture_path.write_bytes(b"png")
-    texture_path.with_name(texture_path.name + ".meta").write_text(
-        '{"uuid": "texture-created-uuid"}',
-        encoding="utf-8",
-    )
+    meta_path.write_text('{"uuid": "texture-created-uuid"}', encoding="utf-8")
 
     rm = RecordingResourceManager()
     watcher = ProjectFileWatcher()
-    watcher.register_processor(PluginPreLoader(TextureImportPlugin(), rm))
-    _queue_change(watcher, texture_path, "created")
-
+    preloader = PluginPreLoader(TextureImportPlugin(), rm)
+    watcher.register_processor(preloader)
+    now = [100.0]
+    monkeypatch.setattr(watcher_module.time, "monotonic", lambda: now[0])
+    for path in (meta_path, texture_path):
+        watcher._enqueue_change(str(path), "created")
+        watcher._enqueue_change(str(path), "modified")
+    now[0] += 1.0
     watcher.poll()
 
     assert [result.uuid for result in rm.registered] == ["texture-created-uuid"]
     assert rm.registered[0].path == str(texture_path)
     assert rm.reloaded == []
+    assert preloader.get_tracked_files() == {str(texture_path): {"texture-created-uuid"}}
+    assert watcher.watched_files == {str(texture_path), str(meta_path)}
+
+    replacement_path = tmp_path / "replacement.tmp"
+    replacement_path.write_bytes(b"replacement")
+    replacement_path.replace(texture_path)
+    watcher._enqueue_change(str(texture_path), "created")
+    now[0] += 1.0
+    watcher.poll()
+
+    assert len(rm.registered) == 1
+    assert [result.uuid for result in rm.reloaded] == ["texture-created-uuid"]
+
+
+def test_project_file_watcher_retries_registration_when_invalid_sidecar_is_fixed(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    texture_path = tmp_path / "Albedo.png"
+    meta_path = tmp_path / "Albedo.png.meta"
+    texture_path.write_bytes(b"png")
+    meta_path.write_text("[]", encoding="utf-8")
+    messages: list[str] = []
+    monkeypatch.setattr(watcher_module.log, "info", messages.append)
+
+    rm = RecordingResourceManager()
+    watcher = ProjectFileWatcher()
+    preloader = PluginPreLoader(TextureImportPlugin(), rm)
+    watcher.register_processor(preloader)
+    _queue_change(watcher, texture_path, "created")
+    watcher.poll()
+
+    assert rm.registered == []
+    assert preloader.get_tracked_files() == {}
+    assert any("[AssetLoad] end operation=add type=texture status=failed" in msg for msg in messages)
+
+    meta_path.write_text('{"uuid": "recovered-uuid"}', encoding="utf-8")
+    _queue_change(watcher, meta_path, "modified")
+    watcher.poll()
+
+    assert [result.uuid for result in rm.registered] == ["recovered-uuid"]
+    assert preloader.get_tracked_files() == {str(texture_path): {"recovered-uuid"}}
+    assert any("[AssetLoad] end operation=meta-reload type=texture status=ok" in msg for msg in messages)
 
 
 def test_project_file_watcher_modified_file_reloads_plugin_asset(tmp_path: Path) -> None:

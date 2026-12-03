@@ -131,7 +131,7 @@ class FilePreLoader(ABC):
         """Compatibility wrapper for termin_assets.get_uuid_from_spec."""
         return get_uuid_from_spec(path)
 
-    def on_file_added(self, path: str) -> None:
+    def on_file_added(self, path: str) -> bool | None:
         """
         Called when a new file is detected.
         Pre-loads the file and registers with ResourceManager.
@@ -139,20 +139,21 @@ class FilePreLoader(ABC):
         result = self.preload(path)
         if result is None:
             log.warn(f"[FilePreLoader] preload returned None for {path}")
-            return
+            return False
 
         registration = self._resource_manager.register_file(result)
         if registration is None:
             log.error(f"[FilePreLoader] Resource registration failed for added file: {path}")
-            return
+            return False
 
         self._file_to_resources[path] = {registration.uuid}
         self._file_to_registrations[path] = {registration}
         self._file_to_preload_result[path] = result
 
         self._notify_reloaded(registration.name)
+        return True
 
-    def on_initial_file_added(self, path: str) -> None:
+    def on_initial_file_added(self, path: str) -> bool | None:
         """
         Called while an existing project tree is scanned.
 
@@ -160,31 +161,34 @@ class FilePreLoader(ABC):
         Processors that keep dirty state can override this to avoid marking all
         existing project files as changed when the watcher starts.
         """
-        self.on_file_added(path)
+        return self.on_file_added(path)
 
-    def on_file_changed(self, path: str) -> None:
+    def on_file_changed(self, path: str) -> bool | None:
         """
         Called when an existing file is modified.
-        Re-preloads the file and updates via ResourceManager.
+        Reloads a registered file or attempts first registration if none succeeded.
         """
+        registrations = self._file_to_registrations.get(path)
+        if not registrations:
+            return self.on_file_added(path)
+        if len(registrations) != 1:
+            log.error(f"[FilePreLoader] Ambiguous canonical registration for changed file: {path}")
+            return False
+
         result = self.preload(path)
         if result is None:
             log.warn(f"[FilePreLoader] preload returned None for changed file: {path}")
-            return
-
-        registrations = self._file_to_registrations.get(path)
-        if not registrations or len(registrations) != 1:
-            log.error(f"[FilePreLoader] Missing canonical registration for changed file: {path}")
-            return
+            return False
         registration = next(iter(registrations))
 
         # ResourceManager handles reload logic
         if not self._resource_manager.reload_file(result, registration):
             log.error(f"[FilePreLoader] Resource reload failed for changed file: {path}")
-            return
+            return False
         self._file_to_preload_result[path] = result
 
         self._notify_reloaded(registration.name)
+        return True
 
     def on_file_removed(self, path: str) -> None:
         """
@@ -208,13 +212,14 @@ class FilePreLoader(ABC):
 
         self._file_to_resources.pop(path, None)
 
-    def on_spec_changed(self, spec_path: str, resource_path: str) -> None:
+    def on_spec_changed(self, spec_path: str, resource_path: str) -> bool | None:
         """
         Called when a .meta file for a resource changes.
         Triggers reload of the main resource.
         """
         if os.path.exists(resource_path):
-            self.on_file_changed(resource_path)
+            return self.on_file_changed(resource_path)
+        return None
 
     def get_file_count(self) -> int:
         """Returns number of tracked files."""
@@ -478,7 +483,10 @@ class ProjectFileWatcher:
         if not self._should_watch_file(path):
             return
         with self._lock:
-            self._pending_changes[path] = kind
+            # A write can modify a newly created file before the next poll.
+            # Keep the last structural event across subsequent modifications.
+            if kind != "modified" or path not in self._pending_changes:
+                self._pending_changes[path] = kind
             self._debounce_deadline = time.monotonic() + DEBOUNCE_DELAY_S
             notify = self._wakeup
         if notify is not None:
@@ -502,15 +510,24 @@ class ProjectFileWatcher:
             self._pending_changes.clear()
             self._debounce_deadline = None
 
-        for path, kind in pending.items():
+        newly_added: set[str] = set()
+        # A new asset's preloader already reads the sidecar present on disk.
+        for path, kind in sorted(pending.items(), key=lambda event: event[0].endswith(".meta")):
             if kind == "deleted":
                 self._on_file_removed(path)
-            elif kind == "created":
-                if os.path.exists(path):
-                    self._add_file(path)
+                continue
+            if not os.path.exists(path):
+                continue
+            is_sidecar = path.endswith(".meta")
+            if is_sidecar and path[:-5] in newly_added:
+                self._watched_files.add(path)
+            elif kind == "created" and path not in self._watched_files:
+                self._add_file(path)
+                if not is_sidecar:
+                    newly_added.add(path)
             else:
-                if os.path.exists(path):
-                    self._on_file_changed(path)
+                self._watched_files.add(path)
+                self._on_file_changed(path)
 
     def _get_spec_base_ext(self, path: str) -> str | None:
         if path.endswith(".meta"):
@@ -636,7 +653,7 @@ class ProjectFileWatcher:
         operation: str,
         processor: FilePreLoader,
         path: str,
-        action: Callable[[], None],
+        action: Callable[[], bool | None],
         *,
         progress: tuple[int, int] | None = None,
     ) -> None:
@@ -653,7 +670,7 @@ class ProjectFileWatcher:
             f"path='{path}' thread={thread_id}"
         )
         try:
-            action()
+            status = "failed" if action() is False else "ok"
         except Exception:
             log.info(
                 f"[AssetLoad] end operation={operation} "
@@ -664,7 +681,7 @@ class ProjectFileWatcher:
             raise
         log.info(
             f"[AssetLoad] end operation={operation} "
-            f"type={processor.resource_type} status=ok "
+            f"type={processor.resource_type} status={status} "
             f"duration_ms={(time.perf_counter() - started_at) * 1000.0:.3f} "
             f"path='{path}' thread={thread_id}"
         )
