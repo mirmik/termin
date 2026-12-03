@@ -312,6 +312,7 @@ if(TGFX2_ENABLE_VULKAN)
     list(APPEND TGFX2_SOURCES
         src/tgfx2/vulkan/vulkan_render_device.cpp
         src/tgfx2/vulkan/vulkan_render_device_resources.cpp
+        src/tgfx2/vulkan/vulkan_render_device_timing.cpp
         src/tgfx2/vulkan/vulkan_command_list.cpp
         src/tgfx2/vulkan/vulkan_pipeline_resource_sets.cpp
         src/tgfx2/vulkan/vulkan_spirv_reflection.cpp

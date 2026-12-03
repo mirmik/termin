@@ -90,6 +90,7 @@ include(TerminRpath)
 
 set(TERMIN_RUNTIME_SOURCES
     src/runtime_package.cpp
+    src/runtime_package_resources.cpp
     src/runtime_package_reader.cpp
     src/runtime_shader_inference.cpp
 )

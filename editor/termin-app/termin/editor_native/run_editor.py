@@ -26,10 +26,6 @@ from termin.editor_core.rendering_inspector_models import (
 from termin.editor_core.pipeline_editor_model import PipelineEditorController
 from termin.editor_core.pipeline_inspector_model import PipelineInspectorController
 from termin.editor_core.framegraph_debugger_service import EditorFramegraphDebuggerService
-from termin.editor_core.python_console_model import PythonConsoleController
-from termin.editor_core.scene_edit_service import EditorSceneEditService
-from termin.editor_core.scene_recipe_adapter import SceneRecipeAdapter
-from termin.scene_recipe import SceneRecipeService
 from termin.editor_core.settings_model import EditorSettingsController
 from termin.editor_core.about_model import (
     build_editor_about_info,
@@ -119,10 +115,7 @@ from termin.editor_native.framegraph_debugger import (
     build_native_framegraph_debugger,
     connect_framegraph_debugger_command,
 )
-from termin.editor_native.python_console import (
-    build_native_python_console,
-    connect_python_console_command,
-)
+from termin.editor_native.automation import attach_editor_automation
 from termin.editor_native.settings_dialog import (
     build_native_settings_dialog,
     connect_settings_command,
@@ -189,8 +182,6 @@ def _compose_native_editor(
     runtime_stage = session.begin_stage("runtime bootstrap")
     from termin.bootstrap import bootstrap_editor
     from termin.editor_core.resource_manager import configure_editor_resource_manager_factory
-    from termin.editor_core.mcp_server import start_editor_mcp_server
-    from termin.editor_core.python_executor import EditorPythonExecutor
     from termin.engine import SceneKey, SceneRole, create_scene, scene as engine_scene
 
     def authoring_key(identity: str) -> SceneKey:
@@ -1819,157 +1810,110 @@ def _compose_native_editor(
     project_stage.own("project settings controller", project_settings_controller)
     project_stage.own("resource manager controller", resource_manager_controller)
 
-    automation_stage = session.begin_stage("automation services")
-
     def refresh_recipe_scene() -> None:
         scene_hierarchy_controller.rebuild()
         entity_inspector_controller.refresh()
 
-    scene_recipe = automation_stage.own(
-        "scene recipe service",
-        SceneRecipeService(
-            SceneRecipeAdapter(
-                scene_provider=current_scene,
-                resource_manager=resource_manager,
-                is_play_mode=lambda: (
-                    game_mode_controller is not None
-                    and game_mode_controller.model.is_game_mode
-                ),
-                push_undo_command=push_undo_command,
-                refresh_editor=refresh_recipe_scene,
-                request_render_update=request_editor_render,
+    executor = attach_editor_automation(
+        session,
+        document=host.document,
+        shell=shell,
+        debug_menu=debug_menu,
+        viewport=editor_viewport,
+        request_editor_render=request_editor_render,
+        scene_provider=current_scene,
+        resource_manager=resource_manager,
+        is_play_mode=lambda: game_mode_controller is not None and game_mode_controller.model.is_game_mode,
+        get_selected_entity=lambda: selected_entity,
+        push_undo_command=push_undo_command,
+        refresh_recipe_scene=refresh_recipe_scene,
+        build_context=lambda scene_edit, scene_recipe: {
+            "editor": host,
+            "shell": shell,
+            "scene": current_scene(),
+            "current_scene": current_scene(),
+            "rm": resource_manager,
+            "resource_manager": resource_manager,
+            "selected_entity": selected_entity,
+            "scene_edit": scene_edit,
+            "scene_recipe": scene_recipe,
+            "refresh_editor": refresh_recipe_scene,
+            "scene_hierarchy_controller": scene_hierarchy_controller,
+            "scene_tree": scene_tree,
+            "viewport_list_controller": viewport_list_controller,
+            "viewport_list": viewport_list,
+            "display_workspace": display_workspace,
+            "entity_inspector_controller": entity_inspector_controller,
+            "entity_inspector": entity_inspector,
+            "inspector_model": inspector_model,
+            "inspector_host": inspector_host,
+            "display_inspector_controller": display_inspector_controller,
+            "viewport_inspector_controller": viewport_inspector_controller,
+            "render_target_inspector_controller": render_target_inspector_controller,
+            "component_extension_session": extension_session,
+            "component_extension_projectors": extension_projectors,
+            "undo_stack": undo_stack,
+            "scene_manager": engine.scene_manager,
+            "capture_editor_screenshot": host.capture_screenshot,
+            "request_render_update": request_editor_render,
+            "request_editor_close": request_editor_close,
+            "profiler_controller": profiler_controller,
+            "profiler_panel": profiler_panel,
+            "profiler_capture_coordinator": profiler_capture_coordinator,
+            "frame_profiler_controller": frame_profiler_controller,
+            "frame_profiler": frame_profiler,
+            "modules_controller": modules_controller,
+            "modules_panel": modules_panel,
+            "registry_controller": registry_controller,
+            "registry_viewer": registry_viewer,
+            "core_registry_controller": core_registry_controller,
+            "core_registry_viewer": core_registry_viewer,
+            "resource_manager_controller": resource_manager_controller,
+            "resource_manager_viewer": resource_manager_viewer,
+            "project_file_watcher": project_file_watcher,
+            "component_file_processor": component_file_processor,
+            "project_browser_controller": project_browser_controller,
+            "project_browser": project_browser,
+            "project_build_controller": project_build_controller,
+            "scene_file_controller": scene_file_controller,
+            "game_mode_controller": game_mode_controller,
+            "prefab_edit_controller": prefab_edit_controller,
+            "open_prefab": open_prefab,
+            "save_prefab": save_prefab,
+            "exit_prefab": exit_prefab,
+            "build_profiles_window": build_profiles_window,
+            "pipeline_editor_controller": pipeline_editor_controller,
+            "pipeline_editor": pipeline_editor,
+            "framegraph_debugger": framegraph_debugger_service,
+            "framegraph_debugger_native": framegraph_debugger_service.debugger,
+            "framegraph_debugger_view": framegraph_debugger,
+            "settings_controller": settings_controller,
+            "settings_dialog": settings_dialog,
+            "about_dialog": about_dialog,
+            "undo_history_controller": undo_history_controller,
+            "undo_history_dialog": undo_history_dialog,
+            "audio_debugger_controller": audio_debugger_controller,
+            "audio_debugger_dialog": audio_debugger_dialog,
+            "scene_properties_dialog": scene_properties_dialog,
+            "entity_classification_dialog": entity_classification_dialog,
+            "shadow_settings_dialog": shadow_settings_dialog,
+            "project_settings_controller": project_settings_controller,
+            "project_settings_dialog": project_settings_dialog,
+            "agent_types_dialog": agent_types_dialog,
+            "navmesh_areas_dialog": navmesh_areas_dialog,
+            "spacemouse": spacemouse,
+            "spacemouse_settings_dialog": spacemouse_settings_dialog,
+            "scene_manager_dialog": scene_manager_dialog,
+            "editor_scene_session": editor_scene_session,
+            "render_scene_session": render_scene_session,
+            "native_viewport": native_viewport,
+            "project_path": (
+                str(project_browser_controller.root_path)
+                if project_browser_controller.root_path is not None
+                else None
             ),
-        ),
+        },
     )
-    scene_edit = automation_stage.own(
-        "scene edit service",
-        EditorSceneEditService(
-            get_selected_entity=lambda: selected_entity,
-            push_undo_command=push_undo_command,
-            request_viewport_update=request_editor_render,
-        ),
-    )
-    executor = automation_stage.own(
-        "Python executor",
-        EditorPythonExecutor(
-            lambda: {
-                "editor": host,
-                "shell": shell,
-                "scene": current_scene(),
-                "current_scene": current_scene(),
-                "rm": resource_manager,
-                "resource_manager": resource_manager,
-                "selected_entity": selected_entity,
-                "scene_edit": scene_edit,
-                "scene_recipe": scene_recipe,
-                "refresh_editor": refresh_recipe_scene,
-                "scene_hierarchy_controller": scene_hierarchy_controller,
-                "scene_tree": scene_tree,
-                "viewport_list_controller": viewport_list_controller,
-                "viewport_list": viewport_list,
-                "display_workspace": display_workspace,
-                "entity_inspector_controller": entity_inspector_controller,
-                "entity_inspector": entity_inspector,
-                "inspector_model": inspector_model,
-                "inspector_host": inspector_host,
-                "display_inspector_controller": display_inspector_controller,
-                "viewport_inspector_controller": viewport_inspector_controller,
-                "render_target_inspector_controller": render_target_inspector_controller,
-                "component_extension_session": extension_session,
-                "component_extension_projectors": extension_projectors,
-                "undo_stack": undo_stack,
-                "scene_manager": engine.scene_manager,
-                "capture_editor_screenshot": host.capture_screenshot,
-                "request_render_update": request_editor_render,
-                "request_editor_close": request_editor_close,
-                "profiler_controller": profiler_controller,
-                "profiler_panel": profiler_panel,
-                "profiler_capture_coordinator": profiler_capture_coordinator,
-                "frame_profiler_controller": frame_profiler_controller,
-                "frame_profiler": frame_profiler,
-                "modules_controller": modules_controller,
-                "modules_panel": modules_panel,
-                "registry_controller": registry_controller,
-                "registry_viewer": registry_viewer,
-                "core_registry_controller": core_registry_controller,
-                "core_registry_viewer": core_registry_viewer,
-                "resource_manager_controller": resource_manager_controller,
-                "resource_manager_viewer": resource_manager_viewer,
-                "project_file_watcher": project_file_watcher,
-                "component_file_processor": component_file_processor,
-                "project_browser_controller": project_browser_controller,
-                "project_browser": project_browser,
-                "project_build_controller": project_build_controller,
-                "scene_file_controller": scene_file_controller,
-                "game_mode_controller": game_mode_controller,
-                "prefab_edit_controller": prefab_edit_controller,
-                "open_prefab": open_prefab,
-                "save_prefab": save_prefab,
-                "exit_prefab": exit_prefab,
-                "build_profiles_window": build_profiles_window,
-                "pipeline_editor_controller": pipeline_editor_controller,
-                "pipeline_editor": pipeline_editor,
-                "framegraph_debugger": framegraph_debugger_service,
-                "framegraph_debugger_native": framegraph_debugger_service.debugger,
-                "framegraph_debugger_view": framegraph_debugger,
-                "settings_controller": settings_controller,
-                "settings_dialog": settings_dialog,
-                "about_dialog": about_dialog,
-                "undo_history_controller": undo_history_controller,
-                "undo_history_dialog": undo_history_dialog,
-                "audio_debugger_controller": audio_debugger_controller,
-                "audio_debugger_dialog": audio_debugger_dialog,
-                "scene_properties_dialog": scene_properties_dialog,
-                "entity_classification_dialog": entity_classification_dialog,
-                "shadow_settings_dialog": shadow_settings_dialog,
-                "project_settings_controller": project_settings_controller,
-                "project_settings_dialog": project_settings_dialog,
-                "agent_types_dialog": agent_types_dialog,
-                "navmesh_areas_dialog": navmesh_areas_dialog,
-                "spacemouse": spacemouse,
-                "spacemouse_settings_dialog": spacemouse_settings_dialog,
-                "scene_manager_dialog": scene_manager_dialog,
-                "editor_scene_session": editor_scene_session,
-                "render_scene_session": render_scene_session,
-                "native_viewport": native_viewport,
-                "project_path": (
-                    str(project_browser_controller.root_path)
-                    if project_browser_controller.root_path is not None
-                    else None
-                ),
-            },
-        ),
-    )
-    python_console_controller = PythonConsoleController(executor)
-
-    def activate_python_console_tab() -> None:
-        shell.bottom_tabs.selected_index = 2
-
-    python_console = automation_stage.own(
-        "Python console",
-        build_native_python_console(
-            host.document,
-            python_console_controller,
-            viewport=editor_viewport,
-            request_render=request_editor_render,
-            embedded=True,
-            activate_embedded=activate_python_console_tab,
-        ),
-        cleanup=lambda: python_console.close(),
-    )
-    shell.python_console_host.add_stretch_child(python_console.root)
-    connect_python_console_command(
-        debug_menu,
-        shell.python_console_command,
-        python_console,
-    )
-    mcp_server = start_editor_mcp_server(executor)
-    if mcp_server is not None:
-        automation_stage.own(
-            "editor MCP server",
-            mcp_server,
-            cleanup=lambda: mcp_server.stop(),
-        )
     if initial_scene is not None:
         engine.scene_manager.request_render()
         engine.tick_and_render(0.016)

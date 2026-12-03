@@ -349,6 +349,7 @@ if(TERMIN_BUILD_TESTS)
         tests/tests_camera_frustum_debug_gizmo.cpp
         tests/tests_transform_gizmo.cpp
         tests/tests_rendering_manager.cpp
+        tests/tests_graph_compiler.cpp
         tests/tests_remote_framegraph.cpp
         tests/tests_frame_profiler_controller.cpp
         tests/tests_shader_parser_std140.cpp

@@ -105,6 +105,8 @@ if(TERMIN_BUILD_TESTS AND TERMIN_ENABLE_QOPT_WORLD)
     enable_testing()
     add_executable(termin_components_physics_fem_component_test
         tests/test_components.cpp
+        tests/test_floating_robot.cpp
+        tests/fem_test_support.cpp
     )
     target_include_directories(termin_components_physics_fem_component_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../../termin-thirdparty/guard

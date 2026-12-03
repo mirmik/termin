@@ -1,6 +1,13 @@
 import json
 from pathlib import Path
 
+import pytest
+
+
+full_runtime_package_exporter = pytest.mark.full(
+    reason="runtime package export/build scenarios spawn shader compiler subprocesses"
+)
+
 
 def write_json(path: Path, data: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)

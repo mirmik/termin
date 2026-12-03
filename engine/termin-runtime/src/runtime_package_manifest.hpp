@@ -18,6 +18,27 @@ namespace termin::runtime::detail {
         return t.is_dict() ? t._get(key) : nullptr;
     }
 
+    inline std::string read_text_file(const RuntimePackageReader& reader, const std::string& path) {
+        const RuntimePackageBytes bytes = reader.read(path);
+        return std::string(reinterpret_cast<const char*>(bytes.data), bytes.size);
+    }
+
+    inline std::string string_field(const nos::trent& t, const char* key, const std::string& def = "") {
+        const nos::trent* v = dict_get(t, key);
+        if (!v || !v->is_string()) {
+            return def;
+        }
+        return v->as_string();
+    }
+
+    inline double number_field(const nos::trent& t, const char* key, double def = 0.0) {
+        const nos::trent* v = dict_get(t, key);
+        if (!v || !v->is_numer()) {
+            return def;
+        }
+        return static_cast<double>(v->as_numer());
+    }
+
     inline std::vector<std::string> classification_names(const nos::trent& classification,
                                                           const char* field_name) {
         const nos::trent* field = dict_get(classification, field_name);
