@@ -217,24 +217,81 @@ namespace {
                       clear(pixel(rect_first, 9, 20)) && clear(pixel(rect_first, 54, 20)),
                   "generic hole and rectangle both remain effective");
 
+        const auto check_path_coverage = [&](const tgfx::Path2f& path, const char* name, const auto& samples) {
+            for (const auto rule : {tgfx::FillRule::EvenOdd, tgfx::FillRule::NonZero}) {
+                for (const bool clip : {false, true}) {
+                    tgfx::DrawList2DBuilder builder;
+                    const tgfx::FillPaint paint{{1, 0, 0, 1}, rule};
+                    auto probe = std::make_shared<RetainedProbe>();
+                    if (clip) {
+                        assert(builder.push_clip(path, rule));
+                        assert(builder.retained_batch(probe));
+                        assert(builder.rect({0, 0, 64, 64}, paint));
+                        assert(builder.pop_clip());
+                    } else {
+                        assert(builder.path(path, paint));
+                    }
+                    Pixels pixels;
+                    const std::string test_case = std::string(name) +
+                        (rule == tgfx::FillRule::EvenOdd ? " EvenOdd" : " NonZero") +
+                        (clip ? " clip" : " fill");
+                    const bool rendered = render(builder, pixels);
+                    check(rendered, test_case.c_str());
+                    if (!rendered)
+                        continue;
+                    if (clip) {
+                        check(probe->called && probe->state.unsupported_clip,
+                              "non-rectangular path must use the generic clip");
+                    }
+                    for (const auto& [x, y, winding] : samples) {
+                        const bool filled = rule == tgfx::FillRule::EvenOdd ? winding % 2 != 0 : winding != 0;
+                        const auto* sample = pixel(pixels, x, y);
+                        if (!(filled ? red(sample) : clear(sample))) {
+                            std::fprintf(stderr, "%s coverage differs at (%u, %u)\n", test_case.c_str(), x, y);
+                            passed = false;
+                        }
+                    }
+                }
+            }
+        };
+        struct CoverageSample {
+            unsigned x;
+            unsigned y;
+            int winding;
+        };
+
         tgfx::Path2f bowtie;
         assert(bowtie.move_to({8, 8}));
         assert(bowtie.line_to({56, 56}));
         assert(bowtie.line_to({8, 56}));
         assert(bowtie.line_to({56, 8}));
         assert(bowtie.close());
-        tgfx::DrawList2DBuilder bow;
-        auto probe = std::make_shared<RetainedProbe>();
-        assert(bow.push_clip(std::move(bowtie), tgfx::FillRule::EvenOdd));
-        assert(bow.retained_batch(probe));
-        assert(bow.rect({0, 0, 64, 64}, tgfx::FillPaint{{1, 0, 0, 1}}));
-        assert(bow.pop_clip());
-        Pixels bow_pixels;
-        const bool bow_executed = render(bow, bow_pixels);
-        // The existing general tessellator may reject self-intersections.
-        // Either explicit rejection or a generic clip is valid; an AABB is not.
-        check(!bow_executed || (probe->called && probe->state.unsupported_clip),
-              "bowtie corners must not be classified as an axis rectangle");
+        check_path_coverage(bowtie, "bowtie", std::array{
+            CoverageSample{32, 16, -1}, CoverageSample{32, 48, 1},
+            CoverageSample{16, 32, 0}, CoverageSample{48, 32, 0}});
+
+        tgfx::Path2f star;
+        assert(star.move_to({32, 4}));
+        assert(star.line_to({49, 55}));
+        assert(star.line_to({6, 23}));
+        assert(star.line_to({58, 23}));
+        assert(star.line_to({15, 55}));
+        assert(star.close());
+        check_path_coverage(star, "pentagram", std::array{
+            CoverageSample{32, 12, 1}, CoverageSample{18, 26, 1},
+            CoverageSample{47, 26, 1}, CoverageSample{23, 45, 1},
+            CoverageSample{32, 30, 2}, CoverageSample{32, 40, 2},
+            CoverageSample{14, 43, 0}, CoverageSample{32, 52, 0}});
+
+        tgfx::Path2f doubled_triangle;
+        for (int copy = 0; copy < 2; ++copy) {
+            assert(doubled_triangle.move_to({8, 8}));
+            assert(doubled_triangle.line_to({56, 8}));
+            assert(doubled_triangle.line_to({32, 56}));
+            assert(doubled_triangle.close());
+        }
+        check_path_coverage(doubled_triangle, "coincident triangles", std::array{
+            CoverageSample{32, 16, 2}, CoverageSample{32, 48, 2}, CoverageSample{16, 32, 0}});
         return passed;
     }
 
