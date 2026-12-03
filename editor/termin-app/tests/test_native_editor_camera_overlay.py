@@ -14,6 +14,7 @@ class _Controller:
         self.wireframe_enabled = False
         self.ortho_enabled = False
         self.gizmo_world_orientation_enabled = False
+        self.view_mode = "3D"
         self.bindings = []
         self.unbind_count = 0
 
@@ -38,6 +39,9 @@ class _Controller:
     def toggle_gizmo_orientation(self) -> None:
         self.gizmo_world_orientation_enabled = not self.gizmo_world_orientation_enabled
 
+    def set_view_mode(self, mode: str) -> None:
+        self.view_mode = mode
+
 
 class _Entity:
     def __init__(self, controller) -> None:
@@ -56,6 +60,9 @@ class _Viewport:
         self.interaction = SimpleNamespace(transform_gizmo=object())
         self._request_render = lambda: None
         self.loaded = None
+
+    def apply_work_plane(self, _plane) -> None:
+        pass
 
     def install_overlay(self, name: str, loaded) -> None:
         assert name == "editor-camera"
@@ -99,6 +106,17 @@ def test_native_camera_overlay_loads_shared_script_binds_actions_and_closes(
     assert colliders.widget.dispatch_pointer_event(pointer) == EventResult.Handled
     assert controller.colliders_enabled
     assert colliders.active
+
+    for mode in ("xz", "xy", "3d"):
+        button = viewport.loaded.named(f"view_{mode}_btn")
+        button.widget.bounds = Rect(0.0, 0.0, 30.0, 30.0)
+        pointer.type = PointerEventType.Down
+        assert button.widget.dispatch_pointer_event(pointer) == EventResult.Handled
+        pointer.type = PointerEventType.Up
+        assert button.widget.dispatch_pointer_event(pointer) == EventResult.Handled
+        assert controller.view_mode == mode.upper()
+        assert button.active
+        assert viewport.loaded.named("ortho_btn").widget.enabled == (mode == "3d")
 
     projection.unbind_camera()
     assert controller.unbind_count == 1

@@ -354,12 +354,12 @@ in the editor and survives save/load and runtime packaging.
 
 ### 2. 2D camera and editor workflow
 
-Add canonical XZ camera setup, screen/world conversion, pixel-perfect scaling,
-2D-oriented viewport controls and sprite gizmos.
+Add orthographic camera setup, screen/world conversion, pixel-perfect scaling,
+2D-oriented viewport controls and sprite gizmos. The editor uses a work plane
+with its own origin and orientation. XZ and XY are built-in presets.
 
 Closing condition: an author can create, position, select and preview a
-pixel-stable XZ 2D scene without manually configuring 3D camera orientation or
-editing raw Z coordinates.
+pixel-stable 2D scene using the work plane and normal scene transforms.
 
 ### 3. Sprite animation
 

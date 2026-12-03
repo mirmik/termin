@@ -237,14 +237,18 @@ namespace termin {
         if (!entity().valid())
             return;
 
-        double r = _clamp(radius, min_radius, max_radius);
-        const Vec3 eye = orbit_camera_eye(_target, r, _azimuth, _elevation);
-
-        // Compose the orbital frame directly: look-at with world Z up is
-        // singular at the exact top/bottom views used by snap_view.
-        const Quat rotation = Quat::from_axis_angle(Vec3::unit_z(), _azimuth) *
-                              Quat::from_axis_angle(Vec3::unit_x(), -_elevation);
-        Pose3 pose{rotation, eye};
+        const double r = _clamp(radius, min_radius, max_radius);
+        Pose3 pose;
+        if (_planar_rotation) {
+            const Quat rotation = *_planar_rotation;
+            pose = Pose3{rotation, _target - rotation.rotate(Vec3::unit_y()) * r};
+        } else {
+            const Vec3 eye = orbit_camera_eye(_target, r, _azimuth, _elevation);
+            // Compose the orbital frame directly, including exact pole views.
+            const Quat rotation = Quat::from_axis_angle(Vec3::unit_z(), _azimuth) *
+                                  Quat::from_axis_angle(Vec3::unit_x(), -_elevation);
+            pose = Pose3{rotation, eye};
+        }
         entity().transform().set_global_pose(pose);
 
         // Update last known position to avoid re-sync
@@ -253,6 +257,8 @@ namespace termin {
     }
 
     void OrbitCameraController::snap_view(ViewDirection direction) {
+        if (_planar_rotation)
+            return;
         if (!entity().valid()) {
             tc_log_error("[OrbitCameraController] Cannot snap view without a live entity");
             return;
@@ -298,7 +304,22 @@ namespace termin {
         _update_pose();
     }
 
+    void OrbitCameraController::set_planar_rotation(std::optional<Quat> rotation) {
+        if (rotation) {
+            Quat normalized;
+            if (!rotation->try_normalized(normalized)) {
+                tc_log_error("[OrbitCameraController] Invalid planar camera orientation");
+                return;
+            }
+            rotation = normalized;
+        }
+        _planar_rotation = rotation;
+        _viewport_states.clear();
+    }
+
     void OrbitCameraController::orbit(double delta_azimuth, double delta_elevation) {
+        if (_planar_rotation)
+            return;
         orbit_camera_rotate(_azimuth,
                             _elevation,
                             delta_azimuth * M_PI / 180.0,
@@ -336,7 +357,12 @@ namespace termin {
     }
 
     void OrbitCameraController::center_on(const Vec3& position) {
-        _target = position;
+        if (_planar_rotation) {
+            const Vec3 forward = _planar_rotation->rotate(Vec3::unit_y());
+            _target = position - forward * (position - _target).dot(forward);
+        } else {
+            _target = position;
+        }
         _update_pose();
     }
 
@@ -348,7 +374,9 @@ namespace termin {
         const Quat rot = entity().transform().global_rotation();
 
         Vec3 pos = entity().transform().global_position();
-        pos += rot.rotate(local_displacement);
+        const Vec3 displacement = _planar_rotation
+            ? Vec3{local_displacement.x, 0.0, local_displacement.z} : local_displacement;
+        pos += rot.rotate(displacement);
 
         entity().transform().set_global_pose(Pose3{rot, pos});
         _sync_from_transform();
@@ -356,7 +384,7 @@ namespace termin {
 
     void OrbitCameraController::fly_forward(double delta) {
         // Move along forward direction. If horizon_lock, project onto XY plane.
-        if (!entity().valid())
+        if (_planar_rotation || !entity().valid())
             return;
 
         const Quat rot = entity().transform().global_rotation();
@@ -379,7 +407,7 @@ namespace termin {
 
     void OrbitCameraController::fly_rotate(double yaw, double pitch, double roll) {
         // Rotate camera in place. Yaw around world Z, pitch around local X, roll around local Y.
-        if (!entity().valid())
+        if (_planar_rotation || !entity().valid())
             return;
 
         Vec3 eye = entity().transform().global_position();
@@ -441,6 +469,18 @@ namespace termin {
 
         if (e->phase == TC_POINTER_MOVE) {
             if (state.touch_points.size() == 1) {
+                if (_planar_rotation) {
+                    if (!state.pan_gesture)
+                        state.pan_gesture = _begin_pan_gesture(e->viewport, point->second);
+                    if (state.pan_gesture) {
+                        if (const auto next_target = state.pan_gesture->target_at(Vec2{e->x, e->y})) {
+                            _target = *next_target;
+                            _update_pose();
+                        }
+                    }
+                    point->second = {e->x, e->y};
+                    return;
+                }
                 point->second = {e->x, e->y};
                 state.pan_gesture.reset();
                 orbit(-e->dx * _orbit_speed, e->dy * _orbit_speed);
@@ -506,9 +546,9 @@ namespace termin {
         uint64_t vp_key = viewport_key(e->viewport);
         ViewportState& state = _get_viewport_state(vp_key);
 
-        if (e->button == orbit_mouse_button) {
+        if (e->button == orbit_mouse_button && !_planar_rotation) {
             state.orbit_active = (e->action == static_cast<int>(Action::PRESS));
-        } else if (e->button == pan_mouse_button) {
+        } else {
             state.pan_active = (e->action == static_cast<int>(Action::PRESS));
             state.pan_gesture.reset();
             if (state.pan_active) {

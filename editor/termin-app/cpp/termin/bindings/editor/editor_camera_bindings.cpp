@@ -1,5 +1,6 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/function.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <termin/bindings/entity_helpers.hpp>
 #include "termin/editor/editor_camera_component.hpp"
@@ -17,6 +18,9 @@ namespace termin {
             .def("leave_axis_view", &EditorCameraComponent::leave_axis_view)
             .def("reset_projection_transition", &EditorCameraComponent::reset_projection_transition)
             .def("finish_projection_transition", &EditorCameraComponent::finish_projection_transition)
+            .def("set_work_plane", &EditorCameraComponent::set_work_plane, nb::arg("plane"))
+            .def("clear_work_plane", &EditorCameraComponent::clear_work_plane)
+            .def_prop_ro("work_plane", &EditorCameraComponent::work_plane)
             .def("update", &EditorCameraComponent::update, nb::arg("dt"))
             .def_prop_ro("axis_view", &EditorCameraComponent::axis_view)
             .def_prop_ro("transitioning", &EditorCameraComponent::transitioning)

@@ -2,6 +2,7 @@
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/function.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 
 #include "termin/editor/editor_interaction_system.hpp"
@@ -150,6 +151,7 @@ namespace termin {
                 [](EditorInteractionSystem& s) -> TransformGizmo* { return s.transform_gizmo(); },
                 nb::rv_policy::reference_internal)
             .def("after_render", &EditorInteractionSystem::after_render)
+            .def("set_work_plane", &EditorInteractionSystem::set_work_plane, nb::arg("plane").none())
             .def_prop_rw(
                 "camera_frustums_visible",
                 [](const EditorInteractionSystem& s) { return s.camera_frustums_visible(); },

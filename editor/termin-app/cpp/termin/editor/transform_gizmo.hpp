@@ -125,6 +125,7 @@ namespace termin {
 
     private:
         std::string _orientation_mode = "local"; // "local" or "world"
+        std::optional<Quat> _planar_rotation;
 
         // Target being edited. EntityTransformGizmoTarget preserves the old behavior.
         std::shared_ptr<TransformGizmoTarget> _target;
@@ -193,6 +194,7 @@ namespace termin {
             return _orientation_mode;
         }
         void set_orientation_mode(const std::string& mode);
+        void set_planar_rotation(std::optional<Quat> rotation) { _planar_rotation = rotation; }
         void set_drag_end_handler(std::function<void(const GeneralPose3&, const GeneralPose3&)> handler) {
             on_drag_end = handler;
         }
@@ -226,6 +228,8 @@ namespace termin {
         void _update_position();
         Vec3f _get_position();
         Vec3f _get_world_axis(const std::string& axis);
+        bool _element_enabled(TransformElement element) const;
+        Vec3 _constrain_position(const Vec3& position, const Vec3& reference) const;
 
         SrgbColor _get_color(const std::string& axis, TransformElement element);
         SrgbColor _get_plane_color(const std::string& plane, TransformElement element);

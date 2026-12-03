@@ -14,6 +14,15 @@ scene update traversal; this is an explicit update of the viewport-owned camera.
 
 ## Navigation
 
+- **XZ** and **XY** switch to an orthographic work plane. The camera pans and
+  zooms across that plane. **3D** returns to free navigation.
+- The grid and transform gizmo follow the work plane. Dragging a translation
+  handle or pressing **T** to snap to the grid preserves the entity's depth.
+  Drop a `.sprite` from the project browser onto the viewport to place a
+  sprite aligned with the plane.
+- The work plane is saved with the editor view. Tools can set a custom plane
+  through `EditorCameraUIController.set_work_plane(Pose3)`, where local X
+  and Z are screen right and up, and the origin positions the grid.
 - Clicking a cube face aligns the camera with that axis and starts a temporary
   orthographic projection transition (0.2 seconds by default).
 - The next change of camera orientation returns to the preceding free-view
@@ -52,3 +61,13 @@ and the temporary axis view separately. Restoring an axis view settles at its
 orthographic endpoint. Old editor metadata containing a `CameraComponent`
 envelope is applied to the new `EditorCameraComponent` without discarding its
 camera fields.
+
+## 2D game camera
+
+Set **Projection** to **Orthographic** on a scene camera. **Ortho Size** is
+half the visible height in world units. Enable **Pixel Perfect** to use
+**Logical Width**, **Logical Height**, and **Pixels per Unit** instead.
+The logical frame is centered in its viewport at the largest fitting integer
+scale. Viewports smaller than the logical frame show it at a fractional fit.
+The camera aligns the world pixel grid with the logical frame. Use nearest
+sampling on pixel-art sprite assets.

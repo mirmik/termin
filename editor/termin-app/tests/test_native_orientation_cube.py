@@ -28,6 +28,7 @@ class _Camera:
         self.entity = _Entity()
         self.axis_distances = []
         self.leave_count = 0
+        self.work_plane = None
 
     def enter_axis_view(self, distance):
         self.axis_distances.append(distance)

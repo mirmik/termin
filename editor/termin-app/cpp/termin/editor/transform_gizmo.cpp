@@ -160,7 +160,7 @@ namespace termin {
         }
 
         GeneralPose3 old_pose = _target->local_pose_for_undo();
-        _target->set_global_position(position);
+        _target->set_global_position(_constrain_position(position, _target->global_position()));
         _update_position();
 
         if (on_transform_changed) {
@@ -204,6 +204,9 @@ namespace termin {
         else
             base = Vec3f{0.0f, 0.0f, 1.0f};
 
+        if (_planar_rotation) {
+            return _planar_rotation->rotate(base.to_double()).to_float();
+        }
         if (_orientation_mode == "world" || !_has_target() || !_target->supports_rotation()) {
             return base;
         }
@@ -211,6 +214,19 @@ namespace termin {
         // Local orientation: rotate by target's rotation.
         const Quat orientation = _target->global_orientation();
         return orientation.rotate(base.to_double()).to_float();
+    }
+
+    bool TransformGizmo::_element_enabled(TransformElement element) const {
+        return !_planar_rotation || element == TransformElement::TRANSLATE_X ||
+               element == TransformElement::TRANSLATE_Z || element == TransformElement::TRANSLATE_XZ ||
+               element == TransformElement::ROTATE_Y;
+    }
+
+    Vec3 TransformGizmo::_constrain_position(const Vec3& position, const Vec3& reference) const {
+        if (!_planar_rotation)
+            return position;
+        const Vec3 normal = _planar_rotation->rotate(Vec3::unit_y());
+        return position - normal * (position - reference).dot(normal);
     }
 
     SrgbColor TransformGizmo::_get_color(const std::string& axis, TransformElement element) {
@@ -257,6 +273,8 @@ namespace termin {
         };
 
         for (const auto& ax : axes) {
+            if (!_element_enabled(ax.element))
+                continue;
             Vec3f axis_dir = _get_world_axis(ax.name);
             SrgbColor color = _get_color(ax.name, ax.element);
             renderer->draw_arrow(origin,
@@ -277,6 +295,8 @@ namespace termin {
             };
 
             for (const auto& ax : ring_axes) {
+                if (!_element_enabled(ax.element))
+                    continue;
                 Vec3f ring_axis = _get_world_axis(ax.name);
                 SrgbColor color = _get_color(ax.name, ax.element);
 
@@ -317,6 +337,8 @@ namespace termin {
         };
 
         for (const auto& pl : planes) {
+            if (!_element_enabled(pl.element))
+                continue;
             SrgbColor color = _get_plane_color(pl.name, pl.element);
 
             // Position the quad
@@ -362,6 +384,8 @@ namespace termin {
         };
 
         for (const auto& ax : axes) {
+            if (!_element_enabled(ax.element))
+                continue;
             Vec3f axis_dir = _get_world_axis(ax.name);
             float arrow_len = _scaled(_arrow_length);
             Vec3f shaft_end = origin + axis_dir * (arrow_len * (1.0f - _head_length_ratio));
@@ -387,6 +411,8 @@ namespace termin {
             };
 
             for (const auto& ax : ring_axes) {
+                if (!_element_enabled(ax.element))
+                    continue;
                 Vec3f ring_axis = _get_world_axis(ax.name);
                 colliders.push_back(GizmoCollider{
                     static_cast<int>(ax.element),
@@ -414,6 +440,8 @@ namespace termin {
         };
 
         for (const auto& pl : planes) {
+            if (!_element_enabled(pl.element))
+                continue;
             Vec3f p0 = origin + pl.a1 * off + pl.a2 * off;
             Vec3f p1 = origin + pl.a1 * (off + sz) + pl.a2 * off;
             Vec3f p2 = origin + pl.a1 * (off + sz) + pl.a2 * (off + sz);
@@ -549,7 +577,7 @@ namespace termin {
             new_position = projected_position + _grab_offset;
         }
 
-        _target->set_global_position(Vec3{new_position.x, new_position.y, new_position.z});
+        _target->set_global_position(_constrain_position(new_position.to_double(), _drag_start_global_position));
     }
 
     void TransformGizmo::_apply_rotation(TransformElement element, const Vec3f& plane_hit) {

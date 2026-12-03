@@ -329,6 +329,11 @@ class NativeEditorViewport:
         if self._orientation_cube is not None:
             self._orientation_cube.rebind_camera()
 
+    def apply_work_plane(self, plane) -> None:
+        self.interaction.set_work_plane(plane)
+        if self._orientation_cube is not None:
+            self._orientation_cube.root.visible = plane is None
+
     def unbind_camera_overlay(self) -> None:
         """Release scene-bound overlay capabilities before a scene switch."""
         if self._orientation_cube is not None:

@@ -1,3 +1,4 @@
+#include <termin/camera/render_camera_utils.hpp>
 #include <termin/entity/unknown_component.hpp>
 #include <termin/render/builtin_passes.hpp>
 #include <termin/render/execute_context.hpp>
@@ -192,13 +193,17 @@ namespace {
 
         tgfx::PipelineCache cache(*device);
         tgfx::RenderContext2 render_context(*device, cache);
-        termin::RenderCamera camera;
-        camera.view = termin::Mat44::look_at({0.0, -2.0, 0.0}, {0.0, 0.0, 0.0}, {0.0, 0.0, 1.0});
-        camera.projection = termin::Mat44::orthographic(-2.0, 2.0, -2.0, 2.0, 0.1, 10.0);
+        auto camera_entity = scene.create_entity("World2D camera");
+        auto* camera = new termin::CameraComponent();
+        camera_entity.add_component(camera);
+        camera->projection_type = termin::CameraProjection::Orthographic;
+        camera->pixel_perfect = true;
+        camera->logical_width = camera->logical_height = 4;
+        camera->pixels_per_unit = 1.0;
+        camera->far_clip = 10.0;
 
         termin::ExecuteContext context;
         context.ctx2 = &render_context;
-        context.view.primary = camera;
         const termin::SceneRenderServices scene_services(scene);
         termin::RenderExecutionCapabilities capabilities;
         capabilities.add(scene_services);
@@ -210,28 +215,26 @@ namespace {
 
         const termin::LinearColor clear{0.02f, 0.12f, 0.22f, 1.0f};
         termin::World2DPass pass("opaque", "world2d");
-        render_context.begin_frame();
-        render_context.begin_pass(color, depth, &clear, 1.0f, true);
-        render_context.end_pass();
-        pass.execute(context);
-        render_context.end_frame();
-        device->wait_idle();
+        const auto render_and_check = [&](double x, int inside_x, int outside_x) {
+            camera_entity.transform().set_global_position({x, -2.0, 0.0});
+            context.view.primary = termin::make_render_camera(*camera, 1.0);
+            render_context.begin_frame();
+            render_context.begin_pass(color, depth, &clear, 1.0f, true);
+            render_context.end_pass();
+            pass.execute(context);
+            render_context.end_frame();
+            device->wait_idle();
 
-        float center[4] = {};
-        float corner[4] = {};
-        const bool read_ok = device->read_pixel_rgba8(color, kWidth / 2, kHeight / 2, center) &&
-                             device->read_pixel_rgba8(color, 0, 0, corner);
-        std::printf("center=(%.3f %.3f %.3f %.3f) corner=(%.3f %.3f %.3f %.3f)\n",
-                    center[0],
-                    center[1],
-                    center[2],
-                    center[3],
-                    corner[0],
-                    corner[1],
-                    corner[2],
-                    corner[3]);
-
-        const bool ok = read_ok && matches_red(center) && matches_clear(corner) && cache.size() == 1;
+            float inside[4] = {}, outside[4] = {};
+            return device->read_pixel_rgba8(color, inside_x, kHeight / 2, inside) &&
+                   device->read_pixel_rgba8(color, outside_x, kHeight / 2, outside) &&
+                   matches_red(inside) && matches_clear(outside);
+        };
+        // The camera is still in the same logical pixel at x=0.25. At
+        // x=0.75 the sprite moves left by a whole 16-pixel block.
+        const bool stable = render_and_check(0.0, 16, 15) && render_and_check(0.25, 16, 15) &&
+                            render_and_check(0.75, 31, 32);
+        const bool ok = stable && cache.size() == 1;
         pass.destroy();
         device->destroy(depth);
         device->destroy(color);
@@ -239,8 +242,8 @@ namespace {
         texture = {};
         if (!ok) {
             std::fprintf(stderr,
-                         "World2DPass pixel smoke failed: read_ok=%s cache_size=%zu\n",
-                         read_ok ? "true" : "false",
+                         "World2DPass pixel smoke failed: stable=%s cache_size=%zu\n",
+                         stable ? "true" : "false",
                          cache.size());
             return 1;
         }
@@ -260,6 +263,7 @@ int main(int argc, char** argv) {
     tc_shader_init();
     tc_scene_pool_init();
     termin::register_builtin_scene_component_types();
+    termin::CameraComponent::register_type();
     termin::SpriteRenderer2D::register_type();
     termin::register_builtin_render_pass_types();
     termin::World2DPass::register_type();

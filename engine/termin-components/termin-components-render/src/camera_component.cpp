@@ -49,6 +49,15 @@ namespace termin {
         return true;
     }
 
+    static bool camera_cap_get_pixel_perfect_size(const void* userdata, int* width, int* height) {
+        const auto* camera = static_cast<const CameraComponent*>(userdata);
+        if (!camera || !camera->uses_pixel_perfect_projection())
+            return false;
+        *width = camera->logical_width;
+        *height = camera->logical_height;
+        return true;
+    }
+
     static const tc_camera_vtable g_camera_vtable = {
         .get_camera_data = camera_cap_get_data,
     };
@@ -58,7 +67,10 @@ namespace termin {
 
     CameraComponent::CameraComponent(const char* type_name)
         : CxxComponent(type_name) {
-        tc_camera_capability_attach(&_c, &g_camera_vtable, this);
+        if (!tc_camera_capability_attach(&_c, &g_camera_vtable, this) ||
+            !tc_camera_capability_set_pixel_size_query(&_c, camera_cap_get_pixel_perfect_size)) {
+            tc_log_error("[CameraComponent] Failed to install camera capability for '%s'", type_name);
+        }
     }
 
     std::string CameraComponent::get_projection_type_str() const {
@@ -116,6 +128,26 @@ namespace termin {
         aspect = a;
     }
 
+    bool CameraComponent::uses_pixel_perfect_projection() const {
+        return projection_type == CameraProjection::Orthographic && pixel_perfect &&
+               logical_width > 0 && logical_height > 0 &&
+               std::isfinite(pixels_per_unit) && pixels_per_unit > 0.0;
+    }
+
+    Vec3 CameraComponent::render_position(const Pose3& pose) const {
+        if (!uses_pixel_perfect_projection())
+            return pose.lin;
+        const auto snap = [this, &pose](const Vec3& axis, int logical_size) {
+            // Odd logical dimensions place the center half a pixel from its edge.
+            const double phase = (logical_size % 2) * 0.5;
+            const double coordinate = pose.lin.dot(axis) * pixels_per_unit;
+            return axis * ((std::round(coordinate - phase) + phase - coordinate) / pixels_per_unit);
+        };
+        const Vec3 right = pose.ang.rotate(Vec3::unit_x());
+        const Vec3 up = pose.ang.rotate(Vec3::unit_z());
+        return pose.lin + snap(right, logical_width) + snap(up, logical_height);
+    }
+
     Mat44 CameraComponent::get_view_matrix() const {
         if (!entity().valid()) {
             return Mat44::identity();
@@ -123,6 +155,7 @@ namespace termin {
 
         const GeneralTransform3 transform = entity().transform();
         Pose3 pose(transform.global_rotation(), transform.global_position());
+        pose.lin = render_position(pose);
         Pose3 inv_pose = pose.inverse();
         return inv_pose.as_mat44();
     }
@@ -133,6 +166,11 @@ namespace termin {
 
     Mat44 CameraComponent::compute_projection_matrix(double aspect_override) const {
         if (projection_type == CameraProjection::Orthographic) {
+            if (uses_pixel_perfect_projection()) {
+                const double top = 0.5 * logical_height / pixels_per_unit;
+                const double right = 0.5 * logical_width / pixels_per_unit;
+                return Mat44::orthographic(-right, right, -top, top, near_clip, far_clip);
+            }
             double top = ortho_size;
             double bottom = -ortho_size;
             double right = ortho_size * aspect_override;
@@ -163,7 +201,8 @@ namespace termin {
         if (!entity().valid()) {
             return Vec3::zero();
         }
-        return entity().transform().global_position();
+        const auto transform = entity().transform();
+        return render_position(Pose3{transform.global_rotation(), transform.global_position()});
     }
 
     void CameraComponent::add_viewport(const TcViewport& vp) {
@@ -280,6 +319,31 @@ namespace termin {
 
     namespace {
 
+        void register_projection_field(tc::InspectFacetBuilder& builder) {
+            tc::InspectFieldInfo info;
+            info.type_name = "CameraComponent";
+            info.path = "projection_type";
+            info.label = "Projection";
+            info.kind = "string";
+            info.choices.push_back({"perspective", "Perspective"});
+            info.choices.push_back({"orthographic", "Orthographic"});
+            info.getter = [](void* obj) -> tc_value {
+                return tc_value_string(static_cast<CameraComponent*>(obj)->get_projection_type_str().c_str());
+            };
+            info.setter = [](void* obj, tc_value value, void*) -> bool {
+                if (value.type != TC_VALUE_STRING || !value.data.s)
+                    return false;
+                const std::string projection(value.data.s);
+                if (projection != "perspective" && projection != "orthographic") {
+                    tc_log_error("[CameraComponent] Invalid projection type '%s'", value.data.s);
+                    return false;
+                }
+                static_cast<CameraComponent*>(obj)->set_projection_type_str(projection);
+                return true;
+            };
+            (void)builder.add_field(std::move(info));
+        }
+
         void register_fov_mode_field(tc::InspectFacetBuilder& builder) {
             tc::InspectFieldInfo info;
             info.type_name = "CameraComponent";
@@ -384,6 +448,14 @@ namespace termin {
                                     0.1,
                                     1000.0,
                                     0.5);
+            tc::stage_inspect_field(builder, &CameraComponent::pixel_perfect,
+                                    "CameraComponent", "pixel_perfect", "Pixel Perfect", "bool");
+            tc::stage_inspect_field(builder, &CameraComponent::logical_width,
+                                    "CameraComponent", "logical_width", "Logical Width", "int", 1, 8192, 1);
+            tc::stage_inspect_field(builder, &CameraComponent::logical_height,
+                                    "CameraComponent", "logical_height", "Logical Height", "int", 1, 8192, 1);
+            tc::stage_inspect_field(builder, &CameraComponent::pixels_per_unit,
+                                    "CameraComponent", "pixels_per_unit", "Pixels per Unit", "double", 0.01, 8192, 1);
             builder.add_with_callbacks<CameraComponent, double>(
                 "CameraComponent",
                 "fov_x_degrees",
@@ -412,6 +484,7 @@ namespace termin {
                 1.0,
                 360.0,
                 1.0);
+            register_projection_field(builder);
             register_fov_mode_field(builder);
             register_camera_layer_mask_field(builder);
             register_camera_render_category_mask_field(builder);

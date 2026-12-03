@@ -134,6 +134,8 @@ class NativeOrientationCube:
         if self._controller is None:
             _logger.error("Cannot snap orientation cube without an editor camera")
             return
+        if self._camera.work_plane is not None:
+            return
         self._controller.snap_view(ViewDirection[key])
         if sum(value != 0 for value in self._patches[key].direction) == 1:
             self._camera.enter_axis_view(self._controller.radius)
@@ -165,6 +167,7 @@ class NativeOrientationCube:
         self._controller = controller
         self.view.set_camera_provider(self._provide_camera)
         self.view.widget.enabled = True
+        self.root.visible = camera.work_plane is None
 
     def unbind_camera(self) -> None:
         if self.view is not None:

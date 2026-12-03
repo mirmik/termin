@@ -1,5 +1,6 @@
 // tc_viewport.c - Viewport implementation using pool with generational indices
 #include "render/tc_viewport.h"
+#include "core/tc_camera_capability.h"
 #include "core/tc_component.h"
 #include "core/tc_scene.h"
 #include "render/tc_render_target.h"
@@ -458,6 +459,37 @@ void tc_viewport_update_pixel_rect(tc_viewport_handle h, int display_width, int 
     vp->pixel_rect[1] = (int)(y * display_height);
     vp->pixel_rect[2] = (int)(w * display_width);
     vp->pixel_rect[3] = (int)(height * display_height);
+
+    tc_component* camera = tc_viewport_get_camera(h);
+    int logical_width = 0, logical_height = 0;
+    if (!tc_camera_capability_get_pixel_size(camera, &logical_width, &logical_height) ||
+        logical_width <= 0 || logical_height <= 0 || vp->pixel_rect[2] <= 0 || vp->pixel_rect[3] <= 0)
+        return;
+
+    const int scale_x = vp->pixel_rect[2] / logical_width;
+    const int scale_y = vp->pixel_rect[3] / logical_height;
+    const int scale = scale_x < scale_y ? scale_x : scale_y;
+    int fitted_width, fitted_height;
+    if (scale >= 1) {
+        fitted_width = logical_width * scale;
+        fitted_height = logical_height * scale;
+    } else {
+        // A surface smaller than the logical frame still shows the whole frame.
+        const double ratio_x = (double)vp->pixel_rect[2] / logical_width;
+        const double ratio_y = (double)vp->pixel_rect[3] / logical_height;
+        const double fit = ratio_x < ratio_y ? ratio_x : ratio_y;
+        fitted_width = (int)(logical_width * fit + 0.5);
+        fitted_height = (int)(logical_height * fit + 0.5);
+        if (fitted_width < 1)
+            fitted_width = 1;
+        if (fitted_height < 1)
+            fitted_height = 1;
+    }
+
+    vp->pixel_rect[0] += (vp->pixel_rect[2] - fitted_width) / 2;
+    vp->pixel_rect[1] += (vp->pixel_rect[3] - fitted_height) / 2;
+    vp->pixel_rect[2] = fitted_width;
+    vp->pixel_rect[3] = fitted_height;
 }
 
 void tc_viewport_set_internal_entities(tc_viewport_handle h, tc_entity_handle ent) {

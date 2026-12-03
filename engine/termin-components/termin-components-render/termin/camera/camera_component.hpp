@@ -38,6 +38,10 @@ namespace termin {
         double fov_y = M_PI / 4.0;
         double aspect = 1.0;
         double ortho_size = 5.0;
+        bool pixel_perfect = false;
+        int logical_width = 320;
+        int logical_height = 180;
+        double pixels_per_unit = 16.0;
         uint64_t layer_mask = 0xFFFFFFFFFFFFFFFFULL;
         uint64_t render_category_mask = 0xFFFFFFFFFFFFFFFFULL;
 
@@ -47,6 +51,7 @@ namespace termin {
 
     private:
         std::vector<TcViewport> viewports_;
+        Vec3 render_position(const Pose3& pose) const;
 
     public:
         // layer_mask is registered manually in camera_component.cpp to use kind="layer_mask".
@@ -73,6 +78,7 @@ namespace termin {
         Mat44 get_view_matrix() const;
         Mat44 get_projection_matrix() const;
         virtual Mat44 compute_projection_matrix(double aspect_override) const;
+        bool uses_pixel_perfect_projection() const;
         Vec3 get_position() const;
         void add_viewport(const TcViewport& vp);
         void remove_viewport(const TcViewport& vp);

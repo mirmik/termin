@@ -30,7 +30,7 @@ from termin.editor_core.editor_commands import (
 )
 from termin.editor_core.undo_stack import UndoCommand
 from termin.editor_core.dialog_service import DialogService
-from termin.geombase import GeneralPose3, Vec3
+from termin.geombase import GeneralPose3, Pose3, Vec3
 from termin.kinematic.transform import Transform3
 from termin.scene import Entity
 
@@ -289,6 +289,28 @@ class EntityOperations:
         self._undo_handler(cmd, False)
         self._view.add_entity_hierarchy(entity)
         self._notify_viewport()
+
+    def drop_sprite(self, sprite_path: str, pose: Pose3) -> bool:
+        from termin.render_components import SpriteRenderer2D, TcSpriteAsset
+        from termin_assets import get_uuid_from_spec
+
+        if self._scene is None:
+            log.error("[EntityOperations] Cannot place a sprite without a scene")
+            return False
+        uuid = get_uuid_from_spec(sprite_path)
+        if uuid is None or not TcSpriteAsset.from_uuid(uuid).is_loaded:
+            log.error(f"[EntityOperations] Sprite asset is unavailable: {sprite_path}")
+            self._dialog.show_error("Sprite", f"Sprite asset is unavailable: {Path(sprite_path).name}")
+            return False
+        entity = self._scene.create_entity(self._unique_entity_name(Path(sprite_path).stem))
+        entity.transform.set_global_pose(pose)
+        renderer = SpriteRenderer2D()
+        renderer.sprite_uuid = uuid
+        entity.add_component(renderer)
+        self._undo_handler(AddEntityCommand(self._scene, entity, text="Place sprite"), False)
+        self._view.add_entity(entity)
+        self._notify_viewport()
+        return True
 
     # ------------------------------------------------------------------
     # Internal

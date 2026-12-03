@@ -18,6 +18,9 @@ namespace termin {
         void leave_axis_view();
         void reset_projection_transition();
         void finish_projection_transition();
+        bool set_work_plane(const Pose3& plane);
+        void clear_work_plane();
+        std::optional<Pose3> work_plane() const { return work_plane_; }
         void set_projection_type_str(const std::string& type) override;
         void update(float dt) override;
         Mat44 compute_projection_matrix(double aspect_override) const override;
@@ -37,6 +40,8 @@ namespace termin {
         double initial_ortho_size_ = 1.0;
         double original_ortho_size_ = 5.0;
         Quat axis_rotation_ = Quat::identity();
+        // The plane's local X and Z are screen right and up, local Y is view depth.
+        std::optional<Pose3> work_plane_;
     };
 
 } // namespace termin

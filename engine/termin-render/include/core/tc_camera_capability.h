@@ -43,6 +43,11 @@ TC_API bool tc_camera_capability_attach(tc_component* c, const tc_camera_vtable*
 // Get camera capability from component (NULL if not a camera)
 TC_API const tc_camera_capability* tc_camera_capability_get(const tc_component* c);
 
+// Optional logical pixel dimensions for centered integer-scale presentation.
+typedef bool (*tc_camera_pixel_size_fn)(const void* userdata, int* width, int* height);
+TC_API bool tc_camera_capability_set_pixel_size_query(tc_component* c, tc_camera_pixel_size_fn query);
+TC_API bool tc_camera_capability_get_pixel_size(const tc_component* c, int* width, int* height);
+
 // Convenience: check if component is a camera
 static inline bool tc_component_is_camera(const tc_component* c) {
     return c && tc_camera_capability_get(c) != NULL;

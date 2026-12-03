@@ -5,19 +5,20 @@ from __future__ import annotations
 from typing import Callable
 
 from termin.base import log
-from termin.base._geom_native import Ray3, Rect2, Vec2, Vec3
+from termin.base._geom_native import Pose3, Quat, Ray3, Rect2, Vec2, Vec3
 
 
 _GLTF_MODEL_EXTENSIONS = (".glb", ".gltf")
+_VIEWPORT_DROP_EXTENSIONS = (*_GLTF_MODEL_EXTENSIONS, ".sprite")
 
 
-def is_gltf_project_file_drag(event) -> bool:
+def is_viewport_project_file_drag(event) -> bool:
     if event.payload.kind != "project_file":
         return False
     data = event.payload.data
     if not isinstance(data, dict):
         return False
-    return data.get("extension") in _GLTF_MODEL_EXTENSIONS
+    return data.get("extension") in _VIEWPORT_DROP_EXTENSIONS
 
 
 class ViewportGeometryController:
@@ -37,7 +38,7 @@ class ViewportGeometryController:
         self._get_scene_tree_controller = get_scene_tree_controller
 
     def on_external_drag(self, event) -> bool:
-        return is_gltf_project_file_drag(event)
+        return is_viewport_project_file_drag(event)
 
     def on_external_drop(self, event) -> bool:
         if not self.on_external_drag(event):
@@ -57,13 +58,18 @@ class ViewportGeometryController:
         self._get_scene_tree_controller = getter
 
     def drop_project_file(self, path: str, extension: str, x: float, y: float) -> bool:
-        if extension.casefold() not in _GLTF_MODEL_EXTENSIONS:
+        extension = extension.casefold()
+        if extension not in _VIEWPORT_DROP_EXTENSIONS:
             return False
         scene_tree_controller = self._get_scene_tree_controller()
         if scene_tree_controller is None:
-            log.error("[ViewportGeometryController] GLTF viewport drop failed: scene tree controller is not available")
+            log.error("[ViewportGeometryController] Viewport drop failed: scene tree controller is not available")
             return False
         world_pos = self.world_position_for_viewport_drop(x, y)
+        if extension == ".sprite":
+            plane = self._work_plane()
+            rotation = plane.ang if plane is not None else Quat.identity()
+            return scene_tree_controller.operations.drop_sprite(path, Pose3(rotation, world_pos))
         scene_tree_controller.operations.drop_glb(path, None, world_position=world_pos)
         return True
 
@@ -76,6 +82,13 @@ class ViewportGeometryController:
         interaction_system = self._get_interaction_system()
         editor_display = self._get_editor_display()
         viewport_widget = self._get_viewport_widget()
+        plane = self._work_plane()
+        if plane is not None:
+            if viewport_widget is not None:
+                point = self.world_point_on_work_plane(x - viewport_widget.x, y - viewport_widget.y)
+                if point is not None:
+                    return point
+            return plane.lin
         if interaction_system is None or editor_display is None:
             return fallback
         if not editor_display.viewports:
@@ -128,6 +141,18 @@ class ViewportGeometryController:
             Vec3(0.0, 0.0, 1.0),
             "OXY plane",
         )
+
+    def world_point_on_work_plane(self, x: float, y: float) -> Vec3 | None:
+        plane = self._work_plane()
+        if plane is None:
+            return None
+        return self.world_point_on_plane(
+            x, y, plane.lin, plane.forward_in_global(), "work plane"
+        )
+
+    def _work_plane(self) -> Pose3 | None:
+        camera = self._get_camera()
+        return camera.work_plane if camera is not None else None
 
     def world_ray_from_viewport_point(
         self,

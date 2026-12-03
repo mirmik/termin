@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 import pytest
-from termin.base._geom_native import Ray3, Rect2, Vec2, Vec3
+from termin.base._geom_native import Pose3, Quat, Ray3, Rect2, Vec2, Vec3
 
 from termin.editor_core.viewport_geometry_controller import ViewportGeometryController
 
@@ -28,6 +28,41 @@ def test_viewport_geometry_routes_project_glb_drop_to_scene_operations():
     assert controller.drop_project_file("/project/model.glb", ".GLB", 20.0, 30.0)
     assert operations.drops[0][0:2] == ("/project/model.glb", None)
     assert not controller.drop_project_file("/project/albedo.png", ".png", 20.0, 30.0)
+
+
+def test_sprite_drop_uses_work_plane_pose_and_local_pointer_coordinates():
+    rotation = Quat.from_axis_angle(Vec3.unit_x(), -0.75)
+    work_plane = Pose3(rotation, Vec3(4.0, 5.0, 6.0))
+    origin = work_plane.transform_point(Vec3(1.0, -4.0, 2.0))
+    expected = work_plane.transform_point(Vec3(1.0, 0.0, 2.0))
+    dropped = []
+
+    class Camera:
+        entity = object()
+
+        def try_screen_point_to_ray(self, screen_point, viewport):
+            _assert_screen_request(screen_point, viewport)
+            return Ray3(origin, work_plane.forward_in_global())
+
+    camera = Camera()
+    camera.work_plane = work_plane
+    camera.entity = SimpleNamespace(
+        transform=SimpleNamespace(global_position=origin, transform_direction=lambda v: rotation.rotate(v))
+    )
+    operations = SimpleNamespace(drop_sprite=lambda path, pose: dropped.append((path, pose)) or True)
+    controller = ViewportGeometryController(
+        get_camera=lambda: camera,
+        get_viewport_widget=lambda: SimpleNamespace(x=100.0, y=50.0, width=640.0, height=480.0),
+        get_interaction_system=lambda: None,
+        get_editor_display=lambda: None,
+        get_scene_tree_controller=lambda: SimpleNamespace(operations=operations),
+    )
+
+    assert controller.drop_project_file("/project/probe.sprite", ".SPRITE", 112.0, 84.0)
+    path, pose = dropped[0]
+    assert path == "/project/probe.sprite"
+    assert (pose.lin - expected).norm() < 1.0e-9
+    assert (pose.up_in_global() - work_plane.up_in_global()).norm() < 1.0e-9
 
 
 def _ray_controller(camera, width=640.0, height=480.0):

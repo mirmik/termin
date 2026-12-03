@@ -99,7 +99,44 @@ namespace termin {
         blend_ = 0.0;
     }
 
+    bool EditorCameraComponent::set_work_plane(const Pose3& plane) {
+        Quat rotation;
+        if (!plane.lin.is_finite() || !plane.ang.try_normalized(rotation)) {
+            tc_log_error("EditorCameraComponent: work plane requires a finite origin and a valid rotation");
+            return false;
+        }
+        auto* orbit = entity().valid() ? entity().get_component<OrbitCameraController>() : nullptr;
+        if (!orbit || !std::isfinite(orbit->radius) || orbit->radius <= 0.0) {
+            tc_log_error("EditorCameraComponent: work plane requires an orbit controller with a positive focus distance");
+            return false;
+        }
+
+        orbit->update(0.0f);
+        const Vec3 forward = rotation.rotate(Vec3::unit_y());
+        const Vec3 target = orbit->target() - forward * (orbit->target() - plane.lin).dot(forward);
+        entity().transform().set_global_pose(Pose3{rotation, target - forward * orbit->radius});
+        orbit->_sync_from_transform();
+        orbit->set_planar_rotation(rotation);
+        work_plane_ = Pose3{rotation, plane.lin};
+        enter_axis_view(orbit->radius);
+        finish_projection_transition();
+        return true;
+    }
+
+    void EditorCameraComponent::clear_work_plane() {
+        if (!work_plane_)
+            return;
+        work_plane_.reset();
+        if (entity().valid()) {
+            if (auto* orbit = entity().get_component<OrbitCameraController>())
+                orbit->set_planar_rotation(std::nullopt);
+        }
+        leave_axis_view();
+        request_frame();
+    }
+
     void EditorCameraComponent::set_projection_type_str(const std::string& type) {
+        clear_work_plane();
         reset_projection_transition();
         CameraComponent::set_projection_type_str(type);
         request_frame();
@@ -118,7 +155,7 @@ namespace termin {
             const Quat rotation = entity().transform().global_rotation();
             const double dot = rotation.x * axis_rotation_.x + rotation.y * axis_rotation_.y +
                                rotation.z * axis_rotation_.z + rotation.w * axis_rotation_.w;
-            if (std::abs(dot) < 1.0 - 1e-10) {
+            if (!work_plane_ && std::abs(dot) < 1.0 - 1e-10) {
                 leave_axis_view();
             }
         }

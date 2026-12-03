@@ -59,6 +59,9 @@ class NativeEditorCameraOverlayProjection:
             "navmesh_btn": lambda: self._controller.toggle_navmesh(),
             "wireframe_btn": lambda: self._controller.toggle_wireframe(),
             "ortho_btn": lambda: self._controller.toggle_projection(),
+            "view_3d_btn": lambda: self._controller.set_view_mode("3D"),
+            "view_xz_btn": lambda: self._controller.set_view_mode("XZ"),
+            "view_xy_btn": lambda: self._controller.set_view_mode("XY"),
             "gizmo_orientation_btn": lambda: (
                 self._controller.toggle_gizmo_orientation()
             ),
@@ -96,6 +99,7 @@ class NativeEditorCameraOverlayProjection:
             debug_geometry=scene_render_mount(scene),
             gizmo=self._viewport.interaction.transform_gizmo,
             request_render=self._viewport._request_render,
+            set_editor_work_plane=self._viewport.apply_work_plane,
         )
         self._runtime_bound = True
         self.sync_buttons()
@@ -110,15 +114,21 @@ class NativeEditorCameraOverlayProjection:
 
     def sync_buttons(self) -> None:
         state = self._controller
+        view_mode = state.view_mode
         values = {
             "colliders_btn": state.colliders_enabled,
             "navmesh_btn": state.navmesh_enabled,
             "wireframe_btn": state.wireframe_enabled,
-            "ortho_btn": state.ortho_enabled,
+            "ortho_btn": state.ortho_enabled or view_mode != "3D",
+            "view_3d_btn": view_mode == "3D",
+            "view_xz_btn": view_mode == "XZ",
+            "view_xy_btn": view_mode == "XY",
             "gizmo_orientation_btn": state.gizmo_world_orientation_enabled,
         }
         for name, active in values.items():
             self._buttons[name].active = active
+        self._buttons["ortho_btn"].widget.enabled = view_mode == "3D"
+        self._buttons["gizmo_orientation_btn"].widget.enabled = view_mode == "3D"
 
         gizmo = self._buttons["gizmo_orientation_btn"]
         gizmo.set_icon("G" if state.gizmo_world_orientation_enabled else "L")

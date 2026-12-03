@@ -2,6 +2,9 @@
 #include "termin/editor/editor_camera_component.hpp"
 #include <termin/camera/orbit_camera_controller.hpp>
 #include <core/tc_camera_capability.h>
+#include <render/tc_render_target.h>
+#include <render/tc_viewport.h>
+#include <array>
 #include <cmath>
 
 using termin::CameraComponent;
@@ -161,4 +164,110 @@ TEST_CASE("Editor camera capability and picking use interpolated projection") {
         camera->update(0.05f);
     }
     tc_entity_free(entity.handle());
+}
+
+TEST_CASE("Editor camera work plane uses arbitrary pose and preserves it while panning and zooming") {
+    register_editor_camera();
+    auto entity = termin::Entity::create(termin::Entity::standalone_pool_handle(), "planar-camera");
+    auto* camera = new EditorCameraComponent();
+    auto* orbit = new termin::OrbitCameraController();
+    entity.add_component(camera);
+    entity.add_component(orbit);
+    orbit->radius = 10.0;
+    orbit->_update_pose();
+
+    const auto rotation = termin::Quat::from_axis_angle(termin::Vec3::unit_x(), -0.8) *
+                          termin::Quat::from_axis_angle(termin::Vec3::unit_y(), 0.3);
+    const termin::Pose3 plane{rotation, {4.0, 2.0, -3.0}};
+    const auto normal = rotation.rotate(termin::Vec3::unit_y());
+    REQUIRE(camera->set_work_plane(plane));
+    CHECK(camera->projection_type == CameraProjection::Orthographic);
+    CHECK(std::abs((orbit->target() - plane.lin).dot(normal)) < 1e-10);
+
+    const auto previous_target = orbit->target();
+    const double previous_zoom = camera->ortho_size;
+    orbit->translate_target({1.0, 2.0});
+    orbit->zoom(-1.0);
+    orbit->orbit(20.0, 10.0);
+    orbit->fly_rotate(30.0, 20.0, 10.0);
+    CHECK(camera->ortho_size < previous_zoom);
+    CHECK((orbit->target() - previous_target - rotation.rotate({1.0, 0.0, 2.0})).norm() < 1e-10);
+    const auto camera_rotation = entity.transform().global_rotation();
+    CHECK((camera_rotation.rotate(termin::Vec3::unit_x()) - rotation.rotate(termin::Vec3::unit_x())).norm() < 1e-10);
+
+    const termin::Vec3 point = orbit->target() + rotation.rotate({0.1, 0.0, 0.3});
+    for (const auto viewport : {termin::Rect2{20, 40, 800, 600}, termin::Rect2{5, 15, 320, 640}}) {
+        const auto projected = camera->try_project_world_point(point, viewport);
+        REQUIRE(projected.has_value());
+        const auto ray = camera->try_screen_point_to_ray(projected->screen, viewport);
+        REQUIRE(ray.has_value());
+        termin::Vec3 hit;
+        REQUIRE(termin::try_intersect_ray_plane(*ray, plane.lin, normal, hit, true));
+        CHECK((point - hit).norm() < 1e-8);
+    }
+
+    camera->clear_work_plane();
+    camera->finish_projection_transition();
+    CHECK(!camera->work_plane());
+    CHECK(camera->projection_type == CameraProjection::Perspective);
+    orbit->orbit(20.0, 0.0);
+    CHECK((entity.transform().global_rotation().rotate(termin::Vec3::unit_x()) -
+           rotation.rotate(termin::Vec3::unit_x())).norm() > 0.1);
+    tc_entity_free(entity.handle());
+}
+
+TEST_CASE("Pixel-perfect camera fits viewports at integer scale and aligns logical pixel edges") {
+    const auto scene = tc_scene_new_named("pixel-camera-test");
+    REQUIRE(tc_scene_alive(scene));
+    auto entity = termin::Entity::create(termin::Entity::standalone_pool_handle(), "pixel-camera");
+    auto* camera = new CameraComponent();
+    entity.add_component(camera);
+    camera->projection_type = CameraProjection::Orthographic;
+    camera->logical_width = 319;
+    camera->logical_height = 180;
+    camera->pixels_per_unit = 16.0;
+    camera->pixel_perfect = true;
+    entity.transform().set_global_position({0.024, -5.0, 0.02});
+
+    const auto target = tc_render_target_new("pixel-target");
+    REQUIRE(tc_render_target_handle_valid(target));
+    tc_render_target_set_scene(target, scene);
+    tc_render_target_set_camera(target, camera->tc_component_ptr());
+    REQUIRE(tc_render_target_get_camera(target) == camera->tc_component_ptr());
+    const auto viewport = tc_viewport_new("pixel-viewport", TC_SCENE_HANDLE_INVALID);
+    REQUIRE(tc_viewport_handle_valid(viewport));
+    tc_viewport_set_render_target(viewport, target);
+    tc_viewport_set_rect(viewport, 0.25f, 0.0f, 0.75f, 1.0f);
+
+    const auto dimensions = [&](int width, int height) {
+        std::array<int, 4> result{};
+        tc_viewport_update_pixel_rect(viewport, width, height);
+        tc_viewport_get_pixel_rect(viewport, &result[0], &result[1], &result[2], &result[3]);
+        return result;
+    };
+    const auto fit = dimensions(1200, 600);
+    CHECK((fit == std::array{431, 120, 638, 360}));
+    CHECK((dimensions(1600, 850) == std::array{521, 155, 957, 540}));
+    CHECK((dimensions(320, 100) == std::array{111, 0, 177, 100}));
+
+    const termin::Rect2 rect{double(fit[0]), double(fit[1]), double(fit[2]), double(fit[3])};
+    const auto origin = camera->try_project_world_point({0, 0, 0}, rect);
+    const auto pixel = camera->try_project_world_point({1.0 / 16.0, 0, 1.0 / 16.0}, rect);
+    REQUIRE(origin);
+    REQUIRE(pixel);
+    CHECK(std::abs(origin->screen.x - std::round(origin->screen.x)) < 1e-8);
+    CHECK(std::abs(origin->screen.y - std::round(origin->screen.y)) < 1e-8);
+    CHECK(std::abs(pixel->screen.x - origin->screen.x - 2.0) < 1e-8);
+    CHECK(std::abs(pixel->screen.y - origin->screen.y + 2.0) < 1e-8);
+    entity.transform().set_global_position({0.027, -5.0, 0.025});
+    const auto moved = camera->try_project_world_point({0, 0, 0}, rect);
+    REQUIRE(moved);
+    CHECK((moved->screen - origin->screen).norm() < 1e-8);
+
+    camera->pixel_perfect = false;
+    CHECK((dimensions(1200, 600) == std::array{300, 0, 900, 600}));
+    tc_viewport_free(viewport);
+    tc_render_target_free(target);
+    tc_entity_free(entity.handle());
+    tc_scene_free(scene);
 }

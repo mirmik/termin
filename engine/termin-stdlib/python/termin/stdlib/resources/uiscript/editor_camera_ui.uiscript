@@ -57,6 +57,39 @@ root:
 
       children:
         - type: termin.gui.IconButton
+          name: view_3d_btn
+          icon: "3D"
+          tooltip: "Free 3D View"
+          size: 30
+          font_size: 12
+          background_color: [0.15, 0.15, 0.15, 0.85]
+          hover_color: [0.25, 0.25, 0.25, 0.95]
+          active_color: [0.2, 0.5, 0.8, 0.95]
+          border_radius: 4
+
+        - type: termin.gui.IconButton
+          name: view_xz_btn
+          icon: "XZ"
+          tooltip: "2D View on XZ"
+          size: 30
+          font_size: 12
+          background_color: [0.15, 0.15, 0.15, 0.85]
+          hover_color: [0.25, 0.25, 0.25, 0.95]
+          active_color: [0.2, 0.5, 0.8, 0.95]
+          border_radius: 4
+
+        - type: termin.gui.IconButton
+          name: view_xy_btn
+          icon: "XY"
+          tooltip: "2D View on XY"
+          size: 30
+          font_size: 12
+          background_color: [0.15, 0.15, 0.15, 0.85]
+          hover_color: [0.25, 0.25, 0.25, 0.95]
+          active_color: [0.2, 0.5, 0.8, 0.95]
+          border_radius: 4
+
+        - type: termin.gui.IconButton
           name: gizmo_orientation_btn
           icon: "L"
           tooltip: "Toggle Gizmo Local/Global"

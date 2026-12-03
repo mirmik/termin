@@ -96,6 +96,7 @@ namespace termin {
         double _zoom_speed = 0.5;
         double _touch_zoom_speed = 0.02;
         bool _prevent_moving = false;
+        std::optional<Quat> _planar_rotation;
         // === Per-viewport state for drag operations ===
         struct ViewportState {
             bool orbit_active = false;
@@ -131,6 +132,10 @@ namespace termin {
         // Preserve target, radius and projection; use deterministic horizon-aligned roll.
         // Top has north (+Y) upward on screen; bottom has south (-Y) upward.
         void snap_view(ViewDirection direction);
+
+        // Keep the supplied camera frame during pan and zoom. An empty value
+        // restores orbit and fly rotation.
+        void set_planar_rotation(std::optional<Quat> rotation);
 
         /**
          * Translate the target along the camera's right/up axes.

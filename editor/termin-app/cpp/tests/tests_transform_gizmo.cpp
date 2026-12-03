@@ -98,6 +98,35 @@ TEST_CASE("TransformGizmo cancel restores the captured target without committing
     tc_entity_pool_registry_destroy(pool);
 }
 
+TEST_CASE("TransformGizmo moves and snaps parallel to an arbitrary work plane") {
+    const auto pool = tc_entity_pool_registry_create(4);
+    REQUIRE(tc_entity_pool_handle_valid(pool));
+    auto target = termin::Entity::create(pool, "sprite");
+    const termin::Vec3 start{2.0, 3.0, 4.0};
+    target.transform().set_global_position(start);
+    const auto rotation = rotation_z(0.4);
+    const auto normal = rotation.rotate(termin::Vec3::unit_y());
+
+    termin::TransformGizmo gizmo;
+    gizmo.set_target(target);
+    gizmo.set_planar_rotation(rotation);
+    gizmo.visible = true;
+    CHECK(gizmo.get_colliders().size() == 6);
+
+    const int plane = static_cast<int>(termin::TransformElement::TRANSLATE_XZ);
+    const auto start_hit = start.to_float();
+    gizmo.on_click(plane, &start_hit);
+    gizmo.on_drag(plane, {7.0f, 4.0f, 3.0f}, {});
+    gizmo.on_release(plane);
+    const auto moved = target.transform().global_position();
+    CHECK((moved - start).norm() > 1.0);
+    CHECK(std::abs((moved - start).dot(normal)) < 1e-10);
+
+    REQUIRE(gizmo.snap_to({5.0, 2.0, 7.0}));
+    CHECK(std::abs((target.transform().global_position() - start).dot(normal)) < 1e-10);
+    tc_entity_pool_registry_destroy(pool);
+}
+
 TEST_CASE("TransformGizmo rotates around an oriented local axis") {
     const tc_entity_pool_handle pool = tc_entity_pool_registry_create(4);
     REQUIRE(tc_entity_pool_handle_valid(pool));

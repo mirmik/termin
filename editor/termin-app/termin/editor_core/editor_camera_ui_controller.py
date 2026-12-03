@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from math import pi
 from typing import TYPE_CHECKING
 
 from termin.base import log
 from termin.editor._editor_native import EditorCameraComponent
+from termin.geombase import Pose3, Quat, Vec3
 from termin.inspect import InspectField
 from termin.render import RENDER_CATEGORY_NAVMESH
 from termin.scene import PythonComponent
 
 if TYPE_CHECKING:
     from termin.render_components.camera import CameraComponent
+
+
+_VIEW_ROTATIONS = {
+    "XZ": Quat(0.0, 0.0, 0.0, 1.0),
+    "XY": Quat.from_axis_angle(Vec3(1.0, 0.0, 0.0), -pi * 0.5),
+}
 
 
 class EditorCameraUIController(PythonComponent):
@@ -52,6 +60,7 @@ class EditorCameraUIController(PythonComponent):
         self._debug_geometry = None
         self._gizmo = None
         self._request_render: Callable[[], None] | None = None
+        self._set_editor_work_plane: Callable[[Pose3 | None], None] | None = None
 
     @property
     def camera(self) -> CameraComponent | None:
@@ -77,6 +86,20 @@ class EditorCameraUIController(PythonComponent):
     def gizmo_orientation_mode(self) -> str:
         return "world" if self.gizmo_world_orientation_enabled else "local"
 
+    @property
+    def view_mode(self) -> str:
+        if not isinstance(self._camera, EditorCameraComponent):
+            return "3D"
+        plane = self._camera.work_plane
+        if plane is None:
+            return "3D"
+        q = plane.ang
+        for name, rotation in _VIEW_ROTATIONS.items():
+            dot = q.x * rotation.x + q.y * rotation.y + q.z * rotation.z + q.w * rotation.w
+            if abs(dot) > 1.0 - 1.0e-10:
+                return name
+        return "2D"
+
     def bind_runtime(
         self,
         *,
@@ -84,6 +107,7 @@ class EditorCameraUIController(PythonComponent):
         debug_geometry,
         gizmo,
         request_render: Callable[[], None] | None,
+        set_editor_work_plane: Callable[[Pose3 | None], None] | None = None,
     ) -> bool:
         """Inject frontend/runtime capabilities and apply serialized state."""
 
@@ -99,6 +123,7 @@ class EditorCameraUIController(PythonComponent):
         self._debug_geometry = debug_geometry
         self._gizmo = gizmo
         self._request_render = request_render
+        self._set_editor_work_plane = set_editor_work_plane
         self.resync()
         return (
             camera is not None
@@ -109,6 +134,9 @@ class EditorCameraUIController(PythonComponent):
 
     def unbind_runtime(self) -> None:
         self._colliders_enabled = self.colliders_enabled
+        if self._set_editor_work_plane is not None:
+            self._set_editor_work_plane(None)
+        self._set_editor_work_plane = None
         self._camera = None
         self._debug_geometry = None
         self._gizmo = None
@@ -126,6 +154,8 @@ class EditorCameraUIController(PythonComponent):
             # Camera serialization owns the actual projection, including a
             # temporary cube snap. Binding UI must not cancel that state.
             self.ortho_enabled = self._camera.navigation_projection_type == "orthographic"
+            if self._set_editor_work_plane is not None:
+                self._set_editor_work_plane(self._camera.work_plane)
         else:
             self._camera.projection_type = (
                 "orthographic" if self.ortho_enabled else "perspective"
@@ -150,6 +180,8 @@ class EditorCameraUIController(PythonComponent):
         self._request_update()
 
     def toggle_projection(self) -> None:
+        if self.view_mode != "3D":
+            return
         self.ortho_enabled = not self.ortho_enabled
         if self._camera is None:
             log.error("[EditorCameraUIController] cannot toggle projection without camera")
@@ -158,6 +190,28 @@ class EditorCameraUIController(PythonComponent):
                 "orthographic" if self.ortho_enabled else "perspective"
             )
         self._request_update()
+
+    def set_view_mode(self, mode: str) -> None:
+        if mode == "3D":
+            self.set_work_plane(None)
+        elif mode in _VIEW_ROTATIONS:
+            self.set_work_plane(Pose3(_VIEW_ROTATIONS[mode]))
+        else:
+            log.error(f"[EditorCameraUIController] Unknown view mode: {mode}")
+
+    def set_work_plane(self, plane: Pose3 | None) -> bool:
+        camera = self._camera
+        if not isinstance(camera, EditorCameraComponent):
+            log.error("[EditorCameraUIController] 2D view requires an editor camera")
+            return False
+        if plane is None:
+            camera.clear_work_plane()
+        elif not camera.set_work_plane(plane):
+            return False
+        if self._set_editor_work_plane is not None:
+            self._set_editor_work_plane(camera.work_plane)
+        self._request_update()
+        return True
 
     def toggle_gizmo_orientation(self) -> None:
         self.gizmo_world_orientation_enabled = not self.gizmo_world_orientation_enabled

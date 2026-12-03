@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from termin.scene import Entity
 from termin.input import INPUT_SOURCE_EDITOR, INPUT_SOURCE_RUNTIME
 from termin.input._input_native import set_input_source_mask
+from termin.geombase import Pose3, Quat, Vec3
 from termin.render_components import OrbitCameraController
 from termin.editor._editor_native import EditorCameraComponent
 from termin.base import log
@@ -185,6 +186,12 @@ class EditorCameraManager:
             "axis_view": self.camera.axis_view,
             "axis_ortho_size": self.camera.ortho_size,
         }
+        plane = self.camera.work_plane
+        if plane is not None:
+            result["work_plane"] = {
+                "origin": [plane.lin.x, plane.lin.y, plane.lin.z],
+                "rotation": [plane.ang.x, plane.ang.y, plane.ang.z, plane.ang.w],
+            }
 
         # Serialize EditorEntities hierarchy components
         if self.editor_entities is not None:
@@ -234,6 +241,7 @@ class EditorCameraManager:
         if self.camera is None or self.camera.entity is None:
             return
 
+        self.camera.clear_work_plane()
         self.camera.reset_projection_transition()
         entity = self.camera.entity
         orbit_ctrl = self.orbit_controller
@@ -244,7 +252,6 @@ class EditorCameraManager:
 
         # Restore transform
         if "position" in data and "rotation" in data:
-            from termin.geombase import Vec3, Quat
             pos = data["position"]
             rot = data["rotation"]
             entity.transform.set_global_position(
@@ -261,7 +268,15 @@ class EditorCameraManager:
         # Restore EditorEntities components
         if "editor_entities" in data:
             self._deserialize_editor_entities_components(data["editor_entities"])
-        if data.get("axis_view", False):
+        plane_data = data.get("work_plane")
+        if plane_data is not None:
+            try:
+                plane = Pose3(Quat(*plane_data["rotation"]), Vec3(*plane_data["origin"]))
+                if self.camera.set_work_plane(plane) and "axis_ortho_size" in data:
+                    self.camera.ortho_size = float(data["axis_ortho_size"])
+            except (KeyError, TypeError, ValueError):
+                log.exception("[EditorCameraManager] Invalid saved work plane")
+        elif data.get("axis_view", False):
             self.camera.enter_axis_view(float(orbit_ctrl.radius) if orbit_ctrl else 5.0)
             if "axis_ortho_size" in data:
                 self.camera.ortho_size = float(data["axis_ortho_size"])
@@ -373,10 +388,6 @@ class EditorCameraManager:
                     if isinstance(source_id, str) and source_id:
                         ref.source_id = source_id
                     ref.deserialize_data(comp_data_inner, scene_ref)
-                    # Projection is a camera property, not a base inspect field.
-                    if (comp_type == "EditorCameraComponent" and self.camera is not None
-                            and "projection_type" in comp_data_inner):
-                        self.camera.projection_type = comp_data_inner["projection_type"]
 
     def recreate_in_scene(self, new_scene: "Scene") -> None:
         """

@@ -99,6 +99,7 @@ namespace termin {
         // when their revision no longer matches.
         std::uint64_t _overlay_transition_revision = 0;
         TransformGizmo _transform_gizmo;
+        std::optional<Pose3> _work_plane;
         visual::VisualItem3DHandle _transform_gizmo_visual = tc_visual_item3d_handle_invalid();
         std::vector<visual::VisualItem3DHandle> _component_visual_items;
 
@@ -167,6 +168,7 @@ namespace termin {
             return &_transform_gizmo;
         }
         void set_gizmo_target(Entity entity);
+        void set_work_plane(std::optional<Pose3> work_plane);
         void set_camera_frustums_visible(bool visible);
         bool camera_frustums_visible() const {
             return _camera_frustums_visible;

@@ -19,6 +19,7 @@
 #include <tcbase/tc_log.h>
 #include <termin/entity/component.hpp>
 #include <termin/tc_scene.hpp>
+#include <tgfx2/immediate_renderer.hpp>
 #include <tgfx2/render_context.hpp>
 
 #include <algorithm>
@@ -32,6 +33,52 @@ namespace termin {
     namespace {
 
         EditorInteractionSystem* g_editor_interaction_instance = nullptr;
+
+        double work_plane_grid_step(double half_width, double half_height) {
+            const double target = std::max(half_width, half_height) / 8.0;
+            const double decade = std::pow(10.0, std::floor(std::log10(target)));
+            const double fraction = target / decade;
+            if (fraction >= 5.0)
+                return 5.0 * decade;
+            if (fraction >= 2.0)
+                return 2.0 * decade;
+            return decade;
+        }
+
+        void draw_work_plane_grid(ImmediateRenderer& renderer,
+                                  const Pose3& plane,
+                                  const Mat44f& view,
+                                  const Mat44f& projection) {
+            Mat44f inverse_view;
+            if (!view.try_inverse(inverse_view))
+                return;
+            const double half_width = 1.0 / std::abs(projection(0, 0));
+            const double half_height = 1.0 / std::abs(projection(2, 1));
+            if (!std::isfinite(half_width) || !std::isfinite(half_height))
+                return;
+            const double step = work_plane_grid_step(half_width, half_height);
+            const Vec3 center = plane.inverse().transform_point(inverse_view.transform_point(Vec3f{}).to_double());
+            const Vec3 right = plane.ang.rotate(Vec3::unit_x());
+            const Vec3 up = plane.ang.rotate(Vec3::unit_z());
+            const auto stripes = [&](double minimum, double maximum, const Vec3& start, const Vec3& end,
+                                     const Vec3& axis) {
+                const double first = std::ceil(minimum / step);
+                const double last = std::floor(maximum / step);
+                const int count = static_cast<int>(std::clamp(last - first + 1.0, 0.0, 161.0));
+                for (int i = 0; i < count; ++i) {
+                    const double index = first + i;
+                    const Vec3 offset = axis * (index * step);
+                    const SrgbColor color{0.65f, 0.70f, 0.78f, index == 0.0 ? 0.40f : 0.12f};
+                    renderer.line(start + offset, end + offset, color);
+                }
+            };
+            const Vec3 left = plane.lin + right * (center.x - half_width);
+            const Vec3 right_edge = plane.lin + right * (center.x + half_width);
+            const Vec3 bottom = plane.lin + up * (center.z - half_height);
+            const Vec3 top = plane.lin + up * (center.z + half_height);
+            stripes(center.x - half_width, center.x + half_width, bottom, top, right);
+            stripes(center.z - half_height, center.z + half_height, left, right_edge, up);
+        }
 
         bool picking_debug_enabled() {
             const char* value = std::getenv("TERMIN_PICKING_DEBUG");
@@ -500,6 +547,30 @@ namespace termin {
             return false;
         }
 
+        if (_work_plane) {
+            const auto ray = _screen_to_ray(cursor, viewport);
+            Vec3 hit;
+            if (!ray || !try_intersect_ray_plane(
+                            *ray, _work_plane->lin, _work_plane->ang.rotate(Vec3::unit_y()), hit, true))
+                return false;
+
+            auto* component = tc_viewport_get_camera(viewport);
+            auto* camera = component ? dynamic_cast<CameraComponent*>(CxxComponent::from_tc(component)) : nullptr;
+            int width = 0, height = 0;
+            tc_viewport_get_pixel_rect(viewport, nullptr, nullptr, &width, &height);
+            if (!camera || width <= 0 || height <= 0)
+                return false;
+            const auto projection = camera->compute_projection_matrix(double(width) / height);
+            const double step = work_plane_grid_step(1.0 / std::abs(projection(0, 0)),
+                                                    1.0 / std::abs(projection(2, 1)));
+            if (!std::isfinite(step) || step <= 0.0)
+                return false;
+            auto local = _work_plane->inverse().transform_point(hit);
+            local.x = std::round(local.x / step) * step;
+            local.z = std::round(local.z / step) * step;
+            return _transform_gizmo.snap_to(_work_plane->transform_point(local));
+        }
+
         EditorSnapRequest request;
         request.source = _transform_gizmo.preferred_snap_source();
         request.target_entity = target_entity;
@@ -561,12 +632,32 @@ namespace termin {
         }
     }
 
+    void EditorInteractionSystem::set_work_plane(std::optional<Pose3> work_plane) {
+        if (work_plane) {
+            Quat rotation;
+            if (!work_plane->lin.is_finite() || !work_plane->ang.try_normalized(rotation)) {
+                tc_log_error("[EditorInteractionSystem] Invalid work plane");
+                return;
+            }
+            work_plane->ang = rotation;
+        }
+        _cancel_pointer_sequence(false, "editor work plane changed");
+        _work_plane = work_plane;
+        _transform_gizmo.set_planar_rotation(work_plane ? std::optional{work_plane->ang} : std::nullopt);
+        _request_update();
+    }
+
     void EditorInteractionSystem::render_overlays(ImmediateRenderer* renderer,
                                                   tgfx::RenderContext2* render_context,
                                                   const Mat44f& view,
                                                   const Mat44f& projection) {
         const int width = render_context ? render_context->viewport_width() : 0;
         const int height = render_context ? render_context->viewport_height() : 0;
+        if (_work_plane) {
+            const float half_height = 1.0f / std::abs(projection(2, 1));
+            if (std::isfinite(half_height))
+                _transform_gizmo.set_screen_scale(std::max(0.001f, half_height * 0.2f));
+        }
         if (_overlay_scene.scene().size() > 0 &&
             !_overlay_scene.paint(renderer,
                                   render_context,
@@ -576,6 +667,8 @@ namespace termin {
                                   static_cast<std::uint32_t>(std::max(height, 0)))) {
             tc_log(TC_LOG_ERROR, "[EditorInteractionSystem] failed to render editor overlay scene");
         }
+        if (renderer && _work_plane)
+            draw_work_plane_grid(*renderer, *_work_plane, view, projection);
     }
 
     void EditorInteractionSystem::_process_pending_press() {
