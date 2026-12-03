@@ -6,6 +6,7 @@
 #include <termin/render/mesh_renderer.hpp>
 #include <termin/render/sprite_animator_2d.hpp>
 #include <termin/render/sprite_renderer_2d.hpp>
+#include <termin/render/tile_map_renderer_2d.hpp>
 
 namespace termin {
 
@@ -15,6 +16,7 @@ namespace termin {
         LightComponent::register_type();
         MeshRenderer::register_type();
         SpriteRenderer2D::register_type();
+        TileMapRenderer2D::register_type();
         SpriteAnimator2D::register_type();
     }
 

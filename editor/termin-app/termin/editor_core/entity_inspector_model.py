@@ -166,6 +166,7 @@ class EntityInspectorController:
         self._undo_handler = undo_handler
         self._snapshot_changed = snapshot_changed
         self._component_selection_changed = component_selection_changed
+        self._component_field_changed: Callable[[], None] | None = None
         self._component_type_collector = component_type_collector
         self._soa_component_type_collector = soa_component_type_collector
         self._classification_names = classification_names or (
@@ -193,6 +194,9 @@ class EntityInspectorController:
         handler: ComponentSelectionHandler | None,
     ) -> None:
         self._component_selection_changed = handler
+
+    def set_component_field_changed_handler(self, handler: Callable[[], None] | None) -> None:
+        self._component_field_changed = handler
 
     def set_scene(self, scene) -> EntityInspectorSnapshot:
         self._scene = scene
@@ -436,6 +440,8 @@ class EntityInspectorController:
             new_value=value,
         )
         self._execute(command, merge=merge)
+        if self._component_field_changed is not None:
+            self._component_field_changed()
 
     def _execute(self, command: UndoCommand, *, merge: bool = False) -> None:
         if self._undo_handler is not None:

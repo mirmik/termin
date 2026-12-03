@@ -30,7 +30,8 @@ def test_viewport_geometry_routes_project_glb_drop_to_scene_operations():
     assert not controller.drop_project_file("/project/albedo.png", ".png", 20.0, 30.0)
 
 
-def test_sprite_drop_uses_work_plane_pose_and_local_pointer_coordinates():
+@pytest.mark.parametrize(("extension", "operation"), ((".sprite", "drop_sprite"), (".tilemap", "drop_tile_map")))
+def test_planar_asset_drop_uses_work_plane_pose_and_local_pointer_coordinates(extension, operation):
     rotation = Quat.from_axis_angle(Vec3.unit_x(), -0.75)
     work_plane = Pose3(rotation, Vec3(4.0, 5.0, 6.0))
     origin = work_plane.transform_point(Vec3(1.0, -4.0, 2.0))
@@ -49,7 +50,7 @@ def test_sprite_drop_uses_work_plane_pose_and_local_pointer_coordinates():
     camera.entity = SimpleNamespace(
         transform=SimpleNamespace(global_position=origin, transform_direction=lambda v: rotation.rotate(v))
     )
-    operations = SimpleNamespace(drop_sprite=lambda path, pose: dropped.append((path, pose)) or True)
+    operations = SimpleNamespace(**{operation: lambda path, pose: dropped.append((path, pose)) or True})
     controller = ViewportGeometryController(
         get_camera=lambda: camera,
         get_viewport_widget=lambda: SimpleNamespace(x=100.0, y=50.0, width=640.0, height=480.0),
@@ -58,9 +59,9 @@ def test_sprite_drop_uses_work_plane_pose_and_local_pointer_coordinates():
         get_scene_tree_controller=lambda: SimpleNamespace(operations=operations),
     )
 
-    assert controller.drop_project_file("/project/probe.sprite", ".SPRITE", 112.0, 84.0)
+    assert controller.drop_project_file(f"/project/probe{extension}", extension.upper(), 112.0, 84.0)
     path, pose = dropped[0]
-    assert path == "/project/probe.sprite"
+    assert path == f"/project/probe{extension}"
     assert (pose.lin - expected).norm() < 1.0e-9
     assert (pose.up_in_global() - work_plane.up_in_global()).norm() < 1.0e-9
 

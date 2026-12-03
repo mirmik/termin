@@ -60,7 +60,7 @@ class InspectorResourceCatalog:
         return self._resource_manager
 
     def choices(self, kind: str) -> InspectorResourceChoices | None:
-        uuid_only = kind in ("sprite_asset", "sprite_animation_clip")
+        uuid_only = kind in ("sprite_asset", "sprite_animation_clip", "tile_map_asset")
         if uuid_only:
             # These native component fields expose UUID strings to the inspector.
             records = self._resource_manager.external_assets.iter_records(kind)

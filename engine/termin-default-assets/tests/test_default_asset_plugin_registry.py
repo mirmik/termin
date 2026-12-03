@@ -13,6 +13,8 @@ EXPECTED_PLUGIN_TYPES = {
     "audio_clip",
     "sprite_asset",
     "sprite_animation_clip",
+    "tile_map_asset",
+    "tile_set_asset",
     "glb",
     "material",
     "mesh",
@@ -29,6 +31,8 @@ EXPECTED_IMPORT_EXTENSIONS = {
     ".tanim": "animation_clip",
     ".sprite": "sprite_asset",
     ".spriteclip": "sprite_animation_clip",
+    ".tilemap": "tile_map_asset",
+    ".tileset": "tile_set_asset",
     ".glb": "glb",
     ".gltf": "glb",
     ".jpeg": "texture",
@@ -124,11 +128,13 @@ def _literal_string_set(value: ast.AST) -> set[str]:
     return result
 
 
-def _import_plugin_contract(module_name: str) -> tuple[str, set[str]]:
+def _import_plugin_contract(module_name: str, factory_name: str) -> tuple[str, set[str]]:
     source_path = _module_source_path(module_name)
     tree = ast.parse(source_path.read_text(encoding="utf-8"), filename=str(source_path))
     for node in tree.body:
         if not isinstance(node, ast.ClassDef) or not node.name.endswith("ImportPlugin"):
+            continue
+        if factory_name.endswith("ImportPlugin") and node.name != factory_name:
             continue
         type_id: str | None = None
         extensions: set[str] | None = None
@@ -165,8 +171,8 @@ def test_default_import_plugin_sources_declare_expected_extensions() -> None:
 
     actual_extensions: dict[str, str] = {}
     for type_id, target in groups["termin.asset_import_plugins"].items():
-        module_name, _factory_name = target.split(":", 1)
-        declared_type, extensions = _import_plugin_contract(module_name)
+        module_name, factory_name = target.split(":", 1)
+        declared_type, extensions = _import_plugin_contract(module_name, factory_name)
         assert declared_type == type_id
         for extension in extensions:
             actual_extensions[extension] = type_id

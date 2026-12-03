@@ -18,7 +18,10 @@ from termin.player.project_settings import (
 )
 
 _RENDER_RESOURCE_TYPE_IDS = frozenset(
-    {"glb", "material", "mesh", "pipeline", "shader", "sprite_asset", "sprite_animation_clip", "texture", "ui"}
+    {
+        "glb", "material", "mesh", "pipeline", "shader", "sprite_asset", "sprite_animation_clip",
+        "texture", "tile_map_asset", "tile_set_asset", "ui",
+    }
 )
 
 

@@ -475,6 +475,8 @@ def _expected_scene_resource_type(value: dict[str, Any], context: str) -> str | 
         return "mesh"
     if kind_value == "tc_material" or role_value == "material":
         return "material"
+    if kind_value == "tile_map_asset":
+        return "tile_map_asset"
 
     return None
 

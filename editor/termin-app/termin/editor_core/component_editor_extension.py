@@ -29,6 +29,7 @@ class ComponentExtensionPresentation:
     right_panel: object | None = None
     left_panel: object | None = None
     close: Callable[[], None] | None = None
+    refresh: Callable[[], None] | None = None
 
 
 ComponentExtensionPresenter = Callable[
@@ -102,6 +103,7 @@ class ComponentEditorExtensionSession:
         self._registry = registry or _registry
         self._active_extension: ComponentEditorExtension | None = None
         self._active_presentation_close: Callable[[], None] | None = None
+        self._active_presentation_refresh: Callable[[], None] | None = None
         self._active_type_name = ""
 
     @property
@@ -139,7 +141,12 @@ class ComponentEditorExtensionSession:
             raise
         self._active_extension = extension
         self._active_presentation_close = presentation.close
+        self._active_presentation_refresh = presentation.refresh
         self._active_type_name = type_name
+
+    def refresh(self) -> None:
+        if self._active_presentation_refresh is not None:
+            self._active_presentation_refresh()
 
     def clear(self) -> None:
         extension = self._active_extension
@@ -147,6 +154,7 @@ class ComponentEditorExtensionSession:
         type_name = self._active_type_name
         self._active_extension = None
         self._active_presentation_close = None
+        self._active_presentation_refresh = None
         self._active_type_name = ""
         detach_error: Exception | None = None
         if extension is not None:

@@ -22,6 +22,8 @@ _KNOWN_EXTENSIONS = {
     ".prefab": "Prefab",
     ".scene": "Scene",
     ".shader": "Shader",
+    ".tilemap": "Tile Map",
+    ".tileset": "Tile Set",
     ".py": "Python",
     ".glb": "GLB",
     ".gltf": "GLTF",
@@ -376,6 +378,8 @@ class ProjectBrowserController:
             ProjectBrowserAction("create-component", "Create Component...", enabled),
             ProjectBrowserAction("create-pipeline", "Create Render Pipeline...", enabled),
             ProjectBrowserAction("create-prefab", "Create Prefab...", enabled),
+            ProjectBrowserAction("create-tileset", "Create Tile Set...", enabled),
+            ProjectBrowserAction("create-tilemap", "Create Tile Map...", enabled),
         )
 
     def _execute_creation_action(self, action_id: str, directory: Path | None) -> bool:
@@ -390,6 +394,8 @@ class ProjectBrowserController:
             "create-component": operations.create_component,
             "create-pipeline": operations.create_pipeline,
             "create-prefab": operations.create_prefab,
+            "create-tileset": operations.create_tile_set,
+            "create-tilemap": operations.create_tile_map,
         }
         callback = callbacks.get(action_id)
         if callback is None:

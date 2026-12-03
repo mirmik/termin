@@ -53,3 +53,39 @@ def write_json(path: Path, data: dict[str, Any]) -> None:
     with open(path, "w", encoding="utf-8") as f:
         json.dump(data, f, indent=2, ensure_ascii=False)
         f.write("\n")
+
+
+def index_descriptor_sources(
+    project_root: Path,
+    required: set[str],
+    diagnostics: list[RuntimePackageExportDiagnostic],
+    pattern: str,
+    asset_type: str,
+) -> dict[str, Path]:
+    result: dict[str, Path] = {}
+    ignored = {".git", "__pycache__", "build", "dist"}
+    for source in sorted(project_root.rglob(pattern)):
+        if any(part in ignored for part in source.relative_to(project_root).parts):
+            continue
+        meta_path = Path(f"{source}.meta")
+        if not meta_path.is_file():
+            continue
+        try:
+            metadata = json.loads(meta_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            append_project_file_diagnostic(
+                diagnostics, project_root, meta_path,
+                f"Runtime exporter failed to inspect {asset_type} metadata: {exc}",
+            )
+            continue
+        uuid_value = metadata.get("uuid") if isinstance(metadata, dict) else None
+        if not isinstance(uuid_value, str) or uuid_value not in required:
+            continue
+        if uuid_value in result:
+            append_project_file_diagnostic(
+                diagnostics, project_root, source,
+                f"Duplicate {asset_type} UUID '{uuid_value}'", level="error",
+            )
+            continue
+        result[uuid_value] = source
+    return result

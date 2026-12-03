@@ -11,6 +11,7 @@
 #include <termin/render/skinned_mesh_renderer.hpp>
 #include <termin/render/sprite_animator_2d.hpp>
 #include <termin/render/sprite_renderer_2d.hpp>
+#include <termin/render/tile_map_renderer_2d.hpp>
 #include <termin/render/world_text_component.hpp>
 #include <termin/xr/xr_interaction_components.hpp>
 #include <termin/xr/xr_origin_component.hpp>
@@ -27,6 +28,7 @@ namespace termin {
         LineRenderer::register_type();
         WorldTextComponent::register_type();
         SpriteRenderer2D::register_type();
+        TileMapRenderer2D::register_type();
         SpriteAnimator2D::register_type();
         XrOriginComponent::register_type();
         XrThumbstickLocomotionComponent::register_type();

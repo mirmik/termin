@@ -671,9 +671,14 @@ def _compose_native_editor(
         extension_session.select_component(entity, component_ref, component_ref.type_name)
 
     entity_inspector_controller.set_component_selection_changed_handler(on_component_selected)
+    entity_inspector_controller.set_component_field_changed_handler(extension_session.refresh)
     workspace_stage.add_cleanup(
         "component selection handler",
         lambda: entity_inspector_controller.set_component_selection_changed_handler(None),
+    )
+    workspace_stage.add_cleanup(
+        "component field change handler",
+        lambda: entity_inspector_controller.set_component_field_changed_handler(None),
     )
 
     def on_scene_object_selected(obj: object | None) -> None:
@@ -1629,6 +1634,7 @@ def _compose_native_editor(
         update_undo_commands()
         scene_hierarchy_controller.rebuild()
         entity_inspector_controller.refresh()
+        extension_session.refresh()
         request_editor_render()
 
     def on_edit_action(_menu_index: int, command_id: int, _command) -> None:

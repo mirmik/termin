@@ -1,16 +1,14 @@
 #include <termin/render/world2d_pass.hpp>
 
-#include <algorithm>
-#include <array>
 #include <cstddef>
 #include <cstring>
 #include <vector>
 
 #include <tcbase/tc_log.hpp>
-#include <termin/geom/vec4.hpp>
 #include <termin/render/execute_context.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/world2d_ordering.hpp>
+#include <termin/render/world2d_quad_geometry.hpp>
 #include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/render_context.hpp>
@@ -36,24 +34,6 @@ namespace termin {
         static_assert(offsetof(World2DVertex, position) == 0);
         static_assert(offsetof(World2DVertex, uv) == sizeof(float) * 3);
         static_assert(offsetof(World2DVertex, tint) == sizeof(float) * 5);
-
-        bool quad_outside_frustum(const tc_render_item_world_quad_payload& quad, const Mat44f& model_view_projection) {
-            const std::array<Vec4f, 4> corners{{
-                model_view_projection.transform_homogeneous({quad.min_x, 0.0f, quad.min_z, 1.0f}),
-                model_view_projection.transform_homogeneous({quad.min_x, 0.0f, quad.max_z, 1.0f}),
-                model_view_projection.transform_homogeneous({quad.max_x, 0.0f, quad.max_z, 1.0f}),
-                model_view_projection.transform_homogeneous({quad.max_x, 0.0f, quad.min_z, 1.0f}),
-            }};
-            const auto all = [&corners](auto predicate) {
-                return std::all_of(corners.begin(), corners.end(), predicate);
-            };
-            return all([](const Vec4f& p) { return p.x < -p.w; }) ||
-                   all([](const Vec4f& p) { return p.x > p.w; }) ||
-                   all([](const Vec4f& p) { return p.y < -p.w; }) ||
-                   all([](const Vec4f& p) { return p.y > p.w; }) ||
-                   all([](const Vec4f& p) { return p.z < 0.0f; }) ||
-                   all([](const Vec4f& p) { return p.z > p.w; });
-        }
 
         Vec3f transform_world(const Mat44f& model, float x, float z) {
             return model.transform_point(Vec3f{x, 0.0f, z});
@@ -204,12 +184,12 @@ namespace termin {
             }
             Mat44f model{};
             std::memcpy(model.data, item.model_matrix, sizeof(model.data));
-            if (quad_outside_frustum(item.payload.world_quad, view_projection * model)) {
+            const auto& quad = item.payload.world_quad;
+            if (world2d_quad_outside_frustum({quad.min_x, quad.min_z, quad.max_x, quad.max_z}, view_projection * model)) {
                 continue;
             }
             const size_t index = submissions.size();
             submissions.push_back(&item);
-            const auto& quad = item.payload.world_quad;
             order.push_back({
                 {
                     quad.sorting_layer,

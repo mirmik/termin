@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
-from termin.project_build.runtime_package.package_files import project_relative_path, write_json
+from termin.project_build.runtime_package.package_files import index_descriptor_sources, project_relative_path, write_json
 
 
 def write_sprites(
@@ -21,7 +21,7 @@ def write_sprites(
     if not sprites:
         return
 
-    sources = _index_sprite_sources(project_root, set(sprites), diagnostics, "*.sprite", "SpriteAsset")
+    sources = index_descriptor_sources(project_root, set(sprites), diagnostics, "*.sprite", "SpriteAsset")
     for uuid_value, name in sorted(sprites.items()):
         source = sources.get(uuid_value)
         output_rel = f"sprites/{uuid_value}.sprite.json"
@@ -82,7 +82,7 @@ def write_sprite_animation_clips(
 
     from termin.render_components import parse_sprite_animation_clip
 
-    sources = _index_sprite_sources(project_root, set(clips), diagnostics, "*.spriteclip", "SpriteAnimationClip")
+    sources = index_descriptor_sources(project_root, set(clips), diagnostics, "*.spriteclip", "SpriteAnimationClip")
     for uuid_value, name in sorted(clips.items()):
         output_rel = f"sprite_clips/{quote(uuid_value, safe='')}.spriteclip"
         source = sources.get(uuid_value)
@@ -108,48 +108,6 @@ def write_sprite_animation_clips(
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(text, encoding="utf-8")
         resources.append({"type": "sprite_animation_clip", "uuid": uuid_value, "name": name, "path": output_rel})
-
-
-def _index_sprite_sources(
-    project_root: Path,
-    required: set[str],
-    diagnostics: list[RuntimePackageExportDiagnostic],
-    pattern: str,
-    asset_type: str,
-) -> dict[str, Path]:
-    result: dict[str, Path] = {}
-    ignored = {".git", "__pycache__", "build", "dist"}
-    for source in sorted(project_root.rglob(pattern)):
-        if any(part in ignored for part in source.relative_to(project_root).parts):
-            continue
-        meta_path = Path(f"{source}.meta")
-        if not meta_path.is_file():
-            continue
-        try:
-            metadata = json.loads(meta_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            diagnostics.append(
-                RuntimePackageExportDiagnostic(
-                    level="warning",
-                    path=project_relative_path(project_root, meta_path),
-                    message=f"Runtime exporter failed to inspect {asset_type} metadata: {exc}",
-                )
-            )
-            continue
-        uuid_value = metadata.get("uuid") if isinstance(metadata, dict) else None
-        if not isinstance(uuid_value, str) or uuid_value not in required:
-            continue
-        if uuid_value in result:
-            diagnostics.append(
-                RuntimePackageExportDiagnostic(
-                    level="error",
-                    path=project_relative_path(project_root, source),
-                    message=f"Duplicate {asset_type} UUID '{uuid_value}'",
-                )
-            )
-            continue
-        result[uuid_value] = source
-    return result
 
 
 def _validate_sprite_payload(payload: object) -> None:

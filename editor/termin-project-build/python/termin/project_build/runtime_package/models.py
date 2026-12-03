@@ -39,6 +39,7 @@ class RuntimeRefs:
     pipelines: dict[str, str] = field(default_factory=dict)
     sprites: dict[str, str] = field(default_factory=dict)
     sprite_animation_clips: dict[str, str] = field(default_factory=dict)
+    tile_maps: dict[str, str] = field(default_factory=dict)
     ui_documents: dict[str, str] = field(default_factory=dict)
 
 

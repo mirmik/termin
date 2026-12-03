@@ -188,10 +188,12 @@ def register_native_component_extensions(
     from termin.editor_core.procedural_mesh_editor_extension import (
         ProceduralMeshExtensionModel,
     )
+    from termin.editor_core.tile_map_editor_extension import TileMapEditorExtension
     from termin.editor_native.foliage_extension import project_native_foliage_extension
     from termin.editor_native.procedural_mesh_extension import (
         project_native_procedural_mesh_extension,
     )
+    from termin.editor_native.tile_map_extension import project_native_tile_map_extension
 
     register_component_editor_extension(
         "FoliageLayerComponent",
@@ -206,6 +208,8 @@ def register_native_component_extensions(
         "ProceduralMeshComponent",
         project_native_procedural_mesh_extension,
     )
+    register_component_editor_extension("TileMapRenderer2D", TileMapEditorExtension)
+    registry.register("TileMapRenderer2D", project_native_tile_map_extension)
 
 
 __all__ = [

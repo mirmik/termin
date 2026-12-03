@@ -9,6 +9,7 @@ The exporter writes the package contract consumed by termin-runtime:
     materials/*.tmat.json
     sprite_clips/*.spriteclip
     sprites/*.sprite.json
+    tiles/*.{tilemap,tileset}
     textures/*.texture.json
     textures/*.{png,jpg,jpeg,tga,bmp}
     shaders/*.shader.json
@@ -79,6 +80,7 @@ from termin.project_build.runtime_package.standard_resources import (
 )
 from termin.project_build.runtime_package.textures import write_textures as _write_textures
 from termin.project_build.runtime_package.sprites import write_sprite_animation_clips, write_sprites as _write_sprites
+from termin.project_build.runtime_package.tiles import write_tile_assets
 from termin.project_build.runtime_package.ui_documents import (
     stage_ui_documents_for_scene_analysis as _stage_ui_documents_for_scene_analysis,
     write_ui_documents as _write_ui_documents,
@@ -151,6 +153,7 @@ def export_runtime_package(
             refs.pipelines.update(scene_refs.pipelines)
             refs.sprites.update(scene_refs.sprites)
             refs.sprite_animation_clips.update(scene_refs.sprite_animation_clips)
+            refs.tile_maps.update(scene_refs.tile_maps)
             refs.ui_documents.update(scene_refs.ui_documents)
     if refs is None:
         raise ValueError("Runtime package must contain at least one scene root")
@@ -207,6 +210,7 @@ def export_runtime_package(
     write_sprite_animation_clips(
         project_root_path, output_dir_path, refs.sprite_animation_clips, refs.sprites, resources, diagnostics,
     )
+    write_tile_assets(project_root_path, output_dir_path, refs.tile_maps, refs.sprites, resources, diagnostics)
     _write_sprites(
         project_root_path,
         output_dir_path,

@@ -5,8 +5,11 @@ GUARD_TEST_MAIN();
 
 #include <cmath>
 
+#include <termin/render/render_camera.hpp>
 #include <termin/render/render_item_submission.hpp>
 #include <termin/render/sprite_asset.hpp>
+#include <termin/render/tile_map_asset.hpp>
+#include <termin/render/tile_map_renderer_2d.hpp>
 #include <termin/tc_scene.hpp>
 #include <tgfx/tgfx_texture_handle.hpp>
 
@@ -131,4 +134,134 @@ TEST_CASE("Sprite UUID fields round-trip through the inspector and typed scene d
     termin::SpriteAnimator2D animator, restored_animator;
     check_field(animator, restored_animator, "clip");
     CHECK_EQ(restored_animator.clip_uuid(), "inspector-asset-ref");
+}
+
+namespace {
+    constexpr const char* tile_set_json = R"({
+        "format":"termin.tileset","version":1,"tiles":[
+            {"id":"soil","sprite":{"type":"uuid","kind":"sprite_asset","uuid":"tile-test-sprite"},
+             "collision":{"shape":"solid"},"metadata":{"footstep":"dirt"}},
+            {"id":"stone","sprite":{"type":"uuid","kind":"sprite_asset","uuid":"tile-test-sprite"}}
+        ]
+    })";
+    constexpr const char* tile_map_json = R"({
+        "format":"termin.tilemap","version":1,
+        "tileset":{"type":"uuid","kind":"tile_set_asset","uuid":"tile-test-set"},
+        "cell_size":[2,1],"layers":[
+            {"name":"Ground","sorting_layer":1,"order_in_layer":-1,"chunks":[]},
+            {"name":"Details","sorting_layer":1,"order_in_layer":2,"chunks":[]}
+        ]
+    })";
+}
+
+TEST_CASE("Tile map round-trips signed cells, transforms, layers and tileset metadata") {
+    auto set = termin::TcTileSetAsset::declare("tile-test-set", "Terrain");
+    auto map = termin::TcTileMapAsset::declare("tile-map-roundtrip", "Field");
+    REQUIRE(set.load_json(tile_set_json));
+    REQUIRE(map.load_json(tile_map_json));
+    REQUIRE(map.set_cell(0, {-17, -1}, {"soil", true, false, 3}));
+    REQUIRE(map.set_cell(0, {-16, -1}, {"soil", true, false, 3}));
+    REQUIRE(map.set_cell(1, {-16, -1}, {"soil"}));
+    REQUIRE(map.fill(0, {-17, -1}, {"stone", false, true, 1}));
+    REQUIRE_EQ(map.cell(0, {-16, -1})->tile, "stone");
+    REQUIRE_EQ(map.cell(1, {-16, -1})->tile, "soil");
+
+    auto restored = termin::TcTileMapAsset::declare("tile-map-roundtrip-copy", "Copy");
+    auto restored_set = termin::TcTileSetAsset::declare("tile-test-set-copy", "Terrain Copy");
+    REQUIRE(restored.load_json(map.to_json()));
+    REQUIRE(restored_set.load_json(set.to_json()));
+    const auto* cell = restored.cell(0, {-17, -1});
+    REQUIRE(cell);
+    CHECK_EQ(cell->tile, "stone");
+    CHECK_FALSE(cell->flip_x);
+    CHECK(cell->flip_y);
+    CHECK_EQ(cell->rotation, 1);
+    CHECK_EQ(restored.get()->layers[1].order_in_layer, 2);
+    CHECK_EQ(restored.get()->tileset_uuid, "tile-test-set");
+    const auto& soil = restored_set.get()->tiles.at("soil");
+    CHECK_EQ(soil.sprite_uuid, "tile-test-sprite");
+    CHECK_EQ(soil.collision["shape"].as_string(), "solid");
+    CHECK_EQ(soil.metadata["footstep"].as_string(), "dirt");
+    CHECK_FALSE(restored.load_json("{}"));
+    CHECK_EQ(restored.cell(0, {-17, -1})->tile, "stone");
+
+    REQUIRE(map.fill(0, {32, 0}, {"soil"}));
+    CHECK(map.cell(0, {47, 15}));
+    CHECK_FALSE(map.cell(0, {48, 15}));
+    CHECK_FALSE(map.cell(0, {31, 0}));
+}
+
+TEST_CASE("Tile map culls distant chunks and rebuilds only the edited visible chunk") {
+    tc_texture_init();
+    register_sprite_test_types();
+    termin::TileMapRenderer2D::register_type();
+    const uint8_t pixels[4 * 8 * 4] = {};
+    termin::TcTexture texture = termin::TcTexture::from_data(termin::TcTextureCreateInfo{
+        {pixels, sizeof(pixels), 8, 4, 4}, {}, "atlas", "", "tile-test-texture",
+    });
+    auto sprite = termin::TcSpriteAsset::declare("tile-test-sprite", "Tile");
+    REQUIRE(sprite.update(texture.uuid(), {2, 1, 4, 2}, 8, 4, 0.5f, 0.5f, 2, termin::SpriteSampling::Nearest));
+    auto set = termin::TcTileSetAsset::declare("tile-test-set", "Terrain");
+    auto map = termin::TcTileMapAsset::declare("tile-map-render", "Field");
+    REQUIRE(set.load_json(tile_set_json));
+    REQUIRE(map.load_json(tile_map_json));
+    REQUIRE(map.set_cell(0, {0, 0}, {"soil", true, false, 1}));
+    REQUIRE(map.set_cell(0, {16, 0}, {"soil"}));
+    REQUIRE(map.set_cell(0, {256, 0}, {"soil"}));
+    REQUIRE(map.set_cell(1, {0, 0}, {"stone"}));
+
+    auto scene = termin::TcSceneRef::create("tile-map-render-test");
+    auto entity = scene.create_entity("map");
+    auto* renderer = new termin::TileMapRenderer2D();
+    renderer->set_tilemap_uuid(map.get()->uuid);
+    entity.add_component(renderer);
+
+    termin::RenderCamera camera;
+    camera.view = termin::Mat44::look_at({0, -4, 0}, {0, 0, 0});
+    camera.projection = termin::Mat44::orthographic(-40, 40, -3, 3, 0.1, 10.0);
+    tc_render_item_collect_context context{};
+    context.camera = &camera;
+    termin::RenderItemCollection collection;
+    auto collect = [&] {
+        collection.clear();
+        REQUIRE(termin::collect_drawable_render_items(renderer->tc_component_ptr(), context, collection));
+    };
+    collect();
+    REQUIRE_EQ(collection.items.size(), 3u);
+    CHECK_EQ(renderer->last_rebuilt_chunk_count(), 3u);
+    const auto& tile = collection.items.front();
+    CHECK_EQ(tile.payload.world_quad.order_in_layer, -1);
+    CHECK_EQ(collection.items.back().payload.world_quad.order_in_layer, 2);
+    CHECK_EQ(tile.payload.world_quad.u0, 0.75f);
+    CHECK_EQ(tile.payload.world_quad.u1, 0.25f);
+    const auto model = termin::Mat44f::from_column_major_f32(tile.model_matrix);
+    const auto rotated = model.transform_point(termin::Vec3f{0.5f, 0, 0});
+    CHECK_EQ(rotated.x, 1.0f);
+    CHECK_EQ(rotated.z, 0.0f);
+
+    REQUIRE(map.set_cell(0, {1, 0}, {"stone"}));
+    collect();
+    CHECK_EQ(collection.items.size(), 4u);
+    CHECK_EQ(renderer->last_rebuilt_chunk_count(), 1u);
+    REQUIRE(map.set_cell(0, {16, 0}, {}));
+    collect();
+    CHECK_EQ(collection.items.size(), 3u);
+    CHECK_EQ(renderer->last_rebuilt_chunk_count(), 0u);
+    REQUIRE(map.set_cell(0, {16, 0}, {"stone"}));
+    collect();
+    CHECK_EQ(collection.items.size(), 4u);
+    CHECK_EQ(renderer->last_rebuilt_chunk_count(), 1u);
+    camera.view = termin::Mat44::look_at({512, -4, 0}, {512, 0, 0});
+    collect();
+    CHECK_EQ(collection.items.size(), 1u);
+    CHECK_EQ(renderer->last_rebuilt_chunk_count(), 1u);
+
+    tc_value serialized = renderer->serialize_data();
+    termin::TileMapRenderer2D restored;
+    restored.deserialize_data(&serialized);
+    tc_value_free(&serialized);
+    CHECK_EQ(restored.tilemap_uuid(), "tile-map-render");
+    scene.destroy();
+    texture = {};
+    tc_texture_shutdown();
 }

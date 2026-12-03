@@ -85,6 +85,8 @@ termin_add_module(
         src/sprite_animator_2d.cpp
         src/sprite_asset.cpp
         src/sprite_renderer_2d.cpp
+        src/tile_map_asset.cpp
+        src/tile_map_renderer_2d.cpp
         src/mesh_renderer.cpp
         src/skinned_mesh_renderer.cpp
         src/shader_skinning.cpp
@@ -131,6 +133,8 @@ if(TERMIN_COMPONENTS_RENDER_CORE_ONLY)
         src/sprite_asset.cpp
         src/sprite_animation_clip.cpp
         src/sprite_renderer_2d.cpp
+        src/tile_map_asset.cpp
+        src/tile_map_renderer_2d.cpp
         src/sprite_animator_2d.cpp
     )
     target_compile_definitions(termin_components_render
@@ -232,6 +236,7 @@ if(TERMIN_BUILD_PYTHON)
     nanobind_add_module(_components_render_native NB_SHARED
         components/render_components_bindings.cpp
         components/orbit_camera_bindings.cpp
+        components/tile_map_bindings.cpp
     )
     target_link_libraries(_components_render_native PRIVATE termin_components_render)
 

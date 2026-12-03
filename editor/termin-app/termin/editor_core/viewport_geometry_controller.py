@@ -9,7 +9,7 @@ from termin.base._geom_native import Pose3, Quat, Ray3, Rect2, Vec2, Vec3
 
 
 _GLTF_MODEL_EXTENSIONS = (".glb", ".gltf")
-_VIEWPORT_DROP_EXTENSIONS = (*_GLTF_MODEL_EXTENSIONS, ".sprite")
+_VIEWPORT_DROP_EXTENSIONS = (*_GLTF_MODEL_EXTENSIONS, ".sprite", ".tilemap")
 
 
 def is_viewport_project_file_drag(event) -> bool:
@@ -66,10 +66,13 @@ class ViewportGeometryController:
             log.error("[ViewportGeometryController] Viewport drop failed: scene tree controller is not available")
             return False
         world_pos = self.world_position_for_viewport_drop(x, y)
-        if extension == ".sprite":
+        if extension in (".sprite", ".tilemap"):
             plane = self._work_plane()
             rotation = plane.ang if plane is not None else Quat.identity()
-            return scene_tree_controller.operations.drop_sprite(path, Pose3(rotation, world_pos))
+            pose = Pose3(rotation, world_pos)
+            if extension == ".tilemap":
+                return scene_tree_controller.operations.drop_tile_map(path, pose)
+            return scene_tree_controller.operations.drop_sprite(path, pose)
         scene_tree_controller.operations.drop_glb(path, None, world_position=world_pos)
         return True
 

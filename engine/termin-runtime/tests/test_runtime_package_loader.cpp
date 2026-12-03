@@ -26,6 +26,7 @@ GUARD_TEST_MAIN();
 #include <termin/render/sprite_asset.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
 #include <termin/render/tc_scene_render_accessors.hpp>
+#include <termin/render/tile_map_asset.hpp>
 #include <termin/runtime/runtime_package.hpp>
 #include <termin/scene/scene_manager.hpp>
 #include <termin/scene/tc_scene_render_ext.hpp>
@@ -1379,6 +1380,77 @@ TEST_CASE("RuntimePackageLoader loads textures, sprites and flipbook frames in d
     auto missing_texture = termin::runtime::load_runtime_package(root.string());
     CHECK_FALSE(missing_texture.ok);
     CHECK(missing_texture.message.find("missing packaged texture 'runtime-loader-test-texture'") != std::string::npos);
+}
+
+TEST_CASE("RuntimePackageLoader resolves tile maps through their packaged tileset, sprite, and texture") {
+    const auto root = make_package_root();
+    write_test_package_with_texture(root);
+    write_text(root / "grass.sprite.json", R"({
+        "format": "termin.sprite", "version": 1, "uuid": "tile-package-grass-sprite",
+        "texture": {"uuid": "runtime-loader-test-texture"}, "region": [0, 0, 1, 1], "source_size": [1, 1]
+    })");
+    write_text(root / "level.tileset", R"({
+        "format": "termin.tileset", "version": 1,
+        "tiles": [{"id": "grass", "sprite": {"type": "uuid", "kind": "sprite_asset", "uuid": "tile-package-grass-sprite"},
+                   "collision": {"solid": true}}]
+    })");
+    const std::string map = R"({
+        "format": "termin.tilemap", "version": 1,
+        "tileset": {"type": "uuid", "kind": "tile_set_asset", "uuid": "tile-package-set"},
+        "cell_size": [2, 1],
+        "layers": [
+            {"name": "Ground", "sorting_layer": 0, "order_in_layer": 0, "visible": true, "chunks": [{
+                "x": -1, "y": 2, "cells": [{"x": 15, "y": 0, "tile": "grass", "rotation": 1, "flip_x": true}]
+            }]},
+            {"name": "Props", "sorting_layer": 1, "order_in_layer": 0, "visible": true, "chunks": []}
+        ]
+    })";
+    write_text(root / "level.tilemap", map);
+
+    const std::string map_entry =
+        "    {\"type\": \"tile_map_asset\", \"uuid\": \"tile-package-map\", \"path\": \"level.tilemap\"},\n";
+    const std::string set_entry =
+        "    {\"type\": \"tile_set_asset\", \"uuid\": \"tile-package-set\", \"path\": \"level.tileset\"},\n";
+    const std::string sprite_entry =
+        "    {\"type\": \"sprite_asset\", \"uuid\": \"tile-package-grass-sprite\", \"path\": \"grass.sprite.json\"},\n";
+    const std::string manifest = replace_once(manifest_with_packaged_texture(), "    {\"type\": \"material\"",
+                                              map_entry + set_entry + sprite_entry + "    {\"type\": \"material\"");
+    write_text(root / "manifest.json", manifest);
+
+    auto result = termin::runtime::load_runtime_package(root.string());
+    REQUIRE(result.ok);
+    const auto tileset = termin::TcTileSetAsset::from_uuid("tile-package-set");
+    REQUIRE(tileset.is_loaded());
+    const auto& grass = tileset.get()->tiles.at("grass");
+    CHECK_EQ(grass.sprite_uuid, "tile-package-grass-sprite");
+    CHECK(grass.collision.is_dict());
+    const auto loaded = termin::TcTileMapAsset::from_uuid("tile-package-map");
+    REQUIRE(loaded.is_loaded());
+    REQUIRE(loaded.get()->layers.size() == 2);
+    const auto* cell = loaded.cell(0, {-1, 32});
+    REQUIRE(cell != nullptr);
+    CHECK_EQ(cell->tile, "grass");
+    CHECK_EQ(cell->rotation, 1);
+    CHECK(cell->flip_x);
+
+    // Resources already registered by the successful load are not package dependencies.
+    write_text(root / "manifest.json", replace_once(manifest, sprite_entry, ""));
+    auto missing_sprite = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(missing_sprite.ok);
+    CHECK(missing_sprite.message.find("missing packaged sprite 'tile-package-grass-sprite'") != std::string::npos);
+    write_text(root / "manifest.json", replace_once(manifest, set_entry, ""));
+    auto missing_tileset = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(missing_tileset.ok);
+    CHECK(missing_tileset.message.find("missing packaged tileset 'tile-package-set'") != std::string::npos);
+
+    write_text(root / "manifest.json", manifest);
+    write_text(root / "level.tilemap", replace_once(map, "\"tile\": \"grass\"", "\"tile\": \"unknown\""));
+    auto invalid_map = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(invalid_map.ok);
+    CHECK(invalid_map.message.find("unknown tile 'unknown'") != std::string::npos);
+    const auto* previous = loaded.cell(0, {-1, 32});
+    REQUIRE(previous != nullptr);
+    CHECK_EQ(previous->tile, "grass");
 }
 
 TEST_CASE("RuntimePackageLoader rejects manifest path traversal and platform separators") {

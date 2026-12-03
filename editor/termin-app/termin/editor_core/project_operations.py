@@ -10,6 +10,7 @@ operation called at open-project time.
 """
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 from typing import Callable
@@ -430,6 +431,57 @@ class ProjectOperations:
             template=_PIPELINE_TEMPLATE,
             on_refresh=on_refresh,
         )
+
+    def create_tile_set(self, base_dir: Path | None, on_refresh: Callable[[], None]) -> None:
+        self.create_text_file(
+            base_dir,
+            title="Create Tile Set",
+            message="Tile set name:",
+            default="NewTileSet",
+            suffix=".tileset",
+            template=json.dumps({"format": "termin.tileset", "version": 1, "tiles": []}, indent=2) + "\n",
+            on_refresh=on_refresh,
+        )
+
+    def create_tile_map(self, base_dir: Path | None, on_refresh: Callable[[], None]) -> None:
+        if base_dir is None:
+            return
+
+        def choose_tileset(path: str | None) -> None:
+            if path is None:
+                return
+            from termin.render_components import TcTileSetAsset
+            from termin_assets import get_uuid_from_spec
+
+            uuid = get_uuid_from_spec(path)
+            if uuid is None or not TcTileSetAsset.from_uuid(uuid).is_loaded:
+                log.error(f"[ProjectOperations] tile set is unavailable: {path}")
+                self._dialog.show_error("Create Tile Map", "Choose a tile set imported into this project.")
+                return
+            payload = {
+                "format": "termin.tilemap",
+                "version": 1,
+                "tileset": {"type": "uuid", "kind": "tile_set_asset", "uuid": uuid},
+                "cell_size": [1.0, 1.0],
+                "layers": [{
+                    "name": "Ground",
+                    "sorting_layer": 0,
+                    "order_in_layer": 0,
+                    "visible": True,
+                    "chunks": [],
+                }],
+            }
+            self.create_text_file(
+                base_dir,
+                title="Create Tile Map",
+                message="Tile map name:",
+                default="NewTileMap",
+                suffix=".tilemap",
+                template=json.dumps(payload, indent=2) + "\n",
+                on_refresh=on_refresh,
+            )
+
+        self._dialog.show_open_file("Choose Tile Set", str(base_dir), "Tile Sets (*.tileset)", choose_tileset)
 
     def create_prefab(self, base_dir: Path | None, on_refresh: Callable[[], None]) -> None:
         if base_dir is None:

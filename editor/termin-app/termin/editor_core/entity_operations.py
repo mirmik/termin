@@ -302,15 +302,37 @@ class EntityOperations:
             log.error(f"[EntityOperations] Sprite asset is unavailable: {sprite_path}")
             self._dialog.show_error("Sprite", f"Sprite asset is unavailable: {Path(sprite_path).name}")
             return False
-        entity = self._scene.create_entity(self._unique_entity_name(Path(sprite_path).stem))
-        entity.transform.set_global_pose(pose)
         renderer = SpriteRenderer2D()
         renderer.sprite_uuid = uuid
+        self._place_planar_asset(sprite_path, pose, renderer, "Place sprite")
+        return True
+
+    def drop_tile_map(self, map_path: str, pose: Pose3) -> bool:
+        from termin.render_components import TcTileMapAsset, TileMapRenderer2D
+        from termin_assets import get_uuid_from_spec
+
+        if self._scene is None:
+            log.error("[EntityOperations] Cannot place a tile map without a scene")
+            return False
+        uuid = get_uuid_from_spec(map_path)
+        if uuid is None or not TcTileMapAsset.from_uuid(uuid).is_loaded:
+            log.error(f"[EntityOperations] Tile map asset is unavailable: {map_path}")
+            self._dialog.show_error("Tile Map", f"Tile map asset is unavailable: {Path(map_path).name}")
+            return False
+        renderer = TileMapRenderer2D()
+        renderer.tilemap_uuid = uuid
+        entity = self._place_planar_asset(map_path, pose, renderer, "Place tile map")
+        self._view.select_object(entity)
+        return True
+
+    def _place_planar_asset(self, path: str, pose: Pose3, renderer, label: str) -> Entity:
+        entity = self._scene.create_entity(self._unique_entity_name(Path(path).stem))
+        entity.transform.set_global_pose(pose)
         entity.add_component(renderer)
-        self._undo_handler(AddEntityCommand(self._scene, entity, text="Place sprite"), False)
+        self._undo_handler(AddEntityCommand(self._scene, entity, text=label), False)
         self._view.add_entity(entity)
         self._notify_viewport()
-        return True
+        return entity
 
     # ------------------------------------------------------------------
     # Internal

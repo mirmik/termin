@@ -135,6 +135,8 @@ def collect_typed_ref(
         refs.sprites[uuid_value] = name
     if value.get("kind") == "sprite_animation_clip":
         refs.sprite_animation_clips[uuid_value] = name
+    if value.get("kind") == "tile_map_asset":
+        refs.tile_maps[uuid_value] = name
     ui_document_reason = resource_ref_match_reason(
         value, field_name, "ui_document"
     )

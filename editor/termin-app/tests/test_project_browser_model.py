@@ -40,6 +40,12 @@ class _Operations:
     def create_prefab(self, path, refresh):
         self._record("create-prefab", path, refresh)
 
+    def create_tile_set(self, path, refresh):
+        self._record("create-tileset", path, refresh)
+
+    def create_tile_map(self, path, refresh):
+        self._record("create-tilemap", path, refresh)
+
     def rename_item(self, path, refresh):
         self._record("rename", path, refresh)
 
@@ -145,15 +151,21 @@ def test_project_browser_exposes_and_routes_mutation_actions(tmp_path: Path):
     assert actions["rename"].enabled
     assert actions["extract-glb"].enabled
     assert actions["create-material"].enabled
+    assert actions["create-tileset"].enabled
+    assert actions["create-tilemap"].enabled
 
     controller.execute_context_action("rename", glb_index)
     controller.execute_context_action("extract-glb", glb_index)
     controller.execute_context_action("create-material", -1)
+    controller.execute_directory_context_action("create-tileset", tmp_path / "Assets")
+    controller.execute_directory_context_action("create-tilemap", tmp_path / "Assets")
     controller.execute_directory_context_action("create-file", tmp_path / "Assets")
     assert [(action, path) for action, path, _extra in operations.calls] == [
         ("rename", glb),
         ("extract-glb", glb),
         ("create-material", tmp_path),
+        ("create-tileset", tmp_path / "Assets"),
+        ("create-tilemap", tmp_path / "Assets"),
         ("create-file", tmp_path / "Assets"),
     ]
     operations.refreshes[-1]()

@@ -37,6 +37,7 @@
 #include <termin/xr/xr_thumbstick_locomotion_component.hpp>
 
 #include "orbit_camera_bindings.hpp"
+#include "tile_map_bindings.hpp"
 
 namespace nb = nanobind;
 
@@ -504,6 +505,7 @@ NB_MODULE(_components_render_native, m) {
         nb::rv_policy::take_ownership);
 
     bind_orbit_camera_controller(m);
+    bind_tile_map(m);
 
     nb::class_<XrOriginComponent, CxxComponent>(m, "XrOriginComponent")
         .def("__init__", [](nb::handle self) { cxx_component_init<XrOriginComponent>(self); })

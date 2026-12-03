@@ -27,6 +27,7 @@ from termin.project_build.runtime_package.shaders import (
 )
 from termin.project_build.runtime_package.scene_refs import collect_runtime_refs
 from termin.project_build.runtime_package.sprites import write_sprite_animation_clips, write_sprites
+from termin.project_build.runtime_package.tiles import write_tile_assets
 from termin.project_build.runtime_package.ui_documents import (
     stage_ui_documents_for_scene_analysis,
     write_ui_documents,
@@ -203,6 +204,67 @@ def test_sprite_animation_clip_collects_unique_frame_dependencies(tmp_path: Path
     assert diagnostics == []
     assert {entry["uuid"] for entry in resources} == {"left", "right"}
     assert refs.textures == {"atlas": "atlas"}
+
+
+def test_tile_map_packages_its_palette_sprite_and_texture_closure(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    package = tmp_path / "package"
+    refs = collect_runtime_refs({
+        "components": [{"type": "TileMapRenderer2D", "data": {
+            "tilemap": {"type": "uuid", "kind": "tile_map_asset", "uuid": "level"},
+        }}],
+    })
+    assert refs.tile_maps == {"level": "level"}
+
+    tileset = {
+        "format": "termin.tileset", "version": 1,
+        "tiles": [
+            {"id": "ground", "sprite": {"type": "uuid", "kind": "sprite_asset", "uuid": "sprite-a"},
+             "collision": {"shape": "box"}},
+            {"id": "unused", "sprite": {"type": "uuid", "kind": "sprite_asset", "uuid": "sprite-b"}},
+        ],
+    }
+    tile_map = {
+        "format": "termin.tilemap", "version": 1,
+        "tileset": {"type": "uuid", "kind": "tile_set_asset", "uuid": "palette"},
+        "cell_size": [1, 1],
+        "layers": [{"name": "Ground", "sorting_layer": 0, "order_in_layer": 0, "visible": True, "chunks": [{
+            "x": -1, "y": 0, "cells": [{"x": 15, "y": 0, "tile": "ground", "rotation": 2, "flip_x": True}],
+        }]}],
+    }
+    for source, uuid, payload in (
+        (project / "Level.tilemap", "level", tile_map), (project / "Palette.tileset", "palette", tileset),
+    ):
+        _write_json(source, payload)
+        _write_json(Path(f"{source}.meta"), {"uuid": uuid})
+    for uuid, x in (("sprite-a", 0), ("sprite-b", 16)):
+        source = project / f"{uuid}.sprite"
+        _write_json(source, {
+            "format": "termin.sprite", "version": 1, "texture": "atlas",
+            "region": [x, 0, 16, 16], "source_size": [32, 16],
+        })
+        _write_json(Path(f"{source}.meta"), {"uuid": uuid})
+
+    resources = []
+    diagnostics = []
+    write_tile_assets(project, package, refs.tile_maps, refs.sprites, resources, diagnostics)
+    write_sprites(project, package, refs.sprites, refs.textures, resources, diagnostics)
+    assert diagnostics == []
+    assert {resource["uuid"]: resource["type"] for resource in resources} == {
+        "level": "tile_map_asset", "palette": "tile_set_asset", "sprite-a": "sprite_asset", "sprite-b": "sprite_asset",
+    }
+    assert refs.textures == {"atlas": "atlas"}
+    assert json.loads((package / "tiles" / "level.tilemap").read_text()) == tile_map
+    assert json.loads((package / "tiles" / "palette.tileset").read_text()) == tileset
+
+    tile_map["layers"][0]["chunks"][0]["cells"][0]["tile"] = "missing"
+    _write_json(project / "Level.tilemap", tile_map)
+    resources.clear()
+    write_tile_assets(project, package, refs.tile_maps, refs.sprites, resources, diagnostics)
+    assert {resource["uuid"] for resource in resources} == {"palette"}
+    assert len(diagnostics) == 1
+    assert diagnostics[0].level == "error"
+    assert "unknown tile IDs" in diagnostics[0].message and "missing" in diagnostics[0].message
 
 
 def test_native_ui_document_ref_is_compiled_for_runtime(tmp_path: Path) -> None:

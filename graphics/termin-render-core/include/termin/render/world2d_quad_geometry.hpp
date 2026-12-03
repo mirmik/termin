@@ -22,6 +22,10 @@ namespace termin {
     // Returns an exact planar AABB. No arbitrary thickness is introduced.
     RENDER_CORE_API AABB world2d_quad_bounds(const World2DQuadRect& local_rect, const Mat44& model);
 
+    // Conservative rejection against the common zero-to-one clip volume.
+    RENDER_CORE_API bool world2d_quad_outside_frustum(const World2DQuadRect& local_rect,
+                                                     const Mat44f& model_view_projection);
+
     // Exact ray/quad test. The returned ray parameter t locates the hit at
     // ray.point_at(t). Hits at the ray origin are accepted.
     // Negative/non-uniform scale is handled by transforming all four corners.

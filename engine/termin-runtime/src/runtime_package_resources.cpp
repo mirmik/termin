@@ -36,6 +36,7 @@
 #include <termin/render/sprite_animation_clip.hpp>
 #include <termin/render/sprite_asset.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
+#include <termin/render/tile_map_asset.hpp>
 
 extern "C" {
 #include <render/tc_pass.h>
@@ -55,6 +56,8 @@ namespace termin::runtime {
 #endif
         std::unordered_map<std::string, TcSpriteAsset> sprites;
         std::vector<TcSpriteAnimationClip> sprite_animation_clips;
+        std::unordered_map<std::string, TcTileSetAsset> tile_sets;
+        std::vector<TcTileMapAsset> tile_maps;
         std::vector<TcPipelineTemplate> pipeline_templates;
         std::vector<gui_native::UiDocumentAssetLease> ui_documents;
     };
@@ -1603,6 +1606,78 @@ namespace termin::runtime {
             return true;
         }
 
+        bool load_tile_set_resource(const nos::trent& entry,
+                                    const nos::trent& spec,
+                                    const std::string& spec_text,
+                                    RuntimePackageResourceKeepalive& keepalive,
+                                    std::string& error) {
+            const std::string uuid = string_field(entry, "uuid");
+            if (uuid.empty()) {
+                error = "tile_set_asset resource requires a UUID";
+                return false;
+            }
+            const auto tileset = parse_tile_set(spec);
+            for (const auto& [id, tile] : tileset.tiles) {
+                const auto sprite = keepalive.sprites.find(tile.sprite_uuid);
+                if (sprite == keepalive.sprites.end()) {
+                    error = "tile_set_asset '" + uuid + "' tile '" + id +
+                        "' references missing packaged sprite '" + tile.sprite_uuid + "'";
+                    return false;
+                }
+                const auto& texture = sprite->second.get()->texture_uuid;
+                if (!keepalive.textures.contains(texture)) {
+                    error = "tile_set_asset '" + uuid + "' tile '" + id +
+                        "' requires missing packaged texture '" + texture + "'";
+                    return false;
+                }
+            }
+            auto asset = TcTileSetAsset::declare(uuid, string_field(entry, "name", uuid));
+            if (!asset.load_json(spec_text)) {
+                error = "failed to initialize tile_set_asset '" + uuid + "'";
+                return false;
+            }
+            keepalive.tile_sets.insert_or_assign(uuid, std::move(asset));
+            return true;
+        }
+
+        bool load_tile_map_resource(const nos::trent& entry,
+                                    const nos::trent& spec,
+                                    const std::string& spec_text,
+                                    RuntimePackageResourceKeepalive& keepalive,
+                                    std::string& error) {
+            const std::string uuid = string_field(entry, "uuid");
+            if (uuid.empty()) {
+                error = "tile_map_asset resource requires a UUID";
+                return false;
+            }
+            const auto map = parse_tile_map(spec);
+            const auto tileset = keepalive.tile_sets.find(map.tileset_uuid);
+            if (tileset == keepalive.tile_sets.end()) {
+                error = "tile_map_asset '" + uuid + "' references missing packaged tileset '" +
+                    map.tileset_uuid + "'";
+                return false;
+            }
+            const auto& tiles = tileset->second.get()->tiles;
+            for (const auto& layer : map.layers) {
+                for (const auto& [chunk_position, chunk] : layer.chunks) {
+                    for (const auto& [cell_position, cell] : chunk.cells) {
+                        if (!tiles.contains(cell.tile)) {
+                            error = "tile_map_asset '" + uuid + "' references unknown tile '" + cell.tile +
+                                "' in tileset '" + map.tileset_uuid + "'";
+                            return false;
+                        }
+                    }
+                }
+            }
+            auto asset = TcTileMapAsset::declare(uuid, string_field(entry, "name", uuid));
+            if (!asset.load_json(spec_text)) {
+                error = "failed to initialize tile_map_asset '" + uuid + "'";
+                return false;
+            }
+            keepalive.tile_maps.push_back(std::move(asset));
+            return true;
+        }
+
         bool load_pipeline_resource(const RuntimePackageReader& reader,
                                     const nos::trent& entry,
                                     RuntimePackageResourceKeepalive& keepalive,
@@ -1711,6 +1786,15 @@ namespace termin::runtime {
         if (type == "sprite_animation_clip") {
             try {
                 return load_sprite_animation_clip(entry, spec, keepalive, error);
+            } catch (const std::invalid_argument& ex) {
+                error = ex.what();
+                return false;
+            }
+        }
+        if (type == "tile_set_asset" || type == "tile_map_asset") {
+            try {
+                return type == "tile_set_asset" ? load_tile_set_resource(entry, spec, spec_text, keepalive, error)
+                                                : load_tile_map_resource(entry, spec, spec_text, keepalive, error);
             } catch (const std::invalid_argument& ex) {
                 error = ex.what();
                 return false;
