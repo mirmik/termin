@@ -88,7 +88,11 @@ For an already visible panel, shared-X uses the composer's X-only invalidation
 path: projection, grid and X-axis chrome update without remeasuring text or
 rebuilding Y-axis/layout geometry.
 Each panel is exposed as a borrowed `Chart2D`, so customization and semantic
-series APIs stay identical. `MultiChart2DWpfInteraction` maps middle drag,
+series APIs stay identical. `InsertPanel(index)`, `RemovePanel(index)` and
+`MovePanel(fromIndex, toIndex)` use layout positions. Movement preserves the
+panel, chart and series objects, with `toIndex` denoting the final position.
+`MultiChartPanel2D.Index` follows the panel's position and is -1 after removal.
+`MultiChart2DWpfInteraction` maps middle drag,
 wheel scrolling and Ctrl+wheel shared-X zoom without moving chart layout into
 WPF. A non-owning `MultiChart2DGroup` coordinates shared X, panel count/layout,
 theme and clamped scroll across separate time/frequency chart columns.

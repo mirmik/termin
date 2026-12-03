@@ -141,68 +141,119 @@ namespace tgfx {
             return (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
         }
 
-        float edge_x_at(termin::Vec2f a, termin::Vec2f b, float y) {
-            return a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y);
+        struct FillEdge {
+            termin::Vec2f top;
+            termin::Vec2f bottom;
+            int winding;
+
+            double x_at(double y) const {
+                const double t = (y - top.y) / (static_cast<double>(bottom.y) - top.y);
+                return std::lerp(static_cast<double>(top.x), static_cast<double>(bottom.x), t);
+            }
+        };
+
+        void append_intersection_levels(std::span<const FillEdge> edges, std::vector<double>& levels) {
+            // Edges are sorted by their starting Y. Only pairs with overlapping
+            // Y ranges can change order inside a band.
+            for (std::size_t i = 0; i < edges.size(); ++i) {
+                const auto& a = edges[i];
+                for (std::size_t j = i + 1; j < edges.size() && edges[j].top.y < a.bottom.y; ++j) {
+                    const auto& b = edges[j];
+                    const double y0 = b.top.y;
+                    const double y1 = std::min(a.bottom.y, b.bottom.y);
+                    const double dx0 = a.x_at(y0) - b.x_at(y0);
+                    const double dx1 = a.x_at(y1) - b.x_at(y1);
+                    // A strict reversal is an interior crossing. Endpoint
+                    // contacts already have a level and coincident edges
+                    // keep the same order throughout the overlap.
+                    if ((dx0 < 0.0 && dx1 > 0.0) || (dx0 > 0.0 && dx1 < 0.0)) {
+                        levels.push_back(std::lerp(y0, y1, dx0 / (dx0 - dx1)));
+                    }
+                }
+            }
+        }
+
+        void append_fill_span(const FillEdge& left, const FillEdge& right, double y0, double y1, ClipMesh2D& output) {
+            const float top = static_cast<float>(y0);
+            const float bottom = static_cast<float>(y1);
+            const DrawVertex2D left0{{static_cast<float>(left.x_at(y0)), top}, {}};
+            const DrawVertex2D left1{{static_cast<float>(left.x_at(y1)), bottom}, {}};
+            const DrawVertex2D right0{{static_cast<float>(right.x_at(y0)), top}, {}};
+            const DrawVertex2D right1{{static_cast<float>(right.x_at(y1)), bottom}, {}};
+            if (left1.position.x < right1.position.x)
+                output.push_back({{left0, left1, right1}});
+            if (left0.position.x < right0.position.x)
+                output.push_back({{left0, right1, right0}});
         }
 
         bool tessellate_path(const Path2f& path, const termin::Affine2f& transform, FillRule rule, ClipMesh2D& output) {
             const auto flattened = path.flatten(0.2f, transform);
-            std::vector<float> levels;
+            std::vector<FillEdge> edges;
+            std::vector<double> levels;
             for (const auto& contour : flattened.contours) {
                 if (!contour.closed || contour.points.size() < 3)
                     continue;
-                for (const auto point : contour.points)
-                    levels.push_back(point.y);
+                for (std::size_t i = 0; i < contour.points.size(); ++i) {
+                    const auto a = contour.points[i];
+                    const auto b = contour.points[(i + 1) % contour.points.size()];
+                    if (!std::isfinite(a.x) || !std::isfinite(a.y)) {
+                        tc::Log::error("[Canvas2DRenderer] path has a non-finite transformed point");
+                        return false;
+                    }
+                    if (a.y == b.y)
+                        continue;
+                    edges.push_back(a.y < b.y ? FillEdge{a, b, 1} : FillEdge{b, a, -1});
+                    levels.push_back(a.y);
+                    levels.push_back(b.y);
+                }
             }
+            if (edges.empty()) {
+                tc::Log::error("[Canvas2DRenderer] path has no closed fill contour");
+                return false;
+            }
+
+            std::sort(edges.begin(), edges.end(), [](const FillEdge& a, const FillEdge& b) { return a.top.y < b.top.y; });
+            append_intersection_levels(edges, levels);
             std::sort(levels.begin(), levels.end());
             levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
 
             struct Crossing {
-                float x = 0.0f;
-                termin::Vec2f a{};
-                termin::Vec2f b{};
+                const FillEdge* edge;
+                double x;
             };
+            std::vector<Crossing> crossings;
+            auto next_edge = edges.begin();
             for (std::size_t level = 1; level < levels.size(); ++level) {
-                const float y0 = levels[level - 1];
-                const float y1 = levels[level];
-                if (y1 - y0 <= 1.0e-6f)
+                const double y0 = levels[level - 1];
+                const double y1 = levels[level];
+                if (static_cast<float>(y0) == static_cast<float>(y1))
                     continue;
-                const float middle_y = (y0 + y1) * 0.5f;
-                std::vector<Crossing> crossings;
-                for (const auto& contour : flattened.contours) {
-                    if (!contour.closed || contour.points.size() < 3)
-                        continue;
-                    for (std::size_t i = 0; i < contour.points.size(); ++i) {
-                        const auto a = contour.points[i];
-                        const auto b = contour.points[(i + 1) % contour.points.size()];
-                        if (std::fabs(a.y - b.y) <= 1.0e-8f)
-                            continue;
-                        if (middle_y <= std::min(a.y, b.y) || middle_y >= std::max(a.y, b.y)) {
-                            continue;
-                        }
-                        crossings.push_back({edge_x_at(a, b, middle_y), a, b});
-                    }
+                std::erase_if(crossings, [y0](const Crossing& crossing) { return crossing.edge->bottom.y <= y0; });
+                while (next_edge != edges.end() && next_edge->top.y <= y0) {
+                    if (next_edge->bottom.y > y0)
+                        crossings.push_back({&*next_edge, 0.0});
+                    ++next_edge;
                 }
+                const double middle_y = (y0 + y1) * 0.5;
+                for (auto& crossing : crossings)
+                    crossing.x = crossing.edge->x_at(middle_y);
                 std::sort(
                     crossings.begin(), crossings.end(), [](const Crossing& a, const Crossing& b) { return a.x < b.x; });
-                for (std::size_t i = 1; i < crossings.size(); ++i) {
-                    const auto& left = crossings[i - 1];
-                    const auto& right = crossings[i];
-                    if (right.x - left.x <= 1.0e-6f ||
-                        !flattened.contains({(left.x + right.x) * 0.5f, middle_y}, rule)) {
-                        continue;
+
+                // Crossing order is constant within this band. Walk from
+                // left to right and emit each contiguous filled span once.
+                const FillEdge* left = nullptr;
+                int winding = 0;
+                for (const auto& crossing : crossings) {
+                    winding += crossing.edge->winding;
+                    const bool filled = rule == FillRule::EvenOdd ? winding % 2 != 0 : winding != 0;
+                    if (filled && left == nullptr) {
+                        left = crossing.edge;
+                    } else if (!filled && left != nullptr) {
+                        append_fill_span(*left, *crossing.edge, y0, y1, output);
+                        left = nullptr;
                     }
-                    const DrawVertex2D left0{{edge_x_at(left.a, left.b, y0), y0}, {}};
-                    const DrawVertex2D left1{{edge_x_at(left.a, left.b, y1), y1}, {}};
-                    const DrawVertex2D right0{{edge_x_at(right.a, right.b, y0), y0}, {}};
-                    const DrawVertex2D right1{{edge_x_at(right.a, right.b, y1), y1}, {}};
-                    output.push_back({{left0, left1, right1}});
-                    output.push_back({{left0, right1, right0}});
                 }
-            }
-            if (output.empty()) {
-                tc::Log::error("[Canvas2DRenderer] path has no closed fill contour");
-                return false;
             }
             return true;
         }

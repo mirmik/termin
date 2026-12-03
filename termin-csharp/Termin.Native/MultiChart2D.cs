@@ -74,7 +74,8 @@ public sealed class MultiChartPanel2D
         Chart = chart;
     }
 
-    public int Index => checked((int)Handle.Index);
+    /// <summary>The current layout position, or -1 after removal.</summary>
+    public int Index => _owner.GetPanelIndex(this);
     public Chart2D Chart { get; }
     public bool IsValid => _owner.IsPanelValid(Handle) && Chart.Root.IsValid;
 }
@@ -206,6 +207,7 @@ public sealed class MultiChart2D : IDisposable
             throw new ArgumentException(
                 "A retained text font URI is required.", nameof(fontUri));
         _fontUri = fontUri;
+        Panels = _panels.AsReadOnly();
         Theme = theme ?? Chart2DTheme.Default;
         Chart2DNative.Theme nativeTheme = Theme.ToNative();
         _native = MultiChart2DNative.Create(
@@ -243,7 +245,7 @@ public sealed class MultiChart2D : IDisposable
     public TcVisualScene2D Scene { get; } = null!;
     public GroupItemRef2D Root { get; } = null!;
     public Chart2DTheme Theme { get; private set; }
-    public IReadOnlyList<MultiChartPanel2D> Panels => _panels;
+    public IReadOnlyList<MultiChartPanel2D> Panels { get; }
 
     public MultiChartSnapshot2D Snapshot
     {
@@ -316,8 +318,11 @@ public sealed class MultiChart2D : IDisposable
             }
             catch
             {
-                MultiChart2DNative.SetPanelCount(
-                    _native, checked((nuint)oldCount));
+                if (!MultiChart2DNative.SetPanelCount(_native, checked((nuint)oldCount)))
+                {
+                    Dispose();
+                    throw;
+                }
                 while (_panels.Count > oldCount)
                 {
                     _panels[^1].Chart.Dispose();
@@ -326,6 +331,57 @@ public sealed class MultiChart2D : IDisposable
                 throw;
             }
         }
+    }
+
+    /// <summary>Inserts a new panel at the given layout index. Count appends.</summary>
+    public MultiChartPanel2D InsertPanel(int index)
+    {
+        ThrowIfDisposed();
+        if (index < 0 || index > _panels.Count)
+            throw new ArgumentOutOfRangeException(nameof(index));
+
+        MultiChartPanelHandle2D handle = MultiChart2DNative.InsertPanel(_native, (nuint)index);
+        Require(handle.IsValid);
+        MultiChartPanel2D? panel = null;
+        try
+        {
+            panel = WrapPanel(handle);
+            _panels.Insert(index, panel);
+            return panel;
+        }
+        catch
+        {
+            panel?.Chart.Dispose();
+            if (!MultiChart2DNative.RemovePanel(_native, (nuint)index))
+                Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>Removes the panel at the given layout index.</summary>
+    public void RemovePanel(int index)
+    {
+        ThrowIfDisposed();
+        ValidatePanelIndex(index, nameof(index));
+        Require(MultiChart2DNative.RemovePanel(_native, (nuint)index));
+        MultiChartPanel2D removed = _panels[index];
+        _panels.RemoveAt(index);
+        removed.Chart.Dispose();
+    }
+
+    /// <summary>Moves an existing panel to its final layout index.</summary>
+    public void MovePanel(int fromIndex, int toIndex)
+    {
+        ThrowIfDisposed();
+        ValidatePanelIndex(fromIndex, nameof(fromIndex));
+        ValidatePanelIndex(toIndex, nameof(toIndex));
+        if (fromIndex == toIndex)
+            return;
+
+        Require(MultiChart2DNative.MovePanel(_native, (nuint)fromIndex, (nuint)toIndex));
+        MultiChartPanel2D panel = _panels[fromIndex];
+        _panels.RemoveAt(fromIndex);
+        _panels.Insert(toIndex, panel);
     }
 
     public void SetSharedX(double minimum, double maximum)
@@ -364,23 +420,28 @@ public sealed class MultiChart2D : IDisposable
         !_disposed && _native != IntPtr.Zero &&
         MultiChart2DNative.PanelIsValid(_native, panel);
 
+    internal int GetPanelIndex(MultiChartPanel2D panel) => _panels.IndexOf(panel);
+
+    private void ValidatePanelIndex(int index, string parameter)
+    {
+        if (index < 0 || index >= _panels.Count)
+            throw new ArgumentOutOfRangeException(parameter);
+    }
+
     private void AppendPanelWrappers(int start, int count)
     {
         for (int index = start; index < count; ++index)
-        {
-            MultiChartPanelHandle2D handle =
-                MultiChart2DNative.PanelAt(_native, checked((nuint)index));
-            if (!handle.IsValid)
-                throw new InvalidOperationException(
-                    $"Native multi-chart returned an invalid panel {index}.");
-            IntPtr nativeChart = MultiChart2DNative.PanelChart(_native, handle);
-            if (nativeChart == IntPtr.Zero)
-                throw new InvalidOperationException(
-                    $"Native multi-chart panel {index} has no chart.");
-            var chart = new Chart2D(
-                _host, Scene, nativeChart, _fontUri, Theme);
-            _panels.Add(new MultiChartPanel2D(this, handle, chart));
-        }
+            _panels.Add(WrapPanel(MultiChart2DNative.PanelAt(_native, (nuint)index)));
+    }
+
+    private MultiChartPanel2D WrapPanel(MultiChartPanelHandle2D handle)
+    {
+        IntPtr nativeChart = MultiChart2DNative.PanelChart(_native, handle);
+        if (nativeChart == IntPtr.Zero)
+            throw new InvalidOperationException(
+                "Native multi-chart panel has no chart.");
+        var chart = new Chart2D(_host, Scene, nativeChart, _fontUri, Theme);
+        return new MultiChartPanel2D(this, handle, chart);
     }
 
     private void DisposePanelWrappers()
@@ -452,6 +513,17 @@ internal static class MultiChart2DNative
     [DllImport(Dll, EntryPoint = "tc_retained_multi_chart2d_set_panel_count")]
     [return: MarshalAs(UnmanagedType.I1)]
     internal static extern bool SetPanelCount(IntPtr chart, nuint count);
+
+    [DllImport(Dll, EntryPoint = "tc_retained_multi_chart2d_insert_panel")]
+    internal static extern MultiChartPanelHandle2D InsertPanel(IntPtr chart, nuint index);
+
+    [DllImport(Dll, EntryPoint = "tc_retained_multi_chart2d_remove_panel")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool RemovePanel(IntPtr chart, nuint index);
+
+    [DllImport(Dll, EntryPoint = "tc_retained_multi_chart2d_move_panel")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern bool MovePanel(IntPtr chart, nuint from, nuint to);
 
     [DllImport(Dll, EntryPoint = "tc_retained_multi_chart2d_set_panel_layout")]
     [return: MarshalAs(UnmanagedType.I1)]

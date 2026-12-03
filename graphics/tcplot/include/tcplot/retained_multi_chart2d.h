@@ -15,6 +15,7 @@ typedef struct tc_retained_multi_chart2d tc_retained_multi_chart2d;
 
 typedef struct tc_multi_chart_panel_handle2d {
     uint64_t multi_chart_id;
+    // Stable storage slot, independent of the panel's position in the layout.
     uint32_t index;
     uint32_t generation;
 } tc_multi_chart_panel_handle2d;
@@ -51,6 +52,12 @@ TCPLOT_API bool tc_retained_multi_chart2d_snapshot(const tc_retained_multi_chart
 TCPLOT_API bool
 tc_retained_multi_chart2d_set_viewport(tc_retained_multi_chart2d* chart, tc_plot_rect2d viewport, float pixel_scale);
 TCPLOT_API bool tc_retained_multi_chart2d_set_panel_count(tc_retained_multi_chart2d* chart, size_t panel_count);
+// Indices denote layout positions. Insertion accepts the current panel count
+// to append; movement uses the final position after the move.
+TCPLOT_API tc_multi_chart_panel_handle2d tc_retained_multi_chart2d_insert_panel(tc_retained_multi_chart2d* chart,
+                                                                              size_t index);
+TCPLOT_API bool tc_retained_multi_chart2d_remove_panel(tc_retained_multi_chart2d* chart, size_t index);
+TCPLOT_API bool tc_retained_multi_chart2d_move_panel(tc_retained_multi_chart2d* chart, size_t from, size_t to);
 // A positive panel height enables virtual scrolling. Zero distributes all
 // panels evenly over the viewport.
 TCPLOT_API bool

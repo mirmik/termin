@@ -74,8 +74,7 @@ public sealed class MultiChart2DWpfInteraction : IDisposable
         _host.RenderHost.FramebufferMouseUp -= OnMouseUp;
         _host.RenderHost.FramebufferMouseWheel -= OnMouseWheel;
         _host.RenderHost.LostMouseCapture -= OnLostMouseCapture;
-        _activePanel?.Chart.Interaction.Cancel();
-        _activePanel = null;
+        CancelActivePanel();
         _disposed = true;
         GC.SuppressFinalize(this);
     }
@@ -96,20 +95,21 @@ public sealed class MultiChart2DWpfInteraction : IDisposable
         object? sender,
         Tgfx2D3D11MouseMoveEventArgs e)
     {
-        if (_activePanel is null ||
-            !_activePanel.Chart.Interaction.PointerMove(e.X, e.Y))
+        MultiChartPanel2D? panel = GetActivePanel();
+        if (panel is null || !panel.Chart.Interaction.PointerMove(e.X, e.Y))
             return;
         e.Handled = true;
-        SynchronizeNavigation(_activePanel, ChartNavigationKind2D.Pan);
+        SynchronizeNavigation(panel, ChartNavigationKind2D.Pan);
     }
 
     private void OnMouseUp(
         object? sender,
         Tgfx2D3D11MouseButtonEventArgs e)
     {
-        if (_activePanel is null)
+        MultiChartPanel2D? panel = GetActivePanel();
+        if (panel is null)
             return;
-        if (_activePanel.Chart.Interaction.PointerUp(e.X, e.Y, e.Button))
+        if (panel.Chart.Interaction.PointerUp(e.X, e.Y, e.Button))
             e.Handled = true;
         _activePanel = null;
     }
@@ -149,9 +149,23 @@ public sealed class MultiChart2DWpfInteraction : IDisposable
         SynchronizeNavigation(panel, ChartNavigationKind2D.Zoom);
     }
 
-    private void OnLostMouseCapture(object sender, MouseEventArgs e)
+    private void OnLostMouseCapture(object sender, MouseEventArgs e) =>
+        CancelActivePanel();
+
+    private MultiChartPanel2D? GetActivePanel()
     {
-        _activePanel?.Chart.Interaction.Cancel();
+        if (_activePanel is { IsValid: false })
+        {
+            _activePanel = null;
+            _host.RenderHost.ReleaseMouseCapture();
+        }
+        return _activePanel;
+    }
+
+    private void CancelActivePanel()
+    {
+        if (_activePanel is { IsValid: true } panel)
+            panel.Chart.Interaction.Cancel();
         _activePanel = null;
     }
 
