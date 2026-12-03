@@ -4,7 +4,9 @@
 #include "collider_primitive.hpp"
 #include "sphere_collider.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 
 namespace termin {
@@ -400,72 +402,114 @@ namespace termin {
             return result;
         }
 
-        inline ColliderHit CapsuleCollider::closest_to_box_impl(const BoxCollider& box) const {
-            ColliderHit result;
+        namespace detail {
+            struct SegmentBoxClosest {
+                double parameter;
+                Vec3 point_on_box;
+            };
 
-            // Переносим капсулу в локальные координаты box'а
-            Vec3 A = box.transform.inverse_transform_point(world_a());
-            Vec3 B = box.transform.inverse_transform_point(world_b());
-            double R = effective_radius();
-
-            Vec3 half = box.effective_half_size();
-            Vec3 box_min = -half;
-            Vec3 box_max = half;
-
-            // Ближайшая точка на оси капсулы
-            // Для каждой точки на оси ищем ближайшую точку на box
-            // Это сложная задача, используем приближение
-
-            // Тестируем несколько точек на оси капсулы
-            double best_dist = std::numeric_limits<double>::max();
-            Vec3 best_axis_pt, best_box_pt;
-
-            for (int i = 0; i <= 10; ++i) {
-                double t = i / 10.0;
-                Vec3 axis_pt = A + (B - A) * t;
-
-                // Clamp to box
-                Vec3 box_pt = axis_pt.clamped(box_min, box_max);
-
-                double dist = (axis_pt - box_pt).norm();
-                if (dist < best_dist) {
-                    best_dist = dist;
-                    best_axis_pt = axis_pt;
-                    best_box_pt = box_pt;
+            inline SegmentBoxClosest closest_segment_box(const Vec3& start, const Vec3& direction, const Vec3& half) {
+                // Between face-plane crossings the same coordinates are clamped,
+                // so the squared distance to the box is quadratic in t.
+                std::array<double, 8> breaks{0.0, 1.0};
+                std::size_t count = 2;
+                for (int axis = 0; axis < 3; ++axis) {
+                    if (direction[axis] == 0.0)
+                        continue;
+                    for (double face : {-half[axis], half[axis]}) {
+                        const double t = (face - start[axis]) / direction[axis];
+                        if (t > 0.0 && t < 1.0)
+                            breaks[count++] = t;
+                    }
                 }
+                std::sort(breaks.begin(), breaks.begin() + count);
+
+                SegmentBoxClosest best{0.0, start.clamped(-half, half)};
+                double best_distance_squared = (start - best.point_on_box).norm_squared();
+                for (std::size_t i = 1; i < count; ++i) {
+                    const double low = breaks[i - 1];
+                    const double high = breaks[i];
+                    const double middle = (low + high) * 0.5;
+                    const Vec3 middle_point = start + direction * middle;
+                    const Vec3 delta = middle_point - middle_point.clamped(-half, half);
+                    double curvature = 0.0;
+                    for (int axis = 0; axis < 3; ++axis) {
+                        if (delta[axis] != 0.0)
+                            curvature += direction[axis] * direction[axis];
+                    }
+                    const double t = curvature > 0.0
+                        ? std::clamp(middle - delta.dot(direction) / curvature, low, high)
+                        : middle;
+                    const Vec3 point = start + direction * t;
+                    const Vec3 box_point = point.clamped(-half, half);
+                    const double distance_squared = (point - box_point).norm_squared();
+                    if (distance_squared < best_distance_squared) {
+                        best = {t, box_point};
+                        best_distance_squared = distance_squared;
+                    }
+                }
+                return best;
             }
 
-            // Также проверяем проекцию ближайшей точки box на ось
-            Vec3 closest_box_world = box.transform.transform_point(best_box_pt);
-            double t = project_to_segment(box.transform.inverse_transform_point(closest_box_world), A, B);
-            Vec3 axis_pt = A + (B - A) * t;
+            struct SegmentBoxExit {
+                Vec3 direction;
+                double distance;
+            };
 
-            Vec3 box_pt = axis_pt.clamped(box_min, box_max);
-
-            double dist = (axis_pt - box_pt).norm();
-            if (dist < best_dist) {
-                best_axis_pt = axis_pt;
-                best_box_pt = box_pt;
+            inline SegmentBoxExit segment_box_exit(const Vec3& a, const Vec3& b, const Vec3& half) {
+                SegmentBoxExit exit{Vec3::unit_x(), std::numeric_limits<double>::infinity()};
+                const auto check_axis = [&](const Vec3& axis) {
+                    const double support = half.dot(axis.cwise_abs());
+                    const double a_projection = a.dot(axis);
+                    const double b_projection = b.dot(axis);
+                    const auto [low, high] = std::minmax(a_projection, b_projection);
+                    const double positive = support - low;
+                    const double negative = support + high;
+                    if (positive < exit.distance)
+                        exit = {axis, positive};
+                    if (negative < exit.distance)
+                        exit = {-axis, negative};
+                    return exit.distance >= 0.0;
+                };
+                const std::array axes{Vec3::unit_x(), Vec3::unit_y(), Vec3::unit_z()};
+                for (const Vec3& axis : axes) {
+                    if (!check_axis(axis))
+                        return exit;
+                }
+                // The facets of box minus segment have normals from box faces
+                // and from the cross products of the segment with box edges.
+                const Vec3 segment = b - a;
+                for (const Vec3& axis : axes) {
+                    const Vec3 cross = segment.cross(axis);
+                    const double length = std::hypot(cross.x, cross.y, cross.z);
+                    if (length > 0.0 && !check_axis(cross / length))
+                        return exit;
+                }
+                return exit;
             }
+        } // namespace detail
 
-            // Переводим обратно в мировые координаты
-            Vec3 world_axis_pt = box.transform.transform_point(best_axis_pt);
-            Vec3 world_box_pt = box.transform.transform_point(best_box_pt);
+        inline ColliderHit CapsuleCollider::closest_to_box_impl(const BoxCollider& box) const {
+            const Pose3 box_pose = box.pose();
+            const Vec3 a = box_pose.inverse_transform_point(world_a());
+            const Vec3 b = box_pose.inverse_transform_point(world_b());
+            const Vec3 direction = b - a;
+            const Vec3 half = box.effective_half_size().cwise_abs();
+            const double radius = effective_radius();
+            const detail::SegmentBoxExit exit = detail::segment_box_exit(a, b, half);
 
-            Vec3 diff = world_box_pt - world_axis_pt;
-            double d = diff.norm();
-
-            if (d > 1e-10) {
-                result.normal = diff / d;
-            } else {
-                result.normal = (world_box_pt - box.center()).normalized();
-            }
-
-            result.point_on_a = world_axis_pt + result.normal * R;
-            result.point_on_b = world_box_pt;
-            result.distance = d - R;
-
-            return result;
+            // Move an intersecting segment to the boundary before finding its
+            // witness. Use the same parameter on the original capsule axis.
+            const double depth = std::max(exit.distance, 0.0);
+            const auto closest = detail::closest_segment_box(a + exit.direction * depth, direction, half);
+            const Vec3 axis_point = a + direction * closest.parameter;
+            const Vec3 delta = closest.point_on_box - axis_point;
+            const double gap = exit.distance < 0.0 ? std::hypot(delta.x, delta.y, delta.z) : 0.0;
+            const Vec3 normal = gap > 0.0 ? delta / gap : -exit.direction;
+            return {box_pose.transform_point(axis_point + normal * radius),
+                    box_pose.transform_point(closest.point_on_box),
+                    box_pose.transform_vector(normal),
+                    gap - depth - radius};
         }
 
         // BoxCollider::closest_to_capsule_impl определён здесь

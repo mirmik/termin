@@ -1,6 +1,7 @@
 #include "guard_main.h"
 #include "termin/colliders/colliders.hpp"
 #include "termin/lighting/light.hpp"
+#include <algorithm>
 #include <cmath>
 
 using guard::Approx;
@@ -242,6 +243,88 @@ TEST_CASE("CapsuleCollider closest_to_box") {
     CHECK(!hit.colliding());
     // Distance: 3 - 0.5 - 0.5 = 2
     CHECK_EQ(hit.distance, Approx(2.0).epsilon(1e-8));
+}
+
+namespace {
+    ColliderHit check_capsule_box_contact(const CapsuleCollider& capsule, const BoxCollider& box, double distance) {
+        constexpr double tolerance = 1e-10;
+        const ColliderHit hit = capsule.closest_to_collider(box);
+        const ColliderHit reverse = box.closest_to_collider(capsule);
+        CHECK(hit.normal.is_finite());
+        CHECK(std::abs(hit.normal.norm() - 1.0) < tolerance);
+        CHECK(std::abs(hit.distance - distance) < tolerance);
+        CHECK((hit.point_on_b - hit.point_on_a - hit.normal * hit.distance).norm() < tolerance);
+        CHECK(reverse.normal == -hit.normal);
+        CHECK(reverse.point_on_a == hit.point_on_b);
+        CHECK(reverse.point_on_b == hit.point_on_a);
+        CHECK_EQ(reverse.distance, hit.distance);
+
+        const Vec3 axis_start = capsule.world_a();
+        const Vec3 direction = capsule.world_b() - axis_start;
+        const double axis_length_squared = direction.norm_squared();
+        const double t = axis_length_squared > 0.0
+            ? std::clamp((hit.point_on_a - axis_start).dot(direction) / axis_length_squared, 0.0, 1.0)
+            : 0.0;
+        const double capsule_surface_distance = (hit.point_on_a - (axis_start + direction * t)).norm();
+        CHECK(std::abs(capsule_surface_distance - capsule.effective_radius()) < tolerance);
+
+        const Vec3 box_distance_to_faces =
+            box.effective_half_size().cwise_abs() - box.pose().inverse_transform_point(hit.point_on_b).cwise_abs();
+        CHECK(std::abs(box_distance_to_faces.min_component()) < tolerance);
+
+        if (hit.distance < 0.0) {
+            CapsuleCollider moved = capsule;
+            moved.transform.lin += hit.normal * hit.distance;
+            CHECK(std::abs(moved.closest_to_collider(box).distance) < tolerance);
+        }
+        return hit;
+    }
+
+    Quat diagonal_capsule_axis() {
+        return Quat::from_axis_angle(Vec3(-1, 1, 0).normalized(), std::acos(0.0));
+    }
+}
+
+TEST_CASE("Capsule centered inside box returns a minimum separation including a zero-length axis") {
+    const BoxCollider box(Vec3(1, 1, 1));
+    for (double half_height : {0.0, 0.4}) {
+        const CapsuleCollider capsule(half_height, 0.5);
+        const ColliderHit hit = check_capsule_box_contact(capsule, box, -1.5);
+        CHECK(hit.normal == -Vec3::unit_x());
+    }
+}
+
+TEST_CASE("Capsule contacts a rotated non-uniform box using its scaled extents") {
+    const Pose3 frame(Quat::from_axis_angle(Vec3::unit_z(), 0.6), Vec3(4, -3, 2));
+    const BoxCollider box(Vec3(1, 1, 1), GeneralPose3(frame.ang, frame.lin, Vec3(2, 3, 4)));
+    for (const double x : {1.8, 2.0, 2.25, 3.0}) {
+        const CapsuleCollider capsule(0.4, 0.5, GeneralPose3(frame.ang, frame.transform_point(Vec3(x, 0, 0))));
+        const ColliderHit hit = check_capsule_box_contact(capsule, box, x - 2.5);
+        CHECK((hit.normal + frame.transform_vector(Vec3::unit_x())).norm() < 1e-10);
+    }
+}
+
+TEST_CASE("Capsule axis has an interior closest point to a box edge between coarse samples") {
+    const BoxCollider box(Vec3(1, 1, 1));
+    const auto rotation = diagonal_capsule_axis();
+    const double centerline_gap = 0.05 / std::sqrt(2.0);
+    for (const double radius : {0.02, 0.1}) {
+        const CapsuleCollider capsule(4 * std::sqrt(2.0), radius, GeneralPose3(rotation, Vec3(1.225, -0.825, 0)));
+        const ColliderHit hit = check_capsule_box_contact(capsule, box, centerline_gap - radius);
+        CHECK((hit.point_on_b - Vec3(1, -1, 0)).norm() < 1e-10);
+        CHECK((hit.normal - Vec3(-1, 1, 0).normalized()).norm() < 1e-10);
+    }
+}
+
+TEST_CASE("Capsule crossing a box can exit in a segment-edge direction") {
+    const BoxCollider box(Vec3(1, 1, 1));
+    const auto rotation = diagonal_capsule_axis();
+    const double radius = 0.2;
+    const CapsuleCollider capsule(2 * std::sqrt(2.0), radius, GeneralPose3(rotation, Vec3(0.75, -0.75, 0)));
+
+    const ColliderHit hit = check_capsule_box_contact(capsule, box, -0.5 / std::sqrt(2.0) - radius);
+    CHECK((hit.normal - Vec3(-1, 1, 0).normalized()).norm() < 1e-10);
+    CHECK((hit.point_on_b - Vec3(1, -1, 0)).norm() < 1e-10);
 }
 
 // ==================== Cross-type collision tests ====================
