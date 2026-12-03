@@ -94,6 +94,9 @@ massless scene nodes.
 
 ## Components and ownership
 
+The [physics world architecture](physics-world-backends.md) describes how
+world boundaries and simulation engine selection relate to these components.
+
 ### `FEMArticulationComponent`
 
 Lives at the root and owns:

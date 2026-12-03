@@ -5,6 +5,8 @@ The [MuJoCo solver transfer experiment](results/2026-11-27-spider-mujoco-transfe
 uses Termin articulated dynamics and foot geometry in a closed-loop spider.
 The [first-contact experiment](results/2026-11-27-predict-first-contact.md)
 compares swept activation on spheres, a rotating box at a ledge and the same spider.
+The [compliant remainder experiment](results/2026-12-03-compliant-first-contact.md)
+compares a split at impact with the rigid forecast and fine-step material response.
 
 Recorded experiment: [CRBA before/after, 2026-11-10](results/2026-11-10-crba.md).
 Follow-up: [velocity-only kinematics, 2026-11-10](results/2026-11-10-velocity-kinematics.md).

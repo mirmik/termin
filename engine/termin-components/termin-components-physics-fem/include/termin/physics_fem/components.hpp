@@ -3,10 +3,13 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <termin/entity/component.hpp>
+#include <termin/physics_fem/world_model.hpp>
 #include <termin/physics_qopt/articulation3d_motor.hpp>
 #include <termin/physics_qopt/contact3d.hpp>
 #include <termin/physics_qopt/multibody3d.hpp>
@@ -21,16 +24,23 @@ extern "C" {
 namespace termin {
 
     class FEMPhysicsWorldComponent;
+    class ColliderComponent;
     class FEMRigidBodyComponent;
     class KinematicUnitComponent;
     class ArticulationComponent;
     class FEMArticulationMotorComponent;
     class FEMJointLimitComponent;
     class FEMJointServoComponent;
+    struct FEMArticulationSceneCompilation;
 
     enum class FEMArticulationBaseMode : int {
         Fixed = 0,
         Floating = 1,
+    };
+
+    enum class FEMPhysicsWorldScope : int {
+        Scene = 0,
+        Subtree = 1,
     };
 
     struct FEMPhysicsTelemetry {
@@ -267,6 +277,7 @@ namespace termin {
 
     class ENTITY_API FEMPhysicsWorldComponent final : public CxxComponent {
     public:
+        int scope = static_cast<int>(FEMPhysicsWorldScope::Scene);
         tc_vec3 gravity = {0.0, 0.0, -9.81};
         // Default remains frictionless for scene compatibility. This is the
         // combined coefficient assigned to every generated contact; collider
@@ -289,9 +300,17 @@ namespace termin {
         void on_removed() override;
 
         [[nodiscard]] FEMPhysicsTelemetry telemetry() const noexcept;
+        // Owned by this run, invalidated on stop, rebuild or topology change.
+        // A caller can copy the snapshot to keep it beyond that lifetime.
+        [[nodiscard]] const FEMWorldModel* initial_model() const noexcept;
+        [[nodiscard]] std::string_view initial_model_diagnostic() const noexcept;
 
     private:
         struct ContactRefreshState;
+        struct ColliderAttachment {
+            FEMRigidBodyComponent* body = nullptr;
+            KinematicUnitComponent* unit = nullptr;
+        };
 
         friend class FEMArticulationComponent;
         friend class FEMArticulationMotorComponent;
@@ -304,6 +323,11 @@ namespace termin {
         std::vector<FEMFixedJointComponent*> fixed_joints_;
         std::vector<FEMRevoluteJointComponent*> revolute_joints_;
         std::vector<FEMArticulationComponent*> articulations_;
+        std::vector<Entity> subtree_world_roots_;
+        int active_scope_ = static_cast<int>(FEMPhysicsWorldScope::Scene);
+        bool has_scene_world_ = false;
+        std::optional<FEMWorldModel> initial_model_;
+        std::string initial_model_diagnostic_;
         physics_qopt::ContactSet3DContribution* contacts_ = nullptr;
         std::vector<const void*> warned_contact_colliders_;
         double simulated_time_ = 0.0;
@@ -313,10 +337,19 @@ namespace termin {
         bool initialized_ = false;
 
         bool rebuild_simulation();
+        bool configure_world_scope(const std::vector<Entity>& entities);
+        [[nodiscard]] bool owns_entity(Entity candidate) const noexcept;
+        [[nodiscard]] bool scope_has_dynamic_ancestor() const noexcept;
         bool register_body(FEMRigidBodyComponent& component);
         bool register_fixed_joint(FEMFixedJointComponent& component);
         bool register_revolute_joint(FEMRevoluteJointComponent& component);
-        bool register_articulation(FEMArticulationComponent& component);
+        bool register_articulation(FEMArticulationComponent& component, std::size_t discovered_body_count);
+        void capture_initial_model(const FEMArticulationSceneCompilation& compiled,
+                                   const robotics::Articulation3D& articulation,
+                                   const std::vector<FEMWorldActuatorModel>& actuators,
+                                   std::size_t discovered_body_count);
+        [[nodiscard]] bool collider_in_world(Entity candidate, const ColliderComponent& collider) const noexcept;
+        [[nodiscard]] static ColliderAttachment collider_attachment(Entity candidate) noexcept;
         void synchronize_articulations();
         bool update_motor_commands(double dt);
         bool collect_contact_endpoints(const TcSceneRef& scene, ContactRefreshState& state);

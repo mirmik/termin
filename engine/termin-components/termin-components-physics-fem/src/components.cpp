@@ -709,6 +709,13 @@ namespace termin {
             "FEMPhysicsWorldComponent", module_owner, "Component");
         descriptor.category("Physics");
         auto& inspect = descriptor.inspect();
+        tc::stage_inspect_field_choices(inspect,
+                                        &FEMPhysicsWorldComponent::scope,
+                                        "FEMPhysicsWorldComponent",
+                                        "scope",
+                                        "World Scope",
+                                        "enum",
+                                        {{"0", "Scene"}, {"1", "Subtree"}});
         tc::stage_inspect_field(
             inspect, &FEMPhysicsWorldComponent::gravity, "FEMPhysicsWorldComponent", "gravity", "Gravity", "vec3");
         stage_double(inspect,
@@ -763,8 +770,8 @@ namespace termin {
             return;
         }
         if (!runtime_topology_enabled()) {
-            tc::Log::warn("[FEMPhysicsWorldComponent] an active body, joint, or articulation was disabled or "
-                          "removed; rebuild the physics world before continuing");
+            tc::Log::warn("[FEMPhysicsWorldComponent] active components or world membership changed; "
+                          "rebuild the physics world before continuing");
             invalidate_simulation();
             return;
         }
@@ -828,7 +835,13 @@ namespace termin {
 
         std::vector<FEMRigidBodyComponent*> discovered_bodies;
         const std::vector<Entity> entities = scene.get_all_entities();
+        if (!configure_world_scope(entities)) {
+            return false;
+        }
         for (Entity candidate : entities) {
+            if (!owns_entity(candidate)) {
+                continue;
+            }
             if (auto* body = candidate.get_component<FEMRigidBodyComponent>(); body != nullptr && body->enabled()) {
                 discovered_bodies.push_back(body);
             }
@@ -851,33 +864,33 @@ namespace termin {
             return false;
         }
         for (FEMArticulationComponent* articulation : articulations_) {
-            if (!register_articulation(*articulation)) {
-                clear_runtime_links();
+            if (!register_articulation(*articulation, discovered_bodies.size())) {
+                invalidate_simulation();
                 return false;
             }
         }
         for (FEMRigidBodyComponent* body : discovered_bodies) {
             if (body->world_ == nullptr && !register_body(*body)) {
-                clear_runtime_links();
+                invalidate_simulation();
                 return false;
             }
             if (body->world_ != this) {
                 tc::Log::error("[FEMPhysicsWorldComponent] body '%s' belongs to another "
                                "dynamics world",
                                body->entity().name());
-                clear_runtime_links();
+                invalidate_simulation();
                 return false;
             }
         }
         for (FEMFixedJointComponent* joint : fixed_joints_) {
             if (!register_fixed_joint(*joint)) {
-                clear_runtime_links();
+                invalidate_simulation();
                 return false;
             }
         }
         for (FEMRevoluteJointComponent* joint : revolute_joints_) {
             if (!register_revolute_joint(*joint)) {
-                clear_runtime_links();
+                invalidate_simulation();
                 return false;
             }
         }
@@ -887,14 +900,14 @@ namespace termin {
             tc::Log::error("[FEMPhysicsWorldComponent] failed to add scene contact "
                            "contribution");
             contacts_ = nullptr;
-            clear_runtime_links();
+            invalidate_simulation();
             return false;
         }
         const physics_qopt::DynamicsSystemDiagnostic finalized = system_.finalize();
         if (finalized != physics_qopt::DynamicsSystemDiagnostic::None) {
             tc::Log::error("[FEMPhysicsWorldComponent] native model finalize failed: %s",
                            physics_qopt::dynamics_system_diagnostic_name(finalized).data());
-            clear_runtime_links();
+            invalidate_simulation();
             return false;
         }
         initial_total_energy_ = total_energy();
@@ -934,6 +947,7 @@ namespace termin {
         component.force_ = force.get();
         if (system_.add_contribution(std::move(force)) != physics_qopt::DynamicsSystemDiagnostic::None) {
             tc::Log::error("[FEMPhysicsWorldComponent] failed to add force contribution");
+            component.body_ = nullptr;
             component.force_ = nullptr;
             return false;
         }
@@ -1029,7 +1043,8 @@ namespace termin {
         return true;
     }
 
-    bool FEMPhysicsWorldComponent::register_articulation(FEMArticulationComponent& component) {
+    bool FEMPhysicsWorldComponent::register_articulation(FEMArticulationComponent& component,
+                                                         std::size_t discovered_body_count) {
         FEMArticulationSceneCompilation compiled = compile_fem_articulation_scene(component.entity());
         if (!compiled.ok()) {
             tc::Log::error("[FEMArticulationComponent] compilation failed at '%s': %s",
@@ -1038,6 +1053,11 @@ namespace termin {
             return false;
         }
         if (compiled.base_body != nullptr) {
+            if (!owns_entity(compiled.base_entity)) {
+                tc::Log::error("[FEMArticulationComponent] base body '%s' belongs to another physics world",
+                               compiled.base_entity.name());
+                return false;
+            }
             if (compiled.base_body->world_ != nullptr) {
                 tc::Log::error("[FEMArticulationComponent] base body '%s' belongs to "
                                "more than one dynamics model",
@@ -1052,6 +1072,12 @@ namespace termin {
             }
         }
         for (const FEMArticulationSceneBinding& binding : compiled.bindings) {
+            if (!owns_entity(binding.joint_entity) ||
+                (binding.body != nullptr && !owns_entity(binding.body_entity))) {
+                tc::Log::error("[FEMArticulationComponent] articulation '%s' crosses a physics world boundary at '%s'",
+                               component.entity().name(), binding.joint_entity.name());
+                return false;
+            }
             if (binding.body != nullptr && binding.body->world_ != nullptr) {
                 tc::Log::error("[FEMArticulationComponent] body '%s' belongs to more than "
                                "one dynamics model",
@@ -1093,7 +1119,7 @@ namespace termin {
             return false;
         }
 
-        std::vector<physics_qopt::ArticulationMotorChannel> motor_channels;
+        std::vector<FEMWorldActuatorModel> actuators;
         const std::size_t joint_dof_offset = articulation->has_floating_base() ? 6U : 0U;
         for (std::size_t joint_index = 0; joint_index < compiled.bindings.size(); ++joint_index) {
             const FEMArticulationSceneBinding& binding = compiled.bindings[joint_index];
@@ -1131,15 +1157,25 @@ namespace termin {
                                binding.joint_entity.name());
                 return false;
             }
-            motor_channels.push_back({
-                .dof_index = joint_dof_offset + joint_index,
+            actuators.push_back({
+                .joint_index = joint_index,
                 .effort_limit = motor->maximum_effort,
                 .diagnostic_name = binding.joint_entity.name(),
             });
         }
 
+        capture_initial_model(compiled, *articulation, actuators, discovered_body_count);
+        const auto& actuator_models = initial_model_ ? initial_model_->actuators : actuators;
+        std::vector<physics_qopt::ArticulationMotorChannel> motor_channels;
+        motor_channels.reserve(actuator_models.size());
+        for (const auto& actuator : actuator_models) {
+            motor_channels.push_back({joint_dof_offset + actuator.joint_index,
+                                      actuator.effort_limit, actuator.diagnostic_name});
+        }
         auto dynamics = std::make_unique<physics_qopt::Articulation3DDynamicsContribution>(
-            *articulation, vec3(gravity), component.entity().name() ? component.entity().name() : "articulation");
+            *articulation,
+            initial_model_ ? initial_model_->gravity : vec3(gravity),
+            component.entity().name() ? component.entity().name() : "articulation");
         if (dynamics->diagnostic() != robotics::Articulation3DDiagnostic::None) {
             tc::Log::error("[FEMArticulationComponent] dynamics adapter is invalid: %s",
                            robotics::articulation3d_diagnostic_name(dynamics->diagnostic()).data());
@@ -1168,6 +1204,9 @@ namespace termin {
             system_.add_contribution(std::move(motor)) != physics_qopt::DynamicsSystemDiagnostic::None) {
             tc::Log::error("[FEMArticulationComponent] failed to add motor "
                            "contribution");
+            // The installed dynamics contribution still borrows articulation.
+            // Release it before the local owner goes out of scope.
+            invalidate_simulation();
             return false;
         }
         component.articulation_owner_ = compiled.articulation_owner;

@@ -35,16 +35,17 @@ namespace {
     }
 
     struct Dynamics {
-        const mjModel* model;
+        mjModel* model;
         std::unique_ptr<Articulation3D> tree;
         Articulation3DWorkspace workspace;
         std::vector<double> velocity, acceleration, mass, bias;
         double peak_mass_error = 0, peak_bias_error = 0;
 #ifdef TERMIN_CONTACT_PREDICTION
         std::unique_ptr<predict_contact::Step> prediction;
+        std::unique_ptr<predict_contact::CompliantStep> compliant;
 #endif
 
-        explicit Dynamics(const mjModel* m)
+        explicit Dynamics(mjModel* m)
             : model(m),
               velocity(m->nv),
               acceleration(m->nv) {
@@ -123,7 +124,7 @@ namespace {
             }
         }
 
-        void step(mjData* d, bool validate) {
+        void prepare(mjData* d, bool validate) {
             const mjModel* m = model;
             mj_fwdKinematics(m, d);
             assemble(d);
@@ -164,17 +165,27 @@ namespace {
             std::copy(bias.begin(), bias.end(), d->qfrc_bias);
             mj_fwdActuation(m, d);
             mj_fwdAcceleration(m, d);
+        }
+
+        void step(mjData* d, bool validate) {
+#ifdef TERMIN_CONTACT_PREDICTION
+            if (compliant) {
+                compliant->advance(d, [&] { prepare(d, validate); });
+                return;
+            }
+#endif
+            prepare(d, validate);
 #ifdef TERMIN_CONTACT_PREDICTION
             if (prediction)
                 prediction->prepare(d);
 #endif
-            mj_fwdConstraint(m, d);
-            mj_Euler(m, d);
+            mj_fwdConstraint(model, d);
+            mj_Euler(model, d);
         }
     };
 } // namespace
 
-extern "C" void* spider_dynamics_create(const mjModel* m) {
+extern "C" void* spider_dynamics_create(mjModel* m) {
     try {
         return new Dynamics(m);
     } catch (const std::exception& e) {
@@ -200,6 +211,16 @@ extern "C" int spider_dynamics_prediction_hits(const Dynamics* work) {
 }
 extern "C" double spider_dynamics_prediction_fraction(const Dynamics* work, int i) {
     return work->prediction ? work->prediction->fraction(i) : std::nan("");
+}
+extern "C" predict_contact::CompliantStep* spider_dynamics_enable_compliant(Dynamics* work, int record) {
+    try {
+        work->compliant = std::make_unique<predict_contact::CompliantStep>(work->model);
+        work->compliant->set_recording(record != 0);
+        return work->compliant.get();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "Spider compliant workspace: %s\n", e.what());
+        return nullptr;
+    }
 }
 #endif
 extern "C" int spider_dynamics_step(Dynamics* work, mjData* d, int validate) {

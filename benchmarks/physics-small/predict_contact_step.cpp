@@ -60,28 +60,33 @@ namespace predict_contact {
             con.solimp[0] = con.solimp[1] = mjMAXIMP;
             return con;
         }
+        void validate_step_model(const mjModel* model) {
+            if (mj_version() != 3015000 || mj_version() != mjVERSION_HEADER || model->opt.integrator != mjINT_EULER ||
+                model->opt.solver != mjSOL_NEWTON || (model->opt.enableflags & mjENBL_SLEEP) || model->nsensor ||
+                model->nplugin) {
+                throw std::runtime_error(
+                    "Predictive experiment requires MuJoCo 3.15 Euler/Newton without sensors, plugins or sleeping");
+            }
+            if (!mju_isZero(model->geom_adhesion, model->ngeom))
+                throw std::runtime_error("Predictive handoff requires nonadhesive surfaces");
+            // The sweep uses exactly v + h * a_free. Implicit joint damping would
+            // integrate a different free velocity, including damping from actuators.
+            if (!(model->opt.disableflags & mjDSBL_EULERDAMP) &&
+                (!mju_isZero(model->dof_damping, model->nv) ||
+                 !mju_isZero(model->dof_dampingpoly, mjNPOLY * model->nv) ||
+                 !mju_isZero(model->actuator_damping, model->nactuator) ||
+                 !mju_isZero(model->actuator_dampingpoly, mjNPOLY * model->nactuator))) {
+                throw std::runtime_error(
+                    "Predictive drift requires explicit free velocity (disable implicit Euler damping)");
+            }
+        }
     } // namespace
 
     Step::Step(const mjModel* model)
         : model_(model),
           sweep_(model),
           end_velocity_(model->nv) {
-        if (mj_version() != 3015000 || mj_version() != mjVERSION_HEADER || model->opt.integrator != mjINT_EULER ||
-            model->opt.solver != mjSOL_NEWTON || (model->opt.enableflags & mjENBL_SLEEP) || model->nsensor ||
-            model->nplugin) {
-            throw std::runtime_error(
-                "Predictive experiment requires MuJoCo 3.15 Euler/Newton without sensors, plugins or sleeping");
-        }
-        if (!mju_isZero(model->geom_adhesion, model->ngeom))
-            throw std::runtime_error("Predictive handoff requires nonadhesive surfaces");
-        // The sweep uses exactly v + h * a_free. Implicit joint damping would
-        // integrate a different free velocity, including damping from actuators.
-        if (!(model->opt.disableflags & mjDSBL_EULERDAMP) &&
-            (!mju_isZero(model->dof_damping, model->nv) || !mju_isZero(model->dof_dampingpoly, mjNPOLY * model->nv) ||
-             !mju_isZero(model->actuator_damping, model->nactuator) ||
-             !mju_isZero(model->actuator_dampingpoly, mjNPOLY * model->nactuator)))
-            throw std::runtime_error(
-                "Predictive drift requires explicit free velocity (disable implicit Euler damping)");
+        validate_step_model(model);
     }
 
     void Step::prepare(mjData* d) {
@@ -163,6 +168,103 @@ namespace predict_contact {
     double Step::fraction(int i) const {
         return i >= 0 && i < hit_count() ? fractions_[i] : std::numeric_limits<double>::quiet_NaN();
     }
+
+    CompliantStep::CompliantStep(mjModel* model)
+        : model_(model), sweep_(model), end_velocity_(model->nv) {
+        validate_step_model(model);
+        if (model->na)
+            throw std::invalid_argument("Compliant split expects stateless actuators");
+        phases_.reserve(max_splits + 1);
+        poses_.reserve((max_splits + 1) * model->nq);
+    }
+
+    void CompliantStep::record_phase(const mjData* d, double start, double duration, int grouped_hits) {
+        const auto first = static_cast<int>(forces_.size());
+        for (int i = 0; i < d->ncon; ++i) {
+            const auto& c = d->contact[i];
+            if (c.efc_address < 0)
+                continue;
+            double wrench[6];
+            mj_contactForce(model_, d, i, wrench);
+            ContactForce sample{c.geom[0], c.geom[1], {}};
+            mju_mulMatTVec(sample.world, c.frame, wrench, 3, 3);
+            forces_.push_back(sample);
+        }
+        phases_.push_back({start, duration, first, static_cast<int>(forces_.size()) - first, grouped_hits});
+    }
+
+    void CompliantStep::advance(mjData* d, const std::function<void()>& prepare) {
+        auto& timestep = model_->opt.timestep;
+        const double outer_step = timestep;
+        if (!std::isfinite(outer_step) || outer_step <= 0)
+            throw std::invalid_argument("Compliant split requires a positive finite timestep");
+        struct RestoreTimestep {
+            mjtNum& timestep;
+            mjtNum outer_step;
+            ~RestoreTimestep() { timestep = outer_step; }
+        } restore{timestep, outer_step};
+        const double start = d->time;
+        const double minimum = std::min(1e-7, outer_step / 64);
+        double elapsed = 0;
+        phases_.clear();
+        forces_.clear();
+        poses_.clear();
+        exhausted_ = false;
+
+        for (int splits = 0; ; ++splits) {
+            const double remaining = outer_step - elapsed;
+            timestep = remaining;
+            prepare();
+            double duration = remaining;
+            int grouped_hits = 0;
+            if (!(model_->opt.disableflags & (mjDSBL_CONSTRAINT | mjDSBL_CONTACT))) {
+                mju_addScl(end_velocity_.data(), d->qvel, d->qacc_smooth, remaining, model_->nv);
+                const auto& hits = sweep_.find(d, end_velocity_.data(), remaining);
+                const auto first = std::min_element(hits.begin(), hits.end(), [](const Hit& a, const Hit& b) {
+                    return a.fraction < b.fraction;
+                });
+                // Advance just past touch so ordinary zero-margin collision can
+                // activate the whole simultaneous group at the next configuration.
+                if (first != hits.end()) {
+                    const double boundary = first->fraction * remaining + minimum;
+                    if (boundary < remaining - minimum) {
+                        if (splits == max_splits) {
+                            exhausted_ = true;
+                        } else {
+                            duration = boundary;
+                            grouped_hits = static_cast<int>(std::count_if(hits.begin(), hits.end(), [&](const Hit& hit) {
+                                return hit.fraction * remaining <= boundary;
+                            }));
+                        }
+                    }
+                }
+            }
+            timestep = duration;
+            // Recompute any existing constraints for the actual prefix length.
+            // MuJoCo's impedance/reference can depend on the timestep (refsafe).
+            if (duration != remaining && d->nefc)
+                prepare();
+            mj_fwdConstraint(model_, d);
+            mj_checkAcc(model_, d);
+            if (record_)
+                record_phase(d, start + elapsed, duration, grouped_hits);
+            mj_Euler(model_, d);
+            if (record_)
+                poses_.insert(poses_.end(), d->qpos, d->qpos + model_->nq);
+            if (duration == remaining)
+                break;
+            elapsed += duration;
+        }
+        d->time = start + outer_step;
+    }
+
+    void CompliantStep::advance(mjData* d) {
+        advance(d, [&] {
+            mj_step1(model_, d);
+            mj_fwdActuation(model_, d);
+            mj_fwdAcceleration(model_, d);
+        });
+    }
 } // namespace predict_contact
 
 extern "C" predict_contact::Step* predict_contact_create(const mjModel* m) {
@@ -190,4 +292,38 @@ extern "C" int predict_contact_hits(const predict_contact::Step* work) {
 }
 extern "C" double predict_contact_fraction(const predict_contact::Step* work, int i) {
     return work->fraction(i);
+}
+
+extern "C" predict_contact::CompliantStep* compliant_contact_create(mjModel* model, int record) {
+    try {
+        auto work = std::make_unique<predict_contact::CompliantStep>(model);
+        work->set_recording(record != 0);
+        return work.release();
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "Compliant workspace: %s\n", e.what());
+        return nullptr;
+    }
+}
+extern "C" void compliant_contact_destroy(predict_contact::CompliantStep* work) {
+    delete work;
+}
+extern "C" int compliant_contact_step(predict_contact::CompliantStep* work, mjData* d) {
+    try {
+        work->advance(d);
+        return 0;
+    } catch (const std::exception& e) {
+        std::fprintf(stderr, "Compliant step: %s\n", e.what());
+        return -1;
+    }
+}
+extern "C" int compliant_contact_trace(const predict_contact::CompliantStep* work,
+                                        const predict_contact::Phase** phases,
+                                        const predict_contact::ContactForce** forces,
+                                        const double** poses,
+                                        int* exhausted) {
+    *phases = work->phases().data();
+    *forces = work->forces().data();
+    *poses = work->poses().data();
+    *exhausted = work->exhausted();
+    return static_cast<int>(work->phases().size());
 }

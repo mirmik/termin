@@ -28,6 +28,7 @@ import mujoco as mj
 import numpy as np
 
 from spider_contact_metrics import summarize
+from spider_mujoco_contacts import target
 from spider_termin_dynamics_mj import Bridge, geometry, hybrid_record, run
 
 
@@ -83,9 +84,9 @@ def record_study(bridge, args):
                     print(file.stem, json.dumps(metrics), flush=True)
 
 
-def time_run(bridge, model, predict):
+def time_run(bridge, model, predict, *, configure=None, case="sweep"):
     hip = model.actuator(run.HIP).id
-    targets = np.array([run.command(i*.001) for i in range(5000)])
+    targets = np.array([target(run, case, i*.001) for i in range(5000)])
     pointers = {i: targets[i:].ctypes.data_as(ct.POINTER(ct.c_double)) for i in (0, 99, 103, 1000, 4000)}
     def batch(data, work, start, stop):
         if bridge.lib.spider_dynamics_batch(work, model._address, data._address, hip, pointers[start], stop-start):
@@ -96,6 +97,8 @@ def time_run(bridge, model, predict):
         data = mj.MjData(model)
         mj.mj_forward(model, data)
         with bridge.workspace(model, predict=predict) as work:
+            if configure is not None:
+                configure(work)
             # Start each repeat with a real fall. This also initializes the
             # predictor's pair history and kinematic caches before the timer.
             batch(data, work, 0, 99)

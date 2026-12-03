@@ -218,37 +218,41 @@ namespace termin {
     }
 
     bool FEMPhysicsWorldComponent::runtime_topology_enabled() const noexcept {
+        if (scope != active_scope_ || scope_has_dynamic_ancestor()) {
+            return false;
+        }
         for (const FEMRigidBodyComponent* body : bodies_) {
-            if (body == nullptr || !body->enabled()) {
+            if (body == nullptr || !body->enabled() || !owns_entity(body->entity())) {
                 return false;
             }
         }
         for (const FEMFixedJointComponent* joint : fixed_joints_) {
-            if (joint == nullptr || !joint->enabled()) {
+            if (joint == nullptr || !joint->enabled() || !owns_entity(joint->entity())) {
                 return false;
             }
         }
         for (const FEMRevoluteJointComponent* joint : revolute_joints_) {
-            if (joint == nullptr || !joint->enabled()) {
+            if (joint == nullptr || !joint->enabled() || !owns_entity(joint->entity())) {
                 return false;
             }
         }
         for (const FEMArticulationComponent* articulation : articulations_) {
-            if (articulation == nullptr || !articulation->enabled() ||
-                (articulation->base_body_ != nullptr && !articulation->base_body_->enabled())) {
+            if (articulation == nullptr || !articulation->enabled() || !owns_entity(articulation->entity()) ||
+                (articulation->base_body_ != nullptr &&
+                 (!articulation->base_body_->enabled() || !owns_entity(articulation->base_body_->entity())))) {
                 return false;
             }
             for (const FEMRigidBodyComponent* body : articulation->bodies_) {
                 // Direct ArticulationComponent units own their inertia and do
                 // not require a neighboring FEMRigidBodyComponent.
-                if (body != nullptr && !body->enabled()) {
+                if (body != nullptr && (!body->enabled() || !owns_entity(body->entity()))) {
                     return false;
                 }
             }
             for (Entity joint_entity : articulation->joint_entities_) {
                 KinematicUnitComponent* joint =
                     joint_entity.valid() ? joint_entity.get_component<KinematicUnitComponent>() : nullptr;
-                if (joint == nullptr || !joint->enabled()) {
+                if (joint == nullptr || !joint->enabled() || !owns_entity(joint_entity)) {
                     return false;
                 }
             }
@@ -358,6 +362,10 @@ namespace termin {
         fixed_joints_.clear();
         revolute_joints_.clear();
         articulations_.clear();
+        subtree_world_roots_.clear();
+        has_scene_world_ = false;
+        initial_model_.reset();
+        initial_model_diagnostic_.clear();
         contacts_ = nullptr;
         warned_contact_colliders_.clear();
     }

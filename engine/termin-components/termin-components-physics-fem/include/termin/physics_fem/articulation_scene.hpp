@@ -42,8 +42,8 @@ namespace termin {
         FEMJointServoComponent* servo = nullptr;
         Entity joint_entity;
         Entity body_entity;
-        // Authored coordinate units per SI generalized coordinate. The qopt
-        // articulation always stores radians or metres.
+        // SI units per authored coordinate unit. The articulation stores
+        // radians or metres.
         double coordinate_scale = 1.0;
     };
 

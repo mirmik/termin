@@ -316,28 +316,21 @@ namespace termin {
                 return false;
             }
             endpoint.stable_id = stable_id;
-            const std::uint64_t layer = candidate.layer();
-            const bool selected_layer = layer < 64 && (collision_layer_mask & (std::uint64_t{1} << layer)) != 0;
-            if (!candidate.enabled() || !collider_component->enabled() || !selected_layer) {
+            if (!collider_in_world(candidate, *collider_component)) {
                 state.endpoint_owners.emplace(collider, endpoint);
                 continue;
             }
 
-            FEMRigidBodyComponent* body = nullptr;
-            KinematicUnitComponent* unit = nullptr;
-            Entity ancestor = candidate;
-            while (ancestor.valid() && (body == nullptr || unit == nullptr)) {
-                if (body == nullptr) {
-                    body = ancestor.get_component<FEMRigidBodyComponent>();
-                }
-                if (unit == nullptr) {
-                    unit = ancestor.get_component<KinematicUnitComponent>();
-                }
-                ancestor = ancestor.parent();
-            }
+            const auto [body, unit] = collider_attachment(candidate);
 
             ContactRefreshState::EndpointOwner body_endpoint;
             bool has_body_endpoint = false;
+            if (body != nullptr && !owns_entity(body->entity())) {
+                warn_contact_collider_once(collider, "collider and its body belong to different physics worlds",
+                                           candidate.name());
+                state.endpoint_owners.emplace(collider, endpoint);
+                continue;
+            }
             if (body != nullptr && body->enabled()) {
                 if (body->world_ != this) {
                     warn_contact_collider_once(

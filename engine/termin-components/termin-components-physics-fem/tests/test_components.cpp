@@ -456,6 +456,111 @@ namespace {
 
 } // namespace
 
+TEST_CASE("FEM world scopes isolate overlapping bodies and terrain") {
+    using namespace termin;
+
+    register_test_component_types();
+    MaximalContactScene fixture = make_maximal_contact_scene();
+    Entity world_root = fixture.world->entity().create_child("Scoped World");
+    auto* scoped = new FEMPhysicsWorldComponent();
+    scoped->scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+    scoped->gravity = {0.0, 0.0, 0.0};
+    world_root.add_component(scoped);
+    Entity body_entity = world_root.create_child("Scoped Body");
+    body_entity.transform().set_local_position({0.0, 0.0, 0.45});
+    body_entity.add_component(new FEMRigidBodyComponent());
+    add_sphere_collider(body_entity, "Scoped Collider", Vec3::zero());
+
+    Entity nested_root = world_root.create_child("Nested World");
+    auto* nested = new FEMPhysicsWorldComponent();
+    nested->scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+    nested->gravity = {0.0, 0.0, 0.0};
+    nested_root.add_component(nested);
+    Entity nested_body = nested_root.create_child("Nested Body");
+    nested_body.transform().set_local_position({0.0, 0.0, 0.45});
+    nested_body.add_component(new FEMRigidBodyComponent());
+    add_sphere_collider(nested_body, "Nested Collider", Vec3::zero());
+
+    scoped->start();
+    fixture.world->start();
+    nested->start();
+    REQUIRE(fixture.world->telemetry().initialized);
+    REQUIRE(scoped->telemetry().initialized);
+    REQUIRE(nested->telemetry().initialized);
+    CHECK(fixture.world->telemetry().body_count == 1U);
+    CHECK(scoped->telemetry().body_count == 1U);
+    CHECK(nested->telemetry().body_count == 1U);
+
+    fixture.world->fixed_update(0.01F);
+    scoped->fixed_update(0.01F);
+    nested->fixed_update(0.01F);
+    CHECK(fixture.world->telemetry().contact_count > 0);
+    CHECK(scoped->telemetry().successful_steps == 1U);
+    CHECK(nested->telemetry().successful_steps == 1U);
+    CHECK(scoped->telemetry().contact_count == 0U);
+    CHECK(nested->telemetry().contact_count == 0U);
+    CHECK(std::abs(body_entity.transform().global_position().z - 0.45) < 1e-12);
+    CHECK(std::abs(nested_body.transform().global_position().z - 0.45) < 1e-12);
+
+    fixture.body->entity().set_parent(world_root);
+    fixture.world->fixed_update(0.01F);
+    CHECK(!fixture.world->telemetry().initialized);
+    CHECK(scoped->telemetry().initialized);
+    CHECK(nested->telemetry().initialized);
+    fixture.scene.destroy();
+}
+
+TEST_CASE("FEM world rejects duplicate scene scopes before claiming any body") {
+    using namespace termin;
+
+    register_test_component_types();
+    MaximalContactScene fixture = make_maximal_contact_scene();
+    auto* other = new FEMPhysicsWorldComponent();
+    fixture.scene.create_entity("Other Scene World").add_component(other);
+    fixture.world->start();
+    other->start();
+    CHECK(!fixture.world->telemetry().initialized);
+    CHECK(!other->telemetry().initialized);
+    CHECK(!fixture.body->initialized());
+    fixture.scene.destroy();
+}
+
+TEST_CASE("FEM subtree world rejects a root that inherits another world's body pose") {
+    using namespace termin;
+
+    register_test_component_types();
+    MaximalContactScene fixture = make_maximal_contact_scene();
+    Entity world_root = fixture.body->entity().create_child("Moving World Root");
+    auto* scoped = new FEMPhysicsWorldComponent();
+    scoped->scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+    world_root.add_component(scoped);
+    world_root.create_child("Scoped Body").add_component(new FEMRigidBodyComponent());
+
+    fixture.world->start();
+    scoped->start();
+    CHECK(fixture.world->telemetry().initialized);
+    CHECK(!scoped->telemetry().initialized);
+    fixture.scene.destroy();
+}
+
+TEST_CASE("FEM articulation cannot be split across physics worlds") {
+    using namespace termin;
+
+    register_test_component_types();
+    DoublePendulumScene fixture = make_double_pendulum_scene();
+    auto* inner = new FEMPhysicsWorldComponent();
+    inner->scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+    // A disabled world still reserves its subtree.
+    inner->set_enabled(false);
+    fixture.joint_b->entity().add_component(inner);
+    fixture.world->start();
+    CHECK(!fixture.world->telemetry().initialized);
+    CHECK(!fixture.articulation->initialized());
+    CHECK(!fixture.body_a->initialized());
+    CHECK(!fixture.body_b->initialized());
+    fixture.scene.destroy();
+}
+
 TEST_CASE("native FEM component doubles round-trip through inspect") {
     using namespace termin;
 
@@ -478,16 +583,19 @@ TEST_CASE("native FEM component doubles round-trip through inspect") {
     tc_value legacy_world_data = tc_value_dict_new();
     tc_value_dict_set(&legacy_world_data, "contact_friction_cone_facets", tc_value_int(8));
     world.deserialize_data(&legacy_world_data);
+    CHECK(world.scope == static_cast<int>(FEMPhysicsWorldScope::Scene));
     CHECK(world.contact_friction_cone_facets == 8);
     CHECK(!world.experimental_single_pass_contacts);
     tc_value_free(&legacy_world_data);
 
     world.contact_friction_coefficient = 0.7;
+    world.scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
     world.experimental_single_pass_contacts = true;
     tc_value world_data = world.serialize_data();
 
     FEMPhysicsWorldComponent restored_world;
     restored_world.deserialize_data(&world_data);
+    CHECK(restored_world.scope == static_cast<int>(FEMPhysicsWorldScope::Subtree));
     CHECK(std::abs(restored_world.contact_friction_coefficient - 0.7) < 1.0e-12);
     CHECK(restored_world.contact_friction_cone_facets == 8);
     CHECK(restored_world.experimental_single_pass_contacts);
@@ -855,6 +963,110 @@ TEST_CASE("FEM routes contacts to a floating articulation base") {
     CHECK(telemetry.active_contact_count >= 1U);
     CHECK(fixture.root.transform().global_position().z > 0.45);
 
+    fixture.scene.destroy();
+}
+
+TEST_CASE("FEM publishes a floating robot model with frame-local collision geometry") {
+    using namespace termin;
+
+    register_test_component_types();
+    StandingRobotScene fixture = make_standing_robot_scene();
+    Entity scaled_foot = fixture.legs[1]->entity().create_child("Scaled Foot");
+    scaled_foot.transform().set_local_position({0.1, 0.0, -0.3});
+    scaled_foot.transform().set_local_scale({2.0, 3.0, 4.0});
+    auto* foot_collider = new ColliderComponent();
+    foot_collider->collider_type = "Sphere";
+    foot_collider->box_size = {0.24, 0.24, 0.24};
+    scaled_foot.add_component(foot_collider);
+
+    Entity ignored = fixture.scene.create_entity("Ignored Capsule");
+    ignored.set_layer(7);
+    auto* ignored_collider = new ColliderComponent();
+    ignored_collider->collider_type = "Capsule";
+    ignored.add_component(ignored_collider);
+    fixture.world->collision_layer_mask = 1U;
+
+    fixture.world->start();
+    REQUIRE(fixture.world->telemetry().initialized);
+    const FEMWorldModel* model = fixture.world->initial_model();
+    REQUIRE(model != nullptr);
+    CHECK(fixture.world->initial_model_diagnostic().empty());
+    CHECK(model->base_entity_id == fixture.root.runtime_id());
+    CHECK(model->floating_base.inertia.mass == 8.0);
+    CHECK(model->floating_base.pose_world.lin.z == 1.67);
+    CHECK(model->gravity.z == -9.81);
+    CHECK(model->contact_friction_coefficient == 0.8);
+    REQUIRE(model->units.size() == 8U);
+    REQUIRE(model->joints.size() == 8U);
+    REQUIRE(model->actuators.size() == 8U);
+    REQUIRE(model->initial_state.coordinates.size() == 8U);
+    REQUIRE(model->initial_state.velocities.size() == 8U);
+    CHECK(model->units[0].parent_unit == robotics::articulation_root_frame);
+    CHECK(model->units[1].parent_unit == 0U);
+    CHECK(model->joints[1].joint_entity_id == fixture.joints[1]->entity().runtime_id());
+    CHECK(model->joints[1].body_entity_id == fixture.legs[1]->entity().runtime_id());
+    CHECK(model->joints[1].coordinate_scale == std::numbers::pi_v<double> / 180.0);
+    CHECK_LT(std::abs(model->initial_state.coordinates[1] - std::numbers::pi_v<double> / 6.0), 1.0e-12);
+    CHECK(model->actuators[1].joint_index == 1U);
+    CHECK(model->actuators[1].effort_limit == 40.0);
+
+    REQUIRE(model->colliders.size() == 7U);
+    const auto find_collider = [model](std::string_view name) {
+        return std::find_if(model->colliders.begin(), model->colliders.end(), [name](const auto& value) {
+            return value.diagnostic_name == name;
+        });
+    };
+    const auto terrain = find_collider("Terrain");
+    REQUIRE(terrain != model->colliders.end());
+    CHECK(terrain->frame == FEMWorldColliderFrame::World);
+    const auto* box = std::get_if<FEMWorldBox>(&terrain->shape);
+    REQUIRE(box != nullptr);
+    CHECK(box->half_size.x == 4.0);
+    CHECK(box->half_size.z == 0.25);
+    CHECK(terrain->pose_in_frame.lin.z == -0.25);
+
+    const auto base = find_collider("Robot Base");
+    REQUIRE(base != model->colliders.end());
+    CHECK(base->frame == FEMWorldColliderFrame::FloatingBase);
+    CHECK_LT(base->pose_in_frame.lin.norm(), 1.0e-12);
+
+    const auto foot = find_collider("Scaled Foot");
+    REQUIRE(foot != model->colliders.end());
+    CHECK(foot->frame == FEMWorldColliderFrame::ArticulationUnit);
+    REQUIRE(foot->unit_index == 1U);
+    const auto* sphere = std::get_if<FEMWorldSphere>(&foot->shape);
+    REQUIRE(sphere != nullptr);
+    CHECK_LT(std::abs(sphere->radius - 0.24), 1.0e-12);
+    const robotics::Articulation3D reconstructed(model->floating_base, model->units, model->initial_state);
+    REQUIRE(reconstructed.diagnostic() == robotics::Articulation3DDiagnostic::None);
+    const Pose3 foot_world = reconstructed.unit_poses_world()[foot->unit_index] * foot->pose_in_frame;
+    CHECK_LT((foot_world.lin - scaled_foot.transform().global_position()).norm(), 1.0e-12);
+
+    for (int step = 0; step < 20; ++step) {
+        fixture.world->fixed_update(0.002F);
+    }
+    CHECK(fixture.world->telemetry().successful_steps == 20U);
+    CHECK(fixture.root.transform().global_position().z < 1.67);
+    REQUIRE(fixture.world->initial_model() == model);
+    CHECK(model->floating_base.pose_world.lin.z == 1.67);
+    fixture.scene.destroy();
+}
+
+TEST_CASE("FEM reports unsupported world geometry while the native solver remains active") {
+    using namespace termin;
+
+    register_test_component_types();
+    FloatingTreeScene fixture = make_floating_tree_scene();
+    auto* collider = new ColliderComponent();
+    collider->collider_type = "Capsule";
+    fixture.root.add_component(collider);
+
+    fixture.world->start();
+    REQUIRE(fixture.world->telemetry().initialized);
+    CHECK(fixture.world->initial_model() == nullptr);
+    CHECK(fixture.world->initial_model_diagnostic().find("Floating Base") != std::string_view::npos);
+    fixture.world->fixed_update(0.001F);
+    CHECK(fixture.world->telemetry().successful_steps == 1U);
     fixture.scene.destroy();
 }
 

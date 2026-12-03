@@ -13,6 +13,7 @@
 #include <termin/geom/screw3.hpp>
 #include <termin/geom/spatial_inertia3.hpp>
 #include <termin/qopt/dense_views.hpp>
+#include <termin/robotics/articulation3d_model.hpp>
 #include <termin/robotics/point_motion3d.hpp>
 #include <termin/robotics/termin_robotics_api.hpp>
 
@@ -22,7 +23,6 @@ namespace termin::robotics::detail {
 
 namespace termin::robotics {
 
-    inline constexpr std::size_t articulation_root_frame = std::numeric_limits<std::size_t>::max();
     enum class Articulation3DDiagnostic : std::uint8_t {
         None,
         EmptyModel,
@@ -41,44 +41,6 @@ namespace termin::robotics {
 
     [[nodiscard]] TERMIN_ROBOTICS_API std::string_view
     articulation3d_diagnostic_name(Articulation3DDiagnostic diagnostic) noexcept;
-
-    struct ArticulationUnitLimits3D {
-        std::optional<double> minimum;
-        std::optional<double> maximum;
-    };
-
-    // One one-DOF kinematic unit and the spatial inertia rigidly attached to
-    // its moving output frame. Units must be stored in topological order. The
-    // root-frame sentinel denotes inertial world for a fixed base, or the
-    // explicit floating-base frame when one is present.
-    struct ArticulationUnit3D {
-        std::size_t parent_unit = articulation_root_frame;
-        termin::Pose3 parent_to_unit_zero = termin::Pose3::identity();
-        // Motion twist expressed at the moving output-frame origin. A
-        // canonical revolute unit uses {unit_axis, 0}; a prismatic unit uses
-        // {0, unit_axis}. Coordinate scaling is explicit in this value and
-        // should normally be one radian or one metre.
-        termin::Screw3 motion_twist_at_unit = termin::Screw3::zero();
-        termin::SpatialInertia3 inertia;
-        ArticulationUnitLimits3D limits;
-        std::string diagnostic_name;
-    };
-
-    struct Articulation3DState {
-        std::vector<double> coordinates;
-        std::vector<double> velocities;
-    };
-
-    // The physical root body of a floating-base articulation. Its velocity is
-    // the right-trivialized body twist at the base-frame origin. In the
-    // generalized block the corresponding six entries precede all joint
-    // velocities and use the standard vw order: linear, then angular.
-    struct ArticulationFloatingBase3D {
-        termin::SpatialInertia3 inertia;
-        termin::Pose3 pose_world = termin::Pose3::identity();
-        termin::Screw3 velocity_local = termin::Screw3::zero();
-        std::string diagnostic_name;
-    };
 
     // Solver-neutral differential kinematics of a material point. The dense
     // Jacobian maps the complete generalized velocity of this articulation to

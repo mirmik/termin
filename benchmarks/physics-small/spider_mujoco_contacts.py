@@ -27,7 +27,20 @@ def target(run, case, time):
     return run.command(time)
 
 
-def record(run, model_path, case, dt, noslip=10, contact_time_constant=None, *, step=mj.mj_step):
+def contact_forces(model, data):
+    wrench = np.empty(6)
+    for contact_id in range(data.ncon):
+        c = data.contact[contact_id]
+        if c.efc_address >= 0:
+            mj.mj_contactForce(model, data, contact_id, wrench)
+            # Contact axes are rows of frame. The world force is on geom2.
+            g1, g2 = c.geom
+            yield g1, g2, c.frame.reshape(3, 3).T @ wrench[:3]
+
+
+def record(run, model_path, case, dt, noslip=10, contact_time_constant=None, *,
+           step=mj.mj_step, record_force_history=False):
+    """The step callback may return (start, duration, forces) for each internal phase."""
     model = mj.MjModel.from_xml_path(str(model_path))
     model.opt.timestep = dt
     model.opt.noslip_iterations = noslip
@@ -65,28 +78,29 @@ def record(run, model_path, case, dt, noslip=10, contact_time_constant=None, *, 
     body = np.empty((len(t), 3))
     q = np.empty((len(t), len(joints)))
     torque = np.empty_like(q)
-    wrench = np.empty(6)
+    force_history = []
 
     for k in range(len(t)):
         if k:
             data.ctrl[hip] = commands[k - 1]
-            step(model, data)
-            for contact_id in range(data.ncon):
-                c = data.contact[contact_id]
-                g1, g2 = c.geom
-                if g1 == ground:
-                    supported, sign = g2, 1
-                elif g2 == ground:
-                    supported, sign = g1, -1
-                else:
-                    continue
-                mj.mj_contactForce(model, data, contact_id, wrench)
-                # The wrench is on geom2. Contact axes are rows of frame.
-                force_world = sign * (c.frame.reshape(3, 3).T @ wrench[:3])
-                if supported in foot_by_geom:
-                    forces[k, foot_by_geom[supported]] += force_world @ ground_up
-                else:
-                    other_ground_force[k] += force_world @ ground_up
+            phases = step(model, data)
+            if phases is None:
+                phases = ((t[k - 1], dt, contact_forces(model, data)),)
+            for start, duration, contacts in phases:
+                total = 0.
+                for g1, g2, world in contacts:
+                    if ground not in (g1, g2):
+                        continue
+                    supported = g2 if g1 == ground else g1
+                    vertical = (1 if g1 == ground else -1) * (world @ ground_up)
+                    average = vertical * (duration / dt)
+                    if supported in foot_by_geom:
+                        forces[k, foot_by_geom[supported]] += average
+                        total += vertical
+                    else:
+                        other_ground_force[k] += average
+                if record_force_history:
+                    force_history.append((start, duration, total))
             mj.mj_kinematics(model, data)
         for i, geom in enumerate(geoms):
             gap[k, i] = mj.mj_geomDistance(model, data, geom, ground, np.inf, None)
@@ -99,10 +113,13 @@ def record(run, model_path, case, dt, noslip=10, contact_time_constant=None, *, 
         raise RuntimeError(f"MuJoCo warnings: {data.warning.number}")
     if not all(np.isfinite(array).all() for array in (forces, gap, feet, body, q, torque, other_ground_force)):
         raise ValueError("Nonfinite contact record")
-    return dict(t=t, feet=feet, body=body, q=q, torque=torque, hip_offset_rad=commands,
-                normal_force=forces, normal_impulse=forces * dt, contact_gap=gap, foot_names=run.FEET,
-                other_ground_force=other_ground_force, joints=joints,
-                weight_N=-model.body_mass.sum() * (model.opt.gravity @ ground_up))
+    result = dict(t=t, feet=feet, body=body, q=q, torque=torque, hip_offset_rad=commands,
+                  normal_force=forces, normal_impulse=forces * dt, contact_gap=gap, foot_names=run.FEET,
+                  other_ground_force=other_ground_force, joints=joints,
+                  weight_N=-model.body_mass.sum() * (model.opt.gravity @ ground_up))
+    if record_force_history:
+        result["force_history"] = np.asarray(force_history).reshape(-1, 3)
+    return result
 
 
 if __name__ == "__main__":
