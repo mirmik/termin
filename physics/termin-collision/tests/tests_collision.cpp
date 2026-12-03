@@ -225,6 +225,69 @@ TEST_CASE("CollisionWorld detect_contacts with collision") {
     CHECK(m.points[0].signed_gap < 0); // Negative = penetrating
 }
 
+TEST_CASE("CollisionWorld reports a finite contact for a sphere at the center of a box") {
+    CollisionWorld world;
+    SphereCollider sphere(0.5);
+    BoxCollider box(Vec3(1.0, 1.0, 1.0));
+    world.add(&sphere);
+    world.add(&box);
+
+    for (auto mode : {BroadPhaseMode::Naive, BroadPhaseMode::BVH}) {
+        world.set_broad_phase_mode(mode);
+        const auto patches = world.detect_contacts();
+        REQUIRE(patches.size() == 1u);
+        CHECK(world.diagnostics().empty());
+        const auto& patch = patches.front();
+        REQUIRE(patch.points.size() == 1u);
+        const auto& point = patch.points.front();
+        CHECK_EQ(patch.normal_world.norm(), Approx(1.0));
+        CHECK_EQ(point.signed_gap, Approx(-1.5));
+        CHECK_EQ((point.point_on_b_world - point.point_on_a_world).dot(patch.normal_world), Approx(-1.5));
+        if (patch.collider_a == &sphere) {
+            CHECK(point.point_on_a_world == Vec3(-0.5, 0.0, 0.0));
+            CHECK(point.point_on_b_world == Vec3(1.0, 0.0, 0.0));
+        } else {
+            CHECK(point.point_on_a_world == Vec3(1.0, 0.0, 0.0));
+            CHECK(point.point_on_b_world == Vec3(-0.5, 0.0, 0.0));
+        }
+    }
+}
+
+TEST_CASE("Sphere inside a rotated and scaled box separates through the nearest world-space face") {
+    const Pose3 pose{Quat::from_axis_angle(Vec3::unit_z(), 0.7), Vec3(3.0, -4.0, 2.0)};
+    const BoxCollider box(Vec3(1.0, 1.0, 1.0), GeneralPose3(pose.ang, pose.lin, Vec3(4.0, 1.0, 2.0)));
+    const Vec3 center = pose.transform_point(Vec3(3.2, -0.5, 0.2));
+    SphereCollider sphere(0.25, GeneralPose3(Quat::identity(), center, Vec3(2.0, 3.0, 4.0)));
+
+    const ColliderHit hit = sphere.closest_to_collider(box);
+    const ColliderHit reverse = box.closest_to_collider(sphere);
+    const Vec3 normal = pose.transform_vector(Vec3::unit_y());
+    CHECK((hit.normal - normal).norm() < 1e-12);
+    CHECK((hit.point_on_a - (center + normal * 0.5)).norm() < 1e-12);
+    CHECK((hit.point_on_b - pose.transform_point(Vec3(3.2, -1.0, 0.2))).norm() < 1e-12);
+    CHECK_EQ(hit.distance, Approx(-1.0));
+    CHECK_EQ((hit.point_on_b - hit.point_on_a).dot(hit.normal), Approx(hit.distance));
+    CHECK(reverse.normal == -hit.normal);
+    CHECK(reverse.point_on_a == hit.point_on_b);
+    CHECK(reverse.point_on_b == hit.point_on_a);
+    CHECK_EQ(reverse.distance, hit.distance);
+
+    sphere.transform.lin += hit.normal * hit.distance;
+    CHECK(std::abs(sphere.closest_to_collider(box).distance) < 1e-12);
+}
+
+TEST_CASE("Sphere at or outside a box face keeps the surface contact convention") {
+    const BoxCollider box(Vec3(1.0, 1.0, 1.0));
+    for (const double x : {1.0, 1.0 + 1e-12, 1.25, 1.5, 2.0}) {
+        const SphereCollider sphere(0.5, GeneralPose3(Quat::identity(), Vec3(x, 0.0, 0.0)));
+        const ColliderHit hit = sphere.closest_to_collider(box);
+        CHECK(hit.normal == Vec3(-1.0, 0.0, 0.0));
+        CHECK(hit.point_on_a == Vec3(x - 0.5, 0.0, 0.0));
+        CHECK(hit.point_on_b == Vec3(1.0, 0.0, 0.0));
+        CHECK_EQ(hit.distance, Approx(x - 1.5));
+    }
+}
+
 TEST_CASE("CollisionWorld detect_contacts multiple") {
     CollisionWorld world;
     SphereCollider s1(1.0);

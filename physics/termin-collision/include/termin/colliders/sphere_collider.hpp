@@ -182,42 +182,40 @@ namespace termin {
         }
 
         inline ColliderHit SphereCollider::closest_to_box_impl(const BoxCollider& box) const {
-            ColliderHit result;
+            const Vec3 sphere_center = center();
+            const double sphere_radius = effective_radius();
+            const Pose3 box_pose = box.pose();
+            // Work in the box's orthonormal frame so distances include its scale.
+            const Vec3 local_center = box_pose.inverse_transform_point(sphere_center);
+            const Vec3 half = box.effective_half_size().cwise_abs();
+            Vec3 closest = local_center.clamped(-half, half);
+            const Vec3 toward_box = closest - local_center;
 
-            Vec3 sphere_center = center();
-            double sphere_radius = effective_radius();
-
-            // Центр сферы в локальных координатах box'а (unscaled space)
-            Vec3 local = box.transform.inverse_transform_point(sphere_center);
-
-            // Bounds в unscaled пространстве (inverse_transform_point уже применил inverse scale)
-            Vec3 half = box.half_size;
-            Vec3 box_min = -half;
-            Vec3 box_max = half;
-
-            // Ближайшая точка на box
-            Vec3 closest = local.clamped(box_min, box_max);
-
-            Vec3 closest_world = box.transform.transform_point(closest);
-
-            // Расстояние в мировом пространстве
-            Vec3 diff_world = closest_world - sphere_center;
-            double dist_world = diff_world.norm();
-
-            if (dist_world > 1e-10) {
-                // Normal points from A (sphere) toward B (box)
-                result.normal = diff_world / dist_world;
+            Vec3 local_normal;
+            double center_gap;
+            if (toward_box != Vec3::zero()) {
+                center_gap = std::hypot(toward_box.x, toward_box.y, toward_box.z);
+                local_normal = toward_box / center_gap;
             } else {
-                // Сфера внутри box'а — направление к центру box'а
-                result.normal = (box.center() - sphere_center).normalized();
+                // The center is inside or on the box. Choose the nearest face
+                // and point the normal inward so moving A against it separates.
+                const Vec3 face_distance = half - local_center.cwise_abs();
+                int axis = 0;
+                for (int i = 1; i < 3; ++i) {
+                    if (face_distance[i] < face_distance[axis])
+                        axis = i;
+                }
+                const double outward = local_center[axis] < 0.0 ? -1.0 : 1.0;
+                closest[axis] = outward * half[axis];
+                local_normal[axis] = -outward;
+                center_gap = -face_distance[axis];
             }
 
-            // Point on sphere surface in direction of box
-            result.point_on_a = sphere_center + result.normal * sphere_radius;
-            result.point_on_b = closest_world;
-            result.distance = dist_world - sphere_radius;
-
-            return result;
+            const Vec3 normal = box_pose.transform_vector(local_normal);
+            return {sphere_center + normal * sphere_radius,
+                    box_pose.transform_point(closest),
+                    normal,
+                    center_gap - sphere_radius};
         }
 
         // BoxCollider::closest_to_sphere_impl определён здесь, после SphereCollider
