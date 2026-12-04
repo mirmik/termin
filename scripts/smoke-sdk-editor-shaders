@@ -70,8 +70,11 @@ def _write_project(project_root: Path) -> Path:
 
 
 def _editor_command(editor: Path, project_file: Path, *, allow_xvfb: bool) -> list[str]:
+    # The editor's color output does not depend on DepthPass. Request its output
+    # through the framegraph debugger so the pass runs and compiles its shader.
+    editor_args = [str(project_file), "--debug-resource", "depth", "--frames", "2"]
     if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
-        return [str(editor), str(project_file), "--frames", "2"]
+        return [str(editor), *editor_args]
 
     if allow_xvfb:
         wrapper = _repo_root() / "scripts" / "termin-editor-virtual-display"
@@ -83,9 +86,7 @@ def _editor_command(editor: Path, project_file: Path, *, allow_xvfb: bool) -> li
             "4.5",
             "--mesa-glsl-version",
             "450",
-            str(project_file),
-            "--frames",
-            "2",
+            *editor_args,
         ]
 
     raise SmokeError(
