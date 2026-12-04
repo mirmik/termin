@@ -186,24 +186,26 @@ TEST_CASE("FEM publishes a floating robot model with frame-local collision geome
     const FEMWorldModel* model = fixture.world->initial_model();
     REQUIRE(model != nullptr);
     CHECK(fixture.world->initial_model_diagnostic().empty());
-    CHECK(model->base_entity_id == fixture.root.runtime_id());
-    CHECK(model->floating_base.inertia.mass == 8.0);
-    CHECK(model->floating_base.pose_world.lin.z == 1.67);
+    REQUIRE(model->articulations.size() == 1U);
+    const auto& robot = model->articulations.front();
+    CHECK(robot.base_entity_id == fixture.root.runtime_id());
+    CHECK(robot.floating_base.inertia.mass == 8.0);
+    CHECK(robot.floating_base.pose_world.lin.z == 1.67);
     CHECK(model->gravity.z == -9.81);
     CHECK(model->contact_friction_coefficient == 0.8);
-    REQUIRE(model->units.size() == 8U);
-    REQUIRE(model->joints.size() == 8U);
-    REQUIRE(model->actuators.size() == 8U);
-    REQUIRE(model->initial_state.coordinates.size() == 8U);
-    REQUIRE(model->initial_state.velocities.size() == 8U);
-    CHECK(model->units[0].parent_unit == robotics::articulation_root_frame);
-    CHECK(model->units[1].parent_unit == 0U);
-    CHECK(model->joints[1].joint_entity_id == fixture.joints[1]->entity().runtime_id());
-    CHECK(model->joints[1].body_entity_id == fixture.legs[1]->entity().runtime_id());
-    CHECK(model->joints[1].coordinate_scale == std::numbers::pi_v<double> / 180.0);
-    CHECK_LT(std::abs(model->initial_state.coordinates[1] - std::numbers::pi_v<double> / 6.0), 1.0e-12);
-    CHECK(model->actuators[1].joint_index == 1U);
-    CHECK(model->actuators[1].effort_limit == 40.0);
+    REQUIRE(robot.units.size() == 8U);
+    REQUIRE(robot.joints.size() == 8U);
+    REQUIRE(robot.actuators.size() == 8U);
+    REQUIRE(robot.initial_state.coordinates.size() == 8U);
+    REQUIRE(robot.initial_state.velocities.size() == 8U);
+    CHECK(robot.units[0].parent_unit == robotics::articulation_root_frame);
+    CHECK(robot.units[1].parent_unit == 0U);
+    CHECK(robot.joints[1].joint_entity_id == fixture.joints[1]->entity().runtime_id());
+    CHECK(robot.joints[1].body_entity_id == fixture.legs[1]->entity().runtime_id());
+    CHECK(robot.joints[1].coordinate_scale == std::numbers::pi_v<double> / 180.0);
+    CHECK_LT(std::abs(robot.initial_state.coordinates[1] - std::numbers::pi_v<double> / 6.0), 1.0e-12);
+    CHECK(robot.actuators[1].joint_index == 1U);
+    CHECK(robot.actuators[1].effort_limit == 40.0);
 
     REQUIRE(model->colliders.size() == 7U);
     const auto find_collider = [model](std::string_view name) {
@@ -232,7 +234,7 @@ TEST_CASE("FEM publishes a floating robot model with frame-local collision geome
     const auto* sphere = std::get_if<FEMWorldSphere>(&foot->shape);
     REQUIRE(sphere != nullptr);
     CHECK_LT(std::abs(sphere->radius - 0.24), 1.0e-12);
-    const robotics::Articulation3D reconstructed(model->floating_base, model->units, model->initial_state);
+    const robotics::Articulation3D reconstructed(robot.floating_base, robot.units, robot.initial_state);
     REQUIRE(reconstructed.diagnostic() == robotics::Articulation3DDiagnostic::None);
     const Pose3 foot_world = reconstructed.unit_poses_world()[foot->frame_index] * foot->pose_in_frame;
     CHECK_LT((foot_world.lin - scaled_foot.transform().global_position()).norm(), 1.0e-12);
@@ -243,7 +245,7 @@ TEST_CASE("FEM publishes a floating robot model with frame-local collision geome
     CHECK(fixture.world->telemetry().successful_steps == 20U);
     CHECK(fixture.root.transform().global_position().z < 1.67);
     REQUIRE(fixture.world->initial_model() == model);
-    CHECK(model->floating_base.pose_world.lin.z == 1.67);
+    CHECK(robot.floating_base.pose_world.lin.z == 1.67);
     fixture.scene.destroy();
 }
 
@@ -314,6 +316,52 @@ TEST_CASE("FEM MuJoCo runs a floating robot with contacts and scene effort limit
     CHECK(second.world->telemetry().successful_steps == 1U);
     second.scene.destroy();
     CHECK(module.runtime.unload_module(module.id));
+}
+
+TEST_CASE("FEM MuJoCo resolves contact between two floating articulations with separate motors") {
+    using namespace termin;
+    physics_fem::test::MujocoTestModule module;
+    register_test_component_types();
+    StandingRobotScene first = make_standing_robot_scene({0., 0., 4.});
+    first.world->backend_id = "mujoco";
+    first.world->gravity = Vec3::zero();
+
+    Entity root = first.scene.create_entity("Second robot");
+    root.transform().set_local_position({0., 1.6, 4.});
+    auto* articulation = new FEMArticulationComponent();
+    articulation->base_mode = static_cast<int>(FEMArticulationBaseMode::Floating);
+    root.add_component(articulation);
+    auto* base = new FEMRigidBodyComponent();
+    root.add_component(base);
+    root.add_component(new ColliderComponent());
+    Entity hinge = root.create_child("Second hip");
+    hinge.add_component(new RotatorComponent());
+    auto* motor = new FEMArticulationMotorComponent();
+    motor->maximum_effort = .25;
+    motor->commanded_effort = .5;
+    hinge.add_component(motor);
+    Entity link = hinge.create_child("Second leg");
+    link.transform().set_local_position({0., 0., -.4});
+    link.add_component(new FEMRigidBodyComponent());
+
+    first.world->start();
+    REQUIRE(first.world->telemetry().initialized);
+    REQUIRE(first.world->initial_model()->articulations.size() == 2U);
+    REQUIRE(first.base->set_velocity_local({Vec3::zero(), {0., 2., 0.}}));
+    CHECK_LT(base->velocity_local().lin.norm(), 1.e-9);
+    first.world->fixed_update(.001F);
+    CHECK(motor->applied_effort() == .25);
+    CHECK(motor->saturated());
+    CHECK_LT(std::abs(first.motors[0]->applied_effort()), 1.e-6);
+    double impulse = 0.;
+    for (int step = 0; step < 1000; ++step) {
+        first.world->fixed_update(.001F);
+        impulse += first.world->telemetry().normal_impulse_sum;
+    }
+    REQUIRE(first.world->telemetry().successful_steps == 1001U);
+    CHECK(impulse > .5);
+    CHECK(root.transform().global_position().y > 1.9);
+    first.scene.destroy();
 }
 
 TEST_CASE("FEM MuJoCo constrains world and body hinges alongside the floating robot") {

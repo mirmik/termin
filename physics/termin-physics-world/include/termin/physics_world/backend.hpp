@@ -92,6 +92,8 @@ namespace termin::physics_world {
     // A backend instance owns one run of a physics world. Handles remain
     // valid for that run, and the scene retains the mapping to its entities.
     // Backends log a diagnostic when rejecting input or failing a step.
+    // Version the plugin factory signature when the compiled model layout changes.
+    inline namespace abi_v2 {
     class WorldBackend {
     public:
         virtual ~WorldBackend() = default;
@@ -126,6 +128,8 @@ namespace termin::physics_world {
         [[nodiscard]] virtual ContactSummary contact_summary() const noexcept = 0;
         virtual bool step(double dt) = 0;
     };
+
+    } // namespace abi_v2
 
     using WorldBackendFactory = std::unique_ptr<WorldBackend> (*)();
 
