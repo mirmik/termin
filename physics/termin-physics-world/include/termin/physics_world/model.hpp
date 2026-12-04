@@ -35,20 +35,24 @@ namespace termin::physics_world {
         World,
         FloatingBase,
         ArticulationUnit,
+        IndependentBody,
     };
 
     struct ColliderModel {
         std::uint64_t entity_id;
         std::string diagnostic_name;
         ColliderFrame frame;
-        // Index into units for ArticulationUnit. Unused for the other frames.
-        std::size_t unit_index;
+        // Index into units for ArticulationUnit, or into the sequence of
+        // successful add_body calls for IndependentBody.
+        std::size_t frame_index;
         Pose3 pose_in_frame;
         std::variant<Sphere, Box> shape;
     };
 
-    // Initial model for a world with one floating articulation. Joint arrays
-    // and actuator indices use articulation order, not scene entity ids.
+    // Initial articulation and collider model for a world with one floating
+    // articulation. Independent body states and inertias are passed separately
+    // to WorldBackend::add_body. Joint arrays and actuator indices use
+    // articulation order, not scene entity ids.
     // Positions, dimensions and velocities use SI units.
     struct WorldModel {
         std::uint64_t base_entity_id;

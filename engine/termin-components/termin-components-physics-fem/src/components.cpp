@@ -873,7 +873,7 @@ namespace termin {
             return false;
         }
         for (FEMArticulationComponent* articulation : articulations_) {
-            if (!register_articulation(*articulation, discovered_bodies.size())) {
+            if (!register_articulation(*articulation)) {
                 invalidate_simulation();
                 return false;
             }
@@ -903,6 +903,8 @@ namespace termin {
                 return false;
             }
         }
+        capture_initial_model();
+        capture_initial_model();
         if (!backend_->finalize(initial_model_ ? &*initial_model_ : nullptr, model_compilation_diagnostic())) {
             invalidate_simulation();
             return false;
@@ -1015,8 +1017,7 @@ namespace termin {
         return true;
     }
 
-    bool FEMPhysicsWorldComponent::register_articulation(FEMArticulationComponent& component,
-                                                         std::size_t discovered_body_count) {
+    bool FEMPhysicsWorldComponent::register_articulation(FEMArticulationComponent& component) {
         FEMArticulationSceneCompilation compiled = compile_fem_articulation_scene(component.entity());
         if (!compiled.ok()) {
             tc::Log::error("[FEMArticulationComponent] compilation failed at '%s': %s",
@@ -1136,10 +1137,8 @@ namespace termin {
             });
         }
 
-        capture_initial_model(compiled, *articulation, actuators, discovered_body_count);
-        const auto& actuator_models = initial_model_ ? initial_model_->actuators : actuators;
         const auto backend_articulation = backend_->add_articulation(
-            *articulation, actuator_models, initial_model_ ? initial_model_->gravity : vec3(gravity),
+            *articulation, actuators, vec3(gravity),
             component.entity().name() ? component.entity().name() : "articulation");
         if (!backend_articulation) {
             // Release any partially installed contributions before the borrowed

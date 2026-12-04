@@ -1,4 +1,3 @@
-#include <termin/physics_fem/articulation_scene.hpp>
 #include <termin/physics_fem/components.hpp>
 
 #include <algorithm>
@@ -26,7 +25,7 @@ namespace termin {
 
     std::string_view FEMPhysicsWorldComponent::model_compilation_diagnostic() const noexcept {
         if (!initial_model_ && initial_model_diagnostic_.empty()) {
-            return "world description requires one floating articulation and no independent bodies or joints";
+            return "world description requires one floating articulation and no standalone joints";
         }
         return initial_model_diagnostic_;
     }
@@ -51,30 +50,36 @@ namespace termin {
         return result;
     }
 
-    void FEMPhysicsWorldComponent::capture_initial_model(const FEMArticulationSceneCompilation& compiled,
-                                                         const robotics::Articulation3D& articulation,
-                                                         const std::vector<FEMWorldActuatorModel>& actuators,
-                                                         std::size_t discovered_body_count) {
-        if (articulations_.size() != 1 || !fixed_joints_.empty() || !revolute_joints_.empty() ||
-            compiled.base_body == nullptr || !articulation.has_floating_base() ||
-            discovered_body_count != 1 + compiled.bindings.size()) {
+    void FEMPhysicsWorldComponent::capture_initial_model() {
+        if (articulations_.size() != 1 || !fixed_joints_.empty() || !revolute_joints_.empty()) {
+            return;
+        }
+        const auto& component = *articulations_.front();
+        const auto& articulation = *component.articulation_;
+        if (component.base_body_ == nullptr || !articulation.has_floating_base()) {
             return;
         }
 
         FEMWorldModel model{
-            .base_entity_id = compiled.base_entity.runtime_id(),
+            .base_entity_id = component.base_body_->entity().runtime_id(),
             .gravity = gravity,
             .contact_friction_coefficient = contact_friction_coefficient,
             .adjacent_unit_collision_enabled = adjacent_unit_collision_enabled,
             .floating_base = *articulation.floating_base(),
             .units = articulation.units(),
             .initial_state = articulation.state(),
-            .actuators = actuators,
         };
-        model.joints.reserve(compiled.bindings.size());
-        for (const auto& binding : compiled.bindings) {
-            model.joints.push_back({binding.joint_entity.runtime_id(), binding.body_entity.runtime_id(),
-                                    binding.coordinate_scale});
+        model.joints.reserve(component.joint_entities_.size());
+        for (std::size_t index = 0; index < component.joint_entities_.size(); ++index) {
+            const auto* body = component.bodies_[index];
+            model.joints.push_back({component.joint_entities_[index].runtime_id(),
+                                    body ? body->entity().runtime_id() : 0,
+                                    component.joint_coordinate_scales_[index]});
+        }
+        model.actuators.reserve(component.motors_.size());
+        for (const auto* motor : component.motors_) {
+            model.actuators.push_back({motor->joint_index_, motor->maximum_effort,
+                                       component.joint_entities_[motor->joint_index_].name()});
         }
 
         auto reject_collider = [&](Entity candidate, std::string_view reason) {
@@ -94,26 +99,30 @@ namespace termin {
 
             const auto [body, unit] = collider_attachment(candidate);
             FEMWorldColliderFrame frame = FEMWorldColliderFrame::World;
-            std::size_t unit_index = 0;
+            std::size_t frame_index = 0;
             Pose3 frame_world = Pose3::identity();
             if (body != nullptr && !owns_entity(body->entity())) {
                 reject_collider(candidate, "body belongs to another physics world");
                 return;
             }
             if (body != nullptr && body->enabled()) {
-                if (body == compiled.base_body) {
+                if (body == component.base_body_) {
                     frame = FEMWorldColliderFrame::FloatingBase;
                     frame_world = model.floating_base.pose_world;
+                } else if (body->articulation_ == &articulation) {
+                    frame = FEMWorldColliderFrame::ArticulationUnit;
+                    frame_index = body->articulation_unit_index_;
+                    frame_world = articulation.unit_poses_world()[frame_index];
                 } else {
-                    const auto binding = std::find_if(compiled.bindings.begin(), compiled.bindings.end(),
-                                                      [body](const auto& value) { return value.body == body; });
-                    if (binding == compiled.bindings.end()) {
-                        reject_collider(candidate, "body is outside the compiled articulation");
+                    const auto binding = std::find(bodies_.begin(), bodies_.end(), body);
+                    const auto pose = body->entity().transform().try_rigid_pose();
+                    if (binding == bodies_.end() || !pose) {
+                        reject_collider(candidate, "independent body has no registered rigid pose");
                         return;
                     }
-                    frame = FEMWorldColliderFrame::ArticulationUnit;
-                    unit_index = static_cast<std::size_t>(binding - compiled.bindings.begin());
-                    frame_world = articulation.unit_poses_world()[unit_index];
+                    frame = FEMWorldColliderFrame::IndependentBody;
+                    frame_index = static_cast<std::size_t>(binding - bodies_.begin());
+                    frame_world = *pose;
                 }
             } else if (unit != nullptr && unit->enabled()) {
                 reject_collider(candidate, "kinematic unit has no compiled body attachment");
@@ -158,7 +167,7 @@ namespace termin {
                 return;
             }
             const char* name = candidate.name();
-            model.colliders.push_back({candidate.runtime_id(), name ? name : "unnamed", frame, unit_index,
+            model.colliders.push_back({candidate.runtime_id(), name ? name : "unnamed", frame, frame_index,
                                        frame_world.inverse() * Pose3{shape_world.ang, shape_world.lin}, shape});
         }
         initial_model_ = std::move(model);

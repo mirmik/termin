@@ -31,7 +31,6 @@ namespace termin {
     class FEMArticulationMotorComponent;
     class FEMJointLimitComponent;
     class FEMJointServoComponent;
-    struct FEMArticulationSceneCompilation;
 
     enum class FEMArticulationBaseMode : int {
         Fixed = 0,
@@ -348,11 +347,8 @@ namespace termin {
         bool register_body(FEMRigidBodyComponent& component);
         bool register_fixed_joint(FEMFixedJointComponent& component);
         bool register_revolute_joint(FEMRevoluteJointComponent& component);
-        bool register_articulation(FEMArticulationComponent& component, std::size_t discovered_body_count);
-        void capture_initial_model(const FEMArticulationSceneCompilation& compiled,
-                                   const robotics::Articulation3D& articulation,
-                                   const std::vector<FEMWorldActuatorModel>& actuators,
-                                   std::size_t discovered_body_count);
+        bool register_articulation(FEMArticulationComponent& component);
+        void capture_initial_model();
         [[nodiscard]] std::string_view model_compilation_diagnostic() const noexcept;
         [[nodiscard]] bool collider_in_world(Entity candidate, const ColliderComponent& collider) const noexcept;
         [[nodiscard]] static ColliderAttachment collider_attachment(Entity candidate) noexcept;

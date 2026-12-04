@@ -30,6 +30,14 @@ namespace termin::physics_world_mujoco {
             int velocity;
         };
 
+        struct RigidBody {
+            SpatialInertia3 inertia;
+            BodyState initial;
+            Vec3 gravity;
+            JointAddress joint{};
+            Screw3 wrench_world = Screw3::zero();
+        };
+
         struct Motor {
             std::size_t unit;
             double limit;
@@ -70,6 +78,42 @@ namespace termin::physics_world_mujoco {
             store(body.iquat, inertia.inertia_frame.ang);
             store(body.inertia, inertia.principal_moments);
             body.explicitinertial = true;
+        }
+
+        mjsBody* add_free_body(mjsBody* world, const SpatialInertia3& inertia, const Pose3& pose, const char* joint_name) {
+            mjsBody* body = mjs_addBody(world, nullptr);
+            set_inertia(*body, inertia);
+            store(body->pos, pose.lin);
+            store(body->quat, pose.ang);
+            mjs_setName(mjs_addFreeJoint(body)->element, joint_name);
+            return body;
+        }
+
+        // A free joint stores world position and orientation, with linear
+        // velocity in world axes and angular velocity in body axes.
+        BodyState free_body_state(const mjData& data, JointAddress joint) {
+            const auto* pose = data.qpos + joint.position;
+            const auto* velocity = data.qvel + joint.velocity;
+            const Quat orientation = load_quat(pose + 3);
+            return {
+                {orientation, load_vec(pose)},
+                {load_vec(velocity + 3), orientation.inverse_rotate(load_vec(velocity))},
+            };
+        }
+
+        void store_free_velocity(mjData& data, JointAddress joint, Quat orientation, Screw3 velocity) {
+            store(data.qvel + joint.velocity, orientation.rotate(velocity.lin));
+            store(data.qvel + joint.velocity + 3, velocity.ang);
+        }
+
+        void store_free_state(mjData& data, JointAddress joint, const BodyState& state) {
+            store(data.qpos + joint.position, state.pose.lin);
+            store(data.qpos + joint.position + 3, state.pose.ang);
+            store_free_velocity(data, joint, state.pose.ang, state.velocity_local);
+        }
+
+        std::string body_joint_name(std::size_t body) {
+            return "free_body_" + std::to_string(body);
         }
 
         std::string joint_name(std::size_t unit) {
@@ -126,11 +170,11 @@ namespace termin::physics_world_mujoco {
                                            std::string_view name) override;
             bool finalize(const WorldModel* description, std::string_view diagnostic) override;
 
-            BodyState body_state(BodyId) const noexcept override { return {}; }
-            bool set_body_velocity(BodyId, Screw3) noexcept override { return error("no independent rigid bodies"); }
+            BodyState body_state(BodyId body) const noexcept override;
+            bool set_body_velocity(BodyId body, Screw3 velocity) noexcept override;
             bool set_base_velocity(ArticulationId, Screw3 velocity) noexcept override;
-            void set_body_wrench(BodyId, Screw3) noexcept override { error("no independent rigid bodies"); }
-            double body_energy(BodyId) const noexcept override { return 0.0; }
+            void set_body_wrench(BodyId body, Screw3 wrench) noexcept override;
+            double body_energy(BodyId body) const noexcept override;
             double articulation_energy(ArticulationId) const noexcept override {
                 return kinematics_->total_energy(gravity_);
             }
@@ -156,6 +200,7 @@ namespace termin::physics_world_mujoco {
             Vec3 gravity_ = Vec3::zero();
             ContactSettings settings_;
             ContactSummary contacts_;
+            std::vector<RigidBody> bodies_;
             std::vector<Motor> motors_;
             std::vector<JointAddress> joints_;
             JointAddress base_{};
@@ -203,10 +248,18 @@ namespace termin::physics_world_mujoco {
             return true;
         }
 
-        BodyId MuJoCoWorld::add_body(const SpatialInertia3&, BodyState, Vec3, std::string_view name) {
-            tc::Log::error("[MuJoCoWorld] independent body '%.*s' is unsupported",
-                           static_cast<int>(name.size()), name.data());
-            return {};
+        BodyId MuJoCoWorld::add_body(const SpatialInertia3& inertia, BodyState initial, Vec3 gravity,
+                                    std::string_view name) {
+            if (model_ || !inertia.is_valid() || !initial.pose.is_finite() ||
+                initial.pose.ang.norm() <= 1.0e-10 || !initial.velocity_local.is_finite() || !gravity.is_finite()) {
+                tc::Log::error("[MuJoCoWorld] could not register independent body '%.*s'",
+                               static_cast<int>(name.size()), name.data());
+                return {};
+            }
+            const BodyId id{bodies_.size()};
+            initial.pose = initial.pose.normalized();
+            bodies_.push_back({inertia, initial, gravity});
+            return id;
         }
 
         bool MuJoCoWorld::add_revolute_joint(const RevoluteJoint&, std::string_view name) {
@@ -265,12 +318,8 @@ namespace termin::physics_world_mujoco {
             set_solver_options(spec->option, settings_);
 
             mjsBody* world = mjs_findBody(spec.get(), "world");
-            mjsBody* base = mjs_addBody(world, nullptr);
             const auto& initial_base = description->floating_base;
-            set_inertia(*base, initial_base.inertia);
-            store(base->pos, initial_base.pose_world.lin);
-            store(base->quat, initial_base.pose_world.ang);
-            mjs_setName(mjs_addFreeJoint(base)->element, "floating_base");
+            mjsBody* base = add_free_body(world, initial_base.inertia, initial_base.pose_world, "floating_base");
 
             std::vector<mjsBody*> units;
             units.reserve(description->units.size());
@@ -291,16 +340,40 @@ namespace termin::physics_world_mujoco {
                 units.push_back(body);
             }
 
+            std::vector<mjsBody*> independent_bodies;
+            independent_bodies.reserve(bodies_.size());
+            for (std::size_t index = 0; index < bodies_.size(); ++index) {
+                const auto& body = bodies_[index];
+                if ((body.gravity - gravity_).norm() > 0.0) {
+                    return error("independent body gravity differs from the world gravity");
+                }
+                independent_bodies.push_back(add_free_body(world, body.inertia, body.initial.pose,
+                                                           body_joint_name(index).c_str()));
+            }
+
             for (const auto& collider : description->colliders) {
-                mjsBody* owner = world;
-                if (collider.frame == ColliderFrame::FloatingBase) {
+                mjsBody* owner = nullptr;
+                switch (collider.frame) {
+                case ColliderFrame::World:
+                    owner = world;
+                    break;
+                case ColliderFrame::FloatingBase:
                     owner = base;
-                } else if (collider.frame == ColliderFrame::ArticulationUnit) {
-                    if (collider.unit_index >= units.size()) {
-                        tc::Log::error("[MuJoCoWorld] invalid unit for collider '%s'", collider.diagnostic_name.c_str());
-                        return false;
+                    break;
+                case ColliderFrame::ArticulationUnit:
+                    if (collider.frame_index < units.size()) {
+                        owner = units[collider.frame_index];
                     }
-                    owner = units[collider.unit_index];
+                    break;
+                case ColliderFrame::IndependentBody:
+                    if (collider.frame_index < independent_bodies.size()) {
+                        owner = independent_bodies[collider.frame_index];
+                    }
+                    break;
+                }
+                if (!owner) {
+                    tc::Log::error("[MuJoCoWorld] invalid frame for collider '%s'", collider.diagnostic_name.c_str());
+                    return false;
                 }
                 mjsGeom* geometry = mjs_addGeom(owner, nullptr);
                 store(geometry->pos, collider.pose_in_frame.lin);
@@ -346,12 +419,16 @@ namespace termin::physics_world_mujoco {
                 data_->qpos[joint->position] = description->initial_state.coordinates[index];
                 data_->qvel[joint->velocity] = description->initial_state.velocities[index];
             }
-            // qpos stores the world pose, and the free joint velocity uses a
-            // world translation followed by a body-local angular velocity.
-            store(data_->qpos + base_.position, initial_base.pose_world.lin);
-            store(data_->qpos + base_.position + 3, initial_base.pose_world.ang);
-            store(data_->qvel + base_.velocity, initial_base.pose_world.ang.rotate(initial_base.velocity_local.lin));
-            store(data_->qvel + base_.velocity + 3, initial_base.velocity_local.ang);
+            store_free_state(*data_, base_, {initial_base.pose_world, initial_base.velocity_local});
+            for (std::size_t index = 0; index < bodies_.size(); ++index) {
+                const auto joint = address(body_joint_name(index));
+                if (!joint) {
+                    return false;
+                }
+                auto& body = bodies_[index];
+                body.joint = *joint;
+                store_free_state(*data_, body.joint, body.initial);
+            }
             set_contact_settings();
             mj_forward(model_.get(), data_.get());
             return check_warnings();
@@ -367,6 +444,44 @@ namespace termin::physics_world_mujoco {
             }
         }
 
+        BodyState MuJoCoWorld::body_state(BodyId id) const noexcept {
+            if (id.value >= bodies_.size()) {
+                error("invalid independent body");
+                return {};
+            }
+            const auto& body = bodies_[id.value];
+            return data_ ? free_body_state(*data_, body.joint) : body.initial;
+        }
+
+        bool MuJoCoWorld::set_body_velocity(BodyId id, Screw3 velocity) noexcept {
+            if (!data_ || id.value >= bodies_.size() || !velocity.is_finite()) {
+                return error("invalid independent body or velocity");
+            }
+            const auto joint = bodies_[id.value].joint;
+            store_free_velocity(*data_, joint, load_quat(data_->qpos + joint.position + 3), velocity);
+            return true;
+        }
+
+        void MuJoCoWorld::set_body_wrench(BodyId id, Screw3 wrench) noexcept {
+            if (id.value >= bodies_.size()) {
+                error("invalid independent body for wrench");
+                return;
+            }
+            bodies_[id.value].wrench_world = wrench;
+        }
+
+        double MuJoCoWorld::body_energy(BodyId id) const noexcept {
+            if (id.value >= bodies_.size()) {
+                error("invalid independent body for energy");
+                return std::numeric_limits<double>::quiet_NaN();
+            }
+            const auto& body = bodies_[id.value];
+            const auto state = body_state(id);
+            const Vec3 center_world = state.pose.transform_point(body.inertia.inertia_frame.lin);
+            return body.inertia.kinetic_energy(state.velocity_local) -
+                   body.inertia.mass * body.gravity.dot(center_world);
+        }
+
         bool MuJoCoWorld::set_base_velocity(ArticulationId, Screw3 velocity) noexcept {
             if (!data_ || !velocity.is_finite()) {
                 return error("invalid floating-base velocity");
@@ -375,8 +490,7 @@ namespace termin::physics_world_mujoco {
             if (kinematics_->set_floating_base_state(pose, velocity) != robotics::Articulation3DDiagnostic::None) {
                 return error("could not update the floating-base velocity in Termin");
             }
-            store(data_->qvel + base_.velocity, pose.ang.rotate(velocity.lin));
-            store(data_->qvel + base_.velocity + 3, velocity.ang);
+            store_free_velocity(*data_, base_, pose.ang, velocity);
             return true;
         }
 
@@ -412,11 +526,9 @@ namespace termin::physics_world_mujoco {
         bool MuJoCoWorld::sync_kinematics() {
             auto& state = Readback::state(*kinematics_);
             auto& base = *Readback::floating_base(*kinematics_);
-            const auto* pose = data_->qpos + base_.position;
-            const auto* velocity = data_->qvel + base_.velocity;
-            const Quat orientation = load_quat(pose + 3);
-            base.pose_world = Pose3{orientation, load_vec(pose)};
-            base.velocity_local = Screw3{load_vec(velocity + 3), orientation.inverse_rotate(load_vec(velocity))};
+            const auto base_state = free_body_state(*data_, base_);
+            base.pose_world = base_state.pose;
+            base.velocity_local = base_state.velocity_local;
             for (std::size_t index = 0; index < joints_.size(); ++index) {
                 const auto& joint = joints_[index];
                 state.coordinates[index] = data_->qpos[joint.position];
@@ -464,6 +576,15 @@ namespace termin::physics_world_mujoco {
             }
             model_->opt.timestep = dt;
             std::fill_n(data_->qfrc_applied, model_->nv, 0.0);
+            for (const auto& body : bodies_) {
+                if (!body.wrench_world.is_finite()) {
+                    return error("invalid independent body wrench");
+                }
+                const Quat orientation = load_quat(data_->qpos + body.joint.position + 3);
+                auto* force = data_->qfrc_applied + body.joint.velocity;
+                store(force, body.wrench_world.lin);
+                store(force + 3, orientation.inverse_rotate(body.wrench_world.ang));
+            }
             for (auto& motor : motors_) {
                 motor.applied = std::clamp(motor.command, -motor.limit, motor.limit);
                 motor.saturated = motor.applied != motor.command;

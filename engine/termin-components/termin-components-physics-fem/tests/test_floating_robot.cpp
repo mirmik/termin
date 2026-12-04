@@ -228,13 +228,13 @@ TEST_CASE("FEM publishes a floating robot model with frame-local collision geome
     const auto foot = find_collider("Scaled Foot");
     REQUIRE(foot != model->colliders.end());
     CHECK(foot->frame == FEMWorldColliderFrame::ArticulationUnit);
-    REQUIRE(foot->unit_index == 1U);
+    REQUIRE(foot->frame_index == 1U);
     const auto* sphere = std::get_if<FEMWorldSphere>(&foot->shape);
     REQUIRE(sphere != nullptr);
     CHECK_LT(std::abs(sphere->radius - 0.24), 1.0e-12);
     const robotics::Articulation3D reconstructed(model->floating_base, model->units, model->initial_state);
     REQUIRE(reconstructed.diagnostic() == robotics::Articulation3DDiagnostic::None);
-    const Pose3 foot_world = reconstructed.unit_poses_world()[foot->unit_index] * foot->pose_in_frame;
+    const Pose3 foot_world = reconstructed.unit_poses_world()[foot->frame_index] * foot->pose_in_frame;
     CHECK_LT((foot_world.lin - scaled_foot.transform().global_position()).norm(), 1.0e-12);
 
     for (int step = 0; step < 20; ++step) {
@@ -314,6 +314,64 @@ TEST_CASE("FEM MuJoCo runs a floating robot with contacts and scene effort limit
     CHECK(second.world->telemetry().successful_steps == 1U);
     second.scene.destroy();
     CHECK(module.runtime.unload_module(module.id));
+}
+
+TEST_CASE("FEM MuJoCo drops independent crates onto the ground and the floating robot") {
+    using namespace termin;
+
+    physics_fem::test::MujocoTestModule module;
+    register_test_component_types();
+    StandingRobotScene fixture = make_standing_robot_scene();
+    fixture.world->backend_id = "mujoco";
+
+    const auto add_crate = [&fixture](const char* name, Vec3 position) {
+        Entity entity = fixture.scene.create_entity(name);
+        entity.transform().set_local_position(position);
+        auto* body = new FEMRigidBodyComponent();
+        body->mass = 0.5;
+        body->inertia_diagonal = {0.014, 0.014, 0.014};
+        body->linear_damping = 0.25;
+        entity.add_component(body);
+        Entity shape = entity.create_child("Crate collision box");
+        shape.transform().set_local_position({0.04, 0.0, 0.0});
+        auto* collider = new ColliderComponent();
+        collider->box_size = {0.4, 0.4, 0.4};
+        shape.add_component(collider);
+        return body;
+    };
+    auto* floor_crate = add_crate("Floor crate", {2.0, 0.0, 0.9});
+    auto* robot_crate = add_crate("Robot crate", {0.0, 0.0, 2.45});
+
+    fixture.world->start();
+    REQUIRE(fixture.world->telemetry().initialized);
+    REQUIRE(fixture.articulation->initialized());
+    REQUIRE(floor_crate->initialized());
+    REQUIRE(robot_crate->initialized());
+    const Screw3 initial_velocity{{0.0, 0.0, 0.2}, {0.3, 0.0, 0.0}};
+    REQUIRE(floor_crate->set_velocity_local(initial_velocity));
+    CHECK_LT((floor_crate->velocity_local() - initial_velocity).lin.norm(), 1.0e-12);
+    CHECK_LT((floor_crate->velocity_local() - initial_velocity).ang.norm(), 1.0e-12);
+
+    for (int step = 0; step < 100; ++step) {
+        fixture.world->fixed_update(0.002F);
+    }
+    CHECK(floor_crate->entity().transform().global_position().z < 0.8);
+    CHECK(robot_crate->entity().transform().global_position().z < 2.35);
+
+    for (int step = 100; step < 1500; ++step) {
+        fixture.world->fixed_update(0.002F);
+    }
+    const auto telemetry = fixture.world->telemetry();
+    REQUIRE(telemetry.successful_steps == 1500U);
+    CHECK(std::isfinite(telemetry.total_energy));
+    CHECK_LT(std::abs(floor_crate->entity().transform().global_position().z - 0.2), 0.015);
+    CHECK_LT(floor_crate->velocity_local().lin.norm(), 0.01);
+    const Vec3 robot_position = fixture.root.transform().global_position();
+    CHECK_GT(robot_position.z, 1.25);
+    const Vec3 crate_on_robot = robot_crate->entity().transform().global_position() - robot_position;
+    CHECK_LT(std::abs(crate_on_robot.z - 0.4), 0.03);
+    CHECK_LT(robot_crate->velocity_local().lin.norm(), 0.02);
+    fixture.scene.destroy();
 }
 #endif
 
