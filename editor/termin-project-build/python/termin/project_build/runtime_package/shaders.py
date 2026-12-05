@@ -58,6 +58,7 @@ ENGINE_BLOOM_BLUR_VERTICAL_SHADER_UUID = "termin-engine-bloom-blur-vertical"
 ENGINE_BLOOM_UPSAMPLE_SHADER_UUID = "termin-engine-bloom-upsample"
 ENGINE_BLOOM_COMPOSITE_SHADER_UUID = "termin-engine-bloom-composite"
 ENGINE_TONEMAP_SHADER_UUID = "termin-engine-tonemap"
+ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID = "termin-engine-standard-deferred-lighting"
 ENGINE_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-output-transform"
 ENGINE_MULTIVIEW_TONEMAP_SHADER_UUID = "termin-engine-multiview-tonemap"
 ENGINE_MULTIVIEW_OUTPUT_TRANSFORM_SHADER_UUID = "termin-engine-multiview-output-transform"
@@ -512,8 +513,11 @@ def write_default_pipeline_shader_artifacts(
     requested_targets: tuple[str, ...] | None = None,
     fxc: Path | None = None,
     builtin_artifact_root: Path | None = None,
+    *,
+    additional_shader_uuids: Iterable[str] = (),
 ) -> dict[str, Any]:
     shaders = default_pipeline_engine_shaders()
+    shaders.extend(builtin_engine_shader_artifact(uuid) for uuid in sorted(set(additional_shader_uuids)))
     if builtin_artifact_root is not None:
         copy_prebuilt_engine_shader_artifacts(
             package_dir,

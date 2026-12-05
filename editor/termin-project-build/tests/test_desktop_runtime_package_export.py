@@ -1,5 +1,6 @@
 import json
 import shutil
+from copy import deepcopy
 from pathlib import Path
 
 import numpy as np
@@ -295,6 +296,66 @@ def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
     assert material_spec["uniforms"]["u_color"] == pytest.approx(
         [0.8, 0.2, 0.1, 1.0]
     )
+
+
+@full_runtime_package_exporter
+def test_export_builtin_deferred_prototype_routes_and_packages_shaders(tmp_path: Path) -> None:
+    from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
+
+    source_scene = Path(__file__).resolve().parents[3] / "tests/fixtures/android-project-build-smoke/Main.scene"
+    scene_doc = json.loads(source_scene.read_text(encoding="utf-8"))
+    scene = scene_doc["scene"]
+    standard = scene["entities"][0]
+    standard["components"][0]["data"]["mesh"].update(uuid=BUILTIN_UUIDS["Cube"], name="Cube")
+    standard["components"][1]["data"]["material"].update(
+        uuid="00000000-0001-0000-0001-000000000001", name="CookTorrancePBR",
+    )
+    final_color = deepcopy(standard)
+    final_color.update(uuid="deferred-forward-opaque", name="Forward opaque")
+    final_color["components"][1]["data"]["material"].update(
+        uuid="00000000-0001-0000-0001-000000000002", name="BlinnPhong",
+    )
+    scene["entities"].append(final_color)
+    configs = scene["extensions"]["render_mount"]["render_target_configs"]
+    configs.append(dict(configs[0], name="Deferred Target", pipeline_name="DeferredPrototype"))
+    project = tmp_path / "DeferredExport"
+    project.mkdir()
+    _write_json(project / "Main.scene", scene_doc)
+
+    result = export_runtime_package(
+        project_root=project,
+        entry_scene="Main.scene",
+        output_dir=tmp_path / "package",
+        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_targets=("vulkan",),
+    )
+    assert not [diagnostic for diagnostic in result.diagnostics if diagnostic.level == "error"]
+    manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
+    pipeline_uuid = BUILTIN_UUIDS["DeferredPrototypePipeline"]
+    template = next(resource for resource in manifest["resources"] if resource["uuid"] == pipeline_uuid)
+    assert template["type"] == "pipeline"
+    assert (result.package_dir / template["path"]).is_file()
+    packaged_scene = json.loads(result.scene_path.read_text(encoding="utf-8"))
+    assert packaged_scene["extensions"]["render_mount"]["render_target_configs"][1]["pipeline_uuid"] == pipeline_uuid
+
+    by_pipeline = {
+        requirement["pipeline"]: [
+            json.loads((result.package_dir / item["path"]).read_text(encoding="utf-8"))
+            for item in requirement["variants"]
+        ]
+        for requirement in manifest["pipeline_shader_requirements"]
+    }
+    default_entries = {shader["fragment_entry"] for shader in by_pipeline["Default"]}
+    deferred_entries = {shader["fragment_entry"] for shader in by_pipeline["DeferredPrototype"]}
+    assert "termin_standard_pbr_forward" in default_entries
+    assert "termin_standard_gbuffer_fs" in deferred_entries
+    assert "termin_standard_pbr_forward" not in deferred_entries
+    assert any("BlinnPhong" in shader["name"] for shader in by_pipeline["DeferredPrototype"])
+    assert any(
+        shader["uuid"] == runtime_shaders.ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID
+        for shader in manifest["builtin_shader_contract"]["shaders"]
+    )
+    assert not [diagnostic for diagnostic in validate_runtime_package(result.package_dir) if diagnostic.level == "error"]
 
 
 @full_runtime_package_exporter

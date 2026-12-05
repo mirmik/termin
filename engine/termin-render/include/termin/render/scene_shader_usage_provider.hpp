@@ -3,6 +3,7 @@
 #include <functional>
 
 #include <termin/render/render_export.hpp>
+#include <tgfx/resources/tc_phase.h>
 #include <tgfx/tgfx_shader_handle.hpp>
 
 extern "C" {
@@ -19,6 +20,8 @@ namespace termin {
 
         virtual void collect_scene_shader_usages(tc_scene_handle scene,
                                                  const std::function<void(TcShader)>& emit) const = 0;
+        // A geometry pass can advertise the surface shaders it consumes in a phase.
+        virtual bool accepts_scene_surface_shader(tc_phase_mask, const TcShader&) const { return false; }
     };
 
 } // namespace termin

@@ -15,6 +15,7 @@ extern "C" {
 namespace termin {
 
     struct ExecuteContext;
+    class RenderPipeline;
 
     // Capabilities supplied only by the tc_scene adapter. The service borrows
     // frame-local light storage and is valid for one complete pipeline execution.
@@ -24,6 +25,7 @@ namespace termin {
         std::span<const Light> lights;
         uint64_t layer_mask = UINT64_MAX;
         uint64_t render_category_mask = UINT64_MAX;
+        const RenderPipeline* pipeline = nullptr;
 
         SceneRenderServices() = default;
         explicit SceneRenderServices(TcSceneRef scene_value)

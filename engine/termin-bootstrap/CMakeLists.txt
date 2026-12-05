@@ -301,6 +301,22 @@ if(TERMIN_BUILD_TESTS AND NOT TERMIN_BOOTSTRAP_MINIMAL_ONLY)
         COMMAND termin_bootstrap_shader_program_lifecycle_test
     )
     add_test(NAME termin_bootstrap_offscreen_frame_test COMMAND termin_bootstrap_offscreen_frame_test)
+    if(NOT TERMIN_BOOTSTRAP_RENDER_ONLY)
+        add_executable(termin_bootstrap_deferred_prototype_pixel_smoke tests/test_deferred_prototype.cpp)
+        target_link_libraries(termin_bootstrap_deferred_prototype_pixel_smoke PRIVATE
+            termin_bootstrap termin_engine::termin_engine
+            termin_components_render::termin_components_render termin_components_mesh::termin_components_mesh)
+        target_compile_definitions(termin_bootstrap_deferred_prototype_pixel_smoke PRIVATE
+            TERMIN_DEFERRED_PROTOTYPE_ASSET="${CMAKE_CURRENT_SOURCE_DIR}/../termin-stdlib/python/termin/stdlib/resources/pipelines/DeferredPrototype.pipeline")
+        set_target_properties(termin_bootstrap_deferred_prototype_pixel_smoke PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME termin_bootstrap_deferred_prototype_pixel_smoke
+            COMMAND termin_bootstrap_deferred_prototype_pixel_smoke)
+        set_tests_properties(termin_bootstrap_deferred_prototype_pixel_smoke PROPERTIES
+            TIMEOUT 40
+            SKIP_REGULAR_EXPRESSION "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found")
+        termin_add_test_labels(termin_bootstrap_deferred_prototype_pixel_smoke "termin:capability:vulkan")
+    endif()
     termin_label_tests_in_directory("termin-bootstrap")
 endif()
 

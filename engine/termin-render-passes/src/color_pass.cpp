@@ -166,13 +166,17 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             return entity.transform().global_position();
         }
 
-        MaterialPipelinePassContract build_color_material_pass_contract() {
+        MaterialPipelinePassContract build_color_material_pass_contract(bool final_color_only, bool multiview) {
             MaterialPipelinePassContract contract;
-            contract.debug_name = "color";
-            contract.allows_authored_vertex_stage = true;
-            contract.fragment_composition = MaterialFragmentComposition::SurfaceConsumerOrFinalColor;
+            contract.debug_name = multiview ? "multiview_color" : "color";
+            contract.allows_authored_vertex_stage = !multiview;
+            contract.fragment_composition = final_color_only
+                ? MaterialFragmentComposition::FinalColor
+                : MaterialFragmentComposition::SurfaceConsumerOrFinalColor;
             contract.required_material_fragment_input = material_pipeline_standard_material_fragment_interface();
-            contract.vertex_output_adapter = material_pipeline_standard_material_vertex_output_adapter();
+            contract.vertex_output_adapter = multiview
+                ? material_pipeline_multiview_material_vertex_output_adapter()
+                : material_pipeline_standard_material_vertex_output_adapter();
             contract.static_vertex_transform = material_pipeline_make_static_mesh_vertex_transform_provider(
                 "static", MeshVertexTransformProfile::Material, "draw_data.u_model");
             contract.skinned_vertex_transform = material_pipeline_make_skinned_mesh_vertex_transform_provider(
@@ -183,6 +187,10 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
                 material_pipeline_draw_resource_decl("draw_data", TC_SHADER_STAGE_VERTEX, 64u));
             contract.foliage_vertex_transform =
                 material_pipeline_make_foliage_material_vertex_transform_provider("foliage");
+
+            if (final_color_only) {
+                return contract;
+            }
 
             MaterialSurfaceConsumerContract consumer;
             consumer.accepted_surface = {
@@ -215,6 +223,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             };
             contract.surface_consumer = std::move(consumer);
             return contract;
+        }
+
+        bool color_routes_shader(const MaterialPipelinePassContract& contract, tc_shader_handle shader) {
+            return contract.fragment_composition != MaterialFragmentComposition::FinalColor ||
+                   material_pipeline_pass_accepts_shader(contract, TcShader(shader));
         }
 
         // Convert float distance to uint32 for radix-friendly sorting.
@@ -280,15 +293,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
     } // anonymous namespace
 
     MaterialPipelinePassContract color_material_pass_contract() {
-        return build_color_material_pass_contract();
+        return build_color_material_pass_contract(false, false);
     }
 
     MaterialPipelinePassContract multiview_color_material_pass_contract() {
-        MaterialPipelinePassContract contract = build_color_material_pass_contract();
-        contract.debug_name = "multiview_color";
-        contract.allows_authored_vertex_stage = false;
-        contract.vertex_output_adapter = material_pipeline_multiview_material_vertex_output_adapter();
-        return contract;
+        return build_color_material_pass_contract(false, true);
     }
 
     ColorPass::ColorPass(const ColorPassConfig& config)
@@ -300,8 +309,18 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
           sort_mode(config.sort_mode),
           camera_name(config.camera_name),
           clear_depth(config.clear_depth),
-          attachment_barrier_between_draws(config.attachment_barrier_between_draws) {
+          attachment_barrier_between_draws(config.attachment_barrier_between_draws),
+          final_color_only(config.final_color_only) {
         set_pass_name(config.pass_name);
+    }
+
+    MaterialPipelinePassContract ColorPass::material_pass_contract() const {
+        return build_color_material_pass_contract(final_color_only, multiview_mode_);
+    }
+
+    bool ColorPass::accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const {
+        return !final_color_only && phase == tc_phase_find(phase_mark.c_str()) && shader.has_surface_producer() &&
+               material_pipeline_pass_accepts_shader(material_pass_contract(), shader);
     }
 
     tc_value ColorPass::serialize_extra_textures() const {
@@ -402,7 +421,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
 
             for (const tc_render_item& item : items.items) {
                 tc_material_phase* phase = resolve_render_item_material_phase(item);
-                if (!phase) {
+                if (!phase || !color_routes_shader(data->pass_contract, phase->shader)) {
                     continue;
                 }
 
@@ -452,7 +471,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         for (size_t item_index : routed_items) {
             const tc_render_item& item = items[item_index];
             tc_material_phase* phase = resolve_render_item_material_phase(item);
-            if (!phase) {
+            if (!phase || !color_routes_shader(render_context.pass_contract, phase->shader)) {
                 continue;
             }
             const bool supported_bounds = !material_shader_preserves_authored_vertex_stage(
@@ -511,8 +530,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
                 "[ColorPass] pass '%s' requests unregistered phase '%s'", get_pass_name().c_str(), phase_mark.c_str());
             return;
         }
-        data.pass_contract =
-            multiview_mode_ ? multiview_color_material_pass_contract() : color_material_pass_contract();
+        data.pass_contract = material_pass_contract();
         data.emit = &emit;
 
         tc_scene_foreach_drawable(scene, collect_color_drawable_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);
@@ -686,8 +704,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         collect_context.view = data.view;
         collect_context.projection = data.projection;
         collect_context.phase = tc_phase_find(phase_mark.c_str());
-        collect_context.pass_contract =
-            multiview_mode_ ? multiview_color_material_pass_contract() : color_material_pass_contract();
+        collect_context.pass_contract = material_pass_contract();
         collect_context.layer_mask = data.layer_mask;
         collect_context.render_category_mask = data.render_category_mask;
         collect_context.camera_position = data.camera_position;
@@ -703,8 +720,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
 
         const std::string debug_pass_name = get_pass_name();
         const char* debug_pass_name_c = debug_pass_name.c_str();
-        const MaterialPipelinePassContract task_shader_contract =
-            multiview_mode_ ? multiview_color_material_pass_contract() : color_material_pass_contract();
+        const auto& task_shader_contract = collect_context.pass_contract;
         MaterialShaderVariantBatch shader_variants(task_shader_contract);
         RenderItemTaskPlanningContract task_planning_contract =
             color_task_planning_contract(tc_phase_find(phase_mark.c_str()), shader_variants.contract(), debug_pass_name_c);
@@ -1182,6 +1198,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         _register_inspect_sort_mode(inspect);
         _register_inspect_clear_depth(inspect);
         _register_inspect_attachment_barrier_between_draws(inspect);
+        _register_inspect_final_color_only(inspect);
         _register_inspect_camera_name(inspect);
         _register_inspect_metadata_graph(inspect);
         register_serialize_ColorPass_extra_textures(inspect);

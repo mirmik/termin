@@ -2,6 +2,7 @@
 
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <termin/render/frame_pass.hpp>
@@ -24,6 +25,9 @@ namespace termin {
     TERMIN_RENDER_PASSES_API MaterialPipelinePassContract standard_gbuffer_material_pass_contract();
 
     class TERMIN_RENDER_PASSES_API StandardGBufferPass final : public CxxFramePass, public SceneShaderUsageProvider {
+        static tc_value graph_metadata();
+        std::unordered_set<std::string> reported_unhandled_surfaces_;
+
     public:
         std::string base_ao_res = "gbuffer_base_ao";
         std::string normal_rough_res = "gbuffer_normal_rough";
@@ -36,13 +40,7 @@ namespace termin {
         INSPECT_FIELD(StandardGBufferPass, metal_emit_res, "Metallic + Emission", "string")
         INSPECT_FIELD(StandardGBufferPass, depth_res, "Scene Depth", "string")
         INSPECT_FIELD(StandardGBufferPass, camera_name, "Camera", "string")
-        INSPECT_TYPE_METADATA(StandardGBufferPass,
-                              graph,
-                              make_pass_graph_metadata({},
-                                                       {{"base_ao_res", "color_texture"},
-                                                        {"normal_rough_res", "color_texture"},
-                                                        {"metal_emit_res", "color_texture"},
-                                                        {"depth_res", "depth_texture"}}))
+        INSPECT_TYPE_METADATA(StandardGBufferPass, graph, graph_metadata())
 
         explicit StandardGBufferPass(const StandardGBufferPassConfig& config = {});
 
@@ -51,6 +49,7 @@ namespace termin {
         void execute(ExecuteContext& ctx) override;
         void collect_scene_shader_usages(tc_scene_handle scene,
                                          const std::function<void(TcShader)>& emit) const override;
+        bool accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const override;
 
         std::set<const char*> compute_reads() const override;
         std::set<const char*> compute_writes() const override;

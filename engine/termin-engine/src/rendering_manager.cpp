@@ -23,6 +23,7 @@ extern "C" {
 #include "core/tc_scene_pool.h"
 #include "core/tc_scene_render_mount.h"
 #include "render/tc_pipeline.h"
+#include "render/tc_pipeline_template_registry.h"
 #include "render/tc_render_surface.h"
 #include "render/tc_render_target.h"
 #include "render/tc_viewport_input_manager.h"
@@ -137,7 +138,14 @@ namespace termin {
             return rendering_manager_detail::make_default_pipeline(device);
         }
         if (pipeline_factory_) {
-            return pipeline_factory_(name);
+            const auto pipeline = pipeline_factory_(name);
+            if (tc_pipeline_handle_valid(pipeline)) {
+                return pipeline;
+            }
+        }
+        const auto definition = tc_pipeline_template_find(name.c_str());
+        if (tc_pipeline_template_is_valid(definition)) {
+            return tc_pipeline_create_from_template(definition);
         }
         return TC_PIPELINE_HANDLE_INVALID;
     }
@@ -674,8 +682,8 @@ namespace termin {
             }
 
             tc_pipeline_handle pipeline = TC_PIPELINE_HANDLE_INVALID;
-            if (rtc->pipeline_uuid && rtc->pipeline_uuid[0] != '\0' && pipeline_factory_) {
-                pipeline = pipeline_factory_(rtc->pipeline_uuid);
+            if (rtc->pipeline_uuid && rtc->pipeline_uuid[0] != '\0') {
+                pipeline = create_pipeline(rtc->pipeline_uuid);
             }
             if (!tc_pipeline_handle_valid(pipeline) && rtc->pipeline_name && rtc->pipeline_name[0] != '\0') {
                 pipeline = create_pipeline(rtc->pipeline_name);

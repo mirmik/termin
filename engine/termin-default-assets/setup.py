@@ -31,6 +31,7 @@ setup(
         "termin-physics",
         "termin-scene",
         "termin-skeleton",
+        "termin-stdlib",
         "termin-voxels",
         "termin-mesh",
         "numpy",

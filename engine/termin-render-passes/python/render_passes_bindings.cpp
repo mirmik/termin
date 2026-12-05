@@ -464,7 +464,8 @@ namespace termin {
                                      std::string sort_mode,
                                      bool clear_depth,
                                      std::string camera_name,
-                                     bool attachment_barrier_between_draws) {
+                                     bool attachment_barrier_between_draws,
+                                     bool final_color_only) {
                                       std::string shadow_res = "shadow_maps";
                                       if (!shadow_res_obj.is_none()) {
                                           shadow_res = nb::cast<std::string>(shadow_res_obj);
@@ -484,6 +485,7 @@ namespace termin {
                                       config.clear_depth = clear_depth;
                                       config.camera_name = std::move(camera_name);
                                       config.attachment_barrier_between_draws = attachment_barrier_between_draws;
+                                      config.final_color_only = final_color_only;
                                       new (self) ColorPass(config);
                                       init_pass_from_python(self, "ColorPass");
                                   },
@@ -496,7 +498,8 @@ namespace termin {
                                   nb::arg("sort_mode") = "none",
                                   nb::arg("clear_depth") = false,
                                   nb::arg("camera_name") = "",
-                                  nb::arg("attachment_barrier_between_draws") = false)
+                                  nb::arg("attachment_barrier_between_draws") = false,
+                                  nb::arg("final_color_only") = false)
                               .def_rw("input_res", &ColorPass::input_res)
                               .def_rw("output_res", &ColorPass::output_res)
                               .def_rw("shadow_res", &ColorPass::shadow_res)
@@ -505,6 +508,7 @@ namespace termin {
                               .def_rw("sort_mode", &ColorPass::sort_mode)
                               .def_rw("clear_depth", &ColorPass::clear_depth)
                               .def_rw("attachment_barrier_between_draws", &ColorPass::attachment_barrier_between_draws)
+                              .def_rw("final_color_only", &ColorPass::final_color_only)
                               .def_rw("wireframe", &ColorPass::wireframe)
                               .def_rw("camera_name", &ColorPass::camera_name)
                               .def_rw("extra_textures", &ColorPass::extra_textures)
