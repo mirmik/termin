@@ -77,6 +77,7 @@ namespace tgfx {
             uint32_t binding = 0;
             VkDescriptorType descriptor_type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
             uint32_t count = 1;
+            bool depth_comparison = false;
         };
         std::vector<DescriptorBinding> descriptor_bindings;
     };
@@ -361,7 +362,9 @@ namespace tgfx {
 
         // Lazy-created default sampler (see ensure_default_sampler()).
         VkSampler default_sampler_ = VK_NULL_HANDLE;
+        VkSampler default_comparison_sampler_ = VK_NULL_HANDLE;
         TextureHandle default_sampled_texture_{};
+        TextureHandle default_sampled_depth_texture_{};
 
         BackendCapabilities caps_;
 
@@ -387,10 +390,13 @@ namespace tgfx {
         std::unordered_map<VkDescriptorSetLayout, VkPipelineLayout> pipeline_layout_cache_;
 
         // Cache of VkDescriptorSetLayout built from merged shader bindings.
-        // Key: FNV-1a hash of (binding, descriptor_type, count) sorted.
+        // The layout key also includes fallback requirements from reflection.
+        struct DescriptorLayout {
+            std::vector<VkDescriptorSetLayoutBinding> bindings;
+            std::vector<uint32_t> depth_comparison_bindings;
+        };
         std::unordered_map<uint64_t, VkDescriptorSetLayout> descriptor_layout_cache_;
-        std::unordered_map<VkDescriptorSetLayout, std::vector<VkDescriptorSetLayoutBinding>>
-            descriptor_layout_bindings_;
+        std::unordered_map<VkDescriptorSetLayout, DescriptorLayout> descriptor_layouts_;
 
         bool validation_enabled_ = false;
 
@@ -671,13 +677,9 @@ namespace tgfx {
                                      VkImageAspectFlags aspect,
                                      uint32_t array_layers = 1);
 
-        // Lazy-create a default linear/clamp sampler used when a caller
-        // binds a SampledTexture without an explicit sampler. One per
-        // device; destroyed with the device. Returned as raw VkSampler so
-        // the descriptor write path can drop it into VkDescriptorImageInfo
-        // without translating through SamplerHandle.
-        VkSampler ensure_default_sampler();
-        TextureHandle ensure_default_sampled_texture();
+        // Device-owned fallbacks for ordinary and depth-comparison bindings.
+        VkSampler ensure_default_sampler(bool depth_comparison = false);
+        TextureHandle ensure_default_sampled_texture(bool depth_comparison);
 
         // --- Ring UBO (for dynamic-offset descriptor path) ------------------
         //
@@ -799,7 +801,7 @@ namespace tgfx {
         void create_gpu_timestamp_pools();
         bool record_gpu_timestamp_commands(uint32_t slot);
         ResourceSetHandle create_resolved_resource_set(VkDescriptorSetLayout layout,
-                                                       const std::vector<VkDescriptorSetLayoutBinding>& layout_bindings,
+                                                       const DescriptorLayout& descriptor_layout,
                                                        uintptr_t resource_layout_token,
                                                        std::span<const VulkanResolvedResourceBinding> resolved_bindings,
                                                        VkResourceSetResource resource,

@@ -30,7 +30,7 @@ namespace tgfx {
     // --- Per-pipeline descriptor set layout ---
 
     static uint64_t hash_descriptor_bindings(const std::vector<VkShaderResource::DescriptorBinding>& bindings) {
-        // FNV-1a over (binding, descriptor_type, count). Sorted for determinism
+        // FNV-1a over descriptor layout and fallback requirements. Sorted for determinism
         // because reflection order is not guaranteed stable.
         auto sorted = bindings;
         std::sort(sorted.begin(),
@@ -45,6 +45,8 @@ namespace tgfx {
             h ^= static_cast<uint64_t>(b.descriptor_type);
             h *= 0x100000001b3ull;
             h ^= static_cast<uint64_t>(b.count);
+            h *= 0x100000001b3ull;
+            h ^= static_cast<uint64_t>(b.depth_comparison);
             h *= 0x100000001b3ull;
         }
         return h;
@@ -62,12 +64,15 @@ namespace tgfx {
                 return it->second;
         }
 
-        std::vector<VkDescriptorSetLayoutBinding> vk_bindings;
+        DescriptorLayout metadata;
+        auto& vk_bindings = metadata.bindings;
         // Deduplicate: VS and FS may share the same binding (e.g. per_frame UBO).
         // Keep the first occurrence; count sums if the same binding is used for
         // an array in both stages, but for simplicity we just deduplicate by key.
         std::unordered_map<uint32_t, VkDescriptorSetLayoutBinding> seen;
         for (const auto& b : bindings) {
+            if (b.depth_comparison)
+                metadata.depth_comparison_bindings.push_back(b.binding);
             auto it = seen.find(b.binding);
             if (it != seen.end()) {
                 // Same binding from both stages — keep the one with the higher
@@ -103,7 +108,7 @@ namespace tgfx {
             return VK_NULL_HANDLE;
         }
         descriptor_layout_cache_.emplace(hash, layout);
-        descriptor_layout_bindings_.emplace(layout, vk_bindings);
+        descriptor_layouts_.emplace(layout, std::move(metadata));
         return layout;
     }
 
@@ -699,12 +704,13 @@ namespace tgfx {
 
     ResourceSetHandle
     VulkanRenderDevice::create_resolved_resource_set(VkDescriptorSetLayout layout,
-                                                     const std::vector<VkDescriptorSetLayoutBinding>& layout_bindings,
+                                                     const DescriptorLayout& descriptor_layout,
                                                      uintptr_t resource_layout_token,
                                                      std::span<const VulkanResolvedResourceBinding> resolved_bindings,
                                                      VkResourceSetResource res,
                                                      uint64_t cache_domain) {
         const tc::ProfilerScope profile_scope("Vulkan resource set");
+        const auto& layout_bindings = descriptor_layout.bindings;
         bool has_ring = false;
         if (ring_ubo_handle_) {
             for (const VulkanResolvedResourceBinding& b : resolved_bindings) {
@@ -817,6 +823,8 @@ namespace tgfx {
 
         for (const VkDescriptorSetLayoutBinding& lb : layout_bindings) {
             const uint32_t descriptor_count = std::max(lb.descriptorCount, 1u);
+            const bool depth_comparison = std::ranges::find(descriptor_layout.depth_comparison_bindings, lb.binding) !=
+                                          descriptor_layout.depth_comparison_bindings.end();
             for (uint32_t element = 0; element < descriptor_count; ++element) {
                 const VulkanResolvedResourceBinding* provided = find_resolved_binding(lb.binding, element);
 
@@ -864,24 +872,28 @@ namespace tgfx {
                 }
                 case VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE:
                 case VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER: {
-                    TextureHandle texture = ensure_default_sampled_texture();
+                    TextureHandle texture{};
                     SamplerHandle sampler{};
                     if (provided && provided->kind == BoundResourceKind::SampledTexture) {
-                        if (provided->texture)
-                            texture = provided->texture;
+                        texture = provided->texture;
                         sampler = provided->sampler;
                     }
+                    if (!texture)
+                        texture = ensure_default_sampled_texture(depth_comparison);
                     auto* tex = get_texture(texture);
                     if (!tex)
-                        continue;
+                        return {};
                     VkSampler samp_vk = VK_NULL_HANDLE;
                     if (sampler) {
                         auto* samp = get_sampler(sampler);
                         if (samp)
                             samp_vk = samp->sampler;
                     }
-                    if (samp_vk == VK_NULL_HANDLE && lb.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER)
-                        samp_vk = ensure_default_sampler();
+                    if (!samp_vk && lb.descriptorType == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER) {
+                        samp_vk = ensure_default_sampler(depth_comparison);
+                        if (!samp_vk)
+                            return {};
+                    }
                     img_infos.push_back({samp_vk, tex->view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL});
                     w.pImageInfo = &img_infos.back();
                     break;
@@ -936,14 +948,14 @@ namespace tgfx {
             return {};
         }
 
-        const auto layout_it = descriptor_layout_bindings_.find(layout);
-        if (layout_it == descriptor_layout_bindings_.end()) {
+        const auto layout_it = descriptor_layouts_.find(layout);
+        if (layout_it == descriptor_layouts_.end()) {
             tc_log(TC_LOG_ERROR,
                    "VulkanRenderDevice: create_bound_resource_set called with unknown resource_layout_token=%p",
                    static_cast<void*>(layout));
             return {};
         }
-        const std::vector<VkDescriptorSetLayoutBinding>& layout_bindings = layout_it->second;
+        const auto& layout_bindings = layout_it->second.bindings;
 
         std::vector<VulkanResolvedResourceBinding> resolved_bindings;
         resolved_bindings.reserve(bound_resource_binding_count(desc));
@@ -1070,7 +1082,7 @@ namespace tgfx {
         sort_resolved_bindings(resolved_bindings);
 
         return create_resolved_resource_set(
-            layout, layout_bindings, desc.resource_layout_token, resolved_bindings, {}, 0x626f756e64000001ull);
+            layout, layout_it->second, desc.resource_layout_token, resolved_bindings, {}, 0x626f756e64000001ull);
     }
 
 } // namespace tgfx

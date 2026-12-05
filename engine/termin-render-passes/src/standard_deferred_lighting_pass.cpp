@@ -151,14 +151,14 @@ namespace termin {
                 return;
             }
         }
-        if (shadow_count < shadow_budget) {
-            // Vulkan validates every statically referenced comparison sampler,
-            // including slots outside the active count in shadow_block.
+        size_t shadow_binding_count = shadow_count;
+        if (device.backend_type() != tgfx::BackendType::Vulkan && shadow_count < shadow_budget) {
             const auto unused_depth = render.empty_depth_texture();
             if (!unused_depth) {
                 return;
             }
             std::fill_n(shadow_textures.begin() + shadow_count, shadow_budget - shadow_count, unused_depth);
+            shadow_binding_count = shadow_budget;
         }
 
         Vec3 ambient_color{1.0, 1.0, 1.0};
@@ -226,8 +226,8 @@ namespace termin {
             render.bind_texture(input.uniform, input.texture, nearest_sampler_);
         }
         if (bind_shadow_block_for_shader(render, shader, &shadow_block, sizeof(shadow_block)) &&
-            bind_shadow_maps_for_shader(render, shader, std::span(shadow_textures.data(), shadow_budget), shadow_sampler_,
-                                       shadow_budget)) {
+            bind_shadow_maps_for_shader(render, shader, std::span(shadow_textures.data(), shadow_binding_count),
+                                       shadow_sampler_, shadow_binding_count)) {
             render.draw_fullscreen_quad();
         } else {
             tc::Log::error("[StandardDeferredLightingPass] shader shadow resource bindings are unavailable");

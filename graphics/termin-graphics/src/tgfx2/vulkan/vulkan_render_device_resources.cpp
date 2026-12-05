@@ -17,40 +17,51 @@ extern "C" {
 
 namespace tgfx {
 
-    VkSampler VulkanRenderDevice::ensure_default_sampler() {
-        if (default_sampler_)
-            return default_sampler_;
+    VkSampler VulkanRenderDevice::ensure_default_sampler(bool depth_comparison) {
+        VkSampler& sampler = depth_comparison ? default_comparison_sampler_ : default_sampler_;
+        if (sampler)
+            return sampler;
         VkSamplerCreateInfo sci{};
         sci.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        sci.magFilter = VK_FILTER_LINEAR;
-        sci.minFilter = VK_FILTER_LINEAR;
-        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_LINEAR;
+        sci.magFilter = depth_comparison ? VK_FILTER_NEAREST : VK_FILTER_LINEAR;
+        sci.minFilter = sci.magFilter;
+        sci.mipmapMode = depth_comparison ? VK_SAMPLER_MIPMAP_MODE_NEAREST : VK_SAMPLER_MIPMAP_MODE_LINEAR;
         sci.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
         sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
-        sci.anisotropyEnable = VK_FALSE;
+        sci.compareEnable = depth_comparison ? VK_TRUE : VK_FALSE;
+        sci.compareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
         sci.maxLod = VK_LOD_CLAMP_NONE;
-        vkCreateSampler(device_, &sci, nullptr, &default_sampler_);
-        return default_sampler_;
+        const VkResult result = vkCreateSampler(device_, &sci, nullptr, &sampler);
+        if (result != VK_SUCCESS) {
+            tc_log_error("VulkanRenderDevice: failed to create default sampler (comparison=%d, result=%d)",
+                         depth_comparison, static_cast<int>(result));
+            return VK_NULL_HANDLE;
+        }
+        return sampler;
     }
 
-    TextureHandle VulkanRenderDevice::ensure_default_sampled_texture() {
-        if (default_sampled_texture_) {
-            return default_sampled_texture_;
-        }
+    TextureHandle VulkanRenderDevice::ensure_default_sampled_texture(bool depth_comparison) {
+        TextureHandle& cached = depth_comparison ? default_sampled_depth_texture_ : default_sampled_texture_;
+        if (cached)
+            return cached;
 
         TextureDesc desc;
-        desc.width = 1;
-        desc.height = 1;
-        desc.mip_levels = 1;
-        desc.sample_count = 1;
-        desc.format = PixelFormat::RGBA8_UNorm;
+        desc.format = depth_comparison ? PixelFormat::D32F : PixelFormat::RGBA8_UNorm;
         desc.usage = TextureUsage::Sampled | TextureUsage::CopyDst;
 
-        default_sampled_texture_ = create_texture(desc);
-        const uint8_t white[] = {255, 255, 255, 255};
-        upload_texture(default_sampled_texture_, std::span<const uint8_t>(white, sizeof(white)));
-        return default_sampled_texture_;
+        const TextureHandle texture = create_texture(desc);
+        if (!texture)
+            return {};
+        if (depth_comparison) {
+            const float far_depth = 1.0f;
+            upload_texture(texture, {reinterpret_cast<const uint8_t*>(&far_depth), sizeof(far_depth)});
+        } else {
+            const uint8_t white[] = {255, 255, 255, 255};
+            upload_texture(texture, white);
+        }
+        cached = texture;
+        return cached;
     }
 
     // --- Capabilities ---
