@@ -540,39 +540,29 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         const size_t n = cached_draw_calls_.size();
         sort_keys_.resize(n);
 
-        // Determine sort direction from sort_mode
-        // sort_key format: [priority:16][shader_id:16][distance:32]
-        // This groups objects by shader to minimize state changes,
-        // while preserving priority ordering and distance-based sorting within groups.
-        // For near_to_far: lower distance = lower key
-        // For far_to_near: lower distance = higher key (invert distance bits)
-        bool invert_distance = (sort_mode == "far_to_near");
+        const bool far_to_near = sort_mode == "far_to_near";
 
         for (size_t i = 0; i < n; ++i) {
             const PhaseDrawCall& dc = cached_draw_calls_[i];
-
-            // Priority in upper 16 bits (offset to handle negative)
-            uint64_t priority_bits = static_cast<uint16_t>((dc.priority + 0x8000) & 0xFFFF);
-
-            // Shader ID in next 16 bits (from final shader after overrides)
-            uint64_t shader_bits = 0;
-            if (dc.final_shader.is_valid()) {
-                shader_bits = dc.final_shader.handle.index & 0xFFFF;
-            }
-
-            // Distance in lower 32 bits
             Vec3 pos = get_global_position(dc.entity);
             double dx = pos.x - camera_position.x;
             double dy = pos.y - camera_position.y;
             double dz = pos.z - camera_position.z;
             float dist2 = static_cast<float>(dx * dx + dy * dy + dz * dz);
+            const uint32_t distance_bits = float_to_sortable_uint(dist2);
+            const uint64_t priority = static_cast<uint32_t>(dc.priority);
 
-            uint32_t dist_bits = float_to_sortable_uint(dist2);
-            if (invert_distance) {
-                dist_bits = ~dist_bits; // Invert for far-to-near
+            if (far_to_near) {
+                // Sort all shaders back-to-front within each signed phase priority.
+                const uint64_t priority_bits = priority ^ 0x80000000u;
+                sort_keys_[i] = (priority_bits << 32) | ~distance_bits;
+                continue;
             }
 
-            sort_keys_[i] = (priority_bits << 48) | (shader_bits << 32) | dist_bits;
+            // Group by final shader within each priority to reduce state changes.
+            const uint64_t priority_bits = (priority + 0x8000u) & 0xFFFFu;
+            const uint64_t shader_bits = dc.final_shader.is_valid() ? dc.final_shader.handle.index & 0xFFFFu : 0;
+            sort_keys_[i] = (priority_bits << 48) | (shader_bits << 32) | distance_bits;
         }
     }
 

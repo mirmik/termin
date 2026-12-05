@@ -151,11 +151,13 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         return termin::TcMesh::from_interleaved(info);
     }
 
-    termin::TcMaterial make_material(const char* name, const termin::TcShader& shader, bool transparent = false) {
+    termin::TcMaterial
+    make_material(const char* name, const termin::TcShader& shader, bool transparent = false, int32_t priority = 0) {
         require(shader.is_valid(), "could not create fixture shader");
         auto material = termin::TcMaterial::create(name, name);
-        auto* phase = material.is_valid() ? material.add_phase(shader.handle, transparent ? "transparent" : "opaque", 0)
-                                          : nullptr;
+        auto* phase =
+            material.is_valid() ? material.add_phase(shader.handle, transparent ? "transparent" : "opaque", priority)
+                                : nullptr;
         require(phase != nullptr, "could not create fixture material phase");
         phase->state = transparent ? tc_render_state_transparent() : tc_render_state_opaque();
         phase->state.cull = 0;
@@ -229,6 +231,17 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         require(std::abs(transparent_behind[2] - right[2]) < 0.03f,
                 "opaque depth must occlude a transparent surface behind it");
         require(sky[2] > 0.1f && sky[2] > sky[0] + 0.05f, "uncovered output must retain the sky background");
+
+        const auto check_transparent_blend = [&](int y, bool red_last, const char* message) {
+            const auto pixel = read_pixel(device, output, width / 2, y);
+            std::printf("%s: sample y=%d, R=%.3f B=%.3f\n", pipeline, y, pixel[0], pixel[2]);
+            const float color_difference = red_last ? pixel[0] - pixel[2] : pixel[2] - pixel[0];
+            require(color_difference > 0.05f, message);
+        };
+        check_transparent_blend(5 * height / 16, true, "far blue must blend before near red");
+        check_transparent_blend(7 * height / 16, false, "far red must blend before near blue");
+        check_transparent_blend(9 * height / 16, true, "equal-distance draws must keep item order across shaders");
+        check_transparent_blend(11 * height / 16, true, "material priority must take precedence over distance");
     }
 
     void run(tgfx::GraphicsHost& host) {
@@ -263,6 +276,13 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
 [shader("fragment")]
 float4 fs_main() : SV_Target0 { return float4(0.02, 0.8, 0.02, 1.0); }
 )slang"));
+        const auto transparent_red_shader = make_shader("deferred-smoke-transparent-red-shader", R"slang(
+[shader("fragment")]
+float4 fs_main() : SV_Target0 { return float4(0.8, 0.02, 0.02, 0.5); }
+)slang");
+        const auto transparent_red = make_material("deferred-smoke-transparent-red", transparent_red_shader, true);
+        const auto transparent_priority_red =
+            make_material("deferred-smoke-transparent-priority-red", transparent_red_shader, true, 32768);
         const auto transparent = make_material("deferred-smoke-blue",
                                                make_shader("deferred-smoke-blue-shader", R"slang(
 [shader("fragment")]
@@ -286,6 +306,15 @@ float4 fs_main() : SV_Target0 { return float4(0.02, 0.02, 0.8, 0.5); }
         add_quad(scene, "Final color in front", mesh, final, 0.5, 0.0, 0.2);
         add_quad(scene, "Transparent in front", mesh, transparent, -0.5, -0.25, 0.1, 0.25);
         add_quad(scene, "Transparent behind", mesh, transparent, 0.5, -0.25, 0.4, 0.25);
+        // Reverse the distance order between the first two pairs so a fixed shader order fails one of them.
+        add_quad(scene, "Near red", mesh, transparent_red, 0.0, -0.375, 0.55, 0.2);
+        add_quad(scene, "Far blue", mesh, transparent, 0.0, -0.375, 0.3, 0.2);
+        add_quad(scene, "Near blue", mesh, transparent, 0.0, -0.125, 0.55, 0.2);
+        add_quad(scene, "Far red", mesh, transparent_red, 0.0, -0.125, 0.3, 0.2);
+        add_quad(scene, "Equal-distance blue", mesh, transparent, 0.0, 0.125, 0.4, 0.2);
+        add_quad(scene, "Equal-distance red", mesh, transparent_red, 0.0, 0.125, 0.4, 0.2);
+        add_quad(scene, "Priority blue", mesh, transparent, 0.0, 0.375, 0.55, 0.2);
+        add_quad(scene, "Priority red", mesh, transparent_priority_red, 0.0, 0.375, 0.3, 0.2);
 
         auto& device = host.device();
         tgfx::TextureDesc color_desc;
