@@ -1,6 +1,7 @@
 // render_pipeline.cpp - Lightweight handle wrapper for tc_pipeline
 #include "termin/render/render_pipeline.hpp"
 
+#include <memory>
 #include <stdexcept>
 #include <tcbase/tc_log.hpp>
 #include <trent/json.h>
@@ -38,30 +39,30 @@ namespace termin {
             tc::init_cpp_inspect_vtable();
             for (uint32_t index = 0; index < definition->pass_count; ++index) {
                 const tc_pipeline_template_pass_desc& desc = definition->passes[index];
-                tc_pass* pass = tc_pass_registry_create(desc.type_name);
+                std::unique_ptr<tc_pass, decltype(&tc_pass_delete_unowned)> pass(
+                    tc_pass_registry_create(desc.type_name), tc_pass_delete_unowned);
                 if (!pass) {
                     if (!tc_pass_registry_has("UnknownPass"))
                         register_builtin_render_pass_types();
-                    pass = tc_pass_registry_create("UnknownPass");
-                    auto* unknown = pass ? dynamic_cast<UnknownPass*>(CxxFramePass::from_tc(pass)) : nullptr;
+                    pass.reset(tc_pass_registry_create("UnknownPass"));
+                    auto* unknown = dynamic_cast<UnknownPass*>(CxxFramePass::from_tc(pass.get()));
                     if (!unknown) {
                         throw std::runtime_error(std::string("cannot instantiate pass type '") + desc.type_name + "'");
                     }
                     unknown->original_type = desc.type_name;
                 }
 
-                TcPassRef pass_ref(pass);
+                TcPassRef pass_ref(pass.get());
                 pass_ref.set_pass_name(desc.name);
                 if (desc.viewport_name)
                     pass_ref.set_viewport_name(desc.viewport_name);
                 if (desc.parameters && desc.parameters[0]) {
                     const nos::trent parameters = nos::json::parse(desc.parameters);
                     if (!parameters.is_dict()) {
-                        tc_pass_delete_unowned(pass);
                         throw std::runtime_error(std::string("parameters for pass '") + desc.name +
                                                  "' are not an object");
                     }
-                    if (auto* unknown = dynamic_cast<UnknownPass*>(CxxFramePass::from_tc(pass))) {
+                    if (auto* unknown = dynamic_cast<UnknownPass*>(CxxFramePass::from_tc(pass.get()))) {
                         tc_value_free(&unknown->original_data);
                         unknown->original_data = tc::trent_to_tc_value(parameters);
                     } else {
@@ -77,10 +78,10 @@ namespace termin {
                         }
                     }
                 }
-                if (!tc_pipeline_adopt_pass(handle_, pass, pass->deleter)) {
-                    tc_pass_delete_unowned(pass);
+                if (!tc_pipeline_adopt_pass(handle_, pass.get(), pass->deleter)) {
                     throw std::runtime_error(std::string("cannot adopt pass '") + desc.name + "'");
                 }
+                pass.release();
             }
 
             PipelineRenderCache& render_cache = cache();

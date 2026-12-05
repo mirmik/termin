@@ -15,6 +15,7 @@
 #include <termin/render/frame_graph_capture.hpp>
 #include <termin/render/scene_render_execution.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
+#include <termin/render/tc_pipeline_template.hpp>
 
 extern "C" {
 #include "core/tc_entity_pool.h"
@@ -35,6 +36,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <exception>
 #include <tcbase/profiler_scope.hpp>
 #include <tgfx2/render_context.hpp>
 
@@ -145,7 +147,14 @@ namespace termin {
         }
         const auto definition = tc_pipeline_template_find(name.c_str());
         if (tc_pipeline_template_is_valid(definition)) {
-            return tc_pipeline_create_from_template(definition);
+            try {
+                return RenderPipeline(TcPipelineTemplate(definition)).handle();
+            } catch (const std::exception& error) {
+                tc_log(TC_LOG_ERROR,
+                       "[RenderingManager] Failed to instantiate pipeline template '%s': %s",
+                       name.c_str(),
+                       error.what());
+            }
         }
         return TC_PIPELINE_HANDLE_INVALID;
     }

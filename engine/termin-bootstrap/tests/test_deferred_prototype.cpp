@@ -9,6 +9,7 @@
 #include <termin/render/mesh_renderer.hpp>
 #include <termin/render/scene_render_execution.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
+#include <termin/render/tc_pipeline_template.hpp>
 #include <termin/tc_scene.hpp>
 #include <tgfx/tgfx_shader_handle.hpp>
 #include <tgfx2/device_factory.hpp>
@@ -254,8 +255,22 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         std::ifstream asset(TERMIN_DEFERRED_PROTOTYPE_ASSET);
         require(asset.good(), "could not open DeferredPrototype.pipeline");
         const std::string source(std::istreambuf_iterator<char>{asset}, {});
-        Pipeline deferred(tc::compile_graph(source));
-        require(deferred && deferred->is_valid(), "could not compile DeferredPrototype");
+        const auto authored = termin::TcPipelineTemplate::declare("deferred-prototype-smoke-authored",
+                                                                  "DeferredPrototype");
+        Pipeline compiled(tc::compile_graph(source, authored));
+        require(compiled && compiled->is_valid(), "could not compile DeferredPrototype");
+        const size_t payload_size = tc_pipeline_template_serialize(authored.get(), nullptr, 0);
+        require(payload_size > 0, "could not size DeferredPrototype template payload");
+        std::vector<uint8_t> payload(payload_size);
+        require(tc_pipeline_template_serialize(authored.get(), payload.data(), payload.size()) == payload_size,
+                "could not serialize DeferredPrototype template");
+        compiled.reset();
+
+        const termin::TcPipelineTemplate packaged(tc_pipeline_template_deserialize(
+            "deferred-prototype-smoke-packaged", payload.data(), payload.size()));
+        require(packaged.is_valid(), "could not load packaged DeferredPrototype template");
+        Pipeline deferred(new termin::RenderPipeline(core.rendering_manager.create_pipeline(packaged.uuid())));
+        require(deferred->is_valid(), "could not instantiate packaged DeferredPrototype by UUID");
 
         const termin::StandardGBufferPass* gbuffer = nullptr;
         const termin::ColorPass* forward_opaque = nullptr;
@@ -267,7 +282,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                 candidate && candidate->final_color_only)
                 forward_opaque = candidate;
         }
-        require(gbuffer && forward_opaque, "compiled graph must contain G-buffer and filtered forward pass");
+        require(gbuffer && forward_opaque, "packaged graph must contain G-buffer and filtered forward pass");
 
         const auto mesh = make_quad();
         require(mesh.is_valid(), "could not create fixture mesh");

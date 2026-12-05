@@ -51,11 +51,11 @@ instance owns its live passes, cached frame graph and
 device-local `PipelineRenderCache`, and holds one strong reference to its
 canonical `tc_pipeline_template`.
 
-Create additional instances with `tc_pipeline_create_from_template()` or the
-`RenderPipeline(const TcPipelineTemplate&)` constructor. Instances sharing a
-template never share live passes, frame graphs, dirty state, FBOs, textures, or
-other device caches. Destroying an instance releases only its own execution
-state and its strong template reference.
+Create runnable instances with the `RenderPipeline(const TcPipelineTemplate&)`
+constructor. It uses `tc_pipeline_create_from_template()` to allocate an empty
+instance that retains the template, then restores its passes and render
+metadata. Each instance owns its live passes, frame graph, dirty state, and
+device caches. Destroying it releases those objects and its template reference.
 
 Raw C handles are weak, generation-checked identities. Owners retain the
 template with `tc_pipeline_template_retain()` and release it with

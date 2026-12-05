@@ -28,8 +28,8 @@ struct tc_pipeline {
 // Create a mutable runtime-only collection. It has no canonical template;
 // tc_pipeline_get_template() returns an invalid handle.
 TC_API tc_pipeline_handle tc_pipeline_create(const char* name);
-// Instantiate a mutable execution collection that strongly retains the
-// canonical immutable/versioned template for its complete lifetime.
+// Allocate an empty execution collection that retains the template. The
+// RenderPipeline template constructor populates its passes and render metadata.
 TC_API tc_pipeline_handle tc_pipeline_create_from_template(tc_pipeline_template_handle pipeline_template);
 TC_API void tc_pipeline_destroy(tc_pipeline_handle h);
 TC_API tc_pipeline* tc_pipeline_get_ptr(tc_pipeline_handle h);
