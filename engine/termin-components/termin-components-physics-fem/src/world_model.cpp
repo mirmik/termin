@@ -25,7 +25,7 @@ namespace termin {
 
     std::string_view FEMPhysicsWorldComponent::model_compilation_diagnostic() const noexcept {
         if (!initial_model_ && initial_model_diagnostic_.empty()) {
-            return "world description requires one floating articulation and no standalone joints";
+            return "world description requires one floating articulation";
         }
         return initial_model_diagnostic_;
     }
@@ -51,7 +51,7 @@ namespace termin {
     }
 
     void FEMPhysicsWorldComponent::capture_initial_model() {
-        if (articulations_.size() != 1 || !fixed_joints_.empty() || !revolute_joints_.empty()) {
+        if (articulations_.size() != 1) {
             return;
         }
         const auto& component = *articulations_.front();

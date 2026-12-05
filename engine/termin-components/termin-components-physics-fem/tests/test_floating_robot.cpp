@@ -316,6 +316,53 @@ TEST_CASE("FEM MuJoCo runs a floating robot with contacts and scene effort limit
     CHECK(module.runtime.unload_module(module.id));
 }
 
+TEST_CASE("FEM MuJoCo constrains world and body hinges alongside the floating robot") {
+    using namespace termin;
+    physics_fem::test::MujocoTestModule module;
+    register_test_component_types();
+    StandingRobotScene fixture = make_standing_robot_scene();
+    fixture.world->backend_id = "mujoco";
+
+    const Vec3 anchor{5., 0., 4.};
+    Entity first = fixture.scene.create_entity("First bob");
+    first.transform().set_local_position(anchor + Vec3::unit_x());
+    first.add_component(new FEMRigidBodyComponent());
+    Entity second = fixture.scene.create_entity("Second bob");
+    second.transform().set_local_position(anchor + 2. * Vec3::unit_x());
+    second.add_component(new FEMRigidBodyComponent());
+    Entity pivot = fixture.scene.create_entity("Pivot");
+    pivot.transform().set_local_position(anchor);
+    auto* fixed = new FEMFixedJointComponent();
+    fixed->body_entity_name = "First bob";
+    fixed->joint_axis_in_body = Vec3::unit_y();
+    pivot.add_component(fixed);
+    Entity link = fixture.scene.create_entity("Link");
+    auto* hinge = new FEMRevoluteJointComponent();
+    hinge->body_a_entity_name = "First bob";
+    hinge->body_b_entity_name = "Second bob";
+    hinge->joint_offset_in_body_a = {0.5, 0., 0.};
+    hinge->joint_axis_in_body_a = Vec3::unit_y();
+    link.add_component(hinge);
+
+    fixture.world->start();
+    REQUIRE(fixture.world->telemetry().initialized);
+    double max_gap = 0.;
+    double lowest = 4.;
+    for (int step = 0; step < 3000; ++step) {
+        fixture.world->fixed_update(.001F);
+        const Vec3 pin = first.transform().transform_point({-1., 0., 0.});
+        const Vec3 left = first.transform().transform_point({.5, 0., 0.});
+        const Vec3 right = second.transform().transform_point({-.5, 0., 0.});
+        max_gap = std::max({max_gap, (pin - anchor).norm(), (left - right).norm()});
+        lowest = std::min(lowest, second.transform().global_position().z);
+    }
+    CHECK(fixture.world->telemetry().successful_steps == 3000U);
+    CHECK_LT(max_gap, .025);
+    CHECK_LT(lowest, 2.5);
+    CHECK_LT(std::abs(second.transform().global_position().y), .01);
+    fixture.scene.destroy();
+}
+
 TEST_CASE("FEM MuJoCo drops independent crates onto the ground and the floating robot") {
     using namespace termin;
 

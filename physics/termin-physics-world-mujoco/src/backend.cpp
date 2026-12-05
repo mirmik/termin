@@ -201,6 +201,7 @@ namespace termin::physics_world_mujoco {
             ContactSettings settings_;
             ContactSummary contacts_;
             std::vector<RigidBody> bodies_;
+            std::vector<RevoluteJoint> hinges_;
             std::vector<Motor> motors_;
             std::vector<JointAddress> joints_;
             JointAddress base_{};
@@ -262,10 +263,41 @@ namespace termin::physics_world_mujoco {
             return id;
         }
 
-        bool MuJoCoWorld::add_revolute_joint(const RevoluteJoint&, std::string_view name) {
-            tc::Log::error("[MuJoCoWorld] standalone joint '%.*s' is unsupported",
-                           static_cast<int>(name.size()), name.data());
-            return false;
+        bool MuJoCoWorld::add_revolute_joint(const RevoluteJoint& joint, std::string_view name) {
+            if (model_ || joint.body_a.value >= bodies_.size() ||
+                (joint.body_b && joint.body_b.value >= bodies_.size()) || joint.body_a == joint.body_b ||
+                !joint.anchor_a.is_finite() || !joint.anchor_b.is_finite() ||
+                !joint.axis_a.is_finite() || !joint.axis_b.is_finite() ||
+                joint.axis_a.norm() < 1.e-10 || joint.axis_b.norm() < 1.e-10) {
+                tc::Log::error("[MuJoCoWorld] invalid revolute joint '%.*s'", static_cast<int>(name.size()), name.data());
+                return false;
+            }
+            hinges_.push_back(joint);
+            return true;
+        }
+
+        // Two coincident point pairs constrain translation and tilt while leaving rotation
+        // about their common line free. This works for closed chains and world anchors
+        // without changing the address or coordinate convention of a free body.
+        void add_hinge_sites(mjSpec& spec, mjsBody& body_a, mjsBody& body_b,
+                             const RevoluteJoint& joint, std::size_t index) {
+            for (int end = 0; end < 2; ++end) {
+                const double offset = end == 0 ? -0.5 : 0.5;
+                const std::string prefix = "hinge_" + std::to_string(index) + "_" + std::to_string(end);
+                const std::string a = prefix + "_a";
+                const std::string b = prefix + "_b";
+                mjsSite* sa = mjs_addSite(&body_a, nullptr);
+                mjsSite* sb = mjs_addSite(&body_b, nullptr);
+                mjs_setName(sa->element, a.c_str());
+                mjs_setName(sb->element, b.c_str());
+                store(sa->pos, joint.anchor_a + joint.axis_a.normalized() * offset);
+                store(sb->pos, joint.anchor_b + joint.axis_b.normalized() * offset);
+                mjsEquality* pin = mjs_addEquality(&spec, nullptr);
+                pin->type = mjEQ_CONNECT;
+                pin->objtype = mjOBJ_SITE;
+                mjs_setString(pin->name1, a.c_str());
+                mjs_setString(pin->name2, b.c_str());
+            }
         }
 
         ArticulationId MuJoCoWorld::add_articulation(robotics::Articulation3D& kinematics,
@@ -349,6 +381,12 @@ namespace termin::physics_world_mujoco {
                 }
                 independent_bodies.push_back(add_free_body(world, body.inertia, body.initial.pose,
                                                            body_joint_name(index).c_str()));
+            }
+
+            for (std::size_t i = 0; i < hinges_.size(); ++i) {
+                const auto& joint = hinges_[i];
+                auto* second = joint.body_b ? independent_bodies[joint.body_b.value] : world;
+                add_hinge_sites(*spec, *independent_bodies[joint.body_a.value], *second, joint, i);
             }
 
             for (const auto& collider : description->colliders) {

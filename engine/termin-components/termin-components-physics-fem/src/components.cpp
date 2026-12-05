@@ -904,7 +904,6 @@ namespace termin {
             }
         }
         capture_initial_model();
-        capture_initial_model();
         if (!backend_->finalize(initial_model_ ? &*initial_model_ : nullptr, model_compilation_diagnostic())) {
             invalidate_simulation();
             return false;
