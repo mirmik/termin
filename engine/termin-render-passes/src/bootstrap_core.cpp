@@ -6,6 +6,7 @@
 #include <termin/render/resolve_pass.hpp>
 #include <termin/render/shadow_pass.hpp>
 #include <termin/render/skybox_pass.hpp>
+#include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 #include <termin/render/tonemap_pass.hpp>
 #include <termin/render/ui_widget_pass.hpp>
@@ -25,6 +26,7 @@ namespace termin {
         ResolvePass::register_type();
         ShadowPass::register_type();
         SkyBoxPass::register_type();
+        StandardDeferredLightingPass::register_type();
         StandardGBufferPass::register_type();
         TonemapPass::register_type();
         UIWidgetPass::register_type();

@@ -674,6 +674,17 @@
       }
     },
     {
+      "uuid": "termin-engine-standard-deferred-lighting",
+      "name": "StandardDeferredLightingFS",
+      "language": "slang",
+      "stages": {
+        "fragment": {
+          "path": "termin-engine-standard-deferred-lighting.frag.slang",
+          "entry": "fs_main"
+        }
+      }
+    },
+    {
       "uuid": "termin-engine-frame-graph-presenter",
       "name": "FrameGraphPresenterFS",
       "language": "slang",
