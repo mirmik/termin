@@ -55,7 +55,7 @@ from termin.project_build.runtime_package.package_files import (
 )
 from termin.project_build.runtime_package.pipelines import (
     CompiledPipelineExport as _CompiledPipelineExport,
-    canonicalize_builtin_pipeline_refs,
+    resolve_named_pipeline_refs,
     write_pipelines as _write_pipelines,
 )
 from termin.project_build.runtime_package.scene_refs import (
@@ -143,7 +143,7 @@ def export_runtime_package(
     for identity, source_path in scene_paths.items():
         scene_data = _read_scene_data(source_path)
         repair_glb_animation_player_clip_refs(scene_data)
-        canonicalize_builtin_pipeline_refs(scene_data)
+        resolve_named_pipeline_refs(project_root_path, scene_data, diagnostics)
         scene_documents[identity] = scene_data
         scene_refs = _collect_runtime_refs(
             scene_data,

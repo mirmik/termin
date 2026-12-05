@@ -11,7 +11,9 @@ installed resource root and `termin.stdlib.sync_stdlib()` to deploy resources
 into a project. Other packages should not derive this path from the root
 `termin` namespace package.
 
-`pipelines/DeferredPrototype.pipeline` is available as `DeferredPrototype` in
-the render target's pipeline selector. It combines single-sample deferred
-lighting with forward opaque and transparent passes that share the G-buffer
-depth.
+`pipelines/DeferredPrototype.pipeline` is synchronized with its UUID sidecar
+into the project's stdlib directory. The editor and source player discover it
+through the pipeline asset loader. Package export uses the project copy when
+present and can read the SDK stdlib source when building a clean checkout.
+The graph combines single-sample deferred lighting with forward opaque and
+transparent passes that share the G-buffer depth.

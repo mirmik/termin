@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
@@ -142,29 +141,6 @@ def register_triangle_pipeline(rm: DefaultAssetsResourceApiMixin) -> None:
     rm.register_pipeline("Triangle", pipeline, uuid=BUILTIN_UUIDS.get("TrianglePipeline"))
 
 
-def deferred_prototype_pipeline_path() -> Path:
-    """Return the authored graph used by the built-in deferred prototype."""
-    from termin.stdlib import stdlib_root
-
-    return stdlib_root() / "pipelines" / "DeferredPrototype.pipeline"
-
-
-def register_deferred_prototype_pipeline(rm: DefaultAssetsResourceApiMixin) -> None:
-    """Make the built-in prototype available through the pipeline registry."""
-    name = "DeferredPrototype"
-    if rm.get_pipeline_asset(name) is not None:
-        return
-
-    path = deferred_prototype_pipeline_path()
-    asset = rm.get_or_create_runtime_asset(
-        "pipeline",
-        name=name,
-        source_path=str(path),
-        uuid=BUILTIN_UUIDS["DeferredPrototypePipeline"],
-    )
-    asset.bind_resource_manager(rm)
-
-
 def register_all_builtins(rm: DefaultAssetsResourceApiMixin) -> None:
     """Register all built-in resources."""
     register_builtin_shaders(rm)
@@ -173,7 +149,6 @@ def register_all_builtins(rm: DefaultAssetsResourceApiMixin) -> None:
     register_builtin_meshes(rm)
     register_default_pipeline(rm)
     register_triangle_pipeline(rm)
-    register_deferred_prototype_pipeline(rm)
 
 
 __all__ = [
@@ -183,6 +158,5 @@ __all__ = [
     "register_builtin_shaders",
     "register_builtin_textures",
     "register_default_pipeline",
-    "register_deferred_prototype_pipeline",
     "register_triangle_pipeline",
 ]

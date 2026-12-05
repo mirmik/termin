@@ -1,6 +1,6 @@
 # Deferred Prototype Showcase
 
-The scene uses the built-in `DeferredPrototype` pipeline on `Main Target`.
+The scene uses the stdlib `DeferredPrototype` pipeline on `Main Target`.
 The orange cube on the left uses `CookTorrancePBR` and is lit through the
 G-buffer. The cyan cube on the right uses `BlinnPhong` and is drawn by
 `Forward Opaque`.

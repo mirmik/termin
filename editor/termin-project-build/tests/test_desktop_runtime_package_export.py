@@ -299,8 +299,13 @@ def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
 
 
 @full_runtime_package_exporter
-def test_export_builtin_deferred_prototype_routes_and_packages_shaders(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stdlib_synced", [False, True])
+def test_export_stdlib_deferred_prototype_routes_and_packages_shaders(
+    tmp_path: Path, stdlib_synced: bool,
+) -> None:
     from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
+    from termin.project_build.runtime_package.pipelines import find_pipeline_source
+    from termin.stdlib import stdlib_root, sync_stdlib
 
     source_scene = Path(__file__).resolve().parents[3] / "tests/fixtures/android-project-build-smoke/Main.scene"
     scene_doc = json.loads(source_scene.read_text(encoding="utf-8"))
@@ -321,6 +326,13 @@ def test_export_builtin_deferred_prototype_routes_and_packages_shaders(tmp_path:
     project = tmp_path / "DeferredExport"
     project.mkdir()
     _write_json(project / "Main.scene", scene_doc)
+    pipeline_uuid = "00000000-0000-0000-0004-000000000003"
+    if stdlib_synced:
+        sync_stdlib(project)
+    asset_root = project / "stdlib" if stdlib_synced else stdlib_root()
+    assert find_pipeline_source(project, pipeline_uuid, "DeferredPrototype", []) == (
+        asset_root / "pipelines/DeferredPrototype.pipeline"
+    )
 
     result = export_runtime_package(
         project_root=project,
@@ -331,7 +343,6 @@ def test_export_builtin_deferred_prototype_routes_and_packages_shaders(tmp_path:
     )
     assert not [diagnostic for diagnostic in result.diagnostics if diagnostic.level == "error"]
     manifest = json.loads(result.manifest_path.read_text(encoding="utf-8"))
-    pipeline_uuid = BUILTIN_UUIDS["DeferredPrototypePipeline"]
     template = next(resource for resource in manifest["resources"] if resource["uuid"] == pipeline_uuid)
     assert template["type"] == "pipeline"
     assert (result.package_dir / template["path"]).is_file()
@@ -356,6 +367,24 @@ def test_export_builtin_deferred_prototype_routes_and_packages_shaders(tmp_path:
         for shader in manifest["builtin_shader_contract"]["shaders"]
     )
     assert not [diagnostic for diagnostic in validate_runtime_package(result.package_dir) if diagnostic.level == "error"]
+
+
+@full_runtime_package_exporter
+def test_export_rejects_collision_with_stdlib_pipeline(tmp_path: Path) -> None:
+    from termin.project_build.runtime_package.pipelines import find_pipeline_source
+    from termin.stdlib import sync_stdlib
+
+    sync_stdlib(tmp_path)
+    pipeline_uuid = "00000000-0000-0000-0004-000000000003"
+    relative_path = "Assets/Custom.pipeline"
+    _write_json(tmp_path / relative_path, {"uuid": pipeline_uuid})
+    diagnostics = []
+    assert find_pipeline_source(tmp_path, pipeline_uuid, "DeferredPrototype", diagnostics) is None
+    assert len(diagnostics) == 1
+    assert diagnostics[0].level == "error"
+    assert diagnostics[0].path == relative_path
+    assert "stdlib/pipelines/DeferredPrototype.pipeline" in diagnostics[0].message
+    assert pipeline_uuid in diagnostics[0].message
 
 
 @full_runtime_package_exporter

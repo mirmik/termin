@@ -591,6 +591,54 @@ def test_project_file_watcher_initial_scan_registers_plugin_assets(tmp_path: Pat
     }
 
 
+def test_project_file_watcher_registers_stdlib_pipeline_and_reports_user_collision(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    from termin.default_assets.render.pipeline_plugin import PipelineImportPlugin
+    from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.stdlib import sync_stdlib
+
+    sync_stdlib(tmp_path)
+    source = tmp_path / "stdlib/pipelines/DeferredPrototype.pipeline"
+    sidecar = source.with_suffix(".pipeline.meta")
+    assert source.is_file()
+    assert sidecar.is_file()
+
+    errors = []
+    monkeypatch.setattr(watcher_module.log, "error", errors.append)
+    _set_project_settings(monkeypatch, ProjectSettings())
+
+    manager = DefaultResourceManager()
+    watcher = ProjectFileWatcher()
+    preloader = PluginPreLoader(PipelineImportPlugin(), manager)
+    watcher.register_processor(preloader)
+    try:
+        manager.register_builtin_pipelines()
+        assert manager.get_pipeline_asset("DeferredPrototype") is None
+        watcher._project_path = str(tmp_path)
+        watcher._scan_directory(str(tmp_path))
+
+        pipeline = manager.get_pipeline_asset("DeferredPrototype")
+        assert pipeline is not None
+        assert pipeline.source_path == source
+        assert str(sidecar) in watcher.watched_files
+        assert preloader.get_tracked_files() == {str(source): {pipeline.uuid}}
+        assert not errors
+
+        collision = tmp_path / "Assets/DeferredPrototype.pipeline"
+        collision.parent.mkdir()
+        collision.write_bytes(source.read_bytes())
+        watcher.rescan()
+
+        collisions = [message for message in errors if "UUID collision" in message]
+        assert len(collisions) == 1
+        assert str(collision) in collisions[0]
+        assert preloader.get_tracked_files() == {str(source): {pipeline.uuid}}
+        assert manager.get_pipeline_asset("DeferredPrototype") is pipeline
+    finally:
+        manager.clear_runtime_state()
+
+
 def test_project_file_watcher_initial_scan_persists_missing_asset_identity(
     tmp_path: Path,
 ) -> None:

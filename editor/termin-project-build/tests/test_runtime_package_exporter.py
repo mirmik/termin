@@ -819,7 +819,7 @@ def test_builtin_pipeline_names_include_future_builtin_without_uuid() -> None:
             "render_mount": {
                 "render_target_configs": [
                     {"pipeline_name": "Default"},
-                    {"pipeline_name": "DeferredPrototype"},
+                    {"pipeline_name": "FutureBuiltin"},
                     {
                         "pipeline_name": "Authored",
                         "pipeline_uuid": "authored-pipeline-uuid",
@@ -829,7 +829,7 @@ def test_builtin_pipeline_names_include_future_builtin_without_uuid() -> None:
         }
     }
 
-    assert _builtin_pipeline_names(scene) == {"Default", "DeferredPrototype"}
+    assert _builtin_pipeline_names(scene) == {"Default", "FutureBuiltin"}
 
 
 def test_surface_producer_shader_is_metadata_only(tmp_path: Path) -> None:

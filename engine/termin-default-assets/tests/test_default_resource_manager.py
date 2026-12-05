@@ -306,19 +306,26 @@ def test_builtin_pipeline_registration_is_idempotent_without_cached_instance() -
         assert tc_pipeline_registry_count() == baseline
 
 
-def test_deferred_prototype_builtin_round_trips_routing_and_shared_depth() -> None:
+def test_deferred_prototype_stdlib_round_trips_routing_and_shared_depth(tmp_path) -> None:
     from termin.bootstrap import bootstrap_player, shutdown_player
-    from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
+    from termin.default_assets.render.pipeline_plugin import PipelineImportPlugin
+    from termin.stdlib import sync_stdlib
 
     bootstrap_player()
     manager = DefaultResourceManager()
     try:
         manager.register_builtin_pipelines()
+        assert manager.get_pipeline_asset("DeferredPrototype") is None
+        sync_stdlib(tmp_path)
+        path = tmp_path / "stdlib/pipelines/DeferredPrototype.pipeline"
+        result = PipelineImportPlugin().preload(str(path))
+        assert result is not None
+        assert manager.register_file(result) is not None
         deferred = manager.get_pipeline_asset("DeferredPrototype")
         assert deferred is not None
         assert "DeferredPrototype" in manager.list_pipeline_names()
         assert deferred.source_format == "graph"
-        assert deferred.uuid == BUILTIN_UUIDS["DeferredPrototypePipeline"]
+        assert deferred.uuid == "00000000-0000-0000-0004-000000000003"
         deferred_pipeline = manager.get_pipeline_by_uuid(deferred.uuid)
         assert deferred_pipeline is not None
         try:

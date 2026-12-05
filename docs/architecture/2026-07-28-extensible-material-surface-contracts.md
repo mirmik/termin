@@ -530,7 +530,7 @@ accepts the producer.
 
 ## Prototype pipeline beside `Default`
 
-The separate built-in `DeferredPrototype` asset uses this pass order.
+The stdlib `DeferredPrototype` pipeline asset uses this pass order.
 
 ```text
 ShadowPass

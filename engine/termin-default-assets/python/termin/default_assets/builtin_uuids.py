@@ -12,7 +12,6 @@ BUILTIN_UUIDS = {
     # Pipelines
     "DefaultPipeline": "00000000-0000-0000-0004-000000000001",
     "TrianglePipeline": "00000000-0000-0000-0004-000000000002",
-    "DeferredPrototypePipeline": "00000000-0000-0000-0004-000000000003",
 }
 
 __all__ = ["BUILTIN_UUIDS"]

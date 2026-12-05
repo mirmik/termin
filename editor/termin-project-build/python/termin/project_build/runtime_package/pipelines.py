@@ -7,21 +7,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import (
     append_project_file_diagnostic,
     project_relative_path,
 )
+from termin.stdlib import stdlib_root
 
 
 PIPELINE_TEMPLATE_SUFFIX = ".pipeline-template"
-DEFERRED_PROTOTYPE_NAME = "DeferredPrototype"
 
 
-def canonicalize_builtin_pipeline_refs(scene_data: dict[str, Any]) -> None:
-    # Named built-ins with authored templates need a strong template reference
-    # in the package, whose native player resolves the compiled asset by UUID.
+def resolve_named_pipeline_refs(
+    project_root: Path,
+    scene_data: dict[str, Any],
+    diagnostics: list[RuntimePackageExportDiagnostic],
+) -> None:
+    """Resolve name-only render targets to authored assets before packaging."""
+    from termin.default_assets.render.pipeline_plugin import PipelineImportPlugin
+
     scene = scene_data.get("scene", scene_data)
     if not isinstance(scene, dict):
         return
@@ -34,13 +38,28 @@ def canonicalize_builtin_pipeline_refs(scene_data: dict[str, Any]) -> None:
     targets = mount.get("render_target_configs")
     if not isinstance(targets, list):
         return
+    preloader = PipelineImportPlugin()
     for target in targets:
-        if (
-            isinstance(target, dict)
-            and target.get("pipeline_name") == DEFERRED_PROTOTYPE_NAME
-            and not target.get("pipeline_uuid")
-        ):
-            target["pipeline_uuid"] = BUILTIN_UUIDS["DeferredPrototypePipeline"]
+        if not isinstance(target, dict) or target.get("pipeline_uuid"):
+            continue
+        name = target.get("pipeline_name")
+        # RenderingManager creates these aliases directly.
+        if not isinstance(name, str) or name in {"", "Default", "(Default)"}:
+            continue
+        source = find_pipeline_source(project_root, "", name, diagnostics)
+        if source is None:
+            continue
+        result = preloader.preload(str(source))
+        if result is None or not result.uuid:
+            append_project_file_diagnostic(
+                diagnostics,
+                project_root,
+                _project_pipeline_path(project_root, source),
+                f"Runtime exporter could not resolve the UUID of pipeline '{name}'",
+                level="error",
+            )
+            continue
+        target["pipeline_uuid"] = result.uuid
 
 
 @dataclass(frozen=True)
@@ -74,11 +93,6 @@ def write_pipelines(
 
     for uuid_value, name in sorted(pipelines.items()):
         source = find_pipeline_source(project_root, uuid_value, name, diagnostics)
-        if source is None and uuid_value == BUILTIN_UUIDS["DeferredPrototypePipeline"]:
-            from termin.default_assets.builtin_resources import deferred_prototype_pipeline_path
-
-            name = DEFERRED_PROTOTYPE_NAME
-            source = deferred_prototype_pipeline_path()
         if source is None or not source.is_file():
             diagnostics.append(
                 RuntimePackageExportDiagnostic(
@@ -117,7 +131,7 @@ def write_pipelines(
             diagnostics.append(
                 RuntimePackageExportDiagnostic(
                     level="error",
-                    path=project_relative_path(project_root, source),
+                    path=project_relative_path(project_root, _project_pipeline_path(project_root, source)),
                     message=f"Runtime exporter failed to compile pipeline asset: {exc}",
                 )
             )
@@ -185,60 +199,90 @@ def find_pipeline_source(
     name: str,
     diagnostics: list[RuntimePackageExportDiagnostic],
 ) -> Path | None:
-    pipeline_paths = list(iter_project_pipeline_paths(project_root))
+    pipeline_paths = list(_iter_pipeline_sources(project_root))
 
     if uuid_value:
-        for path in pipeline_paths:
-            meta_path = path.with_suffix(path.suffix + ".meta")
-            if meta_path.exists():
-                try:
-                    with open(meta_path, "r", encoding="utf-8") as f:
-                        meta = json.load(f)
-                    if isinstance(meta, dict) and meta.get("uuid") == uuid_value:
-                        return path
-                    if not isinstance(meta, dict):
-                        append_project_file_diagnostic(
-                            diagnostics,
-                            project_root,
-                            meta_path,
-                            "Runtime exporter skipped pipeline metadata because JSON root is not an object",
-                        )
-                except Exception as exc:
-                    append_project_file_diagnostic(
-                        diagnostics,
-                        project_root,
-                        meta_path,
-                        f"Runtime exporter failed to inspect pipeline metadata: {exc}",
-                    )
-
-        for path in pipeline_paths:
-            try:
-                with open(path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if isinstance(data, dict) and data.get("uuid") == uuid_value:
-                    return path
-                if not isinstance(data, dict):
-                    append_project_file_diagnostic(
-                        diagnostics,
-                        project_root,
-                        path,
-                        "Runtime exporter skipped pipeline asset during source lookup because JSON root is not an object",
-                    )
-            except Exception as exc:
-                append_project_file_diagnostic(
-                    diagnostics,
-                    project_root,
-                    path,
-                    f"Runtime exporter failed to inspect pipeline asset during source lookup: {exc}",
-                )
+        matches = [
+            path for path in pipeline_paths
+            if _read_pipeline_uuid(project_root, path, diagnostics) == uuid_value
+        ]
+        if matches:
+            return _unique_source(project_root, matches, f"UUID '{uuid_value}'", diagnostics)
 
     if name:
         expected = f"{name}.pipeline"
-        for path in pipeline_paths:
-            if path.name == expected:
-                return path
+        matches = [path for path in pipeline_paths if path.name == expected]
+        if matches:
+            return _unique_source(project_root, matches, f"name '{name}'", diagnostics)
 
     return None
+
+
+def _read_pipeline_uuid(
+    project_root: Path,
+    source: Path,
+    diagnostics: list[RuntimePackageExportDiagnostic],
+) -> str | None:
+    for path, kind in (
+        (source.with_suffix(source.suffix + ".meta"), "pipeline metadata"),
+        (source, "pipeline asset"),
+    ):
+        if not path.is_file():
+            continue
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("JSON root is not an object")
+        except (OSError, ValueError) as exc:
+            append_project_file_diagnostic(
+                diagnostics,
+                project_root,
+                _project_pipeline_path(project_root, path),
+                f"Runtime exporter failed to inspect {kind}: {exc}",
+            )
+            continue
+        uuid_value = data.get("uuid")
+        if isinstance(uuid_value, str) and uuid_value:
+            return uuid_value
+    return None
+
+
+def _unique_source(
+    project_root: Path,
+    matches: list[Path],
+    identity: str,
+    diagnostics: list[RuntimePackageExportDiagnostic],
+) -> Path | None:
+    if len(matches) == 1:
+        return matches[0]
+    paths = [
+        project_relative_path(project_root, _project_pipeline_path(project_root, path))
+        for path in matches
+    ]
+    diagnostics.append(RuntimePackageExportDiagnostic(
+        level="error",
+        path=paths[0],
+        message=f"Duplicate pipeline {identity}: {', '.join(paths)}",
+    ))
+    return None
+
+
+def _project_pipeline_path(project_root: Path, source: Path) -> Path:
+    """Use the synchronized asset path in diagnostics for an SDK source."""
+    if source.is_relative_to(project_root):
+        return source
+    return project_root / "stdlib" / source.relative_to(stdlib_root())
+
+
+def _iter_pipeline_sources(project_root: Path):
+    project_paths = set(iter_project_pipeline_paths(project_root))
+    yield from sorted(project_paths)
+
+    standard_library = stdlib_root()
+    for source in sorted((standard_library / "pipelines").rglob("*.pipeline")):
+        synchronized = project_root / "stdlib" / source.relative_to(standard_library)
+        if synchronized not in project_paths:
+            yield source
 
 
 def iter_project_pipeline_paths(project_root: Path):
