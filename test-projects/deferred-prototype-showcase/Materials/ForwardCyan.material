@@ -1,0 +1,7 @@
+{
+  "uuid": "b6611486-49fe-590c-a2d5-10d58f6c1590",
+  "shader": "BlinnPhong",
+  "uniforms": {
+    "u_diffuse_color": [0.08, 0.68, 0.87, 1.0]
+  }
+}

@@ -1,0 +1,14 @@
+{
+  "application": {
+    "id": "org.termin.testprojects.deferredprototype",
+    "label": "Deferred Prototype Showcase",
+    "version_code": 1,
+    "version_name": "1.0"
+  },
+  "player_window": {
+    "width": 800,
+    "height": 500,
+    "fullscreen": false,
+    "vsync": true
+  }
+}
