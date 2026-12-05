@@ -7,8 +7,8 @@
         "uuid": "525726b7-344e-5286-aeab-5de734640a52",
         "name": "Deferred Cube",
         "pose": {
-          "position": [-0.75, 0.0, 0.0],
-          "rotation": [0.0, 0.0, 0.0, 1.0]
+          "position": [-0.92, -0.21, 0.0],
+          "rotation": [0.0, 0.0, -0.10452846, 0.9945219]
         },
         "components": [
           {
@@ -33,7 +33,7 @@
                 "type": "uuid",
                 "kind": "tc_material"
               },
-              "cast_shadow": false
+              "cast_shadow": true
             }
           }
         ]
@@ -42,8 +42,8 @@
         "uuid": "eb964249-07be-5073-850d-1351fd282ef9",
         "name": "Forward Cube",
         "pose": {
-          "position": [0.75, 0.0, 0.0],
-          "rotation": [0.0, 0.0, 0.0, 1.0]
+          "position": [0.92, 0.12, 0.0],
+          "rotation": [0.0, 0.0, 0.08715574, 0.9961947]
         },
         "components": [
           {
@@ -68,6 +68,42 @@
                 "type": "uuid",
                 "kind": "tc_material"
               },
+              "cast_shadow": true
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "68981144-d1e9-548b-9362-1c71a8777d2f",
+        "name": "Shadow Stage",
+        "pose": {
+          "position": [0.18, 0.21, -0.625],
+          "rotation": [0.0, 0.0, 0.0, 1.0]
+        },
+        "scale": [4.5, 3.6, 0.25],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "enabled": true,
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "27ec403c-cec4-56bc-9fd8-be82292d2072",
+                "name": "ShadowStage",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
               "cast_shadow": false
             }
           }
@@ -77,16 +113,40 @@
         "uuid": "3a742402-6a1a-5d4c-9e4f-4e8adcd95542",
         "name": "Key Light",
         "pose": {
-          "position": [2.0, -2.0, 4.0],
-          "rotation": [-0.1098, -0.4342, 0.854, 0.2647]
+          "position": [-3.0, -2.25, 4.0],
+          "rotation": [-0.35647258, 0.17823629, -0.41016073, 0.82032146]
         },
         "components": [
           {
             "type": "LightComponent",
             "data": {
               "light_type": "directional",
-              "color": [1.0, 1.0, 1.0],
-              "intensity": 1.0,
+              "color": [1.0, 0.9, 0.8],
+              "intensity": 2.2,
+              "shadows_enabled": true,
+              "shadows_bias": 0.001,
+              "shadows_normal_bias": 0.02,
+              "shadows_map_resolution": 1024,
+              "cascade_count": 1,
+              "max_distance": 14.0
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "581934fa-f1b1-5470-a314-0b0066cc4b6f",
+        "name": "Cool Fill",
+        "pose": {
+          "position": [2.2, -2.05, 2.2],
+          "rotation": [0.0, 0.0, 0.0, 1.0]
+        },
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "light_type": "point",
+              "color": [0.42, 0.62, 1.0],
+              "intensity": 1.7,
               "shadows_enabled": false
             }
           }
@@ -96,16 +156,16 @@
         "uuid": "6f35d542-9349-514c-8502-3b73fc71c444",
         "name": "Main Camera",
         "pose": {
-          "position": [0.0, -4.0, 1.5],
-          "rotation": [-0.122183, 0.0, 0.0, 0.992508]
+          "position": [0.0, -5.7, 3.55],
+          "rotation": [-0.2839193, 0.0, 0.0, 0.95884818]
         },
         "components": [
           {
             "type": "CameraComponent",
             "data": {
               "near_clip": 0.1,
-              "far_clip": 100.0,
-              "fov_y_degrees": 55.0
+              "far_clip": 30.0,
+              "fov_y_degrees": 43.0
             }
           }
         ]
@@ -133,7 +193,7 @@
             "dynamic_resolution": true,
             "color_format": "rgba8",
             "depth_format": "depth24",
-            "clear_color": [0.02, 0.03, 0.07, 1.0],
+            "clear_color": [0.29, 0.36, 0.44, 1.0],
             "clear_depth": 1.0,
             "pipeline_name": "DeferredPrototype",
             "layer_mask": 4294967295,
@@ -142,10 +202,10 @@
         ]
       },
       "render_state": {
-        "background_color": [0.02, 0.03, 0.07, 1.0],
+        "background_color": [0.29, 0.36, 0.44, 1.0],
         "lighting": {
-          "ambient_color": [1.0, 1.0, 1.0],
-          "ambient_intensity": 0.4,
+          "ambient_color": [0.80, 0.90, 1.0],
+          "ambient_intensity": 0.22,
           "shadow_settings": {
             "method": 1,
             "softness": 1.0,
@@ -153,8 +213,12 @@
           }
         },
         "skybox": {
-          "type": 0,
-          "color": [0.02, 0.03, 0.07]
+          "type": 1,
+          "top_color": [0.20, 0.31, 0.47],
+          "horizon_color": [0.56, 0.67, 0.76],
+          "bottom_color": [0.29, 0.36, 0.44],
+          "top_exponent": 0.8,
+          "bottom_exponent": 0.65
         }
       }
     }

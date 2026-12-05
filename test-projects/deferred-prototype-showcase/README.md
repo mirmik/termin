@@ -5,6 +5,10 @@ The orange cube on the left uses `CookTorrancePBR` and is lit through the
 G-buffer. The cyan cube on the right uses `BlinnPhong` and is drawn by
 `Forward Opaque`.
 
+A warm directional light casts both cubes' shadows onto the matte PBR stage.
+A cool point light and scene ambient light fill the shadows. The skybox is a
+blue-gray gradient.
+
 ## Open in the editor
 
 Run from the repository root with an SDK built from this checkout.
@@ -14,8 +18,8 @@ Run from the repository root with an SDK built from this checkout.
   test-projects/deferred-prototype-showcase/DeferredPrototypeShowcase.terminproj
 ```
 
-In the framegraph debugger, `gbuffer_base_ao` contains the orange cube. The
-final scene color contains both cubes.
+In the framegraph debugger, `gbuffer_base_ao` contains the orange cube and
+stage. The final scene color contains both cubes and their shadows.
 
 ## Build and run the Linux desktop bundle
 
