@@ -662,6 +662,7 @@ namespace termin {
                                       nb::arg("include_scene_entities") = true)
                                   .def_rw("input_res", &UIWidgetPass::input_res)
                                   .def_rw("output_res", &UIWidgetPass::output_res)
+                                  .def_rw("font_path", &UIWidgetPass::font_path)
                                   .def_rw("include_scene_entities", &UIWidgetPass::include_scene_entities)
                                   .def_rw("include_internal_entities", &UIWidgetPass::include_internal_entities)
                                   .def("compute_reads", &UIWidgetPass::compute_reads)

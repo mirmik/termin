@@ -15,6 +15,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <tcbase/tc_log.h>
 #include <type_traits>
 #include <unordered_map>
@@ -52,6 +53,10 @@ namespace tc {
         void* user_context = nullptr;
     };
 
+    inline constexpr double default_inspect_step(std::string_view kind) {
+        return kind == "int" || kind == "uint32" || kind == "slider_int" ? 1.0 : 0.01;
+    }
+
     struct InspectFieldSpec {
         const char* type_name = "";
         const char* path = "";
@@ -59,7 +64,7 @@ namespace tc {
         const char* kind = "";
         double min = -1e9;
         double max = 1e9;
-        double step = 0.01;
+        double step = default_inspect_step(kind ? kind : "");
         bool is_serializable = true;
         bool is_inspectable = true;
     };
@@ -107,10 +112,19 @@ namespace tc {
                                                const char* path,
                                                const char* label,
                                                const char* kind,
-                                               double min = -1e9,
-                                               double max = 1e9,
-                                               double step = 0.01) {
+                                               double min,
+                                               double max,
+                                               double step) {
         return {type_name, path, label, kind, min, max, step};
+    }
+
+    inline InspectFieldSpec inspect_field_spec(const char* type_name,
+                                               const char* path,
+                                               const char* label,
+                                               const char* kind,
+                                               double min = -1e9,
+                                               double max = 1e9) {
+        return {type_name, path, label, kind, min, max};
     }
 
     inline InspectFieldSpec inspect_accessor_field_spec(const char* type_name,
@@ -892,7 +906,7 @@ namespace tc {
 #define INSPECT_FIELD_RANGE(cls, field, label, kind, min_val, max_val)                                                 \
     static void _register_inspect_##field(::tc::InspectFacetBuilder& builder) {                                        \
         (void)::tc::stage_inspect_field<cls, decltype(cls::field)>(                                                    \
-            builder, &cls::field, ::tc::InspectFieldSpec{#cls, #field, label, kind, min_val, max_val, 0.01});          \
+            builder, &cls::field, ::tc::InspectFieldSpec{#cls, #field, label, kind, min_val, max_val});                \
     }
 
 #define INSPECT_FIELD_NAMED(cls, field, path, label, kind, ...)                                                        \

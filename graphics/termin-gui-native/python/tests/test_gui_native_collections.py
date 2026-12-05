@@ -495,7 +495,7 @@ def test_native_menu_and_menu_bar_overlay_shortcut_contracts():
     assert bar_activations[2][2:] == ("grow-brush", False)
 
 
-def test_native_dialog_message_box_and_input_dialog_contracts():
+def test_native_dialog_message_box_and_input_dialog_contracts(capfd):
     document = tc_ui_document_create()
     dialog = document.create_dialog("Confirm")
     dialog.actions = [
@@ -512,6 +512,8 @@ def test_native_dialog_message_box_and_input_dialog_contracts():
     assert document.dispatch_key_event(escape) == EventResult.Handled
     assert results == [("cancel", DialogDismissReason.Escape)]
     assert not dialog.open
+    assert document.destroy_widget_recursive(dialog.handle)
+    assert "stale widget handle" not in capfd.readouterr().err
 
     progress_dialog = document.create_dialog("Loading")
     progress_dialog.actions = []

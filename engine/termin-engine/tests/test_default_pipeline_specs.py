@@ -85,7 +85,11 @@ def test_builtin_default_pipeline_uses_native_ui_widget_pass_projection(renderin
         if frame_pass.type_name == "UIWidgetPass"
     )
 
-    assert isinstance(widget_pass.to_python(), UIWidgetPass)
+    projection = widget_pass.to_python()
+    assert isinstance(projection, UIWidgetPass)
+    assert projection.font_path == ""
+    projection.font_path = "fonts/menu.ttf"
+    assert widget_pass.serialize_data()["font_path"] == "fonts/menu.ttf"
 
 
 def test_resolve_pass_serialized_schema_has_no_strategy():
