@@ -45,25 +45,26 @@ namespace termin::physics_world {
         // Index into units for ArticulationUnit, or into the sequence of
         // successful add_body calls for IndependentBody.
         std::size_t frame_index;
+        std::size_t articulation_index; // FloatingBase and ArticulationUnit only.
         Pose3 pose_in_frame;
         std::variant<Sphere, Box> shape;
     };
 
-    // Initial articulation and collider model for a world with one floating
-    // articulation. Independent body states and inertias are passed separately
-    // to WorldBackend::add_body. Joint arrays and actuator indices use
-    // articulation order, not scene entity ids.
-    // Positions, dimensions and velocities use SI units.
-    struct WorldModel {
+    struct ArticulationModel {
         std::uint64_t base_entity_id;
-        Vec3 gravity;
-        double contact_friction_coefficient;
-        bool adjacent_unit_collision_enabled;
         robotics::ArticulationFloatingBase3D floating_base;
         std::vector<robotics::ArticulationUnit3D> units;
         robotics::Articulation3DState initial_state;
         std::vector<JointModel> joints;
         std::vector<ActuatorModel> actuators;
+    };
+
+    struct WorldModel {
+        Vec3 gravity;
+        double contact_friction_coefficient;
+        bool adjacent_unit_collision_enabled;
+        // Bodies and articulations are indexed in backend registration order.
+        std::vector<ArticulationModel> articulations;
         std::vector<ColliderModel> colliders;
     };
 

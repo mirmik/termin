@@ -46,6 +46,13 @@ namespace termin::physics_world_mujoco {
             bool saturated = false;
         };
 
+        struct Robot {
+            robotics::Articulation3D* kinematics;
+            std::vector<Motor> motors;
+            std::vector<JointAddress> joints;
+            JointAddress base{};
+        };
+
         bool error(const char* message) {
             tc::Log::error("[MuJoCoWorld] %s", message);
             return false;
@@ -116,8 +123,8 @@ namespace termin::physics_world_mujoco {
             return "free_body_" + std::to_string(body);
         }
 
-        std::string joint_name(std::size_t unit) {
-            return "joint_" + std::to_string(unit);
+        std::string joint_name(std::size_t robot, std::size_t unit) {
+            return "joint_" + std::to_string(robot) + "_" + std::to_string(unit);
         }
 
         bool set_joint(mjsJoint& joint, const robotics::ArticulationUnit3D& unit) {
@@ -175,8 +182,12 @@ namespace termin::physics_world_mujoco {
             bool set_base_velocity(ArticulationId, Screw3 velocity) noexcept override;
             void set_body_wrench(BodyId body, Screw3 wrench) noexcept override;
             double body_energy(BodyId body) const noexcept override;
-            double articulation_energy(ArticulationId) const noexcept override {
-                return kinematics_->total_energy(gravity_);
+            double articulation_energy(ArticulationId id) const noexcept override {
+                if (id.value >= robots_.size()) {
+                    error("invalid articulation for energy");
+                    return std::numeric_limits<double>::quiet_NaN();
+                }
+                return robots_[id.value].kinematics->total_energy(gravity_);
             }
             Vec3 articulation_gravity(ArticulationId) const noexcept override { return gravity_; }
             ActuatorState actuator_state(ArticulationId, std::size_t channel) const noexcept override;
@@ -192,19 +203,16 @@ namespace termin::physics_world_mujoco {
 
         private:
             void set_contact_settings();
-            bool sync_kinematics();
+            bool sync_kinematics(Robot& robot);
             bool check_warnings() const;
             void read_contacts(double dt);
 
-            robotics::Articulation3D* kinematics_ = nullptr;
+            std::vector<Robot> robots_;
             Vec3 gravity_ = Vec3::zero();
             ContactSettings settings_;
             ContactSummary contacts_;
             std::vector<RigidBody> bodies_;
             std::vector<RevoluteJoint> hinges_;
-            std::vector<Motor> motors_;
-            std::vector<JointAddress> joints_;
-            JointAddress base_{};
             std::unique_ptr<mjModel, decltype(&mj_deleteModel)> model_{nullptr, mj_deleteModel};
             std::unique_ptr<mjData, decltype(&mj_deleteData)> data_{nullptr, mj_deleteData};
         };
@@ -303,8 +311,8 @@ namespace termin::physics_world_mujoco {
         ArticulationId MuJoCoWorld::add_articulation(robotics::Articulation3D& kinematics,
                                                      std::span<const ActuatorModel> actuators, Vec3 gravity,
                                                      std::string_view name) {
-            if (kinematics_ || !kinematics.has_floating_base()) {
-                tc::Log::error("[MuJoCoWorld] '%.*s' is outside the supported single floating articulation",
+            if (model_ || !kinematics.has_floating_base() || (!robots_.empty() && (gravity - gravity_).norm() > 0.)) {
+                tc::Log::error("[MuJoCoWorld] '%.*s' requires a floating base and common world gravity before compilation",
                                static_cast<int>(name.size()), name.data());
                 return {};
             }
@@ -315,25 +323,22 @@ namespace termin::physics_world_mujoco {
                     return {};
                 }
             }
-            kinematics_ = &kinematics;
+            Robot robot{&kinematics};
             gravity_ = gravity;
             for (const auto& actuator : actuators) {
-                motors_.push_back(Motor{actuator.joint_index, actuator.effort_limit});
+                robot.motors.push_back(Motor{actuator.joint_index, actuator.effort_limit});
             }
-            return {0};
+            robots_.push_back(std::move(robot));
+            return {robots_.size() - 1};
         }
 
         bool MuJoCoWorld::finalize(const WorldModel* description, std::string_view diagnostic) {
-            if (!description || !kinematics_) {
+            if (!description || description->articulations.size() != robots_.size()) {
                 tc::Log::error("[MuJoCoWorld] scene model unavailable: %.*s",
                                static_cast<int>(diagnostic.size()), diagnostic.empty() ? "" : diagnostic.data());
                 return false;
             }
-            if (description->units.size() != kinematics_->unit_count() ||
-                description->initial_state.coordinates.size() != description->units.size() ||
-                description->initial_state.velocities.size() != description->units.size()) {
-                return error("scene model has inconsistent articulation dimensions");
-            }
+            gravity_ = description->gravity;
             settings_.friction = description->contact_friction_coefficient;
             settings_.adjacent_collision = description->adjacent_unit_collision_enabled;
 
@@ -350,26 +355,37 @@ namespace termin::physics_world_mujoco {
             set_solver_options(spec->option, settings_);
 
             mjsBody* world = mjs_findBody(spec.get(), "world");
-            const auto& initial_base = description->floating_base;
-            mjsBody* base = add_free_body(world, initial_base.inertia, initial_base.pose_world, "floating_base");
+            std::vector<mjsBody*> bases;
+            std::vector<std::vector<mjsBody*>> unit_bodies(robots_.size());
+            for (std::size_t i = 0; i < robots_.size(); ++i) {
+                const auto& snapshot = description->articulations[i];
+                if (snapshot.units.size() != robots_[i].kinematics->unit_count() ||
+                    snapshot.initial_state.coordinates.size() != snapshot.units.size() ||
+                    snapshot.initial_state.velocities.size() != snapshot.units.size()) {
+                    return error("scene model has inconsistent articulation dimensions");
+                }
+                const auto& initial_base = snapshot.floating_base;
+                mjsBody* base = add_free_body(world, initial_base.inertia, initial_base.pose_world, ("base_" + std::to_string(i)).c_str());
 
-            std::vector<mjsBody*> units;
-            units.reserve(description->units.size());
-            for (const auto& unit : description->units) {
-                const auto top_level = unit.parent_unit == robotics::articulation_root_frame;
-                if (!top_level && unit.parent_unit >= units.size()) {
-                    return error("invalid unit parent in the scene model");
+                bases.push_back(base);
+                auto& units = unit_bodies[i];
+                units.reserve(snapshot.units.size());
+                for (const auto& unit : snapshot.units) {
+                    const auto top_level = unit.parent_unit == robotics::articulation_root_frame;
+                    if (!top_level && unit.parent_unit >= units.size()) {
+                        return error("invalid unit parent in the scene model");
+                    }
+                    mjsBody* body = mjs_addBody(top_level ? base : units[unit.parent_unit], nullptr);
+                    set_inertia(*body, unit.inertia);
+                    store(body->pos, unit.parent_to_unit_zero.lin);
+                    store(body->quat, unit.parent_to_unit_zero.ang);
+                    mjsJoint* joint = mjs_addJoint(body, nullptr);
+                    mjs_setName(joint->element, joint_name(i, units.size()).c_str());
+                    if (!set_joint(*joint, unit)) {
+                        return false;
+                    }
+                    units.push_back(body);
                 }
-                mjsBody* body = mjs_addBody(top_level ? base : units[unit.parent_unit], nullptr);
-                set_inertia(*body, unit.inertia);
-                store(body->pos, unit.parent_to_unit_zero.lin);
-                store(body->quat, unit.parent_to_unit_zero.ang);
-                mjsJoint* joint = mjs_addJoint(body, nullptr);
-                mjs_setName(joint->element, joint_name(units.size()).c_str());
-                if (!set_joint(*joint, unit)) {
-                    return false;
-                }
-                units.push_back(body);
             }
 
             std::vector<mjsBody*> independent_bodies;
@@ -396,11 +412,14 @@ namespace termin::physics_world_mujoco {
                     owner = world;
                     break;
                 case ColliderFrame::FloatingBase:
-                    owner = base;
+                    if (collider.articulation_index < bases.size()) {
+                        owner = bases[collider.articulation_index];
+                    }
                     break;
                 case ColliderFrame::ArticulationUnit:
-                    if (collider.frame_index < units.size()) {
-                        owner = units[collider.frame_index];
+                    if (collider.articulation_index < unit_bodies.size() &&
+                        collider.frame_index < unit_bodies[collider.articulation_index].size()) {
+                        owner = unit_bodies[collider.articulation_index][collider.frame_index];
                     }
                     break;
                 case ColliderFrame::IndependentBody:
@@ -442,22 +461,27 @@ namespace termin::physics_world_mujoco {
                 }
                 return JointAddress{model_->jnt_qposadr[id], model_->jnt_dofadr[id]};
             };
-            const auto base_joint = address("floating_base");
-            if (!base_joint) {
-                return false;
-            }
-            base_ = *base_joint;
-            joints_.reserve(units.size());
-            for (std::size_t index = 0; index < units.size(); ++index) {
-                const auto joint = address(joint_name(index));
-                if (!joint) {
+            for (std::size_t i = 0; i < robots_.size(); ++i) {
+                auto& robot = robots_[i];
+                const auto& snapshot = description->articulations[i];
+                const auto& initial_base = snapshot.floating_base;
+                const auto base_joint = address("base_" + std::to_string(i));
+                if (!base_joint) {
                     return false;
                 }
-                joints_.push_back(*joint);
-                data_->qpos[joint->position] = description->initial_state.coordinates[index];
-                data_->qvel[joint->velocity] = description->initial_state.velocities[index];
+                robot.base = *base_joint;
+                robot.joints.reserve(snapshot.units.size());
+                for (std::size_t index = 0; index < snapshot.units.size(); ++index) {
+                    const auto joint = address(joint_name(i, index));
+                    if (!joint) {
+                        return false;
+                    }
+                    robot.joints.push_back(*joint);
+                    data_->qpos[joint->position] = snapshot.initial_state.coordinates[index];
+                    data_->qvel[joint->velocity] = snapshot.initial_state.velocities[index];
+                }
+                store_free_state(*data_, robot.base, {initial_base.pose_world, initial_base.velocity_local});
             }
-            store_free_state(*data_, base_, {initial_base.pose_world, initial_base.velocity_local});
             for (std::size_t index = 0; index < bodies_.size(); ++index) {
                 const auto joint = address(body_joint_name(index));
                 if (!joint) {
@@ -520,30 +544,35 @@ namespace termin::physics_world_mujoco {
                    body.inertia.mass * body.gravity.dot(center_world);
         }
 
-        bool MuJoCoWorld::set_base_velocity(ArticulationId, Screw3 velocity) noexcept {
-            if (!data_ || !velocity.is_finite()) {
+        bool MuJoCoWorld::set_base_velocity(ArticulationId id, Screw3 velocity) noexcept {
+            if (!data_ || id.value >= robots_.size() || !velocity.is_finite()) {
                 return error("invalid floating-base velocity");
             }
-            const Pose3 pose = kinematics_->floating_base()->pose_world;
-            if (kinematics_->set_floating_base_state(pose, velocity) != robotics::Articulation3DDiagnostic::None) {
+            auto& robot = robots_[id.value];
+            const Pose3 pose = robot.kinematics->floating_base()->pose_world;
+            if (robot.kinematics->set_floating_base_state(pose, velocity) != robotics::Articulation3DDiagnostic::None) {
                 return error("could not update the floating-base velocity in Termin");
             }
-            store_free_velocity(*data_, base_, pose.ang, velocity);
+            store_free_velocity(*data_, robot.base, pose.ang, velocity);
             return true;
         }
 
-        ActuatorState MuJoCoWorld::actuator_state(ArticulationId, std::size_t channel) const noexcept {
-            const auto& motor = motors_[channel];
+        ActuatorState MuJoCoWorld::actuator_state(ArticulationId id, std::size_t channel) const noexcept {
+            if (id.value >= robots_.size() || channel >= robots_[id.value].motors.size()) {
+                error("invalid actuator");
+                return {};
+            }
+            const auto& motor = robots_[id.value].motors[channel];
             return {motor.limit, motor.applied, motor.saturated};
         }
 
-        bool MuJoCoWorld::set_actuator_command(ArticulationId, std::size_t channel, double effort,
+        bool MuJoCoWorld::set_actuator_command(ArticulationId id, std::size_t channel, double effort,
                                              std::optional<double> limit) noexcept {
-            if (channel >= motors_.size() || !std::isfinite(effort) ||
+            if (id.value >= robots_.size() || channel >= robots_[id.value].motors.size() || !std::isfinite(effort) ||
                 (limit && (!std::isfinite(*limit) || *limit < 0.0))) {
                 return error("invalid motor effort or limit");
             }
-            auto& motor = motors_[channel];
+            auto& motor = robots_[id.value].motors[channel];
             if (limit) {
                 motor.limit = *limit;
             }
@@ -561,18 +590,18 @@ namespace termin::physics_world_mujoco {
             return true;
         }
 
-        bool MuJoCoWorld::sync_kinematics() {
-            auto& state = Readback::state(*kinematics_);
-            auto& base = *Readback::floating_base(*kinematics_);
-            const auto base_state = free_body_state(*data_, base_);
+        bool MuJoCoWorld::sync_kinematics(Robot& robot) {
+            auto& state = Readback::state(*robot.kinematics);
+            auto& base = *Readback::floating_base(*robot.kinematics);
+            const auto base_state = free_body_state(*data_, robot.base);
             base.pose_world = base_state.pose;
             base.velocity_local = base_state.velocity_local;
-            for (std::size_t index = 0; index < joints_.size(); ++index) {
-                const auto& joint = joints_[index];
+            for (std::size_t index = 0; index < robot.joints.size(); ++index) {
+                const auto& joint = robot.joints[index];
                 state.coordinates[index] = data_->qpos[joint.position];
                 state.velocities[index] = data_->qvel[joint.velocity];
             }
-            return Readback::update_kinematics(*kinematics_) || error("MuJoCo returned invalid articulation state");
+            return Readback::update_kinematics(*robot.kinematics) || error("MuJoCo returned invalid articulation state");
         }
 
         void MuJoCoWorld::read_contacts(double dt) {
@@ -623,14 +652,21 @@ namespace termin::physics_world_mujoco {
                 store(force, body.wrench_world.lin);
                 store(force + 3, orientation.inverse_rotate(body.wrench_world.ang));
             }
-            for (auto& motor : motors_) {
-                motor.applied = std::clamp(motor.command, -motor.limit, motor.limit);
-                motor.saturated = motor.applied != motor.command;
-                data_->qfrc_applied[joints_[motor.unit].velocity] += motor.applied;
+            for (auto& robot : robots_) {
+                for (auto& motor : robot.motors) {
+                    motor.applied = std::clamp(motor.command, -motor.limit, motor.limit);
+                    motor.saturated = motor.applied != motor.command;
+                    data_->qfrc_applied[robot.joints[motor.unit].velocity] += motor.applied;
+                }
             }
             mj_step(model_.get(), data_.get());
-            if (!check_warnings() || !sync_kinematics()) {
+            if (!check_warnings()) {
                 return false;
+            }
+            for (auto& robot : robots_) {
+                if (!sync_kinematics(robot)) {
+                    return false;
+                }
             }
             read_contacts(dt);
             return true;
