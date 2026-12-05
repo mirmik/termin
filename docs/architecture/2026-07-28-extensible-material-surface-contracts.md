@@ -513,42 +513,37 @@ It is a fullscreen pass and does not invoke material evaluators.
 
 ### Forward passes
 
-The deferred pipeline still contains forward geometry passes:
-
-- opaque final-color or incompatible materials render after deferred lighting;
-- transparent materials render after opaque forward-only materials;
-- both reuse the depth produced by `StandardGBufferPass`.
-
-The route is based on explicit material fragment capability, not on a failed
-G-buffer compilation:
+The opaque `ColorPass` sets `final_color_only` to select final-color
+shaders. The transparent `ColorPass` accepts both fragment capabilities.
+Both passes reuse the depth produced by `StandardGBufferPass`.
 
 ```text
 opaque + standard-pbr@1 producer -> StandardGBufferPass
-opaque + final-color/other surface -> forward-only opaque
+opaque + final-color -> forward opaque
 transparent -> forward transparent
 ```
 
-For the prototype a representation may be skipped by one pass without logging
-an error when it is intentionally claimed by the complementary forward pass.
-Once a pass claims a compatible producer, variant assembly failure remains an
-error.
+The phase mark and declared fragment capability determine the route.
+The G-buffer pass logs an incompatible opaque surface contract if no active
+scene pass accepts it. Variant assembly failures are reported by the pass that
+accepts the producer.
 
 ## Prototype pipeline beside `Default`
 
-The new pipeline is registered as a separate built-in/default asset, tentatively
-named `DeferredPrototype`:
+The separate built-in `DeferredPrototype` asset uses this pass order.
 
 ```text
 ShadowPass
 SkyBoxPass
 StandardGBufferPass
 StandardDeferredLightingPass
-ForwardColorPass (opaque forward-only, shared scene_depth)
-ForwardColorPass (transparent, far-to-near, shared scene_depth)
+ColorPass (opaque, final_color_only, shared scene_depth)
+ColorPass (transparent, far-to-near, shared scene_depth)
 World2DPass
 BloomPass
+TonemapPass
 UIWidgetPass
-PresentToScreenPass
+PipelineOutput (display-linear color)
 ```
 
 `SkyBoxPass` writes an explicit background texture.

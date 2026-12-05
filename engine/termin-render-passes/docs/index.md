@@ -56,9 +56,22 @@ exactly one encoding step at the eventual display target. UI color literals
 therefore participate in the linear compositing contract; wide-gamut and
 HDR-display transforms remain separate future work.
 
+## Standard deferred lighting
+
+`StandardDeferredLightingPass` reads the three color planes and `scene_depth`
+from `StandardGBufferPass`. Both passes use the same camera. Connect a separate
+`background_color` texture and the `shadow_maps` resource from `ShadowPass`.
+An empty `shadow_res` disables shadow sampling from scene resources.
+
+The pass preserves the background at clear-depth pixels. For geometry, it
+reconstructs the world position, evaluates the shared standard PBR direct
+lighting, and adds scene ambient with occlusion and independent emission.
+Inputs share one single-sample extent with the linear `RGBA16F` output
+`color_hdr`.
+
 ## Image-based lighting
 
-The standard Cook--Torrance surface consumer uses split-sum image-based
+The standard Cook--Torrance forward surface consumer uses split-sum image-based
 lighting in addition to explicit scene lights. `EnvironmentLightingPass`
 publishes one typed `environment_lighting` framegraph resource containing:
 

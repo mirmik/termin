@@ -69,11 +69,13 @@ class DefaultAssetResourceMixin:
         """Register built-in render pipelines."""
         from termin.default_assets.builtin_resources import (
             register_default_pipeline,
+            register_deferred_prototype_pipeline,
             register_triangle_pipeline,
         )
 
         register_default_pipeline(self)
         register_triangle_pipeline(self)
+        register_deferred_prototype_pipeline(self)
 
     # --------- Prefabs ---------
     def get_prefab_asset(self, name: str) -> Optional["PrefabAsset"]:

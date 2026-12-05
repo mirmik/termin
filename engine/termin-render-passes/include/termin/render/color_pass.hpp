@@ -52,6 +52,7 @@ namespace termin {
         std::string camera_name;
         bool clear_depth = false;
         bool attachment_barrier_between_draws = false;
+        bool final_color_only = false;
     };
 
     struct ColorPassExecuteData {
@@ -94,6 +95,7 @@ namespace termin {
         // pass open but inserts a framebuffer-local attachment barrier between
         // adjacent render items.
         bool attachment_barrier_between_draws = false;
+        bool final_color_only = false;
         bool wireframe = false; // Render as wireframe (override polygon mode)
         bool use_ubo = false;   // Use UBO for lighting (faster, requires LIGHTING_USE_UBO in shaders)
 
@@ -161,6 +163,7 @@ namespace termin {
                               {"far_to_near", "Far to Near"})
         INSPECT_FIELD(ColorPass, clear_depth, "Clear Depth", "bool")
         INSPECT_FIELD(ColorPass, attachment_barrier_between_draws, "Attachment Barrier Between Draws", "bool")
+        INSPECT_FIELD(ColorPass, final_color_only, "Final Color Materials Only", "bool")
         INSPECT_FIELD(ColorPass, camera_name, "Camera", "string")
         INSPECT_TYPE_METADATA(ColorPass,
                               graph,
@@ -173,6 +176,9 @@ namespace termin {
         explicit ColorPass(const ColorPassConfig& config = {});
 
         virtual ~ColorPass() = default;
+
+        MaterialPipelinePassContract material_pass_contract() const;
+        bool accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const override;
 
         /**
          * Execute the color pass.

@@ -54,6 +54,7 @@ namespace termin {
 
             scene_services.emplace_back(
                 TcSceneRef(scene), internal, lights, target.layer_mask, target.render_category_mask);
+            scene_services.back().pipeline = &pipeline;
 
             TcSceneRenderItemSource item_source(scene, &scene_services.back().scene,
                 TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_VISIBLE | TC_SCENE_FILTER_ENTITY_ENABLED, batches);

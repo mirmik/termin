@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import (
     append_project_file_diagnostic,
@@ -15,6 +16,31 @@ from termin.project_build.runtime_package.package_files import (
 
 
 PIPELINE_TEMPLATE_SUFFIX = ".pipeline-template"
+DEFERRED_PROTOTYPE_NAME = "DeferredPrototype"
+
+
+def canonicalize_builtin_pipeline_refs(scene_data: dict[str, Any]) -> None:
+    # Named built-ins with authored templates need a strong template reference
+    # in the package, whose native player resolves the compiled asset by UUID.
+    scene = scene_data.get("scene", scene_data)
+    if not isinstance(scene, dict):
+        return
+    extensions = scene.get("extensions")
+    if not isinstance(extensions, dict):
+        return
+    mount = extensions.get("render_mount")
+    if not isinstance(mount, dict):
+        return
+    targets = mount.get("render_target_configs")
+    if not isinstance(targets, list):
+        return
+    for target in targets:
+        if (
+            isinstance(target, dict)
+            and target.get("pipeline_name") == DEFERRED_PROTOTYPE_NAME
+            and not target.get("pipeline_uuid")
+        ):
+            target["pipeline_uuid"] = BUILTIN_UUIDS["DeferredPrototypePipeline"]
 
 
 @dataclass(frozen=True)
@@ -25,6 +51,7 @@ class CompiledPipelineExport:
     name: str
     resource_path: str
     asset: Any
+    pass_types: frozenset[str]
 
 
 def write_pipelines(
@@ -47,7 +74,12 @@ def write_pipelines(
 
     for uuid_value, name in sorted(pipelines.items()):
         source = find_pipeline_source(project_root, uuid_value, name, diagnostics)
-        if source is None:
+        if source is None and uuid_value == BUILTIN_UUIDS["DeferredPrototypePipeline"]:
+            from termin.default_assets.builtin_resources import deferred_prototype_pipeline_path
+
+            name = DEFERRED_PROTOTYPE_NAME
+            source = deferred_prototype_pipeline_path()
+        if source is None or not source.is_file():
             diagnostics.append(
                 RuntimePackageExportDiagnostic(
                     level="error",
@@ -68,9 +100,10 @@ def write_pipelines(
             pipeline_template = asset.canonical_resource
             if pipeline_template is None:
                 raise ValueError("authored pipeline did not produce a compiled template")
+            passes = pipeline_template.passes
             unsupported = [
                 item.get("name") or item.get("type") or "<unnamed>"
-                for item in pipeline_template.passes
+                for item in passes
                 if item.get("type") == "UnknownPass"
             ]
             if unsupported:
@@ -108,6 +141,7 @@ def write_pipelines(
                 name=name,
                 resource_path=resource_path,
                 asset=asset,
+                pass_types=frozenset(item["type"] for item in passes),
             )
         )
     return compiled

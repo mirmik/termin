@@ -1,0 +1,111 @@
+import termin_lighting;
+import termin_shadows;
+
+public static const float TERMIN_STANDARD_PBR_PI = 3.14159265359;
+
+public struct StandardPbrLighting {
+    public float3 base_color;
+    public float3 normal;
+    public float3 view_direction;
+    public float3 reflectance_zero;
+    public float metallic;
+    public float roughness;
+    public float occlusion;
+    public float normal_dot_view;
+};
+
+public StandardPbrLighting prepare_standard_pbr_lighting(
+    float3 base_color,
+    float3 normal_world,
+    float metallic,
+    float perceptual_roughness,
+    float occlusion,
+    float3 world_pos)
+{
+    StandardPbrLighting surface;
+    surface.base_color = base_color;
+    surface.normal = normalize(normal_world);
+    surface.view_direction = normalize(get_camera_position() - world_pos);
+    surface.metallic = saturate(metallic);
+    surface.roughness = max(saturate(perceptual_roughness), 0.04);
+    surface.occlusion = saturate(occlusion);
+    surface.reflectance_zero = lerp(float3(0.04, 0.04, 0.04), base_color, surface.metallic);
+    surface.normal_dot_view = max(dot(surface.normal, surface.view_direction), 0.001);
+    return surface;
+}
+
+float distribution_ggx(float normal_dot_half, float roughness) {
+    float alpha = roughness * roughness;
+    float alpha_squared = alpha * alpha;
+    float denominator = normal_dot_half * normal_dot_half * (alpha_squared - 1.0) + 1.0;
+    return alpha_squared / (TERMIN_STANDARD_PBR_PI * denominator * denominator);
+}
+
+float geometry_smith(float normal_dot_view, float normal_dot_light, float roughness) {
+    float remapped_roughness = roughness + 1.0;
+    float k = (remapped_roughness * remapped_roughness) / 8.0;
+    float view_term = normal_dot_view / (normal_dot_view * (1.0 - k) + k);
+    float light_term = normal_dot_light / (normal_dot_light * (1.0 - k) + k);
+    return view_term * light_term;
+}
+
+float3 fresnel_schlick(float cosine, float3 reflectance_zero) {
+    return reflectance_zero + (1.0 - reflectance_zero) * pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
+}
+
+public float3 standard_pbr_fresnel_roughness(StandardPbrLighting surface) {
+    return surface.reflectance_zero +
+        (max(float3(1.0 - surface.roughness), surface.reflectance_zero) - surface.reflectance_zero) *
+        pow(clamp(1.0 - surface.normal_dot_view, 0.0, 1.0), 5.0);
+}
+
+public float3 standard_pbr_scene_ambient(StandardPbrLighting surface) {
+    return get_ambient_color() * get_ambient_intensity() * surface.base_color * surface.occlusion;
+}
+
+public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos) {
+    float3 direct = float3(0.0, 0.0, 0.0);
+
+    for (int light_index = 0; light_index < get_light_count(); ++light_index) {
+        int light_type = get_light_type(light_index);
+        float3 light_direction;
+        float attenuation = 1.0;
+        if (light_type == LIGHT_TYPE_DIRECTIONAL) {
+            light_direction = normalize(-get_light_direction(light_index));
+        } else {
+            float3 to_light = get_light_position(light_index) - world_pos;
+            float distance_to_light = length(to_light);
+            light_direction = to_light / max(distance_to_light, 0.0001);
+            attenuation = compute_distance_attenuation(
+                get_light_attenuation(light_index), get_light_range(light_index), distance_to_light);
+            if (light_type == LIGHT_TYPE_SPOT) {
+                attenuation *= compute_spot_weight(
+                    get_light_direction(light_index), light_direction,
+                    get_light_inner_angle(light_index), get_light_outer_angle(light_index));
+            }
+        }
+
+        float3 half_direction = normalize(surface.view_direction + light_direction);
+        float normal_dot_light = max(dot(surface.normal, light_direction), 0.0);
+        float normal_dot_half = max(dot(surface.normal, half_direction), 0.0);
+        float half_dot_view = max(dot(half_direction, surface.view_direction), 0.0);
+
+        float distribution = distribution_ggx(normal_dot_half, surface.roughness);
+        float geometry = geometry_smith(surface.normal_dot_view, normal_dot_light, surface.roughness);
+        float3 fresnel = fresnel_schlick(half_dot_view, surface.reflectance_zero);
+        float3 specular = distribution * geometry * fresnel /
+            (4.0 * surface.normal_dot_view * normal_dot_light + 0.0001);
+        float3 diffuse_weight = (1.0 - fresnel) * (1.0 - surface.metallic);
+        float3 diffuse = diffuse_weight * surface.base_color / TERMIN_STANDARD_PBR_PI;
+
+        float shadow = 1.0;
+        if (light_type == LIGHT_TYPE_DIRECTIONAL) {
+            shadow = compute_shadow_auto(light_index, world_pos);
+        }
+
+        float3 radiance = get_light_color(light_index) * get_light_intensity(light_index) * attenuation;
+        direct += (diffuse + specular) * radiance * normal_dot_light * shadow;
+    }
+
+    return direct;
+}

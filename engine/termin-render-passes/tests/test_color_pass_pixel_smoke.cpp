@@ -1,4 +1,5 @@
 #include <termin/camera/camera_component.hpp>
+#include <termin/materials/surface_contract_registry.h>
 #include <termin/render/color_pass.hpp>
 #include <termin/render/execute_context.hpp>
 #include <termin/render/mesh_renderer.hpp>
@@ -26,8 +27,11 @@
 
 extern "C" {
 #include <core/tc_scene_pool.h>
+#include <core/tc_scene_render_state.h>
+#include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -145,6 +149,39 @@ FragmentOutput fs_main(FragmentInput input) {
 }
 )";
 
+    constexpr const char* kShadowSmokeEvaluator = R"slang(
+import termin_prelude;
+
+struct FragmentInput {
+    float4 screen_pos : SV_Position;
+    float3 world_pos : TEXCOORD0;
+    float3 normal_world : TEXCOORD1;
+    float2 uv : TEXCOORD2;
+    float3 tangent_world : TEXCOORD3;
+    float3 bitangent_world : TEXCOORD4;
+    float tbn_valid : TEXCOORD5;
+};
+
+struct SmokeMaterial {
+    float4 u_color;
+};
+
+[[TerminScope("material")]]
+ConstantBuffer<SmokeMaterial> material;
+
+TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
+    TerminStandardSurfaceV1 surface;
+    surface.base_color = material.u_color.rgb;
+    surface.normal_world = normalize(input.normal_world);
+    surface.metallic = 0.0;
+    surface.perceptual_roughness = 0.5;
+    surface.occlusion = 1.0;
+    surface.emission = float3(0.0, 0.0, 0.08);
+    surface.opacity = 1.0;
+    return surface;
+}
+)slang";
+
     bool matches_clear_color(const float pixel[4]) {
         return pixel[0] >= 0.00f && pixel[0] < 0.08f && pixel[1] >= 0.01f && pixel[1] < 0.09f && pixel[2] >= 0.02f &&
                pixel[2] < 0.10f && pixel[3] > 0.95f;
@@ -253,6 +290,181 @@ FragmentOutput fs_main(FragmentInput input) {
         const float color[4] = {0.12f, 0.72f, 0.24f, 1.0f};
         tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color);
         return material;
+    }
+
+    termin::TcShader create_shadow_smoke_shader() {
+        tc_shader_fragment_input input{};
+        std::snprintf(input.semantic, sizeof(input.semantic), "%s", "normal_world");
+        input.type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
+
+        tc_shader_resource_requirement material{};
+        std::snprintf(material.name, sizeof(material.name), "%s", "material");
+        material.kind = TC_SHADER_RESOURCE_CONSTANT_BUFFER;
+        material.scope = TC_SHADER_RESOURCE_SCOPE_MATERIAL;
+        material.stage_mask = TC_SHADER_STAGE_FRAGMENT;
+        material.size = 16;
+
+        const tc_shader_surface_producer_desc producer = {
+            TC_SHADER_SURFACE_PRODUCER_SCHEMA_VERSION,
+            TC_STANDARD_PBR_SURFACE_CONTRACT_ID,
+            TC_STANDARD_PBR_SURFACE_CONTRACT_VERSION,
+            "TerminStandardSurfaceV1",
+            "evaluate_standard_surface",
+            kShadowSmokeEvaluator,
+            "termin.surface.standard-pbr@1:forward-shadow-smoke:v1",
+            &input,
+            1u,
+            &material,
+            1u,
+        };
+        termin::TcShaderCreateInfo info{};
+        info.sources.fragment = kShadowSmokeEvaluator;
+        info.sources.name = "ColorPassShadowSmokeSurface";
+        info.sources.fragment_entry = producer.evaluator_entry;
+        info.uuid = "termin-color-pass-shadow-smoke-surface";
+        info.language = TC_SHADER_LANGUAGE_SLANG;
+        info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+        info.surface_producer = &producer;
+        return termin::TcShader::from_sources(info);
+    }
+
+    termin::TcMesh create_shadow_smoke_mesh() {
+        struct Vertex {
+            float position[3];
+            float normal[3];
+            float uv[2];
+            float tangent[4];
+        };
+        const Vertex vertices[] = {
+            {{-0.35f, -0.5f, 0.5f}, {0, 0, 1}, {0, 0}, {1, 0, 0, 1}},
+            {{0.35f, -0.5f, 0.5f}, {0, 0, 1}, {1, 0}, {1, 0, 0, 1}},
+            {{0.35f, 0.5f, 0.5f}, {0, 0, 1}, {1, 1}, {1, 0, 0, 1}},
+            {{-0.35f, 0.5f, 0.5f}, {0, 0, 1}, {0, 1}, {1, 0, 0, 1}},
+        };
+        const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+        const auto layout = tc_vertex_layout_pos_normal_uv_tangent();
+        termin::TcMeshCreateInfo info;
+        info.data = termin::TcMeshInterleavedDataView{vertices, 4, indices, 6, &layout};
+        info.name = "ColorPassShadowSmokeReceiver";
+        info.uuid_hint = "termin-color-pass-shadow-smoke-receiver";
+        return termin::TcMesh::from_interleaved(info);
+    }
+
+    bool add_shadow_receiver(termin::TcSceneRef scene,
+                             const termin::TcMesh& mesh,
+                             const termin::TcShader& shader,
+                             const char* name,
+                             double x,
+                             const std::array<float, 4>& color) {
+        auto material = termin::TcMaterial::create(name, name);
+        auto* phase = material.is_valid() ? material.add_phase(shader.handle, "opaque", 0) : nullptr;
+        auto entity = scene.create_entity(name);
+        if (!phase || !entity.valid()) {
+            return false;
+        }
+        phase->state = tc_render_state_opaque();
+        phase->state.cull = 0;
+        phase->state.depth_test = 0;
+        phase->state.depth_write = 0;
+        tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color.data());
+        const double position[] = {x, 0.0, 0.0};
+        entity.set_local_position(position);
+        auto* mesh_component = new termin::MeshComponent();
+        mesh_component->set_mesh(mesh);
+        entity.add_component(mesh_component);
+        auto* renderer = new termin::MeshRenderer();
+        renderer->set_material(material);
+        entity.add_component(renderer);
+        return true;
+    }
+
+    bool verify_forward_shadows(tgfx::RenderContext2& render, tgfx::TextureHandle target) {
+        auto producer = create_shadow_smoke_shader();
+        auto mesh = create_shadow_smoke_mesh();
+        auto scene = termin::TcSceneRef::create("color-pass-shadow-smoke");
+        termin::TcSceneRenderItemSource source(scene.handle());
+        termin::RenderItemSnapshot snapshot;
+        if (!producer.is_valid() || !mesh.is_valid() || !scene.valid() ||
+            !add_shadow_receiver(scene, mesh, producer, "ShadowSmokeRedReceiver", -0.5, {1, 0, 0, 1}) ||
+            !add_shadow_receiver(scene, mesh, producer, "ShadowSmokeGreenReceiver", 0.5, {0, 1, 0, 1}) ||
+            !source.publish(snapshot, {})) {
+            std::fprintf(stderr, "Failed to create the ColorPass forward-shadow fixture\n");
+            scene.destroy();
+            return false;
+        }
+        tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.0f);
+        tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
+
+        auto& device = render.device();
+        tgfx::TextureDesc depth_desc;
+        depth_desc.width = kWidth;
+        depth_desc.height = kHeight;
+        depth_desc.format = tgfx::PixelFormat::D32F;
+        depth_desc.usage = tgfx::TextureUsage::DepthStencilAttachment | tgfx::TextureUsage::Sampled;
+        const auto depth = device.create_texture(depth_desc);
+        if (!depth) {
+            std::fprintf(stderr, "Failed to create the ColorPass shadow map\n");
+            scene.destroy();
+            return false;
+        }
+
+        termin::Light light;
+        light.type = termin::LightType::Directional;
+        light.direction = {0, 0, -1};
+        light.color = {1, 1, 1};
+        light.intensity = 2.0;
+        light.shadows.enabled = true;
+        const std::array lights{light};
+        termin::SceneRenderServices services(scene);
+        services.lights = lights;
+        termin::RenderExecutionCapabilities capabilities;
+        capabilities.add(services);
+
+        termin::ShadowMapArrayResource maps;
+        termin::ColorPassConfig config;
+        config.environment_res.clear();
+        termin::ColorPass pass(config);
+        termin::ExecuteContext context;
+        context.ctx2 = &render;
+        context.render_item_snapshot = &snapshot;
+        context.tex2_writes.emplace(config.output_res, target);
+        context.frame_graph_resources.emplace(config.shadow_res, &maps);
+        context.render_rect = {0, 0, kWidth, kHeight};
+        context.view.primary.emplace().position = {0, 0, 3};
+        context.capabilities = &capabilities;
+
+        const termin::LinearColor clear_color{0, 0, 0, 1};
+        const auto render_scene = [&](const char* label, bool shadowed, float map_clear_depth) {
+            render.begin_frame();
+            render.begin_pass(target, depth, &clear_color, map_clear_depth, true);
+            render.end_pass();
+            pass.execute(context);
+            render.end_frame();
+            device.wait_idle();
+            float left[4] = {};
+            float right[4] = {};
+            const auto read = device.read_pixel_rgba8(target, kWidth / 4, kHeight / 2, left) &&
+                              device.read_pixel_rgba8(target, kWidth * 3 / 4, kHeight / 2, right);
+            print_pixel(label, left);
+            print_pixel(label, right);
+            if (!read || pass.entity_names.size() != 2) {
+                return false;
+            }
+            if (shadowed) {
+                return left[0] < 0.01f && left[1] < 0.01f && std::abs(left[2] - 0.08f) < 0.01f &&
+                       right[0] < 0.01f && right[1] < 0.01f && std::abs(right[2] - 0.08f) < 0.01f;
+            }
+            return left[0] > 0.35f && left[1] < 0.20f && left[2] > 0.06f && left[2] < 0.25f &&
+                   right[1] > 0.35f && right[0] < 0.20f && right[2] > 0.06f && right[2] < 0.25f;
+        };
+        const bool no_maps = render_scene("forward zero maps", false, 1.0f);
+        maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, 0, 0.0f, 1.0f});
+        const bool one_map_lit = render_scene("forward one map lit", false, 0.75f);
+        const bool one_map_shadowed = render_scene("forward one map shadowed", true, 0.25f);
+        pass.destroy();
+        device.destroy(depth);
+        scene.destroy();
+        return no_maps && one_map_lit && one_map_shadowed;
     }
 
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {
@@ -517,6 +729,7 @@ FragmentOutput fs_main(FragmentInput input) {
 
         pass.destroy();
         const bool pipeline_clear_ok = verify_pipeline_clears(*host, target);
+        const bool forward_shadows_ok = verify_forward_shadows(render_ctx, target);
         device->destroy(target);
 
         if (!pass_ok) {
@@ -532,7 +745,10 @@ FragmentOutput fs_main(FragmentInput input) {
             return 1;
         }
 
-        return pipeline_clear_ok ? 0 : 1;
+        if (!forward_shadows_ok) {
+            std::fprintf(stderr, "ColorPass forward-shadow readback failed\n");
+        }
+        return pipeline_clear_ok && forward_shadows_ok ? 0 : 1;
     }
 
 } // namespace
@@ -548,11 +764,20 @@ int main(int argc, char** argv) {
     tc_mesh_init();
     tc_shader_init();
     tc_material_init();
+    tc_surface_contract_registry_clear();
+    if (!tc_surface_contract_registry_register_builtins()) {
+        std::fprintf(stderr, "Failed to register built-in surface contracts\n");
+        return 1;
+    }
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
     tc_scene_pool_init();
 
     const int result = run_smoke(argc > 0 ? argv[0] : nullptr);
 
     tc_scene_pool_shutdown();
+    tc_scene_ext_registry_shutdown();
+    tc_surface_contract_registry_clear();
     tc_material_shutdown();
     tc_shader_shutdown();
     tc_mesh_shutdown();

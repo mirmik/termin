@@ -100,6 +100,7 @@ public float compute_cascaded_shadow(int light_index, int cascade_count, float3 
 }
 
 public float compute_shadow_auto(int light_index, float3 world_pos) {
+    if (shadow_block.u_shadow_map_count <= 0) return 1.0;
     int cascade_count = max(get_light_cascade_count(light_index), 1);
     float result = 1.0;
     if (cascade_count == 1) {

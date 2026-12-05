@@ -140,7 +140,7 @@ namespace tgfx {
 
     // Reflect descriptor bindings from SPIR-V bytecode.
     // Walks OpDecorate (DescriptorSet=0, Binding=N) → OpType*, OpVariable
-    // to determine (binding, VkDescriptorType, count) per resource.
+    // to determine descriptor layout and fallback requirements per resource.
     std::vector<VkShaderResource::DescriptorBinding>
     reflect_spirv_descriptor_bindings(const std::vector<uint32_t>& spirv) {
         std::vector<VkShaderResource::DescriptorBinding> result;
@@ -171,6 +171,8 @@ namespace tgfx {
         std::unordered_map<uint32_t, uint32_t> array_length;      // array_type_id → length
         std::unordered_set<uint32_t> block_structs;               // struct decorated with Block
         std::unordered_map<uint32_t, uint32_t> image_sampled;     // image_type_id → sampled (0=unknown,1=yes,2=no)
+        std::unordered_set<uint32_t> depth_images;
+        std::unordered_map<uint32_t, uint32_t> sampled_image_type;
         std::unordered_map<uint32_t, uint32_t> type_opcode;       // type_id → opcode
 
         for (uint32_t offset = 5; offset < spirv.size();) {
@@ -212,7 +214,13 @@ namespace tgfx {
                 // We need to resolve it. Simplification: look up OpConstant.
             } else if (opcode == OP_TYPE_IMAGE && word_count >= 8) {
                 type_opcode[words[1]] = opcode;
+                if (words[4] == 1) { // Depth operand
+                    depth_images.insert(words[1]);
+                }
                 image_sampled[words[1]] = words[7]; // Sampled operand
+            } else if (opcode == OP_TYPE_SAMPLED_IMAGE && word_count >= 3) {
+                type_opcode[words[1]] = opcode;
+                sampled_image_type[words[1]] = words[2];
             } else {
                 // Record type opcodes for type-chain walking.
                 if (opcode >= OP_TYPE_IMAGE && opcode <= OP_TYPE_POINTER) {
@@ -274,6 +282,7 @@ namespace tgfx {
             // Determine descriptor type from the pointee.
             VkDescriptorType desc_type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
             uint32_t count = 1;
+            bool depth_comparison = false;
             const uint32_t storage_class =
                 var_storage_class.count(var_id) ? var_storage_class[var_id] : STORAGE_CLASS_UNIFORM;
 
@@ -303,6 +312,9 @@ namespace tgfx {
                     break;
                 case OP_TYPE_SAMPLED_IMAGE:
                     desc_type = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+                    if (const auto image = sampled_image_type.find(type_id); image != sampled_image_type.end()) {
+                        depth_comparison = depth_images.contains(image->second);
+                    }
                     break;
                 case OP_TYPE_SAMPLER:
                     desc_type = VK_DESCRIPTOR_TYPE_SAMPLER;
@@ -325,6 +337,7 @@ namespace tgfx {
             db.binding = binding;
             db.descriptor_type = desc_type;
             db.count = count;
+            db.depth_comparison = depth_comparison;
             result.push_back(db);
         }
 

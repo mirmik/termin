@@ -13,6 +13,7 @@
 #include <termin/render/frame_uniforms.hpp>
 #include <termin/render/material_pipeline.hpp>
 #include <termin/render/render_item_submission.hpp>
+#include <termin/render/render_pipeline.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/render_task.hpp>
 #include <termin/render/scene_render_services.hpp>
@@ -95,6 +96,20 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
         bool standard_gbuffer_routes_shader(const MaterialPipelinePassContract& contract,
                                             tc_shader_handle shader_handle) {
             return material_pipeline_pass_accepts_shader(contract, TcShader(shader_handle));
+        }
+
+        bool pipeline_accepts_surface(const RenderPipeline& pipeline, tc_phase_mask phase, const TcShader& shader) {
+            for (size_t i = 0; i < pipeline.pass_count(); ++i) {
+                const tc_pass* pass = pipeline.get_pass_at(i);
+                if (!pass || !pass->enabled || pass->passthrough) {
+                    continue;
+                }
+                const auto* provider = dynamic_cast<const SceneShaderUsageProvider*>(CxxFramePass::from_tc(pass));
+                if (provider && provider->accepts_scene_surface_shader(phase, shader)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         struct UsageCollectionData {
@@ -191,6 +206,25 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
           depth_res(config.depth_res),
           camera_name(config.camera_name) {
         set_pass_name(config.pass_name);
+    }
+
+    tc_value StandardGBufferPass::graph_metadata() {
+        auto graph = make_pass_graph_metadata({}, {{"base_ao_res", "color_texture"},
+                                                   {"normal_rough_res", "color_texture"},
+                                                   {"metal_emit_res", "color_texture"},
+                                                   {"depth_res", "depth_texture"}});
+        auto surface = tc_value_dict_new();
+        tc_value_dict_set(&surface, "id", tc_value_string(TC_STANDARD_PBR_SURFACE_CONTRACT_ID));
+        tc_value_dict_set(&surface, "version", tc_value_int(TC_STANDARD_PBR_SURFACE_CONTRACT_VERSION));
+        tc_value_dict_set(&graph, "accepted_surface_contract", surface);
+        return graph;
+    }
+
+    bool StandardGBufferPass::accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const {
+        tc_shader_surface_producer_view producer{};
+        return phase == tc_phase_find(OPAQUE_PHASE) && tc_shader_get_surface_producer_view(shader.get(), &producer) &&
+               std::strcmp(producer.contract_id, TC_STANDARD_PBR_SURFACE_CONTRACT_ID) == 0 &&
+               producer.contract_version == TC_STANDARD_PBR_SURFACE_CONTRACT_VERSION;
     }
 
     std::set<const char*> StandardGBufferPass::compute_reads() const {
@@ -326,7 +360,21 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
                 continue;
             }
             tc_material_phase* phase = resolve_material_phase(*item);
-            if (!phase || !standard_gbuffer_routes_shader(shader_contract, phase->shader)) {
+            if (!phase) {
+                continue;
+            }
+            if (!standard_gbuffer_routes_shader(shader_contract, phase->shader)) {
+                const TcShader shader(phase->shader);
+                tc_shader_surface_producer_view producer{};
+                if (services->pipeline && tc_shader_get_surface_producer_view(shader.get(), &producer) &&
+                    !reported_unhandled_surfaces_.contains(shader.uuid()) &&
+                    !pipeline_accepts_surface(*services->pipeline, opaque_phase, shader)) {
+                    reported_unhandled_surfaces_.insert(shader.uuid());
+                    tc::Log::warn("[StandardGBufferPass] pipeline '%s' has no opaque pass for shader '%s' "
+                                  "with surface contract '%s@%u'",
+                                  services->pipeline->name().c_str(), shader.name(), producer.contract_id,
+                                  producer.contract_version);
+                }
                 continue;
             }
             if (!culling.visible(*item, culling_counters)) {

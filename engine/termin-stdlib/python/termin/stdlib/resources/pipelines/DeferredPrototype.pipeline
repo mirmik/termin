@@ -1,0 +1,99 @@
+{
+  "name": "DeferredPrototype",
+  "uuid": "00000000-0000-0000-0004-000000000003",
+  "execution_model": "single_view",
+  "nodes": [
+    {"type": "EnvironmentLightingPass", "name": "Environment Lighting", "x": 820, "y": -440},
+    {"type": "ShadowPass", "name": "Shadow", "x": 240, "y": -440},
+    {
+      "type": "FBO", "node_type": "resource", "name": "background", "x": -880, "y": -440,
+      "params": {"format": "rgba16f"}
+    },
+    {"type": "SkyBoxPass", "name": "Skybox", "x": -600, "y": -440},
+    {"type": "FBO Split", "node_type": "fbo_split", "x": -320, "y": -440},
+    {
+      "type": "Color Texture", "node_type": "resource", "name": "gbuffer_base_ao", "x": -880, "y": -120,
+      "params": {"format": "rgba16f", "filter": "nearest"}
+    },
+    {
+      "type": "Color Texture", "node_type": "resource", "name": "gbuffer_normal_rough", "x": -880, "y": 80,
+      "params": {"format": "rgba16f", "filter": "nearest"}
+    },
+    {
+      "type": "Color Texture", "node_type": "resource", "name": "gbuffer_metal_emit", "x": -880, "y": 280,
+      "params": {"format": "rgba16f", "filter": "nearest"}
+    },
+    {
+      "type": "Depth Texture", "node_type": "resource", "name": "scene_depth", "x": -880, "y": 480,
+      "params": {"format": "depth32f", "filter": "nearest"}
+    },
+    {"type": "StandardGBufferPass", "name": "Standard G-buffer", "x": -450, "y": 80},
+    {
+      "type": "Color Texture", "node_type": "resource", "name": "scene_hdr", "x": -60, "y": 380,
+      "params": {"format": "rgba16f"}
+    },
+    {"type": "StandardDeferredLightingPass", "name": "Deferred Lighting", "x": 240, "y": 30},
+    {"type": "FBO Join", "node_type": "fbo_join", "name": "scene_target", "x": 530, "y": 30},
+    {
+      "type": "ColorPass", "name": "Forward Opaque", "x": 820, "y": 30,
+      "params": {"phase_mark": "opaque", "final_color_only": true, "clear_depth": false}
+    },
+    {
+      "type": "ColorPass", "name": "Forward Transparent", "x": 1120, "y": 30,
+      "params": {"phase_mark": "transparent", "sort_mode": "far_to_near", "clear_depth": false}
+    },
+    {"type": "World2DPass", "name": "World2D", "x": 1420, "y": 30},
+    {
+      "type": "FBO", "node_type": "resource", "name": "bloom_target", "x": 1420, "y": 350,
+      "params": {"format": "rgba16f", "has_depth": false}
+    },
+    {"type": "BloomPass", "name": "Bloom", "x": 1720, "y": 30},
+    {
+      "type": "FBO", "node_type": "resource", "name": "tonemap_target", "x": 1720, "y": 350,
+      "params": {"format": "rgba16f", "has_depth": false}
+    },
+    {"type": "TonemapPass", "name": "Tonemap", "x": 2020, "y": 30},
+    {"type": "UIWidgetPass", "name": "UIWidgets", "x": 2320, "y": 30},
+    {
+      "type": "PipelineOutput", "node_type": "pipeline_output", "x": 2620, "y": 30,
+      "params": {"color_content": "display_linear"}
+    }
+  ],
+  "connections": [
+    {"from_node": 2, "from_socket": "fbo", "to_node": 3, "to_socket": "input_res"},
+    {"from_node": 3, "from_socket": "output_res", "to_node": 4, "to_socket": "fbo"},
+    {"from_node": 5, "from_socket": "color", "to_node": 9, "to_socket": "base_ao_res_target"},
+    {"from_node": 6, "from_socket": "color", "to_node": 9, "to_socket": "normal_rough_res_target"},
+    {"from_node": 7, "from_socket": "color", "to_node": 9, "to_socket": "metal_emit_res_target"},
+    {"from_node": 8, "from_socket": "depth", "to_node": 9, "to_socket": "depth_res_target"},
+    {"from_node": 9, "from_socket": "base_ao_res", "to_node": 11, "to_socket": "base_ao_res"},
+    {"from_node": 9, "from_socket": "normal_rough_res", "to_node": 11, "to_socket": "normal_rough_res"},
+    {"from_node": 9, "from_socket": "metal_emit_res", "to_node": 11, "to_socket": "metal_emit_res"},
+    {"from_node": 9, "from_socket": "depth_res", "to_node": 11, "to_socket": "depth_res"},
+    {"from_node": 4, "from_socket": "color", "to_node": 11, "to_socket": "background_res"},
+    {"from_node": 1, "from_socket": "output_res", "to_node": 11, "to_socket": "shadow_res"},
+    {"from_node": 10, "from_socket": "color", "to_node": 11, "to_socket": "output_res_target"},
+    {"from_node": 11, "from_socket": "output_res", "to_node": 12, "to_socket": "color"},
+    {"from_node": 9, "from_socket": "depth_res", "to_node": 12, "to_socket": "depth"},
+    {"from_node": 12, "from_socket": "fbo", "to_node": 13, "to_socket": "input_res"},
+    {"from_node": 1, "from_socket": "output_res", "to_node": 13, "to_socket": "shadow_res"},
+    {"from_node": 0, "from_socket": "output_res", "to_node": 13, "to_socket": "environment_res"},
+    {"from_node": 13, "from_socket": "output_res", "to_node": 14, "to_socket": "input_res"},
+    {"from_node": 1, "from_socket": "output_res", "to_node": 14, "to_socket": "shadow_res"},
+    {"from_node": 0, "from_socket": "output_res", "to_node": 14, "to_socket": "environment_res"},
+    {"from_node": 14, "from_socket": "output_res", "to_node": 15, "to_socket": "input_res"},
+    {"from_node": 15, "from_socket": "output_res", "to_node": 17, "to_socket": "input_res"},
+    {"from_node": 16, "from_socket": "fbo", "to_node": 17, "to_socket": "output_res_target"},
+    {"from_node": 17, "from_socket": "output_res", "to_node": 19, "to_socket": "input_res"},
+    {"from_node": 18, "from_socket": "fbo", "to_node": 19, "to_socket": "output_res_target"},
+    {"from_node": 19, "from_socket": "output_res", "to_node": 20, "to_socket": "input_res"},
+    {"from_node": 20, "from_socket": "output_res", "to_node": 21, "to_socket": "color"}
+  ],
+  "viewport_frames": [
+    {
+      "title": "Deferred Prototype",
+      "viewport_name": "",
+      "x": -940, "y": -520, "width": 3890, "height": 1250
+    }
+  ]
+}

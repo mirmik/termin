@@ -27,6 +27,7 @@ extern "C" {
 #include <termin/render/shadow_camera.hpp>
 #include <termin/render/shadow_pass.hpp>
 #include <termin/render/skybox_pass.hpp>
+#include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 #include <termin/render/tonemap_pass.hpp>
 #include <termin/render/ui_widget_pass.hpp>
@@ -463,7 +464,8 @@ namespace termin {
                                      std::string sort_mode,
                                      bool clear_depth,
                                      std::string camera_name,
-                                     bool attachment_barrier_between_draws) {
+                                     bool attachment_barrier_between_draws,
+                                     bool final_color_only) {
                                       std::string shadow_res = "shadow_maps";
                                       if (!shadow_res_obj.is_none()) {
                                           shadow_res = nb::cast<std::string>(shadow_res_obj);
@@ -483,6 +485,7 @@ namespace termin {
                                       config.clear_depth = clear_depth;
                                       config.camera_name = std::move(camera_name);
                                       config.attachment_barrier_between_draws = attachment_barrier_between_draws;
+                                      config.final_color_only = final_color_only;
                                       new (self) ColorPass(config);
                                       init_pass_from_python(self, "ColorPass");
                                   },
@@ -495,7 +498,8 @@ namespace termin {
                                   nb::arg("sort_mode") = "none",
                                   nb::arg("clear_depth") = false,
                                   nb::arg("camera_name") = "",
-                                  nb::arg("attachment_barrier_between_draws") = false)
+                                  nb::arg("attachment_barrier_between_draws") = false,
+                                  nb::arg("final_color_only") = false)
                               .def_rw("input_res", &ColorPass::input_res)
                               .def_rw("output_res", &ColorPass::output_res)
                               .def_rw("shadow_res", &ColorPass::shadow_res)
@@ -504,6 +508,7 @@ namespace termin {
                               .def_rw("sort_mode", &ColorPass::sort_mode)
                               .def_rw("clear_depth", &ColorPass::clear_depth)
                               .def_rw("attachment_barrier_between_draws", &ColorPass::attachment_barrier_between_draws)
+                              .def_rw("final_color_only", &ColorPass::final_color_only)
                               .def_rw("wireframe", &ColorPass::wireframe)
                               .def_rw("camera_name", &ColorPass::camera_name)
                               .def_rw("extra_textures", &ColorPass::extra_textures)
@@ -542,6 +547,26 @@ namespace termin {
             visibility["camera_name"] = camera_cond;
             color_pass.attr("node_param_visibility") = visibility;
         }
+
+        nb::class_<StandardDeferredLightingPass, CxxFramePass>(m, "StandardDeferredLightingPass")
+            .def("__init__", [](StandardDeferredLightingPass* self) {
+                new (self) StandardDeferredLightingPass();
+                init_pass_from_python(self, "StandardDeferredLightingPass");
+            })
+            .def_rw("base_ao_res", &StandardDeferredLightingPass::base_ao_res)
+            .def_rw("normal_rough_res", &StandardDeferredLightingPass::normal_rough_res)
+            .def_rw("metal_emit_res", &StandardDeferredLightingPass::metal_emit_res)
+            .def_rw("depth_res", &StandardDeferredLightingPass::depth_res)
+            .def_rw("background_res", &StandardDeferredLightingPass::background_res)
+            .def_rw("shadow_res", &StandardDeferredLightingPass::shadow_res)
+            .def_rw("output_res", &StandardDeferredLightingPass::output_res)
+            .def_rw("camera_name", &StandardDeferredLightingPass::camera_name)
+            .def("compute_reads", &StandardDeferredLightingPass::compute_reads)
+            .def("compute_writes", &StandardDeferredLightingPass::compute_writes)
+            .def("get_resource_specs", &StandardDeferredLightingPass::get_resource_specs)
+            .def_prop_ro("reads", &StandardDeferredLightingPass::compute_reads)
+            .def_prop_ro("writes", &StandardDeferredLightingPass::compute_writes);
+        m.attr("StandardDeferredLightingPass").attr("category") = "Render";
 
         auto standard_gbuffer_pass = nb::class_<StandardGBufferPass, CxxFramePass>(m, "StandardGBufferPass")
                                          .def(

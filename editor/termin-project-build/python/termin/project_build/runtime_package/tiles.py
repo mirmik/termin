@@ -4,20 +4,24 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from pathlib import Path
+from typing import TypeVar
 from urllib.parse import quote
 
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import append_project_file_diagnostic, index_descriptor_sources
 
 
-def _read_descriptors[T](
+_DescriptorT = TypeVar("_DescriptorT")
+
+
+def _read_descriptors(
     project_root: Path,
     required: set[str],
     extension: str,
     label: str,
-    parse: Callable[[str], T],
+    parse: Callable[[str], _DescriptorT],
     diagnostics: list[RuntimePackageExportDiagnostic],
-) -> dict[str, tuple[Path, str, T]]:
+) -> dict[str, tuple[Path, str, _DescriptorT]]:
     result = {}
     sources = index_descriptor_sources(project_root, required, diagnostics, f"*{extension}", label)
     for uuid in sorted(required):

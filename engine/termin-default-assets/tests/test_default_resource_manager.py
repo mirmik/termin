@@ -304,3 +304,41 @@ def test_builtin_pipeline_registration_is_idempotent_without_cached_instance() -
     finally:
         manager.clear_runtime_state()
         assert tc_pipeline_registry_count() == baseline
+
+
+def test_deferred_prototype_builtin_round_trips_routing_and_shared_depth() -> None:
+    from termin.bootstrap import bootstrap_player, shutdown_player
+    from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
+
+    bootstrap_player()
+    manager = DefaultResourceManager()
+    try:
+        manager.register_builtin_pipelines()
+        deferred = manager.get_pipeline_asset("DeferredPrototype")
+        assert deferred is not None
+        assert "DeferredPrototype" in manager.list_pipeline_names()
+        assert deferred.source_format == "graph"
+        assert deferred.uuid == BUILTIN_UUIDS["DeferredPrototypePipeline"]
+        deferred_pipeline = manager.get_pipeline_by_uuid(deferred.uuid)
+        assert deferred_pipeline is not None
+        try:
+            serialized = deferred_pipeline.serialize()
+            passes = {entry["pass_name"]: entry["data"] for entry in serialized["passes"]}
+            opaque = passes["Forward Opaque"]
+            transparent = passes["Forward Transparent"]
+            gbuffer_depth = passes["Standard G-buffer"]["depth_res"]
+            assert opaque["final_color_only"] is True
+            assert transparent["final_color_only"] is False
+            assert transparent["input_res"] == opaque["output_res"]
+            assert opaque["clear_depth"] is transparent["clear_depth"] is False
+            assert serialized["fbo_compositions"][opaque["input_res"]] == {
+                "color": passes["Deferred Lighting"]["output_res"],
+                "depth": gbuffer_depth,
+            }
+            assert passes["Deferred Lighting"]["depth_res"] == gbuffer_depth
+            assert deferred_pipeline.color_exports[0]["color_content"] == "display_linear"
+        finally:
+            deferred_pipeline.destroy()
+    finally:
+        manager.clear_runtime_state()
+        shutdown_player()

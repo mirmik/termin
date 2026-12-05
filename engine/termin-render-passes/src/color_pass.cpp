@@ -9,7 +9,7 @@
 #include "termin/render/shader_abi.hpp"
 #include "termin/render/tgfx2_bridge.hpp"
 
-#include "termin/lighting/lighting_upload.hpp"
+#include "shadow_bindings.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/render_context.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
@@ -65,188 +65,43 @@ namespace termin {
 
         constexpr const char* STANDARD_PBR_FORWARD_CONSUMER = R"slang(
 import termin_lighting;
-import termin_shadows;
 import termin_ibl;
+import termin_standard_pbr;
 
-static const float TERMIN_STANDARD_PBR_PI = 3.14159265359;
 static const float TERMIN_STANDARD_PBR_IBL_MAX_LOD = 6.0;
 
 struct FragmentOutput {
     float4 color : SV_Target0;
 };
 
-float termin_standard_pbr_distribution_ggx(
-    float normal_dot_half,
-    float roughness)
-{
-    float alpha = roughness * roughness;
-    float alpha_squared = alpha * alpha;
-    float denominator =
-        normal_dot_half * normal_dot_half * (alpha_squared - 1.0) + 1.0;
-    return alpha_squared /
-        (TERMIN_STANDARD_PBR_PI * denominator * denominator);
-}
-
-float termin_standard_pbr_geometry_smith(
-    float normal_dot_view,
-    float normal_dot_light,
-    float roughness)
-{
-    float remapped_roughness = roughness + 1.0;
-    float k = (remapped_roughness * remapped_roughness) / 8.0;
-    float view_term =
-        normal_dot_view /
-        (normal_dot_view * (1.0 - k) + k);
-    float light_term =
-        normal_dot_light /
-        (normal_dot_light * (1.0 - k) + k);
-    return view_term * light_term;
-}
-
-float3 termin_standard_pbr_fresnel_schlick(
-    float cosine,
-    float3 reflectance_zero)
-{
-    return reflectance_zero +
-        (1.0 - reflectance_zero) *
-        pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
-}
-
-float3 termin_standard_pbr_fresnel_schlick_roughness(
-    float cosine,
-    float3 reflectance_zero,
-    float roughness)
-{
-    return reflectance_zero +
-        (max(float3(1.0 - roughness), reflectance_zero) -
-         reflectance_zero) *
-        pow(clamp(1.0 - cosine, 0.0, 1.0), 5.0);
-}
-
 [shader("fragment")]
 FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
-    TerminStandardSurfaceV1 surface = evaluate_standard_surface(input);
-    float3 normal = normalize(surface.normal_world);
-    float3 view_direction =
-        normalize(get_camera_position() - input.world_pos);
-    float metallic = saturate(surface.metallic);
-    float roughness =
-        max(saturate(surface.perceptual_roughness), 0.04);
-    float occlusion = saturate(surface.occlusion);
-    float3 reflectance_zero =
-        lerp(float3(0.04, 0.04, 0.04), surface.base_color, metallic);
-
-    float normal_dot_view =
-        max(dot(normal, view_direction), 0.001);
-    float3 ibl_fresnel =
-        termin_standard_pbr_fresnel_schlick_roughness(
-            normal_dot_view,
-            reflectance_zero,
-            roughness);
-    float3 ibl_diffuse_weight =
-        (1.0 - ibl_fresnel) * (1.0 - metallic);
+    TerminStandardSurfaceV1 material_surface = evaluate_standard_surface(input);
+    StandardPbrLighting surface = prepare_standard_pbr_lighting(
+        material_surface.base_color, material_surface.normal_world, material_surface.metallic,
+        material_surface.perceptual_roughness, material_surface.occlusion, input.world_pos);
     float3 ambient;
     if (has_environment_lighting()) {
-        float3 irradiance = sample_ibl_diffuse_irradiance(normal);
-        float3 diffuse_ibl =
-            irradiance * surface.base_color / TERMIN_STANDARD_PBR_PI;
+        float3 ibl_fresnel = standard_pbr_fresnel_roughness(surface);
+        float3 ibl_diffuse_weight = (1.0 - ibl_fresnel) * (1.0 - surface.metallic);
+        float3 irradiance = sample_ibl_diffuse_irradiance(surface.normal);
+        float3 diffuse_ibl = irradiance * surface.base_color / TERMIN_STANDARD_PBR_PI;
 
-        float3 reflection_direction = reflect(-view_direction, normal);
+        float3 reflection_direction = reflect(-surface.view_direction, surface.normal);
         float3 prefiltered_radiance = sample_ibl_prefiltered_specular(
             reflection_direction,
-            roughness * TERMIN_STANDARD_PBR_IBL_MAX_LOD);
-        float2 environment_brdf = sample_ibl_brdf(normal_dot_view, roughness);
+            surface.roughness * TERMIN_STANDARD_PBR_IBL_MAX_LOD);
+        float2 environment_brdf = sample_ibl_brdf(surface.normal_dot_view, surface.roughness);
         float3 specular_ibl = prefiltered_radiance *
-            (reflectance_zero * environment_brdf.x + environment_brdf.y);
-        ambient =
-            (ibl_diffuse_weight * diffuse_ibl + specular_ibl) * occlusion;
+            (surface.reflectance_zero * environment_brdf.x + environment_brdf.y);
+        ambient = (ibl_diffuse_weight * diffuse_ibl + specular_ibl) * surface.occlusion;
     } else {
-        ambient =
-            get_ambient_color() * get_ambient_intensity() *
-            surface.base_color * occlusion;
-    }
-    float3 direct = float3(0.0, 0.0, 0.0);
-
-    for (int light_index = 0;
-         light_index < get_light_count();
-         ++light_index) {
-        float3 light_direction;
-        float attenuation = 1.0;
-
-        if (get_light_type(light_index) == LIGHT_TYPE_DIRECTIONAL) {
-            light_direction = normalize(-get_light_direction(light_index));
-        } else {
-            float3 to_light =
-                get_light_position(light_index) - input.world_pos;
-            float distance_to_light = length(to_light);
-            light_direction =
-                to_light / max(distance_to_light, 0.0001);
-            attenuation = compute_distance_attenuation(
-                get_light_attenuation(light_index),
-                get_light_range(light_index),
-                distance_to_light);
-
-            if (get_light_type(light_index) == LIGHT_TYPE_SPOT) {
-                attenuation *= compute_spot_weight(
-                    get_light_direction(light_index),
-                    light_direction,
-                    get_light_inner_angle(light_index),
-                    get_light_outer_angle(light_index));
-            }
-        }
-
-        float3 half_direction =
-            normalize(view_direction + light_direction);
-        float normal_dot_light =
-            max(dot(normal, light_direction), 0.0);
-        float normal_dot_view =
-            max(dot(normal, view_direction), 0.001);
-        float normal_dot_half =
-            max(dot(normal, half_direction), 0.0);
-        float half_dot_view =
-            max(dot(half_direction, view_direction), 0.0);
-
-        float distribution = termin_standard_pbr_distribution_ggx(
-            normal_dot_half,
-            roughness);
-        float geometry = termin_standard_pbr_geometry_smith(
-            normal_dot_view,
-            normal_dot_light,
-            roughness);
-        float3 fresnel = termin_standard_pbr_fresnel_schlick(
-            half_dot_view,
-            reflectance_zero);
-        float3 specular =
-            distribution * geometry * fresnel /
-            (4.0 * normal_dot_view * normal_dot_light + 0.0001);
-        float3 diffuse_weight =
-            (1.0 - fresnel) * (1.0 - metallic);
-        float3 diffuse =
-            diffuse_weight * surface.base_color /
-            TERMIN_STANDARD_PBR_PI;
-
-        float shadow = 1.0;
-        if (get_light_type(light_index) == LIGHT_TYPE_DIRECTIONAL) {
-            shadow = compute_shadow_auto(
-                light_index,
-                input.world_pos);
-        }
-
-        float3 radiance =
-            get_light_color(light_index) *
-            get_light_intensity(light_index) *
-            attenuation;
-        direct +=
-            (diffuse + specular) *
-            radiance *
-            normal_dot_light *
-            shadow;
+        ambient = standard_pbr_scene_ambient(surface);
     }
 
+    float3 direct = standard_pbr_direct_lighting(surface, input.world_pos);
     FragmentOutput output;
-    output.color = float4(
-        ambient + direct + surface.emission,
-        saturate(surface.opacity));
+    output.color = float4(ambient + direct + material_surface.emission, saturate(material_surface.opacity));
     return output;
 }
 )slang";
@@ -311,13 +166,17 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             return entity.transform().global_position();
         }
 
-        MaterialPipelinePassContract build_color_material_pass_contract() {
+        MaterialPipelinePassContract build_color_material_pass_contract(bool final_color_only, bool multiview) {
             MaterialPipelinePassContract contract;
-            contract.debug_name = "color";
-            contract.allows_authored_vertex_stage = true;
-            contract.fragment_composition = MaterialFragmentComposition::SurfaceConsumerOrFinalColor;
+            contract.debug_name = multiview ? "multiview_color" : "color";
+            contract.allows_authored_vertex_stage = !multiview;
+            contract.fragment_composition = final_color_only
+                ? MaterialFragmentComposition::FinalColor
+                : MaterialFragmentComposition::SurfaceConsumerOrFinalColor;
             contract.required_material_fragment_input = material_pipeline_standard_material_fragment_interface();
-            contract.vertex_output_adapter = material_pipeline_standard_material_vertex_output_adapter();
+            contract.vertex_output_adapter = multiview
+                ? material_pipeline_multiview_material_vertex_output_adapter()
+                : material_pipeline_standard_material_vertex_output_adapter();
             contract.static_vertex_transform = material_pipeline_make_static_mesh_vertex_transform_provider(
                 "static", MeshVertexTransformProfile::Material, "draw_data.u_model");
             contract.skinned_vertex_transform = material_pipeline_make_skinned_mesh_vertex_transform_provider(
@@ -329,6 +188,10 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             contract.foliage_vertex_transform =
                 material_pipeline_make_foliage_material_vertex_transform_provider("foliage");
 
+            if (final_color_only) {
+                return contract;
+            }
+
             MaterialSurfaceConsumerContract consumer;
             consumer.accepted_surface = {
                 TC_STANDARD_PBR_SURFACE_CONTRACT_ID,
@@ -336,7 +199,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             };
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v1";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v2";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,
@@ -360,6 +223,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             };
             contract.surface_consumer = std::move(consumer);
             return contract;
+        }
+
+        bool color_routes_shader(const MaterialPipelinePassContract& contract, tc_shader_handle shader) {
+            return contract.fragment_composition != MaterialFragmentComposition::FinalColor ||
+                   material_pipeline_pass_accepts_shader(contract, TcShader(shader));
         }
 
         // Convert float distance to uint32 for radix-friendly sorting.
@@ -425,15 +293,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
     } // anonymous namespace
 
     MaterialPipelinePassContract color_material_pass_contract() {
-        return build_color_material_pass_contract();
+        return build_color_material_pass_contract(false, false);
     }
 
     MaterialPipelinePassContract multiview_color_material_pass_contract() {
-        MaterialPipelinePassContract contract = build_color_material_pass_contract();
-        contract.debug_name = "multiview_color";
-        contract.allows_authored_vertex_stage = false;
-        contract.vertex_output_adapter = material_pipeline_multiview_material_vertex_output_adapter();
-        return contract;
+        return build_color_material_pass_contract(false, true);
     }
 
     ColorPass::ColorPass(const ColorPassConfig& config)
@@ -445,8 +309,18 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
           sort_mode(config.sort_mode),
           camera_name(config.camera_name),
           clear_depth(config.clear_depth),
-          attachment_barrier_between_draws(config.attachment_barrier_between_draws) {
+          attachment_barrier_between_draws(config.attachment_barrier_between_draws),
+          final_color_only(config.final_color_only) {
         set_pass_name(config.pass_name);
+    }
+
+    MaterialPipelinePassContract ColorPass::material_pass_contract() const {
+        return build_color_material_pass_contract(final_color_only, multiview_mode_);
+    }
+
+    bool ColorPass::accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const {
+        return !final_color_only && phase == tc_phase_find(phase_mark.c_str()) && shader.has_surface_producer() &&
+               material_pipeline_pass_accepts_shader(material_pass_contract(), shader);
     }
 
     tc_value ColorPass::serialize_extra_textures() const {
@@ -547,7 +421,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
 
             for (const tc_render_item& item : items.items) {
                 tc_material_phase* phase = resolve_render_item_material_phase(item);
-                if (!phase) {
+                if (!phase || !color_routes_shader(data->pass_contract, phase->shader)) {
                     continue;
                 }
 
@@ -597,7 +471,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         for (size_t item_index : routed_items) {
             const tc_render_item& item = items[item_index];
             tc_material_phase* phase = resolve_render_item_material_phase(item);
-            if (!phase) {
+            if (!phase || !color_routes_shader(render_context.pass_contract, phase->shader)) {
                 continue;
             }
             const bool supported_bounds = !material_shader_preserves_authored_vertex_stage(
@@ -656,8 +530,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
                 "[ColorPass] pass '%s' requests unregistered phase '%s'", get_pass_name().c_str(), phase_mark.c_str());
             return;
         }
-        data.pass_contract =
-            multiview_mode_ ? multiview_color_material_pass_contract() : color_material_pass_contract();
+        data.pass_contract = material_pass_contract();
         data.emit = &emit;
 
         tc_scene_foreach_drawable(scene, collect_color_drawable_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);
@@ -667,39 +540,29 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         const size_t n = cached_draw_calls_.size();
         sort_keys_.resize(n);
 
-        // Determine sort direction from sort_mode
-        // sort_key format: [priority:16][shader_id:16][distance:32]
-        // This groups objects by shader to minimize state changes,
-        // while preserving priority ordering and distance-based sorting within groups.
-        // For near_to_far: lower distance = lower key
-        // For far_to_near: lower distance = higher key (invert distance bits)
-        bool invert_distance = (sort_mode == "far_to_near");
+        const bool far_to_near = sort_mode == "far_to_near";
 
         for (size_t i = 0; i < n; ++i) {
             const PhaseDrawCall& dc = cached_draw_calls_[i];
-
-            // Priority in upper 16 bits (offset to handle negative)
-            uint64_t priority_bits = static_cast<uint16_t>((dc.priority + 0x8000) & 0xFFFF);
-
-            // Shader ID in next 16 bits (from final shader after overrides)
-            uint64_t shader_bits = 0;
-            if (dc.final_shader.is_valid()) {
-                shader_bits = dc.final_shader.handle.index & 0xFFFF;
-            }
-
-            // Distance in lower 32 bits
             Vec3 pos = get_global_position(dc.entity);
             double dx = pos.x - camera_position.x;
             double dy = pos.y - camera_position.y;
             double dz = pos.z - camera_position.z;
             float dist2 = static_cast<float>(dx * dx + dy * dy + dz * dz);
+            const uint32_t distance_bits = float_to_sortable_uint(dist2);
+            const uint64_t priority = static_cast<uint32_t>(dc.priority);
 
-            uint32_t dist_bits = float_to_sortable_uint(dist2);
-            if (invert_distance) {
-                dist_bits = ~dist_bits; // Invert for far-to-near
+            if (far_to_near) {
+                // Sort all shaders back-to-front within each signed phase priority.
+                const uint64_t priority_bits = priority ^ 0x80000000u;
+                sort_keys_[i] = (priority_bits << 32) | ~distance_bits;
+                continue;
             }
 
-            sort_keys_[i] = (priority_bits << 48) | (shader_bits << 32) | dist_bits;
+            // Group by final shader within each priority to reduce state changes.
+            const uint64_t priority_bits = (priority + 0x8000u) & 0xFFFFu;
+            const uint64_t shader_bits = dc.final_shader.is_valid() ? dc.final_shader.handle.index & 0xFFFFu : 0;
+            sort_keys_[i] = (priority_bits << 48) | (shader_bits << 32) | distance_bits;
         }
     }
 
@@ -797,56 +660,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
                 *ctx.view.stereo, static_cast<float>(data.rect.width), static_cast<float>(data.rect.height));
         }
 
-        // --- Shadow metadata UBO (binding 3) ------------------------------
-        // Packs shadow metadata (u_shadow_map_count, u_light_space_matrix[N], ...)
-        // into a std140 block so Vulkan's "no non-opaque uniforms outside a block"
-        // rule is satisfied. The same layout also works on GL and is mirrored by
-        // the Slang termin_shadows module.
-        //
-        // std140 pads each scalar-in-array to 16 bytes and each mat4 to 64.
-        // MAX_SHADOW_MAPS = 16 (from lighting_upload.hpp) — hardcoded here
-        // so the struct layout can be static_asserted at compile time.
-        constexpr size_t SHADOW_UBO_MAX = MAX_SHADOW_MAPS;
-        const size_t active_shadow_budget = std::min<size_t>(SHADOW_UBO_MAX, device.capabilities().max_shadow_maps);
-        struct ShadowBlockStd140 {
-            int u_shadow_map_count; // 4
-            int _pad0[3];           // 12
-            // mat4[16] = 64 * 16 = 1024
-            float u_light_space_matrix[SHADOW_UBO_MAX][4][4];
-            // int[16] with std140 vec4 alignment (4 bytes + 12 pad per element)
-            int u_shadow_light_index[SHADOW_UBO_MAX][4];
-            int u_shadow_cascade_index[SHADOW_UBO_MAX][4];
-            float u_shadow_split_near[SHADOW_UBO_MAX][4];
-            float u_shadow_split_far[SHADOW_UBO_MAX][4];
-            float u_camera_view_depth[4];
-            float u_shadow_texel_size[SHADOW_UBO_MAX][4];
-        };
-        static_assert(sizeof(ShadowBlockStd140) == SHADOW_BLOCK_STD140_SIZE,
-                      "ShadowBlockStd140 must match the shared shadow ABI size");
-
-        ShadowBlockStd140 sb{};
-        {
-            int sm_count = static_cast<int>(std::min(data.shadow_maps.size(), active_shadow_budget));
-            sb.u_shadow_map_count = sm_count;
-            for (int i = 0; i < sm_count; ++i) {
-                const ShadowMapArrayEntry& e = data.shadow_maps[i];
-                // Mat44f is column-major; the shader consumes four explicit rows.
-                for (int row = 0; row < 4; ++row) {
-                    for (int col = 0; col < 4; ++col) {
-                        sb.u_light_space_matrix[i][row][col] = e.light_space_matrix(col, row);
-                    }
-                }
-                sb.u_shadow_light_index[i][0] = e.light_index;
-                sb.u_shadow_cascade_index[i][0] = e.cascade_index;
-                sb.u_shadow_split_near[i][0] = e.cascade_split_near;
-                sb.u_shadow_split_far[i][0] = e.cascade_split_far;
-                sb.u_shadow_texel_size[i][0] = e.width > 0 ? 1.0f / static_cast<float>(e.width) : 0.0f;
-                sb.u_shadow_texel_size[i][1] = e.height > 0 ? 1.0f / static_cast<float>(e.height) : 0.0f;
-            }
-            for (int col = 0; col < 4; ++col) {
-                sb.u_camera_view_depth[col] = data.view(col, 1);
-            }
-        }
+        const size_t active_shadow_budget = std::min<size_t>(MAX_SHADOW_MAPS, device.capabilities().max_shadow_maps);
+        const ShadowBlockStd140 sb = pack_shadow_block(data.shadow_maps, data.view, active_shadow_budget);
 
         auto begin_output_pass = [&](bool clear_depth_now) -> bool {
             if (!multiview_mode_) {
@@ -879,8 +694,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         collect_context.view = data.view;
         collect_context.projection = data.projection;
         collect_context.phase = tc_phase_find(phase_mark.c_str());
-        collect_context.pass_contract =
-            multiview_mode_ ? multiview_color_material_pass_contract() : color_material_pass_contract();
+        collect_context.pass_contract = material_pass_contract();
         collect_context.layer_mask = data.layer_mask;
         collect_context.render_category_mask = data.render_category_mask;
         collect_context.camera_position = data.camera_position;
@@ -896,8 +710,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
 
         const std::string debug_pass_name = get_pass_name();
         const char* debug_pass_name_c = debug_pass_name.c_str();
-        const MaterialPipelinePassContract task_shader_contract =
-            multiview_mode_ ? multiview_color_material_pass_contract() : color_material_pass_contract();
+        const auto& task_shader_contract = collect_context.pass_contract;
         MaterialShaderVariantBatch shader_variants(task_shader_contract);
         RenderItemTaskPlanningContract task_planning_contract =
             color_task_planning_contract(tc_phase_find(phase_mark.c_str()), shader_variants.contract(), debug_pass_name_c);
@@ -1101,21 +914,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         }
 
         if (!render_tasks.empty() && !shadow_sampler_) {
-            tgfx::SamplerDesc sd;
-            sd.min_filter = tgfx::FilterMode::Linear;
-            sd.mag_filter = tgfx::FilterMode::Linear;
-            sd.mip_filter = tgfx::FilterMode::Nearest;
-            // ClampToEdge + clear-depth 1.0 gives the same "outside
-            // frustum = not in shadow" behaviour as GL's ClampToBorder
-            // + white border: sampling beyond the shadow map returns a
-            // texel cleared to the far plane, and LessOrEqual below
-            // passes the compare.
-            sd.address_u = tgfx::AddressMode::ClampToEdge;
-            sd.address_v = tgfx::AddressMode::ClampToEdge;
-            sd.address_w = tgfx::AddressMode::ClampToEdge;
-            sd.compare_enable = true;
-            sd.compare_op = tgfx::CompareOp::LessEqual;
-            shadow_sampler_ = device.create_sampler(sd);
+            shadow_sampler_ = device.create_sampler(shadow_comparison_sampler_desc());
         }
         material_resources.shadow_sampler = shadow_sampler_;
 
@@ -1389,6 +1188,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         _register_inspect_sort_mode(inspect);
         _register_inspect_clear_depth(inspect);
         _register_inspect_attachment_barrier_between_draws(inspect);
+        _register_inspect_final_color_only(inspect);
         _register_inspect_camera_name(inspect);
         _register_inspect_metadata_graph(inspect);
         register_serialize_ColorPass_extra_textures(inspect);

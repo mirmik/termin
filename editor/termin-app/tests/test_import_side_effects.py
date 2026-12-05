@@ -146,7 +146,7 @@ print(json.dumps({
     state = json.loads(result.stdout)
     assert state == {
         "component_specs": 42,
-        "frame_pass_specs": 26,
+        "frame_pass_specs": 27,
         "profiler_instance": False,
         "resource_manager_factory_active": False,
         "resource_manager_instance": False,
@@ -443,7 +443,7 @@ print(json.dumps({
     state = json.loads(result.stdout)
     assert state == {
         "component_specs": 42,
-        "frame_pass_specs": 26,
+        "frame_pass_specs": 27,
         "loaded_runtime_packages": [],
     }
     assert "nanobind: leaked" not in result.stderr

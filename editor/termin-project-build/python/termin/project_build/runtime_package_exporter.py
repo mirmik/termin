@@ -55,6 +55,7 @@ from termin.project_build.runtime_package.package_files import (
 )
 from termin.project_build.runtime_package.pipelines import (
     CompiledPipelineExport as _CompiledPipelineExport,
+    canonicalize_builtin_pipeline_refs,
     write_pipelines as _write_pipelines,
 )
 from termin.project_build.runtime_package.scene_refs import (
@@ -66,6 +67,7 @@ from termin.project_build.runtime_package.scene_refs import (
 from termin.project_build.runtime_package.shaders import (
     DEFAULT_SHADER_LANGUAGE,
     DEFAULT_SHADER_UUID,
+    ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID,
     ENGINE_TEXT3D_SHADER_UUID,
     default_pipeline_engine_shaders as _default_pipeline_engine_shaders,
     default_shader_spec as _default_shader_spec,
@@ -89,6 +91,9 @@ from termin.project_build.runtime_package.ui_documents import (
 
 DEFAULT_RESOURCE_POLICY = "strict"
 SUPPORTED_RESOURCE_POLICIES = {"dev_smoke", "strict"}
+_ENGINE_SHADER_UUID_BY_PASS_TYPE = {
+    "StandardDeferredLightingPass": ENGINE_STANDARD_DEFERRED_LIGHTING_SHADER_UUID,
+}
 
 __all__ = [
     "DEFAULT_RESOURCE_POLICY",
@@ -138,6 +143,7 @@ def export_runtime_package(
     for identity, source_path in scene_paths.items():
         scene_data = _read_scene_data(source_path)
         repair_glb_animation_player_clip_refs(scene_data)
+        canonicalize_builtin_pipeline_refs(scene_data)
         scene_documents[identity] = scene_data
         scene_refs = _collect_runtime_refs(
             scene_data,
@@ -271,6 +277,12 @@ def export_runtime_package(
         requested_shader_targets,
         Path(fxc).resolve() if fxc is not None else None,
         (Path(builtin_shader_artifact_root).resolve() if builtin_shader_artifact_root is not None else None),
+        additional_shader_uuids={
+            shader_uuid
+            for pipeline in compiled_pipelines
+            for pass_type, shader_uuid in _ENGINE_SHADER_UUID_BY_PASS_TYPE.items()
+            if pass_type in pipeline.pass_types
+        },
     )
     resources.sort(key=_resource_sort_key)
 

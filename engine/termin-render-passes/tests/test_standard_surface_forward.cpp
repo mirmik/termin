@@ -272,6 +272,38 @@ TEST_CASE("lighting UBO explicitly distinguishes ambient fallback from environme
     CHECK(lighting.data.environment_lighting_enabled == 1.0f);
 }
 
+TEST_CASE("final-color only ColorPass excludes every surface producer") {
+    tc_shader_init();
+    tc_surface_contract_registry_clear();
+    REQUIRE(tc_surface_contract_registry_register_builtins());
+
+    {
+        const auto standard = make_standard_surface_producer();
+        const auto final_color = make_final_color_shader();
+        const auto foreign = make_surface_routing_probe(
+            "game.surface.foreign", 1u, "GameSurface", "foreign-surface-forward-routing-probe");
+        REQUIRE(standard.has_surface_producer());
+        REQUIRE(final_color.is_executable());
+        REQUIRE(foreign.has_surface_producer());
+
+        const auto ordinary = termin::ColorPass{}.material_pass_contract();
+        CHECK(termin::material_pipeline_pass_accepts_shader(ordinary, standard));
+        CHECK(termin::material_pipeline_pass_accepts_shader(ordinary, final_color));
+
+        termin::ColorPassConfig config;
+        config.final_color_only = true;
+        const auto filtered = termin::ColorPass{config}.material_pass_contract();
+        CHECK(filtered.fragment_composition == termin::MaterialFragmentComposition::FinalColor);
+        CHECK_FALSE(filtered.surface_consumer.has_value());
+        CHECK(termin::material_pipeline_pass_accepts_shader(filtered, final_color));
+        CHECK_FALSE(termin::material_pipeline_pass_accepts_shader(filtered, standard));
+        CHECK_FALSE(termin::material_pipeline_pass_accepts_shader(filtered, foreign));
+    }
+
+    tc_surface_contract_registry_clear();
+    tc_shader_shutdown();
+}
+
 TEST_CASE("standard G-buffer consumer composes static skinned and foliage variants") {
     tc_shader_init();
     tc_surface_contract_registry_clear();

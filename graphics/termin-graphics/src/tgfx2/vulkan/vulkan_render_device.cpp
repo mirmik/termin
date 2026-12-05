@@ -419,6 +419,8 @@ namespace tgfx {
         }
         if (default_sampler_)
             vkDestroySampler(device_, default_sampler_, nullptr);
+        if (default_comparison_sampler_)
+            vkDestroySampler(device_, default_comparison_sampler_, nullptr);
         for (auto& [dsl, pl] : pipeline_layout_cache_) {
             if (pl)
                 vkDestroyPipelineLayout(device_, pl, nullptr);
@@ -429,7 +431,7 @@ namespace tgfx {
                 vkDestroyDescriptorSetLayout(device_, dsl, nullptr);
         }
         descriptor_layout_cache_.clear();
-        descriptor_layout_bindings_.clear();
+        descriptor_layouts_.clear();
         for (const auto& pools : descriptor_pools_) {
             for (VkDescriptorPool pool : pools)
                 vkDestroyDescriptorPool(device_, pool, nullptr);
