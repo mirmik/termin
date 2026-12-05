@@ -147,9 +147,9 @@ namespace termin::gui_native {
 
     void Dialog::destroy_buttons(tc_ui_document_handle document) {
         for (size_t index = 0; index < button_handles_.size(); ++index) {
-            tc_widget* widget = tc_ui_document_resolve_widget(document, button_handles_[index]);
-            if (!widget)
+            if (!tc_ui_document_is_alive(document, button_handles_[index]))
                 continue;
+            tc_widget* widget = tc_ui_document_resolve_widget(document, button_handles_[index]);
             auto* button = dynamic_cast<Button*>(native_widget_body(widget));
             if (button && index < button_connections_.size())
                 button->clicked().disconnect(button_connections_[index]);

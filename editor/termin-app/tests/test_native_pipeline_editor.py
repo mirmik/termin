@@ -147,6 +147,16 @@ def test_native_pipeline_editor_routes_connections_and_context_after_load(editor
     assert (added.x, added.y) == pytest.approx((-175, 70))
 
 
+def test_native_pipeline_editor_can_edit_bloom_mip_levels(editor, tmp_path):
+    path = tmp_path / "bloom.pipeline"
+    path.write_text(json.dumps({"nodes": [{"type": "BloomPass"}], "connections": []}))
+    editor.load(path)
+    _layout(editor)
+    assert editor.controller.graph.nodes["node_0"].params["mip_levels"] == 5
+    _parameter_key(editor, "node_0", "mip_levels", KeyCode.Up)
+    assert editor.controller.graph.nodes["node_0"].params["mip_levels"] == 6
+
+
 def test_native_pipeline_editor_edits_and_preserves_pass_list(editor, tmp_path):
     path = tmp_path / "debug.pipeline"
     source = {
@@ -219,3 +229,18 @@ def test_native_pipeline_editor_refreshes_material_input_portals(editor, monkeyp
     _layout(editor)
     assert "albedo" not in {socket.name for socket in controller.graph.nodes[material.id].inputs}
     assert not controller.graph.edges
+
+
+def test_native_pipeline_editor_recovers_after_failed_graph_projection(editor):
+    node = editor.controller.create_node("resource", "FBO", 0, 0)
+    graph_controller = editor.controller.graph_controller
+    graph_controller.set_node_param(node.id, "width", "invalid")
+    with pytest.raises(RuntimeError, match="replace the native nodegraph"):
+        editor.refresh()
+    assert editor.graph_view.closed
+
+    graph_controller.set_node_param(node.id, "width", 1024)
+    editor.refresh()
+    _layout(editor)
+    width = editor.graph_view.parameter_widget(node.id, "width")
+    assert width is not None and width.bounds_in_document.width > 0

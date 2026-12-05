@@ -173,6 +173,8 @@ namespace tc {
             }
             if (auto attr = python_attr(field_obj, "step"); attr && !attr->is_none()) {
                 info.step = nb::cast<double>(*attr);
+            } else {
+                info.step = default_inspect_step(info.kind);
             }
 
             // is_serializable (default true, can be set via is_serializable=False or legacy non_serializable=True)

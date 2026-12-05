@@ -148,6 +148,9 @@ obj = PyDerivedComponent()
 
         publish_python_inspect_type("PyBaseComponent", nullptr, std::move(base_fields));
         publish_python_inspect_type("PyDerivedComponent", "PyBaseComponent", std::move(derived_fields));
+        const auto* base_value = reg.find_field("PyBaseComponent", "base_value");
+        if (!require_check(base_value && base_value->step == 1.0, "integer field defaults to a whole-number step"))
+            return 1;
 
         nb::dict broken_fields = nb::cast<nb::dict>(globals["broken_fields"]);
         bool rejected_new_fields = false;

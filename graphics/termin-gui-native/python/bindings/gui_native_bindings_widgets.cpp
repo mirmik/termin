@@ -902,6 +902,11 @@ void bind_gui_native_widgets(nb::module_& m) {
                         try {
                             nb::gil_scoped_acquire gil;
                             callback();
+                        } catch (const std::exception& error) {
+                            if (state && !state->pending_exception) {
+                                state->pending_exception = std::current_exception();
+                            }
+                            tc_log_error("[termin-gui-native/python] Button click callback failed: %s", error.what());
                         } catch (...) {
                             if (state && !state->pending_exception) {
                                 state->pending_exception = std::current_exception();

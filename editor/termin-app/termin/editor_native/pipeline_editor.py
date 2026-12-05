@@ -41,6 +41,7 @@ class NativePipelineEditor:
     path_label: object
     status_bar: object
     graph_view: CppNodeGraphView
+    _mount_graph_view: Callable[[], CppNodeGraphView]
     context_model: CommandModel
     context_menu: object
     viewport: Callable[[], Rect]
@@ -65,7 +66,13 @@ class NativePipelineEditor:
         self._sync_labels()
 
     def refresh(self) -> None:
-        self.graph_view.set_graph(self.controller.graph)
+        if self._closed:
+            raise RuntimeError("native pipeline editor is closed")
+        if self.graph_view.closed:
+            # The native view releases its root on a failed graph replacement.
+            self.graph_view = self._mount_graph_view()
+        else:
+            self.graph_view.set_graph(self.controller.graph)
         self._sync_labels()
 
     def execute_toolbar(self, stable_id: str) -> None:
@@ -270,17 +277,24 @@ def build_native_pipeline_editor(
     def graph_changed(_revision: int) -> None:
         controller.notify_graph_changed()
 
-    graph_view = CppNodeGraphView(
-        document,
-        controller.graph_controller,
-        node_palette=pipeline_node_palette,
-        socket_color=pipeline_socket_color,
-        on_context=context_requested,
-        on_param_changed=param_changed,
-        on_graph_changed=graph_changed,
-        on_request_render=request_render,
-    )
-    content.add_stretch_child(document.ref(graph_view.root_handle))
+    graph_host = document.create_vstack("native-pipeline-editor-graph")
+    content.add_stretch_child(graph_host)
+
+    def mount_graph_view() -> CppNodeGraphView:
+        view = CppNodeGraphView(
+            document,
+            controller.graph_controller,
+            node_palette=pipeline_node_palette,
+            socket_color=pipeline_socket_color,
+            on_context=context_requested,
+            on_param_changed=param_changed,
+            on_graph_changed=graph_changed,
+            on_request_render=request_render,
+        )
+        graph_host.add_stretch_child(document.ref(view.root_handle))
+        return view
+
+    graph_view = mount_graph_view()
     status = document.create_status_bar(controller.status)
     content.add_fixed_child(status.widget, 24.0)
     dialog = document.create_dialog("Pipeline Editor")
@@ -298,6 +312,7 @@ def build_native_pipeline_editor(
         path_label=path_label,
         status_bar=status,
         graph_view=graph_view,
+        _mount_graph_view=mount_graph_view,
         context_model=context_model,
         context_menu=context_menu,
         viewport=viewport,
