@@ -60,6 +60,13 @@ int main() {
         config.shader_compiler_path = TERMIN_GUI_NATIVE_TEST_SHADERC;
 
         termin::gui_native::OffscreenGuiComposition composition(std::move(config));
+        tc_ui_presentation_metrics metrics{};
+        if (!composition.document().presentation_metrics(metrics) ||
+            metrics.physical_extent.width != 64.0f || metrics.physical_extent.height != 48.0f ||
+            metrics.density_scale != 1.0f || metrics.font_scale != 1.0f) {
+            std::fprintf(stderr, "offscreen document did not publish presentation metrics before its first frame\n");
+            return 1;
+        }
         if (composition.renderer().frame_sink_encoding() != tgfx::TextureEncoding::Linear) {
             std::fprintf(stderr, "offscreen composition did not declare its linear frame sink\n");
             return 1;
@@ -181,6 +188,11 @@ int main() {
         }
 
         composition.resize(32, 24);
+        if (!composition.document().presentation_metrics(metrics) ||
+            metrics.physical_extent.width != 32.0f || metrics.physical_extent.height != 24.0f) {
+            std::fprintf(stderr, "resize did not update offscreen presentation metrics before the next frame\n");
+            return 1;
+        }
         if (composition.latest_frame_size() != std::pair<int, int>{64, 48} ||
             composition.read_frame_rgba_float().size() != 64u * 48u * 4u) {
             std::fprintf(stderr, "resize invalidated the last published frame too early\n");

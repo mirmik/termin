@@ -377,7 +377,12 @@ namespace termin::gui_native {
             }
             document = TcDocument(document_handle);
             try {
-                renderer = std::make_unique<DocumentRenderer>(*graphics, document, config.renderer, *sink, platform);
+                auto document_renderer =
+                    std::make_unique<DocumentRenderer>(*graphics, document, config.renderer, *sink, platform);
+                if (!document_renderer->sync_presentation_metrics()) {
+                    offscreen_error("could not publish initial presentation metrics");
+                }
+                renderer = std::move(document_renderer);
             } catch (...) {
                 tc_ui_document_destroy(document_handle);
                 document = TcDocument{};
@@ -551,6 +556,9 @@ namespace termin::gui_native {
             offscreen_error("resize requires positive dimensions");
         }
         impl_->sink->resize(width, height);
+        if (!impl_->renderer->sync_presentation_metrics()) {
+            offscreen_error("could not publish presentation metrics after resize");
+        }
         impl_->renderer->request_repaint();
     }
 

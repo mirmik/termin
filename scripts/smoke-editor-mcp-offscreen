@@ -398,6 +398,10 @@ def _probe_instance(
         f"{instance.name} MCP editor command",
     )
     _parse_probe(probe, instance)
+    if "cannot measure logical text without explicit presentation metrics" in instance.log_file.read_text(
+        encoding="utf-8"
+    ):
+        raise SmokeError(f"{instance.name} measured text before startup presentation metrics were available")
     _capture_editor(helper, instance, instance.screenshot_file, width=width, height=height)
 
 
