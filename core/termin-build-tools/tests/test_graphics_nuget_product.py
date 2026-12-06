@@ -252,7 +252,6 @@ def test_rejects_missing_or_wrong_file_license_compatibility_url(
 def test_dotnet_selects_managed_assets_for_each_framework(
     tmp_path: Path, tfm: str, wpf_tfm: str | None,
 ) -> None:
-    candidate = _build(tmp_path)
     project = tmp_path / "consumer" / "Consumer.csproj"
     project.parent.mkdir()
     project.write_text(
@@ -280,6 +279,29 @@ def test_dotnet_selects_managed_assets_for_each_framework(
         "NUGET_PACKAGES": str(packages),
     }
 
+    if wpf_tfm is not None:
+        # Ask the SDK selected for this project before importing WPF targets.
+        sdk_query = subprocess.run(
+            [
+                "dotnet", "msbuild", str(project), "-nologo",
+                "-p:UseWPF=false", "-getProperty:MSBuildSDKsPath",
+            ],
+            text=True,
+            capture_output=True,
+            env=environment,
+            check=False,
+        )
+        assert sdk_query.returncode == 0, sdk_query.stdout + sdk_query.stderr
+        sdk_path = Path(sdk_query.stdout.strip())
+        assert sdk_path.is_absolute() and sdk_path.is_dir(), sdk_query.stdout
+        wpf_targets = (
+            sdk_path / "Microsoft.NET.Sdk.WindowsDesktop" / "targets"
+            / "Microsoft.NET.Sdk.WindowsDesktop.targets"
+        )
+        if not wpf_targets.is_file():
+            pytest.skip(f"WindowsDesktop targets are missing from the selected .NET SDK ({sdk_path})")
+
+    candidate = _build(tmp_path)
     result = subprocess.run(
         [
             "dotnet",
