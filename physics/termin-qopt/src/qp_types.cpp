@@ -58,6 +58,8 @@ namespace termin::qopt {
             return "residual_too_large";
         case QpDiagnostic::IterationLimit:
             return "iteration_limit";
+        case QpDiagnostic::SolveSkipped:
+            return "solve_skipped";
         }
         return "unknown";
     }

@@ -241,11 +241,21 @@ namespace {
 
         TERMIN_QOPT_CHECK(body->set_gravity_world(Vec3::zero()) == Multibody3DDiagnostic::None);
         RigidBody3DState separating = body->state();
-        separating.velocity_local.lin.y = 1.0;
+        separating.velocity_local.lin = {1.25, 1.0, 0.0};
         TERMIN_QOPT_CHECK(body->set_state(separating) == Multibody3DDiagnostic::None);
-        TERMIN_QOPT_CHECK(system.step(step_options()).ok());
+        Contact3D frictional_contact = ground_contact(9, *body, 0.0);
+        frictional_contact.friction_coefficient = 0.5;
+        TERMIN_QOPT_CHECK(contact_set->set_contacts({frictional_contact}) == Contact3DDiagnostic::None);
+        const auto separated = system.step(step_options());
+        TERMIN_QOPT_CHECK(separated.ok() && separated.friction_contact_count == 1);
+        TERMIN_QOPT_CHECK(separated.friction_projection.status == QpStatus::Optimal);
+        TERMIN_QOPT_CHECK(separated.friction_projection.diagnostic == QpDiagnostic::SolveSkipped);
+        TERMIN_QOPT_CHECK(std::isnan(separated.friction_projection.stationarity_linf));
+        TERMIN_QOPT_CHECK(std::isnan(separated.friction_projection.equality_linf));
+        check_near(body->state().velocity_local.lin.x, 1.25, 2e-10);
         check_near(body->state().velocity_local.lin.y, 1.0, 2e-10);
         check_near(contact_set->states()[0].normal_impulse, 0.0, 2e-10);
+        check_near(contact_set->states()[0].friction_work, 0.0, 2e-10);
         TERMIN_QOPT_CHECK(!contact_set->states()[0].active);
     }
 
@@ -307,6 +317,8 @@ namespace {
         const double initial_speed = body->state().velocity_local.lin.y;
         const auto free_result = system.step(options);
         TERMIN_QOPT_CHECK(free_result.ok() && free_result.friction_contact_count == 0);
+        TERMIN_QOPT_CHECK(free_result.friction_projection.status == QpStatus::Optimal);
+        TERMIN_QOPT_CHECK(free_result.friction_projection.diagnostic == QpDiagnostic::SolveSkipped);
         TERMIN_QOPT_CHECK(free_result.endpoint_equality_factorizations == 1);
         check_near(body->state().pose.lin.y,
                    initial_height + options.time_step * (initial_speed - 0.5 * 9.81 * options.time_step));

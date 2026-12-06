@@ -1658,6 +1658,9 @@ namespace termin::physics_qopt {
                 return failure;
             }
 
+            if (friction_contact_count == 0) {
+                result.friction_projection = QpSolveResult::skipped();
+            }
             impl_->commit_step();
             step_open = false;
             return result;

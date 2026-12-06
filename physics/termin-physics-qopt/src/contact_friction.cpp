@@ -161,31 +161,17 @@ namespace termin::physics_qopt {
 
         try {
             std::vector<double> output_velocity(dofs);
-            std::vector<double> output_impulse(tangents, 0.0);
-            std::vector<double> output_normal_impulse(contacts, 0.0);
-            std::vector<double> variable_impulse(variables, 0.0);
-            if (contacts == 0) {
-                for (std::size_t dof = 0; dof < dofs; ++dof) {
-                    output_velocity[dof] = problem.normal_projected_velocity[dof];
-                }
-                for (std::size_t dof = 0; dof < dofs; ++dof) {
-                    solution.velocity[dof] = output_velocity[dof];
-                }
-                for (std::size_t row = 0; row < solution.bilateral_impulse.size; ++row) {
-                    solution.bilateral_impulse[row] = 0.0;
-                }
-                QpSolveResult result;
-                result.status = QpStatus::Optimal;
-                return result;
-            }
-
             bool any_capacity = false;
             for (std::size_t contact = 0; contact < contacts; ++contact) {
                 any_capacity |= base_normal_impulse[contact] > 0.0 && problem.friction_coefficient[contact] > 0.0;
             }
             if (!any_capacity) {
+                // Stage the copy because the input and output views may overlap.
                 for (std::size_t dof = 0; dof < dofs; ++dof) {
-                    solution.velocity[dof] = problem.normal_projected_velocity[dof];
+                    output_velocity[dof] = problem.normal_projected_velocity[dof];
+                }
+                for (std::size_t dof = 0; dof < dofs; ++dof) {
+                    solution.velocity[dof] = output_velocity[dof];
                 }
                 for (std::size_t tangent = 0; tangent < tangents; ++tangent) {
                     solution.tangent_impulse[tangent] = 0.0;
@@ -199,10 +185,12 @@ namespace termin::physics_qopt {
                 for (std::size_t row = 0; row < solution.bilateral_impulse.size; ++row) {
                     solution.bilateral_impulse[row] = 0.0;
                 }
-                QpSolveResult result;
-                result.status = QpStatus::Optimal;
-                return result;
+                return QpSolveResult::skipped();
             }
+
+            std::vector<double> output_impulse(tangents, 0.0);
+            std::vector<double> output_normal_impulse(contacts, 0.0);
+            std::vector<double> variable_impulse(variables, 0.0);
 
             // Column i is the response to a unit contact impulse. With G = -J_contact^T
             // the QP solves M K + G + J_b^T Y = 0, J_b K = 0. The physical

@@ -60,6 +60,8 @@ namespace termin::physics_qopt {
     // may be redistributed among supporting contacts, while active support
     // velocities, nonpenetration and non-negative final normal impulses remain
     // constrained. Outputs are transactional and change only on Optimal.
+    // With no contacts or no friction capacity, returns Optimal with
+    // SolveSkipped and NaN residuals. The projected velocity is copied through.
     [[nodiscard]] TERMIN_PHYSICS_QOPT_API QpSolveResult
     solve_contact_friction(ContactFrictionProblemView problem,
                            ContactFrictionSolutionView solution,

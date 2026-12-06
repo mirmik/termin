@@ -432,6 +432,8 @@ namespace termin::physics_qopt {
         QpSolveResult dynamics;
         QpSolveResult position_projection;
         QpSolveResult velocity_projection;
+        // On a successful step without a friction QP, reports SolveSkipped
+        // with NaN residuals.
         QpSolveResult friction_projection;
         double position_constraint_linf = 0.0;
         double velocity_constraint_linf = 0.0;

@@ -37,6 +37,8 @@ namespace termin::qopt {
         InvalidWarmStart,
         InconsistentInequalities,
         IterationLimit,
+        // Successful no-op. No QP residuals were evaluated.
+        SolveSkipped,
     };
 
     struct QpTolerance {
@@ -57,6 +59,19 @@ namespace termin::qopt {
         std::size_t reduced_hessian_rank = 0;
         std::size_t active_set_size = 0;
         std::size_t iterations = 0;
+
+        [[nodiscard]] static constexpr QpSolveResult skipped() noexcept {
+            constexpr double unavailable = std::numeric_limits<double>::quiet_NaN();
+            return {
+                .status = QpStatus::Optimal,
+                .diagnostic = QpDiagnostic::SolveSkipped,
+                .stationarity_linf = unavailable,
+                .equality_linf = unavailable,
+                .inequality_linf = unavailable,
+                .dual_linf = unavailable,
+                .complementarity_linf = unavailable,
+            };
+        }
     };
 
     [[nodiscard]] TERMIN_QOPT_API std::string_view qp_status_name(QpStatus status) noexcept;

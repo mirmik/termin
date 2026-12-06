@@ -73,18 +73,64 @@ namespace {
         }
     };
 
-    void test_zero_friction_is_exact_noop() {
-        OneContactFixture fixture;
-        fixture.velocity = {1.25, -0.5, 0.0};
-        fixture.coefficient[0] = 0.0;
-        const QpSolveResult result = solve_contact_friction(fixture.problem(), fixture.solution());
+    void check_skipped(const QpSolveResult& result) {
         TERMIN_QOPT_CHECK(result.status == QpStatus::Optimal);
-        for (std::size_t index = 0; index < fixture.velocity.size(); ++index) {
-            TERMIN_QOPT_CHECK(fixture.solved_velocity[index] == fixture.velocity[index]);
+        TERMIN_QOPT_CHECK(result.diagnostic == QpDiagnostic::SolveSkipped);
+        TERMIN_QOPT_CHECK(result.iterations == 0);
+        TERMIN_QOPT_CHECK(std::isnan(result.stationarity_linf));
+        TERMIN_QOPT_CHECK(std::isnan(result.equality_linf));
+        TERMIN_QOPT_CHECK(std::isnan(result.inequality_linf));
+        TERMIN_QOPT_CHECK(std::isnan(result.dual_linf));
+        TERMIN_QOPT_CHECK(std::isnan(result.complementarity_linf));
+    }
+
+    void test_no_contacts_skips_friction() {
+        OneContactFixture fixture;
+        const std::array<double, 3> lock_y{0.0, 1.0, 0.0};
+        auto problem = fixture.problem();
+        problem.bilateral_jacobian = ConstDenseMatrixView::row_major(lock_y.data(), 1, 3);
+        problem.contact_normal_jacobian = ConstDenseMatrixView::row_major(nullptr, 0, 3);
+        problem.contact_normal_rows = {};
+        problem.tangent_jacobian = ConstDenseMatrixView::row_major(nullptr, 0, 3);
+        problem.normal_impulse = {};
+        problem.friction_coefficient = {};
+        double bilateral_impulse = 7.0;
+        const auto result = solve_contact_friction(
+            problem,
+            {
+                .velocity = {fixture.solved_velocity.data(), fixture.solved_velocity.size(), 1},
+                .bilateral_impulse = {&bilateral_impulse, 1, 1},
+            });
+        check_skipped(result);
+        TERMIN_QOPT_CHECK(qp_diagnostic_name(result.diagnostic) == "solve_skipped");
+        TERMIN_QOPT_CHECK(fixture.solved_velocity == fixture.velocity);
+        TERMIN_QOPT_CHECK(bilateral_impulse == 0.0);
+    }
+
+    void test_zero_capacity_is_exact_noop() {
+        const std::array<double, 3> lock_y{0.0, 1.0, 0.0};
+        for (const bool zero_coefficient : {true, false}) {
+            OneContactFixture fixture;
+            fixture.velocity = {1.25, 0.0, 0.0};
+            fixture.coefficient[0] = zero_coefficient ? 0.0 : 1.0;
+            fixture.normal_impulse[0] = zero_coefficient ? 1.0 : 0.0;
+            fixture.solved_normal_impulse[0] = 7.0;
+            fixture.tangent_impulse = {7.0, 7.0};
+            fixture.work[0] = 7.0;
+            double bilateral_impulse = 7.0;
+            auto problem = fixture.problem();
+            problem.bilateral_jacobian = ConstDenseMatrixView::row_major(lock_y.data(), 1, 3);
+            auto solution = fixture.solution();
+            solution.bilateral_impulse = {&bilateral_impulse, 1, 1};
+
+            check_skipped(solve_contact_friction(problem, solution));
+            TERMIN_QOPT_CHECK(fixture.solved_velocity == fixture.velocity);
+            TERMIN_QOPT_CHECK(fixture.solved_normal_impulse == fixture.normal_impulse);
+            TERMIN_QOPT_CHECK(fixture.tangent_impulse[0] == 0.0);
+            TERMIN_QOPT_CHECK(fixture.tangent_impulse[1] == 0.0);
+            TERMIN_QOPT_CHECK(fixture.work[0] == 0.0);
+            TERMIN_QOPT_CHECK(bilateral_impulse == 0.0);
         }
-        TERMIN_QOPT_CHECK(fixture.tangent_impulse[0] == 0.0);
-        TERMIN_QOPT_CHECK(fixture.tangent_impulse[1] == 0.0);
-        TERMIN_QOPT_CHECK(fixture.work[0] == 0.0);
     }
 
     void test_static_and_sliding_regimes() {
@@ -101,6 +147,9 @@ namespace {
         sliding.coefficient[0] = 0.5;
         result = solve_contact_friction(sliding.problem(), sliding.solution());
         TERMIN_QOPT_CHECK(result.status == QpStatus::Optimal);
+        TERMIN_QOPT_CHECK(result.diagnostic == QpDiagnostic::None);
+        TERMIN_QOPT_CHECK(std::isfinite(result.stationarity_linf));
+        TERMIN_QOPT_CHECK(std::isfinite(result.equality_linf));
         const double impulse_norm = std::hypot(sliding.tangent_impulse[0], sliding.tangent_impulse[1]);
         TERMIN_QOPT_CHECK(impulse_norm <= 0.5 + 2e-10);
         check_near(impulse_norm, 0.5, 2e-10);
@@ -459,7 +508,8 @@ namespace {
 
 int main() {
     TERMIN_QOPT_CHECK(ContactFrictionOptions{}.cone_facets == 6);
-    test_zero_friction_is_exact_noop();
+    test_no_contacts_skips_friction();
+    test_zero_capacity_is_exact_noop();
     test_static_and_sliding_regimes();
     test_bilateral_impulse_balances_contact_momentum();
     test_rotated_tangent_basis();
