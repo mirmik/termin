@@ -1635,7 +1635,6 @@ namespace termin_shaderc::internal {
                 return false;
             }
             slang_target = "wgsl";
-            extra_args = {"-DTERMIN_SHADER_TARGET_WEBGPU=1"};
             native_clip_y_up_define = "-DTERMIN_NATIVE_CLIP_Y_UP=1";
             native_clip_depth_define = "-DTERMIN_NATIVE_CLIP_DEPTH_NEGATIVE_ONE_TO_ONE=0";
             max_shadow_samplers_define = "-DTERMIN_MAX_SHADOW_SAMPLERS=1";
@@ -1698,6 +1697,7 @@ namespace termin_shaderc::internal {
             native_clip_depth_define,
             max_shadow_samplers_define,
             shader_target_vulkan_define,
+            options.target == "webgpu" ? "-DTERMIN_SHADER_TARGET_WEBGPU=1" : "-DTERMIN_SHADER_TARGET_WEBGPU=0",
             *matrix_layout_arg,
         };
         for (const std::string& include_dir : include_dirs) {
