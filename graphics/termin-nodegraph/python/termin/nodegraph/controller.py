@@ -7,11 +7,7 @@ from dataclasses import dataclass
 import logging
 
 from termin.nodegraph.model import Graph, Group, Node, Socket, _group_from_dict, _node_from_dict
-from termin.nodegraph.schema import (
-    ConnectionValidator,
-    DefaultConnectionValidator,
-    NodeSchemaProvider,
-)
+from termin.nodegraph.schema import ConnectionValidator, NodeSchemaProvider
 
 
 _log = logging.getLogger(__name__)
@@ -36,7 +32,7 @@ class GraphController:
     ) -> None:
         self.graph = graph if graph is not None else Graph()
         self.schema = schema
-        self.validator = validator if validator is not None else DefaultConnectionValidator()
+        self.validator = validator
         self.graph._native.set_validator(self.validator)
 
     def replace_graph(self, graph: Graph) -> None:

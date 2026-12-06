@@ -1,10 +1,14 @@
-"""Body widgets and logical layout shared by the nodegraph views."""
+"""Body widget descriptors for the native nodegraph view."""
+
+from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, TypeAlias
 
-from termin.gui_native import TcDocument, WidgetRef
-from termin.nodegraph.model import Node
+if TYPE_CHECKING:
+    from termin.gui_native import TcDocument, WidgetRef
+    from termin.nodegraph.model import Node
 
 
 @dataclass(frozen=True)
@@ -28,4 +32,4 @@ class NodeBodyContent:
     update: Callable[[Node], None] | None = None
 
 
-NodeBodyContentProvider = Callable[[TcDocument, Node], NodeBodyContent | None]
+NodeBodyContentProvider: TypeAlias = Callable[["TcDocument", "Node"], NodeBodyContent | None]

@@ -7,7 +7,7 @@ Abstract node graph library for Termin ecosystem.
 1. Native graph/controller and serialization: `termin_nodegraph_core`
 2. Retained C++ scene projection: `termin_nodegraph_ui`
 3. Stable language boundary: `termin/nodegraph/c_api.h`
-4. Native Python binding and compatibility UI facade: `termin.nodegraph`
+4. Native Python graph bindings and document view adapter: `termin.nodegraph`
 
 The C++ core depends only on `termin-base` and does not require a UI runtime.
 `termin.nodegraph.Graph` owns the C++ graph. Its `nodes`, `edges`, `groups`, and
@@ -145,13 +145,13 @@ Pass optional presentation callbacks when creating the view:
 
 The installed-SDK acceptance coverage, including Plot2D and Plot3D node body
 composition, lives in the
-[`graphics` profile showcase](../examples/graphics-showcase/README.md). The
+[`graphics` profile showcase](../../examples/graphics-showcase/README.md). The
 example below remains the larger interactive parameter-editor tutorial.
 
 After building the SDK, launch the current native projection directly:
 
 ```bash
-./sdk/bin/termin_python termin-nodegraph/examples/native_nodegraph_demo.py
+./sdk/bin/termin_python graphics/termin-nodegraph/examples/native_nodegraph_demo.py
 ```
 
 With an SDL-enabled full or `graphics` SDK this opens an interactive window
@@ -159,7 +159,7 @@ through the lightweight `termin-window` host. An explicit offscreen path works
 with either profile and does not need a window backend:
 
 ```bash
-./sdk/bin/termin_python termin-nodegraph/examples/native_nodegraph_demo.py \
+./sdk/bin/termin_python graphics/termin-nodegraph/examples/native_nodegraph_demo.py \
     --offscreen --output nodegraph-example.png
 ```
 
@@ -173,16 +173,15 @@ the empty canvas to clear selection, and close the window to exit.
 For an automated window smoke, bound its lifetime by frames or seconds:
 
 ```bash
-./sdk/bin/termin_python termin-nodegraph/examples/native_nodegraph_demo.py --frames 3
-./sdk/bin/termin_python termin-nodegraph/examples/native_nodegraph_demo.py --seconds 5
+./sdk/bin/termin_python graphics/termin-nodegraph/examples/native_nodegraph_demo.py --frames 3
+./sdk/bin/termin_python graphics/termin-nodegraph/examples/native_nodegraph_demo.py --seconds 5
 ```
 
-The example uses `GuiWindowAdapter` and `NativeNodeGraphView`; it does not import
-the editor application or the retired tcgui frontend.
+The example uses `GuiWindowAdapter` and `CppNodeGraphView` from the Graphics SDK.
 
 Applications can place one owned native widget in each node body without a
 plotting dependency by passing `body_content_provider(document, node)` to
-`build_native_node_graph_view`. The provider returns `NodeBodyContent(widget,
+`CppNodeGraphView`. The provider returns `NodeBodyContent(widget,
 NodeBodyLayout(...))` or `None`. The layout describes the widget height, four
 insets, and the gap before the body. Ownership of a returned widget transfers to
 the view; rebuilds preserve that widget and its state while replacing its scene

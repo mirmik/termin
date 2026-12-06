@@ -319,7 +319,10 @@ Plot-domain data, projection, ticks и оптимизированные series i
 
 Source of truth: [termin-nodegraph docs](https://github.com/mirmik/termin/blob/master/graphics/termin-nodegraph/docs/index.md)
 
-Python node graph UI/tools. Должен зависеть от public UI/graphics APIs, а не от внутренних деталей render backend.
+Нативное ядро nodegraph зависит от `termin-base`. Нативное представление
+использует `termin-visual-scene` и `termin-gui-native`. Python-адаптер
+`CppNodeGraphView` импортирует `termin.gui_native`, а граф, снимки и JSON
+доступны через нативные биндинги Python.
 
 ## Runtime Domains
 

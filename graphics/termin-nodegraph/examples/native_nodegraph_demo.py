@@ -16,9 +16,8 @@ from termin.gui_native import (
     tc_ui_document_destroy,
 )
 
-from termin.nodegraph.controller import GraphController
-from termin.nodegraph.model import Graph
-from termin.nodegraph.native_view import build_native_node_graph_view
+from termin.nodegraph import Graph, GraphController
+from termin.nodegraph.cpp_view import CppNodeGraphView
 
 
 _log = logging.getLogger(__name__)
@@ -188,12 +187,12 @@ def run_windowed(*, frame_limit: int = 0, second_limit: float = 0.0) -> int:
             font_size=15,
             enable_text_input=True,
         )
-        graph_view = build_native_node_graph_view(
+        graph_view = CppNodeGraphView(
             document,
-            make_demo_graph(),
-            request_render=adapter.request_repaint,
+            GraphController(make_demo_graph()),
+            on_request_render=adapter.request_repaint,
         )
-        if not document.add_root(graph_view.root.handle):
+        if not document.add_root(graph_view.root_handle):
             raise RuntimeError("failed to attach the native nodegraph example root")
 
         adapter.request_repaint()
@@ -249,12 +248,12 @@ def run_offscreen(output_path: str | Path) -> int:
     )
     graph_view = None
     try:
-        graph_view = build_native_node_graph_view(
+        graph_view = CppNodeGraphView(
             composition.document,
-            make_demo_graph(),
-            request_render=composition.request_repaint,
+            GraphController(make_demo_graph()),
+            on_request_render=composition.request_repaint,
         )
-        if not composition.document.add_root(graph_view.root.handle):
+        if not composition.document.add_root(graph_view.root_handle):
             raise RuntimeError("failed to attach the native nodegraph example root")
         for _ in range(3):
             composition.request_repaint()

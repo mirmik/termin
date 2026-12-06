@@ -8,8 +8,8 @@ from termin.nodegraph import (
     NodeBodyContent,
     NodeBodyLayout,
     NodeTemplate,
-    build_native_node_graph_view,
 )
+from termin.nodegraph.cpp_view import CppNodeGraphView
 from termin.plot.gui_native import Plot3D
 from termin.gui_native import OffscreenGuiComposition
 
@@ -81,14 +81,13 @@ def test_plot3d_widget_renders_inside_native_nodegraph_body():
         plots[candidate.id] = plot
         return NodeBodyContent(plot.widget, NodeBodyLayout(height=300.0))
 
-    view = build_native_node_graph_view(
+    view = CppNodeGraphView(
         document,
-        graph,
-        request_render=application.request_repaint,
-        controller=controller,
+        controller,
+        on_request_render=application.request_repaint,
         body_content_provider=body_provider,
     )
-    assert document.add_root(view.root.handle)
+    assert document.add_root(view.root_handle)
     assert application.render_frame()
     assert plots[node.id].texture_id != 0
     pixels = application.read_frame_rgba_float()
@@ -97,10 +96,10 @@ def test_plot3d_widget_renders_inside_native_nodegraph_body():
     assert np.count_nonzero(changed) > 1000
 
     widget_handle = plots[node.id].handle
-    previous_anchor = view.body_items[node.id].handle
-    view.rebuild()
+    assert view.body_widget(node.id).handle == widget_handle
+    assert view.rebuild()
     assert plots[node.id].handle == widget_handle
-    assert view.body_items[node.id].handle != previous_anchor
+    assert view.body_widget(node.id).handle == widget_handle
     assert application.render_frame()
 
     view.close()

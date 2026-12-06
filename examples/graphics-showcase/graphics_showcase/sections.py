@@ -17,8 +17,8 @@ from termin.nodegraph import (
     NodeBodyContent,
     NodeBodyLayout,
     NodeTemplate,
-    build_native_node_graph_view,
 )
+from termin.nodegraph.cpp_view import CppNodeGraphView
 from termin.plot import SurfaceColorMap
 from termin.plot.gui_native import Plot2D, Plot3D
 from termin.gui_native import Point, Size, build_python_showcase
@@ -451,17 +451,16 @@ def _animated_skinned_glb(application) -> SectionContent:
 
 def _visual_scene_nodegraph(application) -> SectionContent:
     graph, controller, _ = _make_graph()
-    view = build_native_node_graph_view(
+    view = CppNodeGraphView(
         application.document,
-        graph,
-        controller=controller,
-        request_render=application.request_repaint,
+        controller,
+        on_request_render=application.request_repaint,
     )
-    if not application.document.add_root(view.root.handle):
+    if not application.document.add_root(view.root_handle):
         view.close()
         raise RuntimeError("failed to add visual-scene nodegraph showcase root")
     return SectionContent(
-        root=view.root,
+        root=application.document.ref(view.root_handle),
         cleanup=view.close,
         facts={"nodes": len(graph.nodes), "edges": len(graph.edges), "visual_scene": True},
     )
@@ -663,18 +662,17 @@ def _plot_nodegraph_composition(application) -> SectionContent:
         plots[node.id] = plot
         return NodeBodyContent(plot.widget, NodeBodyLayout(height=310.0))
 
-    view = build_native_node_graph_view(
+    view = CppNodeGraphView(
         application.document,
-        graph,
-        controller=controller,
-        request_render=application.request_repaint,
+        controller,
+        on_request_render=application.request_repaint,
         body_content_provider=body_provider,
     )
-    if not application.document.add_root(view.root.handle):
+    if not application.document.add_root(view.root_handle):
         view.close()
         raise RuntimeError("failed to add plot/nodegraph composition root")
     return SectionContent(
-        root=view.root,
+        root=application.document.ref(view.root_handle),
         cleanup=view.close,
         facts={
             "nodes": len(graph.nodes),

@@ -12,7 +12,7 @@
 
 - Headless C++ core в `include/termin/nodegraph` и `src`.
 - Стабильный C ABI в `include/termin/nodegraph/c_api.h`.
-- Native Python binding и snapshot-обёртки в `python/termin.nodegraph`.
+- Нативные Python-биндинги, снимки графа и адаптер `CppNodeGraphView`.
 - Runnable native example в `examples/native_nodegraph_demo.py`.
 - Tests в `tests/`.
 
@@ -28,9 +28,11 @@ Python package: `termin.nodegraph` через distribution `termin-nodegraph`.
 `Graph` владеет C++ core, а Python-объекты узлов, рёбер и групп являются
 отсоединёнными снимками. Все изменения проходят через `GraphController` и
 повторно проверяются native core; прямое изменение снимка граф не меняет.
+Редактор и примеры используют `CppNodeGraphView`, который связывает тот же C++
+граф с нативным документом. Базовый импорт `termin.nodegraph` доступен без GUI.
 
 После сборки SDK пример запускается командой
-`./sdk/bin/termin_python termin-nodegraph/examples/native_nodegraph_demo.py`.
+`./sdk/bin/termin_python graphics/termin-nodegraph/examples/native_nodegraph_demo.py`.
 Параметры `--frames` и `--seconds` ограничивают время жизни окна для
 автоматизированного smoke. Оконный host принадлежит тонкому пакету
 `termin-window` и доступен в SDL-enabled профилях `graphics` и `full`.

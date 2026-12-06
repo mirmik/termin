@@ -1,26 +1,27 @@
 # Native nodegraph architecture
 
-Status: accepted migration design.
+Status: implemented.
 
-Implementation progress (2026-09-08): migration steps 1–5 are implemented.
-`termin_nodegraph::ui` now provides both `NodeGraphProjection` and the
-caller-document-owned `NodeGraphView`, including typed native parameter
-editors, generic presentation descriptors, optional body portals and the
-opaque C ABI view facade. The Python projection stays only as the compatibility
-path until the pipeline consumer cutover in step 6.
+`termin_nodegraph::ui` provides `NodeGraphProjection` and the caller-document-owned
+`NodeGraphView`, including native parameter editors, presentation descriptors,
+optional body portals and the C ABI view facade. The Python editor and examples
+use `CppNodeGraphView`. Python snapshots, controller conveniences and JSON file
+helpers wrap the native implementation. The WPF sample calls the same native
+view through the C ABI.
 
 ## Context
 
-`termin-nodegraph` is currently a Python package containing four concerns:
+`termin-nodegraph` started as a Python package with four concerns:
 
 - mutable authoring data (`Graph`, `Node`, `Socket`, `Edge`, `Group`);
 - graph mutation and connection validation;
 - generic graph JSON serialization;
 - a `termin-gui-native`/`termin-visual-scene` projection with editing interaction.
 
-The pipeline editor is its production consumer. C# cannot reuse this implementation
-without hosting Python, and the public mutable dataclasses let consumers bypass graph
-invariants. The target is one native implementation shared by C++, Python and C#.
+The pipeline editor was its production consumer. Public mutable dataclasses let
+consumers bypass graph invariants, and a C# host needed Python to reuse the
+implementation. The migration moved ownership and validation to one native
+implementation shared by C++, Python and C#.
 Nodegraph remains an authoring subsystem; graph execution and domain compilation stay
 in their owning modules such as `termin-render`.
 
@@ -116,10 +117,9 @@ C++ provides RAII/facade types above the same ownership model. Python nanobind a
 C# `Termin.Native` facade are thin adapters. They do not implement independent graph
 rules.
 
-Python compatibility is behavioral rather than structural: existing imports may be
-preserved during migration, but publicly mutable dataclass containers are replaced by
-snapshots and controller methods. Repository consumers must migrate in the same series.
-No permanent fallback to the Python model remains.
+Python exposes disconnected snapshots and controller methods. The core validates
+every mutation. Python file helpers use the native JSON codec, and Python-specific
+connection policies are passed to the core through a validator callback.
 
 ## Presentation policy
 
@@ -147,8 +147,8 @@ The C# integration is implemented in `NativeNodeGraph`, `NativeGraphValue`,
 over a borrowed document and GraphicsHost. It shares the chart D3D11 runtime.
 See [the binding contract and installed SDK sample](../../termin-csharp/docs/native-nodegraph.md).
 Automated Windows checks cover typed snapshots, callbacks/lifecycle, the PWS-shaped
-24/31 fixture and isolated NuGet consumption. Physical per-monitor DPI and OS
-clipboard interaction remain part of the manual Windows acceptance pass.
+24/31 fixture and isolated NuGet consumption. The manual Windows interaction checks
+were accepted in #1510.
 
 ## Migration order
 
@@ -175,5 +175,4 @@ consumer moves.
 - A WPF sample hosts the complete native nodegraph without per-parameter WPF portals.
 - Linux SDK build and central tests pass; the D3D11 C# SDK and Windows interactive smoke
   pass.
-- The old Python model/controller/io/native-view implementation and its GUI dependency
-  declaration are removed.
+- Python uses native storage, mutations, serialization and view projection.

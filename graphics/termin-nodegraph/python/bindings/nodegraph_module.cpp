@@ -95,8 +95,7 @@ namespace {
         bool accepts(const ng::ConnectionProposal& proposal) const override {
             nb::gil_scoped_acquire gil;
             if (validator_.is_none())
-                return proposal.source_type == "any" || proposal.destination_type == "any" ||
-                       proposal.source_type == proposal.destination_type;
+                return ng::DefaultConnectionValidator{}.accepts(proposal);
             return nb::cast<bool>(validator_.attr("validate")(
                 proposal.source_type,
                 proposal.destination_type,
@@ -406,7 +405,7 @@ NB_MODULE(_nodegraph_native, module) {
     nb::class_<NativeGraph>(module, "NativeGraph")
         .def(nb::init<>())
         .def_prop_ro("revision", &NativeGraph::revision)
-        .def("set_validator", &NativeGraph::set_validator)
+        .def("set_validator", &NativeGraph::set_validator, "validator"_a.none())
         .def("serialize", &NativeGraph::serialize)
         .def("replace", &NativeGraph::replace)
         .def("to_json", &NativeGraph::to_json, "indent"_a = 2)

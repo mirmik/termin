@@ -53,7 +53,7 @@ scene-neutral C/C++ execution, а не второй high-level renderer binding.
 | `termin-window` | Native windows, events и texture presentation | `termin.window`, `termin_window::termin_window` |
 | `termin-visual-scene` | Retained 2D/3D object trees и interaction | `termin.visual_scene`, `termin_visual_scene::termin_visual_scene` |
 | `termin-gui-native` | Retained widget/document core и offscreen UI | `termin.gui_native`, `termin_gui_native::termin_gui_native` |
-| `termin-nodegraph` | Headless graph core и optional UI projection | `tcnodegraph`, `termin_nodegraph::core` |
+| `termin-nodegraph` | Headless graph core и optional UI projection | `termin.nodegraph`, `termin_nodegraph::core` |
 | `termin-plot` (`tcplot` source) | Toolkit-neutral 2D/3D plotting | `termin.plot`, `tcplot::tcplot` |
 | `termin-plot-gui-native` (`tcplot-gui-native` source) | Leaf bridge: готовые Plot widgets для native GUI | `termin.plot.gui_native`, `tcplot_gui_native::tcplot_gui_native` |
 

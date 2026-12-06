@@ -5,8 +5,8 @@ from termin.nodegraph import (
     GraphController,
     NodeBodyContent,
     NodeBodyLayout,
-    build_native_node_graph_view,
 )
+from termin.nodegraph.cpp_view import CppNodeGraphView
 from termin.plot.gui_native import Plot2D
 from termin.gui_native import OffscreenGuiComposition
 
@@ -33,14 +33,13 @@ def test_plot2d_widget_renders_and_updates_inside_native_nodegraph_body():
         plots[candidate.id] = plot
         return NodeBodyContent(plot.widget, NodeBodyLayout(height=240.0))
 
-    view = build_native_node_graph_view(
+    view = CppNodeGraphView(
         document,
-        graph,
-        request_render=application.request_repaint,
-        controller=controller,
+        controller,
+        on_request_render=application.request_repaint,
         body_content_provider=body_provider,
     )
-    assert document.add_root(view.root.handle)
+    assert document.add_root(view.root_handle)
     assert application.render_frame()
     assert plots[node.id].line_count == 1
 

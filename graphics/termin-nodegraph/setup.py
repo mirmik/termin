@@ -29,7 +29,6 @@ setup(
         "termin-base",
         "termin-nanobind",
         "termin-gui-native",
-        "termin-visual-scene",
     ],
     ext_modules=native_extensions_for_source(_DIR),
     cmdclass={"build": TerminCMakeBuild, "build_ext": BuildExt},

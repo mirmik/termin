@@ -104,8 +104,8 @@ def body_content(document, node):
     return NodeBodyContent(plot.widget, NodeBodyLayout(height=300.0))
 ```
 
-Pass that provider as `body_content_provider=` to
-`build_native_node_graph_view`. The graph view then owns the widget and
+Pass that provider as `body_content_provider=` to `CppNodeGraphView` from
+`termin.nodegraph.cpp_view`. The graph view then owns the widget and
 destroys it when the node is removed, the graph is replaced, or the view is
 closed. Chart mutations mark paint state dirty; event-driven hosts should also
 request a frame through their normal repaint callback.
