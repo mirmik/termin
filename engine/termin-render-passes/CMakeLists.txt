@@ -594,6 +594,8 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
             if(TERMIN_BUILD_WINDOW_TESTS)
                 add_test(NAME termin_render_passes_standard_deferred_lighting_pass_opengl_pixel_smoke
                     COMMAND termin_render_passes_standard_deferred_lighting_pass_pixel_smoke --opengl)
+                termin_set_test_build_target(termin_render_passes_standard_deferred_lighting_pass_opengl_pixel_smoke
+                    termin_render_passes_standard_deferred_lighting_pass_pixel_smoke)
                 set_tests_properties(termin_render_passes_standard_deferred_lighting_pass_opengl_pixel_smoke PROPERTIES
                     TIMEOUT 30 SKIP_REGULAR_EXPRESSION "Window creation failed")
                 termin_add_test_labels(termin_render_passes_standard_deferred_lighting_pass_opengl_pixel_smoke
@@ -604,6 +606,8 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
     if(TGFX2_ENABLE_D3D11)
         add_test(NAME termin_render_passes_standard_deferred_lighting_pass_d3d11_pixel_smoke
             COMMAND termin_render_passes_standard_deferred_lighting_pass_pixel_smoke --d3d11)
+        termin_set_test_build_target(termin_render_passes_standard_deferred_lighting_pass_d3d11_pixel_smoke
+            termin_render_passes_standard_deferred_lighting_pass_pixel_smoke)
         set_tests_properties(termin_render_passes_standard_deferred_lighting_pass_d3d11_pixel_smoke PROPERTIES
             TIMEOUT 30)
         termin_add_test_labels(termin_render_passes_standard_deferred_lighting_pass_d3d11_pixel_smoke

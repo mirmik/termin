@@ -1,4 +1,4 @@
-"""Verify the strictly exported Deferred Prototype Showcase offline on WebGPU."""
+"""Verify the strictly exported Deferred Prototype Showcase offline in Chromium."""
 
 import argparse
 import subprocess
@@ -23,13 +23,14 @@ def frame_probes(devtools):
     })["probes"]
 
 
-def check_showcase(devtools, artifact):
+def check_showcase(devtools, artifact, backend):
+    devtools.events.clear()
     with offline_page(devtools, artifact) as url:
-        url += "?backend=webgpu"
+        url += f"?backend={backend}"
         devtools.call("Page.navigate", {"url": url})
         state = wait_for_viewer(devtools, expected_url=url)
-        if state["hostMetrics"]["graphicsBackend"] != "webgpu":
-            raise RuntimeError(f"Expected WebGPU: {state}")
+        if state["hostMetrics"]["graphicsBackend"] != backend:
+            raise RuntimeError(f"Expected {backend}: {state}")
         lit = frame_probes(devtools)
         # Compare the directional light contribution on lit and shadowed areas
         # of the same PBR stage. The fill and ambient lighting stay enabled.
@@ -37,15 +38,21 @@ def check_showcase(devtools, artifact):
         unlit = frame_probes(devtools)
         wait_for_viewer(devtools, expected_url=url)
         errors = [message for message in console_diagnostics(devtools) if "[ERROR]" in message]
+        for event in devtools.events:
+            if event["method"] == "Log.entryAdded":
+                entry = event["params"]["entry"]
+                if "GL_INVALID_" in entry["text"] and entry["text"] not in errors:
+                    errors.append(entry["text"])
         if errors:
-            raise RuntimeError(f"WebGPU runtime errors: {errors}")
+            raise RuntimeError(f"{backend} runtime errors: {errors}")
 
-        r, g, b = lit["pbr_cube"]
-        if r - max(g, b) < 70:
-            raise RuntimeError(f"Missing orange PBR cube: {lit}")
-        r, g, b = lit["forward_cube"]
-        if min(g, b) - r < 70:
-            raise RuntimeError(f"Missing cyan forward cube: {lit}")
+        for probes in (lit, unlit):
+            r, g, b = probes["pbr_cube"]
+            if r - max(g, b) < 70:
+                raise RuntimeError(f"{backend}: missing orange PBR cube: {probes}")
+            r, g, b = probes["forward_cube"]
+            if min(g, b) - r < 70:
+                raise RuntimeError(f"{backend}: missing cyan forward cube: {probes}")
         light_delta = {name: sum(rgb) - sum(unlit[name]) for name, rgb in lit.items()}
         if min(light_delta["lit_left"], light_delta["lit_right"]) < 65 or \
                 max(abs(light_delta["pbr_shadow"]), abs(light_delta["forward_shadow"])) > 35:
@@ -70,11 +77,13 @@ def main():
                 try:
                     devtools.call("Page.enable")
                     devtools.call("Runtime.enable")
+                    devtools.call("Log.enable")
                     devtools.call("Emulation.setDeviceMetricsOverride", {
                         "width": 800, "height": 500, "deviceScaleFactor": 1, "mobile": False,
                     })
-                    delta = check_showcase(devtools, args.html)
-                    print(f"TERMIN_WEBGPU_DEFERRED_SHOWCASE_SMOKE_PASSED {delta}", flush=True)
+                    for backend in ("webgpu", "webgl2"):
+                        delta = check_showcase(devtools, args.html, backend)
+                        print(f"TERMIN_{backend.upper()}_DEFERRED_SHOWCASE_SMOKE_PASSED {delta}", flush=True)
                 finally:
                     devtools.close()
             finally:

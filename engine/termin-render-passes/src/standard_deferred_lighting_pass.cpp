@@ -153,7 +153,7 @@ namespace termin {
             }
         }
         size_t shadow_binding_count = shadow_count;
-        if (device.backend_type() != tgfx::BackendType::Vulkan && shadow_count < shadow_budget) {
+        if (device.backend_type() == tgfx::BackendType::D3D11 && shadow_count < shadow_budget) {
             const auto unused_depth = render.empty_depth_texture();
             if (!unused_depth) {
                 return;

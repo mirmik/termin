@@ -33,7 +33,7 @@ test-projects/deferred-prototype-showcase/dist/linux/DeferredPrototypeShowcase
 Copy the entire `dist/linux` directory to another Linux x86-64 machine with
 Vulkan support and run the launcher from that directory.
 
-## Verify the standalone WebGPU package
+## Verify the standalone web package
 
 Build the SDK and Web Runtime with `task build` and `task build:web`. Then
 export the scene in strict mode and run the offline Chromium smoke test.
@@ -44,5 +44,5 @@ task package:web:project -- build/DeferredPrototypeShowcase.html \
 task test:web:deferred-showcase -- build/DeferredPrototypeShowcase.html
 ```
 
-The test checks the two materials and measures the directional light's
-contribution on lit and shadowed areas of the stage.
+On WebGPU and WebGL2, the test checks the two materials and measures the
+directional light's contribution on lit and shadowed areas of the stage.

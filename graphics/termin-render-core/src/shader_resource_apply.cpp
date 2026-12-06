@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "tcbase/tc_log.hpp"
+#include "tgfx2/i_render_device.hpp"
 #include "tgfx2/render_context.hpp"
 
 extern "C" {
@@ -140,6 +141,23 @@ namespace termin {
             return single_map != nullptr;
         }
 
+        const size_t count = std::min(shadow_maps.size(), max_count);
+        const auto& device = ctx.device();
+        if (device.backend_type() == tgfx::BackendType::OpenGL) {
+            // WebGL2 validates every active comparison sampler. Bind depth textures
+            // even for slots the shadow block will never index this frame.
+            const auto unused_depth = ctx.empty_depth_texture();
+            if (!unused_depth) {
+                return false;
+            }
+            const auto slot_count = device.capabilities().max_shadow_maps;
+            for (uint32_t i = 0; i < slot_count; ++i) {
+                const auto map = i < count ? shadow_maps[i] : tgfx::TextureHandle{};
+                ctx.bind_texture_array_element(rb, i, map ? map : unused_depth, sampler);
+            }
+            return slot_count != 0;
+        }
+
         // Comparison samplers are part of the statically compiled shader ABI even
         // when this frame has no shadow-casting lights. D3D11's debug layer
         // rejects a draw when that sampler slot is left unbound. Bind the sampler
@@ -152,7 +170,6 @@ namespace termin {
         }
 
         bool any_bound = single_map != nullptr;
-        const size_t count = std::min(shadow_maps.size(), max_count);
         for (size_t i = 0; i < count; ++i) {
             if (!shadow_maps[i])
                 continue;

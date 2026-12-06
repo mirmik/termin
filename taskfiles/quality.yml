@@ -53,7 +53,7 @@ tasks:
       - xvfb-run -a python3 platform/termin-web-core/tests/sprite_flipbook_browser_smoke.py {{.CLI_ARGS}}
 
   test:web:deferred-showcase:
-    desc: Check a packaged Deferred Prototype Showcase offline on WebGPU
+    desc: Check a packaged Deferred Prototype Showcase offline on WebGPU and WebGL2
     platforms: [linux]
     cmds:
       - xvfb-run -a python3 platform/termin-web-core/tests/deferred_showcase_browser_smoke.py {{.CLI_ARGS}}
