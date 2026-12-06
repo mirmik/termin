@@ -1,4 +1,6 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -39,6 +41,18 @@ namespace {
 
     nb::tuple vec3_tuple(Vec3 value) {
         return nb::make_tuple(value.x, value.y, value.z);
+    }
+
+    void check_point_result(Articulation3DDiagnostic diagnostic) {
+        if (diagnostic == Articulation3DDiagnostic::None) {
+            return;
+        }
+        const auto message =
+            std::string("point kinematics failed: ") + std::string(articulation3d_diagnostic_name(diagnostic));
+        if (diagnostic == Articulation3DDiagnostic::InvalidState) {
+            throw nb::value_error(message.c_str());
+        }
+        throw std::runtime_error(message);
     }
 
     class PythonVelocityHqpController3D {
@@ -168,16 +182,33 @@ NB_MODULE(_robotics_native, m) {
         .def(
             "point_position",
             [](const Articulation3D& articulation, std::size_t unit_index, nb::tuple point_local) {
-                const ArticulationPointKinematics3DResult result =
-                    articulation.point_kinematics(unit_index, tuple_vec3(point_local));
-                if (!result.ok()) {
-                    throw std::runtime_error(std::string("point kinematics failed: ") +
-                                             std::string(articulation3d_diagnostic_name(result.diagnostic)));
-                }
-                return vec3_tuple(result.value.position_world);
+                PointMotion3D motion;
+                check_point_result(articulation.point_motion(unit_index, tuple_vec3(point_local), motion));
+                return vec3_tuple(motion.position_world);
             },
             nb::arg("unit_index"),
-            nb::arg("point_local"));
+            nb::arg("point_local"))
+        .def(
+            "point_kinematics",
+            [](const Articulation3D& articulation,
+               std::size_t unit_index,
+               nb::tuple point_local,
+               const std::optional<std::vector<double>>& coordinates) {
+                const auto point = tuple_vec3(point_local);
+                auto result = coordinates ? articulation.point_kinematics_at(unit_index, point, *coordinates)
+                                          : articulation.point_kinematics(unit_index, point);
+                check_point_result(result.diagnostic);
+                nb::ndarray<nb::numpy, double, nb::shape<3, -1>> jacobian(
+                    result.value.linear_jacobian_world_storage.data(), {3, articulation.dof_count()});
+                return nb::make_tuple(vec3_tuple(result.value.position_world), jacobian.cast(nb::rv_policy::copy));
+            },
+            nb::arg("unit_index"),
+            nb::arg("point_local"),
+            nb::arg("coordinates") = nb::none(),
+            "Return (position_world, linear_jacobian_world) for a unit-local point. "
+            "coordinates specifies one coordinate per unit in index order; None uses the current joints. "
+            "Both use the current base pose. Rows are world xyz. Columns map generalized velocity "
+            "to world linear velocity: local base (vx, vy, vz, wx, wy, wz) if floating, then joint rates.");
 
     nb::class_<ArticulationTask3D>(m, "ArticulationTask3D");
 

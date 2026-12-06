@@ -16,6 +16,16 @@ namespace termin::robotics {
             return std::all_of(values.begin(), values.end(), [](double value) { return std::isfinite(value); });
         }
 
+        termin::Pose3 joint_transform(const ArticulationUnit3D& unit, double coordinate) noexcept {
+            return (unit.parent_to_unit_zero * termin::se3_exp(unit.motion_twist_at_unit * coordinate)).normalized();
+        }
+
+        termin::Screw3 joint_velocity(termin::Screw3 parent_velocity,
+                                      const termin::Pose3& parent_to_unit,
+                                      termin::Screw3 relative_velocity) noexcept {
+            return parent_velocity.adjoint_inv(parent_to_unit) + relative_velocity;
+        }
+
         qopt::ConstDenseMatrixView matrix_view(const std::vector<double>& values, std::size_t size) noexcept {
             return qopt::ConstDenseMatrixView::row_major(values.data(), size, size);
         }
@@ -409,9 +419,8 @@ namespace termin::robotics {
         return {{}, Articulation3DDiagnostic::InternalFailure};
     }
 
-    Articulation3DDiagnostic Articulation3D::point_motion(std::size_t unit_index,
-                                                          termin::Vec3 point_local,
-                                                          PointMotion3D& motion) const noexcept {
+    Articulation3DDiagnostic Articulation3D::validate_point(std::size_t unit_index,
+                                                            termin::Vec3 point_local) const noexcept {
         if (diagnostic_ != Articulation3DDiagnostic::None || unit_poses_world_.size() != units_.size() ||
             parent_to_unit_.size() != units_.size() || motion_twists_at_unit_.size() != units_.size() ||
             unit_velocities_local_.size() != units_.size()) {
@@ -433,6 +442,16 @@ namespace termin::robotics {
             return Articulation3DDiagnostic::NonFinitePoint;
         }
 
+        return Articulation3DDiagnostic::None;
+    }
+
+    Articulation3DDiagnostic Articulation3D::point_motion(std::size_t unit_index,
+                                                          termin::Vec3 point_local,
+                                                          PointMotion3D& motion) const noexcept {
+        const auto diagnostic = validate_point(unit_index, point_local);
+        if (diagnostic != Articulation3DDiagnostic::None) {
+            return diagnostic;
+        }
         const auto result = PointMotion3D::from_local_point(
             unit_poses_world_[unit_index], unit_velocities_local_[unit_index], point_local);
         if (!result.position_world.is_finite() || !result.velocity_world.is_finite()) {
@@ -445,65 +464,89 @@ namespace termin::robotics {
 
     ArticulationPointKinematics3DResult Articulation3D::point_kinematics(std::size_t unit_index,
                                                                          termin::Vec3 point_local) const noexcept {
-        PointMotion3D motion;
-        const auto diagnostic = point_motion(unit_index, point_local, motion);
+        return evaluate_point_kinematics(unit_index, point_local, nullptr);
+    }
+
+    ArticulationPointKinematics3DResult Articulation3D::point_kinematics_at(
+        std::size_t unit_index, termin::Vec3 point_local, const std::vector<double>& coordinates) const noexcept {
+        if (coordinates.size() != unit_count() || !finite(coordinates)) {
+            std::fprintf(stderr, "[termin-robotics] invalid trial articulation coordinates\n");
+            return {{}, Articulation3DDiagnostic::InvalidState};
+        }
+        return evaluate_point_kinematics(unit_index, point_local, &coordinates);
+    }
+
+    ArticulationPointKinematics3DResult Articulation3D::evaluate_point_kinematics(
+        std::size_t unit_index, termin::Vec3 point_local, const std::vector<double>* coordinates) const noexcept {
+        const auto diagnostic = validate_point(unit_index, point_local);
         if (diagnostic != Articulation3DDiagnostic::None) {
             return {{}, diagnostic};
         }
         try {
+            struct PathFrame {
+                std::size_t index;
+                termin::Pose3 parent_to_unit;
+                termin::Pose3 pose_world;
+            };
+            std::vector<PathFrame> path;
+            for (auto index = unit_index; index != articulation_root_frame; index = units_[index].parent_unit) {
+                path.push_back({index, {}, {}});
+            }
+            const auto base_pose = floating_base_ ? floating_base_->pose_world : termin::Pose3::identity();
+            auto pose = base_pose;
+            auto velocity = floating_base_ ? floating_base_->velocity_local : termin::Screw3::zero();
+            auto bias = termin::Screw3::zero();
+            for (auto it = path.rbegin(); it != path.rend(); ++it) {
+                const auto index = it->index;
+                const auto joint_motion = units_[index].motion_twist_at_unit * state_.velocities[index];
+                if (coordinates) {
+                    it->parent_to_unit = joint_transform(units_[index], (*coordinates)[index]);
+                    pose = (pose * it->parent_to_unit).normalized();
+                    velocity = joint_velocity(velocity, it->parent_to_unit, joint_motion);
+                } else {
+                    it->parent_to_unit = parent_to_unit_[index];
+                    pose = unit_poses_world_[index];
+                    velocity = unit_velocities_local_[index];
+                }
+                it->pose_world = pose;
+                bias = bias.adjoint_inv(it->parent_to_unit) + velocity.cross_motion(joint_motion);
+            }
+
             ArticulationPointKinematics3D value;
+            const auto motion = PointMotion3D::from_local_point(pose, velocity, point_local);
             value.position_world = motion.position_world;
             value.velocity_world = motion.velocity_world;
-            std::vector<std::size_t> ancestry;
-            for (std::size_t current = unit_index;;) {
-                ancestry.push_back(current);
-                const std::size_t parent = units_[current].parent_unit;
-                if (parent == articulation_root_frame) {
-                    break;
-                }
-                current = parent;
+            value.bias_acceleration_world =
+                pose.transform_vector(bias.velocity_at_offset(point_local).lin +
+                                      velocity.ang.cross(velocity.velocity_at_offset(point_local).lin));
+            if (!value.position_world.is_finite() || !value.velocity_world.is_finite() ||
+                !value.bias_acceleration_world.is_finite()) {
+                std::fprintf(stderr, "[termin-robotics] non-finite articulation point kinematics\n");
+                return {{}, Articulation3DDiagnostic::NonFiniteInput};
             }
-            std::reverse(ancestry.begin(), ancestry.end());
 
-            termin::Screw3 bias_local = termin::Screw3::zero();
-            for (const std::size_t current : ancestry) {
-                const termin::Screw3 unit_velocity = motion_twists_at_unit_[current] * state_.velocities[current];
-                bias_local = bias_local.adjoint_inv(parent_to_unit_[current]) +
-                             unit_velocities_local_[current].cross_motion(unit_velocity);
-            }
-            const termin::Screw3 point_velocity_local =
-                unit_velocities_local_[unit_index].velocity_at_offset(point_local);
-            const termin::Screw3 point_acceleration_local = bias_local.velocity_at_offset(point_local);
-            value.bias_acceleration_world = unit_poses_world_[unit_index].transform_vector(
-                point_acceleration_local.lin + unit_velocities_local_[unit_index].ang.cross(point_velocity_local.lin));
-            const std::size_t generalized_count = dof_count();
-            const std::size_t unit_offset = floating_base_.has_value() ? 6 : 0;
-            value.linear_jacobian_world_storage.assign(3 * generalized_count, 0.0);
-
-            const auto write_response = [&](std::size_t column, termin::Screw3 response_twist) {
-                const termin::Vec3 linear_response =
-                    response_twist.velocity_at_offset(point_local).rotated_by(unit_poses_world_[unit_index].ang).lin;
-                value.linear_jacobian_world_storage[column] = linear_response.x;
-                value.linear_jacobian_world_storage[generalized_count + column] = linear_response.y;
-                value.linear_jacobian_world_storage[2 * generalized_count + column] = linear_response.z;
+            const auto columns = dof_count();
+            value.linear_jacobian_world_storage.assign(3 * columns, 0.0);
+            const auto write_column = [&](std::size_t column, termin::Vec3 world) {
+                value.linear_jacobian_world_storage[column] = world.x;
+                value.linear_jacobian_world_storage[columns + column] = world.y;
+                value.linear_jacobian_world_storage[2 * columns + column] = world.z;
             };
 
-            if (floating_base_.has_value()) {
-                for (std::size_t column = 0; column < 6; ++column) {
-                    termin::Screw3 response = basis_screw_vw(column);
-                    for (const std::size_t current : ancestry) {
-                        response = response.adjoint_inv(parent_to_unit_[current]);
-                    }
-                    write_response(column, response);
-                }
+            // Walk the material point back through its ancestors. Each joint contributes its
+            // own twist at this offset, expressed in world axes. Other branches stay zero.
+            auto offset = point_local;
+            const std::size_t joint_offset = floating_base_ ? 6 : 0;
+            for (const auto& frame : path) {
+                const auto response = units_[frame.index].motion_twist_at_unit.velocity_at_offset(offset);
+                write_column(joint_offset + frame.index, frame.pose_world.transform_vector(response.lin));
+                offset = frame.parent_to_unit.transform_point(offset);
             }
-            for (std::size_t ancestor = 0; ancestor < ancestry.size(); ++ancestor) {
-                const std::size_t joint = ancestry[ancestor];
-                termin::Screw3 response = motion_twists_at_unit_[joint];
-                for (std::size_t descendant = ancestor + 1; descendant < ancestry.size(); ++descendant) {
-                    response = response.adjoint_inv(parent_to_unit_[ancestry[descendant]]);
+            if (floating_base_) {
+                for (std::size_t column = 0; column < 6; ++column) {
+                    write_column(column,
+                                 base_pose.transform_vector(basis_screw_vw(column).velocity_at_offset(offset).lin));
                 }
-                write_response(unit_offset + joint, response);
             }
             return {std::move(value), Articulation3DDiagnostic::None};
         } catch (const std::exception& error) {
@@ -559,8 +602,7 @@ namespace termin::robotics {
 
         for (std::size_t index = 0; index < count; ++index) {
             const ArticulationUnit3D& unit = units_[index];
-            const termin::Pose3 unit_motion = termin::se3_exp(unit.motion_twist_at_unit * state_.coordinates[index]);
-            parent_to_unit_[index] = (unit.parent_to_unit_zero * unit_motion).normalized();
+            parent_to_unit_[index] = joint_transform(unit, state_.coordinates[index]);
             const termin::Pose3 parent_pose =
                 unit.parent_unit == articulation_root_frame
                     ? (floating_base_.has_value() ? floating_base_->pose_world : termin::Pose3::identity())
@@ -600,8 +642,8 @@ namespace termin::robotics {
                 unit.parent_unit == articulation_root_frame
                     ? (floating_base_.has_value() ? floating_base_->velocity_local : termin::Screw3::zero())
                     : unit_velocities_local_[unit.parent_unit];
-            unit_velocities_local_[index] = parent_velocity.adjoint_inv(parent_to_unit_[index]) +
-                                            motion_twists_at_unit_[index] * state_.velocities[index];
+            unit_velocities_local_[index] = joint_velocity(
+                parent_velocity, parent_to_unit_[index], motion_twists_at_unit_[index] * state_.velocities[index]);
 
             if (!parent_to_unit_[index].is_finite() || !unit_poses_world_[index].is_finite() ||
                 !motion_twists_at_unit_[index].is_finite() || !unit_velocities_local_[index].is_finite()) {

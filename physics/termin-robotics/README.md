@@ -51,6 +51,25 @@ models. The [native small-system benchmark](../../benchmarks/physics-small/READM
 measures mass/bias kernels and complete dynamics steps through
 `task benchmark:physics-small`.
 
+## Point kinematics in Python
+
+```python
+position_world, J = articulation.point_kinematics(unit_index, point_local, coordinates=q)
+```
+
+Pass a point in the unit's output frame and one scalar coordinate per unit, in
+unit-index order. Omitting `coordinates` uses the live joint coordinates. Both
+forms use the current base pose. A trial query evaluates only the path to the
+point and leaves the simulation state and its kinematic caches intact.
+
+The position is an XYZ tuple. The Jacobian is an independent NumPy `float64`
+array of shape `(3, articulation.dof_count)`. Its rows are world X, Y, Z, so
+`J @ generalized_velocity` gives the point velocity in world axes. With a fixed
+base, column `i` belongs to unit `i`. With a floating base, the first six
+columns correspond to local linear X, Y, Z and angular X, Y, Z velocities at
+the base origin, followed by one column per unit. For joint-only IK on a
+floating base use `J[:, 6:]`. Units outside the ancestor path have zero columns.
+
 ## Task contracts
 
 `TaskLinearization3D` is the common owned boundary between semantic robot

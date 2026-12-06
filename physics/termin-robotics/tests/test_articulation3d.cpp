@@ -166,6 +166,16 @@ namespace {
             .diagnostic_name = "base",
         };
         Articulation3D floating(base, units(), initial, "floating-bias");
+        const Articulation3DState trial_state{{-0.8, 0.6}, initial.velocities};
+        const Articulation3D reference(base, units(), trial_state);
+        const auto trial_point = floating.point_kinematics_at(1, point_local, trial_state.coordinates);
+        const auto reference_point = reference.point_kinematics(1, point_local);
+        TERMIN_ROBOTICS_CHECK(trial_point.ok());
+        TERMIN_ROBOTICS_CHECK(reference_point.ok());
+        check_vec_near(trial_point.value.velocity_world, reference_point.value.velocity_world, 1.0e-12);
+        check_vec_near(trial_point.value.bias_acceleration_world, reference_point.value.bias_acceleration_world,
+                       1.0e-12);
+
         const auto floating_point_before = floating.point_kinematics(1, point_local);
         const auto floating_frame_before = floating.frame_kinematics(1);
         const auto base_point_before = floating.floating_base_point_kinematics(point_local);

@@ -140,6 +140,9 @@ namespace termin::robotics {
                                                                           PointMotion3D& motion) const noexcept;
         [[nodiscard]] ArticulationPointKinematics3DResult point_kinematics(std::size_t unit_index,
                                                                            termin::Vec3 point_local) const noexcept;
+        // Evaluate at trial joint coordinates with the current base pose and generalized velocities.
+        [[nodiscard]] ArticulationPointKinematics3DResult point_kinematics_at(
+            std::size_t unit_index, termin::Vec3 point_local, const std::vector<double>& coordinates) const noexcept;
         [[nodiscard]] ArticulationPointKinematics3DResult
         floating_base_point_kinematics(termin::Vec3 point_local) const noexcept;
         [[nodiscard]] ArticulationFrameKinematics3DResult frame_kinematics(std::size_t unit_index) const noexcept;
@@ -182,6 +185,10 @@ namespace termin::robotics {
         std::vector<termin::Screw3> unit_velocities_local_;
         std::uint64_t configuration_revision_ = 0;
 
+        [[nodiscard]] Articulation3DDiagnostic validate_point(std::size_t unit_index,
+                                                              termin::Vec3 point_local) const noexcept;
+        [[nodiscard]] ArticulationPointKinematics3DResult evaluate_point_kinematics(
+            std::size_t unit_index, termin::Vec3 point_local, const std::vector<double>* coordinates) const noexcept;
         [[nodiscard]] Articulation3DDiagnostic validate_model() const noexcept;
         [[nodiscard]] bool update_kinematics() noexcept;
         [[nodiscard]] bool update_configuration_kinematics() noexcept;
