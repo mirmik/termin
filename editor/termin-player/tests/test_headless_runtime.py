@@ -352,6 +352,72 @@ def test_python_module_load_discovers_components_without_descriptor_list(tmp_pat
         _reset_project_modules_runtime()
 
 
+def test_headless_runtime_republishes_preimported_component_in_second_session(
+    tmp_path: Path,
+) -> None:
+    _write_hot_reload_project(tmp_path)
+    script = """
+import sys
+from pathlib import Path
+
+from termin.player import HeadlessRuntime
+from termin.scene import ComponentRegistry
+
+project = Path(sys.argv[1])
+sys.path.insert(0, str(project))
+from gameplay import components
+
+component_name = "HotReloadProbeComponent"
+
+
+def run_session():
+    runtime = HeadlessRuntime(project, "Main.scene", load_assets=False)
+    try:
+        runtime.initialize()
+        registry = ComponentRegistry.instance()
+        component_class = sys.modules["gameplay.components"].HotReloadProbeComponent
+        assert registry.get_class(component_name) is component_class
+        assert registry.get_info(component_name)["owner"] == "gameplay"
+        component = runtime.scene.find_entity_by_name("Probe").get_python_component(component_name)
+        assert type(component) is component_class
+        initial_value = component.value
+        runtime.step(0.01)
+        assert component.value == initial_value + 1
+        del component
+    finally:
+        runtime.shutdown()
+    assert ComponentRegistry.instance().get_class(component_name) is None
+    return component_class
+
+
+for session in range(2):
+    assert run_session() is components.HotReloadProbeComponent, session
+    assert sys.modules["gameplay.components"] is components
+
+# The application can also evict its own modules. An old imported class
+# held by the application must not shadow the new project import.
+for name in ("gameplay.components", "gameplay.version", "gameplay"):
+    del sys.modules[name]
+assert run_session() is not components.HotReloadProbeComponent
+assert "gameplay" not in sys.modules
+assert "gameplay.components" not in sys.modules
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "--termin-overlay",
+            os.environ["TERMIN_PYTHON_OVERLAY"],
+            "-c",
+            script,
+            str(tmp_path),
+        ],
+        check=False,
+        text=True,
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_headless_runtime_reloads_python_module_component_in_live_scene(tmp_path: Path) -> None:
     from termin.engine import SceneManager, scene as engine_scene
 

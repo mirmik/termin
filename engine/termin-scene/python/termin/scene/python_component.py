@@ -8,8 +8,11 @@ without inheriting from C++ Component class.
 from __future__ import annotations
 
 import atexit
+import sys
 from dataclasses import dataclass
+from types import ModuleType
 from typing import TYPE_CHECKING, Any, Dict, Optional
+from weakref import WeakKeyDictionary, WeakValueDictionary
 
 if TYPE_CHECKING:
     from termin.scene import Entity
@@ -20,6 +23,7 @@ from termin.base import log
 
 
 _registered_python_component_types: list[str] = []
+_DEFAULT_PYTHON_COMPONENT_OWNER = "termin-scene-python"
 
 LIFECYCLE_PRIORITY_EARLY = 100
 LIFECYCLE_PRIORITY_DEFAULT = 0
@@ -39,6 +43,13 @@ class _PythonComponentRegistration:
 # Importing a module may populate this declarative catalog, but only an explicit
 # bootstrap or module commit publishes descriptors to the runtime registries.
 _python_component_declarations: dict[tuple[str, str], _PythonComponentRegistration] = {}
+
+# An application can import a package before a project claims it. Its class
+# definitions remain available while that module object is in the import cache,
+# even after the project revokes its own declarations and native descriptors.
+_preimported_component_classes: WeakKeyDictionary[
+    ModuleType, WeakValueDictionary[str, type["PythonComponent"]]
+] = WeakKeyDictionary()
 
 
 def _remember_registered_type(names: list[str], type_name: str) -> None:
@@ -134,7 +145,7 @@ def _ensure_python_component_type(component_registry) -> None:
     if not component_registry.register_python(
         "PythonComponent",
         PythonComponent,
-        "termin-scene-python",
+        _DEFAULT_PYTHON_COMPONENT_OWNER,
         "Component",
         PythonComponent.inspect_fields,
         {},
@@ -187,17 +198,17 @@ def _register_python_component_metadata(
     _remember_registered_type(_registered_python_component_types, cls.__name__)
 
 
-def _owner_for_component_class(cls: type["PythonComponent"]) -> str:
+def _owner_for_component_module(module_name: str) -> str:
     try:
         from termin_modules.module_context import owner_for_python_module
     except ModuleNotFoundError as exc:
         if exc.name not in ("termin_modules", "termin_modules.module_context"):
             log.error("Failed to load module ownership context", exc_info=True)
-        return "termin-scene-python"
+        return _DEFAULT_PYTHON_COMPONENT_OWNER
     except Exception:
         log.error("Failed to load module ownership context", exc_info=True)
-        return "termin-scene-python"
-    return owner_for_python_module(cls.__module__) or "termin-scene-python"
+        return _DEFAULT_PYTHON_COMPONENT_OWNER
+    return owner_for_python_module(module_name) or _DEFAULT_PYTHON_COMPONENT_OWNER
 
 
 def _declare_python_component(cls: type["PythonComponent"], owner: str) -> None:
@@ -324,7 +335,7 @@ def publish_python_component(
     owner: str | None = None,
 ) -> list[str]:
     """Publish one class and its PythonComponent ancestors explicitly."""
-    return publish_python_components([cls], owner=owner or _owner_for_component_class(cls))
+    return publish_python_components([cls], owner=owner or _owner_for_component_module(cls.__module__))
 
 
 def publish_python_component_owner(owner: str) -> list[str]:
@@ -332,8 +343,12 @@ def publish_python_component_owner(owner: str) -> list[str]:
     selected: list[type["PythonComponent"]] = []
     for registration in tuple(_python_component_declarations.values()):
         cls = registration.cls
-        if _owner_for_component_class(cls) == owner:
+        if _owner_for_component_module(cls.__module__) == owner:
             selected.append(cls)
+    for module, classes in tuple(_preimported_component_classes.items()):
+        module_name = module.__name__
+        if sys.modules.get(module_name) is module and _owner_for_component_module(module_name) == owner:
+            selected.extend(classes.values())
     return publish_python_components(selected, owner=owner)
 
 
@@ -387,7 +402,13 @@ class PythonComponent:
         if cls.__name__ == "PythonComponent":
             return
 
-        _declare_python_component(cls, _owner_for_component_class(cls))
+        owner = _owner_for_component_module(cls.__module__)
+        module = sys.modules.get(cls.__module__)
+        if owner == _DEFAULT_PYTHON_COMPONENT_OWNER and module is not None:
+            classes = _preimported_component_classes.setdefault(module, WeakValueDictionary())
+            classes[cls.__name__] = cls
+        else:
+            _declare_python_component(cls, owner)
 
         # capability registration moved to respective subclasses:
         # - drawable: termin.render.DrawableComponent
