@@ -2,10 +2,9 @@
 
 ## Поддерживаемая матрица
 
-Обязательный gate первого Termin Web Runtime ориентирован на Chromium с
-WebGPU. Автоматический CI использует headless Chromium и SwiftShader, поэтому
-не зависит от наличия физического GPU на runner-е. Аппаратный Chromium остаётся
-полезной ручной проверкой, но не заменяет детерминированный CI gate.
+Обязательный gate Termin Web Runtime ориентирован на Chromium с WebGPU.
+На Linux CI запускает оконный Chromium под Xvfb с программным WebGPU-адаптером
+SwiftShader. Аппаратный Chromium проверяется отдельно.
 
 Firefox проверяется вручную там, где сборка браузера и платформа предоставляют
 WebGPU. Отсутствие WebGPU в конкретной конфигурации Firefox не является
@@ -21,7 +20,7 @@ checkout:
 ```bash
 task build:web -- --setup
 task test:web
-task test:web:browser
+xvfb-run -a task test:web:browser
 ```
 
 Сборка публикует единый проверяемый каталог built-in WebGPU/WebGL2 shaders в
@@ -33,14 +32,69 @@ task test:web:browser
 командой:
 
 ```bash
-task test:web:browser
+xvfb-run -a task test:web:browser
 ```
 
 Если браузер не находится в `PATH`, executable задаётся явно:
 
 ```bash
-TERMIN_WEB_BROWSER=/path/to/chrome task test:web:browser
+TERMIN_WEB_BROWSER=/path/to/chrome xvfb-run -a task test:web:browser
 ```
+
+### WebGPU canvas в headless Chromium на Linux
+
+Chrome for Testing `153.0.8010.12` с `--headless=new` и Chrome Headless Shell
+`156.0.8078.4` теряли устройство при выводе в canvas с флагами
+`--enable-unsafe-webgpu --enable-unsafe-swiftshader --use-angle=swiftshader
+--enable-dawn-features=allow_unsafe_apis`. До потери устройства Chromium
+записывал `Could not find SharedImageBackingFactory` для `WebgpuSwapChainTexture`.
+Та же конфигурация рисовала в отдельную GPU-текстуру и читала пиксели из неё.
+Аналогичное воспроизведение описано в
+[Chromium issue #575926500](https://issues.chromium.org/issues/575926500).
+
+Для проверки сохраните страницу и откройте её в Chromium с указанными флагами.
+Параметр `?offscreen` переключает тот же проход на отдельную текстуру.
+
+```html
+<!doctype html>
+<canvas width="64" height="64"></canvas>
+<pre></pre>
+<script type="module">
+  const output = document.querySelector('pre');
+  try {
+    const adapter = await navigator.gpu.requestAdapter();
+    const device = await adapter.requestDevice();
+    const format = navigator.gpu.getPreferredCanvasFormat();
+    const context = new URLSearchParams(location.search).has('offscreen')
+      ? null : document.querySelector('canvas').getContext('webgpu');
+    context?.configure({device, format});
+    const texture = context ? null : device.createTexture({
+      size: [64, 64], format, usage: GPUTextureUsage.RENDER_ATTACHMENT,
+    });
+    for (let frame = 1; frame <= 8; frame++) {
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      const encoder = device.createCommandEncoder();
+      encoder.beginRenderPass({colorAttachments: [{
+        view: (context?.getCurrentTexture() ?? texture).createView(),
+        loadOp: 'clear', storeOp: 'store', clearValue: [0, 0.75, 0, 1],
+      }]}).end();
+      device.queue.submit([encoder.finish()]);
+      await device.queue.onSubmittedWorkDone();
+      output.textContent = `Frames: ${frame}`;
+    }
+  } catch (error) {
+    output.textContent = String(error);
+  }
+</script>
+```
+
+Под Xvfb штатный выбор `--use-webgpu-adapter=swiftshader` дал рабочий кадр,
+а принудительный `--use-angle=swiftshader` воспроизвёл ту же ошибку. В headless
+с `--use-webgpu-adapter=swiftshader` холст остался пустым. Добавление
+`--use-vulkan=swiftshader --enable-features=Vulkan` к конфигурации ANGLE
+SwiftShader восстановило изображение на обеих проверенных версиях.
+Плеер может оставаться в `running` и увеличивать счётчик кадров при пустом
+canvas. Проверяйте пиксели и сообщения GPU-процесса вместе со статусом плеера.
 
 ## Автономный HTML со сценой
 
