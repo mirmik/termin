@@ -179,8 +179,7 @@ namespace tgfx {
 
         friend class WebGpuCommandList;
 
-        // Must outlive device_: Dawn callbacks retain this raw userdata pointer
-        // through device destruction.
+        // Must outlive device_: the uncaptured-error callback uses raw userdata.
         std::shared_ptr<WebGpuErrorState> error_state_;
         wgpu::Instance instance_;
         wgpu::Adapter adapter_;

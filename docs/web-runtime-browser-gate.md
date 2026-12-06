@@ -93,8 +93,9 @@ Chrome for Testing `153.0.8010.12` с `--headless=new` и Chrome Headless Shell
 с `--use-webgpu-adapter=swiftshader` холст остался пустым. Добавление
 `--use-vulkan=swiftshader --enable-features=Vulkan` к конфигурации ANGLE
 SwiftShader восстановило изображение на обеих проверенных версиях.
-Плеер может оставаться в `running` и увеличивать счётчик кадров при пустом
-canvas. Проверяйте пиксели и сообщения GPU-процесса вместе со статусом плеера.
+При потере активного WebGPU-устройства плеер останавливает цикл и переходит в
+`error`. Для проверки вывода в canvas сверяйте пиксели и сообщения GPU-процесса
+вместе со статусом плеера.
 
 ## Автономный HTML со сценой
 
@@ -357,6 +358,8 @@ Gate поднимает временный HTTP server только на loopbac
 - single-fetch indexed `package.trpkg` load, SHA-256/path validation и первый
   текстурированный кадр без package tree в MEMFS;
 - reload, teardown и ожидаемые package errors;
+- остановку цикла при потере активного WebGPU-устройства и загрузку пакета на
+  новом устройстве;
 - финальный shutdown Render bootstrap и повторную инициализацию без дубликатов;
 - orbit, wheel, keyboard, focus и canvas resize/DPR;
 - изменение пикселей сцены после input, а не только рост event counter;

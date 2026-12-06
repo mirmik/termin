@@ -445,6 +445,49 @@ def evaluate(devtools: DevToolsSocket, expression: str):
     return response["result"].get("value")
 
 
+def check_viewer_device_loss(devtools: DevToolsSocket) -> dict:
+    first_event = len(devtools.events)
+    reload_viewer = """(async () => {
+        const {host} = globalThis.__terminViewer;
+        const previous = globalThis.__terminViewerDevice;
+        await host.reload(host.packageBlobUrl);
+        if (!previous || !globalThis.__terminViewerDevice || previous === globalThis.__terminViewerDevice)
+            throw Error('Viewer did not replace its WebGPU device');
+        await host.waitForFrames(2);
+        if (host.state !== 'running' || host.error)
+            throw Error(`Viewer did not resume after reload: ${host.state} ${host.error}`);
+    })()"""
+    evaluate(devtools, reload_viewer)
+    loss = evaluate(devtools, """(async () => {
+        const {host} = globalThis.__terminViewer;
+        const device = globalThis.__terminViewerDevice;
+        device.destroy();
+        const {reason} = await device.lost;
+        if (reason !== 'destroyed') throw Error(`Unexpected WebGPU loss reason: ${reason}`);
+        const deadline = performance.now() + 2000;
+        while (host.state === 'running' && performance.now() < deadline)
+            await new Promise(resolve => requestAnimationFrame(resolve));
+        if (host.state !== 'error' || !host.error.includes('device lost:'))
+            throw Error(`Viewer did not report WebGPU device loss: ${host.state} ${host.error}`);
+        const frames = host.frameCount();
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+        if (host.frameRequest !== null || host.frameCount() !== frames)
+            throw Error('Viewer kept rendering after losing its device');
+        return {reason, error: host.error, frames};
+    })()""")
+    evaluate(devtools, reload_viewer)
+    loss_logs = [
+        arg["value"]
+        for event in devtools.events[first_event:]
+        if event.get("method") == "Runtime.consoleAPICalled"
+        for arg in event["params"]["args"]
+        if isinstance(arg.get("value"), str) and arg["value"].startswith("[ERROR] WebGPU device lost (")
+    ]
+    if len(loss_logs) != 1:
+        raise RuntimeError(f"Expected a single WebGPU device loss across unload and reload: {loss_logs}")
+    return loss
+
+
 def chart_screenshot(devtools: DevToolsSocket, width_fraction: float = 1.0, *, selector: str = "canvas") -> tuple[dict, bytes]:
     # Synchronize with a scheduled chart redraw and Chromium's compositor.
     evaluate(devtools, "new Promise(done => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
@@ -1558,7 +1601,18 @@ def main() -> int:
             }
 
             viewer_url = f"http://127.0.0.1:{server.server_port}/viewer.html"
-            navigate_to_viewer(devtools, viewer_url)
+            capture = devtools.call("Page.addScriptToEvaluateOnNewDocument", {"source": """
+                const requestDevice = GPUAdapter.prototype.requestDevice;
+                GPUAdapter.prototype.requestDevice = async function (...args) {
+                    const device = await requestDevice.apply(this, args);
+                    globalThis.__terminViewerDevice = device;
+                    return device;
+                };
+            """})
+            try:
+                navigate_to_viewer(devtools, viewer_url)
+            finally:
+                devtools.call("Page.removeScriptToEvaluateOnNewDocument", {"identifier": capture["identifier"]})
             devtools.call("Runtime.evaluate", {
                 "expression": "document.querySelectorAll('.panel').forEach((element) => { element.style.visibility = 'hidden'; }); true",
                 "returnByValue": True,
@@ -1590,6 +1644,7 @@ def main() -> int:
                 "state": viewer_state,
                 "before_frame": before_metrics,
                 "after_frame": after_metrics,
+                "device_loss": check_viewer_device_loss(devtools),
             }
 
             devtools.call("Emulation.setDeviceMetricsOverride", {

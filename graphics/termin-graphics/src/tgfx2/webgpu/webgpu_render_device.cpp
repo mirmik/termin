@@ -581,11 +581,11 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
                     error_state.get());
                 device_desc.SetDeviceLostCallback(
                     wgpu::CallbackMode::AllowSpontaneous,
-                    [](const wgpu::Device&,
-                       wgpu::DeviceLostReason reason,
-                       wgpu::StringView error,
-                       WebGpuErrorState* state) {
-                        if (reason == wgpu::DeviceLostReason::Destroyed)
+                    [weak_state = std::weak_ptr<WebGpuErrorState>(error_state)](
+                        const wgpu::Device& device, wgpu::DeviceLostReason reason, wgpu::StringView error) {
+                        // Emdawn drops the device handle when releasing the final API reference.
+                        const auto state = weak_state.lock();
+                        if (!device || !state)
                             return;
                         state->failed = true;
                         state->message = "device lost: " + std::string(error.data, error.length);
@@ -593,8 +593,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
                                      static_cast<unsigned>(reason),
                                      static_cast<int>(error.length),
                                      error.data);
-                    },
-                    error_state.get());
+                    });
                 adapter.RequestDevice(
                     &device_desc,
                     wgpu::CallbackMode::AllowSpontaneous,
