@@ -164,6 +164,7 @@ def compile_stage(
         "-target",
         "wgsl",
         "-DTERMIN_MAX_SHADOW_SAMPLERS=1",
+        "-DTERMIN_SHADER_TARGET_WEBGPU=1",
         "-entry",
         spec["entry"],
         "-stage",

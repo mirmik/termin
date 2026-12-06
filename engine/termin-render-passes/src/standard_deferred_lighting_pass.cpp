@@ -79,19 +79,20 @@ namespace termin {
         struct Input {
             const char* uniform;
             const std::string& resource;
-            const Tex2Map& textures;
-            tgfx::TextureHandle texture;
+            bool depth = false;
+            tgfx::TextureHandle texture{};
         };
         Input inputs[] = {
-            {"u_base_ao", base_ao_res, ctx.tex2_reads, {}},
-            {"u_normal_rough", normal_rough_res, ctx.tex2_reads, {}},
-            {"u_metal_emit", metal_emit_res, ctx.tex2_reads, {}},
-            {"u_scene_depth", depth_res, ctx.tex2_depth_reads, {}},
-            {"u_background", background_res, ctx.tex2_reads, {}},
+            {"u_base_ao", base_ao_res},
+            {"u_normal_rough", normal_rough_res},
+            {"u_metal_emit", metal_emit_res},
+            {"u_scene_depth", depth_res, true},
+            {"u_background", background_res},
         };
         for (auto& input : inputs) {
-            const auto found = input.textures.find(input.resource);
-            if (found == input.textures.end() || !found->second || found->second == output->second) {
+            const auto& textures = input.depth ? ctx.tex2_depth_reads : ctx.tex2_reads;
+            const auto found = textures.find(input.resource);
+            if (found == textures.end() || !found->second || found->second == output->second) {
                 tc::Log::error("[StandardDeferredLightingPass] input '%s' must be available separately from the output",
                                input.resource.c_str());
                 return;
@@ -223,7 +224,8 @@ namespace termin {
         render.bind_uniform_data("u_deferred_params", inverse.data, sizeof(inverse.data));
         render.bind_uniform_data("lighting", &lighting.data, sizeof(lighting.data));
         for (const auto& input : inputs) {
-            render.bind_texture(input.uniform, input.texture, nearest_sampler_);
+            const bool load_depth = input.depth && device.backend_type() == tgfx::BackendType::WebGPU;
+            render.bind_texture(input.uniform, input.texture, load_depth ? tgfx::SamplerHandle{} : nearest_sampler_);
         }
         if (bind_shadow_block_for_shader(render, shader, &shadow_block, sizeof(shadow_block)) &&
             bind_shadow_maps_for_shader(render, shader, std::span(shadow_textures.data(), shadow_binding_count),

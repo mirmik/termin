@@ -104,6 +104,7 @@ if(TERMIN_RENDER_PASSES_CORE_ONLY)
         src/annotation_pass.cpp
         src/termin_render_passes_version.c
         src/bootstrap_core.cpp
+        src/bloom_pass.cpp
         src/color_pass.cpp
         src/environment_lighting.cpp
         src/present_pass.cpp

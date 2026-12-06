@@ -1635,6 +1635,7 @@ namespace termin_shaderc::internal {
                 return false;
             }
             slang_target = "wgsl";
+            extra_args = {"-DTERMIN_SHADER_TARGET_WEBGPU=1"};
             native_clip_y_up_define = "-DTERMIN_NATIVE_CLIP_Y_UP=1";
             native_clip_depth_define = "-DTERMIN_NATIVE_CLIP_DEPTH_NEGATIVE_ONE_TO_ONE=0";
             max_shadow_samplers_define = "-DTERMIN_MAX_SHADOW_SAMPLERS=1";
