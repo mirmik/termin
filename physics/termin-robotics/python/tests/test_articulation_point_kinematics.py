@@ -97,6 +97,7 @@ def test_point_kinematics_on_branched_physics_articulation(scene, floating):
     base = root.transform.global_pose
     model = plant.articulation
     assert model.unit_count == 3
+    assert model.unit_names == ["trunk link", "tip link", "sibling link"]
     assert model.dof_count == (9 if floating else 3)
     tip = 1
     q_live = list(model.coordinates)

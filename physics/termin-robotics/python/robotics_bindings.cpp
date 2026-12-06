@@ -176,6 +176,14 @@ NB_MODULE(_robotics_native, m) {
 
     nb::class_<Articulation3D>(m, "Articulation3D")
         .def_prop_ro("unit_count", &Articulation3D::unit_count)
+        .def_prop_ro("unit_names", [](const Articulation3D& articulation) {
+            std::vector<std::string> names;
+            names.reserve(articulation.unit_count());
+            for (const auto& unit : articulation.units()) {
+                names.emplace_back(unit.diagnostic_name);
+            }
+            return names;
+        }, "Authored unit names in coordinate order. Names may be empty or repeated.")
         .def_prop_ro("dof_count", &Articulation3D::dof_count)
         .def_prop_ro("coordinates", [](const Articulation3D& articulation) { return articulation.state().coordinates; })
         .def_prop_ro("velocities", [](const Articulation3D& articulation) { return articulation.state().velocities; })
