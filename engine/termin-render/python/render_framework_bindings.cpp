@@ -587,6 +587,7 @@ namespace termin {
                  nb::arg("max_long_edge") = 0)
             .def("has_capture", &FrameGraphCapture::has_capture)
             .def("reset_capture", &FrameGraphCapture::reset_capture)
+            .def_prop_ro("error", &FrameGraphCapture::error)
             .def_prop_ro("capture_tex", &FrameGraphCapture::capture_tex)
             .def_prop_ro("width", &FrameGraphCapture::width)
             .def_prop_ro("height", &FrameGraphCapture::height)

@@ -259,7 +259,9 @@ changes and call `request_render_update()` after other visual mutations.
   diagnostics and automation.
 - `capture_editor_screenshot` captures the editor UI or viewport.
 - `inspect_framegraph` returns the headless framegraph debugger snapshot.
-- `capture_framegraph_resource` exports a selected framegraph resource.
+- `capture_framegraph_resource` exports a selected framegraph resource. Vulkan
+  and D3D11 return an MCP error for a multisampled depth capture. The associated
+  color resource can still be exported.
 - `capture_framegraph_pass_symbol` captures framebuffer state after an internal
   symbol draw; prefer stable pass and symbol indexes when names are duplicated.
 

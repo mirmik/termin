@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -60,12 +61,18 @@ namespace termin {
     // the host RenderContext2 draws with.
     class RENDER_CORE_API FrameGraphCapture {
     private:
+        enum class Status : std::uint8_t {
+            Empty,
+            Captured,
+            UnsupportedDepthResolve,
+        };
+
         tgfx::IRenderDevice* device_ = nullptr;
         tgfx::TextureHandle capture_tex_;
         int width_ = 0;
         int height_ = 0;
         tgfx::PixelFormat format_ = tgfx::PixelFormat::RGBA8_UNorm;
-        bool captured_ = false;
+        Status status_ = Status::Empty;
 
     public:
         ~FrameGraphCapture();
@@ -73,7 +80,8 @@ namespace termin {
         // Capture `src_tex` into an internal owned tgfx2 texture. When width
         // or height is non-positive, the source texture's real dimensions are
         // used. Reallocates on size / format mismatch, re-uses the texture
-        // otherwise. `ctx2->blit` performs the copy.
+        // otherwise. Each attempt replaces the previous capture or error.
+        // `ctx2->blit` performs the copy.
         void capture_direct_via_ctx2(tgfx::RenderContext2* ctx2,
                                      tgfx::TextureHandle src_tex,
                                      int width,
@@ -95,10 +103,11 @@ namespace termin {
         }
         bool is_depth() const;
         bool has_capture() const {
-            return captured_;
+            return status_ == Status::Captured;
         }
+        const char* error() const;
         void reset_capture() {
-            captured_ = false;
+            status_ = Status::Empty;
         }
 
         // Exact CPU readback of the captured texture. Color is returned as

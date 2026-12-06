@@ -598,6 +598,12 @@ namespace tgfx {
 
         VkImageAspectFlags src_aspect = vk::format_aspect_flags(s->desc.format);
         VkImageAspectFlags dst_aspect = vk::format_aspect_flags(d->desc.format);
+        const bool msaa_to_single = s->desc.sample_count > 1 && d->desc.sample_count == 1;
+        if (msaa_to_single &&
+            (src_aspect != VK_IMAGE_ASPECT_COLOR_BIT || dst_aspect != VK_IMAGE_ASPECT_COLOR_BIT)) {
+            tc::Log::error("VulkanCommandList::copy_texture: MSAA resolve requires color images");
+            return;
+        }
         const auto src_image_aspects = vk::format_image_aspect_flags(s->desc.format);
         const auto dst_image_aspects = vk::format_image_aspect_flags(d->desc.format);
 
@@ -615,7 +621,7 @@ namespace tgfx {
         uint32_t h = std::min(s->desc.height, d->desc.height);
 
         // Pick the right transfer op:
-        //   MSAA src + single dst, same format  → vkCmdResolveImage
+        //   MSAA color src + single dst, same format → vkCmdResolveImage
         //   Same extent + same fmt + same samp  → vkCmdCopyImage (fastest)
         //   Different extent or format          → vkCmdBlitImage (scales)
         //   MSAA src + format conversion        → not supported by Vulkan in one step.
@@ -629,8 +635,6 @@ namespace tgfx {
         bool same_format = s->desc.format == d->desc.format;
         bool same_samples = s->desc.sample_count == d->desc.sample_count;
         bool same_extent = s->desc.width == d->desc.width && s->desc.height == d->desc.height;
-        bool msaa_to_single = s->desc.sample_count > 1 && d->desc.sample_count == 1;
-
         if (msaa_to_single && same_format) {
             VkImageResolve resolve{};
             resolve.srcSubresource = {src_aspect, 0, 0, s->desc.array_layers};

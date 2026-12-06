@@ -425,6 +425,33 @@ def _capture_editor(
     )
 
 
+def _probe_framegraph_capture(helper: Path, instance: EditorInstance) -> None:
+    resource = "color_editor_debug_transparent"
+    command = ["framegraph-capture", "--target-index", "0", "--resource", resource, "--timeout", "8"]
+    for kind, filename in (
+        ("main", "framegraph-color.png"),
+        ("depth", "framegraph-depth.png"),
+        ("main", "framegraph-color-repeat.png"),
+    ):
+        path = instance.root / filename
+        result = _run_helper(helper, instance, [*command, "--capture-kind", kind, "--path", str(path)])
+        if kind == "depth":
+            if (
+                result.returncode == 0
+                or path.exists()
+                or "Multisampled depth capture is not supported" not in result.stdout
+            ):
+                raise SmokeError(f"{instance.name} expected an MSAA depth diagnostic:\n{result.stdout}")
+            continue
+        _require_success(result, f"{instance.name} MCP framegraph color capture")
+        with path.open("rb") as stream:
+            header = stream.read(24)
+        if len(header) != 24 or not header.startswith(b"\x89PNG\r\n\x1a\n") or header[12:16] != b"IHDR":
+            raise SmokeError(f"{instance.name} missing PNG header for {resource}: {path}")
+        if min(struct.unpack(">II", header[16:24])) == 0:
+            raise SmokeError(f"{instance.name} empty PNG for {resource}: {path}")
+
+
 def _probe_pipeline_editor(
     helper: Path,
     instance: EditorInstance,
@@ -641,6 +668,7 @@ def main() -> int:
                 width=args.width,
                 height=args.height,
             )
+        _probe_framegraph_capture(helper, instances[0])
         _probe_pipeline_editor(helper, instances[0], width=args.width, height=args.height)
         _request_shutdown(helper, instances[0])
         _request_sigint(instances[1])

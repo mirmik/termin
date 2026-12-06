@@ -3,6 +3,7 @@
 
 #include <tgfx2/descriptors.hpp>
 #include <tgfx2/builtin_shader_sources.hpp>
+#include <tgfx2/device_factory.hpp>
 #include <tgfx2/enums.hpp>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/pixel_format_utils.hpp>
@@ -64,7 +65,7 @@ namespace termin {
         device_ = nullptr;
         width_ = 0;
         height_ = 0;
-        captured_ = false;
+        reset_capture();
     }
 
     void FrameGraphCapture::ensure_capture_tex(tgfx::IRenderDevice& device, int w, int h, tgfx::PixelFormat fmt) {
@@ -105,9 +106,15 @@ namespace termin {
         return tgfx::is_depth_format(format_);
     }
 
+    const char* FrameGraphCapture::error() const {
+        return status_ == Status::UnsupportedDepthResolve
+            ? "Multisampled depth capture is not supported on this backend"
+            : nullptr;
+    }
+
     bool FrameGraphCapture::read_color_rgba_float(std::vector<float>& out) const {
         out.clear();
-        if (!device_ || !capture_tex_ || !captured_ || is_depth() || width_ <= 0 || height_ <= 0) {
+        if (!device_ || !capture_tex_ || !has_capture() || is_depth() || width_ <= 0 || height_ <= 0) {
             return false;
         }
         const size_t pixel_count = static_cast<size_t>(width_) * static_cast<size_t>(height_);
@@ -136,7 +143,7 @@ namespace termin {
 
     bool FrameGraphCapture::read_depth_float(std::vector<float>& out) const {
         out.clear();
-        if (!device_ || !capture_tex_ || !captured_ || !is_depth() || width_ <= 0 || height_ <= 0) {
+        if (!device_ || !capture_tex_ || !has_capture() || !is_depth() || width_ <= 0 || height_ <= 0) {
             return false;
         }
         const size_t pixel_count = static_cast<size_t>(width_) * static_cast<size_t>(height_);
@@ -165,6 +172,8 @@ namespace termin {
                                                     int height,
                                                     tgfx::PixelFormat format,
                                                     std::uint32_t max_long_edge) {
+        const Status previous_status = status_;
+        reset_capture();
         if (!ctx2 || !src_tex) {
             return;
         }
@@ -173,23 +182,24 @@ namespace termin {
         // use the real source format: Vulkan cannot resolve MSAA while also
         // converting formats, and depth resources cannot be copied into a
         // color capture texture.
-        auto src_desc = ctx2->device().texture_desc(src_tex);
-        tgfx::PixelFormat effective = src_desc.format;
+        auto& device = ctx2->device();
+        const auto src_desc = device.texture_desc(src_tex);
+        const tgfx::PixelFormat effective = src_desc.format;
         (void)format;
-        if (ctx2->device().backend_type() == tgfx::BackendType::D3D11 && tgfx::is_depth_format(effective) &&
-            src_desc.sample_count > 1) {
-            static bool logged_d3d11_msaa_depth_skip = false;
-            if (!logged_d3d11_msaa_depth_skip) {
+        const auto backend = device.backend_type();
+        if (src_desc.sample_count > 1 && tgfx::is_depth_format(effective) &&
+            (backend == tgfx::BackendType::Vulkan || backend == tgfx::BackendType::D3D11)) {
+            status_ = Status::UnsupportedDepthResolve;
+            if (previous_status != status_) {
                 tc_log(TC_LOG_WARN,
-                       "[FrameGraphCapture] D3D11 MSAA depth capture is not supported; "
-                       "skipping depth sidecar for texture %u (%ux%u samples=%u)",
+                       "[FrameGraphCapture] %s on %s for texture %u (%ux%u samples=%u)",
+                       error(),
+                       tgfx::backend_name(backend),
                        src_tex.id,
                        src_desc.width,
                        src_desc.height,
                        src_desc.sample_count);
-                logged_d3d11_msaa_depth_skip = true;
             }
-            reset_capture();
             return;
         }
         if (width <= 0 || height <= 0) {
@@ -208,13 +218,13 @@ namespace termin {
             return;
         }
 
-        ensure_capture_tex(ctx2->device(), width, height, effective);
+        ensure_capture_tex(device, width, height, effective);
         if (!capture_tex_) {
             return;
         }
 
         ctx2->blit(src_tex, capture_tex_);
-        captured_ = true;
+        status_ = Status::Captured;
     }
 
     FrameGraphPresenter::~FrameGraphPresenter() {

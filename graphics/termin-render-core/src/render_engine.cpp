@@ -844,12 +844,14 @@ namespace termin {
             const tgfx::TextureHandle depth = bindings.resolve(request.resource, AttachmentKind::Depth);
             const tgfx::TextureHandle primary = color ? color : depth;
             if (!primary) {
+                request.capture->reset_capture();
+                if (request.depth_capture)
+                    request.depth_capture->reset_capture();
                 request.status = FrameGraphCaptureRequestStatus::ResourceUnavailable;
                 tc::Log::warn("[FrameGraphDebugger] resource '%s' is unavailable in the live execution",
                               request.resource.c_str());
                 return;
             }
-            request.capture->reset_capture();
             request.capture->capture_direct_via_ctx2(
                 ctx2, primary, 0, 0, tgfx::PixelFormat::RGBA8_UNorm, request.max_long_edge);
             if (request.depth_capture) {

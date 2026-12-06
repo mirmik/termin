@@ -108,9 +108,7 @@ class EditorFramegraphDebuggerService:
 
         model.channel_mode = int(channel_mode)
         model.highlight_hdr = bool(highlight_hdr)
-        from termin.engine import FrameGraphDebuggerMode
-        model.mode = FrameGraphDebuggerMode.BetweenPasses
-        model.selected_resource = selected_resource
+        model.request_resource(selected_resource)
         if self._on_request_update is not None:
             self._on_request_update()
 
@@ -183,6 +181,8 @@ class EditorFramegraphDebuggerService:
         """Write the current framegraph capture to PNG if a capture is ready."""
         model = self._ensure_debugger()
         capture = _select_capture(model, capture_kind)
+        if error := capture.error:
+            raise RuntimeError(error)
         if not capture.has_capture():
             return {
                 "ready": False,
