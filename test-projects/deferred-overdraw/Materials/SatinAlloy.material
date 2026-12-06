@@ -1,0 +1,14 @@
+{
+  "uuid": "39d5b781-d539-53ab-a5bf-5486b657e6d6",
+  "shader": "CookTorrancePBR",
+  "uniforms": {
+    "u_color": [
+      0.83,
+      0.84,
+      0.86,
+      1
+    ],
+    "u_metallic": 0.64,
+    "u_roughness": 0.32
+  }
+}

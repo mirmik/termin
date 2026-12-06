@@ -1,0 +1,428 @@
+{
+  "version": "1.0",
+  "scene": {
+    "uuid": "189a44b4-3bd7-5f9b-9463-835006ada376",
+    "fixed_timestep": 0.016666666666666666,
+    "time_scale": 1.0,
+    "entities": [
+      {
+        "name": "Layer coverage",
+        "uuid": "6b326730-7129-5758-a6e9-46bd54f17301",
+        "pose": {
+          "position": [-1.85, 0, 0],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "enabled": true,
+              "mesh": {
+                "name": "SpiralRelief",
+                "kind": "tc_mesh",
+                "type": "uuid",
+                "uuid": "1e688efa-871d-5bf3-b64f-78eb0311b610"
+              }
+            },
+            "source_id": "aefff063-459a-5a34-9f0a-cafc4da1c919"
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "name": "LayerCoverage",
+                "kind": "tc_material",
+                "type": "uuid",
+                "uuid": "2d4d1a33-988a-5014-9003-eee6979d857c"
+              },
+              "cast_shadow": false
+            },
+            "source_id": "3b3b2da5-ba71-53a2-9f1e-5f24bab1ecc9"
+          }
+        ]
+      },
+      {
+        "name": "Deferred alloy",
+        "uuid": "a2cfc211-416f-54fa-b3fb-6246c524ffda",
+        "pose": {
+          "position": [1.85, 0, 0],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "enabled": true,
+              "mesh": {
+                "name": "SpiralRelief",
+                "kind": "tc_mesh",
+                "type": "uuid",
+                "uuid": "1e688efa-871d-5bf3-b64f-78eb0311b610"
+              }
+            },
+            "source_id": "aa272564-ff8d-585f-a06c-256cd7d3010e"
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "name": "SatinAlloy",
+                "kind": "tc_material",
+                "type": "uuid",
+                "uuid": "39d5b781-d539-53ab-a5bf-5486b657e6d6"
+              },
+              "cast_shadow": false
+            },
+            "source_id": "150eec9a-03db-5bf6-8b9e-aa932c372980"
+          }
+        ]
+      },
+      {
+        "name": "Amber key",
+        "uuid": "ad067225-f3c9-5cbc-9a85-7d328c00d299",
+        "pose": {
+          "position": [-0.5, -1.7, 1.8],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [1, 0.31, 0.06],
+              "intensity": 2.2,
+              "shadows_enabled": false
+            },
+            "source_id": "fabca4bb-5e54-5a88-8f17-373112981041"
+          }
+        ]
+      },
+      {
+        "name": "Copper edge",
+        "uuid": "0b3cf3b6-cebc-516d-aa96-f5ffad292b5d",
+        "pose": {
+          "position": [0.3, 1, 0.6],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [1, 0.15, 0.035],
+              "intensity": 2.6,
+              "shadows_enabled": false
+            },
+            "source_id": "bb0bee95-0487-5c41-a67a-71a0f1d26ebb"
+          }
+        ]
+      },
+      {
+        "name": "Warm rim",
+        "uuid": "417448ea-4f25-50f7-be14-4816cc2ed757",
+        "pose": {
+          "position": [1.4, 2.1, 1.75],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [1, 0.52, 0.17],
+              "intensity": 2.1,
+              "shadows_enabled": false
+            },
+            "source_id": "29853799-ab50-5cce-9386-9b03fb33e553"
+          }
+        ]
+      },
+      {
+        "name": "White softbox",
+        "uuid": "48aa6e9b-7898-5df5-ac3a-85a6222564fa",
+        "pose": {
+          "position": [0.9, 0.45, 3.8],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [1, 0.86, 0.75],
+              "intensity": 1.6,
+              "shadows_enabled": false
+            },
+            "source_id": "9088f804-7847-5cba-988a-e76b75b7a43d"
+          }
+        ]
+      },
+      {
+        "name": "Teal rim",
+        "uuid": "04e4faf8-f252-5a62-9907-809a4c78d417",
+        "pose": {
+          "position": [3.6, 0.9, 1.7],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [0.02, 0.76, 1],
+              "intensity": 2.4,
+              "shadows_enabled": false
+            },
+            "source_id": "8adc6e7c-441d-5b72-bda9-4caac21ad28f"
+          }
+        ]
+      },
+      {
+        "name": "Blue edge",
+        "uuid": "447b98ab-df1e-53e2-b269-e764200ad732",
+        "pose": {
+          "position": [3.9, -0.55, 0.65],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [0.05, 0.24, 1],
+              "intensity": 2,
+              "shadows_enabled": false
+            },
+            "source_id": "9730b194-ff77-53cd-aeae-68c224d4973f"
+          }
+        ]
+      },
+      {
+        "name": "Ice fill",
+        "uuid": "208694da-38c9-508f-a41d-07daffb194db",
+        "pose": {
+          "position": [2.7, -2.5, 2.3],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [0.23, 0.73, 1],
+              "intensity": 1.7,
+              "shadows_enabled": false
+            },
+            "source_id": "4a3234c9-4b68-5c61-b090-e1d631ebfc8b"
+          }
+        ]
+      },
+      {
+        "name": "Front fill",
+        "uuid": "4ab979a6-4628-551f-8334-3f7f77aa80f1",
+        "pose": {
+          "position": [1.5, -2.4, 0.8],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "enabled": true,
+              "light_type": "point",
+              "color": [0.8, 0.66, 0.54],
+              "intensity": 0.75,
+              "shadows_enabled": false
+            },
+            "source_id": "a369a232-93e9-5441-8a6d-1c6397985d2c"
+          }
+        ]
+      },
+      {
+        "name": "Main Camera",
+        "uuid": "8423ff4e-d159-535b-8111-d8b23eb56fa9",
+        "pose": {
+          "position": [0, -3.2863009, 6.6806332],
+          "rotation": [-0.5150381, 0, 0, 0.8571673]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "CameraComponent",
+            "data": {
+              "enabled": true,
+              "near_clip": 0.1,
+              "far_clip": 30,
+              "ortho_size": 2.85,
+              "projection_type": "orthographic"
+            },
+            "source_id": "1376c9c4-8f28-5f47-b413-79ddae2e15d5"
+          }
+        ]
+      },
+      {
+        "name": "Comparison legend",
+        "uuid": "acc17ccf-102d-56da-8ecd-a2bb2f657fdb",
+        "pose": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1]
+        },
+        "scale": [1, 1, 1],
+        "components": [
+          {
+            "type": "UIComponent",
+            "data": {
+              "enabled": true,
+              "ui_layout": {
+                "name": "legend",
+                "kind": "ui_document",
+                "type": "uuid",
+                "uuid": "cf8cd476-590f-5800-a8ae-43bf81e66f4d",
+                "role": "ui_document"
+              },
+              "priority": 100,
+              "input_source_mask": 0
+            },
+            "source_id": "f0d8d04c-b98a-56e4-83e3-63e6e23247af"
+          }
+        ]
+      }
+    ],
+    "extensions": {
+      "render_mount": {
+        "pipeline_templates": [],
+        "viewport_configs": [
+          {
+            "name": "Main Viewport",
+            "display_name": "Main",
+            "render_target": {
+              "name": "Main Target"
+            },
+            "region": [0.0, 0.0, 1.0, 1.0],
+            "depth": 0.0,
+            "input_mode": "simple",
+            "block_input_in_editor": false,
+            "enabled": true
+          }
+        ],
+        "render_target_configs": [
+          {
+            "name": "Main Target",
+            "camera_uuid": "8423ff4e-d159-535b-8111-d8b23eb56fa9",
+            "dynamic_resolution": true,
+            "color_format": "rgba8",
+            "color_encoding": "linear",
+            "depth_format": "depth32f",
+            "clear_color": [0.012, 0.018, 0.032, 1],
+            "clear_depth": 1.0,
+            "pipeline_uuid": "00000000-0000-0000-0004-000000000003",
+            "pipeline_name": "DeferredPrototype",
+            "layer_mask": 4294967295.0,
+            "enabled": true
+          }
+        ]
+      },
+      "render_state": {
+        "background_color": [0.012, 0.018, 0.032, 1],
+        "lighting": {
+          "ambient_color": [0.6, 0.7, 0.92],
+          "ambient_intensity": 0.15
+        },
+        "skybox": {
+          "type": 0,
+          "color": [0.012, 0.018, 0.032]
+        }
+      },
+      "collision_world": {}
+    }
+  },
+  "editor": {
+    "camera": {
+      "position": [0, -3.2863009, 6.6806332],
+      "rotation": [-0.5150381, 0, 0, 0.8571673],
+      "radius": 7.0,
+      "axis_view": false,
+      "axis_ortho_size": 5.0,
+      "editor_entities": {
+        "camera": [
+          {
+            "source_id": "fba3c70d-f9dd-4e2f-999b-41de08b12a27",
+            "type": "EditorCameraComponent",
+            "data": {
+              "enabled": true,
+              "update_priority": 0,
+              "fixed_update_priority": 0,
+              "late_update_priority": 0,
+              "near_clip": 0.1,
+              "far_clip": 100.0,
+              "ortho_size": 5.0,
+              "pixel_perfect": false,
+              "logical_width": 320,
+              "logical_height": 180,
+              "pixels_per_unit": 16.0,
+              "fov_x_degrees": 59.99999999999999,
+              "fov_y_degrees": 45.0,
+              "projection_type": "perspective",
+              "fov_mode": "FixHorizontal",
+              "layer_mask": "0xffffffffffffffff",
+              "render_category_mask": "0xffffffffffffffff"
+            }
+          },
+          {
+            "source_id": "b516b64d-cd89-47f7-9cf2-de96bff26bba",
+            "type": "OrbitCameraController",
+            "data": {
+              "enabled": true,
+              "update_priority": 0,
+              "fixed_update_priority": 0,
+              "late_update_priority": 0,
+              "radius": 7.0,
+              "min_radius": 1.0,
+              "max_radius": 100.0,
+              "orbit_mouse_button": 2,
+              "pan_mouse_button": 1,
+              "horizon_lock": true
+            }
+          },
+          {
+            "source_id": "9532c88e-10e6-4de9-81fe-c88ab0f2b165",
+            "type": "EditorCameraUIController",
+            "data": {
+              "enabled": true,
+              "update_priority": 0,
+              "fixed_update_priority": 0,
+              "late_update_priority": 0,
+              "wireframe_enabled": false,
+              "ortho_enabled": false,
+              "gizmo_world_orientation_enabled": false
+            }
+          }
+        ]
+      }
+    },
+    "debug_geometry": {
+      "navigation.navmesh": false,
+      "physics.colliders": false,
+      "physics.fem.joints": true
+    }
+  }
+}

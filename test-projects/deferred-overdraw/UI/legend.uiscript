@@ -1,0 +1,38 @@
+uiscript: 2
+root:
+  type: termin.gui.OverlayLayout
+  name: comparison
+  background_color: [0, 0, 0, 0]
+  children:
+    - type: termin.gui.VStack
+      name: coverage_caption
+      anchor: bottom-left
+      offset: [24, -20]
+      spacing: 3
+      children:
+        - type: termin.gui.Label
+          text: Layer coverage
+          font_size: 20
+          color: [0.52, 0.87, 0.98, 1]
+          basis: preferred
+        - type: termin.gui.Label
+          text: Brighter pixels contain more plates.
+          font_size: 13
+          color: [0.78, 0.82, 0.88, 1]
+          basis: preferred
+    - type: termin.gui.VStack
+      name: lighting_caption
+      anchor: bottom-right
+      offset: [-24, -20]
+      spacing: 3
+      children:
+        - type: termin.gui.Label
+          text: Deferred lighting
+          font_size: 20
+          color: [0.96, 0.80, 0.59, 1]
+          basis: preferred
+        - type: termin.gui.Label
+          text: Eight lights shade the nearest surface.
+          font_size: 13
+          color: [0.78, 0.82, 0.88, 1]
+          basis: preferred

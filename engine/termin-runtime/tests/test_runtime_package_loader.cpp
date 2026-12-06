@@ -182,7 +182,7 @@ void main() {
             << "  \"phases\": [\n"
             << "    {\"phase_mark\": \"opaque\", \"priority\": 0, \"shader\": \"" << kShaderUuid
             << "\", \"state\": {\"polygon_mode\": 0, \"cull\": true, "
-               "\"depth_test\": true, \"depth_write\": true, \"blend\": false, "
+               "\"depth_test\": true, \"depth_write\": false, \"blend\": true, "
                "\"blend_src\": 2, \"blend_dst\": 3, \"depth_func\": 0}}\n"
             << "  ]\n"
             << "}\n";
@@ -695,6 +695,10 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     CHECK_EQ(std::string(program_phase_shader->uuid), std::string(kShaderUuid));
     tc_material_phase* phase = material.default_phase();
     REQUIRE(phase != nullptr);
+    CHECK_FALSE(phase->state.depth_write);
+    CHECK(phase->state.blend);
+    CHECK_EQ(phase->state.blend_src, program.get()->phases[0].state.blend_src);
+    CHECK_EQ(phase->state.blend_dst, program.get()->phases[0].state.blend_dst);
 
     termin::TcShader shader = termin::TcShader::from_uuid(kShaderUuid);
     REQUIRE(shader.is_valid());

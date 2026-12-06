@@ -13,6 +13,8 @@ Each project owns its build and run instructions in its local `README.md`.
   bodies, collisions, lighting, and shadows.
 - [Deferred Prototype Showcase](deferred-prototype-showcase/README.md) shows
   opaque deferred and forward materials in one scene.
+- [Deferred Overdraw](deferred-overdraw/README.md) shows how 24 overlapping
+  plates resolve to one lit surface per pixel under eight point lights.
 - [Sprite Flipbook](sprite-flipbook/README.md) plays a six-frame character
   animation in the editor and in the packaged desktop player.
 - `fem-double-pendulum`: native desktop QP multibody simulation with two rigid

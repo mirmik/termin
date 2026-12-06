@@ -18,7 +18,8 @@ Run from the repository root with an SDK built from this checkout.
   test-projects/deferred-prototype-showcase/DeferredPrototypeShowcase.terminproj
 ```
 
-In the framegraph debugger, `gbuffer_base_ao` contains the orange cube and
+In the framegraph debugger, inspect the base-color output of **Standard
+G-buffer** (`StandardGBufferPass_9_base_ao_res`) to see the orange cube and
 stage. The final scene color contains both cubes and their shadows.
 
 ## Build and run the Linux desktop bundle

@@ -1,0 +1,15 @@
+{
+  "ignored_resource_paths": ["preview"],
+  "application": {
+    "id": "org.termin.testprojects.deferredoverdraw",
+    "label": "Deferred Overdraw",
+    "version_code": 1,
+    "version_name": "1.0"
+  },
+  "player_window": {
+    "width": 900,
+    "height": 600,
+    "fullscreen": false,
+    "vsync": true
+  }
+}

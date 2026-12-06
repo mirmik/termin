@@ -1156,10 +1156,20 @@ namespace termin::runtime {
                 }
                 const std::string mark = string_field(phase_spec, "mark", "opaque");
                 const int priority = static_cast<int>(number_field(phase_spec, "priority", 0.0));
-                if (!material.add_phase(shader, mark.c_str(), priority)) {
+                tc_material_phase* phase = material.add_phase(shader, mark.c_str(), priority);
+                if (!phase) {
                     error = "failed to add phase '" + mark + "' to material '" + uuid + "'";
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
+                }
+                // Materials may override the routing mark of a shader program phase.
+                if (const tc_shader_program* source = program.get()) {
+                    for (uint32_t i = 0; i < source->phase_count; ++i) {
+                        if (tc_shader_handle_eq(source->phases[i].shader, shader.handle)) {
+                            phase->state = source->phases[i].state;
+                            break;
+                        }
+                    }
                 }
             }
 
