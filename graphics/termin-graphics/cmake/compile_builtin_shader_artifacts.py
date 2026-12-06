@@ -38,6 +38,13 @@ ARTIFACT_MANIFEST_NAME = "builtin-shader-artifacts.json"
 ARTIFACT_MANIFEST_SCHEMA_VERSION = 1
 
 
+def shader_artifact_source(shader):
+    """Return the offline source language and stages of a validated catalog entry."""
+    if shader["language"] == "shader":
+        return shader["artifact_language"], shader["artifact_stages"]
+    return shader["language"], shader["stages"]
+
+
 def validate_catalog(catalog: object, source_dir: pathlib.Path) -> list[str]:
     errors: list[str] = []
     if not isinstance(catalog, dict):
@@ -338,12 +345,7 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
 
     jobs = []
     for shader in catalog["shaders"]:
-        language = shader["language"]
-        if language == "shader":
-            language = shader["artifact_language"]
-            stages = shader["artifact_stages"]
-        else:
-            stages = shader["stages"]
+        language, stages = shader_artifact_source(shader)
         if language != "slang":
             continue
 

@@ -155,8 +155,8 @@ The manifest is the authoritative catalog and must not be duplicated manually
 in this document. The reproducible
 [built-in Slang → WGSL audit](analysis/2026-08-02-builtin-slang-wgsl-audit.md)
 renders the complete identity and stage classification directly from the
-manifest. At the current audit baseline it contains 54 identities: 53 staged
-Slang shaders (93 stages) and one legacy `.shader` program.
+manifest. For catalog programs such as the skybox, it compiles the offline
+Slang stages declared in `artifact_stages`.
 
 ## Migration rule
 

@@ -1,12 +1,12 @@
 # Built-in Slang → WGSL audit
 
-Generated: 2026-08-26
+Generated: 2026-12-06
 
 ## Result
 
-The pinned matrix is **PASSED**: 102/102 Slang stages passed Slang WGSL generation, independent Naga parsing, and binding-contract checks.
+The pinned matrix is **PASSED**: 109/109 Slang stages passed Slang WGSL generation, independent Naga parsing, and binding-contract checks.
 
-Catalog coverage: 60/60 identities. 1 non-Slang program source is classified separately.
+Catalog coverage: 63/63 identities. 0 identities excluded from the Slang artifact audit.
 
 Reproduce from the repository root:
 
@@ -25,8 +25,8 @@ Toolchain: Slang 2026.5.2, Naga CLI 30.0.0.
 - Textures and samplers remain separate WGSL bindings; no combined-sampler compatibility layer is assumed.
 - This is an offline source gate. Browser device limits and render-pipeline creation belong to the WebGPU runtime smoke gate.
 
-Observed across passing stages: 92 uniform-buffer declarations, 25 texture declarations, 25 sampler declarations, and 60 stages using matrices.
-All reflected resources are currently placed in bind group 0; the largest binding index is 4. That matches the current single-set backend contract while preserving semantic Termin scopes in sidecar reflection.
+Observed across passing stages: 101 uniform-buffer declarations, 33 texture declarations, 32 sampler declarations, and 66 stages using matrices.
+All reflected resources are currently placed in bind group 0; the largest binding index is 13. That matches the current single-set backend contract while preserving semantic Termin scopes in sidecar reflection.
 
 ## Catalog classification
 
@@ -47,6 +47,7 @@ All reflected resources are currently placed in bind group 0; the largest bindin
 | `termin-engine-tcplot-2d-line` | slang | vertex, fragment | passed |
 | `termin-engine-tcplot-2d-styled-line` | slang | vertex, fragment | passed |
 | `termin-engine-tcplot-2d-scatter` | slang | vertex, fragment | passed |
+| `termin-engine-tcplot-2d-heatmap` | slang | vertex, fragment | passed |
 | `termin-engine-canvas2d-solid` | slang | vertex, fragment | passed |
 | `termin-engine-canvas2d-texture` | slang | vertex, fragment | passed |
 | `termin-engine-world2d` | slang | vertex, fragment | passed |
@@ -70,14 +71,16 @@ All reflected resources are currently placed in bind group 0; the largest bindin
 | `termin-engine-pick-material` | slang | vertex, fragment | passed |
 | `termin-engine-shadow-material` | slang | vertex, fragment | passed |
 | `termin-engine-depth-material` | slang | vertex, fragment | passed |
+| `termin-engine-id-batched` | slang | vertex, fragment | passed |
 | `termin-engine-id` | slang | vertex, fragment | passed |
 | `termin-engine-normal` | slang | vertex, fragment | passed |
 | `termin-engine-depth` | slang | vertex, fragment | passed |
 | `termin-engine-depth-only` | slang | vertex, fragment | passed |
 | `termin-engine-depth-to-color` | slang | fragment | passed |
+| `termin-engine-standard-deferred-lighting` | slang | fragment | passed |
 | `termin-engine-frame-graph-presenter` | slang | fragment | passed |
 | `termin-engine-color-to-depth` | slang | fragment | passed |
-| `termin-engine-skybox` | shader | — | excluded: program source has no staged Slang entries |
+| `termin-engine-skybox` | shader → slang | vertex, fragment | passed |
 | `termin-engine-bloom-bright` | slang | fragment | passed |
 | `termin-engine-highlight` | slang | fragment | passed |
 | `termin-engine-gizmo-mask` | slang | vertex, fragment | passed |
@@ -96,7 +99,6 @@ All reflected resources are currently placed in bind group 0; the largest bindin
 ## Blockers and exclusions
 
 - No Slang-stage WGSL blockers were found in the current catalog.
-- `termin-engine-skybox` is a legacy `.shader` program and is outside the Slang-stage matrix. It needs a dedicated WebGPU artifact path or migration to staged Slang before the offline package can be complete.
 
 ## Interpretation
 

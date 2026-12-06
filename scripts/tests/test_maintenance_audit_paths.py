@@ -2,6 +2,7 @@ import importlib.util
 import json
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -31,6 +32,36 @@ def test_webgpu_audit_default_catalog_uses_graphics_district() -> None:
         / "engine-shader-catalog.json"
     )
     assert audit.DEFAULT_CATALOG.is_file()
+
+
+def test_webgpu_audit_includes_skybox_artifact_stages(monkeypatch, tmp_path) -> None:
+    audit = _load_webgpu_audit()
+
+    def compile_stage(slangc, naga, source_root, output_root, shader_uuid, stage, spec):
+        return {
+            "stage": stage,
+            "source": spec["path"],
+            "status": "passed",
+            "resource_counts": {"uniform_buffer": 0, "texture": 0, "sampler": 0},
+            "uses_matrix": False,
+            "resources": [],
+        }
+
+    monkeypatch.setattr(audit, "compile_stage", compile_stage)
+    monkeypatch.setattr(audit, "tool_version", lambda executable, expected: expected)
+    report = audit.run(SimpleNamespace(
+        catalog=audit.DEFAULT_CATALOG,
+        slangc=tmp_path / "slangc",
+        naga=tmp_path / "naga",
+        output_dir=tmp_path,
+    ))
+
+    skybox = next(shader for shader in report["shaders"] if shader["uuid"] == "termin-engine-skybox")
+    assert skybox["status"] == "passed"
+    assert {stage["stage"]: stage["source"] for stage in skybox["stages"]} == {
+        "vertex": "termin-engine-skybox.vert.slang",
+        "fragment": "termin-engine-skybox.frag.slang",
+    }
 
 
 def test_duplication_audit_defaults_cover_district_manifest() -> None:

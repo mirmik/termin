@@ -15,14 +15,12 @@ from typing import Any
 
 SUPPORTED_WEBGPU_STAGES = {"vertex", "fragment", "compute"}
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-DEFAULT_CATALOG = (
-    REPO_ROOT
-    / "graphics"
-    / "termin-graphics"
-    / "resources"
-    / "builtin_shaders"
-    / "engine-shader-catalog.json"
-)
+GRAPHICS_ROOT = REPO_ROOT / "graphics" / "termin-graphics"
+DEFAULT_CATALOG = GRAPHICS_ROOT / "resources" / "builtin_shaders" / "engine-shader-catalog.json"
+sys.path.insert(0, str(GRAPHICS_ROOT / "cmake"))
+from compile_builtin_shader_artifacts import shader_artifact_source, validate_catalog  # noqa: E402
+
+
 RESOURCE_DECLARATION = re.compile(
     r"(?P<attributes>(?:@\w+\([^)]*\)\s*)*)"
     r"var(?:<(?P<address_space>[^>]+)>)?\s+"
@@ -216,7 +214,7 @@ def markdown_report(report: dict[str, Any]) -> str:
         "Slang WGSL generation, independent Naga parsing, and binding-contract checks.",
         "",
         f"Catalog coverage: {summary['classified_shaders']}/{summary['catalog_shaders']} identities. "
-        f"{summary['excluded_shaders']} non-Slang program source is classified separately.",
+        f"{summary['excluded_shaders']} identities excluded from the Slang artifact audit.",
         "",
         "Reproduce from the repository root:",
         "",
@@ -252,8 +250,11 @@ def markdown_report(report: dict[str, Any]) -> str:
         classification = shader["status"]
         if shader.get("reason"):
             classification += ": " + shader["reason"]
+        language = shader["language"]
+        if language != shader["artifact_language"]:
+            language += f" → {shader['artifact_language']}"
         lines.append(
-            f"| `{shader['uuid']}` | {shader['language']} | {stages} | {classification} |"
+            f"| `{shader['uuid']}` | {language} | {stages} | {classification} |"
         )
 
     failures = [
@@ -268,10 +269,9 @@ def markdown_report(report: dict[str, Any]) -> str:
             lines.append(f"- `{uuid}:{stage['stage']}`: {'; '.join(stage['errors'])}")
     else:
         lines.append("- No Slang-stage WGSL blockers were found in the current catalog.")
-    lines.append(
-        "- `termin-engine-skybox` is a legacy `.shader` program and is outside the Slang-stage matrix. "
-        "It needs a dedicated WebGPU artifact path or migration to staged Slang before the offline package can be complete."
-    )
+    for shader in report["shaders"]:
+        if shader["status"] == "excluded":
+            lines.append(f"- `{shader['uuid']}`: {shader['reason']}")
     lines.extend(
         [
             "",
@@ -293,20 +293,25 @@ def run(args: argparse.Namespace) -> dict[str, Any]:
     naga_version = tool_version(args.naga, web_lock["naga_cli"]["version"])
     catalog = json.loads(args.catalog.read_text(encoding="utf-8"))
     source_root = args.catalog.parent
+    errors = validate_catalog(catalog, source_root)
+    if errors:
+        raise RuntimeError("invalid shader catalog\n" + "\n".join(errors))
 
     shaders: list[dict[str, Any]] = []
     for shader in catalog["shaders"]:
+        artifact_language, artifact_stages = shader_artifact_source(shader)
         shader_result: dict[str, Any] = {
             "uuid": shader["uuid"],
             "name": shader["name"],
             "language": shader["language"],
+            "artifact_language": artifact_language,
             "stages": [],
         }
-        if shader["language"] != "slang":
+        if artifact_language != "slang":
             shader_result["status"] = "excluded"
-            shader_result["reason"] = "program source has no staged Slang entries"
+            shader_result["reason"] = f"artifact language is {artifact_language}"
         else:
-            for stage, spec in shader["stages"].items():
+            for stage, spec in artifact_stages.items():
                 shader_result["stages"].append(
                     compile_stage(
                         args.slangc,

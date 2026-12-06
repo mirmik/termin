@@ -44,5 +44,6 @@ task package:web:project -- build/DeferredPrototypeShowcase.html \
 task test:web:deferred-showcase -- build/DeferredPrototypeShowcase.html
 ```
 
-On WebGPU and WebGL2, the test checks the two materials and measures the
-directional light's contribution on lit and shadowed areas of the stage.
+On WebGPU and WebGL2, the test checks the sky gradient and the two materials.
+It also measures the directional light's contribution on lit and shadowed
+areas of the stage.

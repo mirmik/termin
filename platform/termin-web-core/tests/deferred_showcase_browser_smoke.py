@@ -14,6 +14,8 @@ from browser_smoke import (
 def frame_probes(devtools):
     _, image = chart_screenshot(devtools, selector="#termin-canvas")
     return analyze_png(image, {
+        "sky_top": (40, 40),
+        "sky_bottom": (40, 450),
         "pbr_cube": (272, 255),
         "forward_cube": (474, 235),
         "pbr_shadow": (393, 270),
@@ -45,6 +47,11 @@ def check_showcase(devtools, artifact, backend):
                     errors.append(entry["text"])
         if errors:
             raise RuntimeError(f"{backend} runtime errors: {errors}")
+
+        # Both probes are outside the geometry. A clear color has no sky gradient.
+        sky_top, sky_bottom = lit["sky_top"], lit["sky_bottom"]
+        if min(top - bottom for top, bottom in zip(sky_top, sky_bottom, strict=True)) < 18:
+            raise RuntimeError(f"{backend}: missing sky gradient: {sky_top=}, {sky_bottom=}")
 
         for probes in (lit, unlit):
             r, g, b = probes["pbr_cube"]
