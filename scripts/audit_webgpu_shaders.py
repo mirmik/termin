@@ -163,6 +163,7 @@ def compile_stage(
         str(source_root / spec["path"]),
         "-target",
         "wgsl",
+        "-DTERMIN_MAX_SHADOW_SAMPLERS=1",
         "-entry",
         spec["entry"],
         "-stage",

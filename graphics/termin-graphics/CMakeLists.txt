@@ -197,6 +197,7 @@ if(EMSCRIPTEN)
         src/tgfx2/draw_list2d.cpp
         src/tgfx2/engine_shader_catalog.cpp
         src/tgfx2/font_atlas.cpp
+        src/tgfx2/immediate_renderer.cpp
         src/tgfx2/line_renderer_common.cpp
         src/tgfx2/output_transform.cpp
         src/tgfx2/opengl/gl_features.cpp

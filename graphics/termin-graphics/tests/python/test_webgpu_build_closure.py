@@ -29,6 +29,10 @@ def test_emscripten_tgfx2_closure_contains_high_level_line_renderers() -> None:
     } <= _emscripten_tgfx2_sources()
 
 
+def test_emscripten_tgfx2_closure_contains_annotation_renderer() -> None:
+    assert "src/tgfx2/immediate_renderer.cpp" in _emscripten_tgfx2_sources()
+
+
 def test_static_line_vertex_buffers_are_uploadable() -> None:
     source = LINE_RENDERER_COMMON.read_text(encoding="utf-8")
     function = re.search(

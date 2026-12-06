@@ -454,7 +454,7 @@ namespace termin_shaderc::internal {
         for (ShaderResourceBinding& resource : resources) {
             if (!annotate_slang_webgpu_resource(resource, wgsl)) {
                 std::cerr << "termin_shaderc: cannot derive WebGPU binding type metadata for resource '"
-                          << resource.name << "' from validated WGSL\n";
+                          << resource.name << "' from generated WGSL\n";
                 return false;
             }
         }

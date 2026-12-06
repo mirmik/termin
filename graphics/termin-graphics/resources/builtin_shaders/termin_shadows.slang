@@ -6,6 +6,14 @@ __exported import termin_shadow_data;
 #define TERMIN_MAX_SHADOW_SAMPLERS 16
 #endif
 
+#if TERMIN_MAX_SHADOW_SAMPLERS == 1
+// The WebGPU binding layout uses one depth texture and one comparison sampler.
+__exported import termin_single_shadow;
+
+public float compute_shadow_auto(int light_index, float3 world_pos) {
+    return compute_single_shadow(light_index, world_pos);
+}
+#else
 [[TerminScope("pass")]]
 public Sampler2DShadow shadow_maps[TERMIN_MAX_SHADOW_SAMPLERS];
 
@@ -110,3 +118,4 @@ public float compute_shadow_auto(int light_index, float3 world_pos) {
     }
     return result;
 }
+#endif

@@ -659,6 +659,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         caps_.max_color_attachments = 4;
         caps_.max_texture_dimension_2d = 8192;
         caps_.max_texture_units = 16;
+        // Keep the receiver's shadow block in sync with its scalar WGSL binding.
+        caps_.max_shadow_maps = 1;
         configure_surface(width, height);
         default_sampler_ = create_sampler({});
         tc_shader_registry_add_destroy_hook(&webgpu_invalidate_tc_shader, this);

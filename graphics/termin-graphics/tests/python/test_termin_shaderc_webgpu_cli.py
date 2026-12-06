@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -302,6 +303,33 @@ def test_builtin_catalog_compiles_to_validated_webgpu_artifacts(tmp_path: Path) 
                 Path(f"{output}.layout.json").read_text(encoding="utf-8")
             )
             assert layout["version"] == 3
+            if shader["uuid"] == "termin-engine-standard-deferred-lighting":
+                resources = {resource["name"]: resource for resource in layout["resources"]}
+                shadow = resources["single_shadow_map"]
+                assert "shadow_maps" not in resources
+                assert shadow["kind"] == "texture"
+                assert shadow["scope"] == "pass"
+                binding = shadow["webgpu"]
+                assert binding == {
+                    "group": shadow["set"],
+                    "binding": shadow["binding"],
+                    "sampler_binding": binding["sampler_binding"],
+                    "sample_type": "depth",
+                    "sampler_kind": "comparison",
+                    "view_aspect": "depth_only",
+                    "view_dimension": "2d",
+                    "multisampled": False,
+                }
+                wgsl = output.read_text(encoding="utf-8")
+                for slot, role, wgsl_type in [
+                    (binding["binding"], "texture", "texture_depth_2d"),
+                    (binding["sampler_binding"], "sampler", "sampler_comparison"),
+                ]:
+                    assert re.search(
+                        rf"@binding\({slot}\)\s+@group\({binding['group']}\)\s+"
+                        rf"var single_shadow_map_{role}_\d+\s*:\s*{wgsl_type}\s*;",
+                        wgsl,
+                    )
             for resource in layout["resources"]:
                 placement = (
                     resource["binding"],

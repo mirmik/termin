@@ -1637,7 +1637,7 @@ namespace termin_shaderc::internal {
             slang_target = "wgsl";
             native_clip_y_up_define = "-DTERMIN_NATIVE_CLIP_Y_UP=1";
             native_clip_depth_define = "-DTERMIN_NATIVE_CLIP_DEPTH_NEGATIVE_ONE_TO_ONE=0";
-            max_shadow_samplers_define = "-DTERMIN_MAX_SHADOW_SAMPLERS=16";
+            max_shadow_samplers_define = "-DTERMIN_MAX_SHADOW_SAMPLERS=1";
             shader_target_vulkan_define = "-DTERMIN_SHADER_TARGET_VULKAN=0";
         } else {
             std::cerr << "termin_shaderc: unsupported target: " << options.target << "\n";
