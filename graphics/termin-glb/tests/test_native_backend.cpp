@@ -23,6 +23,7 @@ namespace {
         bool tangents = false;
         bool skinned = false;
         bool texcoords = true;
+        bool normal_map = false;
     };
 
     void append_u32(std::vector<unsigned char>& output, uint32_t value) {
@@ -85,8 +86,14 @@ namespace {
         }
         std::string json = "{\"asset\":{\"version\":\"2.0\"},\"buffers\":[{\"byteLength\":" +
                            std::to_string(binary.size()) + "}],\"bufferViews\":[" + views +
-                           "],\"accessors\":[" + accessors + "],\"meshes\":[{\"name\":\"MathFixture\","
-                           "\"primitives\":[{\"attributes\":{" + attributes + "}}]}]}";
+                           "],\"accessors\":[" + accessors + "]";
+        if (fixture.normal_map) {
+            json += R"(,"images":[{"uri":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNoaPj/HwAGggL/s75RMwAAAABJRU5ErkJggg=="}],"textures":[{"source":0}],"materials":[{"normalTexture":{"index":0}}])";
+        }
+        json += ",\"meshes\":[{\"name\":\"MathFixture\",\"primitives\":[{\"attributes\":{" + attributes + "}";
+        if (fixture.normal_map)
+            json += ",\"material\":0";
+        json += "}]}]}";
         while (json.size() % 4)
             json += ' ';
         while (binary.size() % 4)
@@ -241,7 +248,8 @@ namespace {
         valid = rejected("degenerate-generated-normal", fixture, "generated NORMAL") && valid;
         fixture = MathFixture{};
         fixture.uvs.fill(0);
-        valid = rejected("degenerate-generated-tangent", fixture, "generated TANGENT") && valid;
+        fixture.normal_map = true;
+        valid = rejected("degenerate-generated-tangent-with-normal-map", fixture, "generated TANGENT") && valid;
         fixture = MathFixture{};
         fixture.positions[0] = inf;
         valid = rejected("nonfinite-position", fixture, "POSITION") && valid;

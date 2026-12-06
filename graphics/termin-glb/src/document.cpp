@@ -6,6 +6,7 @@
 #include <geom/tc_vec3f.h>
 #include <tgfx/resources/tc_mesh_registry.h>
 
+#include <algorithm>
 #include <cstdarg>
 #include <cmath>
 #include <cstdio>
@@ -1596,6 +1597,7 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
             }
 
             if (!is_skinned && tangent_layout && !tangents) {
+                const bool requires_tangent_frame = primitive.material && primitive.material->normal_texture.texture;
                 std::vector<Vec3f> tangent_1(vertex_count, Vec3f{});
                 std::vector<Vec3f> tangent_2(vertex_count, Vec3f{});
                 for (size_t local_index = 0; local_index + 2 < primitive_index_count; local_index += 3) {
@@ -1625,8 +1627,7 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
                         goto cleanup;
                     }
                     // A finite degenerate UV triangle contributes no tangent.
-                    // Other triangles may still provide each vertex's frame;
-                    // vertices without a usable final direction fail below.
+                    // Other triangles may still provide each vertex's frame.
                     if (std::fabs(determinant) <= kVectorEpsilon)
                         continue;
                     const float reciprocal = 1.0f / determinant;
@@ -1653,6 +1654,7 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
                         }
                     }
                 }
+                bool incomplete_tangent_frame = false;
                 for (size_t vertex_index = 0; vertex_index < vertex_count; ++vertex_index) {
                     float* destination = reinterpret_cast<float*>(
                         static_cast<unsigned char*>(builder.vertices) +
@@ -1661,9 +1663,14 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
                     const Vec3f accumulated = tangent_1[vertex_index];
                     const float projection = tc_vec3f_dot(normal, accumulated);
                     const Vec3f orthogonal = tc_vec3f_sub(accumulated, tc_vec3f_scale(normal, projection));
+                    const bool finite_direction = std::isfinite(projection) && tc_vec3f_is_finite(orthogonal);
                     Vec3f tangent;
-                    if (!std::isfinite(projection) ||
+                    if (!finite_direction ||
                         !tc_vec3f_try_normalized(orthogonal, kVectorEpsilon, &tangent)) {
+                        if (finite_direction && !requires_tangent_frame) {
+                            incomplete_tangent_frame = true;
+                            continue;
+                        }
                         set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT,
                                   "%s: mesh[%zu] primitive[%zu] generated TANGENT is degenerate or non-finite after orthogonalization at vertex[%zu]",
                                   document->path.c_str(), mesh_index, static_cast<size_t>(primitive_index), vertex_index);
@@ -1671,8 +1678,12 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
                     }
                     const Vec3f bitangent = tc_vec3f_cross(normal, tangent);
                     const float handedness = tc_vec3f_dot(bitangent, tangent_2[vertex_index]);
-                    if (!tc_vec3f_is_finite(bitangent) || !std::isfinite(handedness) ||
-                        std::fabs(handedness) <= kVectorEpsilon) {
+                    const bool finite_handedness = tc_vec3f_is_finite(bitangent) && std::isfinite(handedness);
+                    if (!finite_handedness || std::fabs(handedness) <= kVectorEpsilon) {
+                        if (finite_handedness && !requires_tangent_frame) {
+                            incomplete_tangent_frame = true;
+                            continue;
+                        }
                         set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT,
                                   "%s: mesh[%zu] primitive[%zu] generated TANGENT handedness is degenerate or non-finite at vertex[%zu]",
                                   document->path.c_str(), mesh_index, static_cast<size_t>(primitive_index), vertex_index);
@@ -1680,6 +1691,17 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
                     }
                     store_packed_vector(destination + 8, tangent);
                     destination[11] = handedness < 0.0f ? -1.0f : 1.0f;
+                }
+                if (incomplete_tangent_frame) {
+                    // PBR uses a zero tangent to select the geometric normal.
+                    // Clear the whole primitive to keep that choice uniform
+                    // across all vertices a fragment shader interpolates.
+                    for (size_t vertex_index = 0; vertex_index < vertex_count; ++vertex_index) {
+                        float* destination = reinterpret_cast<float*>(
+                            static_cast<unsigned char*>(builder.vertices) +
+                            (vertex_base + vertex_index) * layout.stride);
+                        std::fill_n(destination + 8, 4, 0.0f);
+                    }
                 }
             }
 

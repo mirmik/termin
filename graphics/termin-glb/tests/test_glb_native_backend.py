@@ -357,6 +357,8 @@ def _write_directional_triangle_glb(
     tangents=None,
     indices=(0, 1, 2),
     skinned=False,
+    secondary_primitive_uvs=None,
+    normal_map=False,
 ) -> Path:
     binary = bytearray()
     views = []
@@ -390,12 +392,24 @@ def _write_directional_triangle_glb(
         attributes["JOINTS_0"] = append_accessor(((0, 0, 0, 0),) * len(positions), 5123, "H")
         attributes["WEIGHTS_0"] = append_accessor(((1.0, 0.0, 0.0, 0.0),) * len(positions))
     index_accessor = append_accessor(tuple((index,) for index in indices), 5123, "H")
+    primitives = [{"attributes": attributes, "indices": index_accessor, "mode": 4}]
+    if secondary_primitive_uvs is not None:
+        secondary_attributes = {**attributes, "TEXCOORD_0": append_accessor(secondary_primitive_uvs)}
+        primitives.append({"attributes": secondary_attributes, "indices": index_accessor, "mode": 4})
     document = {
         "asset": {"version": "2.0"},
         "bufferViews": views,
         "accessors": accessors,
-        "meshes": [{"name": "Directions", "primitives": [{"attributes": attributes, "indices": index_accessor, "mode": 4}]}],
+        "meshes": [{"name": "Directions", "primitives": primitives}],
     }
+    if normal_map:
+        document["images"] = [{
+            "uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNoaPj/HwAGggL/s75RMwAAAABJRU5ErkJggg==",
+        }]
+        document["textures"] = [{"source": 0}]
+        document["materials"] = [{"normalTexture": {"index": 0}}]
+        for primitive in primitives:
+            primitive["material"] = 0
     if skinned:
         document["nodes"] = [{"mesh": 0, "skin": 0}, {"name": "Joint"}]
         document["skins"] = [{"joints": [1]}]
@@ -765,6 +779,31 @@ def test_native_static_mesh_skips_zero_uv_triangle_when_valid_neighbors_cover_ev
     np.testing.assert_allclose(vertices[:, 11], 1.0)
 
 
+def test_native_static_mesh_keeps_uvs_but_omits_incomplete_optional_tangent_frame(tmp_path):
+    triangle = ((0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (0.0, 1.0, 0.0))
+    positions = triangle + tuple((x + 2.0, y, z) for x, y, z in triangle)
+    uv_triangle = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))
+    incomplete_uvs = uv_triangle + ((0.0, 1.0),) * 3
+    path = _write_directional_triangle_glb(
+        tmp_path / "incomplete-frame.glb",
+        positions=positions,
+        normals=((0.0, 0.0, 1.0),) * 6,
+        uvs=uv_triangle * 2,
+        indices=tuple(range(6)),
+        secondary_primitive_uvs=incomplete_uvs,
+    )
+    mesh = NativeStaticMeshDocument(path).build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
+
+    assert (mesh.vertex_count, mesh.index_count, mesh.submesh_count, mesh.stride) == (12, 12, 2, 48)
+    np.testing.assert_array_equal(np.asarray(mesh.mesh.get_indices_buffer()), np.arange(12))
+    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(12, 12)
+    np.testing.assert_array_equal(vertices[:, :3], positions * 2)
+    np.testing.assert_array_equal(vertices[:, 3:6], [(0.0, 0.0, 1.0)] * 12)
+    np.testing.assert_array_equal(vertices[:, 6:8], uv_triangle * 2 + incomplete_uvs)
+    np.testing.assert_array_equal(vertices[:6, 8:12], [(1.0, 0.0, 0.0, 1.0)] * 6)
+    np.testing.assert_array_equal(vertices[6:, 8:12], np.zeros((6, 4)))
+
+
 def test_native_skinned_mesh_keeps_missing_tangent_generation_policy(tmp_path):
     path = _write_directional_triangle_glb(tmp_path / "skinned-no-tangent.glb", skinned=True)
     mesh = NativeStaticMeshDocument(path).build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
@@ -834,9 +873,9 @@ def test_native_mesh_rejects_malformed_direction_accessors_with_context(
         ({"uvs": ((-3e38, 0.0), (3e38, 0.0), (-3e38, 1.0))}, "generated TANGENT", "triangle["),
         ({"positions": ((0.0, 0.0, 0.0), (3e38, 0.0, 0.0), (0.0, 1.0, 0.0)), "indices": (0, 1, 2, 0, 1, 2)}, "generated TANGENT", "triangle["),
         ({"positions": ((0.0, 0.0, 0.0), (3e38, 3e38, 0.0), (0.0, 0.0, 1.0)), "normals": ((1.0, 1.0, 1.0),) * 3}, "generated TANGENT", "vertex["),
-        ({"normals": ((1.0, 0.0, 0.0),) * 3}, "generated TANGENT", "vertex["),
-        ({"normals": ((0.0, 1.0, 0.0),) * 3}, "generated TANGENT", "vertex["),
-        ({"uvs": ((0.0, 0.0),) * 3}, "generated TANGENT", "vertex["),
+        ({"normals": ((1.0, 0.0, 0.0),) * 3, "normal_map": True}, "generated TANGENT", "vertex["),
+        ({"normals": ((0.0, 1.0, 0.0),) * 3, "normal_map": True}, "generated TANGENT", "vertex["),
+        ({"uvs": ((0.0, 0.0),) * 3, "normal_map": True}, "generated TANGENT", "vertex["),
     ],
     ids=["zero-normal", "cross-overflow", "edge-overflow", "uv-determinant-overflow", "uv-edge-overflow", "accumulation-overflow", "projection-overflow", "parallel-tangent", "degenerate-handedness", "unsupported-uv"],
 )

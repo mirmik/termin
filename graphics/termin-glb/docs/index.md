@@ -40,11 +40,13 @@ projects onto the plane of a normalized normal before checked normalization,
 so finite non-unit source normals produce unit, orthogonal tangents. Missing
 attributes on skinned meshes retain their existing import policy.
 
-Non-finite or degenerate directions and invalid generated results are logged
-with mesh/primitive context and rejected before publishing the prepared mesh.
-Degenerate UV triangles contribute no tangent; a vertex with no usable tangent
-contribution fails import instead of receiving an arbitrary direction. A
-failed import preserves an already published resource under the same UUID.
+Invalid authored directions, non-finite arithmetic, and degenerate generated
+normals are rejected before mesh publication with mesh and primitive context.
+Degenerate UV triangles contribute no tangent. If this leaves a primitive
+without a complete tangent frame, a material with a normal map requires the
+importer to reject it. For a material without a normal map, the primitive
+retains its UVs and uses zero tangents so PBR uses the geometric normal.
+A failed import preserves an already published resource under the same UUID.
 
 The pinned dependency revision and fork policy are documented in
 [`native-cgltf.md`](native-cgltf.md).
