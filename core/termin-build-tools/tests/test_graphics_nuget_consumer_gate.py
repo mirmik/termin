@@ -112,6 +112,8 @@ def test_consumer_project_is_deterministic_and_package_reference_only() -> None:
     assert "TerminSdkRoot" not in project
     program = first["Program.cs"]
     assert "new Chart2D(" in program
+    assert "new D3D11SharedTexture(" in program
+    assert "sharedTexturePublished = true" in program
     assert "new RetainedScene2DHost" in program
     assert "sceneHost.FrameRendered" in program
     assert "sceneHost.RenderFailed" in program
@@ -142,6 +144,7 @@ def _smoke_evidence(output: Path) -> dict[str, object]:
         "nativeDocumentRendered": True,
         "nativeParameterCallback": True,
         "exactNativeNumbers": True,
+        "sharedTexturePublished": True,
         "nativeGraphNodeCount": 1,
         "appContextBaseDirectory": str(output),
         "managedAssemblyRoot": str(output),

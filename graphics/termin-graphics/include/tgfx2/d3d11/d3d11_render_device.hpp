@@ -138,6 +138,10 @@ namespace tgfx {
                              TextureHandle src,
                              termin::Bounds2i src_rect,
                              termin::Bounds2i dst_rect) override;
+        bool blit_to_texture(const D3D11Texture& dst,
+                             const D3D11Texture& src,
+                             termin::Bounds2i src_rect,
+                             termin::Bounds2i dst_rect);
         void clear_texture(TextureHandle dst, termin::LinearColor color, termin::Bounds2i viewport) override;
 
         bool read_pixel_rgba8(TextureHandle tex, int x, int y, float out_rgba[4]) override;

@@ -7,6 +7,7 @@
 #include <dxgi1_2.h>
 #include <tgfx2/d3d11/d3d11_render_device.hpp>
 #include <tgfx2/d3d11/d3d11_swapchain.hpp>
+#include <tgfx2/d3d11/d3d11_type_conversions.hpp>
 #include <windows.h>
 #endif
 
@@ -439,6 +440,190 @@ namespace {
 
 } // namespace
 #endif
+
+#if defined(_WIN32) && defined(TGFX2_HAS_D3D11)
+struct tgfx2_d3d11_shared_texture {
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    tgfx::D3D11Texture target;
+    Microsoft::WRL::ComPtr<IDXGIKeyedMutex> mutex;
+    std::unique_ptr<void, decltype(&CloseHandle)> handle{nullptr, CloseHandle};
+};
+
+namespace {
+
+    constexpr auto shared_frame_format = DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    HRESULT initialize_shared_texture(tgfx2_d3d11_shared_texture& texture, uint32_t width, uint32_t height,
+                                      tgfx2_d3d11_shared_texture_info& info) {
+        Microsoft::WRL::ComPtr<IDXGIDevice> dxgi_device;
+        HRESULT hr = texture.device.As(&dxgi_device);
+        if (FAILED(hr))
+            return hr;
+        Microsoft::WRL::ComPtr<IDXGIAdapter> adapter;
+        hr = dxgi_device->GetAdapter(&adapter);
+        if (FAILED(hr))
+            return hr;
+        DXGI_ADAPTER_DESC adapter_desc{};
+        hr = adapter->GetDesc(&adapter_desc);
+        if (FAILED(hr))
+            return hr;
+
+        D3D11_TEXTURE2D_DESC desc{};
+        desc.Width = width;
+        desc.Height = height;
+        desc.MipLevels = 1;
+        desc.ArraySize = 1;
+        desc.Format = shared_frame_format;
+        desc.SampleDesc.Count = 1;
+        desc.Usage = D3D11_USAGE_DEFAULT;
+        desc.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+        desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_NTHANDLE | D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+        hr = texture.device->CreateTexture2D(&desc, nullptr, &texture.target.texture);
+        if (FAILED(hr))
+            return hr;
+        hr = texture.target.texture.As(&texture.mutex);
+        if (FAILED(hr))
+            return hr;
+
+        // The importer sees UNORM storage. The sRGB write view encodes RGB
+        // once, using the same presentation convention as D3DImage.
+        D3D11_RENDER_TARGET_VIEW_DESC view{};
+        view.Format = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        view.ViewDimension = D3D11_RTV_DIMENSION_TEXTURE2D;
+        hr = texture.device->CreateRenderTargetView(texture.target.texture.Get(), &view, &texture.target.rtv);
+        if (FAILED(hr))
+            return hr;
+        texture.target.desc.width = width;
+        texture.target.desc.height = height;
+        texture.target.desc.format = tgfx::PixelFormat::BGRA8_sRGB;
+        texture.target.desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopyDst;
+
+        Microsoft::WRL::ComPtr<IDXGIResource1> resource;
+        hr = texture.target.texture.As(&resource);
+        if (FAILED(hr))
+            return hr;
+        HANDLE shared_handle = nullptr;
+        hr = resource->CreateSharedHandle(nullptr, DXGI_SHARED_RESOURCE_READ | DXGI_SHARED_RESOURCE_WRITE,
+                                          nullptr, &shared_handle);
+        if (FAILED(hr))
+            return hr;
+
+        texture.handle.reset(shared_handle);
+        const auto luid = adapter_desc.AdapterLuid;
+        info = {shared_handle, (uint64_t{static_cast<uint32_t>(luid.HighPart)} << 32) | luid.LowPart,
+                width, height, shared_frame_format};
+        return S_OK;
+    }
+
+} // namespace
+#endif
+
+tgfx2_d3d11_shared_texture_result tgfx2_interop_create_d3d11_shared_texture(
+    uint32_t width, uint32_t height, tgfx2_d3d11_shared_texture** texture, tgfx2_d3d11_shared_texture_info* info) {
+    if (texture)
+        *texture = nullptr;
+    if (info)
+        *info = {};
+    if (!texture || !info || !width || !height) {
+        tc_log_error("[tgfx2_interop] invalid D3D11 shared texture request: size=%ux%u", width, height);
+        return TGFX2_D3D11_SHARED_TEXTURE_INVALID_ARGUMENT;
+    }
+
+#if defined(_WIN32) && defined(TGFX2_HAS_D3D11)
+    if (width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION) {
+        tc_log_error("[tgfx2_interop] D3D11 shared texture dimensions exceed the D3D11 limit: %ux%u", width, height);
+        return TGFX2_D3D11_SHARED_TEXTURE_INVALID_ARGUMENT;
+    }
+    auto* device = dynamic_cast<tgfx::D3D11RenderDevice*>(tgfx::get_tgfx2_device());
+    if (device && device->native_device()) {
+        try {
+            auto result = std::make_unique<tgfx2_d3d11_shared_texture>();
+            result->device = device->native_device();
+            const HRESULT hr = initialize_shared_texture(*result, width, height, *info);
+            if (FAILED(hr)) {
+                tgfx2_log_hresult("[tgfx2_interop] create D3D11 shared texture", hr);
+                return TGFX2_D3D11_SHARED_TEXTURE_GPU_ERROR;
+            }
+            *texture = result.release();
+            return TGFX2_D3D11_SHARED_TEXTURE_OK;
+        } catch (const std::exception& e) {
+            tc_log_error("[tgfx2_interop] failed to create D3D11 shared texture: %s", e.what());
+            return TGFX2_D3D11_SHARED_TEXTURE_GPU_ERROR;
+        }
+    }
+#endif
+    tc_log_error("[tgfx2_interop] D3D11 shared texture requires an active D3D11 device");
+    return TGFX2_D3D11_SHARED_TEXTURE_DEVICE_UNAVAILABLE;
+}
+
+tgfx2_d3d11_shared_texture_result tgfx2_interop_publish_d3d11_shared_texture(
+    tgfx2_d3d11_shared_texture* texture, uint32_t source_handle_id, uint32_t timeout_ms) {
+    if (!texture || !source_handle_id || timeout_ms == UINT32_MAX) {
+        tc_log_error("[tgfx2_interop] invalid D3D11 shared texture publish: source=%u timeout=%u", source_handle_id, timeout_ms);
+        return TGFX2_D3D11_SHARED_TEXTURE_INVALID_ARGUMENT;
+    }
+
+#if defined(_WIN32) && defined(TGFX2_HAS_D3D11)
+    auto* device = dynamic_cast<tgfx::D3D11RenderDevice*>(tgfx::get_tgfx2_device());
+    if (device && device->native_device() == texture->device.Get()) {
+        const auto* source = device->get_texture(tgfx::TextureHandle{source_handle_id});
+        const auto& target = texture->target;
+        if (!source || source->desc.width != target.desc.width || source->desc.height != target.desc.height ||
+            tgfx::d3d11::is_depth_format(source->desc.format) ||
+            (source->desc.sample_count == 1 && source->desc.format != target.desc.format && !source->srv)) {
+            tc_log_error("[tgfx2_interop] D3D11 shared texture requires a compatible %ux%u color source: id=%u",
+                         target.desc.width, target.desc.height, source_handle_id);
+            return TGFX2_D3D11_SHARED_TEXTURE_INVALID_ARGUMENT;
+        }
+
+        const HRESULT acquired = texture->mutex->AcquireSync(0, timeout_ms);
+        if (acquired == WAIT_TIMEOUT)
+            return TGFX2_D3D11_SHARED_TEXTURE_TIMEOUT;
+        if (acquired != S_OK) {
+            tgfx2_log_hresult("[tgfx2_interop] D3D11 shared texture AcquireSync", acquired);
+            return TGFX2_D3D11_SHARED_TEXTURE_GPU_ERROR;
+        }
+
+        const auto return_producer_key = [](IDXGIKeyedMutex* mutex) {
+            const HRESULT hr = mutex->ReleaseSync(0);
+            if (hr != S_OK)
+                tgfx2_log_hresult("[tgfx2_interop] D3D11 shared texture ReleaseSync(0)", hr);
+        };
+        std::unique_ptr<IDXGIKeyedMutex, decltype(return_producer_key)> acquired_mutex(texture->mutex.Get(),
+                                                                                    return_producer_key);
+        try {
+            const auto bounds = termin::Bounds2i::from_size(static_cast<int>(target.desc.width),
+                                                           static_cast<int>(target.desc.height));
+            if (!device->blit_to_texture(target, *source, bounds, bounds))
+                return TGFX2_D3D11_SHARED_TEXTURE_GPU_ERROR;
+
+            device->immediate_context()->Flush();
+            const HRESULT removal = texture->device->GetDeviceRemovedReason();
+            if (FAILED(removal)) {
+                tgfx2_log_hresult("[tgfx2_interop] D3D11 shared texture device removed", removal);
+                return TGFX2_D3D11_SHARED_TEXTURE_GPU_ERROR;
+            }
+            const HRESULT released = acquired_mutex.release()->ReleaseSync(1);
+            if (released == S_OK)
+                return TGFX2_D3D11_SHARED_TEXTURE_OK;
+            tgfx2_log_hresult("[tgfx2_interop] D3D11 shared texture ReleaseSync(1)", released);
+        } catch (const std::exception& e) {
+            tc_log_error("[tgfx2_interop] failed to publish D3D11 shared texture: %s", e.what());
+        }
+        return TGFX2_D3D11_SHARED_TEXTURE_GPU_ERROR;
+    }
+#endif
+    tc_log_error("[tgfx2_interop] D3D11 shared texture producer device is unavailable");
+    return TGFX2_D3D11_SHARED_TEXTURE_DEVICE_UNAVAILABLE;
+}
+
+void tgfx2_interop_destroy_d3d11_shared_texture(tgfx2_d3d11_shared_texture* texture) {
+#if defined(_WIN32) && defined(TGFX2_HAS_D3D11)
+    delete texture;
+#else
+    (void)texture;
+#endif
+}
 
 int tgfx2_interop_claim_device(void* device, const void* owner) {
     if (!device || !owner) {

@@ -101,6 +101,46 @@ TGFX2_API int tgfx2_interop_present_d3d11_d3dimage_bridge(void* bridge, uint32_t
 
 TGFX2_API void* tgfx2_interop_get_d3d11_d3dimage_surface(void* bridge);
 
+// D3D11 shared frame for compositors that can import a DXGI NT handle.
+typedef struct tgfx2_d3d11_shared_texture tgfx2_d3d11_shared_texture;
+
+typedef struct tgfx2_d3d11_shared_texture_info {
+    void* nt_handle;
+    uint64_t adapter_luid;
+    uint32_t width;
+    uint32_t height;
+    uint32_t dxgi_format; // DXGI_FORMAT_B8G8R8A8_UNORM (87), display sRGB bytes.
+} tgfx2_d3d11_shared_texture_info;
+
+typedef enum tgfx2_d3d11_shared_texture_result {
+    TGFX2_D3D11_SHARED_TEXTURE_OK = 0,
+    TGFX2_D3D11_SHARED_TEXTURE_INVALID_ARGUMENT = 1,
+    TGFX2_D3D11_SHARED_TEXTURE_DEVICE_UNAVAILABLE = 2,
+    TGFX2_D3D11_SHARED_TEXTURE_TIMEOUT = 3,
+    TGFX2_D3D11_SHARED_TEXTURE_GPU_ERROR = 4,
+} tgfx2_d3d11_shared_texture_result;
+
+// Create and publish on the active D3D11 device's render thread. Serialize
+// these calls with rendering and graphics device changes. The target owns
+// its NT handle until destroy; duplicate it if an importer takes ownership.
+// The consumer opens it on the adapter identified by adapter_luid. For a
+// size change, create and import a new target and retire the old one after
+// its consumer is done. Both outputs are cleared on failure.
+TGFX2_API tgfx2_d3d11_shared_texture_result tgfx2_interop_create_d3d11_shared_texture(
+    uint32_t width, uint32_t height, tgfx2_d3d11_shared_texture** texture, tgfx2_d3d11_shared_texture_info* info);
+
+// Publish a color texture of the same size, owned by the active device that
+// created the target. Termin acquires key 0 and releases key 1 after the GPU
+// blit. On success the consumer acquires key 1 and releases key 0. A timeout
+// leaves the pending frame intact. Use 0 to poll; UINT32_MAX is invalid.
+// On GPU_ERROR, recreate the target before publishing again.
+TGFX2_API tgfx2_d3d11_shared_texture_result tgfx2_interop_publish_d3d11_shared_texture(
+    tgfx2_d3d11_shared_texture* texture, uint32_t source_handle_id, uint32_t timeout_ms);
+
+// Release the target and close its NT handle. Safe with NULL and after the
+// graphics device has been released. Calls using this target must have ended.
+TGFX2_API void tgfx2_interop_destroy_d3d11_shared_texture(tgfx2_d3d11_shared_texture* texture);
+
 #ifdef __cplusplus
 }
 

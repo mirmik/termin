@@ -461,6 +461,12 @@
         "reason": "Reads the shared D3D9 surface to verify the WPF bridge encodes linear RGB to sRGB once and preserves alpha."
       },
       {
+        "path": "graphics/termin-graphics/tests/test_tgfx2_d3d11_shared_texture.cpp",
+        "profiles": ["windows-d3d11"],
+        "capabilities": ["d3d11"],
+        "reason": "Reads shared frames on a second D3D11 device and verifies the keyed mutex, color, resize, and handle lifetime."
+      },
+      {
         "path": "graphics/termin-graphics/tests/test_tgfx2_d3d11_smoke.cpp",
         "profiles": [
           "windows-d3d11"

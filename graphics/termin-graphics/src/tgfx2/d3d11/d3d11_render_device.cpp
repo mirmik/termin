@@ -1310,9 +1310,21 @@ float4 main(VSOut input) : SV_Target {
                                             termin::Bounds2i dst_rect) {
         auto* src_tex = get_texture(src);
         auto* dst_tex = get_texture(dst);
-        if (!src_tex || !src_tex->texture || !dst_tex || !dst_tex->texture) {
+        if (!src_tex || !dst_tex) {
             tc::Log::error("D3D11RenderDevice::blit_to_texture: invalid texture handle src=%u dst=%u", src.id, dst.id);
             return;
+        }
+
+        blit_to_texture(*dst_tex, *src_tex, src_rect, dst_rect);
+    }
+
+    bool D3D11RenderDevice::blit_to_texture(const D3D11Texture& dst,
+                                          const D3D11Texture& src,
+                                          termin::Bounds2i src_rect,
+                                          termin::Bounds2i dst_rect) {
+        if (!src.texture || !dst.texture) {
+            tc::Log::error("D3D11RenderDevice::blit_to_texture: missing native texture");
+            return false;
         }
 
         const int src_x = src_rect.x0;
@@ -1326,23 +1338,23 @@ float4 main(VSOut input) : SV_Target {
 
         if (src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
             tc::Log::error("D3D11RenderDevice::blit_to_texture: invalid empty region");
-            return;
+            return false;
         }
-        if (src_x < 0 || src_y < 0 || dst_x < 0 || dst_y < 0 || src_x + src_w > static_cast<int>(src_tex->desc.width) ||
-            src_y + src_h > static_cast<int>(src_tex->desc.height) ||
-            dst_x + dst_w > static_cast<int>(dst_tex->desc.width) ||
-            dst_y + dst_h > static_cast<int>(dst_tex->desc.height)) {
+        if (src_x < 0 || src_y < 0 || dst_x < 0 || dst_y < 0 || src_x + src_w > static_cast<int>(src.desc.width) ||
+            src_y + src_h > static_cast<int>(src.desc.height) ||
+            dst_x + dst_w > static_cast<int>(dst.desc.width) ||
+            dst_y + dst_h > static_cast<int>(dst.desc.height)) {
             tc::Log::error("D3D11RenderDevice::blit_to_texture: region outside texture bounds");
-            return;
+            return false;
         }
 
-        if (src.id == dst.id) {
+        if (src.texture.Get() == dst.texture.Get()) {
             tc::Log::error("D3D11RenderDevice::blit_to_texture: self-blit is not supported");
-            return;
+            return false;
         }
 
-        const bool can_raw_copy = src_tex->desc.format == dst_tex->desc.format && src_w == dst_w && src_h == dst_h &&
-                                  src_tex->desc.sample_count == dst_tex->desc.sample_count;
+        const bool can_raw_copy = src.desc.format == dst.desc.format && src_w == dst_w && src_h == dst_h &&
+                                  src.desc.sample_count == dst.desc.sample_count;
         if (can_raw_copy) {
             D3D11_BOX src_box{};
             src_box.left = static_cast<UINT>(src_x);
@@ -1351,76 +1363,74 @@ float4 main(VSOut input) : SV_Target {
             src_box.right = static_cast<UINT>(src_x + src_w);
             src_box.bottom = static_cast<UINT>(src_y + src_h);
             src_box.back = 1;
-            context_->CopySubresourceRegion(dst_tex->texture.Get(),
+            context_->CopySubresourceRegion(dst.texture.Get(),
                                             0,
                                             static_cast<UINT>(dst_x),
                                             static_cast<UINT>(dst_y),
                                             0,
-                                            src_tex->texture.Get(),
+                                            src.texture.Get(),
                                             0,
                                             &src_box);
-            return;
+            return true;
         }
 
-        const bool msaa_to_single = src_tex->desc.sample_count > 1 && dst_tex->desc.sample_count == 1;
-        if (msaa_to_single && d3d11::is_depth_format(src_tex->desc.format)) {
+        const bool msaa_to_single = src.desc.sample_count > 1 && dst.desc.sample_count == 1;
+        if (msaa_to_single && d3d11::is_depth_format(src.desc.format)) {
             tc::Log::error("D3D11RenderDevice::blit_to_texture: MSAA depth resolve is not supported");
-            return;
+            return false;
         }
         if (msaa_to_single) {
-            const bool same_format = src_tex->desc.format == dst_tex->desc.format;
+            const auto resolve_format = d3d11::to_dxgi_format(src.desc.format);
             const bool full_extent =
                 src_x == 0 && src_y == 0 && dst_x == 0 && dst_y == 0 && src_w == dst_w && src_h == dst_h &&
-                src_w == static_cast<int>(src_tex->desc.width) && src_h == static_cast<int>(src_tex->desc.height) &&
-                dst_w == static_cast<int>(dst_tex->desc.width) && dst_h == static_cast<int>(dst_tex->desc.height);
-            if (same_format && full_extent) {
-                context_->ResolveSubresource(
-                    dst_tex->texture.Get(), 0, src_tex->texture.Get(), 0, d3d11::to_dxgi_format(src_tex->desc.format));
-                return;
+                src_w == static_cast<int>(src.desc.width) && src_h == static_cast<int>(src.desc.height) &&
+                dst_w == static_cast<int>(dst.desc.width) && dst_h == static_cast<int>(dst.desc.height);
+            if (src.desc.format == dst.desc.format && full_extent) {
+                D3D11_TEXTURE2D_DESC native_src{}, native_dst{};
+                src.texture->GetDesc(&native_src);
+                dst.texture->GetDesc(&native_dst);
+                if (native_src.Format == resolve_format && native_dst.Format == resolve_format) {
+                    context_->ResolveSubresource(dst.texture.Get(), 0, src.texture.Get(), 0, resolve_format);
+                    return true;
+                }
             }
 
-            TextureDesc resolve_desc = src_tex->desc;
+            TextureDesc resolve_desc = src.desc;
             resolve_desc.sample_count = 1;
             resolve_desc.mip_levels = 1;
             resolve_desc.usage = TextureUsage::Sampled | TextureUsage::CopyDst;
             TextureHandle resolved = create_texture(resolve_desc);
             if (!resolved) {
                 tc::Log::error("D3D11RenderDevice::blit_to_texture: failed to create MSAA resolve texture");
-                return;
+                return false;
             }
 
             auto* resolved_tex = get_texture(resolved);
             if (!resolved_tex || !resolved_tex->texture) {
                 tc::Log::error("D3D11RenderDevice::blit_to_texture: invalid MSAA resolve texture");
                 destroy(resolved);
-                return;
+                return false;
             }
 
-            context_->ResolveSubresource(
-                resolved_tex->texture.Get(), 0, src_tex->texture.Get(), 0, d3d11::to_dxgi_format(src_tex->desc.format));
-            blit_to_texture(dst, resolved, src_rect, dst_rect);
+            context_->ResolveSubresource(resolved_tex->texture.Get(), 0, src.texture.Get(), 0, resolve_format);
+            const bool copied = blit_to_texture(dst, *resolved_tex, src_rect, dst_rect);
             destroy(resolved);
-            return;
+            return copied;
         }
 
-        if (src_tex->desc.sample_count != 1 || dst_tex->desc.sample_count != 1) {
+        if (src.desc.sample_count != 1 || dst.desc.sample_count != 1) {
             tc::Log::error("D3D11RenderDevice::blit_to_texture: shader blit requires single-sample textures "
                            "(src_samples=%u dst_samples=%u)",
-                           src_tex->desc.sample_count,
-                           dst_tex->desc.sample_count);
-            return;
+                           src.desc.sample_count,
+                           dst.desc.sample_count);
+            return false;
         }
-        if (!src_tex->srv || !dst_tex->rtv) {
-            tc::Log::error("D3D11RenderDevice::blit_to_texture: shader blit requires src SRV and dst RTV "
-                           "(src=%u srv=%d dst=%u rtv=%d)",
-                           src.id,
-                           src_tex->srv ? 1 : 0,
-                           dst.id,
-                           dst_tex->rtv ? 1 : 0);
-            return;
+        if (!src.srv || !dst.rtv) {
+            tc::Log::error("D3D11RenderDevice::blit_to_texture: shader blit requires src SRV and dst RTV");
+            return false;
         }
         if (!ensure_blit_resources()) {
-            return;
+            return false;
         }
 
         struct BlitConstants {
@@ -1429,12 +1439,12 @@ float4 main(VSOut input) : SV_Target {
         };
         const BlitConstants constants{
             {
-                static_cast<float>(src_x) / static_cast<float>(src_tex->desc.width),
-                static_cast<float>(src_y) / static_cast<float>(src_tex->desc.height),
+                static_cast<float>(src_x) / static_cast<float>(src.desc.width),
+                static_cast<float>(src_y) / static_cast<float>(src.desc.height),
             },
             {
-                static_cast<float>(src_w) / static_cast<float>(src_tex->desc.width),
-                static_cast<float>(src_h) / static_cast<float>(src_tex->desc.height),
+                static_cast<float>(src_w) / static_cast<float>(src.desc.width),
+                static_cast<float>(src_h) / static_cast<float>(src.desc.height),
             },
         };
         context_->UpdateSubresource(blit_constant_buffer_.Get(), 0, nullptr, &constants, 0, 0);
@@ -1447,8 +1457,8 @@ float4 main(VSOut input) : SV_Target {
         viewport.MinDepth = 0.0f;
         viewport.MaxDepth = 1.0f;
 
-        ID3D11RenderTargetView* rtv = dst_tex->rtv.Get();
-        ID3D11ShaderResourceView* srv = src_tex->srv.Get();
+        ID3D11RenderTargetView* rtv = dst.rtv.Get();
+        ID3D11ShaderResourceView* srv = src.srv.Get();
         ID3D11SamplerState* sampler = default_sampler_state();
         ID3D11Buffer* constant_buffer = blit_constant_buffer_.Get();
         const float blend_factor[4] = {0, 0, 0, 0};
@@ -1468,6 +1478,7 @@ float4 main(VSOut input) : SV_Target {
         context_->GSSetShader(nullptr, nullptr, 0);
         context_->Draw(3, 0);
         reset_state();
+        return true;
     }
 
     void

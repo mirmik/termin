@@ -142,6 +142,8 @@ internal static class Program
                 throw new InvalidOperationException(
                     "Retained chart series did not reach the native scene.");
 
+            VerifySharedTexture(gpuHost, chart.Scene);
+
             var nativeGraph = graph = new NativeNodeGraph();
             const double exactNumber = 0.12345678901234568;
             const long exactInteger = 1152921504606846977;
@@ -200,6 +202,7 @@ internal static class Program
                     retainedSceneId = chart.Scene.Id,
                     retainedItemCount = checked((ulong)chart.Scene.Count),
                     pointCount = checked((ulong)line.Item.Snapshot.PointCount),
+                    sharedTexturePublished = true,
                     nativeTotalMilliseconds,
                     presentMilliseconds,
                     nativeDocumentRendered = documentRendered,
@@ -308,6 +311,22 @@ internal static class Program
         return exitCode;
     }}
 
+    private static void VerifySharedTexture(GpuHost gpu, TcVisualScene2D scene)
+    {{
+        using var renderer = new RetainedSceneRenderer2D(gpu, scene);
+        using var target = new D3D11SharedTexture(320, 240);
+        uint frame = renderer.RenderToTextureHandleId(target.Width, target.Height);
+        if (target.Width != 320 || target.Height != 240 || target.NtHandle == IntPtr.Zero ||
+            target.Format != D3D11SharedTextureFormat.Bgra8Unorm || !target.TryPublish(frame) ||
+            target.TryPublish(frame))
+            throw new InvalidOperationException("Packaged D3D11 shared texture did not publish or report backpressure.");
+
+        using var resized = new D3D11SharedTexture(352, 256);
+        if (resized.NtHandle == target.NtHandle || resized.AdapterLuid != target.AdapterLuid ||
+            !resized.TryPublish(renderer.RenderToTextureHandleId(resized.Width, resized.Height)))
+            throw new InvalidOperationException("Packaged D3D11 shared texture did not publish after recreation.");
+    }}
+
     private static void RequireFile(string path)
     {{
         if (!File.Exists(path))
@@ -359,7 +378,11 @@ def _check_base_consumer(
 ''', encoding="utf-8")
     (project_root / "Consumer.cs").write_text(
         "using Termin.Native;\n"
-        "public static class Consumer { public static NativeNodeGraph CreateGraph() => new NativeNodeGraph(); }\n",
+        "public static class Consumer\n"
+        "{\n"
+        "    public static NativeNodeGraph CreateGraph() => new NativeNodeGraph();\n"
+        "    public static D3D11SharedTexture CreateTarget() => new D3D11SharedTexture(320, 240);\n"
+        "}\n",
         encoding="utf-8",
     )
     output = workspace / f"base-publish-{framework}"
@@ -717,6 +740,8 @@ def _parse_smoke_evidence(output: str) -> dict[str, object]:
         raise GraphicsNugetConsumerGateError(
             f"consumer smoke evidence does not report success: {evidence!r}"
         )
+    if evidence.get("sharedTexturePublished") is not True:
+        raise GraphicsNugetConsumerGateError("consumer smoke evidence is missing shared D3D11 texture publication")
     if (
         evidence.get("nativeDocumentRendered") is not True
         or evidence.get("nativeParameterCallback") is not True
