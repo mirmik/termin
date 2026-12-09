@@ -22,6 +22,16 @@ raycast и сохранить как всю сцену, так и отдельн
 sdk/bin/termin_python /path/to/project/tools/generate_bridge.py /path/to/project
 ```
 
+Когда генератор состоит из нескольких модулей, передай их каталог опцией
+`--termin-site` перед именем скрипта. Тогда, например, `from geometry import deck`
+в файле `tools/generate_bridge.py` найдёт соседний `tools/geometry.py` при
+запуске из любого рабочего каталога.
+
+```bash
+sdk/bin/termin_python --termin-site /path/to/project/tools \
+  /path/to/project/tools/generate_bridge.py /path/to/project
+```
+
 ```python
 import sys
 from pathlib import Path
@@ -77,9 +87,13 @@ if __name__ == "__main__":
     generate(Path(sys.argv[1]))
 ```
 
-`scene.serialize()` возвращает данные графа в памяти. `save_scene()`
-записывает их в поле `scene` и добавляет версию файла. Необязательный аргумент
-`editor_data` задаёт содержимое секции `editor` для этой записи.
+`scene.serialize()` возвращает данные графа в памяти. Для записи `.scene`
+используй `save_scene()`. Он помещает граф в поле `scene` и добавляет версию
+файла. Из такого файла `SceneManager.load_scene()` восстанавливает иерархию и
+UUID сцены. Если записать результат `scene.serialize()` напрямую как JSON,
+`load_scene()` сейчас вернёт пустую сцену. Если генератор редактирует существующую
+сцену и должен сохранить настройки редактора, передай прежнее содержимое
+секции `editor` в аргументе `editor_data` при записи.
 
 `scene.create_entity(name)` и `parent.create_child(name)` создают сущности
 с новыми UUID. Вариант `scene.add(Entity(name, uuid=...))` принимает заданный
@@ -91,7 +105,9 @@ UUID и возвращает сущность в сцене. У компонен
 
 Этот пример открывает сохранённый мост и добавляет вторую секцию в шести
 единицах от начала координат. У экземпляра свои UUID сущностей и ссылки
-на те же меш и материал. Их UUID и состояние загрузки доступны сразу.
+на те же меш и материал. Новый вызов `instantiate()` выдаёт новые UUID корню
+и потомкам даже при одинаковых имени и позиции. Для адресации размещений
+между запусками редакторского рецепта служит его постоянный `id`.
 
 ```python
 import sys
@@ -259,6 +275,25 @@ request_render_update()
 `bootstrap_player()` дополнительно регистрирует штатные Python-компоненты.
 Типы из модулей проекта доступны после загрузки этих модулей. Если при чтении
 сцены тип неизвестен, его данные сохраняет `UnknownComponent`. [Загрузка модулей проекта](https://mirmik.github.io/termin/termin-modules/python-api/)
+
+Имена доступных компонентов и поля, которые они публикуют для инспектора,
+можно узнать прямо в SDK. Следующий скрипт ищет типы освещения и показывает
+пути и типы полей `MeshRenderer`, включая унаследованные.
+
+```python
+from termin.bootstrap import bootstrap_player, shutdown_player
+from termin.inspect import InspectRegistry
+from termin.scene import ComponentRegistry
+
+bootstrap_player()
+try:
+    names = ComponentRegistry.instance().list_all()
+    print(sorted(name for name in names if "Light" in name))
+    for field in InspectRegistry.instance().all_fields("MeshRenderer"):
+        print(field.path, field.kind)
+finally:
+    shutdown_player()
+```
 
 При сборке и сохранении сцены для ссылки на меш или материал хватает UUID.
 Для OBJ `MeshImportPlugin().preload(str(path))` читает метаданные, а

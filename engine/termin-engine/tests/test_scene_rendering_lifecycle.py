@@ -1,3 +1,5 @@
+import json
+
 import pytest
 import termin.bootstrap
 
@@ -94,6 +96,40 @@ def test_file_load_defers_editor_start_until_authoring_activation(tmp_path):
             assert calls == ([SceneMode.STOP] if role == SceneRole.AUTHORING else [])
     finally:
         manager.close_all_scenes()
+
+
+@pytest.mark.parametrize(("document", "uuid"), [
+    ({"scene": {"uuid": "69f85d25-7b01-53d1-b7af-17cf8c74f0f8"}}, "69f85d25-7b01-53d1-b7af-17cf8c74f0f8"),
+    ({"scenes": [{"uuid": "legacy-scene"}]}, "legacy-scene"),
+    ({"scene": {}}, ""),
+    ({"scene": {"uuid": ""}}, ""),
+])
+def test_scene_uuid_survives_file_load_and_save(tmp_path, document, uuid):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    path = tmp_path / "Generated.scene"
+    path.write_text(json.dumps(document), encoding="utf-8")
+    manager = SceneManager()
+    key = SceneKey("Generated", SceneRole.AUTHORING)
+    try:
+        assert manager.load_scene(key, str(path)).uuid == uuid
+        assert manager.save_scene(key, str(path))
+        assert json.loads(path.read_text(encoding="utf-8"))["scene"]["uuid"] == uuid
+    finally:
+        manager.close_all_scenes()
+
+
+@pytest.mark.parametrize("uuid", [42, "first\0second"])
+def test_file_load_rejects_invalid_uuid_before_registering_scene(tmp_path, uuid):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    path = tmp_path / "Invalid.scene"
+    path.write_text(json.dumps({"scene": {"uuid": uuid}}), encoding="utf-8")
+    manager = SceneManager()
+    key = SceneKey("Invalid", SceneRole.AUTHORING)
+    with pytest.raises(ValueError, match="Scene UUID"):
+        manager.load_scene(key, str(path))
+    assert not manager.has_scene(key)
 
 
 def test_saving_inactive_scene_reports_write_errors_and_keeps_last_path(tmp_path):

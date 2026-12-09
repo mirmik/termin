@@ -14,6 +14,7 @@ extern "C" {
 #include "core/tc_entity_pool.h"
 #include "core/tc_scene.h"
 #include "core/tc_scene_pool.h"
+#include <tcbase/tc_log.h>
 }
 
 namespace nb = nanobind;
@@ -180,10 +181,19 @@ namespace termin {
                             scene_data = scenes[nb::int_(0)];
                         }
                     }
+                    std::string uuid;
+                    if (nb::isinstance<nb::dict>(scene_data)) {
+                        nb::object value = scene_data.attr("get")("uuid", "");
+                        if (!nb::try_cast(value, uuid) || uuid.find('\0') != std::string::npos) {
+                            tc_log_error("[SceneManager] load_scene: invalid scene UUID in '%s'", path.c_str());
+                            throw nb::value_error("Scene UUID must be a string without NUL characters");
+                        }
+                    }
                     tc_scene_handle handle = self.create_scene(key, {});
                     if (!tc_scene_handle_valid(handle)) {
                         return nb::none();
                     }
+                    tc_scene_set_uuid(handle, uuid.empty() ? nullptr : uuid.c_str());
                     nb::object scene = scene_from_handle(handle);
                     if (!scene_data.is_none()) {
                         scene.attr("load_from_data")(scene_data, nb::none(), true);
