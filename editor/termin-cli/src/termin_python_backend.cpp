@@ -12,6 +12,7 @@
 #endif
 #include <windows.h>
 #else
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #endif
@@ -224,8 +225,12 @@ namespace termin_cli::python_backend {
             throw std::runtime_error(std::string("failed to wait for ") + process_label + " process");
         if (WIFEXITED(status))
             return WEXITSTATUS(status);
-        if (WIFSIGNALED(status))
-            return 128 + WTERMSIG(status);
+        if (WIFSIGNALED(status)) {
+            const int signal_number = WTERMSIG(status);
+            std::fprintf(stderr, "%s: %s terminated by signal %d (%s)\n",
+                         process_label, args.front().c_str(), signal_number, strsignal(signal_number));
+            return 128 + signal_number;
+        }
         return 1;
 #endif
     }
