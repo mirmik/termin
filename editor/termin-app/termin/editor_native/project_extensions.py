@@ -27,6 +27,7 @@ class NativeProjectEditorContext:
     dialog_service: object
     viewport: Callable[[], object]
     request_render: Callable[[], None]
+    request_stop_play: Callable[[], bool]
     extension_context: object
     get_scene: Callable[[], object | None]
     get_selected_entity: Callable[[], object | None]

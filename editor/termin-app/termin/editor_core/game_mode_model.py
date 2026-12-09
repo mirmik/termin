@@ -32,6 +32,7 @@ class _GameModeSession:
         self.editor_mode = editor_mode
         self.runtime_scene = runtime_scene
         self.context = context
+        self.stop_requested = False
         self.primary_scene = None
         self.preexisting_runtime_handles = preexisting_runtime_handles
         self.saved_tree_expanded_uuids = saved_tree_expanded_uuids
@@ -160,10 +161,21 @@ class GameModeModel:
         self.state_changed.emit(self)
         return self._scene_manager.get_mode(primary_key) == next_mode
 
+    def request_stop_play(self) -> bool:
+        """Queue Stop on this Play session so input callbacks can finish safely."""
+        if self._game_session is None or self._transitioning:
+            return False
+        self._game_session.stop_requested = True
+        return True
+
     def refresh_primary_scene(self) -> None:
         """Observe an EngineCore commit and update editor-owned presentation."""
         session = self._game_session
         if session is None or self._transitioning:
+            return
+        if session.stop_requested:
+            session.stop_requested = False
+            self.set_game_mode(False)
             return
         primary = session.context.primary_scene
         if primary is None:

@@ -1545,12 +1545,14 @@ def _compose_native_editor(
             return
         project_file_watcher.watch_directory(str(project_root))
 
+    game_mode_controller = None
     project_editor_context = NativeProjectEditorContext(
         document=host.document,
         menu_bar=shell.menu_bar,
         dialog_service=dialog_service,
         viewport=editor_viewport,
         request_render=request_editor_render,
+        request_stop_play=lambda: game_mode_controller is not None and game_mode_controller.model.request_stop_play(),
         extension_context=extension_context,
         get_scene=current_scene,
         get_selected_entity=lambda: selected_entity,
@@ -1696,7 +1698,6 @@ def _compose_native_editor(
         selection = ProjectSettingsManager.instance().settings.world_controller
         return create_selected_world_controller(selection)
 
-    game_mode_controller = None
     if editor_scene_session is not None and render_scene_session is not None and display_workspace is not None:
         game_mode_model = GameModeModel(
             engine=engine,

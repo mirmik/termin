@@ -487,7 +487,10 @@ def test_game_mode_model_routes_play_pause_and_stop_through_engine_session():
         assert not model.is_game_paused
         assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.PLAY
 
-        assert model.set_game_mode(False)
+        assert model.request_stop_play()
+        assert model.is_game_mode
+        model.refresh_primary_scene()
+        assert not model.request_stop_play()
         assert model.set_game_mode(False)
 
         assert not engine.has_runtime_session

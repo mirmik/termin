@@ -60,6 +60,7 @@ def make_context():
         dialog_service=object(),
         viewport=lambda: object(),
         request_render=lambda: renders.append(True),
+        request_stop_play=lambda: False,
         extension_context=extension_context,
         get_scene=lambda: "scene",
         get_selected_entity=lambda: selected[0],
