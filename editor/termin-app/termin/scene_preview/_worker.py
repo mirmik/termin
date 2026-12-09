@@ -10,19 +10,13 @@ from tempfile import TemporaryDirectory
 
 from termin.base import log
 from termin.bootstrap import bootstrap_player, shutdown_player
-from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.display import Display
 from termin.editor_core.editor_pipeline import make_preview_pipeline
 from termin.editor_core.shader_runtime import configure_shader_runtime
 from termin.engine import EngineCore, SceneKey, SceneRole, default_scene_extensions
 from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
 from termin.graphics.mcp import capture_surface_screenshot
-from termin.player.project_runtime_support import (
-    close_project_modules,
-    load_project_modules,
-    register_project_runtime_resources,
-    scan_project_assets,
-)
+from termin.player.project_runtime_support import open_source_project_resources
 from termin.player.project_settings import load_project_runtime_settings
 from termin.project_modules.runtime import upgrade_scene_unknown_components
 from termin.render import configure_project_render_phases, debug_geometry_types, scene_render_mount
@@ -30,7 +24,6 @@ from termin.render_components import CameraComponent
 from termin.render_framework._render_framework_native import render_target_new
 from termin.scene import SceneMode
 from termin.scene.scene_file import read_scene_data
-from termin.stdlib import stdlib_root
 
 from . import PreviewCamera
 from ._camera import apply_camera, fit_camera
@@ -222,14 +215,9 @@ def _run_job(job: dict, workspace: Path) -> dict:
             render_engine.ensure_tgfx2()
             _require(render_engine.tgfx2_device is not None, "no offscreen render device is available")
 
-        resource_manager = DefaultResourceManager.instance()
-        cleanup.callback(DefaultResourceManager.shutdown_instance)
-        register_project_runtime_resources(include_render_resources=True)
-        modules = load_project_modules(project, log_prefix=_LOG_PREFIX, scene_manager=engine.scene_manager)
-        cleanup.callback(_close_modules, modules)
-        scan_project_assets(project, log_prefix=_LOG_PREFIX)
-        if not (project / "stdlib").is_dir():
-            scan_project_assets(stdlib_root(), log_prefix=_LOG_PREFIX)
+        resource_manager = cleanup.enter_context(open_source_project_resources(
+            project, log_prefix=_LOG_PREFIX, scene_manager=engine.scene_manager,
+        ))
 
         manager.set_pipeline_factory(
             lambda name: resource_manager.get_pipeline_by_uuid(name) or resource_manager.get_pipeline(name)
@@ -255,10 +243,6 @@ def _run_job(job: dict, workspace: Path) -> dict:
             for frame in frames:
                 renderer.capture(frame, layer_ids)
     return {"debug_geometry": layers}
-
-
-def _close_modules(modules) -> None:
-    _require(close_project_modules(modules, log_prefix=_LOG_PREFIX), "could not close preview project modules")
 
 
 def _shutdown_engine(engine: EngineCore) -> None:

@@ -666,6 +666,10 @@ static void detach_entity_component(tc_scene_handle scene, tc_component* c) {
         tc_component_on_removed(c);
     tc_component_on_removed_from_entity(c);
     c->owner = TC_ENTITY_HANDLE_INVALID;
+    // A Python wrapper can outlive its entity without keeping an active
+    // instance of the scene component type. Attachment links it again.
+    if (c->native_language == TC_LANGUAGE_PYTHON)
+        tc_component_unlink_from_registry(c);
     c->_removing_from_entity = false;
 }
 

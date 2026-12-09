@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -54,7 +56,11 @@ def load_project_modules(
     from termin.project_modules.runtime import get_project_modules_runtime
 
     runtime = get_project_modules_runtime(scene_manager)
-    success = runtime.load_project(Path(project_path))
+    try:
+        success = runtime.load_project(Path(project_path))
+    except BaseException:
+        close_project_modules(runtime, log_prefix=log_prefix)
+        raise
     if not success:
         detail = runtime.last_error or "project module runtime rejected the load"
         log.error(f"{log_prefix} Module load error: {detail}")
@@ -136,6 +142,35 @@ def close_project_modules(
     detail = runtime.last_error or "unknown module shutdown failure"
     log.error(f"{log_prefix} Module runtime shutdown failed: {detail}")
     return False
+
+
+@contextmanager
+def open_source_project_resources(
+    project_root: Path,
+    *,
+    log_prefix: str,
+    scene_manager,
+) -> Iterator[DefaultResourceManager]:
+    """Load source-project modules and assets for a bootstrapped host."""
+    from termin.stdlib import stdlib_root
+
+    def close_modules(runtime: ProjectModulesRuntime) -> None:
+        if not close_project_modules(runtime, log_prefix=log_prefix):
+            raise ProjectRuntimeSupportError(
+                f"could not close modules for {project_root}: {runtime.last_error}"
+            )
+
+    with ExitStack() as cleanup:
+        cleanup.callback(DefaultResourceManager.shutdown_instance)
+        register_project_runtime_resources(include_render_resources=True)
+        runtime = load_project_modules(
+            project_root, log_prefix=log_prefix, scene_manager=scene_manager,
+        )
+        cleanup.callback(close_modules, runtime)
+        scan_project_assets(project_root, log_prefix=log_prefix)
+        if not (project_root / "stdlib").is_dir():
+            scan_project_assets(stdlib_root(), log_prefix=log_prefix)
+        yield DefaultResourceManager.instance()
 
 
 def create_build_import_registry() -> "AssetTypeRegistry":

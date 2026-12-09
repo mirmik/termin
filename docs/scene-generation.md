@@ -12,6 +12,54 @@ raycast и сохранить как всю сцену, так и отдельн
 | Параметрический объект | Проектный `PythonComponent` может описывать параметры через `inspect_fields` и строить дочерние сущности через `entity.create_child()`. Например, из длин звеньев можно собрать ногу робота. |
 | Расстановку префабов в открытой сцене | `termin.scene_recipe` сопоставляет размещения из рецепта с текущей сценой и учитывает ручные правки. |
 
+## Открытие проекта из генератора
+
+В скрипте на `termin_python` вызови `open_authoring_project()` с путём к
+исходному `.terminproj`. Контекст загружает модули, индексирует ресурсы проекта
+и stdlib, применяет проектные имена слоёв, флагов и фаз рендера. Он
+предоставляет `project.scene_manager` и `project.resource_manager`.
+Рабочий каталог скрипта может находиться вне проекта.
+
+Этот пример использует проектный компонент и материал из
+`test-projects/kinematic-point-tracking`.
+
+```python
+from pathlib import Path
+
+from termin.engine import SceneKey, SceneRole
+from termin.kinematic import ArticulationComponent
+from termin.player import open_authoring_project
+from termin.render_components import MeshRenderer
+from termin.scene import ComponentRegistry
+
+project_file = Path("/path/to/KinematicPointTracking.terminproj")
+with open_authoring_project(project_file) as project:
+    manager = project.scene_manager
+    tracking_type = ComponentRegistry.instance().get_class("PointTrackingControllerComponent")
+    material = project.resource_manager.get_material_asset("ArmA")
+    if tracking_type is None or material is None:
+        raise RuntimeError("В проекте отсутствует компонент трекинга или материал ArmA")
+
+    key = SceneKey("Scenes/Generated.scene", SceneRole.AUTHORING)
+    scene = manager.create_scene(key)
+    arm = scene.create_entity("Arm")
+    arm.add_component(ArticulationComponent())
+    tracking = tracking_type()
+    tracking.target = scene.create_entity("Target")
+    arm.add_component(tracking)
+    arm.add_component(MeshRenderer(material=material.declare_runtime_material()))
+    path = project.project_root / key.identity
+    if not manager.save_scene(key, str(path)):
+        raise OSError(f"Не удалось сохранить {path}")
+```
+
+Сцена остаётся в режиме `INACTIVE`. При выходе из `with`, в том числе при
+исключении, контекст закрывает сцены до выгрузки модулей и освобождения
+ресурсов. Запускай генератор в собственном процессе `termin_python`. В нём
+может быть открыт один проект за раз.
+Загрузчик модулей использует штатное окружение проекта и при необходимости
+подготавливает его `.venv`.
+
 ## Один граф, два файла
 
 Скрипт `generate_bridge.py` строит секцию моста из встроенного меша `Cube`.
