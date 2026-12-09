@@ -165,10 +165,13 @@ UUID и возвращает сущность в сцене. У компонен
 ## Загрузка сцены и размещение префаба
 
 Этот пример открывает сохранённый мост и добавляет вторую секцию в шести
-единицах от начала координат. У экземпляра свои UUID сущностей и ссылки
-на те же меш и материал. Новый вызов `instantiate()` выдаёт новые UUID корню
-и потомкам даже при одинаковых имени и позиции. Для адресации размещений
-между запусками редакторского рецепта служит его постоянный `id`.
+единицах от начала координат. У экземпляра свои UUID сущностей и ссылки на
+те же меш и материал. Ключ `placement_key="east"` сохраняет UUID экземпляра
+при повторной генерации. Для этого у сцены должен быть постоянный `scene.uuid`.
+Ключ уникален в пределах сцены для всех префабов. Для западной секции задай
+`placement_key="west"`. При повторном использовании занятого ключа
+`instantiate()` выдаёт ошибку до создания сущностей. Вызов без ключа
+создаёт экземпляр с новыми UUID.
 
 ```python
 import sys
@@ -190,7 +193,12 @@ try:
     if scene is None:
         raise OSError(f"Не удалось загрузить {scene_path}")
     prefab = PrefabAsset.from_file(project / "Prefabs" / "Section.prefab")
-    section = prefab.instantiate(scene=scene, name="East section", position=(6, 0, 0))
+    section = prefab.instantiate(
+        scene=scene,
+        name="East section",
+        position=(6, 0, 0),
+        placement_key="east",
+    )
     deck = section.children()[0]
     mesh = deck.get_component(MeshComponent).mesh
     material = deck.get_component(MeshRenderer).material

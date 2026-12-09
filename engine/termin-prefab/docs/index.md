@@ -31,6 +31,16 @@ The package contains:
   entity inspector reports prefab ownership, override counts and invalid state.
 - `termin.prefab.property_path.PropertyPath` for prefab override paths.
 
+For scripted generation, pass `placement_key` to `PrefabAsset.instantiate` or
+set `PrefabInstantiateOptions::placement_key` when instantiating a
+`PrefabDocument`. The target scene needs a persistent UUID. Each key is unique
+within that scene across prefab assets and parents. The scene UUID and key
+determine the instance root UUID. Descendant UUIDs also use the prefab asset
+and source entity UUIDs. Renaming, moving, and reordering placement calls
+preserve these identities. The same mapping resolves internal references when
+the instance is created and after the scene is reloaded. Omitting the key
+generates fresh entity UUIDs.
+
 Current boundary note: `Entity` is imported from `termin.scene`. Resource
 reference capture in Python uses registered inspect-kind serializers. Native
 callers applying a tagged resource `PrefabOverrideValue` supply an explicit

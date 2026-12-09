@@ -1003,5 +1003,45 @@ int main() {
     malformed_tracking_scene.destroy();
     restored_tracking_scene.destroy();
 
+    using termin::prefab::PrefabInstantiateError;
+    using termin::prefab::PrefabInstantiateOptions;
+    using termin::prefab::PrefabInstantiator;
+    const auto& document = parsed_document.document;
+    termin::TcSceneRef placement_scene = termin::TcSceneRef::create("placements", "placement-scene");
+    PrefabInstantiateOptions placement;
+    placement.placement_key = "east";
+    auto east = PrefabInstantiator::instantiate(document, placement_scene.handle(), {}, placement);
+    TEST_ASSERT(east.ok(), "named placement should instantiate through the native API");
+    auto repeated_key = PrefabInstantiator::instantiate(
+        other_document.document, placement_scene.handle(), {}, placement);
+    TEST_ASSERT(repeated_key.error == PrefabInstantiateError::PlacementConflict,
+                "placement keys should be unique across prefab assets in a scene");
+    TEST_ASSERT(placement_scene.entity_count() == 3, "duplicate key should leave the scene untouched");
+
+    termin::TcSceneRef collision_scene = termin::TcSceneRef::create("collision", "placement-scene");
+    const std::string child_uuid = east.root.find_child("Child").uuid();
+    const auto blocker = termin::Entity::create_with_uuid(collision_scene.entity_pool_handle(), "Blocker", child_uuid);
+    auto blocked = PrefabInstantiator::instantiate(document, collision_scene.handle(), {}, placement);
+    TEST_ASSERT(blocked.error == PrefabInstantiateError::PlacementConflict,
+                "an occupied descendant UUID should be detected before creating the root");
+    TEST_ASSERT(collision_scene.entity_count() == 1 && collision_scene.get_entity(child_uuid) == blocker,
+                "descendant conflict should leave the prior entity in place");
+
+    collision_scene.set_uuid("other-placement-scene");
+    auto other_namespace = PrefabInstantiator::instantiate(document, collision_scene.handle(), {}, placement);
+    TEST_ASSERT(other_namespace.ok() && std::string(other_namespace.root.uuid()) != east.root.uuid(),
+                "another scene UUID should provide a separate namespace for the same key");
+    collision_scene.set_uuid("");
+    auto no_scene_uuid = PrefabInstantiator::instantiate(document, collision_scene.handle(), {}, placement);
+    TEST_ASSERT(no_scene_uuid.error == PrefabInstantiateError::InvalidTargetScene,
+                "stable placement requires a scene UUID");
+    placement.placement_key = "";
+    auto empty_key = PrefabInstantiator::instantiate(document, collision_scene.handle(), {}, placement);
+    TEST_ASSERT(empty_key.error == PrefabInstantiateError::InvalidPlacementKey,
+                "explicit empty placement keys should be rejected");
+    TEST_ASSERT(collision_scene.entity_count() == 4, "invalid scene UUID and key should leave the scene untouched");
+    collision_scene.destroy();
+    placement_scene.destroy();
+
     return 0;
 }

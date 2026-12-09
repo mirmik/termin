@@ -48,8 +48,10 @@ class PrefabAsset(DataAsset[dict]):
         parent: "GeneralTransform3 | None" = None,
         position: tuple[float, float, float] | None = None,
         name: str | None = None,
+        *,
+        placement_key: str | None = None,
     ) -> "Entity":
-        """Create an instance of this prefab."""
+        """Create an instance, optionally with a stable key unique in the target scene."""
         self.ensure_loaded()
 
         root_data = self.root_data
@@ -74,6 +76,7 @@ class PrefabAsset(DataAsset[dict]):
                 parent_entity,
                 name,
                 position,
+                placement_key=placement_key,
             )
         except Exception as exc:
             log.error(

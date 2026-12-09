@@ -2,12 +2,19 @@
 #include <termin/prefab/prefab_instance_state.hpp>
 #include <termin/prefab/prefab_instantiator.hpp>
 
+#include <algorithm>
+#include <cinttypes>
+#include <cstdio>
+#include <initializer_list>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
 #include <tcbase/tc_log.hpp>
+#include <tcbase/tc_uuid.h>
 #include <termin/entity/component_registry.hpp>
 #include <termin/tc_scene.hpp>
+#include <trent/json.h>
 
 namespace termin::prefab {
     namespace {
@@ -18,6 +25,30 @@ namespace termin::prefab {
             result.error = error;
             result.message = std::move(message);
             return result;
+        }
+
+        std::string stable_uuid(std::initializer_list<std::string_view> parts) {
+            nos::trent fields;
+            fields.init(nos::trent::type::list);
+            for (std::string_view part : parts) {
+                fields.push_back(std::string(part));
+            }
+            // This encoding and both hash directions define the persisted v1
+            // identity. Preserve them so existing placements keep their IDs.
+            std::string bytes = nos::json::dump(fields);
+            uint64_t high = tc_compute_runtime_id(bytes.c_str());
+            std::reverse(bytes.begin(), bytes.end());
+            uint64_t low = tc_compute_runtime_id(bytes.c_str());
+            high = (high & UINT64_C(0xffffffffffff0fff)) | UINT64_C(0x8000);
+            low = (low & UINT64_C(0x3fffffffffffffff)) | UINT64_C(0x8000000000000000);
+
+            char hex[33];
+            std::snprintf(hex, sizeof(hex), "%016" PRIx64 "%016" PRIx64, high, low);
+            std::string uuid(hex);
+            for (size_t split : {20, 16, 12, 8}) {
+                uuid.insert(split, 1, '-');
+            }
+            return uuid;
         }
 
         bool validate_entity_node(const nos::trent& node,
@@ -179,6 +210,30 @@ namespace termin::prefab {
                 return failure(PrefabInstantiateError::InvalidParent, "parent belongs to a different entity pool");
             }
 
+            std::string placement_uuid;
+            if (options.placement_key) {
+                const std::string& key = *options.placement_key;
+                if (key.empty() || key.find('\0') != std::string::npos) {
+                    return failure(PrefabInstantiateError::InvalidPlacementKey,
+                                   "placement_key must be non-empty and contain no NUL bytes");
+                }
+                if (document == nullptr) {
+                    return failure(PrefabInstantiateError::InvalidDocument,
+                                   "placement_key requires a canonical prefab document");
+                }
+                const char* scene_uuid = tc_scene_get_uuid(target_scene);
+                if (scene_uuid == nullptr || scene_uuid[0] == '\0') {
+                    return failure(PrefabInstantiateError::InvalidTargetScene,
+                                   "placement_key '" + key + "' requires a target scene UUID");
+                }
+                placement_uuid = stable_uuid({"termin.prefab.placement.v1", scene_uuid, key});
+                if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(target_pool, placement_uuid.c_str()))) {
+                    return failure(PrefabInstantiateError::PlacementConflict,
+                                   "placement_key '" + key + "' already occupies UUID '" + placement_uuid +
+                                       "' in scene '" + scene_uuid + "'");
+                }
+            }
+
             std::unordered_set<std::string> source_uuids;
             std::unordered_set<std::string> component_source_ids;
             std::string validation_message;
@@ -200,7 +255,34 @@ namespace termin::prefab {
             }
 
             std::unordered_map<std::string, std::string> uuid_remap;
-            nos::trent instance_data = Entity::make_clone_payload(source_hierarchy, "", uuid_remap);
+            nos::trent instance_data;
+            std::string state_source_id;
+            if (options.placement_key) {
+                const auto assign_uuid = [&](const std::string& source_uuid, bool is_root) {
+                    if (is_root) {
+                        return placement_uuid;
+                    }
+                    return stable_uuid({"termin.prefab.entity.v1", placement_uuid, document->asset_uuid(), source_uuid});
+                };
+                instance_data = Entity::make_clone_payload(source_hierarchy, "", uuid_remap, assign_uuid);
+                std::unordered_set<std::string> assigned;
+                for (const auto& [source_uuid, runtime_uuid] : uuid_remap) {
+                    if (!assigned.insert(runtime_uuid).second ||
+                        tc_entity_id_valid(tc_entity_pool_find_by_uuid(target_pool, runtime_uuid.c_str()))) {
+                        return failure(PrefabInstantiateError::PlacementConflict,
+                                       "placement_key '" + *options.placement_key + "' cannot assign UUID '" +
+                                           runtime_uuid + "' to prefab source entity '" + source_uuid + "'");
+                    }
+                }
+                state_source_id = stable_uuid({"termin.prefab.state.v1", placement_uuid});
+                if (component_source_ids.contains(state_source_id)) {
+                    return failure(PrefabInstantiateError::PlacementConflict,
+                                   "placement_key '" + *options.placement_key +
+                                       "' conflicts with prefab component source ID '" + state_source_id + "'");
+                }
+            } else {
+                instance_data = Entity::make_clone_payload(source_hierarchy, "", uuid_remap);
+            }
             if (!instance_data.is_dict()) {
                 return failure(PrefabInstantiateError::HierarchyCreationFailed,
                                "failed to create hierarchy clone payload");
@@ -242,6 +324,9 @@ namespace termin::prefab {
                 PrefabInstanceState* state = nullptr;
                 try {
                     state = new PrefabInstanceState(document->asset_uuid());
+                    if (!state_source_id.empty()) {
+                        state->set_source_id(state_source_id);
+                    }
                     state->set_source_revision(document->source_revision());
                     state->set_entity_mapping(std::move(source_entity_ids), std::move(runtime_entities));
                     state->set_component_mapping(std::move(source_component_ids), std::move(component_owners));

@@ -162,6 +162,121 @@ def test_prefab_asset_instantiates_complete_hierarchy_in_target_scene() -> None:
     )
 
 
+def test_prefab_placement_key_reproduces_saved_scene_in_fresh_processes(tmp_path: Path) -> None:
+    script = """
+        import sys
+        from pathlib import Path
+
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.engine import SceneKey, SceneManager, SceneRole
+        from termin.inspect import InspectField
+        from termin.prefab import PrefabInstanceState
+        from termin.prefab.asset import PrefabAsset
+        from termin.prefab.persistence import PrefabPersistence
+        from termin.scene import Entity, PythonComponent, TcScene, publish_python_component
+
+        class PlacementProbe(PythonComponent):
+            inspect_fields = {
+                "target": InspectField(path="target", label="Target", kind="entity"),
+            }
+
+            def __init__(self):
+                super().__init__()
+                self.target = None
+
+        path = Path(sys.argv[1])
+        variant = sys.argv[2] == "reorder"
+        bootstrap_player()
+        publish_python_component(PlacementProbe, owner="termin-prefab-placement-test")
+        manager = SceneManager()
+        source = TcScene.create("Bridge section source")
+        key = SceneKey("Bridge", SceneRole.AUTHORING)
+        try:
+            section = source.add(Entity("Section", uuid="section-source"))
+            deck = source.add(Entity("Walkway" if variant else "Deck", uuid="deck-source"))
+            deck.set_parent(section)
+            probe = PlacementProbe()
+            probe.target = deck
+            section.add_component(probe).source_id = "section-probe"
+            prefab_path = path.with_suffix(".prefab")
+            PrefabPersistence().save(section, prefab_path, uuid="bridge-section")
+            asset = PrefabAsset.from_file(prefab_path)
+
+            scene = manager.create_scene(key, [])
+            scene.uuid = "bridge-scene"
+            placed = {}
+            for label in (("west", "east") if variant else ("east", "west")):
+                root = asset.instantiate(
+                    scene=scene,
+                    placement_key=label,
+                    name=("Renamed " if variant else "") + label,
+                    position=(6 if label == "east" else -6, 0, 0),
+                )
+                placed[label] = (root.uuid, root.children()[0].uuid)
+            assert len({uuid for pair in placed.values() for uuid in pair}) == 4
+            observer = scene.add(Entity("Observer", uuid="bridge-observer"))
+            observer_probe = PlacementProbe()
+            observer_probe.target = scene.get_entity(placed["east"][1])
+            observer.add_component(observer_probe).source_id = "observer-probe"
+
+            assert manager.save_scene(key, str(path))
+            assert manager.close_scene(key)
+            scene = manager.load_scene(key, str(path))
+            for root_uuid, child_uuid in placed.values():
+                root = scene.get_entity(root_uuid)
+                child = scene.get_entity(child_uuid)
+                assert root.children() == [child]
+                assert root.get_python_component("PlacementProbe").target == child
+                state = root.get_component(PrefabInstanceState)
+                assert state.mapping_valid
+                assert state.entity_for_source("deck-source") == child
+                assert state.component_owner_for_source("section-probe") == root
+            observer = scene.get_entity("bridge-observer")
+            assert observer.get_python_component("PlacementProbe").target.uuid == placed["east"][1]
+
+            before = scene.serialize()
+            try:
+                asset.instantiate(scene=scene, placement_key="east", name="Duplicate")
+            except RuntimeError as error:
+                assert "placement_key 'east'" in str(error) and "bridge-scene" in str(error)
+            else:
+                raise AssertionError("duplicate key was accepted after loading the scene")
+            assert scene.serialize() == before
+        finally:
+            manager.close_all_scenes()
+            source.destroy()
+            shutdown_player()
+    """
+    first, second, reordered = (tmp_path / f"{stem}.scene" for stem in ("first", "second", "reordered"))
+    for path, variant in ((first, "original"), (second, "original"), (reordered, "reorder")):
+        completed = subprocess.run(
+            [sys.executable, "-I", "-c", textwrap.dedent(script), str(path), variant],
+            capture_output=True, text=True, timeout=30, check=False,
+        )
+        assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert first.read_bytes() == second.read_bytes()
+
+    def placement_ids(path):
+        data = json.loads(path.read_bytes())
+        return {
+            entity["name"].removeprefix("Renamed "): (
+                entity["uuid"],
+                entity["children"][0]["uuid"],
+                next(c["source_id"] for c in entity["components"] if c["type"] == "PrefabInstanceState"),
+            )
+            for entity in data["scene"]["entities"]
+            if entity["name"] != "Observer"
+        }
+
+    identities = placement_ids(first)
+    assert identities == placement_ids(reordered)
+    assert identities["east"] == (
+        "a8cd0ed4-5305-833d-afe7-1b25dd0ddd49",
+        "fe929a23-b454-8c26-bce1-68f51d24a96e",
+        "05cc0af0-c624-8842-8be2-798059d1222e",
+    )
+
+
 def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
     _run_python(
         """

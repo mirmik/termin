@@ -248,7 +248,8 @@ namespace termin {
         nos::trent make_clone_payload_recursive(const nos::trent& source_data,
                                                 const std::string& root_name_suffix,
                                                 bool is_root,
-                                                std::unordered_map<std::string, std::string>& uuid_remap) {
+                                                std::unordered_map<std::string, std::string>& uuid_remap,
+                                                const std::function<std::string(const std::string&, bool)>& assign_uuid) {
             if (!source_data.is_dict()) {
                 return nos::trent();
             }
@@ -256,7 +257,7 @@ namespace termin {
             nos::trent clone_data = source_data;
 
             const std::string old_uuid = clone_data["uuid"].as_string_default("");
-            const std::string new_uuid = generate_entity_clone_uuid();
+            const std::string new_uuid = assign_uuid(old_uuid, is_root);
             if (!old_uuid.empty()) {
                 uuid_remap[old_uuid] = new_uuid;
             }
@@ -271,7 +272,8 @@ namespace termin {
             cloned_children.init(nos::trent::type::list);
             if (clone_data.contains("children") && clone_data["children"].is_list()) {
                 for (const nos::trent& child : clone_data["children"].as_list()) {
-                    nos::trent cloned_child = make_clone_payload_recursive(child, root_name_suffix, false, uuid_remap);
+                    nos::trent cloned_child =
+                        make_clone_payload_recursive(child, root_name_suffix, false, uuid_remap, assign_uuid);
                     if (cloned_child.is_dict()) {
                         cloned_children.push_back(std::move(cloned_child));
                     }
@@ -665,11 +667,20 @@ namespace termin {
     nos::trent Entity::make_clone_payload(const nos::trent& data,
                                           const std::string& name_suffix,
                                           std::unordered_map<std::string, std::string>& uuid_remap) {
+        return make_clone_payload(
+            data, name_suffix, uuid_remap, [](const std::string&, bool) { return generate_entity_clone_uuid(); });
+    }
+
+    nos::trent Entity::make_clone_payload(
+        const nos::trent& data,
+        const std::string& name_suffix,
+        std::unordered_map<std::string, std::string>& uuid_remap,
+        const std::function<std::string(const std::string&, bool)>& assign_uuid) {
         if (!data.is_dict()) {
             tc::Log::error("[Entity] clone payload creation failed: source data must be a dict");
             return nos::trent();
         }
-        return make_clone_payload_recursive(data, name_suffix, true, uuid_remap);
+        return make_clone_payload_recursive(data, name_suffix, true, uuid_remap, assign_uuid);
     }
 
     void Entity::remap_entity_refs(nos::trent& data, const std::unordered_map<std::string, std::string>& uuid_remap) {

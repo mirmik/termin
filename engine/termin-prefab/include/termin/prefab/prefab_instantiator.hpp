@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <string>
 
 #include <termin/entity/entity.hpp>
@@ -18,12 +19,17 @@ namespace termin::prefab {
         DuplicateSourceUuid,
         HierarchyCreationFailed,
         InstanceStatePublicationFailed,
+        InvalidPlacementKey,
+        PlacementConflict,
     };
 
     struct PrefabInstantiateOptions {
         std::string root_name;
         bool has_position = false;
         double position[3] = {0.0, 0.0, 0.0};
+        // With a canonical document and a persistent target scene UUID, assign
+        // identities from this key, which must be unique within the scene.
+        std::optional<std::string> placement_key;
     };
 
     struct PrefabInstantiateResult {

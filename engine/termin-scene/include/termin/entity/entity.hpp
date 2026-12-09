@@ -5,6 +5,7 @@
 #include "core/tc_entity_pool_registry.h"
 #include "core/tc_scene.h"
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <termin/geom/general_transform3.hpp>
 #include <trent/trent.h>
@@ -259,6 +260,11 @@ namespace termin {
         static nos::trent make_clone_payload(const nos::trent& data,
                                              const std::string& name_suffix,
                                              std::unordered_map<std::string, std::string>& uuid_remap);
+        static nos::trent make_clone_payload(
+            const nos::trent& data,
+            const std::string& name_suffix,
+            std::unordered_map<std::string, std::string>& uuid_remap,
+            const std::function<std::string(const std::string& source_uuid, bool is_root)>& assign_uuid);
         static void remap_entity_refs(nos::trent& data, const std::unordered_map<std::string, std::string>& uuid_remap);
         static Entity deserialize_hierarchy(const nos::trent& data, tc_scene_handle scene, const Entity& parent);
         Entity clone(const std::string& name_suffix = "_copy") const;
