@@ -863,7 +863,7 @@ def test_headless_render_resource_opt_in_preserves_render_components() -> None:
     }
 
     filtered, ignored_extensions, ignored_components = _prepare_headless_scene_data(
-        document,
+        document["scene"],
         include_render_resources=True,
     )
 

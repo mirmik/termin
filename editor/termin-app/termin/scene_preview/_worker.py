@@ -15,7 +15,7 @@ from termin.display import Display
 from termin.editor_core.editor_pipeline import make_preview_pipeline
 from termin.editor_core.shader_runtime import configure_shader_runtime
 from termin.engine import EngineCore, SceneKey, SceneRole, default_scene_extensions
-from termin.glb_adapters.scene_animation_repair import extract_scene_data, repair_glb_animation_player_clip_refs
+from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
 from termin.graphics.mcp import capture_surface_screenshot
 from termin.player.project_runtime_support import (
     close_project_modules,
@@ -29,6 +29,7 @@ from termin.render import configure_project_render_phases, debug_geometry_types,
 from termin.render_components import CameraComponent
 from termin.render_framework._render_framework_native import render_target_new
 from termin.scene import SceneMode
+from termin.scene.scene_file import read_scene_data
 from termin.stdlib import stdlib_root
 
 from . import PreviewCamera
@@ -45,9 +46,7 @@ def _require(success: bool, message: str) -> None:
 
 def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup: ExitStack):
     source = project / identity
-    data = extract_scene_data(json.loads(source.read_text(encoding="utf-8")))
-    if data is None:
-        raise ValueError(f"{source} does not contain a scene")
+    data = read_scene_data(source)
     repair_glb_animation_player_clip_refs(data, resource_manager)
 
     scene_manager = engine.scene_manager
@@ -56,6 +55,7 @@ def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup:
     if scene is None:
         raise RuntimeError(f"could not create scene for {source}")
     cleanup.callback(_require_close_scene, scene_manager, key)
+    scene.uuid = data.get("uuid", "")
     scene_manager.set_scene_path(key, str(source))
     scene.load_from_data(data, context=None, update_settings=True)
     upgrade_scene_unknown_components(scene)

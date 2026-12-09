@@ -29,28 +29,6 @@ def resolve_entry_scene(project_root: Path, entry_scene: Path) -> Path:
     return scene_path
 
 
-def read_scene_data(scene_path: Path) -> dict[str, Any]:
-    with open(scene_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-    if not isinstance(data, dict):
-        raise ValueError(f"Scene JSON root must be an object: {scene_path}")
-
-    scene_data = data.get("scene")
-    if isinstance(scene_data, dict):
-        return scene_data
-
-    scenes_data = data.get("scenes")
-    if isinstance(scenes_data, list) and len(scenes_data) > 0:
-        first_scene = scenes_data[0]
-        if isinstance(first_scene, dict):
-            return first_scene
-
-    if "entities" in data:
-        return data
-
-    raise ValueError(f"Scene file has no scene data: {scene_path}")
-
-
 def collect_runtime_refs(
     scene_data: dict[str, Any],
     diagnostics: list[RuntimePackageExportDiagnostic] | None = None,

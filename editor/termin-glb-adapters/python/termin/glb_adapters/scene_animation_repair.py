@@ -7,27 +7,6 @@ from typing import Any
 from termin.base import log
 
 
-def extract_scene_data(data: object) -> dict[str, Any] | None:
-    """Extract the canonical scene object from supported scene file layouts."""
-    if not isinstance(data, dict):
-        return None
-
-    scene_data = data.get("scene")
-    if isinstance(scene_data, dict):
-        return scene_data
-
-    scenes = data.get("scenes")
-    if isinstance(scenes, list) and scenes:
-        first_scene = scenes[0]
-        if isinstance(first_scene, dict):
-            return first_scene
-
-    if "entities" in data or "uuid" in data:
-        return data
-
-    return None
-
-
 def repair_glb_animation_player_clip_refs(
     scene_data: dict[str, Any],
     resource_manager: Any | None = None,
@@ -515,4 +494,4 @@ def _glb_asset_for_skeleton(resource_manager: Any, skeleton_uuid: str) -> Any | 
     return parent
 
 
-__all__ = ["extract_scene_data", "repair_glb_animation_player_clip_refs"]
+__all__ = ["repair_glb_animation_player_clip_refs"]

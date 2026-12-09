@@ -24,6 +24,7 @@ from termin.project.scene_paths import (
     scene_display_label,
     scene_editor_state_path,
 )
+from termin.scene.scene_file import extract_scene_data
 
 SceneMode = engine_scene.SceneMode
 SceneSaveCompletion = Callable[[bool], None]
@@ -304,43 +305,34 @@ class SceneFileController:
                 with open(path, "r", encoding="utf-8") as f:
                     file_data = json.load(f)
 
-            from termin.glb_adapters.scene_animation_repair import (
-                extract_scene_data,
-                repair_glb_animation_player_clip_refs,
-            )
+            from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
 
             stage = "extract"
             with trace.stage(stage):
-                scene_data = extract_scene_data(file_data)
+                scene_data = extract_scene_data(file_data, path)
                 legacy_state = EditorStateIO.take_legacy_state(file_data, scene_data)
 
-            if scene_data is not None:
-                stage = "repair"
-                with trace.stage(stage):
-                    repair_glb_animation_player_clip_refs(scene_data)
+            stage = "repair"
+            with trace.stage(stage):
+                repair_glb_animation_player_clip_refs(scene_data)
 
             stage = "staging-create"
             with trace.stage(stage):
-                # Older scenes may omit the UUID or store an empty string.
-                scene_uuid = scene_data.get("uuid", "") if scene_data is not None else ""
-                if not isinstance(scene_uuid, str) or "\0" in scene_uuid:
-                    raise ValueError("Scene UUID must be a string without NUL characters")
                 staged_scene = create_scene_with_extensions(
                     scene_label,
-                    scene_uuid,
+                    scene_data.get("uuid", ""),
                     default_scene_extensions(),
                 )
                 if staged_scene is None or not staged_scene.is_alive():
                     raise RuntimeError(f"Failed to create staging scene '{scene_identity}'")
 
-            if scene_data is not None:
-                stage = "deserialize"
-                with trace.stage(stage):
-                    staged_scene.load_from_data(
-                        scene_data,
-                        context=None,
-                        update_settings=True,
-                    )
+            stage = "deserialize"
+            with trace.stage(stage):
+                staged_scene.load_from_data(
+                    scene_data,
+                    context=None,
+                    update_settings=True,
+                )
 
             stage = "editor-start"
             with trace.stage(stage):

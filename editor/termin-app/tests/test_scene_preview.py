@@ -1,21 +1,69 @@
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
+from contextlib import ExitStack
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock, PropertyMock, call
 
 import numpy as np
 import pytest
 
 from termin.image import decode_rgba8_file
+from termin.engine import SceneKey, SceneManager, SceneRole
+from termin.player.headless import HeadlessRuntime
 from termin.scene_preview import PreviewCamera, PreviewFrame, render_frames
 from termin.scene_preview.__main__ import main as preview_main
-from termin.scene_preview._worker import _show_window
+from termin.scene_preview._worker import _load_scene, _show_window
 from termin.shader_tools import resolve_sdk_tool
 
 
 _SCENE = "Scenes/Bridge.scene"
+
+
+@pytest.mark.parametrize("layout", ["scene", "scenes", "root"])
+def test_source_scene_readers_preserve_uuid_and_hierarchy(tmp_path, layout):
+    from termin.bootstrap import bootstrap_player, shutdown_player
+
+    bootstrap_player()
+    manager = SceneManager()
+    key = SceneKey(_SCENE, SceneRole.AUTHORING)
+    path = tmp_path / _SCENE
+    path.parent.mkdir()
+    runtime = HeadlessRuntime(
+        tmp_path, _SCENE, load_modules=False, load_assets=False,
+        register_builtin_resources=False, manage_bootstrap=False,
+    )
+    try:
+        source = manager.create_scene(key)
+        source.uuid = "bridge-uuid"
+        source.create_entity("Section").create_child("Deck")
+        payload = source.serialize()
+        assert manager.close_scene(key)
+        document = {
+            "scene": {"version": "1.0", "scene": payload},
+            "scenes": {"scenes": [payload, {"uuid": "another-scene", "entities": []}]},
+            "root": payload,
+        }[layout]
+        path.write_text(json.dumps(document), encoding="utf-8")
+
+        def assert_loaded(scene):
+            assert scene.uuid == "bridge-uuid"
+            assert scene.find_entity_by_name("Deck").parent.name == "Section"
+
+        assert_loaded(manager.load_scene(key, str(path)))
+        assert manager.close_scene(key)
+        with ExitStack() as cleanup:
+            preview = _load_scene(SimpleNamespace(scene_manager=manager), tmp_path, _SCENE, None, cleanup)
+            assert_loaded(preview)
+        runtime.initialize()
+        assert_loaded(runtime.scene)
+    finally:
+        runtime.shutdown()
+        manager.close_all_scenes()
+        shutdown_player()
 
 
 def test_preview_window_command_passes_view_settings_without_a_png(monkeypatch, tmp_path):

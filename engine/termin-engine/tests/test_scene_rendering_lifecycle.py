@@ -132,6 +132,34 @@ def test_file_load_rejects_invalid_uuid_before_registering_scene(tmp_path, uuid)
     assert not manager.has_scene(key)
 
 
+@pytest.mark.parametrize("contents", [
+    "",
+    "{",
+    "[]",
+    '{"version": "1.0", "uuid": "orphan-uuid"}',
+    '{"scene": []}',
+    '{"scenes": [null]}',
+    '{"entities": {}}',
+])
+def test_invalid_scene_file_leaves_key_available_and_source_intact(tmp_path, contents):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    path = tmp_path / "Invalid.scene"
+    original = contents.encode("utf-8")
+    path.write_bytes(original)
+    manager = SceneManager()
+    key = SceneKey("Generated", SceneRole.AUTHORING)
+    with pytest.raises(ValueError) as error:
+        manager.load_scene(key, str(path))
+
+    assert str(path) in str(error.value)
+    assert not manager.has_scene(key)
+    assert not manager.save_scene(key, str(path))
+    assert path.read_bytes() == original
+    assert manager.create_scene(key) is not None
+    assert manager.close_scene(key)
+
+
 def test_saving_inactive_scene_reports_write_errors_and_keeps_last_path(tmp_path):
     from termin.engine import SceneKey, SceneManager, SceneRole
 

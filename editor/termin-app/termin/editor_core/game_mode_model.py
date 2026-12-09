@@ -420,16 +420,13 @@ class GameModeModel:
             )
             return False
 
-        import json
         from pathlib import Path
 
         from termin.engine import default_scene_extensions
-        from termin.glb_adapters.scene_animation_repair import (
-            extract_scene_data,
-            repair_glb_animation_player_clip_refs,
-        )
+        from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
         from termin.project.scene_paths import project_scene_identity
         from termin.project_modules.runtime import upgrade_scene_unknown_components
+        from termin.scene.scene_file import read_scene_data
 
         scene_path = Path(project_path) / key.identity
         scene = None
@@ -439,11 +436,8 @@ class GameModeModel:
                 raise ValueError(
                     f"requested identity resolves as '{canonical_identity}'"
                 )
-            with scene_path.open("r", encoding="utf-8") as stream:
-                file_data = json.load(stream)
-            scene_data = extract_scene_data(file_data)
-            if scene_data is not None:
-                repair_glb_animation_player_clip_refs(scene_data)
+            scene_data = read_scene_data(scene_path)
+            repair_glb_animation_player_clip_refs(scene_data)
 
             scene = self._scene_manager.create_scene(
                 key,
@@ -451,9 +445,9 @@ class GameModeModel:
             )
             if scene is None:
                 raise RuntimeError("SceneManager refused runtime scene creation")
+            scene.uuid = scene_data.get("uuid", "")
             scene.source_path = str(scene_path.resolve())
-            if scene_data is not None:
-                scene.load_from_data(scene_data, context=None, update_settings=True)
+            scene.load_from_data(scene_data, context=None, update_settings=True)
             upgrade_scene_unknown_components(scene)
             log.info(f"[GameModeModel] Elevated runtime scene '{key.identity}'")
             return True

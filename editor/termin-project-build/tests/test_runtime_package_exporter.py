@@ -1195,7 +1195,8 @@ def test_export_runtime_package_writes_runtime_contract(tmp_path: Path) -> None:
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_emits_multi_scene_closure(tmp_path: Path) -> None:
+@pytest.mark.parametrize("layout", ["scene", "scenes", "root"])
+def test_export_runtime_package_emits_multi_scene_closure(tmp_path: Path, layout: str) -> None:
     project = tmp_path / "MultiSceneGame"
     main_scene = project / "Scenes" / "Main.scene"
     menu_scene = project / "Scenes" / "Menu.scene"
@@ -1253,6 +1254,15 @@ def test_export_runtime_package_emits_multi_scene_closure(tmp_path: Path) -> Non
         },
     )
 
+    payload = json.loads(main_scene.read_text(encoding="utf-8"))
+    payload["entities"][0]["name"] = "Section"
+    payload["entities"][0]["children"] = [{"name": "Deck"}]
+    _write_json(main_scene, {
+        "scene": {"version": "1.0", "scene": payload},
+        "scenes": {"scenes": [payload]},
+        "root": payload,
+    }[layout])
+
     result = export_runtime_package(
         project_root=project,
         entry_scene=main_scene,
@@ -1281,6 +1291,10 @@ def test_export_runtime_package_emits_multi_scene_closure(tmp_path: Path) -> Non
     ]
     assert set(result.scene_paths) == {"Scenes/Main.scene", "Scenes/Menu.scene"}
     assert all(path.is_file() for path in result.scene_paths.values())
+    packaged_scene = json.loads(result.scene_paths["Scenes/Main.scene"].read_text(encoding="utf-8"))
+    assert packaged_scene["uuid"] == "main-scene"
+    assert packaged_scene["entities"][0]["name"] == "Section"
+    assert packaged_scene["entities"][0]["children"][0]["name"] == "Deck"
     assert (result.package_dir / "meshes/main-mesh.tmesh.json").is_file()
     assert (result.package_dir / "meshes/menu-mesh.tmesh.json").is_file()
     resource_uuids = {resource.get("uuid") for resource in manifest["resources"]}

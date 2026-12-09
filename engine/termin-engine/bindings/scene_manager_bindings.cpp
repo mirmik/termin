@@ -168,44 +168,40 @@ namespace termin {
                     if (self.has_scene(key)) {
                         return nb::none();
                     }
-                    std::string json_str = SceneManager::read_json_file(path);
-                    if (json_str.empty()) {
-                        return nb::none();
-                    }
-                    nb::module_ json_module = nb::module_::import_("json");
-                    nb::object data = json_module.attr("loads")(json_str);
-                    nb::object scene_data = data.attr("get")("scene");
-                    if (scene_data.is_none()) {
-                        nb::object scenes = data.attr("get")("scenes");
-                        if (!scenes.is_none() && nb::len(scenes) > 0) {
-                            scene_data = scenes[nb::int_(0)];
+                    nb::object scene_data;
+                    try {
+                        scene_data = nb::module_::import_("termin.scene.scene_file")
+                                         .attr("read_scene_data")(path);
+                    } catch (const nb::python_error& error) {
+                        tc_log_error("[SceneManager] load_scene: %s", error.what());
+                        if (error.matches(PyExc_OSError)) {
+                            return nb::none();
                         }
+                        throw;
                     }
-                    std::string uuid;
-                    if (nb::isinstance<nb::dict>(scene_data)) {
-                        nb::object value = scene_data.attr("get")("uuid", "");
-                        if (!nb::try_cast(value, uuid) || uuid.find('\0') != std::string::npos) {
-                            tc_log_error("[SceneManager] load_scene: invalid scene UUID in '%s'", path.c_str());
-                            throw nb::value_error("Scene UUID must be a string without NUL characters");
-                        }
-                    }
+                    std::string uuid = nb::cast<std::string>(scene_data.attr("get")("uuid", ""));
                     tc_scene_handle handle = self.create_scene(key, {});
                     if (!tc_scene_handle_valid(handle)) {
                         return nb::none();
                     }
-                    tc_scene_set_uuid(handle, uuid.empty() ? nullptr : uuid.c_str());
-                    nb::object scene = scene_from_handle(handle);
-                    if (!scene_data.is_none()) {
+                    try {
+                        tc_scene_set_uuid(handle, uuid.empty() ? nullptr : uuid.c_str());
+                        nb::object scene = scene_from_handle(handle);
                         scene.attr("load_from_data")(scene_data, nb::none(), true);
+                        self.set_scene_path(key, path);
+                        if (key.role == SceneRole::Authoring)
+                            tc_scene_notify_editor_start(handle);
+                        return scene;
+                    } catch (const std::exception& error) {
+                        tc_log_error("[SceneManager] load_scene: failed to load '%s': %s",
+                                     path.c_str(), error.what());
+                        self.close_scene(key);
+                        throw;
                     }
-                    self.set_scene_path(key, path);
-                    if (key.role == SceneRole::Authoring)
-                        tc_scene_notify_editor_start(handle);
-                    return scene;
                 },
                 nb::arg("key"),
                 nb::arg("path"),
-                "Load scene from file. Returns TcScene or None.")
+                "Load scene from file. Returns TcScene or None; malformed files raise ValueError.")
             .def(
                 "save_scene",
                 [](SceneManager& self, const SceneKey& key, const std::string& path) -> bool {

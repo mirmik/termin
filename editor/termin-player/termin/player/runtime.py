@@ -540,11 +540,10 @@ class PlayerRuntime:
         return self._materialize_runtime_scene(key.identity, bind=False) is not None
 
     def _materialize_runtime_scene(self, identity: str, *, bind: bool):
-        import json
-
         from termin.base import log
         from termin.engine import default_scene_extensions, scene as engine_scene
         from termin.project.scene_paths import project_scene_identity
+        from termin.scene.scene_file import read_scene_data
 
         scene_path = self.project_path / identity
         try:
@@ -562,9 +561,8 @@ class PlayerRuntime:
             log.error(f"[PlayerRuntime] Scene not found: {scene_path}")
             return None
         try:
-            with scene_path.open("r", encoding="utf-8") as stream:
-                data = json.load(stream)
-        except Exception as error:
+            scene_data = read_scene_data(scene_path)
+        except (OSError, ValueError) as error:
             log.error(f"[PlayerRuntime] Failed to read scene {scene_path}: {error}")
             return None
 
@@ -586,15 +584,9 @@ class PlayerRuntime:
                 return None
             bound = True
 
-        scene.source_path = str(scene_path.resolve())
-        scene_data = data.get("scene")
-        if scene_data is None:
-            scenes = data.get("scenes")
-            if isinstance(scenes, list) and scenes:
-                scene_data = scenes[0]
-        if scene_data is None and ("entities" in data or "uuid" in data):
-            scene_data = data
         try:
+            scene.uuid = scene_data.get("uuid", "")
+            scene.source_path = str(scene_path.resolve())
             if scene_data:
                 from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
 

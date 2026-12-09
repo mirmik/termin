@@ -61,7 +61,6 @@ from termin.project_build.runtime_package.pipelines import (
 from termin.project_build.runtime_package.scene_refs import (
     collect_project_material_refs as _collect_project_material_refs,
     collect_runtime_refs as _collect_runtime_refs,
-    read_scene_data as _read_scene_data,
     resolve_entry_scene as _resolve_entry_scene,
 )
 from termin.project_build.runtime_package.shaders import (
@@ -82,6 +81,7 @@ from termin.project_build.runtime_package.standard_resources import (
 )
 from termin.project_build.runtime_package.textures import write_textures as _write_textures
 from termin.project_build.runtime_package.sprites import write_sprite_animation_clips, write_sprites as _write_sprites
+from termin.scene.scene_file import read_scene_data
 from termin.project_build.runtime_package.tiles import write_tile_assets
 from termin.project_build.runtime_package.ui_documents import (
     stage_ui_documents_for_scene_analysis as _stage_ui_documents_for_scene_analysis,
@@ -141,7 +141,7 @@ def export_runtime_package(
     scene_documents: dict[str, dict[str, Any]] = {}
     refs = None
     for identity, source_path in scene_paths.items():
-        scene_data = _read_scene_data(source_path)
+        scene_data = read_scene_data(source_path)
         repair_glb_animation_player_clip_refs(scene_data)
         resolve_named_pipeline_refs(project_root_path, scene_data, diagnostics)
         scene_documents[identity] = scene_data

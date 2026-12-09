@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +14,7 @@ from termin.player.project_runtime_support import (
     register_project_runtime_resources,
     scan_project_assets,
 )
+from termin.scene.scene_file import read_scene_data
 
 _RENDER_SCENE_EXTENSION_KEYS = frozenset({"render_mount", "render_state"})
 _RENDER_ONLY_COMPONENT_TYPES = frozenset(
@@ -269,10 +269,9 @@ class HeadlessRuntime:
             raise HeadlessRuntimeError(f"Scene not found: {scene_path}")
 
         try:
-            with open(scene_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-        except Exception as e:
-            raise HeadlessRuntimeError(f"Failed to read scene {scene_path}: {e}") from e
+            data = read_scene_data(scene_path)
+        except (OSError, ValueError) as error:
+            raise HeadlessRuntimeError(f"Failed to read scene: {error}") from error
 
         scene_data, ignored_extensions, ignored_components = _prepare_headless_scene_data(
             data,
@@ -305,13 +304,14 @@ class HeadlessRuntime:
         if scene is None:
             raise HeadlessRuntimeError(f"Failed to create scene: {identity}")
         bound = False
-        if bind and not self._engine.bind_runtime_scene(scene):
-            self._engine.scene_manager.close_scene(scene)
-            raise HeadlessRuntimeError(
-                f"Failed to bind scene to RuntimeSession: {identity}"
-            )
-        bound = bind
         try:
+            scene.uuid = scene_data.get("uuid", "")
+            if bind:
+                if not self._engine.bind_runtime_scene(scene):
+                    raise HeadlessRuntimeError(
+                        f"Failed to bind scene to RuntimeSession: {identity}"
+                    )
+                bound = True
             scene.source_path = str(scene_path.resolve())
             if scene_data:
                 from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
@@ -351,11 +351,11 @@ class HeadlessRuntime:
 
 
 def _prepare_headless_scene_data(
-    data: object,
+    data: dict,
     *,
     include_render_resources: bool,
 ) -> tuple[dict, tuple[str, ...], tuple[str, ...]]:
-    scene_data = dict(_extract_scene_data(data))
+    scene_data = dict(data)
     ignored_components: list[str] = []
     if not include_render_resources:
         entities = scene_data.get("entities")
@@ -406,22 +406,6 @@ def _filter_headless_entity(entity: object, ignored_components: list[str]) -> ob
             for child in children
         ]
     return filtered
-
-
-def _extract_scene_data(data: object) -> dict:
-    if not isinstance(data, dict):
-        raise HeadlessRuntimeError("Scene file root must be a JSON object")
-
-    scene_data = data.get("scene")
-    if scene_data is None:
-        scenes = data.get("scenes")
-        if isinstance(scenes, list) and len(scenes) > 0:
-            scene_data = scenes[0]
-    if scene_data is None and ("entities" in data or "uuid" in data):
-        scene_data = data
-    if not isinstance(scene_data, dict):
-        raise HeadlessRuntimeError("Scene file has no scene object")
-    return scene_data
 
 
 def _validate_headless_scene_extensions(scene_extensions: Sequence[int]) -> None:

@@ -19,6 +19,7 @@ setup(
     package_dir={"": "python"},
     install_requires=[
         "termin-base",
+        "termin-scene",
         "termin-project",
         "termin-modules",
         "termin-default-assets",
