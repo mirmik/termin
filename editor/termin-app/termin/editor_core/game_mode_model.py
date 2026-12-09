@@ -50,7 +50,6 @@ class GameModeModel:
         engine,
         editor_connector,
         render_scene_session,
-        rendering_controller,
         get_editor_scene_name: Callable[[], str | None],
         get_project_path: Callable[[], str | None] | None = None,
         scene_tree_controller=None,
@@ -61,7 +60,6 @@ class GameModeModel:
         self._scene_manager = engine.scene_manager
         self._editor_connector = editor_connector
         self._render_scene_session = render_scene_session
-        self._rendering_controller = rendering_controller
         self._get_editor_scene_name = get_editor_scene_name
         self._get_project_path = get_project_path or (lambda: None)
         self._scene_tree_controller = scene_tree_controller
@@ -232,7 +230,6 @@ class GameModeModel:
         if self._scene_tree_controller is not None:
             saved_tree_expanded_uuids = self._scene_tree_controller.get_expanded_entity_uuids()
 
-        self._save_editor_viewport_camera_to_scene(editor_scene)
         editor_mode = self._scene_manager.get_mode(editor_scene_key)
         runtime_scene_key = _runtime_key(editor_scene_name)
         runtime_scene = None
@@ -476,20 +473,3 @@ class GameModeModel:
     def _scene_handle_identity(scene) -> tuple[int, int]:
         handle = scene.scene_handle()
         return handle.index, handle.generation
-
-    def _save_editor_viewport_camera_to_scene(self, scene) -> None:
-        if self._rendering_controller is None:
-            return
-        editor_display = self._rendering_controller.editor_display
-        if editor_display is None or not editor_display.viewports:
-            return
-        viewport = editor_display.viewports[0]
-        render_target = viewport.render_target
-        camera_name = None
-        if (
-            render_target is not None
-            and render_target.camera is not None
-            and render_target.camera.entity is not None
-        ):
-            camera_name = render_target.camera.entity.name
-        scene.set_metadata_value("termin.editor.viewport_camera_name", camera_name or "")

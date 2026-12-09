@@ -1,4 +1,5 @@
 from termin.editor_core import scene_file_controller as scene_file_controller_module
+from termin.editor_core.editor_state_io import EditorStateIO
 from termin.editor_core.scene_file_controller import SceneFileController
 from termin.project.settings import ProjectSettingsManager
 from termin.engine import SceneKey, SceneRole
@@ -22,8 +23,8 @@ class _SceneManager:
     def get_scene_path(self, _key: SceneKey) -> str | None:
         return self.scene_path
 
-    def save_scene(self, key: SceneKey, path: str, editor_data) -> None:
-        self.calls.append(("save", key, path, editor_data))
+    def save_scene(self, key: SceneKey, path: str) -> None:
+        self.calls.append(("save", key, path))
         self.scene_path = path
 
     def rekey_scene(self, source: SceneKey, destination: SceneKey) -> bool:
@@ -58,6 +59,7 @@ def _controller(
     scene_manager=None,
     dialog_service=None,
     project_root,
+    state_io=None,
 ) -> SceneFileController:
     monkeypatch.setattr(
         scene_file_controller_module.log,
@@ -71,7 +73,7 @@ def _controller(
         set_editor_scene_name=lambda name: calls.append(("active-identity", name)),
         get_scene=lambda: None,
         get_project_path=lambda: str(project_root),
-        get_editor_state_io=lambda: None,
+        get_editor_state_io=lambda: state_io,
         prepare_scene_for_save=prepare_scene_for_save,
         has_editor_attachment=lambda: False,
         detach_editor_from_scene=lambda **_options: True,
@@ -108,7 +110,7 @@ def test_save_synchronizes_live_render_state_before_scene_serialization(
 
     assert calls[:2] == [
         ("prepare", "scene4.scene"),
-        ("save", SceneKey("scene4.scene", SceneRole.AUTHORING), path, None),
+        ("save", SceneKey("scene4.scene", SceneRole.AUTHORING), path),
     ]
 
 
@@ -166,7 +168,7 @@ def test_save_existing_scene_reports_success_after_persistence(
     controller.save_scene(completions.append)
 
     assert completions == [True]
-    assert ("save", SceneKey("scene4.scene", SceneRole.AUTHORING), path, None) in calls
+    assert ("save", SceneKey("scene4.scene", SceneRole.AUTHORING), path) in calls
 
 
 class _SaveDialog:
@@ -215,7 +217,7 @@ def test_save_as_completes_only_after_dialog_result(monkeypatch, tmp_path) -> No
         SceneKey("saved.scene", SceneRole.AUTHORING),
     ) in calls
     assert ("active-identity", "saved.scene") in calls
-    assert ("save", SceneKey("saved.scene", SceneRole.AUTHORING), path, None) in calls
+    assert ("save", SceneKey("saved.scene", SceneRole.AUTHORING), path) in calls
 
 
 def test_save_as_cancellation_reports_failure(monkeypatch, tmp_path) -> None:
@@ -236,6 +238,25 @@ def test_save_as_cancellation_reports_failure(monkeypatch, tmp_path) -> None:
     dialogs.on_result(None)
     assert completions == [False]
     assert not any(call[0] == "save" for call in calls)
+
+
+def test_failed_save_as_preserves_target_editor_state(monkeypatch, tmp_path) -> None:
+    calls: list[object] = []
+    manager = _SceneManager(calls)
+    monkeypatch.setattr(manager, "save_scene", lambda _key, _path: False)
+    controller = _controller(
+        monkeypatch, calls, lambda _name: True,
+        scene_manager=manager, project_root=tmp_path, state_io=EditorStateIO(None),
+    )
+    target = tmp_path / "Levels" / "Main.scene"
+    state_path = tmp_path / "project_settings" / ".scene_editor_state" / "Levels" / "Main.scene.json"
+    state_path.parent.mkdir(parents=True)
+    state_path.write_text('{"camera": {"radius": 4.0}}', encoding="utf-8")
+
+    assert controller.save_scene_to_file(str(target)) is False
+    assert EditorStateIO.read(state_path) == {"camera": {"radius": 4.0}}
+    assert list(state_path.parent.iterdir()) == [state_path]
+    assert manager.key == SceneKey("scene4.scene", SceneRole.AUTHORING)
 
 
 def test_save_as_rejects_an_open_destination_identity(monkeypatch, tmp_path) -> None:

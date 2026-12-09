@@ -1,54 +1,31 @@
 from __future__ import annotations
 
-import json
-
 from termin.editor_core.editor_state_io import EditorStateIO
 from termin.editor_core.editor_scene_attachment import EditorSceneAttachment
 from termin.editor_core.debug_geometry import legacy_debug_geometry
 
 
-def test_extract_prefers_canonical_camera_over_legacy_scene_metadata(tmp_path) -> None:
+def test_extract_prefers_embedded_camera_over_legacy_scene_metadata() -> None:
     canonical = {"position": [1, 2, 3], "rotation": [0, 0, 0, 1]}
     legacy = {"position": [9, 8, 7], "rotation": [0, 0, 1, 0]}
-    path = tmp_path / "canonical.scene"
-    path.write_text(
-        json.dumps(
-            {
-                "scene": {
-                    "metadata": {
-                        "termin": {"editor": {"entities_data": legacy}}
-                    }
-                },
-                "editor": {"camera": canonical},
-            }
-        ),
-        encoding="utf-8",
-    )
+    scene_data = {"metadata": {"termin": {"editor": {"entities_data": legacy}}}}
+    file_data = {"scene": scene_data, "editor": {"camera": canonical}}
 
-    assert EditorStateIO.extract_from_file(str(path))["camera"] == canonical
+    assert EditorStateIO.take_legacy_state(file_data, scene_data)["camera"] == canonical
+    assert scene_data == {}
 
 
-def test_extract_migrates_legacy_camera_from_scene_metadata(tmp_path) -> None:
+def test_extract_migrates_legacy_camera_from_scene_metadata() -> None:
     legacy = {
         "position": [9, 8, 7],
         "rotation": [0, 0, 1, 0],
         "editor_entities": {"camera": []},
     }
-    path = tmp_path / "legacy.scene"
-    path.write_text(
-        json.dumps(
-            {
-                "scene": {
-                    "metadata": {
-                        "termin": {"editor": {"entities_data": legacy}}
-                    }
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
+    scene_data = {"metadata": {"termin": {"editor": {"entities_data": legacy}}}}
+    file_data = {"scene": scene_data}
 
-    assert EditorStateIO.extract_from_file(str(path))["camera"] == legacy
+    assert EditorStateIO.take_legacy_state(file_data, scene_data)["camera"] == legacy
+    assert scene_data == {}
 
 
 def test_migrate_legacy_colliders_and_navmesh_camera_fields() -> None:
@@ -118,16 +95,18 @@ def test_attachment_takes_and_clears_legacy_scene_camera() -> None:
 
     class Scene:
         def __init__(self) -> None:
-            self.cleared = []
+            self.metadata = {
+                "termin": {"editor": {"entities_data": legacy, "viewport_camera_name": "camera"}},
+                "label": "Authored scene",
+            }
 
-        def get_metadata_value(self, path: str):
-            assert path == "termin.editor.entities_data"
-            return legacy
+        def get_metadata(self):
+            return self.metadata
 
-        def clear_metadata_value(self, path: str) -> None:
-            self.cleared.append(path)
+        def set_metadata(self, metadata: dict) -> None:
+            self.metadata = metadata
 
     scene = Scene()
 
     assert EditorSceneAttachment._take_legacy_camera_data(scene) == legacy
-    assert scene.cleared == ["termin.editor.entities_data"]
+    assert scene.metadata == {"label": "Authored scene"}

@@ -1700,7 +1700,6 @@ def _compose_native_editor(
                 editor_scene_session,
             ),
             render_scene_session=render_scene_session,
-            rendering_controller=display_workspace,
             get_editor_scene_name=active_scene_name,
             get_project_path=lambda: (
                 None

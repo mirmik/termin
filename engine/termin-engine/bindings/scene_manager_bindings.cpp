@@ -208,8 +208,7 @@ namespace termin {
                 "Load scene from file. Returns TcScene or None.")
             .def(
                 "save_scene",
-                [](SceneManager& self, const SceneKey& key, const std::string& path, nb::object editor_data)
-                    -> bool {
+                [](SceneManager& self, const SceneKey& key, const std::string& path) -> bool {
                     tc_scene_handle h = self.get_scene(key);
                     if (!tc_scene_handle_valid(h)) {
                         return false;
@@ -219,9 +218,6 @@ namespace termin {
                     nb::dict data;
                     data["version"] = "1.0";
                     data["scene"] = scene_data;
-                    if (!editor_data.is_none()) {
-                        data["editor"] = editor_data;
-                    }
                     nb::module_ json_module = nb::module_::import_("json");
                     nb::object json_str =
                         json_module.attr("dumps")(data, nb::arg("indent") = 2, nb::arg("ensure_ascii") = false);
@@ -232,8 +228,7 @@ namespace termin {
                 },
                 nb::arg("key"),
                 nb::arg("path"),
-                nb::arg("editor_data") = nb::none(),
-                "Save scene to file. Returns true on success.")
+                "Save scene content to file. Returns true on success.")
             .def(
                 "register_scene",
                 [](SceneManager& self, const SceneKey& key, tc_scene_handle h) { return self.register_scene(key, h); },
