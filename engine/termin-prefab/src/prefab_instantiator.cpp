@@ -210,6 +210,12 @@ namespace termin::prefab {
             }
 
             std::string placement_uuid;
+            if (options.placement_namespace &&
+                (!options.placement_key || options.placement_namespace->empty() ||
+                 options.placement_namespace->find('\0') != std::string::npos)) {
+                return failure(PrefabInstantiateError::InvalidPlacementKey,
+                               "placement_namespace requires placement_key and must be non-empty with no NUL bytes");
+            }
             if (options.placement_key) {
                 const std::string& key = *options.placement_key;
                 if (key.empty() || key.find('\0') != std::string::npos) {
@@ -221,15 +227,23 @@ namespace termin::prefab {
                                    "placement_key requires a canonical prefab document");
                 }
                 const char* scene_uuid = tc_scene_get_uuid(target_scene);
-                if (scene_uuid == nullptr || scene_uuid[0] == '\0') {
-                    return failure(PrefabInstantiateError::InvalidTargetScene,
-                                   "placement_key '" + key + "' requires a target scene UUID");
+                if (options.placement_namespace) {
+                    placement_uuid =
+                        stable_uuid({"termin.prefab.placement-namespace.v1", *options.placement_namespace, key});
+                } else {
+                    if (scene_uuid == nullptr || scene_uuid[0] == '\0') {
+                        return failure(PrefabInstantiateError::InvalidTargetScene,
+                                       "placement_key '" + key + "' requires a target scene UUID");
+                    }
+                    placement_uuid = stable_uuid({"termin.prefab.placement.v1", scene_uuid, key});
                 }
-                placement_uuid = stable_uuid({"termin.prefab.placement.v1", scene_uuid, key});
                 if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(target_pool, placement_uuid.c_str()))) {
+                    const std::string scope = options.placement_namespace
+                                                  ? "namespace '" + *options.placement_namespace + "'"
+                                                  : "scene '" + std::string(scene_uuid) + "'";
                     return failure(PrefabInstantiateError::PlacementConflict,
                                    "placement_key '" + key + "' already occupies UUID '" + placement_uuid +
-                                       "' in scene '" + scene_uuid + "'");
+                                       "' in " + scope);
                 }
             }
 

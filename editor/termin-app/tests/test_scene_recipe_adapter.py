@@ -1,9 +1,11 @@
 """Exercise the extracted service against real native scenes and prefab instances."""
 import copy
+import json
 import uuid
 
 import pytest
 from termin.bootstrap import bootstrap_player, shutdown_player
+from termin.engine import SceneKey, SceneManager, SceneRole
 from termin.scene import TcScene, PythonComponent, publish_python_component
 from termin.inspect import InspectField
 from termin.prefab.asset import PrefabAsset
@@ -62,6 +64,107 @@ class RecipeReferenceProbe(PythonComponent):
     def __init__(self):
         super().__init__()
         self.target = None
+
+
+@pytest.mark.parametrize("scene_uuid", ["persistent-bridge", ""])
+def test_clean_recipe_builds_keep_prefab_entity_uuids_and_mapping(recipe_assets, tmp_path, scene_uuid):
+    base = tmp_path / "Bridge.scene"
+    base.write_text(json.dumps({"scene": {
+        "uuid": scene_uuid,
+        "entities": [{"uuid": "untouched", "name": "Base"}],
+    }}), encoding="utf-8")
+    prefab_id = recipe_assets.ids[0]
+    source = recipe_assets.get_asset_by_uuid(prefab_id).root_data
+    recipe = dict(
+        version=1,
+        namespace="ba5bd7be-daba-4ae1-89e8-9321ee1a2530",
+        objects=[dict(id="east", prefab=prefab_id), dict(id="west", prefab=prefab_id)],
+    )
+    manager = SceneManager()
+    key = SceneKey("Bridge", SceneRole.AUTHORING)
+
+    def build():
+        scene = manager.load_scene(key, str(base))
+        stack = UndoStack()
+        try:
+            service = make_service(scene, stack, recipe_assets)
+            report = service.run("sync", recipe)
+            assert report["applied"] and not service.run("plan", recipe)["actions"]
+            assert scene.uuid == scene_uuid
+            identities = {}
+            for name, entry in report["ledger"]["objects"].items():
+                wrapper = scene.get_entity(entry["uuid"])
+                content, = wrapper.children()
+                child, = content.children()
+                assert content.uuid == entry["content_uuid"]
+                state = content.get_component(PrefabInstanceState)
+                assert state.mapping_valid
+                assert state.entity_for_source(source["uuid"]) == content
+                assert state.entity_for_source(source["children"][0]["uuid"]) == child
+                identities[name] = (wrapper.uuid, content.uuid, child.uuid)
+            return identities
+        finally:
+            stack.clear()
+            manager.close_scene(key)
+
+    original = build()
+    assert build() == original
+    assert len({entity_uuid for placement in original.values() for entity_uuid in placement}) == 6
+
+    scene = manager.load_scene(key, str(base))
+    stack = UndoStack()
+    try:
+        from termin.scene import Entity
+
+        occupied = original["west"][1]
+        scene.add(Entity(name="Already present", uuid=occupied))
+        service = make_service(scene, stack, recipe_assets)
+        with pytest.raises(RuntimeError, match="already occupies UUID"):
+            service.run("sync", recipe)
+        assert {entity.uuid for entity in scene.get_all_entities()} == {"untouched", occupied}
+        assert not scene.has_metadata_value(model.STATE_KEY)
+    finally:
+        stack.clear()
+        manager.close_scene(key)
+
+
+def test_recipe_sync_preserves_saved_unkeyed_prefab_uuids(recipe_assets, tmp_path, monkeypatch):
+    recipe = dict(
+        version=1,
+        namespace="ba5bd7be-daba-4ae1-89e8-9321ee1a2530",
+        objects=[dict(id="east", prefab=recipe_assets.ids[0])],
+    )
+    manager = SceneManager()
+    key = SceneKey("Bridge", SceneRole.AUTHORING)
+    scene = manager.create_scene(key)
+    scene.uuid = "persistent-bridge"
+    stack = UndoStack()
+    path = tmp_path / "Bridge.scene"
+
+    def insert_unkeyed(command, parent, spec):
+        return command.assets[spec["prefab"]].instantiate(scene=command.scene, parent=parent.transform)
+
+    try:
+        with monkeypatch.context() as legacy:
+            legacy.setattr(recipe_editor.RecipeCommand, "insert", insert_unkeyed)
+            report = make_service(scene, stack, recipe_assets).run("sync", recipe)
+        content_uuid = report["ledger"]["objects"]["east"]["content_uuid"]
+        child_uuid = scene.get_entity(content_uuid).children()[0].uuid
+        assert manager.save_scene(key, str(path))
+        stack.clear()
+        assert manager.close_scene(key)
+        scene = manager.load_scene(key, str(path))
+
+        recipe["objects"][0]["position"] = [5, 0, 0]
+        service = make_service(scene, stack, recipe_assets)
+        report = service.run("sync", recipe)
+        assert report["applied"] and not service.run("plan", recipe)["actions"]
+        assert report["ledger"]["objects"]["east"]["content_uuid"] == content_uuid
+        assert scene.get_entity(content_uuid).children()[0].uuid == child_uuid
+    finally:
+        stack.clear()
+        manager.close_all_scenes()
+
 
 def test_recipe_lifecycle(recipe_assets):
     publish_python_component(RecipeReferenceProbe, owner="recipe-sync-verification")

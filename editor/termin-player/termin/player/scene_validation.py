@@ -13,7 +13,7 @@ from typing import Any
 from termin.base import log
 from termin.player.project_authoring import open_authoring_project
 from termin.scene import ComponentRegistry
-from termin.scene.scene_file import matches_scene_resource_reference, read_scene_data
+from termin.scene.scene_file import DuplicateEntityUuidError, matches_scene_resource_reference, read_scene_data
 
 
 def _project_file(project: Path | None, scene: Path) -> Path:
@@ -118,6 +118,14 @@ def _run_validation(scene: Path, project: Path | None) -> tuple[Path, list[dict[
         if scene.suffix.lower() != ".scene":
             raise ValueError("expected a .scene file")
         scene_data = read_scene_data(scene)
+    except DuplicateEntityUuidError as error:
+        diagnostic = _fatal_diagnostic("duplicate_entity_uuid", scene, error)
+        diagnostic.update(
+            entity_uuid=error.uuid,
+            entity_path=error.entity_path,
+            first_entity_path=error.first_path,
+        )
+        return scene, [diagnostic], 1
     except (OSError, ValueError) as error:
         return scene, [_fatal_diagnostic("invalid_scene", scene, error)], 1
 

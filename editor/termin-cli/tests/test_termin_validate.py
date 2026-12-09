@@ -6,6 +6,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+import pytest
+
 
 _REPO = Path(__file__).resolve().parents[3]
 _SOURCE_PROJECT = _REPO / "test-projects" / "kinematic-point-tracking"
@@ -31,6 +33,27 @@ def _validate(cwd: Path, *args: str | Path):
 
 def _mesh_ref(uuid: str) -> dict:
     return {"type": "uuid", "kind": "tc_mesh", "uuid": uuid}
+
+
+@pytest.mark.parametrize("layout", ["scene", "scenes[0]", "root"])
+def test_installed_validate_reports_duplicate_entity_uuid_with_both_paths(tmp_path, layout):
+    (tmp_path / "Bridge.terminproj").write_text('{"name":"Bridge","version":1}', encoding="utf-8")
+    path = tmp_path / "Bridge.scene"
+    graph = {"entities": [
+        {"uuid": "shared", "name": "Section"},
+        {"uuid": "other", "name": "Section", "children": [{"uuid": "shared", "name": "Deck"}]},
+    ]}
+    documents = {"scene": {"scene": graph}, "scenes[0]": {"scenes": [graph]}, "root": graph}
+    path.write_text(json.dumps(documents[layout]), encoding="utf-8")
+
+    completed, report = _validate(tmp_path, path)
+    assert completed.returncode == 1, completed.stderr
+    assert report["ok"] is False
+    diagnostic, = report["diagnostics"]
+    assert diagnostic["code"] == "duplicate_entity_uuid"
+    assert diagnostic["entity_uuid"] == "shared"
+    assert diagnostic["first_entity_path"] == f"{layout}.entities[0]"
+    assert diagnostic["entity_path"] == f"{layout}.entities[1].children[0]"
 
 
 def test_installed_validate_reports_all_scene_findings_without_changing_source(tmp_path):

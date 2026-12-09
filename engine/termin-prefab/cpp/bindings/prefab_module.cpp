@@ -668,7 +668,8 @@ NB_MODULE(_prefab_native, m) {
            nb::object parent,
            nb::object name,
            nb::object position,
-           nb::object placement_key) {
+           nb::object placement_key,
+           nb::object placement_namespace) {
             if (scene.is_none()) {
                 throw nb::value_error("prefab target scene is required");
             }
@@ -683,6 +684,9 @@ NB_MODULE(_prefab_native, m) {
             }
             if (!placement_key.is_none()) {
                 options.placement_key = nb::cast<std::string>(placement_key);
+            }
+            if (!placement_namespace.is_none()) {
+                options.placement_namespace = nb::cast<std::string>(placement_namespace);
             }
             if (!position.is_none()) {
                 nb::sequence values = nb::cast<nb::sequence>(position);
@@ -707,7 +711,8 @@ NB_MODULE(_prefab_native, m) {
         nb::arg("name") = nb::none(),
         nb::arg("position") = nb::none(),
         nb::kw_only(),
-        nb::arg("placement_key") = nb::none());
+        nb::arg("placement_key") = nb::none(),
+        nb::arg("placement_namespace") = nb::none());
 
     m.def(
         "instantiate_hierarchy",

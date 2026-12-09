@@ -33,9 +33,11 @@ The package contains:
 
 For scripted generation, pass `placement_key` to `PrefabAsset.instantiate` or
 set `PrefabInstantiateOptions::placement_key` when instantiating a
-`PrefabDocument`. The target scene needs a persistent UUID. Each key is unique
-within that scene across prefab assets and parents. The scene UUID and key
-determine the instance root UUID. Descendant UUIDs also use the prefab asset
+`PrefabDocument`. By default the target scene's persistent UUID scopes the key.
+Callers with a persistent namespace can supply `placement_namespace` together
+with the key, including for a scene without a UUID. The selected scope and key
+determine the instance root UUID. Each key must be unique within its scope
+across prefab assets and parents in the same scene. Descendant UUIDs also use the prefab asset
 and source entity UUIDs. Renaming, moving, and reordering placement calls
 preserve these identities. The same mapping resolves internal references when
 the instance is created and after the scene is reloaded. Omitting the key

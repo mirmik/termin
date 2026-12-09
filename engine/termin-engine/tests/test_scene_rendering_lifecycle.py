@@ -134,6 +134,39 @@ def test_file_load_rejects_invalid_uuid_before_registering_scene(tmp_path, uuid)
     assert not manager.has_scene(key)
 
 
+@pytest.mark.parametrize("layout", ["scene", "scenes[0]", "root"])
+def test_file_load_rejects_duplicate_entity_uuid_before_registering_scene(tmp_path, layout):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+    from termin.scene.scene_file import DuplicateEntityUuidError
+
+    child = {"uuid": "same-id", "name": "Deck"}
+    graph = {"entities": [
+        {"uuid": "same-id", "name": "Section"},
+        {"uuid": "other-id", "name": "Section", "children": [child]},
+    ]}
+    documents = {"scene": {"scene": graph}, "scenes[0]": {"scenes": [graph]}, "root": graph}
+    path = tmp_path / "Bridge.scene"
+    path.write_text(json.dumps(documents[layout]), encoding="utf-8")
+    manager = SceneManager()
+    key = SceneKey("Bridge", SceneRole.AUTHORING)
+    try:
+        with pytest.raises(DuplicateEntityUuidError) as rejected:
+            manager.load_scene(key, str(path))
+        assert rejected.value.uuid == "same-id"
+        assert rejected.value.first_path == f"{layout}.entities[0]"
+        assert rejected.value.entity_path == f"{layout}.entities[1].children[0]"
+        assert not manager.has_scene(key)
+
+        child["uuid"] = "deck-id"
+        path.write_text(json.dumps(documents[layout]), encoding="utf-8")
+        scene = manager.load_scene(key, str(path))
+        assert scene.entity_count() == 3
+        assert scene.get_entity("same-id").name == scene.get_entity("other-id").name == "Section"
+        assert scene.get_entity("deck-id").transform.parent.entity.uuid == "other-id"
+    finally:
+        manager.close_all_scenes()
+
+
 @pytest.mark.parametrize("contents", [
     "",
     "{",

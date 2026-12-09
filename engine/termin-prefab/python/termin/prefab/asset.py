@@ -50,8 +50,9 @@ class PrefabAsset(DataAsset[dict]):
         name: str | None = None,
         *,
         placement_key: str | None = None,
+        placement_namespace: str | None = None,
     ) -> "Entity":
-        """Create an instance, optionally with a stable key unique in the target scene."""
+        """Create an instance with an optional stable key in the scene or supplied namespace."""
         self.ensure_loaded()
 
         root_data = self.root_data
@@ -77,6 +78,7 @@ class PrefabAsset(DataAsset[dict]):
                 name,
                 position,
                 placement_key=placement_key,
+                placement_namespace=placement_namespace,
             )
         except Exception as exc:
             log.error(

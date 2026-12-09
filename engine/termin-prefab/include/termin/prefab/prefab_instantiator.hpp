@@ -27,9 +27,9 @@ namespace termin::prefab {
         std::string root_name;
         bool has_position = false;
         double position[3] = {0.0, 0.0, 0.0};
-        // With a canonical document and a persistent target scene UUID, assign
-        // identities from this key, which must be unique within the scene.
+        // Assign identities from this key, scoped by the scene UUID or an explicit namespace.
         std::optional<std::string> placement_key;
+        std::optional<std::string> placement_namespace;
     };
 
     struct PrefabInstantiateResult {

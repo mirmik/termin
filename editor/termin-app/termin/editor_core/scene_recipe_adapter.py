@@ -189,8 +189,14 @@ class RecipeCommand(UndoCommand):
         self.commands.append(command)
 
     def insert(self, parent, spec):
-        content = self.assets[spec["prefab"]].instantiate(
-            scene=self.scene, parent=parent.transform
+        prefab_id = spec["prefab"]
+        # The wrapper UUID already encodes the recipe namespace and placement ID.
+        # Include the prefab so replacement can stage the new content alongside the old.
+        content = self.assets[prefab_id].instantiate(
+            scene=self.scene,
+            parent=parent.transform,
+            placement_key=f"termin.scene_recipe.v1/{parent.uuid}/{prefab_id}",
+            placement_namespace=None if self.scene.uuid else self.after["namespace"],
         )
         if content is None or not content.valid():
             raise RuntimeError("Prefab instantiation returned no entity")
