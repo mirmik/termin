@@ -56,7 +56,7 @@ def _camera(args) -> PreviewCamera | str:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="termin preview", description="Preview a saved source scene.")
-    parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path")
+    parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path, including external files")
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("-o", "--output", type=Path, help="Destination .png file")

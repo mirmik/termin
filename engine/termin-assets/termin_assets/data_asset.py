@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from abc import abstractmethod
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Generic, TypeVar
 
@@ -11,6 +14,17 @@ from termin.base import log
 from termin_assets.asset import Asset
 
 T = TypeVar("T")
+_implicit_metadata_writes = ContextVar("implicit_asset_metadata_writes", default=True)
+
+
+@contextmanager
+def without_implicit_asset_metadata_writes() -> Iterator[None]:
+    """Allow asset loading to discover metadata without modifying source files."""
+    token = _implicit_metadata_writes.set(False)
+    try:
+        yield
+    finally:
+        _implicit_metadata_writes.reset(token)
 
 
 class DataAsset(Asset, Generic[T]):
@@ -147,7 +161,7 @@ class DataAsset(Asset, Generic[T]):
             return False
 
         if not self._has_uuid_in_spec and self._source_path:
-            self.save_spec_file()
+            self._save_spec_after_load()
         return True
 
     @abstractmethod
@@ -182,6 +196,10 @@ class DataAsset(Asset, Generic[T]):
         """Set parent asset for embedded assets."""
         self._parent_asset = parent
         self._parent_key = key
+
+    def _save_spec_after_load(self) -> None:
+        if _implicit_metadata_writes.get():
+            self.save_spec_file()
 
     def save_spec_file(self) -> bool:
         """Save spec file with UUID and type-specific settings."""

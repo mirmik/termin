@@ -5,6 +5,7 @@ from termin.geombase import SrgbColor
 
 
 _SCENE_COLORS = ("skybox", "color_scene", "color_transparent", "color_world2d")
+_DEBUG_MESH_COLORS = ("color_editor_debug", "color_editor_debug_transparent")
 
 
 def _scene_passes():
@@ -43,6 +44,29 @@ def _output_passes(input_res: str):
     ]
 
 
+def _debug_mesh_passes(input_res: str):
+    from termin.render_passes import ColorPass
+
+    return [
+        ColorPass(
+            input_res=input_res,
+            output_res="color_editor_debug",
+            shadow_res=None,
+            pass_name="EditorDebug",
+            phase_mark="editor_debug",
+            sort_mode="near_to_far",
+        ),
+        ColorPass(
+            input_res="color_editor_debug",
+            output_res="color_editor_debug_transparent",
+            shadow_res=None,
+            pass_name="EditorDebugTransparent",
+            phase_mark="editor_debug_transparent",
+            sort_mode="far_to_near",
+        ),
+    ]
+
+
 def _color_pipeline(name: str, passes, multisampled, resolved, output: str) -> RenderPipeline:
     from termin.render_framework import ResourceSpec
 
@@ -61,13 +85,18 @@ def make_preview_pipeline() -> RenderPipeline:
 
     passes = [
         *_scene_passes(),
-        DebugGeometryPass(input_res="color_world2d", output_res="color_debug_geometry", pass_name="DebugGeometry"),
+        *_debug_mesh_passes("color_world2d"),
+        DebugGeometryPass(
+            input_res="color_editor_debug_transparent",
+            output_res="color_debug_geometry",
+            pass_name="DebugGeometry",
+        ),
         ResolvePass(input_res="color_debug_geometry", output_res="color_resolved", pass_name="Resolve"),
         *_output_passes("color_resolved"),
     ]
     return _color_pipeline(
         "scene preview", passes,
-        (*_SCENE_COLORS, "color_debug_geometry"),
+        (*_SCENE_COLORS, *_DEBUG_MESH_COLORS, "color_debug_geometry"),
         ("color_resolved", "color_bloom", "color_tonemapped"),
         "color_tonemapped",
     )
@@ -147,24 +176,6 @@ def make_editor_pipeline() -> RenderPipeline:
         phase_mark="editor",
     )
 
-    editor_debug_pass = ColorPass(
-        input_res="color_editor",
-        output_res="color_editor_debug",
-        shadow_res=None,
-        pass_name="EditorDebug",
-        phase_mark="editor_debug",
-        sort_mode="near_to_far",
-    )
-
-    editor_debug_transparent_pass = ColorPass(
-        input_res="color_editor_debug",
-        output_res="color_editor_debug_transparent",
-        shadow_res=None,
-        pass_name="EditorDebugTransparent",
-        phase_mark="editor_debug_transparent",
-        sort_mode="far_to_near",
-    )
-
     immediate_depth_pass = ImmediateDepthPass(
         input_res="color_debug_geometry",
         output_res="color_immediate_depth",
@@ -188,8 +199,7 @@ def make_editor_pipeline() -> RenderPipeline:
     passes = [
         *_scene_passes(),
         editor_color_pass,
-        editor_debug_pass,
-        editor_debug_transparent_pass,
+        *_debug_mesh_passes("color_editor"),
         debug_geometry_pass,
         immediate_depth_pass,
         gizmo_pass,
@@ -210,7 +220,7 @@ def make_editor_pipeline() -> RenderPipeline:
     return _color_pipeline(
         "editor", passes, (),
         (
-            *_SCENE_COLORS, "color_editor", "color_editor_debug", "color_editor_debug_transparent",
+            *_SCENE_COLORS, "color_editor", *_DEBUG_MESH_COLORS,
             "color_debug_geometry", "color_immediate_depth", "color", "color_resolved",
             "color_hover_highlight", "color_highlight", "color_bloom", "color_tonemapped", "color+widgets",
         ),

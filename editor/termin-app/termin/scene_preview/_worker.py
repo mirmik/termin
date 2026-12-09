@@ -7,6 +7,7 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
 
 from termin.base import log
 from termin.bootstrap import bootstrap_player, shutdown_player
@@ -24,9 +25,13 @@ from termin.render_components import CameraComponent
 from termin.render_framework._render_framework_native import render_target_new
 from termin.scene import SceneMode
 from termin.scene.scene_file import read_scene_data
+from termin_assets.data_asset import without_implicit_asset_metadata_writes
 
 from . import PreviewCamera
 from ._camera import apply_camera, fit_camera
+
+if TYPE_CHECKING:
+    from termin_assets import PreLoadResult
 
 
 _LOG_PREFIX = "[ScenePreview]"
@@ -58,6 +63,24 @@ def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup:
 
 def _require_close_scene(scene_manager, key) -> None:
     _require(scene_manager.close_scene(key), f"could not close preview scene {key.identity}")
+
+
+def _preload_trial_navmeshes(scene_path: Path) -> tuple[PreLoadResult, ...]:
+    from termin.default_assets.navmesh.asset_plugin import NavMeshImportPlugin
+
+    directory = scene_path.parent
+    paths = (*directory.glob("*.navmesh"), *(directory / "navmeshes").rglob("*.navmesh"))
+    plugin = NavMeshImportPlugin()
+    assets_by_uuid: dict[str, PreLoadResult] = {}
+    for path in sorted({path.resolve() for path in paths if path.is_file()}):
+        result = plugin.preload(str(path))
+        if result is None or not isinstance(result.uuid, str) or not result.uuid:
+            raise ValueError(f"preview NavMesh requires a UUID in {path}.meta")
+        previous = assets_by_uuid.get(result.uuid)
+        if previous is not None:
+            raise ValueError(f"duplicate preview NavMesh UUID {result.uuid}: {previous.path} and {path}")
+        assets_by_uuid[result.uuid] = result
+    return tuple(assets_by_uuid.values())
 
 
 class _PreviewRenderer:
@@ -186,10 +209,14 @@ def _show_window(graphics, window, renderer: _PreviewRenderer, view: dict, layer
 
 def _run_job(job: dict, workspace: Path) -> dict:
     project = Path(job["project"])
+    scene_identity = job["scene"]
+    scene_path = Path(scene_identity)
+    preferred_assets = _preload_trial_navmeshes(scene_path) if scene_path.is_absolute() else ()
     frames = job["frames"]
     window_view = job.get("window")
     views = frames if window_view is None else [window_view]
     with ExitStack() as cleanup:
+        cleanup.enter_context(without_implicit_asset_metadata_writes())
         cleanup.callback(shutdown_player)
         bootstrap_player()
         # Engine consumers are released before the window and its graphics host.
@@ -217,13 +244,14 @@ def _run_job(job: dict, workspace: Path) -> dict:
 
         resource_manager = cleanup.enter_context(open_source_project_resources(
             project, log_prefix=_LOG_PREFIX, scene_manager=engine.scene_manager,
+            preferred_assets=preferred_assets,
         ))
 
         manager.set_pipeline_factory(
             lambda name: resource_manager.get_pipeline_by_uuid(name) or resource_manager.get_pipeline(name)
         )
         cleanup.callback(manager.set_pipeline_factory, None)
-        scene = _load_scene(engine, project, job["scene"], resource_manager, cleanup)
+        scene = _load_scene(engine, project, scene_identity, resource_manager, cleanup)
         renderer = _PreviewRenderer(manager, scene, tuple(views[0]["size"]), cleanup) if views else None
         layers = debug_geometry_types()
         for item in layers:
@@ -235,7 +263,7 @@ def _run_job(job: dict, workspace: Path) -> dict:
             if unknown:
                 raise ValueError(f"unknown debug geometry IDs: {', '.join(sorted(unknown))}")
         if window_view is not None:
-            title = f"Termin Preview — {Path(job['scene']).name}"
+            title = f"Termin Preview — {scene_path.name}"
             window = graphics.create_window(title, *window_view["size"])
             window_cleanup.callback(window.close)
             _show_window(graphics, window, renderer, window_view, layer_ids)

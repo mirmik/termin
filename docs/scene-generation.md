@@ -218,6 +218,8 @@ termin preview Scenes/Bridge.scene --view top --size 960x540 -o /tmp/bridge-top.
 termin preview Scenes/Bridge.scene --eye 4 -7 4 --target 0.7 0 0.45 \
   --debug physics.colliders -o /tmp/bridge-colliders.png
 termin preview Scenes/Bridge.scene --list-debug
+termin preview /tmp/scene-trial/Bridge.scene --project /path/Game.terminproj \
+  --view top --debug navigation.navmesh -o /tmp/bridge-trial.png
 ```
 
 Для `--window` нужна графическая сессия. Окно показывает выбранный ракурс,
@@ -225,7 +227,13 @@ termin preview Scenes/Bridge.scene --list-debug
 вызови `termin.scene_preview.show_preview(project, scene, camera="perspective")`.
 
 Для запуска из другого каталога укажи `--project /path/to/Project.terminproj`
-или абсолютный путь к сцене. Пресеты `perspective`, `top`, `front` и `side`
+или абсолютный путь к сцене. Для пробной сцены вне проекта укажи оба пути.
+Preview возьмёт настройки, модули и ресурсы из выбранного проекта. Пробные
+`.navmesh` вместе с их `.navmesh.meta` положи рядом со сценой или в её
+подкаталог `navmeshes/`. При совпадении UUID preview загрузит пробную сетку.
+Файлы сцен и метаданные ресурсов останутся без изменений.
+
+Пресеты `perspective`, `top`, `front` и `side`
 кадрируют геометрию мешей и спрайтов. Точную позу задают `--eye`, `--target`
 и `--up` в мировых координатах. У ортографической камеры `--ortho-size` задаёт
 половину высоты кадра в мировых единицах. Слои отладочной геометрии включаются

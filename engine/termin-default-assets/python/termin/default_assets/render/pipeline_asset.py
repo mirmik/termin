@@ -382,7 +382,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         finally:
             candidate.pipeline.destroy()
         if not self._has_uuid_in_spec and self._source_path:
-            self.save_spec_file()
+            self._save_spec_after_load()
         return True
 
     def reload(self) -> bool:

@@ -476,7 +476,16 @@ termin preview Scenes/Main.scene --view top --size 960x540 -o /tmp/main-top.png
 termin preview Scenes/Main.scene --eye 4 -7 4 --target 0 0 0 \
   --debug physics.colliders -o /tmp/main-colliders.png
 termin preview Scenes/Main.scene --list-debug
+termin preview /tmp/scene-trial/Main.scene --project /path/Game.terminproj \
+  --view top --debug navigation.navmesh -o /tmp/trial.png
 ```
+
+Pass an absolute path for a scene outside the project. Preview uses the
+selected project's settings, modules, and assets. For an external scene,
+`.navmesh` files beside the scene or anywhere under its `navmeshes/` directory
+take precedence over project NavMesh assets with the same UUID. Each trial
+NavMesh needs a `.navmesh.meta` sidecar with its UUID. Preview leaves scene
+files and asset metadata untouched.
 
 Use `termin preview --help` for lens settings and debug layer controls.
 The window mode requires a desktop session and exits when the window closes.

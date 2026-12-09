@@ -366,7 +366,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         # Save spec if new child assets were created
         if spec_changed and self._source_path:
             with self._load_stage("save-spec"):
-                self.save_spec_file()
+                self._save_spec_after_load()
 
     def _populate_child_assets(self) -> None:
         """Fill all child assets with extracted data from loaded GLB."""

@@ -208,3 +208,123 @@ def test_preview_command_frames_geometry_and_lists_debug_layers(preview_project,
     assert result.returncode != 0
     assert "unknown debug geometry IDs: unknown.layer" in result.stderr
     assert not failed_output.exists()
+
+
+def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_project, tmp_path):
+    project_file = preview_project / "Preview.terminproj"
+    working_scene = preview_project / _SCENE
+    trial_scene = tmp_path / "trial output" / working_scene.name
+    trial_scene.parent.mkdir()
+    working_mesh = working_scene.parent / "navmeshes" / "Bridge" / "Floor.navmesh"
+    trial_mesh = trial_scene.parent / "navmeshes" / "Bridge" / "Floor.navmesh"
+    navmesh_uuid = "75293970-9ea1-46c0-a57f-74c864193c93"
+
+    package = preview_project / "preview_probe"
+    package.mkdir()
+    (preview_project / "preview_probe.pymodule").write_text(
+        "name: preview_probe\ntype: python\nroot: .\npackages: [preview_probe]\n",
+        encoding="utf-8",
+    )
+    (package / "__init__.py").write_text(
+        "import sys\n"
+        "from termin.scene import PythonComponent\n"
+        "\n"
+        "class PreviewProbe(PythonComponent):\n"
+        "    def on_added(self):\n"
+        "        print('PreviewProbe attached to ' + self.entity.name, file=sys.stderr)\n",
+        encoding="utf-8",
+    )
+    material_uuid = "preview-project-deck-material"
+    material = preview_project / "Deck.material"
+    material.write_text(json.dumps({
+        "uuid": material_uuid,
+        "shader": "CookTorrancePBRSubsurface",
+        "uniforms": {"u_color": [0.8, 0.1, 0.02, 1]},
+    }), encoding="utf-8")
+    scene_doc = json.loads(working_scene.read_text(encoding="utf-8").replace(
+        "00000000-0001-0000-0001-000000000003", material_uuid,
+    ))
+    deck = next(entity for entity in scene_doc["scene"]["entities"] if entity["name"] == "Deck")
+    deck["components"].extend([
+        {"type": "PreviewProbe", "data": {}},
+        {"type": "NavMeshKeeperComponent", "data": {
+            "navmesh": {"type": "uuid", "uuid": navmesh_uuid, "name": "Floor"},
+        }},
+    ])
+    for path in (working_scene, trial_scene):
+        path.write_text(json.dumps(scene_doc), encoding="utf-8")
+
+    bake = """
+import sys
+import numpy as np
+from termin.navmesh import RecastNavMeshBuilderComponent
+
+builder = RecastNavMeshBuilderComponent()
+builder.cell_size = 0.2
+builder.agent_radius = 0.1
+builder.min_region_area = 0
+builder.merge_region_area = 0
+builder.build_detail_mesh = True
+triangles = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int32)
+for path, extent in zip(sys.argv[2:], (1.7, 3.2)):
+    vertices = np.array([
+        [-extent, 0.5, -extent], [extent, 0.5, -extent],
+        [extent, 0.5, extent], [-extent, 0.5, extent],
+    ], dtype=np.float32)
+    assert builder.bake_detour_asset(path, sys.argv[1], vertices, triangles) == sys.argv[1]
+"""
+    generated = subprocess.run(
+        [sys.executable, "-I", "-c", bake, navmesh_uuid, str(working_mesh), str(trial_mesh)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert generated.returncode == 0, generated.stderr
+
+    source_paths = [
+        working_scene, trial_scene, material,
+        working_mesh, working_mesh.with_suffix(".navmesh.meta"),
+        trial_mesh, trial_mesh.with_suffix(".navmesh.meta"),
+    ]
+    sources = {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in source_paths}
+    cli = resolve_sdk_tool("termin", Path(__file__))
+    assert cli is not None
+    command = [str(cli), "preview"]
+    project_args = ["--project", str(project_file)]
+    listed = subprocess.run(
+        [*command, str(trial_scene), *project_args, "--list-debug"], cwd=tmp_path,
+        capture_output=True, text=True, timeout=45, check=False,
+    )
+    assert listed.returncode == 0, listed.stderr
+    assert "navigation.navmesh\tNavMesh" in listed.stdout.splitlines()
+
+    def render(scene, filename, debug):
+        output = tmp_path / filename
+        result = subprocess.run(
+            [*command, str(scene), *project_args, "--eye", "0", "0", "12",
+             "--target", "0", "0", "0", "--up", "0", "1", "0", "--projection", "orthographic",
+             "--ortho-size", "4", "--size", "320x240", "--debug", f"navigation.navmesh={debug}",
+             "-o", str(output)],
+            cwd=tmp_path, capture_output=True, text=True, timeout=45, check=False,
+        )
+        assert result.returncode == 0, result.stderr
+        assert Path(result.stdout.strip()) == output
+        assert "PreviewProbe attached to Deck" in result.stderr
+        assert f"type=MaterialAsset name='Deck' uuid='{material_uuid}' status=ok" in result.stderr
+        assert "Shader not found" not in result.stderr
+        if debug == "on":
+            expected_mesh = trial_mesh if scene == trial_scene else working_mesh
+            assert any(
+                "type=NavMeshAsset" in line and "status=ok" in line and f"path='{expected_mesh}'" in line
+                for line in result.stderr.splitlines()
+            )
+        return decode_rgba8_file(output).to_numpy()
+
+    working = render(_SCENE, "working.png", "on")
+    trial = render(trial_scene, "trial.png", "on")
+    clean = render(trial_scene, "trial-clean.png", "off")
+    assert clean.shape == (240, 320, 4)
+    red, green, _ = map(int, clean[120, 160, :3])
+    assert red > green + 20
+    working_area = np.count_nonzero(np.any(working != clean, axis=2))
+    trial_area = np.count_nonzero(np.any(trial != clean, axis=2))
+    assert 0 < working_area < trial_area
+    assert {path: (path.read_bytes(), path.stat().st_mtime_ns) for path in source_paths} == sources

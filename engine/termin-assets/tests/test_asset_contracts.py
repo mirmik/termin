@@ -27,6 +27,7 @@ from termin_assets import (
 )
 import termin_assets.plugin_discovery as plugin_discovery
 from termin_assets import asset as asset_module
+from termin_assets.data_asset import without_implicit_asset_metadata_writes
 from termin.base import request_resource_load
 
 
@@ -74,6 +75,20 @@ def test_data_asset_reload_preserves_live_data_when_new_content_is_rejected(tmp_
     assert asset.cached_data == "live-data"
     assert asset.is_loaded
     assert asset.version == 0
+
+
+def test_data_asset_can_load_without_persisting_implicit_metadata(tmp_path: Path) -> None:
+    source = tmp_path / "probe.memory"
+    source.write_text("payload", encoding="utf-8")
+    asset = MemoryAsset(source_path=source, uuid="probe-uuid")
+
+    with without_implicit_asset_metadata_writes():
+        assert asset.ensure_loaded()
+        assert asset.data == "payload"
+        assert not source.with_suffix(".memory.meta").exists()
+
+    assert asset.reload()
+    assert read_spec_file(str(source)) == {"uuid": "probe-uuid"}
 
 
 def test_asset_runtime_load_logs_begin_and_end_with_identity(

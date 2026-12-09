@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Set
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from termin_assets import AssetTypeRegistry
+    from termin_assets import AssetTypeRegistry, PreLoadResult
     from termin.project_modules.runtime import ProjectModulesRuntime
 
 from termin.default_assets.resource_manager import DefaultResourceManager
@@ -150,8 +150,9 @@ def open_source_project_resources(
     *,
     log_prefix: str,
     scene_manager,
+    preferred_assets: tuple[PreLoadResult, ...] = (),
 ) -> Iterator[DefaultResourceManager]:
-    """Load source-project modules and assets for a bootstrapped host."""
+    """Load source-project modules and assets, giving explicit files UUID precedence."""
     from termin.stdlib import stdlib_root
 
     def close_modules(runtime: ProjectModulesRuntime) -> None:
@@ -167,10 +168,17 @@ def open_source_project_resources(
             project_root, log_prefix=log_prefix, scene_manager=scene_manager,
         )
         cleanup.callback(close_modules, runtime)
-        scan_project_assets(project_root, log_prefix=log_prefix)
+        resource_manager = DefaultResourceManager.instance()
+        preferred_keys: set[tuple[str, str]] = set()
+        for result in preferred_assets:
+            registration = resource_manager.register_file(result)
+            if registration is None:
+                raise ProjectRuntimeSupportError(f"could not register preferred source asset: {result.path}")
+            preferred_keys.add((registration.type_id, registration.uuid))
+        scan_project_assets(project_root, log_prefix=log_prefix, excluded_asset_keys=preferred_keys)
         if not (project_root / "stdlib").is_dir():
-            scan_project_assets(stdlib_root(), log_prefix=log_prefix)
-        yield DefaultResourceManager.instance()
+            scan_project_assets(stdlib_root(), log_prefix=log_prefix, excluded_asset_keys=preferred_keys)
+        yield resource_manager
 
 
 def create_build_import_registry() -> "AssetTypeRegistry":
@@ -194,6 +202,7 @@ def scan_project_assets(
     *,
     log_prefix: str,
     include_render_resources: bool = True,
+    excluded_asset_keys: Set[tuple[str, str]] = frozenset(),
 ) -> int:
     """Scan project directory for source assets and register them."""
     from termin.base import log
@@ -241,10 +250,13 @@ def scan_project_assets(
     for _priority, path, preloader in pending:
         try:
             result = preloader.preload(path)
-            if result is not None:
-                log.info(f"{log_prefix} Loading {result.resource_type}: {os.path.basename(path)}")
-                rm.register_file(result)
-                loaded_count += 1
+            if result is None:
+                continue
+            if result.uuid and (result.resource_type, result.uuid) in excluded_asset_keys:
+                continue
+            log.info(f"{log_prefix} Loading {result.resource_type}: {os.path.basename(path)}")
+            rm.register_file(result)
+            loaded_count += 1
         except Exception as e:
             log.error(f"{log_prefix} Failed to load {path}: {e}")
 

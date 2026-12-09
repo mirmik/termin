@@ -155,8 +155,14 @@ def _run_preview(
     if project_file is None:
         raise ValueError(f"could not select a .terminproj file in {project}")
     project_root = Path(project_file).parent.resolve()
-    identity = project_scene_identity(project_root, Path(scene).expanduser())
-    scene_path = project_root / identity
+    requested_path = Path(scene).expanduser()
+    scene_path = (project_root / requested_path).resolve()
+    if requested_path.is_absolute() and not scene_path.is_relative_to(project_root):
+        if scene_path.suffix != ".scene":
+            raise ValueError(f"scene path must have a .scene suffix: {scene_path}")
+        identity = scene_path.as_posix()
+    else:
+        identity = project_scene_identity(project_root, scene_path)
     if not scene_path.is_file():
         raise FileNotFoundError(f"scene does not exist: {scene_path}")
     python = resolve_sdk_tool("termin_python", Path(__file__))
@@ -171,7 +177,7 @@ def _run_preview(
             encoding="utf-8",
         )
         completed = subprocess.run(
-            [str(python), "-I", "-m", "termin.scene_preview._worker", str(request)],
+            [str(python), "-I", "-B", "-m", "termin.scene_preview._worker", str(request)],
             check=False,
         )
         response = workspace / "response.json"
