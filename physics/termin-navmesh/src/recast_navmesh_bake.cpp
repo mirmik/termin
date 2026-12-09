@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstring>
+#include <limits>
 #include <termin/navmesh/navmesh_bake_source.hpp>
 #include <vector>
 
@@ -34,13 +35,27 @@ namespace termin {
                                            const RecastNavMeshBuildDebugHooks* debug_hooks) {
         RecastBuildResult result;
 
-        if (verts == nullptr || nverts == 0 || tris == nullptr || ntris == 0) {
+        if (verts == nullptr || nverts <= 0 || tris == nullptr || ntris <= 0) {
             result.error = "Invalid input: empty geometry";
             return result;
         }
-
-        if (debug_hooks && debug_hooks->build_input_mesh) {
-            debug_hooks->build_input_mesh(verts, nverts, tris, ntris);
+        constexpr int max_count = std::numeric_limits<int>::max() / 3;
+        if (nverts > max_count || ntris > max_count) {
+            result.error = "Invalid input: geometry exceeds Recast index capacity";
+            return result;
+        }
+        for (int vertex = 0; vertex < nverts * 3; ++vertex) {
+            if (!std::isfinite(verts[vertex])) {
+                result.error = "Invalid input: non-finite coordinate at vertex " + std::to_string(vertex / 3);
+                return result;
+            }
+        }
+        for (int index = 0; index < ntris * 3; ++index) {
+            if (tris[index] < 0 || tris[index] >= nverts) {
+                result.error = "Invalid input: triangle " + std::to_string(index / 3) + " references vertex " +
+                               std::to_string(tris[index]) + " out of range";
+                return result;
+            }
         }
 
         BuildContext ctx;
@@ -61,11 +76,34 @@ namespace termin {
 
         cfg.cs = build_config.cell_size;
         cfg.ch = build_config.cell_height;
+        if (!std::isfinite(cfg.cs) || cfg.cs <= 0.0f || !std::isfinite(cfg.ch) || cfg.ch <= 0.0f) {
+            result.error = "Invalid input: raster cell size and height must be finite and positive";
+            return result;
+        }
+        const float walkable_height = std::ceil(build_config.agent_height / cfg.ch);
+        const float walkable_climb = std::floor(build_config.agent_max_climb / cfg.ch);
+        const float walkable_radius = std::ceil(build_config.agent_radius / cfg.cs);
+        const float max_edge = build_config.max_edge_length / cfg.cs;
+        const auto valid_voxel_count = [](double count) {
+            return count >= 0.0 && count <= std::numeric_limits<int>::max();
+        };
+        // Recast stores twice the erosion radius in an unsigned byte.
+        constexpr float max_erosion_radius = std::numeric_limits<unsigned char>::max() / 2;
+        if (!valid_voxel_count(walkable_height) || !valid_voxel_count(walkable_climb) ||
+            !(walkable_radius >= 0.0f && walkable_radius <= max_erosion_radius) || !valid_voxel_count(max_edge) ||
+            !std::isfinite(build_config.agent_max_slope) ||
+            !std::isfinite(build_config.max_simplification_error) ||
+            !std::isfinite(build_config.detail_sample_dist) ||
+            !std::isfinite(build_config.detail_sample_max_error) ||
+            build_config.max_verts_per_poly < 3) {
+            result.error = "Invalid input: invalid agent or mesh build configuration";
+            return result;
+        }
         cfg.walkableSlopeAngle = build_config.agent_max_slope;
-        cfg.walkableHeight = static_cast<int>(std::ceil(build_config.agent_height / cfg.ch));
-        cfg.walkableClimb = static_cast<int>(std::floor(build_config.agent_max_climb / cfg.ch));
-        cfg.walkableRadius = static_cast<int>(std::ceil(build_config.agent_radius / cfg.cs));
-        cfg.maxEdgeLen = static_cast<int>(build_config.max_edge_length / cfg.cs);
+        cfg.walkableHeight = static_cast<int>(walkable_height);
+        cfg.walkableClimb = static_cast<int>(walkable_climb);
+        cfg.walkableRadius = static_cast<int>(walkable_radius);
+        cfg.maxEdgeLen = static_cast<int>(max_edge);
         cfg.maxSimplificationError = build_config.max_simplification_error;
         cfg.minRegionArea = build_config.min_region_area;
         cfg.mergeRegionArea = build_config.merge_region_area;
@@ -75,7 +113,20 @@ namespace termin {
 
         rcVcopy(cfg.bmin, bmin);
         rcVcopy(cfg.bmax, bmax);
+        const float width = (bmax[0] - bmin[0]) / cfg.cs + 0.5f;
+        const float height = (bmax[2] - bmin[2]) / cfg.cs + 0.5f;
+        const float span = (bmax[1] - bmin[1]) / cfg.ch;
+        if (!(width >= 1.0f && height >= 1.0f &&
+              valid_voxel_count(static_cast<double>(width) * height) &&
+              span >= 0.0f && span <= RC_SPAN_MAX_HEIGHT)) {
+            result.error = "Invalid input: raster grid is empty or exceeds Recast capacity";
+            return result;
+        }
         rcCalcGridSize(cfg.bmin, cfg.bmax, cfg.cs, &cfg.width, &cfg.height);
+
+        if (debug_hooks && debug_hooks->build_input_mesh) {
+            debug_hooks->build_input_mesh(verts, nverts, tris, ntris);
+        }
 
         tc_log_info("[NavMesh] Config: cs=%.3f ch=%.3f grid=%dx%d", cfg.cs, cfg.ch, cfg.width, cfg.height);
         tc_log_info("[NavMesh] Agent: height=%d climb=%d radius=%d slope=%.1f",

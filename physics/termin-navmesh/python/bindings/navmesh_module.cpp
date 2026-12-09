@@ -12,7 +12,10 @@
 #include "termin/navmesh/world_navmesh_link_component.hpp"
 #include "termin/navmesh/world_navmesh_seam_component.hpp"
 #include <inspect/tc_inspect_python.hpp>
+#include <limits>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/filesystem.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <termin/bindings/entity_helpers.hpp>
 #include <termin/entity/component.hpp>
@@ -739,6 +742,40 @@ namespace termin {
             .def("build_detour_tile_data",
                  &RecastNavMeshBuilderComponent::build_detour_tile_data,
                  nb::arg("recast_result"))
+            .def(
+                "bake_detour_asset",
+                [](RecastNavMeshBuilderComponent& self, const std::filesystem::path& path, const std::string& uuid) {
+                    return self.bake_detour_asset(path, uuid);
+                },
+                nb::arg("path"),
+                nb::arg("uuid"),
+                "Bake the builder's entity geometry to a .navmesh and .meta. Returns the supplied UUID.")
+            .def(
+                "bake_detour_asset",
+                [](RecastNavMeshBuilderComponent& self,
+                   const std::filesystem::path& path,
+                   const std::string& uuid,
+                   nb::ndarray<float, nb::shape<-1, 3>, nb::c_contig> verts,
+                   nb::ndarray<int, nb::shape<-1, 3>, nb::c_contig> tris,
+                   std::optional<nb::ndarray<unsigned char, nb::shape<-1>, nb::c_contig>> areas) {
+                    constexpr size_t max_count = std::numeric_limits<int>::max() / 3;
+                    if (verts.shape(0) > max_count || tris.shape(0) > max_count) {
+                        throw std::invalid_argument("vertex or triangle count exceeds Recast capacity");
+                    }
+                    if (areas && areas->shape(0) != tris.shape(0)) {
+                        throw std::invalid_argument("triangle_area_ids length must match triangle count");
+                    }
+                    return self.bake_detour_asset(path, uuid,
+                                                  verts.data(), static_cast<int>(verts.shape(0)),
+                                                  tris.data(), static_cast<int>(tris.shape(0)),
+                                                  areas ? areas->data() : nullptr);
+                },
+                nb::arg("path"),
+                nb::arg("uuid"),
+                nb::arg("vertices").noconvert(),
+                nb::arg("triangles").noconvert(),
+                nb::arg("triangle_area_ids").none().noconvert() = nb::none(),
+                "Bake contiguous Recast-space float32 vertices and int32 triangles. Returns the supplied UUID.")
             // Clear debug data
             .def("clear_debug_data", &RecastNavMeshBuilderComponent::clear_debug_data)
             // Free result

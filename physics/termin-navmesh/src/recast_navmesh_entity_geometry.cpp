@@ -125,11 +125,4 @@ namespace termin {
         return result;
     }
 
-    void RecastNavMeshBuilderComponent::build_from_entity() {
-        RecastBuildResult result = build_from_entity_geometry();
-        if (result.success) {
-            save_detour_asset(result);
-        }
-    }
-
 } // namespace termin

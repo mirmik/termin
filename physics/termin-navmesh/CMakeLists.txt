@@ -130,6 +130,7 @@ if(TERMIN_HAS_RECAST)
         src/surface_pathfinding_world.cpp
         src/world_navmesh_seam_component.cpp
         src/recast_navmesh_bake.cpp
+        src/recast_navmesh_asset.cpp
         src/recast_navmesh_entity_geometry.cpp
         src/recast_navmesh_builder_component.cpp
         src/tc_pathfinding_world_ext.cpp

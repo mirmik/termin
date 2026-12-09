@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -13,12 +14,13 @@ from termin.mesh.components import MeshComponent
 from termin.navmesh import (
     DetourQuerySession,
     MeshSource,
+    NavMeshKeeperComponent,
     RecastNavMeshBuilderComponent,
     navmesh_bake_frame_from_transform,
     navmesh_bake_to_world_point,
     navmesh_world_to_bake_point,
 )
-from termin.scene import Entity, TransformKind
+from termin.scene import Entity, TcScene, TransformKind
 from termin.mesh import CubeMesh, TcMesh
 
 
@@ -201,3 +203,32 @@ def test_current_mesh_source_does_not_implicitly_use_child_geometry() -> None:
     result = builder.build_from_entity_geometry()
     assert not result.success
     assert result.error == "no mesh geometry found"
+
+
+def test_entity_bake_and_legacy_action_share_the_asset_format(tmp_path) -> None:
+    scene = TcScene.create("bake-probe")
+    try:
+        root = scene.create_entity("Floor")
+        root.transform.set_local_scale(5.0, 5.0, 0.3)
+        builder = RecastNavMeshBuilderComponent()
+        root.add_component(builder)
+        _configure_builder(builder)
+        _attach_cube_mesh(root, "bake-probe-cube")
+        explicit = tmp_path / "trial" / "Floor-Human.navmesh"
+        resource_uuid = "floor-detour-probe"
+
+        keeper = root.get_component(NavMeshKeeperComponent)
+        assert keeper is not None
+        assert builder.bake_detour_asset(explicit, resource_uuid) == resource_uuid
+        assert keeper.navmesh_uuid == ""
+
+        keeper.navmesh_uuid = resource_uuid
+        scene.source_path = str(tmp_path / "Demo.scene")
+        builder.build_from_entity()
+        implicit = tmp_path / "navmeshes" / "Demo" / explicit.name
+        assert implicit.read_bytes() == explicit.read_bytes()
+        assert implicit.with_suffix(".navmesh.meta").read_bytes() == explicit.with_suffix(".navmesh.meta").read_bytes()
+        assert json.loads(explicit.read_bytes())["source_entity_uuid"] == root.uuid
+        assert keeper.navmesh_uuid == resource_uuid
+    finally:
+        scene.destroy()

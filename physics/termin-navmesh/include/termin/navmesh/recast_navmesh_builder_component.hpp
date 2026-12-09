@@ -3,6 +3,7 @@
 // RecastNavMeshBuilderComponent - C++ component for building NavMesh using Recast.
 // Provides debug data capture and visualization of intermediate stages.
 
+#include <filesystem>
 #include <string>
 #include <termin/entity/component.hpp>
 #include <termin/entity/component_registry.hpp>
@@ -135,6 +136,16 @@ namespace termin {
         // Convert a successful Recast result into a single Detour tile in memory.
         DetourNavMeshTileBuildResult build_detour_tile_data(const RecastBuildResult& result);
 
+        // Bake and publish one Detour tile and its UUID sidecar. Returns the UUID.
+        std::string bake_detour_asset(const std::filesystem::path& path, const std::string& uuid);
+        std::string bake_detour_asset(const std::filesystem::path& path,
+                                      const std::string& uuid,
+                                      const float* verts,
+                                      int nverts,
+                                      const int* tris,
+                                      int ntris,
+                                      const unsigned char* triangle_area_ids = nullptr);
+
         // Free result meshes
         static void free_result(RecastBuildResult& result);
 
@@ -170,7 +181,10 @@ namespace termin {
         void capture_contour_data(rcContourSet* cset);
         void capture_poly_mesh_data(rcPolyMesh* pmesh);
         void capture_detail_mesh_data(rcPolyMeshDetail* dmesh);
-        bool save_detour_asset(const RecastBuildResult& result);
+        void save_detour_asset(const RecastBuildResult& result,
+                               const std::filesystem::path& path,
+                               const std::string& uuid,
+                               const Entity& source);
         RecastBuildResult build_internal(const float* verts,
                                          int nverts,
                                          const int* tris,

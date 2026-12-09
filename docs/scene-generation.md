@@ -400,6 +400,43 @@ sdk/bin/termin_python -m termin.scene_recipe sync recipe.json --session /path/to
 
 ## Что ещё можно генерировать
 
+### Запекание Detour NavMesh
+
+`RecastNavMeshBuilderComponent.bake_detour_asset()` принимает путь к
+`.navmesh` и стабильный UUID. Он записывает Detour-тайл и соседний
+`.navmesh.meta`, затем возвращает UUID. Для геометрии сущности вызови
+`builder.bake_detour_asset(path, uuid)` на прикреплённом компоненте.
+Используются его настройка `mesh_source` и локальная система запекания.
+
+Для входа из массивов передай непрерывные массивы `float32` и `int32`.
+Вершины задаются в координатах Recast с осью Y вверх.
+
+```python
+from pathlib import Path
+
+import numpy as np
+from termin.navmesh import RecastNavMeshBuilderComponent
+
+builder = RecastNavMeshBuilderComponent()
+vertices = np.array([[-2, 0, -2], [2, 0, -2], [2, 0, 2], [-2, 0, 2]], dtype=np.float32)
+triangles = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int32)
+navmesh_uuid = builder.bake_detour_asset(
+    Path("navmeshes/Floor.navmesh"),
+    "75293970-9ea1-46c0-a57f-74c864193c93",
+    vertices,
+    triangles,
+)
+```
+
+Для зон навигации можно передать массив `triangle_area_ids` типа `uint8`
+с одним элементом на треугольник. Сохрани возвращённый UUID в ссылке
+`DetourPathfindingWorldComponent.navmesh` или в
+`NavMeshKeeperComponent.navmesh_uuid`. При открытии проекта стандартный
+сканер регистрирует файл по его sidecar. При ошибке геометрии запекание
+завершается до записи.
+
+### Другие форматы
+
 | Результат | Средства записи и чтения |
 |---|---|
 | Проект со стартовой сценой | `termin init` создаёт проект с камерой, светом, плоскостью и кубом. [Первые шаги](getting-started.md) |
