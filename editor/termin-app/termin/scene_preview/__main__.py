@@ -6,7 +6,7 @@ import argparse
 import sys
 from pathlib import Path
 
-from . import _VIEWS, PreviewCamera, PreviewFrame, ScenePreviewError, list_debug_geometry, render_frames
+from . import _VIEWS, PreviewCamera, PreviewFrame, ScenePreviewError, list_debug_geometry, render_frames, show_preview
 
 
 def _size(value: str) -> tuple[int, int]:
@@ -55,11 +55,12 @@ def _camera(args) -> PreviewCamera | str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(prog="termin preview", description="Render a saved source scene to PNG.")
+    parser = argparse.ArgumentParser(prog="termin preview", description="Preview a saved source scene.")
     parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path")
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("-o", "--output", type=Path, help="Destination .png file")
+    output.add_argument("--window", action="store_true", help="Show the preview in a native window")
     output.add_argument("--list-debug", action="store_true", help="List registered debug geometry layers")
     parser.add_argument("--size", type=_size, default=(1280, 720), metavar="WIDTHxHEIGHT")
     parser.add_argument("--view", choices=_VIEWS, help="Automatically frame the scene (default: perspective)")
@@ -83,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
         if args.list_debug:
             for layer in list_debug_geometry(project, scene):
                 print(f"{layer.stable_id}\t{layer.display_name}")
+        elif args.window:
+            show_preview(project, scene, camera=_camera(args), size=args.size, debug_geometry=dict(args.debug))
         else:
             frame = PreviewFrame(args.output, _camera(args), args.size, dict(args.debug))
             print(render_frames(project, scene, [frame])[0])

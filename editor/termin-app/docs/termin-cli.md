@@ -447,10 +447,11 @@ termin play --headless --frames 1 --no-assets --no-modules
 
 ## Scene Preview
 
-`termin preview` opens a saved source scene in an offscreen render session and
-exports an sRGB PNG. Run it from a project directory or pass `--project`.
+`termin preview` shows a saved source scene in a native window or exports an
+sRGB PNG without a display. Run it from a project directory or pass `--project`.
 
 ```bash
+termin preview Scenes/Main.scene --window --view perspective --debug physics.colliders
 termin preview Scenes/Main.scene --view top --size 960x540 -o /tmp/main-top.png
 termin preview Scenes/Main.scene --eye 4 -7 4 --target 0 0 0 \
   --debug physics.colliders -o /tmp/main-colliders.png
@@ -458,8 +459,10 @@ termin preview Scenes/Main.scene --list-debug
 ```
 
 Use `termin preview --help` for lens settings and debug layer controls.
-Use `termin.scene_preview.render_frames` in bundled SDK Python when several
-frames should share a scene load. [Scene generation guide](https://github.com/mirmik/termin/blob/master/docs/scene-generation.md#визуальная-проверка)
+The window mode requires a desktop session and exits when the window closes.
+From bundled SDK Python, use `termin.scene_preview.show_preview` to open a
+window and `render_frames` to export several frames from one scene load.
+[Scene generation guide](https://github.com/mirmik/termin/blob/master/docs/scene-generation.md#визуальная-проверка)
 
 ## Standard Library
 

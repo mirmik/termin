@@ -132,15 +132,20 @@ finally:
 
 ## Визуальная проверка
 
-Команда SDK `termin preview` рендерит сохранённую сцену в sRGB PNG без дисплея.
-Из каталога проекта можно указать путь к сцене относительно проекта.
+Команда SDK `termin preview` показывает сохранённую сцену в окне или рендерит
+её в sRGB PNG без дисплея. Из каталога проекта можно указать относительный путь к сцене.
 
 ```bash
+termin preview Scenes/Bridge.scene --window --view perspective --debug physics.colliders
 termin preview Scenes/Bridge.scene --view top --size 960x540 -o /tmp/bridge-top.png
 termin preview Scenes/Bridge.scene --eye 4 -7 4 --target 0.7 0 0.45 \
   --debug physics.colliders -o /tmp/bridge-colliders.png
 termin preview Scenes/Bridge.scene --list-debug
 ```
+
+Для `--window` нужна графическая сессия. Окно показывает выбранный ракурс,
+а команда завершается после его закрытия. Для того же режима из Python
+вызови `termin.scene_preview.show_preview(project, scene, camera="perspective")`.
 
 Для запуска из другого каталога укажи `--project /path/to/Project.terminproj`
 или абсолютный путь к сцене. Пресеты `perspective`, `top`, `front` и `side`

@@ -1,4 +1,4 @@
-"""Render saved source scenes with the desktop SDK, without an editor window."""
+"""Preview saved source scenes with the desktop SDK."""
 
 from __future__ import annotations
 
@@ -77,19 +77,7 @@ class PreviewFrame:
         output = Path(self.output).expanduser().resolve()
         if output.suffix.lower() != ".png":
             raise ValueError(f"preview output must be a .png file: {output}")
-        if isinstance(self.camera, PreviewCamera):
-            camera = self.camera._parameters()
-        elif self.camera in _VIEWS:
-            camera = self.camera
-        else:
-            raise ValueError(f"unknown preview view: {self.camera!r}")
-        size = tuple(self.size)
-        if len(size) != 2 or any(type(value) is not int or value <= 0 for value in size):
-            raise ValueError("size must contain two positive integers")
-        debug = dict(self.debug_geometry)
-        if any(not isinstance(key, str) or type(value) is not bool for key, value in debug.items()):
-            raise ValueError("debug_geometry must map stable IDs to booleans")
-        return {"output": str(output), "camera": camera, "size": size, "debug_geometry": debug}
+        return {"output": str(output), **_view_parameters(self.camera, self.size, self.debug_geometry)}
 
 
 @dataclass(frozen=True)
@@ -116,6 +104,19 @@ def render_frames(
     return outputs
 
 
+def show_preview(
+    project: str | Path,
+    scene: str | Path,
+    *,
+    camera: PreviewCamera | str = "perspective",
+    size: tuple[int, int] = (1280, 720),
+    debug_geometry: Mapping[str, bool] | None = None,
+) -> None:
+    """Show a source scene in a native window and wait for it to close."""
+    view = _view_parameters(camera, size, debug_geometry)
+    _run_preview(project, scene, [], window=view)
+
+
 def list_debug_geometry(project: str | Path, scene: str | Path) -> tuple[DebugGeometryLayer, ...]:
     """Discover the debug geometry IDs available for a source scene."""
     result = _run_preview(project, scene, [])
@@ -129,7 +130,27 @@ def _coordinates(values, name: str) -> tuple[float, float, float]:
     return coordinates
 
 
-def _run_preview(project: str | Path, scene: str | Path, frames: list[dict]) -> dict:
+def _view_parameters(
+    camera: PreviewCamera | str,
+    size: tuple[int, int],
+    debug_geometry: Mapping[str, bool] | None,
+) -> dict:
+    if isinstance(camera, PreviewCamera):
+        camera = camera._parameters()
+    elif camera not in _VIEWS:
+        raise ValueError(f"unknown preview view: {camera!r}")
+    size = tuple(size)
+    if len(size) != 2 or any(type(value) is not int or value <= 0 for value in size):
+        raise ValueError("size must contain two positive integers")
+    debug = dict(debug_geometry) if debug_geometry is not None else {}
+    if any(not isinstance(key, str) or type(value) is not bool for key, value in debug.items()):
+        raise ValueError("debug_geometry must map stable IDs to booleans")
+    return {"camera": camera, "size": size, "debug_geometry": debug}
+
+
+def _run_preview(
+    project: str | Path, scene: str | Path, frames: list[dict], *, window: dict | None = None,
+) -> dict:
     project_file = resolve_project_path(str(Path(project).expanduser()))
     if project_file is None:
         raise ValueError(f"could not select a .terminproj file in {project}")
@@ -146,7 +167,7 @@ def _run_preview(project: str | Path, scene: str | Path, frames: list[dict]) -> 
         workspace = Path(directory)
         request = workspace / "request.json"
         request.write_text(
-            json.dumps({"project": str(project_root), "scene": identity, "frames": frames}),
+            json.dumps({"project": str(project_root), "scene": identity, "frames": frames, "window": window}),
             encoding="utf-8",
         )
         completed = subprocess.run(
@@ -163,4 +184,4 @@ def _run_preview(project: str | Path, scene: str | Path, frames: list[dict]) -> 
 
 
 __all__ = ["DebugGeometryLayer", "PreviewCamera", "PreviewFrame", "ScenePreviewError",
-           "list_debug_geometry", "render_frames"]
+           "list_debug_geometry", "render_frames", "show_preview"]

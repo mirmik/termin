@@ -44,7 +44,7 @@ namespace {
                   << "  build <profile>        Run termin_builder build <profile>.\n"
                   << "  run <profile>          Run packaged build output for a profile.\n"
                   << "  play [scene]           Run project scene without building.\n"
-                  << "  preview <scene>        Render a source scene to PNG.\n"
+                  << "  preview <scene>        View a source scene in a window or export a PNG.\n"
                   << "  show <model.glb>       Show a GLB model in an orbit-camera window.\n"
                   << "  modules [args...]      Warm up project modules and dependencies.\n"
                   << "  profiles [args...]     Run termin_builder profiles [args...].\n"

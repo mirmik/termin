@@ -3,16 +3,54 @@ from __future__ import annotations
 import subprocess
 import sys
 from pathlib import Path
+from unittest.mock import Mock, PropertyMock, call
 
 import numpy as np
 import pytest
 
 from termin.image import decode_rgba8_file
 from termin.scene_preview import PreviewCamera, PreviewFrame, render_frames
+from termin.scene_preview.__main__ import main as preview_main
+from termin.scene_preview._worker import _show_window
 from termin.shader_tools import resolve_sdk_tool
 
 
 _SCENE = "Scenes/Bridge.scene"
+
+
+def test_preview_window_command_passes_view_settings_without_a_png(monkeypatch, tmp_path):
+    run_preview = Mock(return_value={})
+    monkeypatch.setattr("termin.scene_preview._run_preview", run_preview)
+
+    assert preview_main([
+        _SCENE, "--project", str(tmp_path), "--window", "--view", "front",
+        "--size", "640x480", "--debug", "physics.colliders",
+    ]) == 0
+    run_preview.assert_called_once_with(tmp_path, Path(_SCENE), [], window={
+        "camera": "front",
+        "size": (640, 480),
+        "debug_geometry": {"physics.colliders": True},
+    })
+
+
+def test_preview_window_presents_cached_frame_and_redraws_after_resize():
+    window = Mock()
+    window.should_close.side_effect = [False, False, False, False, True]
+    type(window).presentable = PropertyMock(side_effect=[True, True, False, True])
+    window.framebuffer_size.side_effect = [(640, 480), (640, 480), (900, 600)]
+    renderer = Mock()
+    renderer.render.side_effect = ["initial texture", "resized texture"]
+    graphics = Mock()
+    view = {"camera": "front"}
+    layers = {"physics.colliders"}
+
+    _show_window(graphics, window, renderer, view, layers)
+
+    assert renderer.render.call_args_list == [call(view, (640, 480), layers), call(view, (900, 600), layers)]
+    assert window.present.call_args_list == [
+        call("initial texture"), call("initial texture"), call("resized texture"),
+    ]
+    assert graphics.wait_events.call_count == 4
 
 
 @pytest.fixture

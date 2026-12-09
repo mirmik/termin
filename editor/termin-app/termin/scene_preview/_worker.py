@@ -1,4 +1,4 @@
-"""Own one private offscreen preview session for a batch of frames."""
+"""Own one private preview session for export or window presentation."""
 
 from __future__ import annotations
 
@@ -116,21 +116,20 @@ class _PreviewRenderer:
         manager.attach_scene_full(scene)
         _require(manager.topology.is_attached(scene), "could not mount preview render scene")
 
-    def render(self, frame: dict, layer_ids: set[str]) -> None:
-        size = tuple(frame["size"])
+    def render(self, view: dict, size: tuple[int, int], layer_ids: set[str]):
         if size != self._size:
             self._display.resize(*size)
             _require(self._display.framebuffer_size() == size, f"could not resize preview to {size}")
             self._size = size
 
-        camera = frame["camera"]
+        camera = view["camera"]
         if isinstance(camera, str):
             camera = fit_camera(self._scene, camera, size[0] / size[1])
         else:
             camera = PreviewCamera(**camera)
         apply_camera(self._camera, camera)
         for stable_id in sorted(layer_ids):
-            enabled = frame["debug_geometry"].get(stable_id, False)
+            enabled = view["debug_geometry"].get(stable_id, False)
             if self._mount.debug_geometry_enabled(stable_id) != enabled:
                 self._mount.set_debug_geometry_enabled(stable_id, enabled)
 
@@ -140,6 +139,10 @@ class _PreviewRenderer:
             self._manager.render_all()
         finally:
             self._context.end_frame()
+        return self._display.color_tex
+
+    def capture(self, frame: dict, layer_ids: set[str]) -> None:
+        self.render(frame, tuple(frame["size"]), layer_ids)
         _save_frame(self._display, self._device, Path(frame["output"]))
 
 
@@ -163,12 +166,42 @@ def _save_frame(display, device, destination: Path) -> None:
         staging.replace(destination)
 
 
+def _create_windowed_graphics(cleanup: ExitStack):
+    from termin.window import WindowedGraphicsSession, quit_sdl
+
+    cleanup.callback(quit_sdl)
+    graphics = WindowedGraphicsSession.create_native()
+    cleanup.callback(graphics.close)
+    return graphics
+
+
+def _show_window(graphics, window, renderer: _PreviewRenderer, view: dict, layer_ids: set[str]) -> None:
+    rendered_size = None
+    color_texture = None
+    while True:
+        window.poll_events()
+        if window.should_close():
+            return
+        if window.presentable:
+            framebuffer_size = window.framebuffer_size()
+            if framebuffer_size != rendered_size:
+                color_texture = renderer.render(view, framebuffer_size, layer_ids)
+                rendered_size = framebuffer_size
+            window.present(color_texture)
+        graphics.wait_events(timeout=0.25)
+
+
 def _run_job(job: dict, workspace: Path) -> dict:
     project = Path(job["project"])
     frames = job["frames"]
+    window_view = job.get("window")
+    views = frames if window_view is None else [window_view]
     with ExitStack() as cleanup:
         cleanup.callback(shutdown_player)
         bootstrap_player()
+        # Engine consumers are released before the window and its graphics host.
+        window_cleanup = cleanup.enter_context(ExitStack())
+        graphics = None
         settings = load_project_runtime_settings(project)
         configure_project_render_phases(settings.render_phase_names)
         engine = EngineCore()
@@ -176,13 +209,16 @@ def _run_job(job: dict, workspace: Path) -> dict:
         engine.scene_manager.configure_entity_classification(settings.layer_names, settings.flag_names)
         manager = engine.rendering_manager
         render_engine = manager.render_engine
-        if frames:
+        if views:
             configure_shader_runtime(
                 artifact_root=workspace / "shader-artifacts",
                 cache_root=workspace / "shader-cache",
                 label="scene preview",
                 render_engine=render_engine,
             )
+            if window_view is not None:
+                graphics = _create_windowed_graphics(window_cleanup)
+                render_engine.set_graphics_host(graphics.graphics)
             render_engine.ensure_tgfx2()
             _require(render_engine.tgfx2_device is not None, "no offscreen render device is available")
 
@@ -200,19 +236,24 @@ def _run_job(job: dict, workspace: Path) -> dict:
         )
         cleanup.callback(manager.set_pipeline_factory, None)
         scene = _load_scene(engine, project, job["scene"], resource_manager, cleanup)
-        renderer = _PreviewRenderer(manager, scene, tuple(frames[0]["size"]), cleanup) if frames else None
+        renderer = _PreviewRenderer(manager, scene, tuple(views[0]["size"]), cleanup) if views else None
         layers = debug_geometry_types()
         for item in layers:
             del item["type_id"]
         layers.sort(key=lambda item: item["stable_id"])
         layer_ids = {item["stable_id"] for item in layers}
-        for frame in frames:
-            unknown = frame["debug_geometry"].keys() - layer_ids
+        for view in views:
+            unknown = view["debug_geometry"].keys() - layer_ids
             if unknown:
                 raise ValueError(f"unknown debug geometry IDs: {', '.join(sorted(unknown))}")
-        if renderer is not None:
+        if window_view is not None:
+            title = f"Termin Preview — {Path(job['scene']).name}"
+            window = graphics.create_window(title, *window_view["size"])
+            window_cleanup.callback(window.close)
+            _show_window(graphics, window, renderer, window_view, layer_ids)
+        elif renderer is not None:
             for frame in frames:
-                renderer.render(frame, layer_ids)
+                renderer.capture(frame, layer_ids)
     return {"debug_geometry": layers}
 
 
