@@ -162,6 +162,59 @@ def test_prefab_asset_instantiates_complete_hierarchy_in_target_scene() -> None:
     )
 
 
+def test_prefab_state_registration_survives_rebootstrap() -> None:
+    script = """
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.inspect._inspect_native import runtime_type_registry_snapshot
+        from termin.prefab import PrefabInstanceState
+        from termin.prefab.asset import PrefabAsset
+        from termin.scene import ComponentRegistry, TcScene
+
+        def prefab_state_record():
+            return next(record for record in runtime_type_registry_snapshot()
+                        if record["name"] == "PrefabInstanceState")
+
+        def instantiate_pair():
+            source = TcScene.create("prefab-source")
+            target = TcScene.create("prefab-target")
+            try:
+                root = source.create_entity("Root")
+                child = root.create_child("Child")
+                asset = PrefabAsset.from_entity(root)
+                for _ in range(2):
+                    instance = asset.instantiate(scene=target)
+                    state = instance.get_component(PrefabInstanceState)
+                    assert state.mapping_valid
+                    assert state.entity_for_source(root.uuid) == instance
+                    assert state.entity_for_source(child.uuid) == instance.find_child("Child")
+                manual = target.create_entity("Manual")
+                manual.add_component(PrefabInstanceState("manual-prefab"))
+                assert manual.get_component(PrefabInstanceState).prefab_asset_uuid == "manual-prefab"
+            finally:
+                target.destroy()
+                source.destroy()
+
+        for _ in range(2):
+            bootstrap_player()
+            try:
+                record = prefab_state_record()
+                assert record["owner"] == "termin-prefab"
+                instantiate_pair()
+                assert prefab_state_record()["generation"] == record["generation"]
+            finally:
+                shutdown_player()
+            assert not ComponentRegistry.instance().has("PrefabInstanceState")
+    """
+    completed = subprocess.run(
+        [sys.executable, "-I", "-c", textwrap.dedent(script)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    output = completed.stdout + completed.stderr
+    assert completed.returncode == 0, output
+    assert "active descriptor replacement rejected" not in output
+    assert "failed to commit PrefabInstanceState" not in output
+
+
 def test_prefab_placement_key_reproduces_saved_scene_in_fresh_processes(tmp_path: Path) -> None:
     script = """
         import sys

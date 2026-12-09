@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <string_view>
 #include <unordered_set>
 #include <utility>
 
@@ -255,25 +256,33 @@ namespace termin::prefab {
           _prefab_asset_uuid(std::move(prefab_asset_uuid)) {}
 
     void PrefabInstanceState::register_type() {
-        auto descriptor =
-            ComponentTypeDescriptorBuilder::native<PrefabInstanceState>(TypeName, "termin-prefab", "CxxComponent");
+        (void)ensure_registered();
+    }
+
+    bool PrefabInstanceState::ensure_registered() {
+        constexpr char Owner[] = "termin-prefab";
+        const char* owner = tc_component_registry_get_owner(TypeName);
+        if (owner && std::string_view(owner) == Owner && tc_component_registry_has(TypeName) &&
+            tc_component_registry_get_kind(TypeName) == TC_CXX_COMPONENT) {
+            return true;
+        }
+
+        auto descriptor = ComponentTypeDescriptorBuilder::native<PrefabInstanceState>(TypeName, Owner, "CxxComponent");
         descriptor.category("Prefab");
         auto& inspect = descriptor.inspect();
-        if (inspect.find_field(TypeName, "prefab_asset_uuid") == nullptr) {
-            register_hidden_serialized_field(
-                inspect, &PrefabInstanceState::_prefab_asset_uuid, "prefab_asset_uuid", "string");
-            register_hidden_serialized_field(
-                inspect, &PrefabInstanceState::_source_revision, "source_revision", "string");
-            register_hidden_serialized_field(
-                inspect, &PrefabInstanceState::_source_entity_ids, "source_entity_ids", "list[string]");
-            register_hidden_serialized_field(
-                inspect, &PrefabInstanceState::_runtime_entities, "runtime_entities", "list[entity]");
-            register_hidden_serialized_field(
-                inspect, &PrefabInstanceState::_source_component_ids, "source_component_ids", "list[string]");
-            register_hidden_serialized_field(
-                inspect, &PrefabInstanceState::_component_owners, "component_owners", "list[entity]");
-        }
-        (void)descriptor.commit();
+        register_hidden_serialized_field(
+            inspect, &PrefabInstanceState::_prefab_asset_uuid, "prefab_asset_uuid", "string");
+        register_hidden_serialized_field(
+            inspect, &PrefabInstanceState::_source_revision, "source_revision", "string");
+        register_hidden_serialized_field(
+            inspect, &PrefabInstanceState::_source_entity_ids, "source_entity_ids", "list[string]");
+        register_hidden_serialized_field(
+            inspect, &PrefabInstanceState::_runtime_entities, "runtime_entities", "list[entity]");
+        register_hidden_serialized_field(
+            inspect, &PrefabInstanceState::_source_component_ids, "source_component_ids", "list[string]");
+        register_hidden_serialized_field(
+            inspect, &PrefabInstanceState::_component_owners, "component_owners", "list[entity]");
+        return descriptor.commit();
     }
 
     void PrefabInstanceState::set_entity_mapping(std::vector<std::string> source_ids,

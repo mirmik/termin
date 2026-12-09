@@ -420,7 +420,9 @@ NB_MODULE(_prefab_native, m) {
         .def(
             "__init__",
             [](nb::handle self, const std::string& prefab_asset_uuid) {
-                termin::prefab::register_prefab_component_types();
+                if (!termin::prefab::PrefabInstanceState::ensure_registered()) {
+                    throw std::runtime_error("could not register PrefabInstanceState component type");
+                }
                 termin::cxx_component_init<termin::prefab::PrefabInstanceState>(self, prefab_asset_uuid);
             },
             nb::arg("prefab_asset_uuid") = "")

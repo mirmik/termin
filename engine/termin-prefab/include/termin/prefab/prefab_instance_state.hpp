@@ -137,6 +137,7 @@ namespace termin::prefab {
         explicit PrefabInstanceState(std::string prefab_asset_uuid);
 
         static void register_type();
+        [[nodiscard]] static bool ensure_registered();
 
         const std::string& prefab_asset_uuid() const {
             return _prefab_asset_uuid;

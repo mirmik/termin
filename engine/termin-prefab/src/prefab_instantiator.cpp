@@ -12,7 +12,6 @@
 
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_uuid.h>
-#include <termin/entity/component_registry.hpp>
 #include <termin/tc_scene.hpp>
 #include <trent/json.h>
 
@@ -246,12 +245,9 @@ namespace termin::prefab {
                 return failure(error, std::move(validation_message));
             }
 
-            if (document != nullptr) {
-                register_prefab_component_types();
-                if (!ComponentRegistry::instance().has(PrefabInstanceState::TypeName)) {
-                    return failure(PrefabInstantiateError::InstanceStatePublicationFailed,
-                                   "PrefabInstanceState component type is not registered");
-                }
+            if (document != nullptr && !PrefabInstanceState::ensure_registered()) {
+                return failure(PrefabInstantiateError::InstanceStatePublicationFailed,
+                               "could not register PrefabInstanceState component type");
             }
 
             std::unordered_map<std::string, std::string> uuid_remap;
