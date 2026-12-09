@@ -1,0 +1,240 @@
+"""Own one private offscreen preview session for a batch of frames."""
+
+from __future__ import annotations
+
+import json
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from termin.base import log
+from termin.bootstrap import bootstrap_player, shutdown_player
+from termin.default_assets.resource_manager import DefaultResourceManager
+from termin.display import Display
+from termin.editor_core.editor_pipeline import make_preview_pipeline
+from termin.editor_core.shader_runtime import configure_shader_runtime
+from termin.engine import EngineCore, SceneKey, SceneRole, default_scene_extensions
+from termin.glb_adapters.scene_animation_repair import extract_scene_data, repair_glb_animation_player_clip_refs
+from termin.graphics.mcp import capture_surface_screenshot
+from termin.player.project_runtime_support import (
+    close_project_modules,
+    load_project_modules,
+    register_project_runtime_resources,
+    scan_project_assets,
+)
+from termin.player.project_settings import load_project_runtime_settings
+from termin.project_modules.runtime import upgrade_scene_unknown_components
+from termin.render import configure_project_render_phases, debug_geometry_types, scene_render_mount
+from termin.render_components import CameraComponent
+from termin.render_framework._render_framework_native import render_target_new
+from termin.scene import SceneMode
+from termin.stdlib import stdlib_root
+
+from . import PreviewCamera
+from ._camera import apply_camera, fit_camera
+
+
+_LOG_PREFIX = "[ScenePreview]"
+
+
+def _require(success: bool, message: str) -> None:
+    if not success:
+        raise RuntimeError(message)
+
+
+def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup: ExitStack):
+    source = project / identity
+    data = extract_scene_data(json.loads(source.read_text(encoding="utf-8")))
+    if data is None:
+        raise ValueError(f"{source} does not contain a scene")
+    repair_glb_animation_player_clip_refs(data, resource_manager)
+
+    scene_manager = engine.scene_manager
+    key = SceneKey(identity, SceneRole.AUTHORING)
+    scene = scene_manager.create_scene(key, default_scene_extensions())
+    if scene is None:
+        raise RuntimeError(f"could not create scene for {source}")
+    cleanup.callback(_require_close_scene, scene_manager, key)
+    scene_manager.set_scene_path(key, str(source))
+    scene.load_from_data(data, context=None, update_settings=True)
+    upgrade_scene_unknown_components(scene)
+    scene_manager.set_mode(key, SceneMode.STOP)
+    return scene
+
+
+def _require_close_scene(scene_manager, key) -> None:
+    _require(scene_manager.close_scene(key), f"could not close preview scene {key.identity}")
+
+
+class _PreviewRenderer:
+    def __init__(self, manager, scene, size: tuple[int, int], cleanup: ExitStack) -> None:
+        self._manager = manager
+        self._scene = scene
+        self._mount = scene_render_mount(scene)
+        render_engine = manager.render_engine
+        self._device = render_engine.tgfx2_device
+        self._context = render_engine.tgfx2_ctx
+        self._size = size
+
+        self._display = Display.offscreen(self._device, *size, name="Scene Preview", editor_only=True)
+        cleanup.callback(self._display.destroy)
+        manager.add_editor_display(self._display)
+        cleanup.callback(manager.remove_editor_display, self._display)
+
+        entity = scene.create_entity("Preview Camera")
+        entity.add_component_by_name("CameraComponent")
+        self._camera = entity.get_component(CameraComponent)
+        if self._camera is None:
+            raise RuntimeError("could not create preview camera")
+        pipeline = make_preview_pipeline()
+        cleanup.callback(pipeline.destroy)
+        render_target = render_target_new("Scene Preview")
+        if not render_target.valid:
+            raise RuntimeError("could not create preview render target")
+        cleanup.callback(render_target.free)
+        render_target.scene = scene
+        render_target.camera = self._camera
+        render_target.pipeline = pipeline
+        render_target.dynamic_resolution = True
+        render_target.locked = True
+        cleanup.callback(_unlock_target, render_target)
+
+        viewport = self._display.create_viewport(scene=scene, camera=self._camera)
+        cleanup.callback(self._display.remove_viewport, viewport)
+        cleanup.callback(self._camera.remove_viewport, viewport)
+        viewport.render_target = render_target
+        if not manager.register_viewport_attachment(self._display, viewport, False):
+            raise RuntimeError("could not attach preview viewport")
+        cleanup.callback(manager.unregister_viewport_attachment, viewport)
+
+        # The preview owns the only viewport. Keep authored render targets for
+        # materials that sample them and mount render lifecycle participants.
+        self._mount.clear_viewport_configs()
+        self._mount.clear_pipeline_templates()
+        cleanup.callback(manager.detach_scene_full, scene)
+        manager.attach_scene_full(scene)
+        _require(manager.topology.is_attached(scene), "could not mount preview render scene")
+
+    def render(self, frame: dict, layer_ids: set[str]) -> None:
+        size = tuple(frame["size"])
+        if size != self._size:
+            self._display.resize(*size)
+            _require(self._display.framebuffer_size() == size, f"could not resize preview to {size}")
+            self._size = size
+
+        camera = frame["camera"]
+        if isinstance(camera, str):
+            camera = fit_camera(self._scene, camera, size[0] / size[1])
+        else:
+            camera = PreviewCamera(**camera)
+        apply_camera(self._camera, camera)
+        for stable_id in sorted(layer_ids):
+            enabled = frame["debug_geometry"].get(stable_id, False)
+            if self._mount.debug_geometry_enabled(stable_id) != enabled:
+                self._mount.set_debug_geometry_enabled(stable_id, enabled)
+
+        # Submit the render and the display composite in the same host frame.
+        self._context.begin_frame()
+        try:
+            self._manager.render_all()
+        finally:
+            self._context.end_frame()
+        _save_frame(self._display, self._device, Path(frame["output"]))
+
+
+def _unlock_target(render_target) -> None:
+    render_target.locked = False
+
+
+def _save_frame(display, device, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix=".termin-preview-", dir=destination.parent) as directory:
+        temporary = Path(directory)
+        staging = temporary / "frame.png"
+        capture_surface_screenshot(
+            display, device,
+            source_is_linear=True,
+            output_path=str(staging),
+            default_dir=temporary,
+            default_prefix="preview",
+            log_prefix="ScenePreview",
+        )
+        staging.replace(destination)
+
+
+def _run_job(job: dict, workspace: Path) -> dict:
+    project = Path(job["project"])
+    frames = job["frames"]
+    with ExitStack() as cleanup:
+        cleanup.callback(shutdown_player)
+        bootstrap_player()
+        settings = load_project_runtime_settings(project)
+        configure_project_render_phases(settings.render_phase_names)
+        engine = EngineCore()
+        cleanup.callback(_shutdown_engine, engine)
+        engine.scene_manager.configure_entity_classification(settings.layer_names, settings.flag_names)
+        manager = engine.rendering_manager
+        render_engine = manager.render_engine
+        if frames:
+            configure_shader_runtime(
+                artifact_root=workspace / "shader-artifacts",
+                cache_root=workspace / "shader-cache",
+                label="scene preview",
+                render_engine=render_engine,
+            )
+            render_engine.ensure_tgfx2()
+            _require(render_engine.tgfx2_device is not None, "no offscreen render device is available")
+
+        resource_manager = DefaultResourceManager.instance()
+        cleanup.callback(DefaultResourceManager.shutdown_instance)
+        register_project_runtime_resources(include_render_resources=True)
+        modules = load_project_modules(project, log_prefix=_LOG_PREFIX, scene_manager=engine.scene_manager)
+        cleanup.callback(_close_modules, modules)
+        scan_project_assets(project, log_prefix=_LOG_PREFIX)
+        if not (project / "stdlib").is_dir():
+            scan_project_assets(stdlib_root(), log_prefix=_LOG_PREFIX)
+
+        manager.set_pipeline_factory(
+            lambda name: resource_manager.get_pipeline_by_uuid(name) or resource_manager.get_pipeline(name)
+        )
+        cleanup.callback(manager.set_pipeline_factory, None)
+        scene = _load_scene(engine, project, job["scene"], resource_manager, cleanup)
+        renderer = _PreviewRenderer(manager, scene, tuple(frames[0]["size"]), cleanup) if frames else None
+        layers = debug_geometry_types()
+        for item in layers:
+            del item["type_id"]
+        layers.sort(key=lambda item: item["stable_id"])
+        layer_ids = {item["stable_id"] for item in layers}
+        for frame in frames:
+            unknown = frame["debug_geometry"].keys() - layer_ids
+            if unknown:
+                raise ValueError(f"unknown debug geometry IDs: {', '.join(sorted(unknown))}")
+        if renderer is not None:
+            for frame in frames:
+                renderer.render(frame, layer_ids)
+    return {"debug_geometry": layers}
+
+
+def _close_modules(modules) -> None:
+    _require(close_project_modules(modules, log_prefix=_LOG_PREFIX), "could not close preview project modules")
+
+
+def _shutdown_engine(engine: EngineCore) -> None:
+    _require(engine.shutdown(), "could not shut down preview engine")
+
+
+def main(request_path: str) -> int:
+    request = Path(request_path)
+    try:
+        result = _run_job(json.loads(request.read_text(encoding="utf-8")), request.parent)
+    except Exception as error:
+        log.error(f"{_LOG_PREFIX} {error}")
+        request.with_name("response.json").write_text(json.dumps({"error": str(error)}), encoding="utf-8")
+        return 1
+    request.with_name("response.json").write_text(json.dumps(result), encoding="utf-8")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

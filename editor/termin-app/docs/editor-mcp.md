@@ -257,7 +257,8 @@ changes and call `request_render_update()` after other visual mutations.
 
 - `execute_python_script` executes Python inside the editor namespace for
   diagnostics and automation.
-- `capture_editor_screenshot` captures the editor UI or viewport.
+- `capture_editor_screenshot` captures the composed editor UI, including the
+  viewport.
 - `inspect_framegraph` returns the headless framegraph debugger snapshot.
 - `capture_framegraph_resource` exports a selected framegraph resource. Vulkan
   and D3D11 return an MCP error for a multisampled depth capture. The associated
@@ -353,8 +354,10 @@ and editor logs, and print the retained directory. Use `--keep-temp` to retain
 a successful run as well. This is the no-window counterpart to the independent
 virtual-display E2E above; it does not test SDL presentation.
 
-`capture_editor_screenshot` captures the editor viewport FBO as a PNG file. It
-accepts:
+`capture_editor_screenshot` writes the composed editor UI, including the
+viewport and surrounding panels, to a PNG file. Use
+`capture_framegraph_resource` with the editor target to capture a scene
+render resource. The screenshot tool accepts the following parameters.
 
 - `path`: optional output path. Defaults to `/tmp/termin-editor-screenshots/`.
 - `include_image`: when true, returns the PNG as MCP image content.

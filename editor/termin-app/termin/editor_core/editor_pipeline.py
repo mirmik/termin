@@ -4,6 +4,75 @@ from termin.render_framework import RenderPipeline
 from termin.geombase import SrgbColor
 
 
+_SCENE_COLORS = ("skybox", "color_scene", "color_transparent", "color_world2d")
+
+
+def _scene_passes():
+    from termin.render_passes import ColorPass, EnvironmentLightingPass, ShadowPass, SkyBoxPass, World2DPass
+
+    return [
+        EnvironmentLightingPass(output_res="environment_lighting", pass_name="EnvironmentLighting"),
+        ShadowPass(output_res="shadow_maps", pass_name="Shadow"),
+        SkyBoxPass(input_res="empty", output_res="skybox", pass_name="Skybox"),
+        ColorPass(
+            input_res="skybox",
+            output_res="color_scene",
+            shadow_res="shadow_maps",
+            pass_name="Color",
+            phase_mark="opaque",
+            sort_mode="near_to_far",
+        ),
+        ColorPass(
+            input_res="color_scene",
+            output_res="color_transparent",
+            shadow_res=None,
+            pass_name="Transparent",
+            phase_mark="transparent",
+            sort_mode="far_to_near",
+        ),
+        World2DPass(input_res="color_transparent", output_res="color_world2d", pass_name="World2D"),
+    ]
+
+
+def _output_passes(input_res: str):
+    from termin.render_passes import BloomPass, TonemapPass
+
+    return [
+        BloomPass(input_res=input_res, output_res="color_bloom"),
+        TonemapPass(input_res="color_bloom", output_res="color_tonemapped", pass_name="Tonemap", method=0),
+    ]
+
+
+def _color_pipeline(name: str, passes, multisampled, resolved, output: str) -> RenderPipeline:
+    from termin.render_framework import ResourceSpec
+
+    # SkyBoxPass owns the neutral clear. Color stays linear through presentation.
+    specs = [ResourceSpec(resource="empty", samples=4, format="rgba16f", clear_depth=1.0)]
+    specs.extend(ResourceSpec(resource=color, samples=4, format="rgba16f") for color in multisampled)
+    specs.extend(ResourceSpec(resource=color, format="rgba16f") for color in resolved)
+    pipeline = RenderPipeline(name=name, _init_passes=passes, _init_specs=specs)
+    pipeline.set_color_export(output, "display_linear")
+    return pipeline
+
+
+def make_preview_pipeline() -> RenderPipeline:
+    """Render the editor's scene color and registered debug geometry."""
+    from termin.render_passes import DebugGeometryPass, ResolvePass
+
+    passes = [
+        *_scene_passes(),
+        DebugGeometryPass(input_res="color_world2d", output_res="color_debug_geometry", pass_name="DebugGeometry"),
+        ResolvePass(input_res="color_debug_geometry", output_res="color_resolved", pass_name="Resolve"),
+        *_output_passes("color_resolved"),
+    ]
+    return _color_pipeline(
+        "scene preview", passes,
+        (*_SCENE_COLORS, "color_debug_geometry"),
+        ("color_resolved", "color_bloom", "color_tonemapped"),
+        "color_tonemapped",
+    )
+
+
 def make_editor_pipeline() -> RenderPipeline:
     """
     Create editor pipeline with gizmo, id pass, and highlight passes.
@@ -13,22 +82,15 @@ def make_editor_pipeline() -> RenderPipeline:
     """
     from termin.editor._editor_native import EditorInteractionSystem
     from termin.render_components import DepthPass
-    from termin.render_framework import ResourceSpec
     from termin.render_passes import (
-        BloomPass,
-        DebugGeometryPass,
-        EnvironmentLightingPass,
         ColorPass,
+        DebugGeometryPass,
         HighlightPass,
         IdPass,
         ImmediateDepthPass,
         ResolvePass,
-        ShadowPass,
-        SkyBoxPass,
-        TonemapPass,
         UIWidgetPass,
         UnifiedGizmoPass,
-        World2DPass,
     )
 
     def get_overlay_draw_source():
@@ -77,30 +139,6 @@ def make_editor_pipeline() -> RenderPipeline:
 
     depth_pass = DepthPass(input_res="empty_depth", output_res="depth", pass_name="Depth")
 
-    color_pass = ColorPass(
-        input_res="skybox",
-        output_res="color_scene",
-        shadow_res="shadow_maps",
-        pass_name="Color",
-        phase_mark="opaque",
-        sort_mode="near_to_far",
-    )
-
-    transparent_pass = ColorPass(
-        input_res="color_scene",
-        output_res="color_transparent",
-        shadow_res=None,
-        pass_name="Transparent",
-        phase_mark="transparent",
-        sort_mode="far_to_near",
-    )
-
-    world2d_pass = World2DPass(
-        input_res="color_transparent",
-        output_res="color_world2d",
-        pass_name="World2D",
-    )
-
     editor_color_pass = ColorPass(
         input_res="color_world2d",
         output_res="color_editor",
@@ -147,37 +185,8 @@ def make_editor_pipeline() -> RenderPipeline:
         pass_name="Gizmo",
     )
 
-    skybox_pass = SkyBoxPass(input_res="empty", output_res="skybox", pass_name="Skybox")
-
-    shadow_pass = ShadowPass(
-        output_res="shadow_maps",
-        pass_name="Shadow"
-    )
-
-    environment_lighting_pass = EnvironmentLightingPass(
-        output_res="environment_lighting",
-        pass_name="EnvironmentLighting",
-    )
-
-    tonemap_pass = TonemapPass(
-        input_res="color_bloom",
-        output_res="color_tonemapped",
-        pass_name="Tonemap",
-        method=0,
-    )
-
-    bloom_pass = BloomPass(
-        input_res="color_highlight",
-        output_res="color_bloom",
-    )
-
-    passes: list = [
-        environment_lighting_pass,
-        shadow_pass,
-        skybox_pass,
-        color_pass,
-        transparent_pass,
-        world2d_pass,
+    passes = [
+        *_scene_passes(),
         editor_color_pass,
         editor_debug_pass,
         editor_debug_transparent_pass,
@@ -189,8 +198,7 @@ def make_editor_pipeline() -> RenderPipeline:
         resolve_pass,
         hover_highlight_pass,
         selected_highlight_pass,
-        bloom_pass,
-        tonemap_pass,
+        *_output_passes("color_highlight"),
         UIWidgetPass(
             input_res="color_tonemapped",
             output_res="color+widgets",
@@ -199,88 +207,12 @@ def make_editor_pipeline() -> RenderPipeline:
         ),
     ]
 
-    msaa_samples = 4
-    # Every intermediate remains linear HDR. The pipeline publishes display-
-    # linear color; the physical target binding owns the final transfer.
-    color_fbo_format = "rgba16f"
-    pipeline_specs = [
-        ResourceSpec(
-            resource="empty",
-            samples=msaa_samples,
-            format=color_fbo_format,
-            # SkyBoxPass owns the neutral clear; the scene owns its background.
-            clear_depth=1.0,
+    return _color_pipeline(
+        "editor", passes, (),
+        (
+            *_SCENE_COLORS, "color_editor", "color_editor_debug", "color_editor_debug_transparent",
+            "color_debug_geometry", "color_immediate_depth", "color", "color_resolved",
+            "color_hover_highlight", "color_highlight", "color_bloom", "color_tonemapped", "color+widgets",
         ),
-        ResourceSpec(
-            resource="skybox",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_scene",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_transparent",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_world2d",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_editor",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_editor_debug",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_editor_debug_transparent",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_debug_geometry",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_immediate_depth",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_resolved",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_hover_highlight",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_highlight",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_bloom",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color_tonemapped",
-            format=color_fbo_format,
-        ),
-        ResourceSpec(
-            resource="color+widgets",
-            format=color_fbo_format,
-        )
-    ]
-
-    pipeline = RenderPipeline(
-        name="editor",
-        _init_passes=passes,
-        _init_specs=pipeline_specs,
+        "color+widgets",
     )
-    pipeline.set_color_export("color+widgets", "display_linear")
-    return pipeline

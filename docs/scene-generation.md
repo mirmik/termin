@@ -130,6 +130,118 @@ finally:
 `prefab.apply_to_instance(instance)` — он применяет изменения исходной
 иерархии с учётом переопределений экземпляра. [Устройство префабов](https://github.com/mirmik/termin/blob/master/engine/termin-prefab/docs/index.md)
 
+## Визуальная проверка
+
+Команда SDK `termin preview` рендерит сохранённую сцену в sRGB PNG без дисплея.
+Из каталога проекта можно указать путь к сцене относительно проекта.
+
+```bash
+termin preview Scenes/Bridge.scene --view top --size 960x540 -o /tmp/bridge-top.png
+termin preview Scenes/Bridge.scene --eye 4 -7 4 --target 0.7 0 0.45 \
+  --debug physics.colliders -o /tmp/bridge-colliders.png
+termin preview Scenes/Bridge.scene --list-debug
+```
+
+Для запуска из другого каталога укажи `--project /path/to/Project.terminproj`
+или абсолютный путь к сцене. Пресеты `perspective`, `top`, `front` и `side`
+кадрируют геометрию мешей и спрайтов. Точную позу задают `--eye`, `--target`
+и `--up` в мировых координатах. У ортографической камеры `--ortho-size` задаёт
+половину высоты кадра в мировых единицах. Слои отладочной геометрии включаются
+отдельно для каждого кадра и по умолчанию выключены. `--debug ID=on` и
+`--debug ID=off` задают состояние явно, а `--debug ID` сокращает форму включения.
+
+Для серии кадров вызови `render_frames` из bundled Python. Рабочий процесс
+загружает сцену один раз и применяет свои настройки к каждому кадру.
+
+```python
+from termin.scene_preview import PreviewCamera, PreviewFrame, render_frames
+
+camera = PreviewCamera(eye=(4, -7, 4), target=(0.7, 0, 0.45), fov_y=45)
+paths = render_frames(
+    "/path/to/Project.terminproj",
+    "Scenes/Bridge.scene",
+    [
+        PreviewFrame("/tmp/bridge.png", camera=camera),
+        PreviewFrame(
+            "/tmp/bridge-colliders.png",
+            camera=camera,
+            debug_geometry={"physics.colliders": True},
+        ),
+        PreviewFrame("/tmp/bridge-top.png", camera="top", size=(960, 540)),
+    ],
+)
+```
+
+`list_debug_geometry(project, scene)` перечисляет слои, доступные после
+загрузки проекта. Слой `physics.colliders` рисует контуры компонентов
+`ColliderComponent`. Для снимка уровня с коллайдером сцена должна содержать
+такой компонент.
+
+### Снимок из открытого редактора
+
+Открой сгенерированный `.scene` в редакторе своего проекта. Из
+`execute_python_script` это можно сделать через
+`scene_file_controller.load_scene_from_file(absolute_path)`. На машине без
+дисплея запусти отдельный редактор с `--headless --offscreen-size 1280x720` и
+явным файлом MCP-сессии. Укажи `--frames 1000000`, чтобы редактор оставался
+доступен для запросов после первого кадра. Для завершения вызови
+`request_editor_close()`. [Запуск и подключение к редактору](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/editor-mcp.md)
+
+Следующий скрипт для `execute_python_script` ставит камеру редактора у моста.
+`eye` и `target` заданы в мировых координатах, `up` определяет ориентацию кадра.
+
+```python
+from termin.geombase import Quat, Vec3
+
+eye = Vec3(4.0, -7.0, 4.0)
+target = Vec3(0.7, 0.0, 0.45)
+direction = target - eye
+rotation = Quat.look_rotation(direction, up=Vec3(0, 0, 1))
+
+camera_manager = native_viewport.attachment.camera_manager
+camera_manager.set_camera_data({
+    "position": [eye.x, eye.y, eye.z],
+    "rotation": [rotation.x, rotation.y, rotation.z, rotation.w],
+    "radius": direction.norm(),
+})
+camera = camera_manager.camera
+camera.projection_type = "perspective"
+camera.fov_mode = "FixVertical"
+camera.fov_y_degrees = 45.0
+request_render_update()
+```
+
+Для ортографического кадра задай `camera.projection_type = "orthographic"`
+и `camera.ortho_size`. Для серии кадров меняй позу и параметры камеры в одной
+сессии и сохраняй каждый снимок в свой файл.
+
+Вызови `capture_framegraph_resource` с ресурсом `color_tonemapped` и
+индексом цели `Editor` из `inspect_framegraph`. Так получится PNG сцены без
+панелей редактора. Диагностический захват сохраняет линейные значения цвета.
+Для проверки отображаемых цветов используй `capture_editor_screenshot`,
+который захватывает интерфейс целиком. У обоих инструментов
+`include_image=true` возвращает изображение прямо в MCP-ответе.
+
+### Отладочная геометрия
+
+Управляй слоями по `stable_id` из реестра отладочной геометрии. Например,
+`physics.colliders` рисует контуры компонентов `ColliderComponent`.
+
+```python
+from termin.render import debug_geometry_types, scene_render_mount
+
+for layer in debug_geometry_types():
+    print(layer["stable_id"], layer["display_name"])
+
+mount = scene_render_mount(scene)
+mount.set_debug_geometry_enabled("physics.colliders", True)
+request_render_update()
+```
+
+Этот слой попадёт в следующий захват `color_tonemapped`. Чтобы сравнить кадры
+с одинаковой камерой, сделай второй захват после установки флага в `False`.
+Флаги действуют на открытую сцену и записываются при её сохранении в редакторе.
+
 ## Режимы сцены, ресурсы и raycast
 
 В `INACTIVE` доступны иерархия, трансформации и поля компонентов. В `STOP`

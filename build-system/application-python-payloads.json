@@ -11,7 +11,8 @@
         "editor_core",
         "editor_native",
         "launcher",
-        "resources"
+        "resources",
+        "scene_preview"
       ],
       "native_extensions": [
         {
@@ -22,7 +23,8 @@
       "imports": [
         "termin.editor",
         "termin.editor._editor_native",
-        "termin.launcher"
+        "termin.launcher",
+        "termin.scene_preview"
       ],
       "executables": [
         "termin_editor",

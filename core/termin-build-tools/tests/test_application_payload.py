@@ -56,6 +56,7 @@ def test_termin_app_is_an_explicit_application_payload_not_a_distribution() -> N
         "editor_native",
         "launcher",
         "resources",
+        "scene_preview",
     )
     assert payloads[0].native_extensions[0].extension == (
         "termin.editor._editor_native"

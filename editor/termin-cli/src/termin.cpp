@@ -44,6 +44,7 @@ namespace {
                   << "  build <profile>        Run termin_builder build <profile>.\n"
                   << "  run <profile>          Run packaged build output for a profile.\n"
                   << "  play [scene]           Run project scene without building.\n"
+                  << "  preview <scene>        Render a source scene to PNG.\n"
                   << "  show <model.glb>       Show a GLB model in an orbit-camera window.\n"
                   << "  modules [args...]      Warm up project modules and dependencies.\n"
                   << "  profiles [args...]     Run termin_builder profiles [args...].\n"
@@ -182,6 +183,11 @@ namespace {
             dispatch.executable = "termin_runner";
             dispatch.args.emplace_back("play");
             std::vector<std::string> rest = tail_args(argc, argv, 2);
+            dispatch.args.insert(dispatch.args.end(), rest.begin(), rest.end());
+        } else if (command == "preview") {
+            dispatch.executable = "termin_python";
+            dispatch.args = {"-I", "-m", "termin.scene_preview"};
+            const auto rest = tail_args(argc, argv, 2);
             dispatch.args.insert(dispatch.args.end(), rest.begin(), rest.end());
         } else if (command == "show") {
             direct("termin_show", 2);

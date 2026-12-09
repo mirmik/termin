@@ -16,6 +16,7 @@ termin profile PROFILE [--project path/to/project]
 termin build PROFILE [--project path/to/project] [--dry-run]
 termin run PROFILE [--project path/to/project] [run options]
 termin play [SCENE] [--project path/to/project] [play options]
+termin preview SCENE [--project path/to/project] [preview options]
 termin show MODEL.glb [--width PX] [--height PX] [--title TEXT] [--backend NAME]
 termin stdlib [sync] [--project path/to/project] [--clean] [--dry-run]
 termin runner ...
@@ -443,6 +444,22 @@ termin run dev --windowed --width 1600 --height 900 --title Chess
 termin play Scenes/scene2.scene
 termin play --headless --frames 1 --no-assets --no-modules
 ```
+
+## Scene Preview
+
+`termin preview` opens a saved source scene in an offscreen render session and
+exports an sRGB PNG. Run it from a project directory or pass `--project`.
+
+```bash
+termin preview Scenes/Main.scene --view top --size 960x540 -o /tmp/main-top.png
+termin preview Scenes/Main.scene --eye 4 -7 4 --target 0 0 0 \
+  --debug physics.colliders -o /tmp/main-colliders.png
+termin preview Scenes/Main.scene --list-debug
+```
+
+Use `termin preview --help` for lens settings and debug layer controls.
+Use `termin.scene_preview.render_frames` in bundled SDK Python when several
+frames should share a scene load. [Scene generation guide](https://github.com/mirmik/termin/blob/master/docs/scene-generation.md#визуальная-проверка)
 
 ## Standard Library
 
