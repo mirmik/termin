@@ -9,7 +9,13 @@ import time
 
 from termin.base import log
 
-from termin.editor_core.mcp_contract import EDITOR_RUNTIME_TOOL_ARGUMENTS, editor_mcp_tool_schemas
+from termin.editor_core.mcp_contract import (
+    EDITOR_RUNTIME_TOOL_ARGUMENTS,
+    VIEWPORT_INPUT_EVENT_TYPES,
+    VIEWPORT_INPUT_TOOL,
+    editor_mcp_tool_schemas,
+    viewport_input_event_properties,
+)
 from termin.editor_core.project_context import current_project_path
 from termin.editor_core.python_executor import (
     EditorPythonExecutor,
@@ -19,6 +25,36 @@ from termin.mcp.session import canonical_sdk_root, new_sdk_session_file
 
 
 EditorMcpConfig = TerminMcpConfig
+
+
+def _validate_viewport_input_event(event: object) -> dict:
+    if not isinstance(event, dict) or event.get("type") not in VIEWPORT_INPUT_EVENT_TYPES:
+        raise ValueError("event.type must be mouse_move, mouse_button, scroll or key")
+    event_type = event["type"]
+    fields = viewport_input_event_properties(event_type)
+    if event.keys() - fields.keys() - {"type"}:
+        raise ValueError(f"Unexpected fields in {event_type} event")
+    result = {"type": event_type}
+    for name, spec in fields.items():
+        if name in event:
+            value = event[name]
+        elif "default" in spec:
+            value = spec["default"]
+        else:
+            raise ValueError(f"{event_type} requires {name}")
+        if "enum" in spec:
+            valid = value in spec["enum"]
+        elif spec["type"] == "integer":
+            valid = type(value) is int and spec["minimum"] <= value <= spec["maximum"]
+        else:
+            try:
+                valid = type(value) in (int, float) and math.isfinite(value) and value >= spec.get("minimum", -math.inf)
+            except OverflowError:
+                valid = False
+        if not valid:
+            raise ValueError(f"Invalid {event_type}.{name}")
+        result[name] = value
+    return result
 
 
 class EditorMcpServer(TerminMcpServer):
@@ -49,6 +85,8 @@ class EditorMcpServer(TerminMcpServer):
         name = params.get("name")
         if isinstance(name, str) and name in EDITOR_RUNTIME_TOOL_ARGUMENTS:
             return self._handle_editor_runtime_tool_call(request_id, name, params.get("arguments"))
+        if name == VIEWPORT_INPUT_TOOL:
+            return self._handle_viewport_input_tool_call(request_id, params.get("arguments"))
         if name == "capture_editor_screenshot":
             return self._handle_screenshot_tool_call(request_id, params)
         if name == "inspect_framegraph":
@@ -74,13 +112,40 @@ class EditorMcpServer(TerminMcpServer):
         allowed = {"timeout"} if argument is None else {"timeout", argument}
         if arguments.keys() - allowed:
             return self._rpc_error(request_id, -32602, "Unexpected tool arguments")
-        positional = ""
+        positional = ()
         if argument is not None:
             value = arguments.get(argument)
             if type(value) is not bool:
                 return self._rpc_error(request_id, -32602, f"{argument} must be a boolean")
-            positional = repr(value)
+            positional = (value,)
 
+        return self._run_editor_runtime_tool(request_id, name, positional, arguments)
+
+    def _handle_viewport_input_tool_call(self, request_id: object, arguments: object) -> dict[str, object]:
+        if not isinstance(arguments, dict):
+            return self._rpc_error(request_id, -32602, "Tool arguments must be an object")
+        if arguments.keys() - {"timeout", "editor_instance_id", "viewport_id", "event"}:
+            return self._rpc_error(request_id, -32602, "Unexpected tool arguments")
+        instance_id = arguments.get("editor_instance_id")
+        viewport_id = arguments.get("viewport_id")
+        if not isinstance(instance_id, str) or not instance_id or not isinstance(viewport_id, str) or not viewport_id:
+            return self._rpc_error(request_id, -32602, "editor_instance_id and viewport_id must be nonempty strings")
+        try:
+            event = _validate_viewport_input_event(arguments.get("event"))
+        except ValueError as exc:
+            return self._rpc_error(request_id, -32602, str(exc))
+        if instance_id != self.instance_id:
+            return self._editor_runtime_tool_result(request_id, VIEWPORT_INPUT_TOOL, {
+                "viewport_id": viewport_id,
+                "dispatched": False,
+                "handled": None,
+                "error": "editor_instance_id does not match the running editor; call list_viewports again",
+            })
+        return self._run_editor_runtime_tool(request_id, VIEWPORT_INPUT_TOOL, (viewport_id, event), arguments)
+
+    def _run_editor_runtime_tool(
+        self, request_id: object, name: str, positional: tuple, arguments: dict,
+    ) -> dict[str, object]:
         seconds = arguments.get("timeout", 30.0)
         try:
             timeout = float(seconds) if type(seconds) in (int, float) else math.nan
@@ -92,11 +157,14 @@ class EditorMcpServer(TerminMcpServer):
         marker = "__TERMIN_MCP_EDITOR_RUNTIME_RESULT__"
         result = self._execute_json_marker_script(
             "import json\n"
-            f"print({marker!r} + json.dumps(editor_runtime_automation.{name}({positional}), ensure_ascii=False))",
+            f"print({marker!r} + json.dumps(editor_runtime_automation.{name}(*{positional!r}), ensure_ascii=False))",
             marker=marker,
             timeout=timeout,
             error_label=name,
         )
+        return self._editor_runtime_tool_result(request_id, name, result)
+
+    def _editor_runtime_tool_result(self, request_id: object, name: str, result: dict) -> dict[str, object]:
         result["editor_instance_id"] = self.instance_id
         if "error" in result:
             result["ok"] = False

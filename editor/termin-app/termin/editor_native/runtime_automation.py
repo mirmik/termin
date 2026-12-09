@@ -1,14 +1,48 @@
-"""Editor state and display discovery for main-thread MCP commands."""
+"""Main-thread editor state, viewport discovery and runtime input for MCP."""
 
 from __future__ import annotations
 
+from termin.display._display_native import (
+    TC_INPUT_PRESS,
+    TC_INPUT_RELEASE,
+    TC_INPUT_REPEAT,
+    TC_MOUSE_BUTTON_LEFT,
+    TC_MOUSE_BUTTON_MIDDLE,
+    TC_MOUSE_BUTTON_RIGHT,
+    _viewport_dispatch_key,
+    _viewport_dispatch_mouse_button,
+    _viewport_dispatch_mouse_move,
+    _viewport_dispatch_scroll,
+)
 from termin.editor_core.project_context import current_project_path
 from termin.engine import SceneRole
+
+
+_ACTIONS = {"press": TC_INPUT_PRESS, "release": TC_INPUT_RELEASE, "repeat": TC_INPUT_REPEAT}
+_BUTTONS = {"left": TC_MOUSE_BUTTON_LEFT, "right": TC_MOUSE_BUTTON_RIGHT, "middle": TC_MOUSE_BUTTON_MIDDLE}
 
 
 def _display_id(display) -> str:
     index, generation = display.handle
     return f"display:{index}:{generation}"
+
+
+def _viewport_id(viewport) -> str:
+    return f"viewport:{viewport.handle:016x}"
+
+
+def _viewport_position(viewport, event: dict) -> tuple[float, float]:
+    _, _, width, height = viewport.pixel_rect
+    if width <= 0 or height <= 0:
+        raise ValueError("Viewport has no framebuffer area")
+    x, y = event["x"], event["y"]
+    if event["space"] == "normalized":
+        if not (0 <= x <= 1 and 0 <= y <= 1):
+            raise ValueError("Normalized position must be within [0, 1]")
+        return x * (width - 1), y * (height - 1)
+    if not (0 <= x < width and 0 <= y < height):
+        raise ValueError("Pixel position is outside the viewport")
+    return x, y
 
 
 class EditorRuntimeAutomation:
@@ -101,6 +135,57 @@ class EditorRuntimeAutomation:
             ],
         }
 
+    def viewport_input(self, viewport_id: str, event: dict) -> dict:
+        event_type = event["type"]
+        result = {"viewport_id": viewport_id, "event_type": event_type, "dispatched": False, "handled": None}
+        state = self.get_editor_state()
+        if state["mode"] != "play" or not state["play_ready"]:
+            return {**result, "error": "Viewport input requires a ready, running Play session"}
+
+        target = self._find_viewport(viewport_id)
+        if target is None:
+            return {**result, "error": "Viewport is unavailable; call list_viewports again"}
+        display, viewport = target
+        scene = self._describe_scene(viewport.scene)
+        if self._workspace.is_editor_display(display) or scene is None or scene["role"] != "runtime":
+            return {**result, "error": "Viewport input requires a runtime viewport"}
+        if not viewport.enabled:
+            return {**result, "error": "Viewport must be enabled"}
+
+        handle = viewport._viewport_handle()
+        if event_type == "key":
+            handled = _viewport_dispatch_key(
+                *handle, event["key"], event["scancode"], _ACTIONS[event["action"]], event["mods"],
+            )
+        else:
+            try:
+                x, y = _viewport_position(viewport, event)
+            except ValueError as exc:
+                return {**result, "error": str(exc)}
+            result["position_pixels"] = [x, y]
+            if event_type == "mouse_move":
+                handled = _viewport_dispatch_mouse_move(*handle, x, y)
+            elif event_type == "mouse_button":
+                handled = _viewport_dispatch_mouse_button(
+                    *handle, x, y, _BUTTONS[event["button"]], _ACTIONS[event["action"]],
+                    event["mods"], event["click_count"],
+                )
+            else:
+                handled = _viewport_dispatch_scroll(*handle, x, y, event["dx"], event["dy"], event["mods"])
+
+        if handled is None:
+            return {**result, "error": "Viewport has no attached runtime input manager"}
+        return {**result, "dispatched": True, "handled": handled}
+
+    def _find_viewport(self, viewport_id: str):
+        if self._workspace is None:
+            return None
+        for display in self._workspace.displays:
+            for viewport in display.viewports:
+                if _viewport_id(viewport) == viewport_id:
+                    return display, viewport
+        return None
+
     def _describe_scene(self, scene) -> dict | None:
         if scene is None or not scene.is_alive():
             return None
@@ -117,7 +202,7 @@ class EditorRuntimeAutomation:
     def _describe_viewport(self, viewport) -> dict:
         target = viewport.render_target
         return {
-            "id": f"viewport:{viewport.handle:016x}",
+            "id": _viewport_id(viewport),
             "name": viewport.name,
             "enabled": viewport.enabled,
             "input_mode": viewport.input_mode,

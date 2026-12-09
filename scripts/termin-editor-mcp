@@ -273,7 +273,8 @@ class EditorMcpStdioBroker:
                     "by project, or from an explicit session file. Tools remain "
                     "discoverable while editors are offline; calls require "
                     "TERMIN_EDITOR_MCP=1. Use get_editor_state, set_game_mode, "
-                    "set_pause and list_viewports for Play and viewport discovery."
+                    "set_pause and list_viewports for Play and viewport discovery. "
+                    "Use viewport_input with the editor instance and viewport IDs from list_viewports."
                 ),
             },
         )
@@ -410,6 +411,12 @@ def main() -> int:
             runtime_parser.add_argument("state", choices=("on", "off"))
         runtime_parser.add_argument("--timeout", type=float, default=30.0)
 
+    input_parser = sub.add_parser("viewport-input")
+    input_parser.add_argument("editor_instance_id")
+    input_parser.add_argument("viewport_id")
+    input_parser.add_argument("event", help="Input event as a JSON object")
+    input_parser.add_argument("--timeout", type=float, default=30.0)
+
     exec_parser = sub.add_parser("exec")
     exec_parser.add_argument("script")
     exec_parser.add_argument("--timeout", type=float, default=30.0)
@@ -451,6 +458,11 @@ def main() -> int:
     framegraph_pass_capture_parser.add_argument("--timeout", type=float, default=30.0)
 
     args = parser.parse_args()
+    if args.command == "viewport-input":
+        try:
+            input_event = json.loads(args.event)
+        except ValueError as exc:
+            input_parser.error(f"invalid event JSON: {exc}")
     resolver = EditorSessionResolver(
         explicit_session=args.session,
         registry_dir=args.registry,
@@ -502,6 +514,16 @@ def main() -> int:
         if argument is not None:
             arguments[argument] = args.state == "on"
         response = _call(session, "tools/call", {"name": name, "arguments": arguments})
+    elif args.command == "viewport-input":
+        response = _call(session, "tools/call", {
+            "name": "viewport_input",
+            "arguments": {
+                "editor_instance_id": args.editor_instance_id,
+                "viewport_id": args.viewport_id,
+                "event": input_event,
+                "timeout": args.timeout,
+            },
+        })
     elif args.command == "exec":
         response = _call(
             session,

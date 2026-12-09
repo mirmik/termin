@@ -38,6 +38,23 @@ TERMIN_DISPLAY_API tc_viewport_input_manager* tc_viewport_input_manager_new(tc_v
 // Free viewport input manager (clears viewport's input_manager if still set)
 TERMIN_DISPLAY_API void tc_viewport_input_manager_free(tc_viewport_input_manager* m);
 
+typedef enum tc_viewport_input_result {
+    TC_VIEWPORT_INPUT_UNAVAILABLE,
+    TC_VIEWPORT_INPUT_UNHANDLED,
+    TC_VIEWPORT_INPUT_HANDLED,
+} tc_viewport_input_result;
+
+// Dispatch through the attached runtime manager without display hit-testing or focus changes.
+// Positions are viewport-local framebuffer pixels.
+TERMIN_DISPLAY_API tc_viewport_input_result
+tc_viewport_input_dispatch_mouse_move(tc_viewport_handle viewport, double x, double y);
+TERMIN_DISPLAY_API tc_viewport_input_result tc_viewport_input_dispatch_mouse_button(
+    tc_viewport_handle viewport, double x, double y, int button, int action, int mods, uint32_t click_count);
+TERMIN_DISPLAY_API tc_viewport_input_result tc_viewport_input_dispatch_scroll(
+    tc_viewport_handle viewport, double x, double y, double xoffset, double yoffset, int mods);
+TERMIN_DISPLAY_API tc_viewport_input_result
+tc_viewport_input_dispatch_key(tc_viewport_handle viewport, int key, int scancode, int action, int mods);
+
 #ifdef __cplusplus
 }
 #endif

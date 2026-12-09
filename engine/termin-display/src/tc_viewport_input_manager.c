@@ -219,28 +219,21 @@ vim_on_pointer(tc_input_manager* self, uint64_t pointer_id, int device, int phas
     }
 }
 
-static void vim_on_mouse_button(tc_input_manager* self, int button, int action, int mods, uint32_t click_count) {
-    tc_viewport_input_manager* m = vim_from(self);
-    if (!m || !tc_viewport_alive(m->viewport))
-        return;
-
+static bool vim_dispatch_mouse_button(
+    tc_viewport_input_manager* m, double x, double y, int button, int action, int mods, uint32_t click_count) {
     tc_mouse_button_event event;
     const tc_mouse_button_event_init_info info = {
-        m->viewport, m->last_cursor_x, m->last_cursor_y, button, action, mods, click_count, TC_INPUT_SOURCE_RUNTIME};
+        m->viewport, x, y, button, action, mods, click_count, TC_INPUT_SOURCE_RUNTIME};
     tc_mouse_button_event_init_source(&event, &info);
     event.platform_services = vim_platform_services(m);
 
     dispatch_to_internal_entities(m->viewport, dispatch_mouse_button_cb, &event);
-    if (event.handled)
-        return;
-    dispatch_to_scene(m->viewport, dispatch_mouse_button_cb, &event);
+    if (!event.handled)
+        dispatch_to_scene(m->viewport, dispatch_mouse_button_cb, &event);
+    return event.handled;
 }
 
-static void vim_on_mouse_move(tc_input_manager* self, double x, double y) {
-    tc_viewport_input_manager* m = vim_from(self);
-    if (!m || !tc_viewport_alive(m->viewport))
-        return;
-
+static bool vim_dispatch_mouse_move(tc_viewport_input_manager* m, double x, double y) {
     double dx = 0.0, dy = 0.0;
     if (m->has_cursor) {
         dx = x - m->last_cursor_x;
@@ -255,41 +248,58 @@ static void vim_on_mouse_move(tc_input_manager* self, double x, double y) {
     event.platform_services = vim_platform_services(m);
 
     dispatch_to_internal_entities(m->viewport, dispatch_mouse_move_cb, &event);
-    if (event.handled)
-        return;
-    dispatch_to_scene(m->viewport, dispatch_mouse_move_cb, &event);
+    if (!event.handled)
+        dispatch_to_scene(m->viewport, dispatch_mouse_move_cb, &event);
+    return event.handled;
 }
 
-static void vim_on_scroll(tc_input_manager* self, double xoffset, double yoffset, int mods) {
-    tc_viewport_input_manager* m = vim_from(self);
-    if (!m || !tc_viewport_alive(m->viewport))
-        return;
-
+static bool vim_dispatch_scroll(
+    tc_viewport_input_manager* m, double x, double y, double xoffset, double yoffset, int mods) {
     tc_scroll_event event;
     const tc_scroll_event_init_info info = {
-        m->viewport, m->last_cursor_x, m->last_cursor_y, xoffset, yoffset, mods, TC_INPUT_SOURCE_RUNTIME};
+        m->viewport, x, y, xoffset, yoffset, mods, TC_INPUT_SOURCE_RUNTIME};
     tc_scroll_event_init_source(&event, &info);
     event.platform_services = vim_platform_services(m);
 
     dispatch_to_internal_entities(m->viewport, dispatch_scroll_cb, &event);
-    if (event.handled)
-        return;
-    dispatch_to_scene(m->viewport, dispatch_scroll_cb, &event);
+    if (!event.handled)
+        dispatch_to_scene(m->viewport, dispatch_scroll_cb, &event);
+    return event.handled;
 }
 
-static void vim_on_key(tc_input_manager* self, int key, int scancode, int action, int mods) {
-    tc_viewport_input_manager* m = vim_from(self);
-    if (!m || !tc_viewport_alive(m->viewport))
-        return;
-
+static bool vim_dispatch_key(tc_viewport_input_manager* m, int key, int scancode, int action, int mods) {
     tc_key_event event;
     tc_key_event_init_source(&event, m->viewport, key, scancode, action, mods, TC_INPUT_SOURCE_RUNTIME);
     event.platform_services = vim_platform_services(m);
 
     dispatch_to_internal_entities(m->viewport, dispatch_key_cb, &event);
-    if (event.handled)
-        return;
-    dispatch_to_scene(m->viewport, dispatch_key_cb, &event);
+    if (!event.handled)
+        dispatch_to_scene(m->viewport, dispatch_key_cb, &event);
+    return event.handled;
+}
+
+static void vim_on_mouse_button(tc_input_manager* self, int button, int action, int mods, uint32_t click_count) {
+    tc_viewport_input_manager* m = vim_from(self);
+    if (m && tc_viewport_alive(m->viewport))
+        vim_dispatch_mouse_button(m, m->last_cursor_x, m->last_cursor_y, button, action, mods, click_count);
+}
+
+static void vim_on_mouse_move(tc_input_manager* self, double x, double y) {
+    tc_viewport_input_manager* m = vim_from(self);
+    if (m && tc_viewport_alive(m->viewport))
+        vim_dispatch_mouse_move(m, x, y);
+}
+
+static void vim_on_scroll(tc_input_manager* self, double xoffset, double yoffset, int mods) {
+    tc_viewport_input_manager* m = vim_from(self);
+    if (m && tc_viewport_alive(m->viewport))
+        vim_dispatch_scroll(m, m->last_cursor_x, m->last_cursor_y, xoffset, yoffset, mods);
+}
+
+static void vim_on_key(tc_input_manager* self, int key, int scancode, int action, int mods) {
+    tc_viewport_input_manager* m = vim_from(self);
+    if (m && tc_viewport_alive(m->viewport))
+        vim_dispatch_key(m, key, scancode, action, mods);
 }
 
 static void vim_on_char(tc_input_manager* self, uint32_t codepoint) {
@@ -372,6 +382,41 @@ static const tc_input_manager_vtable g_vim_vtable = {
     .on_text = vim_on_text,
     .on_focus_lost = vim_on_focus_lost,
 };
+
+static tc_viewport_input_manager* vim_attached(tc_viewport_handle viewport) {
+    if (!tc_viewport_alive(viewport) || !tc_viewport_get_enabled(viewport))
+        return NULL;
+    tc_input_manager* input = tc_viewport_get_input_manager(viewport);
+    return input && input->vtable == &g_vim_vtable ? vim_from(input) : NULL;
+}
+
+static tc_viewport_input_result vim_result(bool handled) {
+    return handled ? TC_VIEWPORT_INPUT_HANDLED : TC_VIEWPORT_INPUT_UNHANDLED;
+}
+
+tc_viewport_input_result tc_viewport_input_dispatch_mouse_move(tc_viewport_handle viewport, double x, double y) {
+    tc_viewport_input_manager* m = vim_attached(viewport);
+    return m ? vim_result(vim_dispatch_mouse_move(m, x, y)) : TC_VIEWPORT_INPUT_UNAVAILABLE;
+}
+
+tc_viewport_input_result tc_viewport_input_dispatch_mouse_button(
+    tc_viewport_handle viewport, double x, double y, int button, int action, int mods, uint32_t click_count) {
+    tc_viewport_input_manager* m = vim_attached(viewport);
+    return m ? vim_result(vim_dispatch_mouse_button(m, x, y, button, action, mods, click_count))
+             : TC_VIEWPORT_INPUT_UNAVAILABLE;
+}
+
+tc_viewport_input_result tc_viewport_input_dispatch_scroll(
+    tc_viewport_handle viewport, double x, double y, double xoffset, double yoffset, int mods) {
+    tc_viewport_input_manager* m = vim_attached(viewport);
+    return m ? vim_result(vim_dispatch_scroll(m, x, y, xoffset, yoffset, mods)) : TC_VIEWPORT_INPUT_UNAVAILABLE;
+}
+
+tc_viewport_input_result
+tc_viewport_input_dispatch_key(tc_viewport_handle viewport, int key, int scancode, int action, int mods) {
+    tc_viewport_input_manager* m = vim_attached(viewport);
+    return m ? vim_result(vim_dispatch_key(m, key, scancode, action, mods)) : TC_VIEWPORT_INPUT_UNAVAILABLE;
+}
 
 // ============================================================================
 // Lifecycle

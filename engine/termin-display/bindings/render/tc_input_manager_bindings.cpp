@@ -14,6 +14,12 @@ namespace nb = nanobind;
 
 namespace termin {
 
+    static nb::object viewport_dispatch_result(tc_viewport_input_result result) {
+        if (result == TC_VIEWPORT_INPUT_UNAVAILABLE)
+            return nb::none();
+        return nb::bool_(result == TC_VIEWPORT_INPUT_HANDLED);
+    }
+
     // ============================================================================
     // Per-class VTable Support
     // ============================================================================
@@ -294,6 +300,26 @@ namespace termin {
             tc_viewport_input_manager* m = reinterpret_cast<tc_viewport_input_manager*>(ptr);
             tc_viewport_input_manager_free(m);
         });
+
+        m.def("_viewport_dispatch_mouse_move", [](uint32_t index, uint32_t generation, double x, double y) {
+            return viewport_dispatch_result(tc_viewport_input_dispatch_mouse_move({index, generation}, x, y));
+        });
+        m.def("_viewport_dispatch_mouse_button",
+              [](uint32_t index, uint32_t generation, double x, double y, int button,
+                 int action, int mods, uint32_t clicks) {
+                  return viewport_dispatch_result(
+                      tc_viewport_input_dispatch_mouse_button({index, generation}, x, y, button, action, mods, clicks));
+              });
+        m.def("_viewport_dispatch_scroll",
+              [](uint32_t index, uint32_t generation, double x, double y, double dx, double dy, int mods) {
+                  return viewport_dispatch_result(
+                      tc_viewport_input_dispatch_scroll({index, generation}, x, y, dx, dy, mods));
+              });
+        m.def("_viewport_dispatch_key",
+              [](uint32_t index, uint32_t generation, int key, int scancode, int action, int mods) {
+                  return viewport_dispatch_result(
+                      tc_viewport_input_dispatch_key({index, generation}, key, scancode, action, mods));
+              });
 
         // ========================================================================
         // Debug: query input manager state

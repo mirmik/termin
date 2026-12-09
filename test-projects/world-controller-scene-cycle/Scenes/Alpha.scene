@@ -141,7 +141,7 @@
       "render_mount": {
         "pipeline_templates": [],
         "viewport_configs": [{"name": "Main Viewport", "display_name": "Portal Walk", "render_target": {"name": "Main Target"}, "region": [0.0, 0.0, 1.0, 1.0], "depth": 0.0, "input_mode": "simple", "block_input_in_editor": false, "enabled": true}],
-        "render_target_configs": [{"name": "Main Target", "camera_uuid": "portal-walk-alpha-camera", "dynamic_resolution": true, "color_format": "rgba8", "depth_format": "depth24", "clear_color": [0.18, 0.055, 0.025, 1.0], "clear_depth": 1.0, "pipeline_name": "Default", "layer_mask": 4294967295.0, "enabled": true}]
+        "render_target_configs": [{"name": "Main Target", "camera_uuid": "portal-walk-alpha-camera", "dynamic_resolution": true, "color_format": "rgba8", "depth_format": "depth32f", "clear_color": [0.18, 0.055, 0.025, 1.0], "clear_depth": 1.0, "pipeline_name": "Default", "layer_mask": 4294967295.0, "enabled": true}]
       },
       "render_state": {
         "background_color": [0.18, 0.055, 0.025, 1.0],

@@ -17,6 +17,8 @@ namespace {
         int pointer_events = 0;
         uint32_t last_source = 0;
         uint32_t last_click_count = 0;
+        double last_button_x = 0.0;
+        double last_button_y = 0.0;
         double last_pointer_dx = 0.0;
         int last_pointer_phase = -1;
         int focus_lost = 0;
@@ -30,6 +32,8 @@ namespace {
         g_probe.mouse_buttons += 1;
         g_probe.last_source = event->source;
         g_probe.last_click_count = event->click_count;
+        g_probe.last_button_x = event->x;
+        g_probe.last_button_y = event->y;
         event->handled = true;
     }
 
@@ -188,8 +192,29 @@ int main() {
         return 1;
     }
 
+    if (!require_check(
+            tc_viewport_input_dispatch_mouse_button(viewport, 30, 40, TC_MOUSE_BUTTON_LEFT, TC_INPUT_PRESS, 0, 1)
+                    == TC_VIEWPORT_INPUT_HANDLED
+                && g_probe.mouse_buttons == 3 && g_probe.last_button_x == 30 && g_probe.last_button_y == 40,
+            "addressed button dispatch did not report handled or use the supplied local coordinates")) {
+        return 1;
+    }
+    if (!require_check(tc_viewport_input_dispatch_key(viewport, 'A', 0, TC_INPUT_PRESS, 0)
+                           == TC_VIEWPORT_INPUT_UNHANDLED,
+                       "addressed key without a handler was not reported as unhandled")) {
+        return 1;
+    }
+    tc_viewport_set_enabled(viewport, false);
+    if (!require_check(tc_viewport_input_dispatch_mouse_move(viewport, 10, 20) == TC_VIEWPORT_INPUT_UNAVAILABLE,
+                       "disabled viewport accepted addressed input")) {
+        return 1;
+    }
     tc_viewport_input_manager_free(manager);
     tc_viewport_free(viewport);
+    if (!require_check(tc_viewport_input_dispatch_mouse_move(viewport, 10, 20) == TC_VIEWPORT_INPUT_UNAVAILABLE,
+                       "stale viewport accepted addressed input")) {
+        return 1;
+    }
     tc_entity_pool_remove_component(pool, entity, &component);
     tc_component_clear_capabilities(&component);
     tc_scene_free(scene);

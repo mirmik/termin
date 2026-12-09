@@ -570,6 +570,7 @@ def test_stdio_broker_enforces_lifecycle_and_negotiates_version(tmp_path: Path):
             "set_game_mode",
             "set_pause",
             "list_viewports",
+            "viewport_input",
         ]
 
         stdout_tail, stderr = broker.close()

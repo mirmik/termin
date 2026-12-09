@@ -118,6 +118,48 @@ scripts/termin-editor-mcp set-pause on
 scripts/termin-editor-mcp set-game-mode off
 ```
 
+## Send input to a runtime viewport
+
+Start Play, wait for `play_ready`, and take `editor_instance_id` and the
+runtime viewport's `id` from the same `list_viewports` result. Pass them as
+`editor_instance_id` and `viewport_id` to `viewport_input`. An enabled
+runtime viewport can receive input while another tab is selected, including
+when the editor is rendering only the selected Display. The call leaves the
+selected tab and mouse focus alone. Input is accepted while Play is running.
+
+The `event` object's `type` selects its fields:
+
+| Type | Fields |
+| --- | --- |
+| `mouse_move` | `space`, `x`, `y` |
+| `mouse_button` | `space`, `x`, `y`, `button` (`left`, `right`, `middle`), `action` (`press`, `release`), optional `mods` and `click_count` (default 1) |
+| `scroll` | `space`, `x`, `y`, `dx`, `dy`, optional `mods` |
+| `key` | `key` from `termin.base.keys.Key`, `action` (`press`, `release`, `repeat`), optional `scancode` (default 0) and `mods` |
+
+Coordinates start at the viewport's top-left. With `space: "pixels"`,
+positions satisfy `0 <= x < width` and `0 <= y < height` using the viewport's
+`pixel_rect` dimensions. With `space: "normalized"`, the tool maps each
+coordinate from `[0, 1]` to the centers of the first and last pixels
+(`x * (width - 1)`, `y * (height - 1)`). Omitted `mods` defaults to 0.
+Shift, Control, Alt and Super use bits 1, 2, 4 and 8 respectively.
+
+Movement, button presses and releases are separate events. For example:
+
+```bash
+scripts/termin-editor-mcp viewport-input "$instance_id" "$viewport_id" \
+  '{"type":"mouse_move","space":"normalized","x":0.5,"y":0.5}'
+scripts/termin-editor-mcp viewport-input "$instance_id" "$viewport_id" \
+  '{"type":"mouse_button","space":"normalized","x":0.5,"y":0.5,"button":"left","action":"press"}'
+scripts/termin-editor-mcp viewport-input "$instance_id" "$viewport_id" \
+  '{"type":"mouse_button","space":"normalized","x":0.5,"y":0.5,"button":"left","action":"release"}'
+```
+
+`dispatched: true` confirms the viewport's runtime manager processed the
+event. `handled: true` means an input handler consumed it. Pointer events
+echo the dispatched local coordinates as `position_pixels`. A stale instance
+or viewport ID returns an error. Read `list_viewports` again after a restart
+or scene change.
+
 ## Agent skill
 
 The repository ships `.agents/skills/termin-editor-mcp` using the open Agent

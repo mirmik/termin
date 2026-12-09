@@ -93,6 +93,7 @@ def test_editor_mcp_server_exposes_editor_tools(tmp_path, monkeypatch):
             "set_game_mode",
             "set_pause",
             "list_viewports",
+            "viewport_input",
         ]
         assert session["instance_id"] == server.instance_id
         assert session["project_path"] == str(project_path)
@@ -154,6 +155,29 @@ def test_editor_mcp_runtime_tools_forward_validated_arguments_and_return_state(t
     assert rejected["structuredContent"]["mode"] == "play"
     runtime.set_pause.assert_called_once_with(True)
     assert call("list_viewports")["result"]["structuredContent"]["displays"] == [{"id": "display:5:1"}]
+
+    event = {"type": "mouse_button", "space": "pixels", "x": 7, "y": 2, "button": "left", "action": "press"}
+    input_args = {"editor_instance_id": server.instance_id, "viewport_id": "viewport:1234", "event": event}
+    for bad in (
+        {**event, "x": True},
+        {**event, "y": float("inf")},
+        {**event, "action": "repeat"},
+        {**event, "click_count": 2**32},
+        {**event, "scancode": 3},
+        {"type": "scroll", "dx": 0, "dy": 1},
+    ):
+        assert call("viewport_input", {**input_args, "event": bad})["error"]["code"] == -32602
+    wrong_session = call("viewport_input", {**input_args, "editor_instance_id": "other"})["result"]
+    assert wrong_session["isError"]
+    assert not wrong_session["structuredContent"]["dispatched"]
+    runtime.viewport_input.assert_not_called()
+
+    runtime.viewport_input.return_value = {"dispatched": True, "handled": False}
+    delivered = call("viewport_input", input_args)["result"]
+    assert not delivered["isError"]
+    assert delivered["structuredContent"]["dispatched"]
+    assert not delivered["structuredContent"]["handled"]
+    runtime.viewport_input.assert_called_once_with("viewport:1234", {**event, "mods": 0, "click_count": 1})
 
 
 @requires_loopback_listener
