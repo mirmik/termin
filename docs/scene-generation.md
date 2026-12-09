@@ -302,6 +302,12 @@ finally:
     shutdown_player()
 ```
 
+Для записи поля через `TcComponentRef` используй `set_field_checked()`.
+Например, `entity.get_tc_component("WorldTextComponent").set_field_checked("text", "Мост")`.
+При отказе сеттера Python получает `ValueError` с именем поля и типом компонента.
+Ссылки на сущности разрешаются в сцене компонента. При необходимости сцену
+можно передать явно аргументом `scene`.
+
 При сборке и сохранении сцены для ссылки на меш или материал хватает UUID.
 Для OBJ `MeshImportPlugin().preload(str(path))` читает метаданные, а
 `DefaultResourceManager.register_file()` принимает результат и связывает UUID

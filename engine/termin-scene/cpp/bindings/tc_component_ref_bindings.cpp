@@ -8,6 +8,7 @@
 
 #include "core/tc_component.h"
 #include "inspect/tc_inspect.h"
+#include "inspect/tc_inspect_component_adapter.h"
 #include "inspect/tc_inspect_context.h"
 #include "inspect/tc_inspect_python.hpp"
 #include "inspect/tc_kind_python.hpp"
@@ -276,45 +277,78 @@ namespace termin {
             }
         }
 
-        // Set field value by name through the inspect adapters without a legacy aggregate dependency.
-        void set_field(const std::string& field_name, nb::object value, TcSceneRef scene = TcSceneRef()) {
-            if (!_c || value.is_none())
-                return;
-
+    private:
+        bool apply_field(const std::string& field_name, nb::object value, TcSceneRef scene) {
             if (field_name == "display_name") {
                 set_display_name(nb::cast<std::string>(value));
-                return;
+                return true;
             }
             if (field_name == "enabled") {
                 set_enabled(nb::cast<bool>(value));
-                return;
+                return true;
             }
             if (field_name == "active_in_editor") {
                 set_active_in_editor(nb::cast<bool>(value));
-                return;
+                return true;
             }
 
             nb::object to_convert = value;
 
             // Check if value type is registered in kind system
-            std::string kind = tc::KindRegistry::instance().kind_for_object(value);
+            auto& kinds = tc::KindRegistry::instance();
+            std::string kind = kinds.kind_for_object(value);
             if (!kind.empty()) {
-                nb::object serialized = tc::KindRegistry::instance().serialize_python(kind, value);
+                nb::object serialized = kinds.serialize_python(kind, value);
                 if (!serialized.is_none()) {
                     to_convert = serialized;
                 }
             }
 
-            // Inline tc_component_inspect_set logic
-            void* obj_ptr = (_c->kind == TC_CXX_COMPONENT) ? static_cast<void*>(CxxComponent::from_tc(_c)) : _c->body;
-            if (!obj_ptr)
-                return;
-
             tc_value v = py_to_tc_value(to_convert);
-            tc_scene_handle scene_handle = scene.handle();
-            tc_scene_inspect_context inspect_ctx = tc_scene_inspect_context_make(scene_handle);
-            tc_inspect_set(obj_ptr, tc_component_type_name(_c), field_name.c_str(), v, &inspect_ctx);
+            tc_scene_inspect_context inspect_ctx = tc_scene_inspect_context_make(scene.handle());
+            const bool applied = (v.type != TC_VALUE_NIL || to_convert.is_none()) &&
+                tc_component_inspect_set_checked(_c, field_name.c_str(), v, &inspect_ctx);
             tc_value_free(&v);
+            return applied;
+        }
+
+    public:
+        void set_field(const std::string& field_name, nb::object value, TcSceneRef scene) {
+            if (_c && !value.is_none()) {
+                (void)apply_field(field_name, value, scene);
+            }
+        }
+
+        void set_field_checked(const std::string& field_name, nb::object value, TcSceneRef scene) {
+            try {
+                if (!_c) {
+                    throw std::invalid_argument("invalid component reference");
+                }
+                if (field_name.empty() || field_name.find('\0') != std::string::npos) {
+                    throw std::invalid_argument("field name must be nonempty and contain no NUL characters");
+                }
+                if (!tc_scene_handle_valid(scene.handle())) {
+                    scene = entity().scene();
+                }
+                if (apply_field(field_name, value, scene)) {
+                    return;
+                }
+                tc_field_info field{};
+                if (!tc_inspect_find_field_info(type_name(), field_name.c_str(), &field)) {
+                    throw std::invalid_argument("unknown inspect field");
+                }
+                const auto* native_field = tc::InspectRegistry::instance().find_field(type_name(), field_name);
+                if (native_field && !native_field->setter) {
+                    throw std::invalid_argument("field is read-only");
+                }
+                throw std::invalid_argument("setter rejected the value (kind '" +
+                                            std::string(field.kind) + "')");
+            } catch (const std::exception& error) {
+                const std::string message = "Cannot set field '" + field_name + "' on component '" +
+                                            type_name() + "': " + error.what();
+                tc::Log::error("[TcComponentRef] %s", message.c_str());
+                throw nb::value_error(message.c_str());
+            }
         }
 
         void action_field(const std::string& field_name) {
@@ -404,6 +438,18 @@ namespace termin {
                 nb::arg("value"),
                 nb::arg("scene").none() = nb::none(),
                 "Set field value by name.")
+            .def(
+                "set_field_checked",
+                [](TcComponentRef& self,
+                   const std::string& field_name,
+                   nb::object value,
+                   std::optional<TcSceneRef> scene) {
+                    self.set_field_checked(field_name, value, scene.value_or(TcSceneRef{}));
+                },
+                nb::arg("field_name"),
+                nb::arg("value").none(),
+                nb::arg("scene").none() = nb::none(),
+                "Set a field or raise ValueError. Uses the owner's scene unless scene is supplied.")
             .def("action_field",
                  &TcComponentRef::action_field,
                  nb::arg("field_name"),

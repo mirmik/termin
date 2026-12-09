@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 import pytest
 import termin.bootstrap
@@ -158,6 +160,110 @@ def test_invalid_scene_file_leaves_key_available_and_source_intact(tmp_path, con
     assert path.read_bytes() == original
     assert manager.create_scene(key) is not None
     assert manager.close_scene(key)
+
+
+def test_checked_inspect_write_reports_native_setter_failures():
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    manager = SceneManager()
+    key = SceneKey("inspect", SceneRole.AUTHORING)
+    scene = manager.create_scene(key)
+    try:
+        component = scene.create_entity("Physics").add_component_by_name("PhysicsWorldComponent")
+        assert component.to_python() is None
+        component.set_field_checked("iterations", 12)
+        assert component.require_field("iterations") == 12
+
+        with pytest.raises(ValueError, match="iterations_typo.*PhysicsWorldComponent.*unknown inspect field"):
+            component.set_field_checked("iterations_typo", 13)
+        with pytest.raises(ValueError, match="iterations.*PhysicsWorldComponent.*rejected"):
+            component.set_field_checked("iterations", {"invalid": 13})
+        assert component.require_field("iterations") == 12
+
+        text = scene.create_entity("Label").add_component_by_name("WorldTextComponent")
+        text.set_field_checked("text", "Probe")
+        with pytest.raises(ValueError, match="text.*WorldTextComponent.*kind 'string'"):
+            text.set_field_checked("text", 42)
+        assert text.require_field("text") == "Probe"
+        with pytest.raises(ValueError, match="local_offset.*WorldTextComponent.*kind 'vec3'"):
+            text.set_field_checked("local_offset", [1.0, "invalid", 3.0])
+    finally:
+        assert manager.close_scene(key)
+
+
+def test_checked_inspect_write_resolves_entity_in_the_component_scene():
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    manager = SceneManager()
+    key = SceneKey("inspect", SceneRole.AUTHORING)
+    scene = manager.create_scene(key)
+    try:
+        owner = scene.create_entity("Owner")
+        root = scene.create_entity("Skeleton root")
+        component = owner.add_component_by_name("SkeletonController")
+        controller = component.to_python()
+        component.set_field_checked("skeleton_root", root)
+        assert controller.skeleton_root == root
+        with pytest.raises(ValueError, match="skeleton_root.*SkeletonController.*kind 'entity'"):
+            component.set_field_checked("skeleton_root", {"uuid": "missing"})
+        assert controller.skeleton_root == root
+        component.set_field_checked("skeleton_root", {})
+        assert controller.skeleton_root is None
+        component.set_field_checked("skeleton_root", {"uuid": root.uuid}, scene=scene)
+        assert controller.skeleton_root == root
+    finally:
+        assert manager.close_scene(key)
+
+
+def test_world_text_color_survives_scene_file_round_trip(tmp_path):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+    from termin.geombase import SrgbColor
+    from termin.render_components import WorldTextComponent
+
+    source = tmp_path / "WorldText.scene"
+    manager = SceneManager()
+    key = SceneKey("world-text", SceneRole.AUTHORING)
+    scene = manager.create_scene(key)
+    try:
+        label = scene.create_entity("Label")
+        color = SrgbColor(0.2, 0.6, 0.8, 0.4)
+        component = label.add_component(WorldTextComponent(text="Probe", color=color))
+        assert component.require_field("color") == pytest.approx(color.tolist())
+        with pytest.raises(ValueError, match="color.*WorldTextComponent.*kind 'color'"):
+            component.set_field_checked("color", [0.2, "invalid", 0.8, 0.4])
+        assert component.require_field("color") == pytest.approx(color.tolist())
+        assert manager.save_scene(key, str(source))
+    finally:
+        assert manager.close_scene(key)
+
+    document = json.loads(source.read_text(encoding="utf-8"))
+    data = document["scene"]["entities"][0]["components"][0]["data"]
+    assert data["color"] == pytest.approx([0.2, 0.6, 0.8, 0.4])
+    legacy = tmp_path / "LegacyWorldText.scene"
+    del data["color"]
+    legacy.write_text(json.dumps(document), encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", """
+import sys
+
+from termin.bootstrap import bootstrap_player
+from termin.engine import SceneKey, SceneManager, SceneRole
+
+bootstrap_player()
+manager = SceneManager()
+for index, expected in enumerate([(0.2, 0.6, 0.8, 0.4), (1.0, 1.0, 1.0, 1.0)]):
+    key = SceneKey(str(index), SceneRole.AUTHORING)
+    scene = manager.load_scene(key, sys.argv[index + 1])
+    component = scene.find_entity_by_name("Label").get_tc_component("WorldTextComponent")
+    color = component.to_python().color
+    assert all(abs(a - b) < 1e-6 for a, b in zip((color.r, color.g, color.b, color.a), expected))
+    assert manager.close_scene(key)
+""", str(source), str(legacy)],
+        capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "Kind 'color' not registered" not in result.stdout + result.stderr
 
 
 def test_saving_inactive_scene_reports_write_errors_and_keeps_last_path(tmp_path):

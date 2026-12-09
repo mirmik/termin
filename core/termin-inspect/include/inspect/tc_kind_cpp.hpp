@@ -93,12 +93,15 @@ namespace tc {
 
     // Helper to get int from tc_value (handles both INT and DOUBLE)
     inline int tc_value_to_int(const tc_value* v) {
-        if (v->type == TC_VALUE_INT)
+        if (v->type == TC_VALUE_INT &&
+            v->data.i >= std::numeric_limits<int>::min() && v->data.i <= std::numeric_limits<int>::max()) {
             return static_cast<int>(v->data.i);
-        if (v->type == TC_VALUE_DOUBLE)
-            return static_cast<int>(v->data.d);
-        if (v->type == TC_VALUE_FLOAT)
-            return static_cast<int>(v->data.f);
+        }
+        if (v->type == TC_VALUE_DOUBLE || v->type == TC_VALUE_FLOAT) {
+            const double number = v->type == TC_VALUE_DOUBLE ? v->data.d : v->data.f;
+            if (number >= std::numeric_limits<int>::min() && number <= std::numeric_limits<int>::max())
+                return static_cast<int>(number);
+        }
         if (v->type == TC_VALUE_STRING && v->data.s) {
             char* end = nullptr;
             errno = 0;
@@ -132,19 +135,58 @@ namespace tc {
         return "";
     }
 
-    // Register builtin C++ kinds (bool, int, float, double, string)
+    inline bool tc_value_is_numeric(const tc_value* value) {
+        return value->type == TC_VALUE_INT || value->type == TC_VALUE_DOUBLE || value->type == TC_VALUE_FLOAT;
+    }
+
+    // Register builtin C++ kinds.
     inline void register_builtin_cpp_kinds() {
         auto& reg = KindRegistryCpp::instance();
+        const auto decode_bool = [](const tc_value* v, void*) -> std::any {
+            if (v->type == TC_VALUE_BOOL)
+                return v->data.b;
+            if (v->type == TC_VALUE_INT && (v->data.i == 0 || v->data.i == 1))
+                return v->data.i != 0;
+            return {};
+        };
+        const auto decode_float = [](const tc_value* v, void*) -> std::any {
+            if (!tc_value_is_numeric(v))
+                return {};
+            return static_cast<float>(tc_value_to_double(v));
+        };
+        const auto decode_string = [](const tc_value* v, void*) -> std::any {
+            if (v->type != TC_VALUE_STRING)
+                return {};
+            return tc_value_to_string(v);
+        };
+        const auto numeric_channels = [](const tc_value* value, size_t count) {
+            if (value->type != TC_VALUE_LIST || value->data.list.count < count)
+                return false;
+            for (size_t i = 0; i < count; ++i) {
+                if (!tc_value_is_numeric(&value->data.list.items[i]))
+                    return false;
+            }
+            return true;
+        };
+        const auto decode_vec3 = [numeric_channels](const tc_value* value, tc_vec3& result) {
+            if (!numeric_channels(value, 3))
+                return false;
+            const auto* channels = value->data.list.items;
+            result = {tc_value_to_double(&channels[0]),
+                      tc_value_to_double(&channels[1]),
+                      tc_value_to_double(&channels[2])};
+            return true;
+        };
 
         // bool
         reg.register_kind(
             "bool",
             [](const std::any& v) { return tc_value_bool(std::any_cast<bool>(v)); },
-            [](const tc_value* v, void*) -> std::any { return v->data.b; });
+            decode_bool);
         reg.register_kind(
             "checkbox",
             [](const std::any& v) { return tc_value_bool(std::any_cast<bool>(v)); },
-            [](const tc_value* v, void*) -> std::any { return v->data.b; });
+            decode_bool);
 
         // int
         reg.register_kind(
@@ -196,35 +238,39 @@ namespace tc {
         reg.register_kind(
             "float",
             [](const std::any& v) { return tc_value_float(std::any_cast<float>(v)); },
-            [](const tc_value* v, void*) -> std::any { return static_cast<float>(tc_value_to_double(v)); });
+            decode_float);
         reg.register_kind(
             "slider",
             [](const std::any& v) { return tc_value_float(std::any_cast<float>(v)); },
-            [](const tc_value* v, void*) -> std::any { return static_cast<float>(tc_value_to_double(v)); });
+            decode_float);
         reg.register_kind(
             "drag_float",
             [](const std::any& v) { return tc_value_float(std::any_cast<float>(v)); },
-            [](const tc_value* v, void*) -> std::any { return static_cast<float>(tc_value_to_double(v)); });
+            decode_float);
 
         // double
         reg.register_kind(
             "double",
             [](const std::any& v) { return tc_value_double(std::any_cast<double>(v)); },
-            [](const tc_value* v, void*) -> std::any { return tc_value_to_double(v); });
+            [](const tc_value* v, void*) -> std::any {
+                if (!tc_value_is_numeric(v))
+                    return {};
+                return tc_value_to_double(v);
+            });
 
         // string
         reg.register_kind(
             "string",
             [](const std::any& v) { return tc_value_string(std::any_cast<std::string>(v).c_str()); },
-            [](const tc_value* v, void*) -> std::any { return tc_value_to_string(v); });
+            decode_string);
         reg.register_kind(
             "text",
             [](const std::any& v) { return tc_value_string(std::any_cast<std::string>(v).c_str()); },
-            [](const tc_value* v, void*) -> std::any { return tc_value_to_string(v); });
+            decode_string);
         reg.register_kind(
             "multiline_text",
             [](const std::any& v) { return tc_value_string(std::any_cast<std::string>(v).c_str()); },
-            [](const tc_value* v, void*) -> std::any { return tc_value_to_string(v); });
+            decode_string);
 
         reg.register_kind(
             "list[string]",
@@ -237,12 +283,15 @@ namespace tc {
                 return list;
             },
             [](const tc_value* v, void*) -> std::any {
+                if (v->type != TC_VALUE_LIST)
+                    return {};
                 std::vector<std::string> result;
-                if (v && v->type == TC_VALUE_LIST) {
-                    result.reserve(v->data.list.count);
-                    for (size_t i = 0; i < v->data.list.count; i++) {
-                        result.push_back(tc_value_to_string(&v->data.list.items[i]));
-                    }
+                result.reserve(v->data.list.count);
+                for (size_t i = 0; i < v->data.list.count; ++i) {
+                    const auto* item = &v->data.list.items[i];
+                    if (item->type != TC_VALUE_STRING)
+                        return {};
+                    result.push_back(tc_value_to_string(item));
                 }
                 return result;
             });
@@ -250,13 +299,35 @@ namespace tc {
         reg.register_kind(
             "clip_selector",
             [](const std::any& v) { return tc_value_string(std::any_cast<std::string>(v).c_str()); },
-            [](const tc_value* v, void*) -> std::any { return tc_value_to_string(v); });
+            decode_string);
 
         // agent_type (string-based, used for navmesh agent type selection)
         reg.register_kind(
             "agent_type",
             [](const std::any& v) { return tc_value_string(std::any_cast<std::string>(v).c_str()); },
-            [](const tc_value* v, void*) -> std::any { return tc_value_to_string(v); });
+            decode_string);
+
+        reg.register_kind(
+            "color",
+            [](const std::any& v) -> tc_value {
+                const auto color = std::any_cast<tc_vec4>(v);
+                tc_value channels = tc_value_list_new();
+                for (int i = 0; i < 4; ++i)
+                    tc_value_list_push(&channels, tc_value_double(color[i]));
+                return channels;
+            },
+            [](const tc_value* v, void*) -> std::any {
+                if (v->type != TC_VALUE_LIST || (v->data.list.count != 3 && v->data.list.count != 4))
+                    return {};
+                tc_vec4 color{1.0, 1.0, 1.0, 1.0};
+                for (size_t i = 0; i < v->data.list.count; ++i) {
+                    const tc_value* channel = &v->data.list.items[i];
+                    if (!tc_value_is_numeric(channel))
+                        return {};
+                    color[static_cast<int>(i)] = tc_value_to_double(channel);
+                }
+                return color;
+            });
 
         // vec3 - serialized as list [x, y, z]
         reg.register_kind(
@@ -269,13 +340,10 @@ namespace tc {
                 tc_value_list_push(&list, tc_value_double(vec.z));
                 return list;
             },
-            [](const tc_value* v, void*) -> std::any {
-                tc_vec3 result = {0, 0, 0};
-                if (v->type == TC_VALUE_LIST && v->data.list.count >= 3) {
-                    result.x = tc_value_to_double(&v->data.list.items[0]);
-                    result.y = tc_value_to_double(&v->data.list.items[1]);
-                    result.z = tc_value_to_double(&v->data.list.items[2]);
-                }
+            [decode_vec3](const tc_value* v, void*) -> std::any {
+                tc_vec3 result;
+                if (!decode_vec3(v, result))
+                    return {};
                 return result;
             });
 
@@ -293,22 +361,16 @@ namespace tc {
                 }
                 return list;
             },
-            [](const tc_value* v, void*) -> std::any {
+            [decode_vec3](const tc_value* v, void*) -> std::any {
+                if (v->type != TC_VALUE_LIST)
+                    return {};
                 std::vector<tc_vec3> result;
-                if (v && v->type == TC_VALUE_LIST) {
-                    result.reserve(v->data.list.count);
-                    for (size_t i = 0; i < v->data.list.count; i++) {
-                        const tc_value* item = &v->data.list.items[i];
-                        tc_vec3 point = {0, 0, 0};
-                        if (item->type == TC_VALUE_LIST && item->data.list.count >= 3) {
-                            point.x = tc_value_to_double(&item->data.list.items[0]);
-                            point.y = tc_value_to_double(&item->data.list.items[1]);
-                            point.z = tc_value_to_double(&item->data.list.items[2]);
-                        } else {
-                            tc_log(TC_LOG_ERROR, "[Inspect] list[vec3] item %zu is not a 3-component list", i);
-                        }
-                        result.push_back(point);
-                    }
+                result.reserve(v->data.list.count);
+                for (size_t i = 0; i < v->data.list.count; ++i) {
+                    tc_vec3 point;
+                    if (!decode_vec3(&v->data.list.items[i], point))
+                        return {};
+                    result.push_back(point);
                 }
                 return result;
             });
@@ -325,15 +387,14 @@ namespace tc {
                 tc_value_list_push(&list, tc_value_double(q.z));
                 return list;
             },
-            [](const tc_value* v, void*) -> std::any {
-                tc_quat result = {0, 0, 0, 1};
-                if (v->type == TC_VALUE_LIST && v->data.list.count >= 4) {
-                    result.w = tc_value_to_double(&v->data.list.items[0]);
-                    result.x = tc_value_to_double(&v->data.list.items[1]);
-                    result.y = tc_value_to_double(&v->data.list.items[2]);
-                    result.z = tc_value_to_double(&v->data.list.items[3]);
-                }
-                return result;
+            [numeric_channels](const tc_value* v, void*) -> std::any {
+                if (!numeric_channels(v, 4))
+                    return {};
+                const auto* channels = v->data.list.items;
+                return tc_quat{tc_value_to_double(&channels[1]),
+                               tc_value_to_double(&channels[2]),
+                               tc_value_to_double(&channels[3]),
+                               tc_value_to_double(&channels[0])};
             });
     }
 

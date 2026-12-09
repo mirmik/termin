@@ -14,38 +14,6 @@
 namespace termin {
     namespace {
 
-        void register_sprite_tint(tc::InspectFacetBuilder& builder) {
-            tc::InspectFieldInfo field;
-            field.type_name = "SpriteRenderer2D";
-            field.path = "tint";
-            field.label = "Tint";
-            field.kind = "color";
-            field.getter = [](void* object) {
-                const auto& tint = static_cast<SpriteRenderer2D*>(object)->tint;
-                tc_value values = tc_value_list_new();
-                for (int i = 0; i < 4; ++i) tc_value_list_push(&values, tc_value_double(tint[i]));
-                return values;
-            };
-            field.setter = [](void* object, tc_value values, void*) {
-                if (values.type != TC_VALUE_LIST || (values.data.list.count != 3 && values.data.list.count != 4)) {
-                    tc::Log::error("[SpriteRenderer2D] tint requires three or four color channels");
-                    return false;
-                }
-                Vec4 tint{1, 1, 1, 1};
-                for (size_t i = 0; i < values.data.list.count; ++i) {
-                    const auto& channel = values.data.list.items[i];
-                    if (channel.type != TC_VALUE_FLOAT && channel.type != TC_VALUE_DOUBLE && channel.type != TC_VALUE_INT) {
-                        tc::Log::error("[SpriteRenderer2D] tint channel %zu must be numeric", i);
-                        return false;
-                    }
-                    tint[static_cast<int>(i)] = tc::tc_value_to_double(&channel);
-                }
-                static_cast<SpriteRenderer2D*>(object)->set_tint(tint);
-                return true;
-            };
-            (void)builder.add_field(std::move(field));
-        }
-
         bool encode_world_quad_id(tgfx::RenderContext2& ctx,
                                   const tc_render_item& item,
                                   const RenderItemDrawSubmitRequest& request,
@@ -142,7 +110,13 @@ namespace termin {
             "sprite_asset",
             [](SpriteRenderer2D* self) -> std::string& { return self->sprite_uuid; },
             [](SpriteRenderer2D* self, const std::string& value) { self->set_sprite_uuid(value); });
-        register_sprite_tint(inspect);
+        inspect.add_with_accessors<SpriteRenderer2D, Vec4>(
+            "SpriteRenderer2D",
+            "tint",
+            "Tint",
+            "color",
+            [](SpriteRenderer2D* self) { return self->tint; },
+            [](SpriteRenderer2D* self, const Vec4& value) { self->set_tint(value); });
         inspect.add_with_callbacks<SpriteRenderer2D, bool>(
             "SpriteRenderer2D",
             "flip_x",
