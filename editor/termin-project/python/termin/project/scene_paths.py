@@ -25,6 +25,11 @@ def project_scene_identity(project_root: str | Path, scene_path: str | Path) -> 
     return PurePosixPath(*relative.parts).as_posix()
 
 
+def scene_editor_state_path(project_root: str | Path, scene_identity: str) -> Path:
+    """Locate editor state for an identity returned by project_scene_identity."""
+    return Path(project_root) / "project_settings" / ".scene_editor_state" / f"{scene_identity}.json"
+
+
 def scene_display_label(identity: str) -> str:
     """Derive a concise UI label without turning it into a lookup key."""
     normalized = identity.strip().replace("\\", "/")

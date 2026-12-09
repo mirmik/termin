@@ -1,14 +1,12 @@
-"""
-EditorStateIO — UI-independent editor state save/restore.
-
-Handles collecting, applying, and extracting editor state
-(camera position, selection, expanded entities, displays)
-from scene files. Used by the editor frontend.
-"""
+"""Save and restore project-local editor state for a scene."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Callable
+from contextlib import contextmanager
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING, Callable, Iterator
 
 from termin.base import log
 from termin.editor_core.debug_geometry import (
@@ -23,26 +21,7 @@ if TYPE_CHECKING:
 
 
 class EditorStateIO:
-    """UI-independent editor state serialization.
-
-    Collects/applies camera, selection, expanded entities, displays and debug geometry.
-    File format matches ``data["editor"]`` section of ``.scene`` files.
-
-    Usage::
-
-        state_io = EditorStateIO(attachment, interaction_system)
-        state_io.get_scene = lambda: my_scene
-        state_io.get_expanded_entity_uuids = tree.get_expanded_entity_uuids
-
-        # Save
-        editor_data = state_io.collect()
-        scene_manager.save_scene(scene_key, path, editor_data)
-
-        # Load
-        editor_data = EditorStateIO.extract_from_file(path)
-        attachment.attach(scene, restore_state=False)
-        state_io.apply(editor_data)
-    """
+    """Collect and apply camera, selection, hierarchy, display and debug state."""
 
     def __init__(
         self,
@@ -68,8 +47,7 @@ class EditorStateIO:
         """Collect current editor state for saving."""
         editor_data: dict = {}
 
-        # Camera. The top-level editor section is the sole persisted owner;
-        # EditorSceneAttachment keeps only an in-memory live-session cache.
+        # Camera. EditorSceneAttachment also keeps a live-session cache.
         if self._attachment is not None:
             camera_data = self._attachment.get_camera_data()
             if camera_data is not None:
@@ -137,70 +115,77 @@ class EditorStateIO:
         if expanded is not None and self.set_expanded_entity_uuids is not None:
             self.set_expanded_entity_uuids(expanded)
 
-    # ------------------------------------------------------------------
-    # Extract from file
-    # ------------------------------------------------------------------
+    @contextmanager
+    def stage_save(self, path: Path) -> Iterator[None]:
+        """Prepare the state file and publish it when the scene save succeeds."""
+        payload = json.dumps(self.collect(), ensure_ascii=False, indent=2)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.is_dir():
+            raise IsADirectoryError(f"Editor state path is a directory: {path}")
+        with TemporaryDirectory(prefix=".save-", dir=path.parent) as directory:
+            staged = Path(directory) / "state.json"
+            staged.write_text(payload + "\n", encoding="utf-8")
+            yield
+            staged.replace(path)
 
     @staticmethod
-    def extract_from_file(file_path: str) -> dict:
-        """Extract editor data from a scene file.
-
-        Reads the JSON file and returns the ``editor`` section.
-        Handles backward compatibility with older scene formats.
-        """
-        import json
-
+    def read(path: Path) -> dict | None:
+        """Read optional project-local state."""
         try:
-            with open(file_path, "r") as f:
-                data = json.load(f)
-        except (OSError, json.JSONDecodeError) as e:
-            log.error(f"EditorStateIO.extract_from_file: {e}")
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("editor state must be a JSON object")
+            return data
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError) as exc:
+            log.error(f"Failed to read editor state '{path}': {exc}")
+            return None
+
+    @staticmethod
+    def take_legacy_state(file_data: object, scene_data: dict | None) -> dict:
+        """Read embedded state and remove its fields from the scene payload."""
+        camera = None
+        if scene_data is not None:
+            camera = scene_data.pop("editor_camera", None)
+            metadata = scene_data.get("metadata")
+            removed, metadata_camera = take_legacy_camera_metadata(metadata)
+            if removed and not metadata:
+                del scene_data["metadata"]
+            if camera is None:
+                camera = metadata_camera
+
+        if not isinstance(file_data, dict):
             return {}
+        embedded = file_data.get("editor")
+        editor_data = dict(embedded) if isinstance(embedded, dict) else {}
+        if editor_data.get("camera") is None and isinstance(camera, dict):
+            editor_data["camera"] = camera
+        old_selection = file_data.get("editor_state")
+        if editor_data.get("selected_entity") is None and isinstance(old_selection, dict):
+            selected = old_selection.get("selected_entity_name")
+            if selected:
+                editor_data["selected_entity"] = selected
+        return editor_data
 
-        editor_data = data.get("editor", {})
-        scene_data = data.get("scene")
-        if scene_data is None:
-            scenes = data.get("scenes")
-            if scenes and len(scenes) > 0:
-                scene_data = scenes[0]
-            else:
-                scene_data = {}
 
-        result: dict = {}
+def take_legacy_camera_metadata(metadata: object) -> tuple[bool, dict | None]:
+    """Remove obsolete editor keys, preserving other scene metadata."""
+    if not isinstance(metadata, dict):
+        return False, None
+    termin = metadata.get("termin")
+    if not isinstance(termin, dict):
+        return False, None
+    editor = termin.get("editor")
+    if not isinstance(editor, dict):
+        return False, None
+    if "entities_data" not in editor and "viewport_camera_name" not in editor:
+        return False, None
 
-        # Camera (check canonical and legacy locations for migration)
-        camera_data = editor_data.get("camera")
-        if camera_data is None and scene_data:
-            camera_data = scene_data.get("editor_camera")
-        if camera_data is None and scene_data:
-            metadata = scene_data.get("metadata", {})
-            if isinstance(metadata, dict):
-                termin_metadata = metadata.get("termin", {})
-                if isinstance(termin_metadata, dict):
-                    editor_metadata = termin_metadata.get("editor", {})
-                    if isinstance(editor_metadata, dict):
-                        camera_data = editor_metadata.get("entities_data")
-        if camera_data is not None:
-            result["camera"] = camera_data
-        if "debug_geometry" in editor_data:
-            result["debug_geometry"] = editor_data["debug_geometry"]
-
-        # Selection
-        selected = editor_data.get("selected_entity")
-        if selected is None:
-            editor_state = data.get("editor_state", {})
-            selected = editor_state.get("selected_entity_name")
-        if selected:
-            result["selected_entity"] = selected
-
-        # Displays
-        displays = editor_data.get("displays")
-        if displays is not None:
-            result["displays"] = displays
-
-        # Expanded entities
-        expanded = editor_data.get("expanded_entities")
-        if expanded is not None:
-            result["expanded_entities"] = expanded
-
-        return result
+    camera = editor.pop("entities_data", None)
+    editor.pop("viewport_camera_name", None)
+    if not editor:
+        del termin["editor"]
+    if not termin:
+        del metadata["termin"]
+    return True, camera if isinstance(camera, dict) else None

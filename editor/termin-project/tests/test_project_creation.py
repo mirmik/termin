@@ -44,6 +44,9 @@ def test_create_project_writes_manifest_settings_and_default_scene(tmp_path):
 
     scene = json.loads((project_dir / "scene.scene").read_text(encoding="utf-8"))
     assert scene["version"] == "1.0"
+    assert "editor" not in scene
+    state_path = settings_dir / ".scene_editor_state" / "scene.scene.json"
+    assert json.loads(state_path.read_text(encoding="utf-8"))["camera"]["radius"] == 7.0
     assert [entity["name"] for entity in scene["scene"]["entities"]] == [
         "Cube",
         "Light",

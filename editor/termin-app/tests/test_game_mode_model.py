@@ -44,33 +44,6 @@ GameModeModel = _load_source_module(
 ).GameModeModel
 
 
-class _RenderingController:
-    editor_display = None
-
-    sync_calls: list[str]
-    sync_render_target_calls: list[str]
-    attach_calls: list[str]
-    detach_calls: list[str]
-
-    def __init__(self):
-        self.sync_calls = []
-        self.sync_render_target_calls = []
-        self.attach_calls = []
-        self.detach_calls = []
-
-    def sync_viewport_configs_to_scene(self, scene) -> None:
-        self.sync_calls.append(scene.name)
-
-    def sync_render_target_configs_to_scene(self, scene) -> None:
-        self.sync_render_target_calls.append(scene.name)
-
-    def attach_scene(self, scene) -> None:
-        self.attach_calls.append(scene.name)
-
-    def detach_scene(self, scene) -> None:
-        self.detach_calls.append(scene.name)
-
-
 class _CountingRenderingController:
     def __init__(self):
         self.editor_display = _Display()
@@ -424,7 +397,6 @@ def _make_game_mode_model(
         engine=engine,
         editor_connector=editor_connector,
         render_scene_session=render_session,
-        rendering_controller=_RenderingController(),
         get_editor_scene_name=lambda: "Editor",
         get_project_path=get_project_path,
         scene_tree_controller=_SceneTreeController(),

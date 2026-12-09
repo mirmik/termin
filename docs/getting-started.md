@@ -94,6 +94,8 @@ MyTerminProject/
 ├── scene.scene
 └── project_settings/
     ├── .editor_state.json
+    ├── .scene_editor_state/
+    │   └── scene.scene.json
     ├── navigation.json
     └── project.json
 ```

@@ -205,8 +205,6 @@ def test_scene_properties_controller_discovers_and_toggles_debug_geometry(scene)
 
 
 def test_debug_geometry_visibility_round_trips_as_editor_scene_state(scene, tmp_path):
-    import json
-
     stable_id = "tests.scene-settings.saved-debug"
     registration = DebugGeometryTypeRegistration(stable_id, "Saved Probe", "Tests", False)
     assert registration
@@ -217,8 +215,9 @@ def test_debug_geometry_visibility_round_trips_as_editor_scene_state(scene, tmp_
 
     editor_data = state_io.collect()
     assert editor_data["debug_geometry"][stable_id] is True
-    path = tmp_path / "debug.scene"
-    path.write_text(json.dumps({"editor": editor_data}), encoding="utf-8")
+    path = tmp_path / "debug.scene.json"
+    with state_io.stage_save(path):
+        pass
     settings.set_debug_geometry_enabled(stable_id, False)
-    state_io.apply(EditorStateIO.extract_from_file(str(path)))
+    state_io.apply(EditorStateIO.read(path))
     assert next(item.enabled for item in settings.load().debug_geometry if item.stable_id == stable_id)

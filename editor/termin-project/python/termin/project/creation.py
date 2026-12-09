@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path, PureWindowsPath
 
 from termin.project.application_identity import default_project_application_identity
+from termin.project.scene_paths import scene_editor_state_path
 
 
 _LOGGER = logging.getLogger(__name__)
@@ -330,13 +331,6 @@ def make_default_scene() -> dict:
                 },
             },
         },
-        "editor": {
-            "camera": {
-                "position": [-3.46, 6.50, 5.13],
-                "rotation": [0.0735, -0.2864, 0.9253, -0.2376],
-                "radius": 7.0,
-            },
-        },
     }
 
 
@@ -382,6 +376,18 @@ def _write_project_contents(project_dir: Path, name: str, final_scene_file: Path
         },
     )
     _write_json(settings_dir / ".editor_state.json", {"last_scene": "scene.scene"})
+    state_path = scene_editor_state_path(project_dir, "scene.scene")
+    state_path.parent.mkdir()
+    _write_json(
+        state_path,
+        {
+            "camera": {
+                "position": [-3.46, 6.50, 5.13],
+                "rotation": [0.0735, -0.2864, 0.9253, -0.2376],
+                "radius": 7.0,
+            },
+        },
+    )
     write_default_scene(str(project_dir / "scene.scene"))
 
 

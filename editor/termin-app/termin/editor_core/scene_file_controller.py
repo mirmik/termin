@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import json
 from pathlib import Path
 import threading
@@ -18,6 +18,11 @@ from termin.engine import (
     create_scene_with_extensions,
     default_scene_extensions,
     scene as engine_scene,
+)
+from termin.project.scene_paths import (
+    project_scene_identity,
+    scene_display_label,
+    scene_editor_state_path,
 )
 
 SceneMode = engine_scene.SceneMode
@@ -215,18 +220,16 @@ class SceneFileController:
     def save_scene_to_file(self, path: str) -> bool:
         if not path:
             return False
-        if not self.validate_scene_path(path):
+        location = self._resolve_scene_location(path)
+        if location is None:
             return False
+        project_root, target_identity = location
+        path = str(project_root / target_identity)
         scene_identity = self._get_editor_scene_name()
         if scene_identity is None:
             log.error("Failed to save scene: no editor scene is active")
             return False
         source_key = _authoring_key(scene_identity)
-        try:
-            target_identity = self._scene_identity_for_path(path)
-        except ValueError as e:
-            self._report_invalid_scene_path(path, str(e))
-            return False
         target_key = _authoring_key(target_identity)
         if target_key != source_key and self._scene_manager.has_scene(target_key):
             log.error(
@@ -236,6 +239,7 @@ class SceneFileController:
             return False
 
         rekeyed = False
+        scene_saved = False
         old_path = self._scene_manager.get_scene_path(source_key)
         try:
             prepared = self._prepare_scene_for_save(scene_identity)
@@ -244,53 +248,57 @@ class SceneFileController:
                     f"Failed to synchronize scene state before saving '{scene_identity}'"
                 )
             state_io = self._get_editor_state_io()
-            editor_data = state_io.collect() if state_io else None
-            if target_key != source_key:
-                if not self._scene_manager.rekey_scene(source_key, target_key):
-                    raise RuntimeError(
-                        f"Failed to change scene identity from '{scene_identity}' "
-                        f"to '{target_identity}'"
-                    )
-                rekeyed = True
-                self._set_editor_scene_name(target_identity)
-            if self._scene_manager.save_scene(target_key, path, editor_data) is False:
-                raise RuntimeError(f"Failed to serialize scene '{target_identity}'")
-            scene = self._get_scene()
-            if scene is not None:
-                from termin.project.scene_paths import scene_display_label
-
-                scene.name = scene_display_label(target_identity)
-            from termin.project.settings import ProjectSettingsManager
-
-            ProjectSettingsManager.instance().set_last_scene(path)
-            log.info(f"Saved: {path}")
-            self._update_window_title()
-            return True
+            state_path = scene_editor_state_path(project_root, target_identity)
+            saving_state = state_io.stage_save(state_path) if state_io is not None else nullcontext()
+            with saving_state:
+                if target_key != source_key:
+                    if not self._scene_manager.rekey_scene(source_key, target_key):
+                        raise RuntimeError(
+                            f"Failed to change scene identity from '{scene_identity}' "
+                            f"to '{target_identity}'"
+                        )
+                    rekeyed = True
+                    self._set_editor_scene_name(target_identity)
+                if self._scene_manager.save_scene(target_key, path) is False:
+                    raise RuntimeError(f"Failed to serialize scene '{target_identity}'")
+                scene_saved = True
         except Exception as e:
-            if rekeyed:
-                if self._scene_manager.rekey_scene(target_key, source_key):
-                    self._scene_manager.set_scene_path(source_key, old_path)
-                    self._set_editor_scene_name(scene_identity)
-                else:
-                    log.error(
-                        "Failed to roll back scene identity after save failure: "
-                        f"'{target_identity}' -> '{scene_identity}'"
-                    )
-            log.error(f"Failed to save scene: {e}")
-            return False
+            if not scene_saved:
+                if rekeyed:
+                    if self._scene_manager.rekey_scene(target_key, source_key):
+                        self._scene_manager.set_scene_path(source_key, old_path)
+                        self._set_editor_scene_name(scene_identity)
+                    else:
+                        log.error(
+                            "Failed to roll back scene identity after save failure: "
+                            f"'{target_identity}' -> '{scene_identity}'"
+                        )
+                log.error(f"Failed to save scene: {e}")
+                return False
+            log.error(f"Scene '{path}' was saved, but publishing editor state failed: {e}")
+
+        scene = self._get_scene()
+        if scene is not None:
+            scene.name = scene_display_label(target_identity)
+        from termin.project.settings import ProjectSettingsManager
+
+        ProjectSettingsManager.instance().set_last_scene(path)
+        log.info(f"Saved: {path}")
+        self._update_window_title()
+        return True
 
     def load_scene_from_file(self, path: str) -> None:
         if not path:
             return
-        if not self.validate_scene_path(path):
+        location = self._resolve_scene_location(path)
+        if location is None:
             return
+        project_root, scene_identity = location
+        path = str(project_root / scene_identity)
         trace = _SceneLoadTrace(path)
         stage = "parse"
         staged_scene = None
         try:
-            scene_identity = self._scene_identity_for_path(path)
-            from termin.project.scene_paths import scene_display_label
-
             scene_label = scene_display_label(scene_identity)
             with trace.stage("parse"):
                 with open(path, "r", encoding="utf-8") as f:
@@ -304,6 +312,8 @@ class SceneFileController:
             stage = "extract"
             with trace.stage(stage):
                 scene_data = extract_scene_data(file_data)
+                legacy_state = EditorStateIO.take_legacy_state(file_data, scene_data)
+
             if scene_data is not None:
                 stage = "repair"
                 with trace.stage(stage):
@@ -344,7 +354,10 @@ class SceneFileController:
 
             stage = "editor-state"
             with trace.stage(stage):
-                editor_data = EditorStateIO.extract_from_file(path)
+                state_path = scene_editor_state_path(project_root, scene_identity)
+                editor_data = EditorStateIO.read(state_path)
+                if editor_data is None:
+                    editor_data = legacy_state
         except Exception as e:
             if staged_scene is not None:
                 try:
@@ -442,7 +455,10 @@ class SceneFileController:
         state_io = self._get_editor_state_io()
         if state_io is not None:
             with trace.stage("commit-apply-editor-state"):
-                state_io.apply(editor_data)
+                try:
+                    state_io.apply(editor_data)
+                except Exception as e:
+                    log.error(f"Failed to apply editor state for '{path}': {e}")
         with trace.stage("commit-rendering-changed"):
             self._on_rendering_changed()
         with trace.stage("commit-viewport-update"):
@@ -450,21 +466,16 @@ class SceneFileController:
         with trace.stage("commit-window-title"):
             self._update_window_title()
 
-    def validate_scene_path(self, path: str) -> bool:
+    def _resolve_scene_location(self, path: str) -> tuple[Path, str] | None:
+        project_path = self._get_project_path()
         try:
-            self._scene_identity_for_path(path)
-            return True
+            if not project_path:
+                raise ValueError("a project must be open before loading or saving a scene")
+            root = Path(project_path).resolve()
+            return root, project_scene_identity(root, path)
         except ValueError as e:
             self._report_invalid_scene_path(path, str(e))
-            return False
-
-    def _scene_identity_for_path(self, path: str) -> str:
-        project_path = self._get_project_path()
-        if not project_path:
-            raise ValueError("a project must be open before loading or saving a scene")
-        from termin.project.scene_paths import project_scene_identity
-
-        return project_scene_identity(project_path, path)
+            return None
 
     def _report_invalid_scene_path(self, path: str, reason: str) -> None:
         project_path = self._get_project_path()

@@ -16,6 +16,7 @@ from termin.editor_core.debug_geometry import (
     restore_debug_geometry,
     scene_debug_geometry_flags,
 )
+from termin.editor_core.editor_state_io import take_legacy_camera_metadata
 
 if TYPE_CHECKING:
     from termin.scene import TcScene as Scene
@@ -314,14 +315,11 @@ class EditorSceneAttachment:
 
     @staticmethod
     def _take_legacy_camera_data(scene: "Scene") -> dict | None:
-        data = scene.get_metadata_value("termin.editor.entities_data")
-        if data is None:
-            return None
-        # The canonical persisted location is top-level editor.camera. Remove
-        # the old scene metadata as soon as the scene enters an editor session
-        # so the next save emits only the canonical representation.
-        scene.clear_metadata_value("termin.editor.entities_data")
-        return data if isinstance(data, dict) else None
+        metadata = scene.get_metadata()
+        removed, camera = take_legacy_camera_metadata(metadata)
+        if removed:
+            scene.set_metadata(metadata)
+        return camera
 
     # --- Internal helpers ---
 

@@ -3,6 +3,7 @@ import json
 import pytest
 
 from termin.editor_core import scene_file_controller as scene_file_controller_module
+from termin.editor_core.editor_state_io import EditorStateIO
 from termin.editor_core.scene_file_controller import SceneFileController
 from termin.glb_adapters import scene_animation_repair
 from termin.project.settings import ProjectSettingsManager
@@ -83,6 +84,7 @@ def _build_controller(
     staged_scene: _Scene | None = None,
     project_root,
     manager: SceneManager | None = None,
+    state_io: EditorStateIO | None = None,
 ) -> tuple[SceneFileController, _SceneManager | SceneManager, list[str | None]]:
     if manager is None:
         manager = _SceneManager(calls, _Scene(calls))
@@ -112,11 +114,6 @@ def _build_controller(
         lambda scene: calls.append(("upgrade", scene)),
     )
     monkeypatch.setattr(
-        scene_file_controller_module.EditorStateIO,
-        "extract_from_file",
-        lambda path: calls.append(("extract-editor", path)) or {"camera": {}},
-    )
-    monkeypatch.setattr(
         scene_file_controller_module.log,
         "error",
         lambda message: calls.append(("log-error", message)),
@@ -134,7 +131,7 @@ def _build_controller(
             None if active_name[0] is None else manager.get_scene(_authoring_key(active_name[0]))
         ),
         get_project_path=lambda: str(project_root),
-        get_editor_state_io=lambda: None,
+        get_editor_state_io=lambda: state_io,
         prepare_scene_for_save=lambda _name: True,
         has_editor_attachment=lambda: True,
         detach_editor_from_scene=lambda **options: calls.append(
@@ -226,6 +223,75 @@ def test_scene_uuid_round_trips_through_native_staging(monkeypatch, tmp_path, uu
         manager.close_scene(_authoring_key(active_name[0]))
 
 
+def test_scene_save_migrates_editor_state_and_restores_it_by_path(monkeypatch, tmp_path):
+    class Attachment:
+        camera = None
+
+        def set_camera_data(self, camera):
+            self.camera = camera
+
+        def get_camera_data(self):
+            return self.camera
+
+    manager = SceneManager()
+    attachment = Attachment()
+    state_io = EditorStateIO(attachment)
+    controller, _, active_name = _build_controller(
+        monkeypatch, [], project_root=tmp_path, manager=manager, state_io=state_io
+    )
+    camera = {"position": [1, 2, 3], "radius": 4.0}
+    path = tmp_path / "Levels" / "Main.scene"
+    path.parent.mkdir()
+    legacy = {
+        "scene": {
+            "entities": [],
+            "editor_camera": {"radius": 14.0},
+            "metadata": {
+                "termin": {"editor": {"entities_data": None, "viewport_camera_name": "camera"}},
+                "label": "Authored scene",
+            },
+        },
+        "editor": {"camera": camera},
+    }
+    original = json.dumps(legacy)
+    path.write_text(original, encoding="utf-8")
+    try:
+        controller.load_scene_from_file(str(path))
+        assert attachment.camera == camera
+        assert path.read_text(encoding="utf-8") == original
+        assert controller.save_scene_to_file(str(path))
+        saved = path.read_bytes()
+        document = json.loads(saved)
+        assert "editor" not in document
+        assert "editor_camera" not in document["scene"]
+        assert document["scene"]["metadata"] == {"label": "Authored scene"}
+        state_dir = tmp_path / "project_settings" / ".scene_editor_state"
+        state_path = state_dir / "Levels" / "Main.scene.json"
+        assert json.loads(state_path.read_bytes())["camera"] == camera
+
+        attachment.camera = {"radius": 7.0}
+        assert controller.save_scene_to_file(str(path))
+        assert path.read_bytes() == saved
+
+        # A generator can replace scene content at the same path. The local
+        # state remains authoritative even if the generator emits old fields.
+        path.write_text(original, encoding="utf-8")
+        controller.load_scene_from_file(str(path))
+        assert attachment.camera == {"radius": 7.0}
+
+        # Save As stores the current state at the target, independent of the
+        # source even when the scenes share a basename.
+        other = tmp_path / "Main.scene"
+        attachment.camera = {"radius": 9.0}
+        assert controller.save_scene_to_file(str(other))
+        assert json.loads((state_dir / "Main.scene.json").read_bytes())["camera"] == {"radius": 9.0}
+        assert json.loads(state_path.read_bytes())["camera"] == {"radius": 7.0}
+        controller.load_scene_from_file(str(other))
+        assert attachment.camera == {"radius": 9.0}
+    finally:
+        manager.close_scene(_authoring_key(active_name[0]))
+
+
 def test_malformed_scene_does_not_replace_active_scene(monkeypatch, tmp_path) -> None:
     calls: list[object] = []
     staged_scene = _Scene(calls)
@@ -302,7 +368,7 @@ def test_failure_after_staging_creation_destroys_only_staging_scene(
     if failure_stage == "editor-state":
         monkeypatch.setattr(
             scene_file_controller_module.EditorStateIO,
-            "extract_from_file",
+            "read",
             lambda _path: (_ for _ in ()).throw(RuntimeError("editor state failed")),
         )
     path = _write_scene(tmp_path)
