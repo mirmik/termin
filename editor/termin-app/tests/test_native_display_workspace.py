@@ -5,7 +5,11 @@ import gc
 from types import SimpleNamespace
 import weakref
 
+import pytest
+
 from termin.editor_native.display_workspace import NativeDisplayWorkspace
+from termin.editor_native.runtime_automation import EditorRuntimeAutomation
+from termin.gui_native import PresentationMetrics, Rect, Size
 
 
 class _Surface:
@@ -154,6 +158,50 @@ class _RenderingManager:
 
     def unregister_viewport_attachment(self, viewport) -> None:
         self.unregistered_viewports.append(viewport)
+
+
+def test_screenshot_coordinates_use_fractional_ui_scale_and_capture_geometry():
+    document = tc_ui_document_create()
+    try:
+        document.presentation_metrics = PresentationMetrics(1.5, 1.0, Size(480, 300))
+        widget = document.create_viewport3d()
+        display = _Display("device", 200, 100, name="Game")
+        widget.set_surface_host(display)
+        widget.widget.layout(Rect(7.7, 13.2, 200.7, 100.1))
+        # Model a tab clip that covers the left edge of the viewport.
+        page = SimpleNamespace(bounds_in_document=Rect(31, 20, 200, 120))
+        viewport = SimpleNamespace(
+            name="Game View", handle=7, enabled=True, depth=3, input_mode="simple", scene=None,
+            rect=(0.1, 0.1, 0.4, 0.6), pixel_rect=(20, 10, 80, 60),
+            render_target=SimpleNamespace(index=4, generation=1, name="Game Target", alive=True),
+        )
+        display.viewports.append(viewport)
+        workspace = SimpleNamespace(selected_display_presentation=lambda: (display, widget, page))
+        host = SimpleNamespace(
+            document=document,
+            capture_screenshot=lambda **_kwargs: {"width": 480, "height": 300},
+        )
+        runtime = EditorRuntimeAutomation(None, lambda: None, None, workspace, host, "windowed")
+        shot = runtime.capture_screenshot(output_path=None, include_image=False)
+        assert shot["window"]["ui_scale"] == 1.5
+        assert shot["window"]["logical_size"] == [320, 200]
+        assert shot["display"]["screenshot_rect"] == [12, 20, 300, 150]
+        captured, = shot["display"]["viewports"]
+        assert captured["screenshot_rect"] == [42, 35, 120, 90]
+        assert captured["screenshot_clip_rect"] == [47, 35, 115, 90]
+
+        point = {"capture_id": shot["capture_id"], "x": 72, "y": 80}
+        assert runtime._screenshot_position(display, viewport, point) == (20, 30)
+        with pytest.raises(ValueError, match="outside"):
+            runtime._screenshot_position(display, viewport, {**point, "x": 44})
+        viewport.pixel_rect = (20, 10, 79, 60)
+        with pytest.raises(ValueError, match="geometry changed"):
+            runtime._screenshot_position(display, viewport, point)
+        runtime.capture_screenshot(output_path=None, include_image=False)
+        with pytest.raises(ValueError, match="stale"):
+            runtime._screenshot_position(display, viewport, point)
+    finally:
+        tc_ui_document_destroy(document)
 
 
 def test_native_display_workspace_owns_tabs_input_and_display_cleanup(monkeypatch):

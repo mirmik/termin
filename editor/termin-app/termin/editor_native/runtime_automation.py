@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import math
+from uuid import uuid4
+
 from termin.display._display_native import (
     TC_INPUT_PRESS,
     TC_INPUT_RELEASE,
@@ -31,6 +34,22 @@ def _viewport_id(viewport) -> str:
     return f"viewport:{viewport.handle:016x}"
 
 
+def _framebuffer_rect(rect, scale: float) -> list[float]:
+    # The native GUI snaps the two corners after scaling, with ties away from zero.
+    def snap(value: float) -> float:
+        return math.copysign(math.floor(abs(value * scale) + 0.5), value)
+
+    left, top = snap(rect.x), snap(rect.y)
+    return [left, top, snap(rect.x + rect.width) - left, snap(rect.y + rect.height) - top]
+
+
+def _clip_rect(rect: list[float], clip: list[float]) -> list[float]:
+    x, y = max(rect[0], clip[0]), max(rect[1], clip[1])
+    right = min(rect[0] + rect[2], clip[0] + clip[2])
+    bottom = min(rect[1] + rect[3], clip[1] + clip[3])
+    return [x, y, max(0, right - x), max(0, bottom - y)]
+
+
 def _viewport_position(viewport, event: dict) -> tuple[float, float]:
     _, _, width, height = viewport.pixel_rect
     if width <= 0 or height <= 0:
@@ -48,13 +67,14 @@ def _viewport_position(viewport, event: dict) -> tuple[float, float]:
 class EditorRuntimeAutomation:
     """Project the live editor composition into structured tool results."""
 
-    def __init__(self, scene_manager, scene_provider, game_mode, workspace, window, composition: str) -> None:
+    def __init__(self, scene_manager, scene_provider, game_mode, workspace, host, composition: str) -> None:
         self._scene_manager = scene_manager
         self._scene_provider = scene_provider
         self._game_mode = game_mode
         self._workspace = workspace
-        self._window = window
+        self._host = host
         self._composition = composition
+        self._screenshot: dict | None = None
 
     def get_editor_state(self) -> dict:
         controller = self._game_mode
@@ -79,11 +99,19 @@ class EditorRuntimeAutomation:
             "project_path": str(project) if project is not None else None,
             "active_scene": active_scene,
             "active_display_id": active_display_id,
-            "window": {
-                "id": "main",
-                "composition": self._composition,
-                "framebuffer_size": list(self._window.framebuffer_size()),
-            },
+            "window": self._describe_window(self._host.window.framebuffer_size()),
+        }
+
+    def _describe_window(self, framebuffer_size) -> dict:
+        width, height = framebuffer_size
+        document = self._host.document
+        scale = document.presentation_metrics.density_scale if document.has_presentation_metrics else None
+        return {
+            "id": "main",
+            "composition": self._composition,
+            "framebuffer_size": [width, height],
+            "ui_scale": scale,
+            "logical_size": [width / scale, height / scale] if scale is not None else None,
         }
 
     def set_game_mode(self, enabled: bool) -> dict:
@@ -135,6 +163,88 @@ class EditorRuntimeAutomation:
             ],
         }
 
+    def select_display(self, display_id: str) -> dict:
+        workspace = self._workspace
+        if workspace is not None:
+            for index, display in enumerate(workspace.displays):
+                if _display_id(display) != display_id:
+                    continue
+                changed = workspace.tabs.selected_index != index
+                if workspace.select_display(display):
+                    return {"active_display_id": display_id, "changed": changed}
+                break
+        return {"changed": False, "error": "Display is unavailable; call list_viewports again"}
+
+    def capture_screenshot(self, *, output_path: str | None, include_image: bool) -> dict:
+        image = self._host.capture_screenshot(output_path=output_path, include_image=include_image)
+        window = self._describe_window((image["width"], image["height"]))
+        snapshot = {
+            "capture_id": uuid4().hex,
+            "window": window,
+            "display": self._describe_screenshot_display(window),
+        }
+        self._screenshot = snapshot
+        return {**image, **snapshot}
+
+    def _describe_screenshot_display(self, window: dict) -> dict | None:
+        workspace = self._workspace
+        presentation = workspace.selected_display_presentation() if workspace is not None else None
+        if presentation is None:
+            return None
+        display, widget, page = presentation
+        display_width, display_height = display.framebuffer_size()
+        if not display.enabled or not widget.texture_id or min(display_width, display_height) <= 0:
+            return None
+        scale = window["ui_scale"]
+        if scale is None:
+            raise RuntimeError("Captured editor frame has no UI presentation metrics")
+        width, height = window["framebuffer_size"]
+        display_rect = _framebuffer_rect(widget.surface_rect_in_document, scale)
+        if min(display_rect[2:]) <= 0:
+            return None
+        page_clip = _clip_rect(_framebuffer_rect(page.bounds_in_document, scale), [0, 0, width, height])
+        display_clip = _clip_rect(display_rect, page_clip)
+        image_x, image_y, image_width, image_height = display_rect
+        scale_x, scale_y = image_width / display_width, image_height / display_height
+        viewports = []
+        for viewport in display.viewports:
+            info = self._describe_viewport(viewport)
+            px, py, pw, ph = info["pixel_rect"]
+            if not info["enabled"] or info["render_target"] is None or min(pw, ph) <= 0:
+                continue
+            rect = [image_x + px * scale_x, image_y + py * scale_y, pw * scale_x, ph * scale_y]
+            visible = _clip_rect(rect, display_clip)
+            if min(visible[2:]) > 0:
+                viewports.append({**info, "screenshot_rect": rect, "screenshot_clip_rect": visible})
+        return {
+            "id": _display_id(display),
+            "name": display.name,
+            "framebuffer_size": [display_width, display_height],
+            "screenshot_rect": display_rect,
+            "viewports": viewports,
+        }
+
+    def _screenshot_position(self, display, viewport, event: dict) -> tuple[float, float]:
+        screenshot = self._screenshot
+        if screenshot is None or event["capture_id"] != screenshot["capture_id"]:
+            raise ValueError("Screenshot capture is stale; capture the editor again")
+        captured_display = screenshot["display"]
+        if captured_display is None or captured_display["id"] != _display_id(display):
+            raise ValueError("Viewport's Display was not in the screenshot")
+        captured = next((v for v in captured_display["viewports"] if v["id"] == _viewport_id(viewport)), None)
+        if captured is None:
+            raise ValueError("Viewport was not in the screenshot")
+        pixel_rect = list(viewport.pixel_rect)
+        if captured["pixel_rect"] != pixel_rect or captured_display["framebuffer_size"] != list(display.framebuffer_size()):
+            raise ValueError("Viewport geometry changed; capture the editor again")
+        x, y = event["x"], event["y"]
+        cx, cy, cw, ch = captured["screenshot_clip_rect"]
+        if not (cx <= x < cx + cw and cy <= y < cy + ch):
+            raise ValueError("Screenshot position is outside the viewport")
+        sx, sy, sw, sh = captured["screenshot_rect"]
+        _, _, pw, ph = pixel_rect
+        return (x - sx) * pw / sw, (y - sy) * ph / sh
+
     def viewport_input(self, viewport_id: str, event: dict) -> dict:
         event_type = event["type"]
         result = {"viewport_id": viewport_id, "event_type": event_type, "dispatched": False, "handled": None}
@@ -159,7 +269,10 @@ class EditorRuntimeAutomation:
             )
         else:
             try:
-                x, y = _viewport_position(viewport, event)
+                if event["space"] == "screenshot":
+                    x, y = self._screenshot_position(display, viewport, event)
+                else:
+                    x, y = _viewport_position(viewport, event)
             except ValueError as exc:
                 return {**result, "error": str(exc)}
             result["position_pixels"] = [x, y]
@@ -205,6 +318,7 @@ class EditorRuntimeAutomation:
             "id": _viewport_id(viewport),
             "name": viewport.name,
             "enabled": viewport.enabled,
+            "depth": viewport.depth,
             "input_mode": viewport.input_mode,
             "scene": self._describe_scene(viewport.scene),
             "region": list(viewport.rect),

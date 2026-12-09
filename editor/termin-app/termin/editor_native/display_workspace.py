@@ -209,6 +209,16 @@ class NativeDisplayWorkspace:
         self.tabs.selected_index = page_index + 1
         return True
 
+    def selected_display_presentation(self) -> tuple | None:
+        """Return the selected Display, its drawing widget and the page that clips it."""
+        selected = self.tabs.selected_index
+        if selected == 0:
+            return self.editor_display, self.editor_viewport.widget, self.editor_page
+        if 1 <= selected <= len(self._pages):
+            page = self._pages[selected - 1]
+            return page.display, page.widget, page.root
+        return None
+
     @property
     def render_only_active_display(self) -> bool:
         return self._render_only_active_display

@@ -11,6 +11,7 @@ from termin.base import log
 
 from termin.editor_core.mcp_contract import (
     EDITOR_RUNTIME_TOOL_ARGUMENTS,
+    SELECT_DISPLAY_TOOL,
     VIEWPORT_INPUT_EVENT_TYPES,
     VIEWPORT_INPUT_TOOL,
     editor_mcp_tool_schemas,
@@ -32,9 +33,14 @@ def _validate_viewport_input_event(event: object) -> dict:
         raise ValueError("event.type must be mouse_move, mouse_button, scroll or key")
     event_type = event["type"]
     fields = viewport_input_event_properties(event_type)
-    if event.keys() - fields.keys() - {"type"}:
-        raise ValueError(f"Unexpected fields in {event_type} event")
     result = {"type": event_type}
+    if "space" in fields and event.get("space") == "screenshot":
+        capture_id = event.get("capture_id")
+        if not isinstance(capture_id, str) or not capture_id:
+            raise ValueError("screenshot coordinates require a nonempty capture_id")
+        result["capture_id"] = capture_id
+    if event.keys() - fields.keys() - result.keys():
+        raise ValueError(f"Unexpected fields in {event_type} event")
     for name, spec in fields.items():
         if name in event:
             value = event[name]
@@ -85,8 +91,8 @@ class EditorMcpServer(TerminMcpServer):
         name = params.get("name")
         if isinstance(name, str) and name in EDITOR_RUNTIME_TOOL_ARGUMENTS:
             return self._handle_editor_runtime_tool_call(request_id, name, params.get("arguments"))
-        if name == VIEWPORT_INPUT_TOOL:
-            return self._handle_viewport_input_tool_call(request_id, params.get("arguments"))
+        if name in (VIEWPORT_INPUT_TOOL, SELECT_DISPLAY_TOOL):
+            return self._handle_addressed_runtime_tool_call(request_id, name, params.get("arguments"))
         if name == "capture_editor_screenshot":
             return self._handle_screenshot_tool_call(request_id, params)
         if name == "inspect_framegraph":
@@ -121,27 +127,36 @@ class EditorMcpServer(TerminMcpServer):
 
         return self._run_editor_runtime_tool(request_id, name, positional, arguments)
 
-    def _handle_viewport_input_tool_call(self, request_id: object, arguments: object) -> dict[str, object]:
+    def _handle_addressed_runtime_tool_call(
+        self, request_id: object, name: str, arguments: object,
+    ) -> dict[str, object]:
         if not isinstance(arguments, dict):
             return self._rpc_error(request_id, -32602, "Tool arguments must be an object")
-        if arguments.keys() - {"timeout", "editor_instance_id", "viewport_id", "event"}:
+        sends_input = name == VIEWPORT_INPUT_TOOL
+        target_field = "viewport_id" if sends_input else "display_id"
+        allowed = {"timeout", "editor_instance_id", target_field}
+        if sends_input:
+            allowed.add("event")
+        if arguments.keys() - allowed:
             return self._rpc_error(request_id, -32602, "Unexpected tool arguments")
         instance_id = arguments.get("editor_instance_id")
-        viewport_id = arguments.get("viewport_id")
-        if not isinstance(instance_id, str) or not instance_id or not isinstance(viewport_id, str) or not viewport_id:
-            return self._rpc_error(request_id, -32602, "editor_instance_id and viewport_id must be nonempty strings")
-        try:
-            event = _validate_viewport_input_event(arguments.get("event"))
-        except ValueError as exc:
-            return self._rpc_error(request_id, -32602, str(exc))
+        target_id = arguments.get(target_field)
+        if not isinstance(instance_id, str) or not instance_id or not isinstance(target_id, str) or not target_id:
+            return self._rpc_error(request_id, -32602, f"editor_instance_id and {target_field} must be nonempty strings")
+        positional = (target_id,)
+        if sends_input:
+            try:
+                positional += (_validate_viewport_input_event(arguments.get("event")),)
+            except ValueError as exc:
+                return self._rpc_error(request_id, -32602, str(exc))
         if instance_id != self.instance_id:
-            return self._editor_runtime_tool_result(request_id, VIEWPORT_INPUT_TOOL, {
-                "viewport_id": viewport_id,
-                "dispatched": False,
-                "handled": None,
+            status = {"dispatched": False, "handled": None} if sends_input else {"changed": False}
+            return self._editor_runtime_tool_result(request_id, name, {
+                target_field: target_id,
+                **status,
                 "error": "editor_instance_id does not match the running editor; call list_viewports again",
             })
-        return self._run_editor_runtime_tool(request_id, VIEWPORT_INPUT_TOOL, (viewport_id, event), arguments)
+        return self._run_editor_runtime_tool(request_id, name, positional, arguments)
 
     def _run_editor_runtime_tool(
         self, request_id: object, name: str, positional: tuple, arguments: dict,
@@ -443,6 +458,7 @@ class EditorMcpServer(TerminMcpServer):
                 "text": f"Captured editor screenshot: {path} ({width}x{height})",
             }
         ]
+        result["editor_instance_id"] = self.instance_id
         image_data = result.get("base64")
         if isinstance(image_data, str):
             content.append(

@@ -274,7 +274,8 @@ class EditorMcpStdioBroker:
                     "discoverable while editors are offline; calls require "
                     "TERMIN_EDITOR_MCP=1. Use get_editor_state, set_game_mode, "
                     "set_pause and list_viewports for Play and viewport discovery. "
-                    "Use viewport_input with the editor instance and viewport IDs from list_viewports."
+                    "Use select_display to show a Display before capture_editor_screenshot. "
+                    "Use viewport_input with editor and viewport IDs and, for screenshot coordinates, its capture ID."
                 ),
             },
         )
@@ -334,13 +335,16 @@ def _serve_stdio(resolver: EditorSessionResolver) -> int:
     return 0
 
 
-def _print_response(response: dict[str, Any]) -> int:
+def _print_response(response: dict[str, Any], *, structured_output: bool = False) -> int:
     if "error" in response:
         print(json.dumps(response["error"], indent=2, ensure_ascii=False), file=sys.stderr)
         return 1
 
     result = response.get("result")
     if isinstance(result, dict) and "content" in result:
+        if structured_output and isinstance(result.get("structuredContent"), dict):
+            print(json.dumps(result["structuredContent"], indent=2, ensure_ascii=False))
+            return 1 if result.get("isError") else 0
         for item in result.get("content", []):
             if isinstance(item, dict) and item.get("type") == "text":
                 print(item.get("text", ""), end="")
@@ -417,6 +421,11 @@ def main() -> int:
     input_parser.add_argument("event", help="Input event as a JSON object")
     input_parser.add_argument("--timeout", type=float, default=30.0)
 
+    select_parser = sub.add_parser("select-display")
+    select_parser.add_argument("editor_instance_id")
+    select_parser.add_argument("display_id")
+    select_parser.add_argument("--timeout", type=float, default=30.0)
+
     exec_parser = sub.add_parser("exec")
     exec_parser.add_argument("script")
     exec_parser.add_argument("--timeout", type=float, default=30.0)
@@ -428,6 +437,7 @@ def main() -> int:
     screenshot_parser = sub.add_parser("screenshot")
     screenshot_parser.add_argument("--path", default=None)
     screenshot_parser.add_argument("--include-image", action="store_true")
+    screenshot_parser.add_argument("--json", action="store_true", help="Print screenshot coordinate metadata as JSON")
     screenshot_parser.add_argument("--timeout", type=float, default=30.0)
 
     framegraph_parser = sub.add_parser("framegraph")
@@ -521,6 +531,15 @@ def main() -> int:
                 "editor_instance_id": args.editor_instance_id,
                 "viewport_id": args.viewport_id,
                 "event": input_event,
+                "timeout": args.timeout,
+            },
+        })
+    elif args.command == "select-display":
+        response = _call(session, "tools/call", {
+            "name": "select_display",
+            "arguments": {
+                "editor_instance_id": args.editor_instance_id,
+                "display_id": args.display_id,
                 "timeout": args.timeout,
             },
         })
@@ -625,7 +644,7 @@ def main() -> int:
     else:
         raise AssertionError(args.command)
 
-    return _print_response(response)
+    return _print_response(response, structured_output=args.command == "screenshot" and args.json)
 
 
 if __name__ == "__main__":

@@ -94,6 +94,7 @@ def test_editor_mcp_server_exposes_editor_tools(tmp_path, monkeypatch):
             "set_pause",
             "list_viewports",
             "viewport_input",
+            "select_display",
         ]
         assert session["instance_id"] == server.instance_id
         assert session["project_path"] == str(project_path)
@@ -164,6 +165,8 @@ def test_editor_mcp_runtime_tools_forward_validated_arguments_and_return_state(t
         {**event, "action": "repeat"},
         {**event, "click_count": 2**32},
         {**event, "scancode": 3},
+        {**event, "space": "screenshot"},
+        {**event, "capture_id": "unused"},
         {"type": "scroll", "dx": 0, "dy": 1},
     ):
         assert call("viewport_input", {**input_args, "event": bad})["error"]["code"] == -32602
@@ -178,6 +181,18 @@ def test_editor_mcp_runtime_tools_forward_validated_arguments_and_return_state(t
     assert delivered["structuredContent"]["dispatched"]
     assert not delivered["structuredContent"]["handled"]
     runtime.viewport_input.assert_called_once_with("viewport:1234", {**event, "mods": 0, "click_count": 1})
+    screenshot_event = {**event, "space": "screenshot", "capture_id": "shot-1"}
+    assert not call("viewport_input", {**input_args, "event": screenshot_event})["result"]["isError"]
+    runtime.viewport_input.assert_called_with(
+        "viewport:1234", {**screenshot_event, "mods": 0, "click_count": 1},
+    )
+
+    select_args = {"editor_instance_id": server.instance_id, "display_id": "display:5:1"}
+    assert call("select_display", {**select_args, "editor_instance_id": "other"})["result"]["isError"]
+    runtime.select_display.assert_not_called()
+    runtime.select_display.return_value = {"active_display_id": "display:5:1", "changed": True}
+    assert call("select_display", select_args)["result"]["structuredContent"]["changed"]
+    runtime.select_display.assert_called_once_with("display:5:1")
 
 
 @requires_loopback_listener
@@ -191,6 +206,7 @@ def test_editor_mcp_server_captures_screenshot_tool(tmp_path):
             "height": 200,
             "mime_type": "image/png",
             "base64": "ZmFrZQ==",
+            "capture_id": "shot-1",
         }
 
     executor = EditorPythonExecutor(lambda: {"capture_editor_screenshot": fake_capture})
@@ -238,6 +254,8 @@ def test_editor_mcp_server_captures_screenshot_tool(tmp_path):
             "mimeType": "image/png",
         }
         assert result["structuredContent"]["ok"] is True
+        assert result["structuredContent"]["capture_id"] == "shot-1"
+        assert result["structuredContent"]["editor_instance_id"] == server.instance_id
         assert result["structuredContent"]["path"] == "/tmp/editor-shot.png"
     finally:
         server.stop()

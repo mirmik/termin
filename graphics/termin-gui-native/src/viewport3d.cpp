@@ -127,6 +127,10 @@ namespace termin::gui_native {
         return {};
     }
 
+    tc_ui_rect Viewport3D::surface_rect_in_document() const {
+        return tc_widget_map_rect_to_document(c_widget(), pixel_aligned_geometry(bounds()).rect);
+    }
+
     bool Viewport3D::sync_surface_size() {
         if (!surface_valid())
             return false;

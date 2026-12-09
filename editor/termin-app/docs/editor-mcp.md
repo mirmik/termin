@@ -104,10 +104,13 @@ are probed and ignored when one live match remains.
   Play session. A refused transition returns the actual state and an error.
 - `list_viewports` groups viewports by Display and identifies the selected tab.
   `region` is the normalized viewport rectangle on its Display. `pixel_rect`
-  is `[x, y, width, height]` in the Display's framebuffer. IDs are opaque and
+  is `[x, y, width, height]` from the top-left of the Display's framebuffer. IDs are opaque and
   scoped to `editor_instance_id`. Use a fresh list after scene or Display
   changes to pick up newly created handles. `main` identifies the editor
   workspace in the session, including in an offscreen editor.
+- `select_display` accepts `editor_instance_id` and `display_id` from
+  `list_viewports`. It selects the tab in the main editor window and reports
+  `active_display_id` and `changed`.
 
 ```bash
 scripts/termin-editor-mcp editor-state
@@ -159,6 +162,38 @@ event. `handled: true` means an input handler consumed it. Pointer events
 echo the dispatched local coordinates as `position_pixels`. A stale instance
 or viewport ID returns an error. Read `list_viewports` again after a restart
 or scene change.
+
+## Send input from a screenshot
+
+Select the game Display and call `capture_editor_screenshot`. In addition
+to the PNG path and dimensions, the result gives the editor instance and
+`capture_id`, the main window's framebuffer size and UI scale, and the
+selected Display with its presented viewports. Each viewport has a
+`screenshot_rect` and a `screenshot_clip_rect`. Both are
+`[x, y, width, height]` in top-left PNG coordinates. The first is the full
+presentation rectangle and the second limits it to the Display's visible
+area within the tab and window. The Display's viewport entries include
+`depth` for layouts with overlapping viewports. Editor popups and overlaps
+can cover pixels inside these rectangles.
+
+Use the screenshot's instance ID and the viewport ID listed under
+`display.viewports`. Pass `space: "screenshot"`, `capture_id`, and the point
+in the PNG as `x` and `y`. The same coordinate space works for move, button,
+and scroll events. A new screenshot replaces the previous capture ID.
+When the Display or viewport changes size, capture the editor again.
+
+```bash
+scripts/termin-editor-mcp select-display "$instance_id" "$display_id"
+scripts/termin-editor-mcp screenshot --json --path /tmp/termin-play.png
+scripts/termin-editor-mcp viewport-input "$instance_id" "$viewport_id" \
+  "{\"type\":\"mouse_move\",\"space\":\"screenshot\",\"capture_id\":\"$capture_id\",\"x\":320,\"y\":240}"
+```
+
+In the conversion, the point's offset from the full screenshot rectangle is
+multiplied by the ratio of the viewport framebuffer size to that rectangle's
+size, separately on each axis. The result is echoed in `position_pixels`.
+All coordinates are relative to the captured window. Window placement,
+monitor origin, and desktop rotation are outside this coordinate space.
 
 ## Agent skill
 

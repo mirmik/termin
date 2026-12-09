@@ -68,6 +68,7 @@ namespace termin::gui_native {
         bool surface_valid() const;
         uint32_t texture_id() const;
         ViewportSurfaceSize surface_size() const;
+        tc_ui_rect surface_rect_in_document() const;
 
         Signal<Viewport3D&, ViewportSurfaceSize, ViewportSurfaceSize>& before_resize() {
             return before_resize_;

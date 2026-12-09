@@ -455,6 +455,8 @@ void bind_gui_native_scene_views(nb::module_& m) {
                          self.widget.throw_pending_exception();
                          return size;
                      })
+        .def_prop_ro("surface_rect_in_document",
+                     [](const Viewport3DRef& self) { return self.get().surface_rect_in_document(); })
         .def(
             "set_surface_host",
             [](const Viewport3DRef& self, nb::object host) {

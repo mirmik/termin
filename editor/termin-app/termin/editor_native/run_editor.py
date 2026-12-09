@@ -1822,7 +1822,7 @@ def _compose_native_editor(
 
     runtime_automation = EditorRuntimeAutomation(
         engine.scene_manager, current_scene, game_mode_controller, display_workspace,
-        window, composition_config.mode,
+        host, composition_config.mode,
     )
     executor = attach_editor_automation(
         session,
@@ -1864,7 +1864,7 @@ def _compose_native_editor(
             "component_extension_projectors": extension_projectors,
             "undo_stack": undo_stack,
             "scene_manager": engine.scene_manager,
-            "capture_editor_screenshot": host.capture_screenshot,
+            "capture_editor_screenshot": runtime_automation.capture_screenshot,
             "request_render_update": request_editor_render,
             "request_editor_close": request_editor_close,
             "profiler_controller": profiler_controller,

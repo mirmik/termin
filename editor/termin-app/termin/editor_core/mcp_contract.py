@@ -11,6 +11,7 @@ EDITOR_RUNTIME_TOOL_ARGUMENTS = {
 }
 
 VIEWPORT_INPUT_TOOL = "viewport_input"
+SELECT_DISPLAY_TOOL = "select_display"
 
 _EDITOR_RUNTIME_TOOL_DESCRIPTIONS = {
     "get_editor_state": "Read the current Edit, Play or Pause state, active scene and selected Display.",
@@ -23,7 +24,7 @@ _EDITOR_RUNTIME_TOOL_DESCRIPTIONS = {
 
 def viewport_input_event_properties(event_type: str) -> dict[str, dict]:
     position = {
-        "space": {"enum": ["pixels", "normalized"]},
+        "space": {"enum": ["pixels", "normalized", "screenshot"]},
         "x": {"type": "number", "minimum": 0},
         "y": {"type": "number", "minimum": 0},
     }
@@ -65,35 +66,50 @@ def _owner_thread_timeout_schema() -> dict:
     }
 
 
-def _viewport_input_tool_schema() -> dict[str, object]:
-    variants = []
-    for event_type in VIEWPORT_INPUT_EVENT_TYPES:
-        properties = viewport_input_event_properties(event_type)
-        variants.append({
-            "type": "object",
-            "properties": {"type": {"const": event_type}, **properties},
-            "required": ["type", *(key for key, spec in properties.items() if "default" not in spec)],
-            "additionalProperties": False,
-        })
+def _addressed_tool_schema(name: str, description: str, fields: dict[str, dict]) -> dict[str, object]:
     return {
-        "name": VIEWPORT_INPUT_TOOL,
-        "description": (
-            "Send mouse or key input to an enabled runtime viewport during Play. "
-            "Use IDs from list_viewports and top-left viewport-local pixels or normalized [0, 1] coordinates. "
-            "Reports whether the event was dispatched and handled."
-        ),
+        "name": name,
+        "description": description,
         "inputSchema": {
             "type": "object",
             "properties": {
                 "editor_instance_id": {"type": "string", "minLength": 1},
-                "viewport_id": {"type": "string", "minLength": 1},
-                "event": {"type": "object", "oneOf": variants},
+                **fields,
                 "timeout": _owner_thread_timeout_schema(),
             },
-            "required": ["editor_instance_id", "viewport_id", "event"],
+            "required": ["editor_instance_id", *fields],
             "additionalProperties": False,
         },
     }
+
+
+def _viewport_input_tool_schema() -> dict[str, object]:
+    variants = []
+    for event_type in VIEWPORT_INPUT_EVENT_TYPES:
+        properties = viewport_input_event_properties(event_type)
+        variant = {
+            "type": "object",
+            "properties": {"type": {"const": event_type}, **properties},
+            "required": ["type", *(key for key, spec in properties.items() if "default" not in spec)],
+            "additionalProperties": False,
+        }
+        if "space" in properties:
+            variant["properties"]["capture_id"] = {"type": "string", "minLength": 1}
+            variant.update({
+                "if": {"properties": {"space": {"const": "screenshot"}}},
+                "then": {"required": ["capture_id"]},
+                "else": {"not": {"required": ["capture_id"]}},
+            })
+        variants.append(variant)
+    return _addressed_tool_schema(
+        VIEWPORT_INPUT_TOOL,
+        "Send input to a runtime viewport during Play. Mouse coordinates may be viewport pixels, "
+        "normalized [0, 1], or top-left screenshot pixels with a capture_id from capture_editor_screenshot.",
+        {
+            "viewport_id": {"type": "string", "minLength": 1},
+            "event": {"type": "object", "oneOf": variants},
+        },
+    )
 
 
 def editor_mcp_tool_schemas() -> list[dict[str, object]]:
@@ -106,6 +122,11 @@ def editor_mcp_tool_schemas() -> list[dict[str, object]]:
         _framegraph_pass_symbol_capture_tool_schema(),
         *(_editor_runtime_tool_schema(name, argument) for name, argument in EDITOR_RUNTIME_TOOL_ARGUMENTS.items()),
         _viewport_input_tool_schema(),
+        _addressed_tool_schema(
+            SELECT_DISPLAY_TOOL,
+            "Select a Display tab by ID from list_viewports for editor screenshot capture.",
+            {"display_id": {"type": "string", "minLength": 1}},
+        ),
     ]
 
 
@@ -151,7 +172,7 @@ def _execute_python_tool_schema() -> dict[str, object]:
 def _screenshot_tool_schema() -> dict[str, object]:
     return {
         "name": "capture_editor_screenshot",
-        "description": "Capture the running editor UI or viewport as a PNG screenshot.",
+        "description": "Capture the main editor UI as a PNG with a capture ID and its displayed viewport rectangles.",
         "inputSchema": {
             "type": "object",
             "properties": {
