@@ -123,7 +123,8 @@ TERMIN_DISPLAY_API tc_viewport_handle tc_display_get_viewport_at_index(tc_displa
 // Returns viewport with highest depth if multiple overlap, invalid handle if none
 TERMIN_DISPLAY_API tc_viewport_handle tc_display_viewport_at(tc_display_handle display, float x, float y);
 
-// Find viewport at screen coordinates (pixels, origin top-left)
+// Find the enabled viewport of highest depth at a top-left framebuffer pixel.
+// Uses the presented pixel rect, including camera fitting. Right and bottom edges are exclusive.
 TERMIN_DISPLAY_API tc_viewport_handle tc_display_viewport_at_screen(tc_display_handle display, float px, float py);
 
 // ============================================================================

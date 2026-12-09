@@ -150,6 +150,60 @@ namespace {
         input->manager.userdata = input;
     }
 
+    bool check_stacked_viewports(tc_display_handle display,
+                                 tc_viewport_handle top,
+                                 tc_viewport_handle bottom,
+                                 CountingInput& top_input,
+                                 CountingInput& bottom_input) {
+        init_counting_input(&top_input);
+        init_counting_input(&bottom_input);
+        tc_viewport_set_rect(top, 0.125f, 0.125f, 0.75f, 0.5f);
+        tc_viewport_set_rect(bottom, 0.25f, 0.5f, 0.5f, 0.375f);
+        tc_viewport_set_depth(top, 0);
+        tc_viewport_set_depth(bottom, 2);
+        if (!tc_display_resize(display, 128, 128)) {
+            std::fprintf(stderr, "failed to resize stacked viewport test surface\n");
+            return false;
+        }
+        // The bottom viewport's camera fits a 64 by 32 picture inside its 64 by 48 region.
+        tc_viewport_set_pixel_rect(bottom, 32, 72, 64, 32);
+
+        tc_display_dispatch_pointer_move(display, 24.0, 27.0);
+        tc_display_dispatch_pointer_button(display, 24.0, 27.0, TC_MOUSE_BUTTON_LEFT, TC_INPUT_PRESS, 0, 1);
+        tc_display_dispatch_pointer_button(display, 24.0, 27.0, TC_MOUSE_BUTTON_LEFT, TC_INPUT_RELEASE, 0, 1);
+        if (top_input.presses != 1 || top_input.releases != 1 || bottom_input.presses != 0 ||
+            top_input.last_x != 8.0 || top_input.last_y != 11.0) {
+            std::fprintf(stderr, "upper viewport did not receive mouse input in its local pixel coordinates\n");
+            return false;
+        }
+
+        tc_display_dispatch_pointer_move(display, 36.0, 103.0);
+        tc_display_dispatch_pointer_button(display, 36.0, 103.0, TC_MOUSE_BUTTON_LEFT, TC_INPUT_PRESS, 0, 1);
+        tc_display_dispatch_pointer_button(display, 36.0, 103.0, TC_MOUSE_BUTTON_LEFT, TC_INPUT_RELEASE, 0, 1);
+        if (bottom_input.presses != 1 || bottom_input.releases != 1 || top_input.presses != 1 ||
+            bottom_input.last_x != 4.0 || bottom_input.last_y != 31.0) {
+            std::fprintf(stderr, "lower viewport did not receive mouse input relative to its fitted picture\n");
+            return false;
+        }
+
+        const auto hit = [display](float x, float y, tc_viewport_handle expected) {
+            return tc_viewport_handle_eq(tc_display_viewport_at_screen(display, x, y), expected);
+        };
+        tc_viewport_set_depth(top, -3);
+        tc_viewport_set_depth(bottom, -2);
+        if (!hit(40, 69, top) || !hit(40, 75, bottom) || !hit(40, 104, TC_VIEWPORT_HANDLE_INVALID) ||
+            !hit(96, 95, TC_VIEWPORT_HANDLE_INVALID) || !hit(128, 127, TC_VIEWPORT_HANDLE_INVALID)) {
+            std::fprintf(stderr, "pixel lookup did not respect fitted bounds, depth, or exclusive edges\n");
+            return false;
+        }
+        tc_viewport_set_enabled(bottom, false);
+        if (!hit(40, 75, top)) {
+            std::fprintf(stderr, "disabled viewport intercepted pixel lookup\n");
+            return false;
+        }
+        return true;
+    }
+
 } // namespace
 
 int main() {
@@ -288,7 +342,8 @@ int main() {
     }
 #endif
 
+    const bool stacked_viewports_ok = check_stacked_viewports(display, left, right, left_input, right_input);
     tc_display_free(display);
     tc_display_pool_shutdown();
-    return 0;
+    return stacked_viewports_ok ? 0 : 1;
 }

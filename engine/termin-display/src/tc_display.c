@@ -681,20 +681,32 @@ tc_viewport_handle tc_display_viewport_at(tc_display_handle handle, float x, flo
 
 tc_viewport_handle tc_display_viewport_at_screen(tc_display_handle handle, float px, float py) {
     tc_display* display = tc_display_get_alive(handle, "tc_display_viewport_at_screen");
-    if (!display)
+    if (!display || !display->surface)
         return TC_VIEWPORT_HANDLE_INVALID;
 
     int width, height;
-    tc_display_get_size(handle, &width, &height);
-
-    if (width <= 0 || height <= 0)
+    tc_render_surface_get_size(display->surface, &width, &height);
+    if (!(px >= 0 && px < width && py >= 0 && py < height))
         return TC_VIEWPORT_HANDLE_INVALID;
 
-    // Convert screen coordinates (origin top-left) to normalized (origin bottom-left)
-    float nx = px / (float)width;
-    float ny = 1.0f - (py / (float)height);
+    tc_viewport_handle best = TC_VIEWPORT_HANDLE_INVALID;
+    int best_depth = 0;
+    for (tc_viewport_handle vp = display->first_viewport; tc_viewport_handle_valid(vp);
+         vp = tc_viewport_get_display_next(vp)) {
+        if (!tc_viewport_get_enabled(vp))
+            continue;
 
-    return tc_display_viewport_at(handle, nx, ny);
+        int x, y, w, h;
+        tc_viewport_get_pixel_rect(vp, &x, &y, &w, &h);
+        if (px >= x && px - x < w && py >= y && py - y < h) {
+            const int depth = tc_viewport_get_depth(vp);
+            if (!tc_viewport_handle_valid(best) || depth > best_depth) {
+                best = vp;
+                best_depth = depth;
+            }
+        }
+    }
+    return best;
 }
 
 // ============================================================================

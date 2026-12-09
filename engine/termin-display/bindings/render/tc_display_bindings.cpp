@@ -205,7 +205,7 @@ namespace termin {
                 },
                 nb::arg("px"),
                 nb::arg("py"),
-                "Find viewport at pixel coordinates, origin top-left")
+                "Find the enabled viewport of highest depth at a top-left framebuffer pixel, using its fitted rect")
 
             .def("update_all_pixel_rects",
                  &TcDisplay::update_all_pixel_rects,

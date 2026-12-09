@@ -82,10 +82,6 @@ namespace termin::web {
     const char* pick_mesh_entity(tc_display_handle display, float x, float y) {
         if (!std::isfinite(x) || !std::isfinite(y))
             throw std::invalid_argument("pick coordinates must be finite");
-        int display_width, display_height;
-        tc_display_get_size(display, &display_width, &display_height);
-        if (x < 0 || x >= display_width || y < 0 || y >= display_height)
-            return "";
         const tc_viewport_handle viewport = tc_display_viewport_at_screen(display, x, y);
         if (!tc_viewport_handle_valid(viewport))
             return "";
@@ -100,7 +96,7 @@ namespace termin::web {
 
         int px, py, pw, ph;
         tc_viewport_get_pixel_rect(viewport, &px, &py, &pw, &ph);
-        const Rect2 rect{double(px), double(display_height - py - ph), double(pw), double(ph)};
+        const Rect2 rect{double(px), double(py), double(pw), double(ph)};
         Vec3 near_point, far_point;
         if (!try_unproject_screen_point(camera.camera.projection, camera.camera.view, {x, y}, 0, rect, near_point) ||
             !try_unproject_screen_point(camera.camera.projection, camera.camera.view, {x, y}, 1, rect, far_point))
