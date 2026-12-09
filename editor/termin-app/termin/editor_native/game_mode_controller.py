@@ -78,6 +78,10 @@ class NativeGameModeController:
             self._on_playing_changed(model.is_game_mode)
         self._request_render()
 
+    @property
+    def available(self) -> bool:
+        return self._available
+
     def set_available(self, available: bool) -> None:
         """Enable game-mode entry when the active editor session supports it."""
         if self._available == available:

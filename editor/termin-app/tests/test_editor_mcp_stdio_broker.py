@@ -566,6 +566,10 @@ def test_stdio_broker_enforces_lifecycle_and_negotiates_version(tmp_path: Path):
             "inspect_framegraph",
             "capture_framegraph_resource",
             "capture_framegraph_pass_symbol",
+            "get_editor_state",
+            "set_game_mode",
+            "set_pause",
+            "list_viewports",
         ]
 
         stdout_tail, stderr = broker.close()

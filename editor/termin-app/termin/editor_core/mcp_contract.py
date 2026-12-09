@@ -3,6 +3,23 @@
 from __future__ import annotations
 
 
+EDITOR_RUNTIME_TOOL_ARGUMENTS = {
+    "get_editor_state": None,
+    "set_game_mode": "enabled",
+    "set_pause": "paused",
+    "list_viewports": None,
+}
+
+_EDITOR_RUNTIME_TOOL_DESCRIPTIONS = {
+    "get_editor_state": "Read the current Edit, Play or Pause state, active scene and selected Display.",
+    "set_game_mode": (
+        "Set Play mode by desired state. The result reports play_ready once the runtime scene is presented."
+    ),
+    "set_pause": "Pause or resume the active Play session by desired state.",
+    "list_viewports": "List editor and runtime Displays with their viewport IDs and display-local pixel rectangles.",
+}
+
+
 def editor_mcp_tool_schemas() -> list[dict[str, object]]:
     """Return a fresh copy of the editor tool schemas."""
     return [
@@ -11,7 +28,31 @@ def editor_mcp_tool_schemas() -> list[dict[str, object]]:
         _framegraph_tool_schema(),
         _framegraph_capture_tool_schema(),
         _framegraph_pass_symbol_capture_tool_schema(),
+        *(_editor_runtime_tool_schema(name, argument) for name, argument in EDITOR_RUNTIME_TOOL_ARGUMENTS.items()),
     ]
+
+
+def _editor_runtime_tool_schema(name: str, argument: str | None) -> dict[str, object]:
+    properties: dict[str, object] = {
+        "timeout": {
+            "type": "number",
+            "exclusiveMinimum": 0,
+            "description": "Seconds to wait for the owner thread to start the operation.",
+            "default": 30,
+        },
+    }
+    if argument is not None:
+        properties[argument] = {"type": "boolean"}
+    return {
+        "name": name,
+        "description": _EDITOR_RUNTIME_TOOL_DESCRIPTIONS[name],
+        "inputSchema": {
+            "type": "object",
+            "properties": properties,
+            "required": [argument] if argument is not None else [],
+            "additionalProperties": False,
+        },
+    }
 
 
 def _execute_python_tool_schema() -> dict[str, object]:

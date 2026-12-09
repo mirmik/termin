@@ -89,6 +89,14 @@ class GameModeModel:
         return self._game_session is not None
 
     @property
+    def is_game_ready(self) -> bool:
+        session = self._game_session
+        if session is None or session.primary_scene is None:
+            return False
+        primary = session.context.primary_scene
+        return primary is not None and primary.equal(session.primary_scene)
+
+    @property
     def is_game_paused(self) -> bool:
         session = self._game_session
         if session is None:
@@ -105,40 +113,52 @@ class GameModeModel:
         return self._scene_manager.get_mode(primary_key) == engine_scene.SceneMode.STOP
 
     def toggle_game_mode(self) -> None:
+        self.set_game_mode(not self.is_game_mode)
+
+    def set_game_mode(self, enabled: bool) -> bool:
+        """Request the desired Play session state and report whether it was accepted."""
         if self._transitioning:
             log.error("[GameModeModel] Reentrant Play/Stop transition rejected")
-            return
+            return False
+        if self.is_game_mode == enabled:
+            return True
         self._transitioning = True
         try:
-            if self.is_game_mode:
-                self._stop_game_mode()
-            else:
+            if enabled:
                 self._start_game_mode()
+            else:
+                self._stop_game_mode()
+            return self.is_game_mode == enabled
         finally:
             self._transitioning = False
 
     def toggle_pause(self) -> None:
+        if self._game_session is not None and not self._transitioning:
+            self.set_pause(not self.is_game_paused)
+
+    def set_pause(self, paused: bool) -> bool:
+        """Pause or resume the committed gameplay scene."""
         session = self._game_session
         if self._transitioning or session is None:
-            return
+            log.error("[GameModeModel] Pause/Resume requires an active Play session")
+            return False
         primary = session.context.primary_scene
         if primary is None:
             log.error("[GameModeModel] Cannot pause before the primary scene is active")
-            return
+            return False
         from termin.engine import scene as engine_scene
 
         primary_key = self._scene_manager.key_of(primary)
         if primary_key is None:
             log.error("[GameModeModel] Cannot pause an unregistered primary scene")
-            return
-        current_mode = self._scene_manager.get_mode(primary_key)
-        next_mode = (
-            engine_scene.SceneMode.STOP
-            if current_mode == engine_scene.SceneMode.PLAY
-            else engine_scene.SceneMode.PLAY
-        )
-        self._scene_manager.set_mode(primary_key, next_mode)
+            return False
+        next_mode = engine_scene.SceneMode.STOP if paused else engine_scene.SceneMode.PLAY
+        if self._scene_manager.get_mode(primary_key) == next_mode:
+            return True
+        if not self._scene_manager.set_mode(primary_key, next_mode):
+            return False
         self.state_changed.emit(self)
+        return self._scene_manager.get_mode(primary_key) == next_mode
 
     def refresh_primary_scene(self) -> None:
         """Observe an EngineCore commit and update editor-owned presentation."""

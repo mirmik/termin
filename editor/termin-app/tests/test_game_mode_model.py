@@ -449,10 +449,12 @@ def test_game_mode_model_routes_play_pause_and_stop_through_engine_session():
     )
 
     try:
-        model.toggle_game_mode()
+        assert model.set_game_mode(True)
+        assert model.set_game_mode(True)
 
         assert engine.has_runtime_session
         assert model.is_game_mode
+        assert not model.is_game_ready
         assert model.game_scene_name == "Editor"
         assert engine.scene_manager.has_scene(_authoring_key("Editor"))
         assert engine.scene_manager.has_scene(_runtime_key("Editor"))
@@ -469,21 +471,24 @@ def test_game_mode_model_routes_play_pause_and_stop_through_engine_session():
         engine.tick_and_render(0.016)
         assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.PLAY
         model.refresh_primary_scene()
+        assert model.is_game_ready
         assert connector.attached_scene_name == "Editor"
         assert render_session.events[-1] == ("reconcile", "Editor")
         assert mode_events == [
             (True, "Editor", ["entity-a", "entity-b"])
         ]
 
-        model.toggle_pause()
+        assert model.set_pause(True)
+        assert model.set_pause(True)
         assert model.is_game_paused
         assert engine.has_runtime_session
         assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.STOP
-        model.toggle_pause()
+        assert model.set_pause(False)
         assert not model.is_game_paused
         assert engine.scene_manager.get_mode(_runtime_key("Editor")) == SceneMode.PLAY
 
-        model.toggle_game_mode()
+        assert model.set_game_mode(False)
+        assert model.set_game_mode(False)
 
         assert not engine.has_runtime_session
         assert not model.is_game_mode

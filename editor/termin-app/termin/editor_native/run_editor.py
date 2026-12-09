@@ -116,6 +116,7 @@ from termin.editor_native.framegraph_debugger import (
     connect_framegraph_debugger_command,
 )
 from termin.editor_native.automation import attach_editor_automation
+from termin.editor_native.runtime_automation import EditorRuntimeAutomation
 from termin.editor_native.settings_dialog import (
     build_native_settings_dialog,
     connect_settings_command,
@@ -1819,6 +1820,10 @@ def _compose_native_editor(
         scene_hierarchy_controller.rebuild()
         entity_inspector_controller.refresh()
 
+    runtime_automation = EditorRuntimeAutomation(
+        engine.scene_manager, current_scene, game_mode_controller, display_workspace,
+        window, composition_config.mode,
+    )
     executor = attach_editor_automation(
         session,
         document=host.document,
@@ -1882,6 +1887,7 @@ def _compose_native_editor(
             "project_build_controller": project_build_controller,
             "scene_file_controller": scene_file_controller,
             "game_mode_controller": game_mode_controller,
+            "editor_runtime_automation": runtime_automation,
             "prefab_edit_controller": prefab_edit_controller,
             "open_prefab": open_prefab,
             "save_prefab": save_prefab,

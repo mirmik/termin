@@ -2,6 +2,7 @@ import json
 import socket
 import threading
 import time
+from unittest.mock import Mock
 import urllib.request
 
 import pytest
@@ -88,6 +89,10 @@ def test_editor_mcp_server_exposes_editor_tools(tmp_path, monkeypatch):
             "inspect_framegraph",
             "capture_framegraph_resource",
             "capture_framegraph_pass_symbol",
+            "get_editor_state",
+            "set_game_mode",
+            "set_pause",
+            "list_viewports",
         ]
         assert session["instance_id"] == server.instance_id
         assert session["project_path"] == str(project_path)
@@ -118,6 +123,37 @@ def test_editor_mcp_server_exposes_editor_tools(tmp_path, monkeypatch):
         assert response["result"]["content"][0]["text"] == "42\n"
     finally:
         server.stop()
+
+
+def test_editor_mcp_runtime_tools_forward_validated_arguments_and_return_state(tmp_path):
+    runtime = Mock()
+    runtime.get_editor_state.return_value = {"mode": "edit"}
+    runtime.set_game_mode.return_value = {"mode": "play", "changed": True, "play_ready": False}
+    runtime.set_pause.return_value = {"mode": "play", "error": "Play is not ready"}
+    runtime.list_viewports.return_value = {"displays": [{"id": "display:5:1"}]}
+    executor = EditorPythonExecutor(lambda: {"editor_runtime_automation": runtime})
+    server = EditorMcpServer(executor, EditorMcpConfig(
+        host="127.0.0.1", port=0, token="test-token", session_file=tmp_path / "session.json",
+    ))
+
+    def call(name, arguments=None):
+        return server._handle_tool_call(1, {"name": name, "arguments": arguments})
+
+    state = call("get_editor_state")["result"]["structuredContent"]
+    assert state == {"ok": True, "mode": "edit", "editor_instance_id": server.instance_id}
+    for bad in ({}, {"enabled": "false"}, {"enabled": True, "timeout": float("inf")}):
+        assert call("set_game_mode", bad)["error"]["code"] == -32602
+    runtime.set_game_mode.assert_not_called()
+    result = call("set_game_mode", {"enabled": True})["result"]
+    assert not result["isError"]
+    assert result["structuredContent"]["mode"] == "play"
+    assert not result["structuredContent"]["play_ready"]
+    runtime.set_game_mode.assert_called_once_with(True)
+    rejected = call("set_pause", {"paused": True})["result"]
+    assert rejected["isError"]
+    assert rejected["structuredContent"]["mode"] == "play"
+    runtime.set_pause.assert_called_once_with(True)
+    assert call("list_viewports")["result"]["structuredContent"]["displays"] == [{"id": "display:5:1"}]
 
 
 @requires_loopback_listener

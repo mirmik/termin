@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import time
 
 from termin.base import log
 
-from termin.editor_core.mcp_contract import editor_mcp_tool_schemas
+from termin.editor_core.mcp_contract import EDITOR_RUNTIME_TOOL_ARGUMENTS, editor_mcp_tool_schemas
 from termin.editor_core.project_context import current_project_path
 from termin.editor_core.python_executor import (
     EditorPythonExecutor,
@@ -46,6 +47,8 @@ class EditorMcpServer(TerminMcpServer):
         if not isinstance(params, dict):
             return self._rpc_error(request_id, -32602, "Invalid params")
         name = params.get("name")
+        if isinstance(name, str) and name in EDITOR_RUNTIME_TOOL_ARGUMENTS:
+            return self._handle_editor_runtime_tool_call(request_id, name, params.get("arguments"))
         if name == "capture_editor_screenshot":
             return self._handle_screenshot_tool_call(request_id, params)
         if name == "inspect_framegraph":
@@ -58,6 +61,51 @@ class EditorMcpServer(TerminMcpServer):
                 params,
             )
         return super()._handle_tool_call(request_id, params)
+
+    def _handle_editor_runtime_tool_call(
+        self, request_id: object, name: str, arguments: object,
+    ) -> dict[str, object]:
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            return self._rpc_error(request_id, -32602, "Tool arguments must be an object")
+
+        argument = EDITOR_RUNTIME_TOOL_ARGUMENTS[name]
+        allowed = {"timeout"} if argument is None else {"timeout", argument}
+        if arguments.keys() - allowed:
+            return self._rpc_error(request_id, -32602, "Unexpected tool arguments")
+        positional = ""
+        if argument is not None:
+            value = arguments.get(argument)
+            if type(value) is not bool:
+                return self._rpc_error(request_id, -32602, f"{argument} must be a boolean")
+            positional = repr(value)
+
+        seconds = arguments.get("timeout", 30.0)
+        try:
+            timeout = float(seconds) if type(seconds) in (int, float) else math.nan
+        except OverflowError:
+            timeout = math.inf
+        if not math.isfinite(timeout) or timeout <= 0:
+            return self._rpc_error(request_id, -32602, "timeout must be a positive finite number")
+
+        marker = "__TERMIN_MCP_EDITOR_RUNTIME_RESULT__"
+        result = self._execute_json_marker_script(
+            "import json\n"
+            f"print({marker!r} + json.dumps(editor_runtime_automation.{name}({positional}), ensure_ascii=False))",
+            marker=marker,
+            timeout=timeout,
+            error_label=name,
+        )
+        result["editor_instance_id"] = self.instance_id
+        if "error" in result:
+            result["ok"] = False
+            log.error(f"[EditorMCP] {name}: {result['error']}")
+        return self._rpc_result(request_id, {
+            "content": [{"type": "text", "text": json.dumps(result, indent=2, ensure_ascii=False)}],
+            "isError": not result["ok"],
+            "structuredContent": result,
+        })
 
     def _handle_framegraph_tool_call(
         self,

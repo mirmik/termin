@@ -91,6 +91,33 @@ does not require restarting the broker or MCP client. A clean editor shutdown
 removes only its owned descriptor. Stale descriptors left by crashed processes
 are probed and ignored when one live match remains.
 
+## Play and viewport discovery
+
+- `get_editor_state` reports `edit`, `play` or `pause`, the presented scene
+  identity and role, and the selected Display ID.
+- `set_game_mode` takes `{"enabled": true}` for Play or `{"enabled": false}`
+  for Stop. The result includes the current editor state and `changed`.
+  Repeating the desired state keeps the current session. After starting Play,
+  poll `get_editor_state` until `play_ready` becomes true before selecting a
+  runtime viewport.
+- `set_pause` accepts `{"paused": true}` or `{"paused": false}` in a ready
+  Play session. A refused transition returns the actual state and an error.
+- `list_viewports` groups viewports by Display and identifies the selected tab.
+  `region` is the normalized viewport rectangle on its Display. `pixel_rect`
+  is `[x, y, width, height]` in the Display's framebuffer. IDs are opaque and
+  scoped to `editor_instance_id`. Use a fresh list after scene or Display
+  changes to pick up newly created handles. `main` identifies the editor
+  workspace in the session, including in an offscreen editor.
+
+```bash
+scripts/termin-editor-mcp editor-state
+scripts/termin-editor-mcp set-game-mode on
+scripts/termin-editor-mcp editor-state
+scripts/termin-editor-mcp list-viewports
+scripts/termin-editor-mcp set-pause on
+scripts/termin-editor-mcp set-game-mode off
+```
+
 ## Agent skill
 
 The repository ships `.agents/skills/termin-editor-mcp` using the open Agent
