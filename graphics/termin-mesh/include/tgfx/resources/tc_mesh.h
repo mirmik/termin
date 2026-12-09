@@ -67,7 +67,8 @@ typedef struct tc_mesh {
     size_t submesh_count;
     tc_vertex_layout layout;
     uint8_t draw_mode; // tc_draw_mode (TC_DRAW_TRIANGLES or TC_DRAW_LINES)
-    uint8_t _pad2[3];
+    bool _loading;
+    uint8_t _pad2[2];
     struct tc_mesh_bounds_cache_entry* _bounds_cache; // owned, private query state
     size_t _bounds_cache_count;
     uint32_t _bounds_cache_version;

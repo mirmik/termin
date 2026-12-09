@@ -17,6 +17,8 @@ TERMIN_AUDIO_API tc_audio_clip_handle tc_audio_clip_find(const char* uuid);
 TERMIN_AUDIO_API tc_audio_clip_handle tc_audio_clip_find_by_name(const char* name);
 TERMIN_AUDIO_API tc_audio_clip_handle tc_audio_clip_get_or_create(const char* uuid);
 TERMIN_AUDIO_API tc_audio_clip* tc_audio_clip_get(tc_audio_clip_handle handle);
+// Resolve PCM data, decoding the source on the first request.
+TERMIN_AUDIO_API const tc_audio_clip* tc_audio_clip_get_loaded(tc_audio_clip_handle handle);
 TERMIN_AUDIO_API bool tc_audio_clip_is_valid(tc_audio_clip_handle handle);
 TERMIN_AUDIO_API bool tc_audio_clip_destroy(tc_audio_clip_handle handle);
 TERMIN_AUDIO_API size_t tc_audio_clip_count(void);

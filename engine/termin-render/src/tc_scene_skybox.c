@@ -1,8 +1,6 @@
 // tc_scene_skybox.c - Scene skybox implementation
 #include "core/tc_scene_skybox.h"
 #include "core/tc_scene.h"
-#include <stdlib.h>
-#include <string.h>
 #include <tcbase/tc_resource.h>
 #include <tgfx/resources/tc_material.h>
 #include <tgfx/resources/tc_material_registry.h>
@@ -46,60 +44,17 @@ static void release_material_handle(tc_material_handle* handle) {
 
 // Create skybox cube mesh
 static tc_mesh_handle create_skybox_cube_mesh(void) {
-    // Try to find existing skybox mesh
-    tc_mesh_handle h = tc_mesh_find("__builtin_skybox_cube");
-    if (tc_mesh_is_valid(h)) {
-        tc_mesh* mesh = tc_mesh_get(h);
-        if (mesh) {
-            tc_mesh_add_ref(mesh);
-            return h;
-        }
-    }
-
-    // Create new mesh
-    h = tc_mesh_create("__builtin_skybox_cube");
-    if (!tc_mesh_is_valid(h)) {
-        return tc_mesh_handle_invalid();
-    }
-
+    tc_mesh_handle h = tc_mesh_declare("__builtin_skybox_cube", NULL);
     tc_mesh* mesh = tc_mesh_get(h);
     if (!mesh) {
         return tc_mesh_handle_invalid();
     }
-
-    // Setup position-only layout
-    mesh->layout = tc_vertex_layout_pos();
-
-    // Allocate and copy vertices
-    size_t vertex_size = 8 * mesh->layout.stride;
-    mesh->vertices = malloc(vertex_size);
-    if (!mesh->vertices) {
-        tc_mesh_destroy(h);
-        return tc_mesh_handle_invalid();
+    if (!mesh->header.is_loaded) {
+        const tc_vertex_layout layout = tc_vertex_layout_pos();
+        if (!tc_mesh_set_data(mesh, SKYBOX_VERTICES, 8, &layout, SKYBOX_INDICES, 36, NULL))
+            return tc_mesh_handle_invalid();
     }
-    memcpy(mesh->vertices, SKYBOX_VERTICES, vertex_size);
-    mesh->vertex_count = 8;
-
-    // Allocate and copy indices
-    size_t index_size = 36 * sizeof(uint32_t);
-    mesh->indices = (uint32_t*)malloc(index_size);
-    if (!mesh->indices) {
-        free(mesh->vertices);
-        mesh->vertices = NULL;
-        tc_mesh_destroy(h);
-        return tc_mesh_handle_invalid();
-    }
-    memcpy(mesh->indices, SKYBOX_INDICES, index_size);
-    mesh->index_count = 36;
-
-    mesh->draw_mode = TC_DRAW_TRIANGLES;
-
-    // Mark as loaded
-    mesh->header.version = 1;
-
-    // Add ref for the caller
     tc_mesh_add_ref(mesh);
-
     return h;
 }
 
@@ -144,7 +99,7 @@ tc_mesh* tc_scene_skybox_ensure_mesh(tc_scene_skybox* skybox) {
     if (!skybox)
         return NULL;
     if (!tc_mesh_handle_is_invalid(skybox->mesh)) {
-        return tc_mesh_get(skybox->mesh);
+        return tc_mesh_get_loaded(skybox->mesh);
     }
 
     // Create skybox mesh lazily

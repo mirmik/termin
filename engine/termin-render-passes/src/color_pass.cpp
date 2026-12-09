@@ -241,13 +241,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         }
 
         tc_material_phase* resolve_render_item_material_phase(const tc_render_item& item) {
-            if (!tc_material_handle_is_invalid(item.material) && item.material_phase_index != SIZE_MAX) {
-                tc_material* material = tc_material_get(item.material);
-                if (material && item.material_phase_index < material->phase_count) {
-                    return &material->phases[item.material_phase_index];
-                }
-            }
-            return item.material_phase;
+            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
         }
 
         struct ColorDrawData {

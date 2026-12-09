@@ -61,3 +61,39 @@ def test_procedural_mesh_component_updates_existing_tc_mesh_on_regenerate():
     assert mesh_component.mesh.vertex_count == first_vertex_count
     assert mesh_component.set_mesh_count == 1
     assert mesh_component.notify_mesh_changed_count == 1
+
+
+def test_cold_document_edits_wait_for_activation():
+    from termin.bootstrap import bootstrap_player
+    from termin.engine import scene as engine_scene
+    from termin.mesh.components import MeshComponent
+    from termin.scene import TcScene
+
+    bootstrap_player()
+    scene = TcScene.create("procedural-document-lifecycle")
+    try:
+        entity = scene.create_entity("Solid")
+        # Explicit output also exercises scenes saved before it was a declared dependency.
+        mesh = MeshComponent()
+        entity.add_component(mesh)
+        document = ProceduralMeshComponent()
+        entity.add_component(document)
+        assert document.add_contour_from_points([(0, 0, 0), (1, 0, 0), (1, 1, 0)])
+        sketch = document.document.items[0].id
+        assert document.add_extrude_operation_for_sketch(sketch, height=2.0)
+        assert not mesh.mesh.is_valid
+        saved = scene.serialize()["entities"][0]["components"]
+        model = next(c["data"]["document"] for c in saved if c["type"] == "ProceduralMeshComponent")
+        assert model == document.document.to_dict()
+        scene.notify_editor_start()
+        assert not mesh.mesh.is_valid
+        scene.set_mode(engine_scene.SceneMode.STOP)
+        assert mesh.mesh.is_valid and mesh.mesh.vertex_count > 0
+        revision = mesh.mesh_revision
+        scene.set_mode(engine_scene.SceneMode.INACTIVE)
+        assert document.add_extrude_operation_for_sketch(sketch, height=1.0)
+        assert mesh.mesh_revision == revision
+        scene.set_mode(engine_scene.SceneMode.PLAY)
+        assert mesh.mesh_revision > revision
+    finally:
+        scene.destroy()

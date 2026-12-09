@@ -190,42 +190,10 @@ void register_voxel_grid_kind_handlers() {
     tc::register_cpp_handle_kind<TcVoxelGrid>("voxel_grid_handle");
 
     nb::module_ voxels_module = nb::module_::import_("termin.voxels._voxels_native");
-    tc::KindRegistry::instance().register_type(voxels_module.attr("TcVoxelGrid"), "voxel_grid_handle");
-
+    nb::object voxel_grid_type = voxels_module.attr("TcVoxelGrid");
+    tc::KindRegistry::instance().register_type(voxel_grid_type, "voxel_grid_handle");
     tc::KindRegistry::instance().register_python(
-        "voxel_grid_handle",
-        // serialize
-        nb::cpp_function([](nb::object obj) -> nb::object {
-            TcVoxelGrid handle = nb::cast<TcVoxelGrid>(obj);
-            nb::dict result;
-            if (handle.is_valid()) {
-                result["uuid"] = std::string(handle.uuid());
-                result["name"] = std::string(handle.name());
-                std::string path = std::string(handle.source_path());
-                result["type"] = path.empty() ? "uuid" : "path";
-                if (!path.empty()) {
-                    result["path"] = path;
-                }
-            }
-            return result;
-        }),
-        // deserialize
-        nb::cpp_function([](nb::object data) -> nb::object {
-            if (nb::isinstance<nb::str>(data)) {
-                return nb::cast(TcVoxelGrid::from_uuid(nb::cast<std::string>(data)));
-            }
-
-            if (nb::isinstance<nb::dict>(data)) {
-                nb::dict d = nb::cast<nb::dict>(data);
-                if (d.contains("uuid")) {
-                    return nb::cast(TcVoxelGrid::from_uuid(nb::cast<std::string>(d["uuid"])));
-                }
-                if (d.contains("name")) {
-                    return nb::cast(TcVoxelGrid::from_name(nb::cast<std::string>(d["name"])));
-                }
-            }
-            return nb::cast(TcVoxelGrid());
-        }));
+        "voxel_grid_handle", voxel_grid_type.attr("serialize"), voxel_grid_type.attr("deserialize"));
 
     registered = true;
 }
@@ -646,14 +614,14 @@ NB_MODULE(_voxels_native, m) {
              })
         .def_static(
             "deserialize",
-            [](const nb::dict& data) {
-                if (data.contains("uuid")) {
-                    return TcVoxelGrid::from_uuid(nb::cast<std::string>(data["uuid"]));
-                }
-                if (data.contains("name")) {
-                    return TcVoxelGrid::from_name(nb::cast<std::string>(data["name"]));
-                }
-                return TcVoxelGrid();
+            [](nb::object data) {
+                if (nb::isinstance<nb::str>(data))
+                    return TcVoxelGrid::declare(nb::cast<std::string>(data));
+                tc_value value = tc::nb_to_tc_value(data);
+                TcVoxelGrid grid;
+                grid.deserialize_from(&value);
+                tc_value_free(&value);
+                return grid;
             },
             nb::arg("data"));
 

@@ -611,16 +611,16 @@ class PythonComponent:
     # =========================================================================
 
     def on_added(self) -> None:
-        pass
+        """Bind local data and component references, including in an inactive scene."""
 
     def on_removed(self) -> None:
         pass
 
     def on_scene_inactive(self) -> None:
-        pass
+        """Release active scene services on deactivation, removal or destruction."""
 
     def on_scene_active(self) -> None:
-        pass
+        """Enter an active scene, including attachment to a scene already in Stop or Play."""
 
     def destroy(self) -> None:
         """Explicitly release all resources."""

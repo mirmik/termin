@@ -127,22 +127,22 @@ namespace termin {
             Entity entity(tc_entity_handle_make(pool_handle, id));
             const size_t component_count = entity.component_count();
             for (size_t component_index = 0; component_index < component_count; ++component_index) {
-                tc_component* raw = entity.component_at(component_index);
-                if (!raw || raw->kind != TC_CXX_COMPONENT) {
-                    continue;
-                }
-
-                CxxComponent* cxx = CxxComponent::from_tc(raw);
-                auto* pathfinding = dynamic_cast<DetourPathfindingWorldComponent*>(cxx);
-                if (pathfinding) {
-                    add(pathfinding);
-                }
-                if (auto* link = dynamic_cast<WorldNavMeshLinkComponent*>(cxx))
-                    add_link(link);
-                if (auto* seam = dynamic_cast<WorldNavMeshSeamComponent*>(cxx))
-                    add_seam(seam);
+                register_component(entity.component_at(component_index));
             }
         }
+    }
+
+    void PathfindingWorld::register_component(tc_component* component) {
+        if (!component || component->kind != TC_CXX_COMPONENT || !tc_entity_handle_valid(component->owner)) {
+            return;
+        }
+        CxxComponent* cxx = CxxComponent::from_tc(component);
+        if (auto* surface = dynamic_cast<DetourPathfindingWorldComponent*>(cxx))
+            add(surface);
+        else if (auto* link = dynamic_cast<WorldNavMeshLinkComponent*>(cxx))
+            add_link(link);
+        else if (auto* seam = dynamic_cast<WorldNavMeshSeamComponent*>(cxx))
+            add_seam(seam);
     }
 
     size_t PathfindingWorld::size() const {

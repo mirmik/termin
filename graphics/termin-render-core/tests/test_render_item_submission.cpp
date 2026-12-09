@@ -213,10 +213,10 @@ TEST_CASE("Mesh RenderItem planner resolves its mesh handle after registry growt
     tc_mesh_shutdown();
 }
 
-TEST_CASE("Mesh RenderItem planner rejects a stale mesh handle") {
+TEST_CASE("Mesh RenderItem planner distinguishes missing geometry from a stale mesh handle") {
     tc_mesh_init();
 
-    const tc_mesh_handle mesh_handle = tc_mesh_create("render-item-stale-mesh-handle-test");
+    const tc_mesh_handle mesh_handle = tc_mesh_declare("render-item-stale-mesh-handle-test", nullptr);
     REQUIRE(!tc_mesh_handle_is_invalid(mesh_handle));
 
     tc_render_item item{};
@@ -233,6 +233,16 @@ TEST_CASE("Mesh RenderItem planner rejects a stale mesh handle") {
     termin::RenderItemTaskPlanningRequest request{};
     request.item = &item;
     request.contract = &contract;
+
+    tc_resource_set_loader([](const char*, void*) { return false; }, nullptr);
+    termin::RenderTaskList unavailable_tasks;
+    const auto unavailable = termin::plan_render_item_task(request, unavailable_tasks);
+    tc_resource_clear_loader();
+    CHECK(unavailable.rejection == termin::RenderItemTaskRejection::ShaderPlanningRejected);
+    REQUIRE(unavailable.detail != nullptr);
+    CHECK(std::strcmp(unavailable.detail, "mesh geometry is unavailable") == 0);
+    CHECK(unavailable_tasks.empty());
+    CHECK_FALSE(tc_mesh_is_loaded(mesh_handle));
 
     REQUIRE(tc_mesh_destroy(mesh_handle));
 

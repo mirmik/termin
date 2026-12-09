@@ -76,6 +76,9 @@ def test_material_copy_survives_registry_growth() -> None:
         copied.name = f"PoolGrowthCopy_{index}"
         copies.append(copied)
 
+    phase.set_uniform_float("u_after_growth", 10.0)
+    assert source.get_phase(0).uniforms["u_after_growth"] == pytest.approx(10.0)
+
 
 def test_replace_content_preserves_identity_and_shader_lifetime() -> None:
     destination = TcMaterial.create("LiveMaterial", "")

@@ -4,6 +4,7 @@
 #include <termin/gui_native/scroll_area.hpp>
 #include <termin/gui_native/ui_document_asset.hpp>
 #include <termin/gui_native/wrap_layout.hpp>
+#include <tcbase/tc_resource.h>
 
 #include <cassert>
 #include <string>
@@ -128,6 +129,42 @@ root:
         assert(box->items()[0].min_extent == 24.0f);
         assert(box->items()[0].max_extent == 80.0f);
         assert(box->items()[0].align_self == CrossAxisAlignment::Center);
+    }
+
+    void test_lazy_declaration_preserves_source_and_package_lifetimes() {
+        TcUiDocumentAsset::clear_registry_for_tests();
+        const auto reference = TcUiDocumentAsset::declare("lazy-ui", "HUD");
+        auto source = TcUiDocumentAsset::declare("lazy-ui", "HUD", "hud.uiscript");
+        assert(source.handle() == reference.handle());
+        assert(source.valid() && !source.is_loaded());
+        assert(reference.source_identity() == "hud.uiscript");
+        const auto compiled = TcUiDocumentAsset::compile_source_json("lazy-ui", "HUD", "hud.uiscript", SOURCE);
+        {
+            auto package = UiDocumentAssetLease::acquire_compiled_json(compiled, "lazy-ui");
+            assert(package.valid());
+            assert(reference.is_loaded());
+            assert(reference.resolve()->compiled_json() == compiled);
+        }
+        assert(source.valid() && !source.is_loaded());
+
+        int calls = 0;
+        tc_resource_set_loader([](const char* uuid, void* data) {
+            auto& requests = *static_cast<int*>(data);
+            ++requests;
+            return requests > 1 && TcUiDocumentAsset::from_uuid(uuid).reload_source(SOURCE);
+        }, &calls);
+        tc_value saved = reference.serialize_to_value();
+        TcUiDocumentAsset restored;
+        restored.deserialize_from(&saved);
+        tc_value_free(&saved);
+        assert(restored.handle() == reference.handle() && calls == 0);
+        assert(!restored.resolve() && !restored.is_loaded());
+        auto document = restored.instantiate();
+        assert(document.named("action").type_name == "termin.gui.IconButton");
+        assert(restored.is_loaded() && restored.revision() == 1);
+        assert(restored.resolve()->compiled_json() == compiled && calls == 2);
+        tc_resource_clear_loader();
+        assert(source.remove() && !restored.valid());
     }
 
     void test_reload_is_transactional_for_recipe_and_instance() {
@@ -268,6 +305,7 @@ root:
 
 int main() {
     test_compiled_round_trip_and_independent_instances();
+    test_lazy_declaration_preserves_source_and_package_lifetimes();
     test_reload_is_transactional_for_recipe_and_instance();
     test_generation_handle_and_compiled_validation();
     test_grid_scroll_round_trip_and_transactional_reload();

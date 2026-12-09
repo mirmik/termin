@@ -47,9 +47,11 @@ namespace termin {
                 return false;
             }
 
-            tc_mesh* mesh = tc_mesh_get(mesh_handle);
+            tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
             if (!mesh) {
-                tc::Log::error("[%s] skip RenderItem mesh draw for '%s': mesh handle is stale or invalid", pass, name);
+                const char* reason =
+                    tc_mesh_is_valid(mesh_handle) ? "mesh geometry is unavailable" : "mesh handle is stale or invalid";
+                tc::Log::error("[%s] skip RenderItem mesh draw for '%s': %s", pass, name, reason);
                 return false;
             }
             if (mesh->submesh_count == 0) {

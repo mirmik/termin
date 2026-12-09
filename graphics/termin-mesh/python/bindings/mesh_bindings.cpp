@@ -23,6 +23,20 @@ using namespace termin;
 
 namespace {
 
+    // A loader can grow the mesh pool while Python holds this view.
+    struct MeshDataView {
+        TcMesh reference;
+
+        const tc_mesh& read() const {
+            const tc_mesh* mesh = reference.get();
+            if (!mesh) {
+                tc_log_error("[TcMeshData] mesh is no longer available");
+                throw nb::value_error("mesh is no longer available");
+            }
+            return *mesh;
+        }
+    };
+
     // Helper: create 2D numpy array of floats
     template <typename T> nb::object make_array_2d(const T* data, size_t rows, size_t cols) {
         T* buf = new T[rows * cols];
@@ -313,32 +327,36 @@ namespace tmesh_bindings {
             .def_static("pos_normal_uv_color", []() { return tc_vertex_layout_pos_normal_uv_color(); })
             .def_static("skinned", []() { return tc_vertex_layout_skinned(); });
 
-        // Raw tc_mesh struct binding
-        nb::class_<tc_mesh>(m, "TcMeshData")
-            .def_ro("vertex_count", &tc_mesh::vertex_count)
-            .def_ro("index_count", &tc_mesh::index_count)
-            .def_ro("submesh_count", &tc_mesh::submesh_count)
-            .def_prop_ro("version", [](const tc_mesh& m) { return m.header.version; })
-            .def_prop_ro("ref_count", [](const tc_mesh& m) { return m.header.ref_count; })
-            .def_prop_ro("uuid", [](const tc_mesh& m) { return std::string(m.header.uuid); })
-            .def_prop_ro("name", [](const tc_mesh& m) { return m.header.name ? std::string(m.header.name) : ""; })
-            .def_prop_ro("stride", [](const tc_mesh& m) { return m.layout.stride; })
-            .def_prop_ro("layout", [](const tc_mesh& m) { return m.layout; })
+        nb::class_<MeshDataView>(m, "TcMeshData")
+            .def_prop_ro("vertex_count", [](const MeshDataView& view) { return view.read().vertex_count; })
+            .def_prop_ro("index_count", [](const MeshDataView& view) { return view.read().index_count; })
+            .def_prop_ro("submesh_count", [](const MeshDataView& view) { return view.read().submesh_count; })
+            .def_prop_ro("version", [](const MeshDataView& view) { return view.read().header.version; })
+            .def_prop_ro("ref_count", [](const MeshDataView& view) { return view.read().header.ref_count; })
+            .def_prop_ro("uuid", [](const MeshDataView& view) { return std::string(view.read().header.uuid); })
+            .def_prop_ro("name", [](const MeshDataView& view) {
+                const char* name = view.read().header.name;
+                return name ? name : "";
+            })
+            .def_prop_ro("stride", [](const MeshDataView& view) { return view.read().layout.stride; })
+            .def_prop_ro("layout", [](const MeshDataView& view) { return view.read().layout; })
             .def("get_vertices_buffer",
-                 [](const tc_mesh& m) -> nb::object {
+                 [](const MeshDataView& view) -> nb::object {
+                     const tc_mesh& m = view.read();
                      if (!m.vertices || m.vertex_count == 0)
                          return nb::none();
                      size_t total_floats = (m.vertex_count * m.layout.stride) / sizeof(float);
                      return make_array_1d((const float*)m.vertices, total_floats);
                  })
             .def("get_indices_buffer",
-                 [](const tc_mesh& m) -> nb::object {
+                 [](const MeshDataView& view) -> nb::object {
+                     const tc_mesh& m = view.read();
                      if (!m.indices || m.index_count == 0)
                          return nb::none();
                      return make_array_1d(m.indices, m.index_count);
                  })
-            .def("submesh_at", [](const tc_mesh& m, size_t index) -> nb::object {
-                const tc_submesh* submesh = tc_mesh_get_submesh(&m, index);
+            .def("submesh_at", [](const MeshDataView& view, size_t index) -> nb::object {
+                const tc_submesh* submesh = tc_mesh_get_submesh(&view.read(), index);
                 if (!submesh)
                     return nb::none();
                 return nb::cast(*submesh);
@@ -377,15 +395,14 @@ namespace tmesh_bindings {
             .def_prop_rw("draw_mode", &TcMesh::draw_mode, &TcMesh::set_draw_mode)
             .def_prop_ro("mesh",
                          [](const TcMesh& h) -> nb::object {
-                             tc_mesh* m = h.get();
-                             if (!m)
+                             if (!h.get_loaded())
                                  return nb::none();
-                             return nb::cast(m, nb::rv_policy::reference);
+                             return nb::cast(MeshDataView{h});
                          })
             .def_prop_ro("submeshes",
                          [](const TcMesh& h) {
                              std::vector<tc_submesh> result;
-                             tc_mesh* m = h.get();
+                             tc_mesh* m = h.get_loaded();
                              if (!m)
                                  return result;
                              result.reserve(m->submesh_count);
@@ -405,7 +422,7 @@ namespace tmesh_bindings {
                 nb::arg("index"))
             .def_prop_ro("vertices",
                          [](const TcMesh& h) -> nb::object {
-                             tc_mesh* m = h.get();
+                             tc_mesh* m = h.get_loaded();
                              if (!m || !m->vertices || m->vertex_count == 0)
                                  return nb::none();
                              const tc_vertex_attrib* pos = tc_vertex_layout_find(&m->layout, "position");
@@ -427,7 +444,7 @@ namespace tmesh_bindings {
                          })
             .def_prop_ro("triangles",
                          [](const TcMesh& h) -> nb::object {
-                             tc_mesh* m = h.get();
+                             tc_mesh* m = h.get_loaded();
                              if (!m || !m->indices || m->index_count == 0)
                                  return nb::none();
                              size_t n = m->index_count / 3;
@@ -441,7 +458,7 @@ namespace tmesh_bindings {
                          })
             .def_prop_ro("vertex_normals",
                          [](const TcMesh& h) -> nb::object {
-                             tc_mesh* m = h.get();
+                             tc_mesh* m = h.get_loaded();
                              if (!m || !m->vertices || m->vertex_count == 0)
                                  return nb::none();
                              const tc_vertex_attrib* norm = tc_vertex_layout_find(&m->layout, "normal");
@@ -512,7 +529,7 @@ namespace tmesh_bindings {
                 "mesh-local coordinates.")
             .def("get_vertices_buffer",
                  [](const TcMesh& h) -> nb::object {
-                     tc_mesh* m = h.get();
+                     tc_mesh* m = h.get_loaded();
                      if (!m || !m->vertices || m->vertex_count == 0)
                          return nb::none();
                      size_t total_floats = (m->vertex_count * m->layout.stride) / sizeof(float);
@@ -520,7 +537,7 @@ namespace tmesh_bindings {
                  })
             .def("get_indices_buffer",
                  [](const TcMesh& h) -> nb::object {
-                     tc_mesh* m = h.get();
+                     tc_mesh* m = h.get_loaded();
                      if (!m || !m->indices || m->index_count == 0)
                          return nb::none();
                      return make_array_1d(m->indices, m->index_count);

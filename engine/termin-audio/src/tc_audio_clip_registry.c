@@ -349,15 +349,19 @@ bool tc_audio_clip_unload(tc_audio_clip_handle handle) {
     return true;
 }
 
+const tc_audio_clip* tc_audio_clip_get_loaded(tc_audio_clip_handle handle) {
+    return tc_audio_clip_ensure_loaded(handle) ? tc_audio_clip_get(handle) : NULL;
+}
+
 double tc_audio_clip_duration_seconds(tc_audio_clip_handle handle) {
-    tc_audio_clip* clip = tc_audio_clip_get(handle);
+    const tc_audio_clip* clip = tc_audio_clip_get_loaded(handle);
     if (!clip || clip->sample_rate == 0)
         return 0.0;
     return (double)clip->frame_count / (double)clip->sample_rate;
 }
 
 uint64_t tc_audio_clip_duration_ms(tc_audio_clip_handle handle) {
-    tc_audio_clip* clip = tc_audio_clip_get(handle);
+    const tc_audio_clip* clip = tc_audio_clip_get_loaded(handle);
     if (!clip || clip->sample_rate == 0)
         return 0;
     return (clip->frame_count * 1000u) / clip->sample_rate;

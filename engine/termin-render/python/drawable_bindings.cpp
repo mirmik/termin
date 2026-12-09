@@ -1,8 +1,10 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/optional.h>
 
 #include <termin/entity/entity.hpp>
 #include <termin/render/drawable.hpp>
 #include <termin/render/python_render_item.hpp>
+#include <tgfx/tgfx_material_phase_handle.hpp>
 
 extern "C" {
 #include <tgfx/resources/tc_material.h>
@@ -25,7 +27,9 @@ namespace termin {
         if (phase) {
             result.item.flags |= TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
             tc_material_find_phase_ref(phase, &result.item.material, &result.item.material_phase_index);
+            result.material_owner = TcMaterial(result.item.material);
         }
+        result.mesh_owner = mesh;
         result.item.payload.mesh.mesh_handle = mesh.handle;
         result.item.payload.mesh.submesh_index = submesh_index;
         return result;
@@ -44,12 +48,12 @@ namespace termin {
             .def_rw("entity", &PhaseDrawCall::entity)
             .def_prop_rw(
                 "phase",
-                [](PhaseDrawCall& self) { return self.resolve_phase(); },
-                [](PhaseDrawCall& self, tc_material_phase* phase) {
-                    self.phase = phase;
-                    self.material = tc_material_handle_invalid();
-                    self.phase_index = SIZE_MAX;
-                    tc_material_find_phase_ref(phase, &self.material, &self.phase_index);
+                [](PhaseDrawCall& self) { return TcMaterialPhaseRef::from_phase(self.resolve_phase()); },
+                [](PhaseDrawCall& self, const std::optional<TcMaterialPhaseRef>& phase) {
+                    self.phase = nullptr;
+                    self.material_owner = phase ? phase->material : TcMaterial();
+                    self.material = self.material_owner.handle;
+                    self.phase_index = phase ? phase->index : SIZE_MAX;
                 })
             .def_rw("priority", &PhaseDrawCall::priority)
             .def_rw("geometry_id", &PhaseDrawCall::geometry_id);
@@ -58,12 +62,8 @@ namespace termin {
             .def(nb::init<>())
             .def_static(
                 "mesh",
-                [](const TcMesh& mesh, nb::object phase_obj, int geometry_id, size_t submesh_index) {
-                    tc_material_phase* phase = nullptr;
-                    if (!phase_obj.is_none()) {
-                        phase = nb::cast<tc_material_phase*>(phase_obj);
-                    }
-                    return PythonRenderItem::mesh(mesh, phase, geometry_id, submesh_index);
+                [](const TcMesh& mesh, const std::optional<TcMaterialPhaseRef>& phase, int geometry_id, size_t submesh_index) {
+                    return PythonRenderItem::mesh(mesh, phase ? &phase->value() : nullptr, geometry_id, submesh_index);
                 },
                 nb::arg("mesh"),
                 nb::arg("phase") = nb::none(),

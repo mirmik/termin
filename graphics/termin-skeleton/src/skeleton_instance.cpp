@@ -19,14 +19,12 @@ namespace termin {
     }
 
     void SkeletonInstance::set_skeleton(const TcSkeleton& skeleton) {
-        if (_skeleton.refers_to(skeleton)) {
-            (void)synchronize();
-            return;
+        if (!_skeleton.refers_to(skeleton)) {
+            _skeleton = skeleton;
+            clear_runtime_state();
         }
-
-        _skeleton = skeleton;
-        clear_runtime_state();
-        (void)synchronize();
+        if (_skeleton.is_loaded())
+            (void)synchronize();
     }
 
     void SkeletonInstance::clear_runtime_state() {
@@ -44,13 +42,22 @@ namespace termin {
             return true;
         }
 
-        const tc_skeleton* skeleton = _skeleton.get();
-        if (!skeleton) {
+        if (!_skeleton.is_valid()) {
             const tc_skeleton_handle handle = _skeleton.native_handle();
             tc::Log::error("[SkeletonInstance::%s] skeleton handle index=%u generation=%u is stale",
                            operation,
                            handle.index,
                            handle.generation);
+            clear_runtime_state();
+            return false;
+        }
+        const tc_skeleton_handle requested = _skeleton.native_handle();
+        const tc_skeleton* skeleton = _skeleton.get_loaded();
+        if (!tc_skeleton_handle_eq(requested, _skeleton.native_handle())) {
+            tc::Log::warn("[SkeletonInstance::%s] skeleton was reassigned during loading", operation);
+            return false;
+        }
+        if (!skeleton) {
             clear_runtime_state();
             return false;
         }

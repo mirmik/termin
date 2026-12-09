@@ -1,3 +1,7 @@
+import os
+import subprocess
+import sys
+import textwrap
 import uuid
 
 import pytest
@@ -7,6 +11,82 @@ from termin.animation_components import AnimationPlayer
 from termin.base import log
 from termin.geombase import Vec3
 from termin.scene import Entity
+
+
+def test_scene_roundtrip_defers_rig_and_clip_until_used():
+    program = textwrap.dedent("""
+        from termin.animation import TcAnimationClip
+        from termin.animation._animation_native import tc_animation_declare, tc_animation_is_loaded
+        from termin.animation_components import AnimationPlayer
+        from termin.base import clear_resource_loader, set_resource_loader
+        from termin.bootstrap import bootstrap_player
+        from termin.geombase import Mat44, Quat, Vec3
+        from termin.scene import TcScene
+        from termin.skeleton import TcSkeleton
+        from termin.skeleton._skeleton_native import tc_skeleton_declare
+        from termin.skeleton_components import SkeletonController
+
+        bootstrap_player()
+        scene = TcScene.create("lazy character")
+        requested = []
+        def load(uuid):
+            requested.append(uuid)
+            if uuid == "lazy/walk":
+                clip = TcAnimationClip.from_uuid(uuid)
+                clip.set_channels([{"target_name": "Character", "translation_keys": [(0., Vec3(1., 2., 3.))],
+                                    "rotation_keys": [], "scale_keys": []}])
+                return True
+            if uuid == "lazy/rig":
+                TcSkeleton.from_uuid(uuid).set_bones([{
+                    "name": "root", "parent_index": -1, "inverse_bind_matrix": Mat44.identity(),
+                    "bind_translation": Vec3.zero(), "bind_rotation": Quat.identity(), "bind_scale": Vec3(1., 1., 1.),
+                }])
+                return True
+            return False
+        set_resource_loader(load)
+        try:
+            data = {"entities": [
+                {"uuid": "f24a2380-bd24-44ce-878b-c40850c41991", "name": "Character", "components": [{"type": "AnimationPlayer", "data": {
+                    "clips": [{"uuid": "lazy/walk", "name": "Walk"}], "_current_clip_name": "Walk",
+                }}]},
+                {"uuid": "cb484416-733a-4a26-9232-fb01a5a188a1", "name": "Rig", "components": [{"type": "SkeletonController", "data": {
+                    "skeleton": {"uuid": "lazy/rig", "name": "Rig"},
+                }}]},
+                {"uuid": "a5c1eaa8-9787-4af0-b44f-3854797a1eb9", "name": "Invalid", "components": [
+                    {"type": "AnimationPlayer", "data": {"clips": [{"uuid": "x" * 64}]}},
+                ]},
+            ]}
+            assert scene.load_from_data(data) == 3
+            saved = scene.serialize()["entities"]
+            names = {e["name"]: e["components"][0]["data"] for e in saved}
+            assert names["Character"]["clips"][0]["uuid"] == "lazy/walk"
+            assert names["Invalid"]["clips"] == []
+            assert names["Rig"]["skeleton"]["uuid"] == "lazy/rig"
+            assert not TcSkeleton.deserialize({"uuid": "x" * 64}).is_valid
+            clip = tc_animation_declare("lazy/walk", "Walk")
+            rig = tc_skeleton_declare("lazy/rig", "Rig")
+            assert not tc_animation_is_loaded(clip) and not rig.is_loaded
+            character = scene.find_entity_by_name("Character")
+            player = character.get_component(AnimationPlayer)
+            player.node_targets = [character]
+            player.set_current("Walk")
+            controller = scene.find_entity_by_name("Rig").get_component(SkeletonController)
+            controller.bone_entities = [character]
+            assert requested == []
+            player.update_bones_at_time(0.0)
+            assert tuple(character.transform.global_position) == (1., 2., 3.)
+            assert requested == ["lazy/walk"]
+            assert controller.skeleton_instance.bone_count() == 1
+            assert rig.bones[0]["name"] == "root" and clip.channel_count == 1
+            assert requested == ["lazy/walk", "lazy/rig"]
+        finally:
+            clear_resource_loader()
+            scene.destroy()
+    """)
+    subprocess.run(
+        [sys.executable, "--termin-overlay", os.environ["TERMIN_PYTHON_OVERLAY"], "-c", program],
+        check=True,
+    )
 
 
 def test_animation_player_applies_non_bone_node_channel():

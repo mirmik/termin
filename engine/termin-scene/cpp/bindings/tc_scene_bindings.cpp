@@ -174,6 +174,11 @@ namespace termin {
             result["kind"] = static_cast<int>(payload->kind);
             result["kind_name"] = structure_change_kind_name(payload->kind);
             result["component_type"] = payload->component_type ? payload->component_type : "";
+        } else if (event && event->type && std::string(event->type) == TC_EVENT_SCENE_MODE_CHANGED &&
+                   event->payload && event->payload_size == sizeof(tc_scene_mode_changed_event)) {
+            const auto* payload = static_cast<const tc_scene_mode_changed_event*>(event->payload);
+            result["previous_mode"] = payload->previous_mode;
+            result["mode"] = payload->mode;
         }
 
         return result;
@@ -197,6 +202,11 @@ namespace termin {
     // ============================================================================
 
     void bind_tc_scene_core(nb::module_& m) {
+        nb::enum_<tc_scene_mode>(m, "SceneMode")
+            .value("INACTIVE", TC_SCENE_MODE_INACTIVE, "Passive scene data, suitable for building and saving")
+            .value("STOP", TC_SCENE_MODE_STOP, "Active scene with editor updates")
+            .value("PLAY", TC_SCENE_MODE_PLAY, "Active scene executing the simulation")
+            .export_values();
         nb::class_<UnknownComponentStats>(m, "UnknownComponentStats")
             .def(nb::init<>())
             .def_rw("degraded", &UnknownComponentStats::degraded)
@@ -375,6 +385,8 @@ namespace termin {
             .def("metadata_from_json", &TcSceneRef::metadata_from_json, nb::arg("json_str"))
 
             // Scene mode
+            .def_prop_ro("is_active", &TcSceneRef::is_active)
+            .def_prop_ro("is_playing", &TcSceneRef::is_playing)
             .def("get_mode", [](TcSceneRef& self) { return tc_scene_get_mode(self._h); })
             .def(
                 "set_mode",

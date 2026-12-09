@@ -8,11 +8,8 @@ namespace termin {
     WorldNavMeshLinkComponent::~WorldNavMeshLinkComponent() {
         on_removed();
     }
-    void WorldNavMeshLinkComponent::on_added() {
-        if (entity().valid()) {
-            if (auto* world = PathfindingWorld::ensure_scene(entity().scene().handle()))
-                world->add_link(this);
-        }
+    void WorldNavMeshLinkComponent::on_scene_active() {
+        PathfindingWorld::ensure_scene(_c.lifecycle_scene);
     }
     void WorldNavMeshLinkComponent::on_removed() {
         if (entity().valid()) {

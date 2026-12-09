@@ -55,6 +55,14 @@ namespace {
         return skeleton;
     }
 
+    termin::TcSkeleton skeleton_from_reference(nb::dict data) {
+        if (!data.contains("uuid") || data["uuid"].is_none())
+            return {};
+        const auto uuid = nb::cast<std::string>(data["uuid"]);
+        const auto name = data.contains("name") && !data["name"].is_none() ? nb::cast<std::string>(data["name"]) : "";
+        return termin::TcSkeleton::from_reference(uuid.c_str(), name.c_str());
+    }
+
     void bind_tc_skeleton(nb::module_& m) {
         nb::class_<termin::TcSkeleton>(m, "TcSkeleton")
             .def(nb::init<>())
@@ -70,7 +78,7 @@ namespace {
             .def_prop_ro("bones",
                          [](const termin::TcSkeleton& self) {
                              nb::list result;
-                             const tc_skeleton* skeleton = self.get();
+                             const tc_skeleton* skeleton = self.get_loaded();
                              if (!skeleton)
                                  return result;
                              for (size_t i = 0; i < skeleton->bone_count; ++i) {
@@ -156,19 +164,12 @@ namespace {
                      d["type"] = "uuid";
                      return d;
                  })
-            .def_static(
-                "deserialize",
-                [](nb::dict data) {
-                    if (!data.contains("uuid")) {
-                        return termin::TcSkeleton();
-                    }
-                    std::string uuid = nb::cast<std::string>(data["uuid"]);
-                    return termin::TcSkeleton::from_uuid(uuid);
-                },
-                nb::arg("data"))
+            .def_static("deserialize", &skeleton_from_reference, nb::arg("data"))
             .def("__repr__", [](const termin::TcSkeleton& s) {
                 if (!s.is_valid())
                     return std::string("<TcSkeleton invalid>");
+                if (!s.is_loaded())
+                    return "<TcSkeleton '" + std::string(s.name()) + "' unloaded>";
                 return "<TcSkeleton '" + std::string(s.name()) + "' bones=" + std::to_string(s.bone_count()) + ">";
             });
     }
@@ -179,68 +180,26 @@ namespace {
             return;
         }
 
-        // C++ handler for tc_skeleton kind
-        tc::KindRegistry::instance().register_cpp(
-            "tc_skeleton",
-            // serialize: std::any(TcSkeleton) → tc_value
-            [](const std::any& value) -> tc_value {
-                const termin::TcSkeleton& s = std::any_cast<const termin::TcSkeleton&>(value);
-                tc_value result = tc_value_dict_new();
-                if (s.is_valid()) {
-                    tc_value_dict_set(&result, "uuid", tc_value_string(s.uuid()));
-                    tc_value_dict_set(&result, "name", tc_value_string(s.name()));
-                }
-                return result;
-            },
-            // deserialize: tc_value, scene → std::any(TcSkeleton)
-            [](const tc_value* v, void*) -> std::any {
-                if (!v || v->type != TC_VALUE_DICT)
-                    return termin::TcSkeleton();
-                tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(v), "uuid");
-                if (!uuid_val || uuid_val->type != TC_VALUE_STRING || !uuid_val->data.s) {
-                    return termin::TcSkeleton();
-                }
-                std::string uuid = uuid_val->data.s;
-                termin::TcSkeleton skel = termin::TcSkeleton::from_uuid(uuid);
-                if (!skel.is_valid()) {
-                    tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(v), "name");
-                    std::string name =
-                        (name_val && name_val->type == TC_VALUE_STRING && name_val->data.s) ? name_val->data.s : "";
-                    tc::Log::warn(
-                        "tc_skeleton deserialize: skeleton not found, uuid=%s name=%s", uuid.c_str(), name.c_str());
-                } else {
-                    skel.ensure_loaded();
-                }
-                return skel;
-            });
+        tc::register_cpp_handle_kind<termin::TcSkeleton>("tc_skeleton");
 
         nb::module_ skeleton_module = nb::module_::import_("termin.skeleton._skeleton_native");
         tc::KindRegistry::instance().register_type(skeleton_module.attr("TcSkeleton"), "tc_skeleton");
 
-        // Python handler for tc_skeleton kind
-        tc::KindRegistry::instance().register_python("tc_skeleton",
-                                                     // serialize
-                                                     nb::cpp_function([](nb::object obj) -> nb::object {
-                                                         termin::TcSkeleton skel = nb::cast<termin::TcSkeleton>(obj);
-                                                         nb::dict d;
-                                                         if (skel.is_valid()) {
-                                                             d["uuid"] = nb::str(skel.uuid());
-                                                             d["name"] = nb::str(skel.name());
-                                                         }
-                                                         return d;
-                                                     }),
-                                                     // deserialize
-                                                     nb::cpp_function([](nb::object data) -> nb::object {
-                                                         if (!nb::isinstance<nb::dict>(data)) {
-                                                             return nb::cast(termin::TcSkeleton());
-                                                         }
-                                                         nb::dict d = nb::cast<nb::dict>(data);
-                                                         if (!d.contains("uuid")) {
-                                                             return nb::cast(termin::TcSkeleton());
-                                                         }
-                                                         std::string uuid = nb::cast<std::string>(d["uuid"]);
-                                                         return nb::cast(termin::TcSkeleton::from_uuid(uuid));
-                                                     }));
+        tc::KindRegistry::instance().register_python(
+            "tc_skeleton",
+            nb::cpp_function([](const termin::TcSkeleton& skel) {
+                nb::dict result;
+                if (skel.is_valid()) {
+                    result["uuid"] = nb::str(skel.uuid());
+                    result["name"] = nb::str(skel.name());
+                }
+                return result;
+            }),
+            nb::cpp_function([](nb::object data) {
+                if (!nb::isinstance<nb::dict>(data))
+                    return termin::TcSkeleton{};
+                return skeleton_from_reference(nb::cast<nb::dict>(data));
+            }));
 
         registered = true;
     }

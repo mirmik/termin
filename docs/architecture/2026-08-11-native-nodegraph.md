@@ -145,7 +145,7 @@ The C# integration is implemented in `NativeNodeGraph`, `NativeGraphValue`,
 `NativeUiDocument`, `NativeNodeGraphView` and `NativeDocumentRenderer`.
 `NativeDocumentHost` adapts WPF input and presentation to the renderer's C ABI
 over a borrowed document and GraphicsHost. It shares the chart D3D11 runtime.
-See [the binding contract and installed SDK sample](../../termin-csharp/docs/native-nodegraph.md).
+See [the binding contract and installed SDK sample](https://github.com/mirmik/termin/blob/master/termin-csharp/docs/native-nodegraph.md).
 Automated Windows checks cover typed snapshots, callbacks/lifecycle, the PWS-shaped
 24/31 fixture and isolated NuGet consumption. The manual Windows interaction checks
 were accepted in #1510.

@@ -34,8 +34,6 @@ class UiDocumentSourceAsset(Asset):
 
     @property
     def resource(self):
-        if not self._loaded and not self.ensure_loaded():
-            return None
         return self.canonical_resource
 
     def _read_source(self) -> str:

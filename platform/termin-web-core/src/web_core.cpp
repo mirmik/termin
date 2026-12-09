@@ -651,6 +651,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_core_smoke() {
         termin::bootstrap::shutdown_runtime();
         return 5;
     }
+    tc_scene_set_mode(scene, TC_SCENE_MODE_PLAY);
     tc_scene_update(scene, 1.0 / 60.0);
     tc_scene_free(scene);
     termin::bootstrap::shutdown_runtime();
@@ -864,6 +865,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_load_headless(const char* ro
         termin::bootstrap::shutdown_runtime();
         return 0;
     }
+    tc_scene_set_mode(web_headless_package.scene.handle(), TC_SCENE_MODE_PLAY);
     return 1;
 }
 

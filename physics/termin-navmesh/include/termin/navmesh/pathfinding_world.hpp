@@ -104,6 +104,7 @@ namespace termin {
         void remove(DetourPathfindingWorldComponent* component);
         bool contains(DetourPathfindingWorldComponent* component) const;
         void rebuild_from_scene();
+        void register_component(tc_component* component);
         void add_link(WorldNavMeshLinkComponent* component);
         void remove_link(WorldNavMeshLinkComponent* component);
         void add_seam(WorldNavMeshSeamComponent* component);

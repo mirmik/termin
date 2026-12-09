@@ -6,6 +6,7 @@ preload_sdk_libs("termin_scene")
 from termin.scene._scene_native import (
     Entity,
     TcScene,
+    SceneMode,
     TcComponentRef,
     Component,
     ComponentRegistry,
@@ -33,6 +34,7 @@ from termin.scene.python_component import (
 __all__ = [
     "Entity",
     "TcScene",
+    "SceneMode",
     "TcComponentRef",
     "GeneralTransform3",
     "TransformKind",

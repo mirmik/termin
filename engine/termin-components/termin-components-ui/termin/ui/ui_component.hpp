@@ -45,8 +45,8 @@ namespace termin {
         }
         void set_input_source_mask_value(std::uint32_t value);
 
-        gui_native::TcDocument document() const;
-        tc_widget_handle named_widget(const std::string& name) const;
+        gui_native::TcDocument document();
+        tc_widget_handle named_widget(const std::string& name);
         bool has_document() const;
         bool reload_document();
         void clear_document();
@@ -54,7 +54,8 @@ namespace termin {
 
         tc_value serialize_data() const override;
 
-        void on_added_to_entity() override;
+        void on_scene_active() override;
+        void on_scene_inactive() override;
         void on_removed_from_entity() override;
         void on_destroy() override;
         void on_pointer(tc_pointer_event* event) override;
@@ -71,6 +72,8 @@ namespace termin {
             int device = 0;
         };
 
+        bool instantiate_document(const gui_native::TcUiDocumentAsset& asset);
+        gui_native::TcDocument current_document() const;
         void bind_document_services();
         void update_platform_services(const tc_input_platform_services* services);
         void sync_platform_state();

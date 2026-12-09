@@ -370,6 +370,10 @@ namespace termin {
 
             .def(
                 "remove_component",
+                [](Entity& e, CxxComponent& component) { e.remove_component(&component); },
+                nb::arg("component"))
+            .def(
+                "remove_component",
                 [](Entity& e, nb::object comp) {
                     nb::object tc_wrapper = comp.attr("_tc");
                     uintptr_t ptr = nb::cast<uintptr_t>(tc_wrapper.attr("c_ptr_int")());

@@ -46,6 +46,7 @@ internal sealed class PositionerScene : IDisposable
             var cameraComponent = _camera.AddComponentByName("CameraComponent");
             if (!cameraComponent.IsValid)
                 throw new InvalidOperationException("Termin could not create the camera component.");
+            _scene.Mode = SceneMode.Stop;
 
             _pipeline = new RenderPipeline("Positioner");
             using var colorBuffer = new ResourceSpec

@@ -8,8 +8,11 @@ extern "C" {
 #include "resources/tc_skeleton_registry.h"
 }
 
+#include <cstring>
 #include <string>
+#include <tcbase/tc_log.hpp>
 #include <tcbase/tc_string.h>
+#include <tcbase/tc_value.h>
 
 namespace termin {
 
@@ -77,6 +80,11 @@ namespace termin {
             return tc_skeleton_get(_handle);
         }
 
+        const tc_skeleton* get_loaded() const {
+            const tc_skeleton_handle h = _handle;
+            return tc_skeleton_ensure_loaded(h) ? tc_skeleton_get(h) : nullptr;
+        }
+
         tc_skeleton_handle native_handle() const {
             return _handle;
         }
@@ -114,34 +122,34 @@ namespace termin {
         }
 
         size_t bone_count() const {
-            const tc_skeleton* s = get();
+            const tc_skeleton* s = get_loaded();
             return s ? s->bone_count : 0;
         }
 
         // Bone access
         const tc_bone* bones() const {
-            const tc_skeleton* s = get();
+            const tc_skeleton* s = get_loaded();
             return s ? s->bones : nullptr;
         }
 
         const tc_bone* get_bone(size_t index) const {
-            const tc_skeleton* s = get();
+            const tc_skeleton* s = get_loaded();
             return s ? tc_skeleton_get_bone_const(s, index) : nullptr;
         }
 
         int find_bone(const char* bone_name) const {
-            const tc_skeleton* s = get();
+            const tc_skeleton* s = get_loaded();
             return s ? tc_skeleton_find_bone(s, bone_name) : -1;
         }
 
         // Root bones
         const int32_t* root_indices() const {
-            const tc_skeleton* s = get();
+            const tc_skeleton* s = get_loaded();
             return s ? s->root_indices : nullptr;
         }
 
         size_t root_count() const {
-            const tc_skeleton* s = get();
+            const tc_skeleton* s = get_loaded();
             return s ? s->root_count : 0;
         }
 
@@ -153,6 +161,30 @@ namespace termin {
         bool replace_bones(const tc_skeleton_bone_desc* bones, size_t count) {
             tc_skeleton* s = tc_skeleton_get(_handle);
             return s ? tc_skeleton_replace_bones(s, bones, count) : false;
+        }
+
+        static TcSkeleton from_reference(const char* uuid, const char* name = nullptr) {
+            if (!uuid || !*uuid)
+                return {};
+            if (std::strlen(uuid) >= TC_UUID_SIZE) {
+                tc::Log::error("tc_skeleton deserialize: UUID exceeds %u bytes", (unsigned)TC_UUID_SIZE - 1);
+                return {};
+            }
+            auto h = tc_skeleton_find(uuid);
+            if (tc_skeleton_handle_is_invalid(h))
+                h = tc_skeleton_declare(uuid, name);
+            return TcSkeleton(h);
+        }
+
+        void deserialize_from(const tc_value* data, void* = nullptr) {
+            if (data && data->type == TC_VALUE_DICT) {
+                const tc_value* uuid = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
+                const tc_value* name = tc_value_dict_get(const_cast<tc_value*>(data), "name");
+                *this = from_reference(uuid && uuid->type == TC_VALUE_STRING ? uuid->data.s : nullptr,
+                                       name && name->type == TC_VALUE_STRING ? name->data.s : nullptr);
+            } else {
+                *this = TcSkeleton{};
+            }
         }
 
         // Get by UUID from registry

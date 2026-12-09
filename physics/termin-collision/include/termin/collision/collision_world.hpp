@@ -61,6 +61,7 @@ namespace termin {
             const std::vector<CollisionDiagnostic>& diagnostics() const;
 
         private:
+            void prepare_query(uint64_t layer_mask = ~uint64_t{0}) const;
             void test_contact_pair(Collider* a, Collider* b, std::vector<ContactPatch>& patches);
 
             struct ClipVertex {

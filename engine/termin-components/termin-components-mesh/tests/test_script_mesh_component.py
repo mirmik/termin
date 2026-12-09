@@ -1,3 +1,4 @@
+import os
 import subprocess
 import sys
 import textwrap
@@ -7,14 +8,25 @@ def test_script_mesh_roundtrip_has_one_mesh_and_no_missing_renderer_error() -> N
     result = subprocess.run(
         [
             sys.executable,
+            "--termin-overlay",
+            os.environ["TERMIN_PYTHON_OVERLAY"],
             "-c",
             textwrap.dedent(
                 """
+                import sys
                 from termin.bootstrap import bootstrap_player, shutdown_runtime
-                from termin.mesh.components import MeshComponent, ScriptMeshComponent
+                from termin.engine import scene as engine_scene
+                from termin.mesh import TcMesh
+                from termin.mesh.components import MeshComponent, ProceduralMeshComponent, ScriptMeshComponent
                 from termin.scene import ComponentRegistry, TcScene
 
                 bootstrap_player()
+                assert "termin.csg._csg_native" not in sys.modules
+                assert "termin.csg.editor_controller" not in sys.modules
+                document = ProceduralMeshComponent()
+                assert document.serialize_data()["document"]["items"] == []
+                assert "termin.csg._csg_native" not in sys.modules
+                del document
                 assert ComponentRegistry.instance().requirements_of(
                     "ScriptMeshComponent"
                 ) == ["MeshComponent"]
@@ -22,7 +34,25 @@ def test_script_mesh_roundtrip_has_one_mesh_and_no_missing_renderer_error() -> N
                 source = TcScene.create("script-mesh-source")
                 entity = source.create_entity("Generated")
                 entity.add_component(ScriptMeshComponent())
+                source.notify_editor_start()
+                mesh = entity.get_component(MeshComponent)
+                assert not mesh.mesh.is_valid
+                cold = source.serialize()["entities"][0]["components"]
+                assert next(c for c in cold if c["type"] == "ScriptMeshComponent")["data"]["script"]
+                assert "termin.csg._csg_native" not in sys.modules
+                source.set_mode(engine_scene.SceneMode.STOP)
                 assert source.consume_render_request()
+                assert mesh.mesh.is_valid
+                assert "termin.csg._csg_native" in sys.modules
+                assert "termin.csg.editor_controller" not in sys.modules
+                revision = mesh.mesh_revision
+                source.set_mode(engine_scene.SceneMode.INACTIVE)
+                source.set_mode(engine_scene.SceneMode.PLAY)
+                assert mesh.mesh_revision == revision
+                source.set_mode(engine_scene.SceneMode.INACTIVE)
+                mesh.set_generated_mesh(TcMesh())
+                source.set_mode(engine_scene.SceneMode.STOP)
+                assert mesh.mesh.is_valid
                 payload = source.serialize()
 
                 components = payload["entities"][0]["components"]
@@ -45,6 +75,8 @@ def test_script_mesh_roundtrip_has_one_mesh_and_no_missing_renderer_error() -> N
                     if isinstance(component, MeshComponent)
                 ]
                 assert len(mesh_components) == 1
+                assert not mesh_components[0].mesh.is_valid
+                restored.set_mode(engine_scene.SceneMode.STOP)
                 assert mesh_components[0].mesh.is_valid
 
                 restored.destroy()

@@ -114,9 +114,10 @@ TEST_CASE("collider offset rejects non-finite Euler values without an identity f
     {
         LogCapture capture;
         entity.add_component(collider);
+        CHECK(error_log_count == 0);
+        CHECK(collider->collider() == nullptr);
         CHECK(error_log_count > 0);
     }
-    CHECK(collider->collider() == nullptr);
 
     scene.destroy();
 }

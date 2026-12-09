@@ -1,13 +1,20 @@
 using System;
 namespace Termin.Native;
 
+/// <summary>Scene lifecycle modes defined by tc_scene_mode.</summary>
+public enum SceneMode
+{
+    Inactive = 0,
+    Stop = 1,
+    Play = 2,
+}
+
 /// <summary>
 /// High-level wrapper for tc_scene (handle-based).
 /// </summary>
 public class Scene : IDisposable
 {
     private TcSceneHandle _handle;
-    private IntPtr _collisionWorld;
     private bool _disposed;
 
     public TcSceneHandle Handle => _handle;
@@ -18,7 +25,6 @@ public class Scene : IDisposable
         _handle = TerminCore.SceneNew();
         var poolHandle = TerminCore.SceneEntityPool(_handle);
         Entities = new EntityPool(poolHandle, ownsHandle: false);
-        InitializeCollisionWorld();
     }
 
     public Scene(string name)
@@ -26,22 +32,18 @@ public class Scene : IDisposable
         _handle = TerminCore.SceneNewNamed(name);
         var poolHandle = TerminCore.SceneEntityPool(_handle);
         Entities = new EntityPool(poolHandle, ownsHandle: false);
-        InitializeCollisionWorld();
-    }
-
-    private void InitializeCollisionWorld()
-    {
-        // Create collision world and attach it to the scene
-        _collisionWorld = TerminCore.CollisionWorldCreate();
-        if (!TerminCore.CollisionWorldSetScene(_handle, _collisionWorld))
-        {
-            TerminCore.CollisionWorldDestroy(_collisionWorld);
-            _collisionWorld = IntPtr.Zero;
-            throw new InvalidOperationException("Failed to attach collision world to scene.");
-        }
     }
 
     public bool IsAlive => TerminCore.SceneAlive(_handle);
+
+    public SceneMode Mode
+    {
+        get => TerminCore.SceneGetMode(_handle);
+        set => TerminCore.SceneSetMode(_handle, value);
+    }
+
+    public bool IsActive => TerminCore.SceneIsActive(_handle);
+    public bool IsPlaying => TerminCore.SceneIsPlaying(_handle);
 
     public void Update(double dt)
     {
@@ -85,34 +87,19 @@ public class Scene : IDisposable
     }
 
     /// <summary>
-    /// Gets the collision world pointer (for debugging).
+    /// Gets the scene-owned collision world, creating it on first access.
     /// </summary>
-    public IntPtr CollisionWorldPtr => TerminCore.CollisionWorldGetScene(_handle);
+    public IntPtr CollisionWorldPtr => _handle.IsValid ? TerminCore.CollisionWorldEnsureScene(_handle) : IntPtr.Zero;
 
     /// <summary>
     /// Gets the number of colliders in the collision world.
     /// </summary>
-    public int CollisionWorldSize => _collisionWorld != IntPtr.Zero ? TerminCore.CollisionWorldSize(_collisionWorld) : 0;
+    public int CollisionWorldSize => TerminCore.CollisionWorldSize(CollisionWorldPtr);
 
     public void Dispose()
     {
         if (!_disposed && _handle.IsValid)
         {
-            if (_collisionWorld != IntPtr.Zero)
-            {
-                // The scene extension owns its attached world. Replacing it
-                // with null frees that world; destroying it again here would
-                // double-free the native allocation.
-                if (!TerminCore.CollisionWorldSetScene(_handle, IntPtr.Zero))
-                {
-                    Console.Error.WriteLine(
-                        "[Termin.Native.Scene] Failed to detach collision world; " +
-                        "destroying the unowned allocation directly.");
-                    TerminCore.CollisionWorldDestroy(_collisionWorld);
-                }
-                _collisionWorld = IntPtr.Zero;
-            }
-
             TerminCore.SceneFree(_handle);
             _handle = TcSceneHandle.Invalid;
             _disposed = true;

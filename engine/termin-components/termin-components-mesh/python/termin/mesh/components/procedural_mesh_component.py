@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from termin.base import log
 from termin.inspect import InspectField
 from termin.mesh import TcMesh
 
-from termin.csg.document_mesh import document_to_mesh3
-from termin.csg.procedural_document import ProceduralMeshDocument, ProceduralPlane
 from termin.mesh.components.mesh_component import MeshComponent
 from termin.scene.python_component import PythonComponent
+
+if TYPE_CHECKING:
+    from termin.csg.procedural_document import ProceduralPlane
 
 
 def _regenerate_action(component) -> None:
@@ -25,12 +28,16 @@ def _get_document_data(component) -> dict:
 
 
 def _set_document_data(component, data: dict) -> None:
+    from termin.csg.procedural_document import ProceduralMeshDocument
+
     component.document = ProceduralMeshDocument.from_dict(data)
     component.mark_dirty()
 
 
 class ProceduralMeshComponent(PythonComponent):
     """Owns a future procedural geometry document and writes MeshComponent later."""
+
+    required_components = ("MeshComponent",)
 
     inspect_fields = {
         "document_name": InspectField(
@@ -80,6 +87,8 @@ class ProceduralMeshComponent(PythonComponent):
         debug_message: str = "Procedural geometry placeholder",
         auto_regenerate: bool = True,
     ):
+        from termin.csg.procedural_document import ProceduralMeshDocument
+
         super().__init__(enabled=True)
         self.document_name = document_name
         self.debug_message = debug_message
@@ -88,17 +97,12 @@ class ProceduralMeshComponent(PythonComponent):
         self._dirty = True
         self._last_build_key = None
 
-    def on_added(self) -> None:
+    def on_scene_active(self) -> None:
         if self.auto_regenerate:
             self.regenerate_if_needed()
 
-    def on_editor_start(self) -> None:
-        if self.auto_regenerate:
-            self.regenerate_if_needed()
-
-    def start(self) -> None:
-        if self.auto_regenerate:
-            self.regenerate_if_needed()
+    def on_removed(self) -> None:
+        self.mark_dirty()
 
     def serialize_data(self) -> dict:
         data = super().serialize_data()
@@ -112,8 +116,9 @@ class ProceduralMeshComponent(PythonComponent):
         document_data = clean_data.pop("document", None)
         super().deserialize_data(clean_data, context)
         if document_data is not None:
-            self.document = ProceduralMeshDocument.from_dict(document_data)
-        self.mark_dirty()
+            _set_document_data(self, document_data)
+        else:
+            self.mark_dirty()
 
     def document_summary(self) -> str:
         return (
@@ -125,6 +130,12 @@ class ProceduralMeshComponent(PythonComponent):
 
     def mark_dirty(self) -> None:
         self._dirty = True
+
+    def _document_changed(self) -> None:
+        self.mark_dirty()
+        scene = self.scene
+        if self.auto_regenerate and scene is not None and scene.is_active:
+            self.regenerate_if_needed()
 
     def add_contour_from_points(
         self,
@@ -141,9 +152,7 @@ class ProceduralMeshComponent(PythonComponent):
             "[ProceduralMeshComponent] contour added "
             f"id='{contour.id}' points={len(contour.points)} {self.document_summary()}"
         )
-        self.mark_dirty()
-        if self.auto_regenerate:
-            self.regenerate_if_needed()
+        self._document_changed()
         return True
 
     def add_extrude_operation(self, height: float = 1.0) -> bool:
@@ -155,9 +164,7 @@ class ProceduralMeshComponent(PythonComponent):
             f"id='{operation.id}' inputs={len(operation.inputs)} height={height:.3f} "
             f"{self.document_summary()}"
         )
-        self.mark_dirty()
-        if self.auto_regenerate:
-            self.regenerate_if_needed()
+        self._document_changed()
         return True
 
     def add_extrude_operation_for_sketch(self, sketch_id: str, height: float = 1.0) -> bool:
@@ -169,9 +176,7 @@ class ProceduralMeshComponent(PythonComponent):
             f"id='{operation.id}' sketch='{sketch_id}' inputs={len(operation.inputs)} "
             f"height={height:.3f} {self.document_summary()}"
         )
-        self.mark_dirty()
-        if self.auto_regenerate:
-            self.regenerate_if_needed()
+        self._document_changed()
         return True
 
     def _build_key(self) -> tuple:
@@ -180,7 +185,9 @@ class ProceduralMeshComponent(PythonComponent):
     def regenerate_if_needed(self) -> bool:
         key = self._build_key()
         if not self._dirty and self._last_build_key == key:
-            return True
+            output = self._mesh_component()
+            if output is not None and output.mesh_is_generated and output.mesh.is_valid:
+                return True
         return self.regenerate()
 
     def _mesh_component(self):
@@ -203,6 +210,8 @@ class ProceduralMeshComponent(PythonComponent):
         return comp
 
     def regenerate(self) -> bool:
+        from termin.csg.document_mesh import document_to_mesh3
+
         build_key = self._build_key()
         mesh3 = document_to_mesh3(self.document, self.document_name)
         if mesh3 is None:

@@ -376,7 +376,7 @@ void bind_tc_animation_clip(nb::module_& m) {
         .def("find_channel", &TcAnimationClip::find_channel, nb::arg("target_name"))
         .def_prop_ro("channels", [](const TcAnimationClip& self) {
             nb::list result;
-            const tc_animation* animation = self.get();
+            const tc_animation* animation = self.get_loaded();
             if (animation) {
                 for (size_t i = 0; i < animation->channel_count; ++i)
                     result.append(animation_channel_to_dict(animation->channels[i]));
@@ -387,7 +387,7 @@ void bind_tc_animation_clip(nb::module_& m) {
             "tracks",
             [](const TcAnimationClip& self) {
                 nb::list result;
-                tc_animation* animation = self.get();
+                tc_animation* animation = self.get_loaded();
                 if (!animation)
                     return result;
                 for (size_t i = 0; i < animation->track_count; ++i)
@@ -426,7 +426,7 @@ void bind_tc_animation_clip(nb::module_& m) {
             "sample",
             [](const TcAnimationClip& self, double t_seconds) {
                 // Return list of dicts with sample data
-                tc_animation* anim = self.get();
+                tc_animation* anim = self.get_loaded();
                 if (!anim || anim->channel_count == 0) {
                     return nb::list();
                 }
@@ -542,30 +542,13 @@ void register_animation_kind_handlers() {
         }),
         // deserialize
         nb::cpp_function([](nb::object data) -> nb::object {
-            // Handle UUID string
-            if (nb::isinstance<nb::str>(data)) {
-                std::string uuid = nb::cast<std::string>(data);
-                TcAnimationClip clip = TcAnimationClip::from_uuid(uuid);
-                if (clip.is_valid()) {
-                    clip.ensure_loaded();
-                } else {
-                    tc::Log::warn("tc_animation_clip deserialize: animation not found, uuid=%s", uuid.c_str());
-                }
-                return nb::cast(clip);
-            }
-            // Handle dict format
+            if (nb::isinstance<nb::str>(data))
+                return nb::cast(TcAnimationClip::from_reference(nb::cast<std::string>(data).c_str()));
             if (nb::isinstance<nb::dict>(data)) {
                 nb::dict d = nb::cast<nb::dict>(data);
-                if (d.contains("uuid")) {
-                    std::string uuid = nb::cast<std::string>(d["uuid"]);
-                    TcAnimationClip clip = TcAnimationClip::from_uuid(uuid);
-                    if (clip.is_valid()) {
-                        clip.ensure_loaded();
-                    } else {
-                        tc::Log::warn("tc_animation_clip deserialize: animation not found, uuid=%s", uuid.c_str());
-                    }
-                    return nb::cast(clip);
-                }
+                const std::string uuid = d.contains("uuid") ? nb::cast<std::string>(d["uuid"]) : "";
+                const std::string name = d.contains("name") ? nb::cast<std::string>(d["name"]) : "";
+                return nb::cast(TcAnimationClip::from_reference(uuid.c_str(), name.c_str()));
             }
             return nb::cast(TcAnimationClip());
         }));

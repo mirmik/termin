@@ -148,7 +148,7 @@ class VoxelDisplayComponent(DrawableComponent):
         super().__init__()
         # grid_name is the canonical name, voxel_grid_name is deprecated alias
         self._voxel_grid_name = grid_name or voxel_grid_name
-        self.voxel_grid: TcVoxelGrid = TcVoxelGrid()
+        self.voxel_grid = TcVoxelGrid.from_name(self._voxel_grid_name) if self._voxel_grid_name else TcVoxelGrid()
         self._last_version: int = -1  # Версия handle для отслеживания hot-reload
         self._voxel_mesh: Optional[TcMesh] = None
         self._material: Optional[Material] = None
@@ -177,9 +177,7 @@ class VoxelDisplayComponent(DrawableComponent):
 
     @grid_name.setter
     def grid_name(self, value: str) -> None:
-        self._voxel_grid_name = value
-        if value:
-            self.set_voxel_grid_by_name(value)
+        self.set_voxel_grid_by_name(value)
 
     def _set_color_below(self, value: Tuple[float, float, float, float]) -> None:
         """Установить цвет ниже порога."""
@@ -322,7 +320,6 @@ class VoxelDisplayComponent(DrawableComponent):
         # Очищаем старый меш
         self._voxel_mesh = None
 
-        self.voxel_grid.ensure_loaded()
         grid = self.voxel_grid.grid
 
         if grid is None:
@@ -417,24 +414,22 @@ class VoxelDisplayComponent(DrawableComponent):
 
     # --- Lifecycle ---
 
-    def on_added(self) -> None:
-        """При добавлении загрузить сетку и построить меш."""
-        # Если есть сохранённое имя сетки, загружаем
-        if self._voxel_grid_name and self.voxel_grid.grid is None:
+    def on_scene_active(self) -> None:
+        if self._voxel_grid_name and not self.voxel_grid.is_valid:
             self.set_voxel_grid_by_name(self._voxel_grid_name)
 
         if self._needs_rebuild:
             self._rebuild_mesh()
             self._needs_rebuild = False
 
-    def on_removed(self) -> None:
-        """Очистить меш при удалении."""
+    def on_scene_inactive(self) -> None:
         self.destroy()
 
     def destroy(self) -> None:
         """Release all resources."""
         self._voxel_mesh = None
         self._material = None
+        self._needs_rebuild = True
 
     def update(self, dt: float) -> None:
         """Обновить меш если нужно."""

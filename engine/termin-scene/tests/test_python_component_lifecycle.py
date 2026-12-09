@@ -16,7 +16,7 @@ def test_python_lifecycle_overrides_and_class_replacement_reindex_scene() -> Non
     _run_python(
         """
         import termin.bootstrap
-        from termin.scene import PythonComponent, TcScene
+        from termin.scene import PythonComponent, SceneMode, TcScene
 
         termin.bootstrap.bootstrap_player()
         calls = {"update": 0, "fixed": 0, "late": 0}
@@ -35,6 +35,7 @@ def test_python_lifecycle_overrides_and_class_replacement_reindex_scene() -> Non
                 calls["late"] += 1
 
         scene = TcScene.create("python-lifecycle-indexes")
+        scene.set_mode(SceneMode.PLAY)
         scene.fixed_timestep = 1.0
         empty_entity = scene.create_entity("empty")
         full_entity = scene.create_entity("full")
@@ -94,7 +95,7 @@ def test_python_late_update_exception_is_logged() -> None:
     completed = _run_python(
         """
         import termin.bootstrap
-        from termin.scene import PythonComponent, TcScene
+        from termin.scene import PythonComponent, SceneMode, TcScene
 
         termin.bootstrap.bootstrap_player()
 
@@ -103,6 +104,7 @@ def test_python_late_update_exception_is_logged() -> None:
                 raise RuntimeError("late-update-probe-error")
 
         scene = TcScene.create("python-late-update-error")
+        scene.set_mode(SceneMode.PLAY)
         entity = scene.create_entity("entity")
         entity.add_component(FailingLateUpdateProbe())
         scene.update(0.25)
@@ -114,3 +116,126 @@ def test_python_late_update_exception_is_logged() -> None:
     output = completed.stdout + completed.stderr
     assert "PythonComponent::late_update" in output
     assert "late-update-probe-error" in output
+
+
+def test_scene_activity_follows_membership_and_survives_callback_mutations() -> None:
+    _run_python(
+        """
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.scene import PythonComponent, SceneMode, TcScene
+
+        bootstrap_player()
+        scene = TcScene.create("membership")
+        entity = scene.create_entity("owner")
+        events = []
+        ticks = []
+        modes = []
+        subscription = scene.subscribe_event("tc.scene.mode_changed",
+            lambda event: modes.append((event["previous_mode"], event["mode"])))
+
+        class Probe(PythonComponent):
+            def __init__(self, label, action=None):
+                super().__init__()
+                self.label = label
+                self.action = action
+            def on_added(self):
+                events.append((self.label, 'added'))
+            def on_scene_active(self):
+                events.append((self.label, 'active'))
+                if self.action:
+                    action, self.action = self.action, None
+                    action()
+            def on_scene_inactive(self):
+                events.append((self.label, 'inactive'))
+            def on_removed(self):
+                events.append((self.label, 'removed'))
+            def update(self, dt):
+                ticks.append(self.label)
+
+        late = Probe('late')
+        discarded = Probe('discarded')
+        def mutate():
+            entity.remove_component(discarded)
+            entity.add_component(late)
+        first = Probe('first', mutate)
+        for component in (first, discarded):
+            entity.add_component(component)
+        assert not scene.is_active and not scene.is_playing
+        scene.serialize()
+        scene.update(0)
+        scene.editor_update(0)
+        assert not ticks and events == [('first', 'added'), ('discarded', 'added')]
+        events.clear()
+        scene.set_mode(SceneMode.STOP)
+        assert scene.is_active and not scene.is_playing
+        assert events == [('first', 'active'), ('discarded', 'removed'), ('late', 'added'), ('late', 'active')]
+        events.clear()
+        scene.update(0)
+        assert not ticks
+        scene.set_mode(SceneMode.PLAY)
+        scene.set_mode(SceneMode.PLAY)
+        assert scene.is_active and scene.is_playing and not events
+        scene.update(0)
+        assert ticks == ['first', 'late']
+        entity.remove_component(first)
+        assert events == [('first', 'inactive'), ('first', 'removed')]
+        events.clear()
+        scene.set_mode(SceneMode.INACTIVE)
+        scene.set_mode(SceneMode.PLAY)
+        assert events == [('late', 'inactive'), ('late', 'active')]
+        assert modes == [(SceneMode.INACTIVE, SceneMode.STOP), (SceneMode.STOP, SceneMode.PLAY),
+                         (SceneMode.PLAY, SceneMode.INACTIVE), (SceneMode.INACTIVE, SceneMode.PLAY)]
+        events.clear()
+        scene.destroy()
+        assert events == [('late', 'inactive'), ('late', 'removed')]
+        assert not scene.is_alive()
+        subscription.unsubscribe()
+        assert not subscription.active
+        shutdown_player()
+        """
+    )
+
+
+def test_departure_hooks_can_release_their_owner() -> None:
+    _run_python(
+        """
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.scene import PythonComponent, SceneMode, TcScene
+
+        bootstrap_player()
+        class Probe(PythonComponent):
+            def on_scene_inactive(self):
+                events.append("inactive")
+                release_owner()
+            def on_removed(self):
+                events.append("removed")
+
+        for close_scene in (False, True):
+            scene = TcScene.create("departure")
+            entity = scene.create_entity("owner")
+            events = []
+            release_owner = scene.destroy if close_scene else lambda: scene.remove_entity(entity)
+            probe = Probe()
+            entity.add_component(probe)
+            scene.set_mode(SceneMode.STOP)
+            entity.remove_component(probe)
+            assert events == ["inactive", "removed"]
+            if close_scene:
+                assert not scene.is_alive()
+            else:
+                assert scene.entity_count() == 0
+                scene.destroy()
+
+        scene = TcScene.create("close-on-stop")
+        observed = []
+        def close_on_stop(event):
+            if event["mode"] == SceneMode.STOP:
+                scene.destroy()
+        closer = scene.subscribe_event("tc.scene.mode_changed", close_on_stop)
+        watcher = scene.subscribe_event("tc.scene.mode_changed", lambda event: observed.append(event["mode"]))
+        scene.set_mode(SceneMode.STOP)
+        assert not scene.is_alive()
+        assert observed == [SceneMode.INACTIVE]
+        shutdown_player()
+        """
+    )

@@ -22,9 +22,13 @@ TGFX_API tc_mesh_handle tc_mesh_create(const char* uuid);
 TGFX_API tc_mesh_handle tc_mesh_find(const char* uuid);
 TGFX_API tc_mesh_handle tc_mesh_find_by_name(const char* name);
 TGFX_API tc_mesh_handle tc_mesh_get_or_create(const char* uuid);
+// Publish catalog metadata. An existing UUID keeps its handle and payload.
 TGFX_API tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name);
 TGFX_API bool tc_mesh_is_loaded(tc_mesh_handle h);
 TGFX_API bool tc_mesh_ensure_loaded(tc_mesh_handle h);
+// For geometry consumers. Loading may move the pool, so use the returned pointer.
+TGFX_API tc_mesh* tc_mesh_get_loaded(tc_mesh_handle h);
+// Registry slot, including unloaded declarations (metadata and loader writes).
 TGFX_API tc_mesh* tc_mesh_get(tc_mesh_handle h);
 
 // Registry queries load through a stable handle and reacquire the mesh after

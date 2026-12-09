@@ -298,6 +298,16 @@ def _triangle_tc_mesh():
     return termin.mesh.TcMesh.from_mesh3(mesh, f"raycast-triangle-{uuid.uuid4()}")
 
 
+def test_mesh_data_view_survives_temporary_handle_and_pool_growth():
+    view = _triangle_tc_mesh().mesh
+    expected_uuid = view.uuid
+    extra = [termin.mesh.TcMesh.get_or_create(str(uuid.uuid4())) for _ in range(128)]
+    assert view.uuid == expected_uuid
+    assert view.vertex_count == 3
+    np.testing.assert_array_equal(view.get_indices_buffer(), [0, 1, 2])
+    assert all(mesh.is_valid for mesh in extra)
+
+
 def _raw_ray(origin: Vec3, direction: Vec3) -> Ray3:
     ray = Ray3()
     ray.origin = origin

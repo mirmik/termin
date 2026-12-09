@@ -703,6 +703,7 @@ namespace termin::openxr {
                 }
 
                 register_context_provider();
+                tc_scene_set_mode(scene.handle(), TC_SCENE_MODE_PLAY);
                 ready = true;
                 __android_log_print(ANDROID_LOG_INFO,
                                     kLogTag,

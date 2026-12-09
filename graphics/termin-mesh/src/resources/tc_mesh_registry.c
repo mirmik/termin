@@ -260,6 +260,10 @@ tc_mesh_handle tc_mesh_get_or_create(const char* uuid) {
 // ============================================================================
 
 tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name) {
+    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
+        tc_log(TC_LOG_ERROR, "tc_mesh_declare: invalid mesh UUID");
+        return tc_mesh_handle_invalid();
+    }
     if (!g_initialized) {
         tc_mesh_init();
     }
@@ -267,6 +271,9 @@ tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name) {
     // Check if already exists
     tc_mesh_handle existing = tc_mesh_find(uuid);
     if (!tc_mesh_handle_is_invalid(existing)) {
+        tc_mesh* mesh = tc_mesh_get(existing);
+        if (name && *name)
+            mesh->header.name = tc_intern_string(name);
         return existing;
     }
 
@@ -307,42 +314,51 @@ bool tc_mesh_is_loaded(tc_mesh_handle h) {
     return mesh->header.is_loaded != 0;
 }
 
-bool tc_mesh_ensure_loaded(tc_mesh_handle h) {
+tc_mesh* tc_mesh_get_loaded(tc_mesh_handle h) {
     tc_mesh* mesh = tc_mesh_get(h);
     if (!mesh)
-        return false;
+        return NULL;
     if (mesh->header.is_loaded)
-        return true;
+        return mesh;
+    if (mesh->_loading) {
+        tc_log(TC_LOG_ERROR, "tc_mesh_get_loaded: recursive geometry load for '%s'", mesh->header.uuid);
+        return NULL;
+    }
 
     // Loading may relocate the pool or destroy/replace this slot. Neither the
     // pointer nor a UUID pointer into its header may survive the callback.
     char uuid[TC_UUID_SIZE];
     memcpy(uuid, mesh->header.uuid, sizeof(uuid));
-    if (!tc_resource_request_load(uuid)) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_ensure_loaded: resource loader failed for '%s'", uuid);
-        return false;
-    }
+    mesh->_loading = true;
+    const bool loaded = tc_resource_request_load(uuid);
     mesh = tc_mesh_get(h);
     if (!mesh || strcmp(mesh->header.uuid, uuid) != 0) {
         tc_log(TC_LOG_ERROR, "tc_mesh_ensure_loaded: resource '%s' disappeared or changed identity during loading", uuid);
-        return false;
+        return NULL;
+    }
+    mesh->_loading = false;
+    if (!loaded) {
+        tc_log(TC_LOG_ERROR, "tc_mesh_ensure_loaded: resource loader failed for '%s'", uuid);
+        return NULL;
     }
     mesh->header.is_loaded = 1;
-    return true;
+    return mesh;
+}
+
+bool tc_mesh_ensure_loaded(tc_mesh_handle h) {
+    return tc_mesh_get_loaded(h) != NULL;
 }
 
 bool tc_mesh_raycast_handle(tc_mesh_handle h, const tc_mesh_ray* ray, tc_mesh_hit* out_hit) {
-    if (!tc_mesh_ensure_loaded(h))
-        return false;
-    return tc_mesh_raycast(tc_mesh_get(h), ray, out_hit);
+    tc_mesh* mesh = tc_mesh_get_loaded(h);
+    return mesh && tc_mesh_raycast(mesh, ray, out_hit);
 }
 
 bool tc_mesh_find_surface_edge_query_handle(tc_mesh_handle h,
                                            const tc_mesh_surface_edge_query* query,
                                            tc_mesh_surface_edge_hit* out_hit) {
-    if (!tc_mesh_ensure_loaded(h))
-        return false;
-    return tc_mesh_find_surface_edge_query(tc_mesh_get(h), query, out_hit);
+    tc_mesh* mesh = tc_mesh_get_loaded(h);
+    return mesh && tc_mesh_find_surface_edge_query(mesh, query, out_hit);
 }
 
 bool tc_mesh_find_nearest_surface_edge_metric_handle(tc_mesh_handle h,
@@ -350,9 +366,8 @@ bool tc_mesh_find_nearest_surface_edge_metric_handle(tc_mesh_handle h,
                                                     tc_vec3f up,
                                                     tc_vec3f metric,
                                                     tc_mesh_surface_edge_hit* out_hit) {
-    if (!tc_mesh_ensure_loaded(h))
-        return false;
-    return tc_mesh_find_nearest_surface_edge_metric(tc_mesh_get(h), point, up, metric, out_hit);
+    tc_mesh* mesh = tc_mesh_get_loaded(h);
+    return mesh && tc_mesh_find_nearest_surface_edge_metric(mesh, point, up, metric, out_hit);
 }
 
 tc_mesh* tc_mesh_get(tc_mesh_handle h) {
@@ -458,27 +473,27 @@ const char* tc_mesh_get_name_str(tc_mesh_handle h) {
 }
 
 const void* tc_mesh_get_vertices(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
+    tc_mesh* m = tc_mesh_get_loaded(h);
     return m ? m->vertices : NULL;
 }
 
 size_t tc_mesh_get_vertex_count(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
+    tc_mesh* m = tc_mesh_get_loaded(h);
     return m ? m->vertex_count : 0;
 }
 
 const uint32_t* tc_mesh_get_indices(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
+    tc_mesh* m = tc_mesh_get_loaded(h);
     return m ? (const uint32_t*)m->indices : NULL;
 }
 
 size_t tc_mesh_get_index_count(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
+    tc_mesh* m = tc_mesh_get_loaded(h);
     return m ? m->index_count : 0;
 }
 
 tc_vertex_layout tc_mesh_get_layout(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
+    tc_mesh* m = tc_mesh_get_loaded(h);
     if (m)
         return m->layout;
     tc_vertex_layout empty;
@@ -487,7 +502,7 @@ tc_vertex_layout tc_mesh_get_layout(tc_mesh_handle h) {
 }
 
 uint8_t tc_mesh_get_draw_mode(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
+    tc_mesh* m = tc_mesh_get_loaded(h);
     return m ? m->draw_mode : 0;
 }
 

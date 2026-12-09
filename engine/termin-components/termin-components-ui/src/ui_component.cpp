@@ -9,6 +9,7 @@ extern "C" {
 #include <core/tc_input_capability.h>
 #include <core/tc_input_platform_services.h>
 #include <core/tc_input_source.h>
+#include <core/tc_scene.h>
 #include <tc_input_event.h>
 #include <tc_value.h>
 }
@@ -151,27 +152,36 @@ namespace termin {
         }
         gui_native::TcUiDocumentAsset asset = gui_native::TcUiDocumentAsset::from_uuid(uuid);
         if (!asset.valid()) {
-            tc::Log::error("[UIComponent] native UI document asset is not registered: uuid='%s'", uuid.c_str());
-            return false;
+            asset = gui_native::TcUiDocumentAsset::declare(uuid);
+            if (!asset.valid())
+                return false;
         }
 
+        if (!loaded_ && !tc_scene_is_active(_c.lifecycle_scene)) {
+            ui_layout_ = asset;
+            return true;
+        }
+        return instantiate_document(asset);
+    }
+
+    bool UIComponent::instantiate_document(const gui_native::TcUiDocumentAsset& asset) {
         try {
             tc_ui_presentation_metrics previous_metrics{};
-            const gui_native::TcDocument previous = document();
+            const gui_native::TcDocument previous = current_document();
             const bool preserve_metrics = previous.valid() && previous.has_presentation_metrics() &&
                                           previous.presentation_metrics(previous_metrics);
             gui_native::LoadedUiScript replacement = asset.instantiate();
             if (preserve_metrics && !replacement.document().set_presentation_metrics(previous_metrics)) {
                 tc::Log::error("[UIComponent] failed to preserve presentation metrics while "
                                "replacing UI asset '%s'",
-                               uuid.c_str());
+                               asset.uuid().c_str());
                 return false;
             }
             ui_layout_ = asset;
             loaded_ = std::move(replacement);
             bind_document_services();
         } catch (const std::exception& error) {
-            tc::Log::error("[UIComponent] failed to instantiate UI asset '%s': %s", uuid.c_str(), error.what());
+            tc::Log::error("[UIComponent] failed to instantiate UI asset '%s': %s", asset.uuid().c_str(), error.what());
             return false;
         }
         return true;
@@ -193,12 +203,19 @@ namespace termin {
         set_input_source_mask(&_c, value);
     }
 
-    gui_native::TcDocument UIComponent::document() const {
+    gui_native::TcDocument UIComponent::current_document() const {
         return loaded_ ? loaded_->document() : gui_native::TcDocument{};
     }
 
-    tc_widget_handle UIComponent::named_widget(const std::string& name) const {
-        return has_document() ? loaded_->named(name).handle : tc_widget_handle_invalid();
+    gui_native::TcDocument UIComponent::document() {
+        if (!loaded_ && ui_layout_.valid()) {
+            instantiate_document(ui_layout_);
+        }
+        return current_document();
+    }
+
+    tc_widget_handle UIComponent::named_widget(const std::string& name) {
+        return document().valid() ? loaded_->named(name).handle : tc_widget_handle_invalid();
     }
 
     bool UIComponent::has_document() const {
@@ -216,7 +233,7 @@ namespace termin {
         const gui_native::TcUiDocumentAsset asset = ui_layout();
         try {
             tc_ui_presentation_metrics previous_metrics{};
-            const gui_native::TcDocument previous = document();
+            const gui_native::TcDocument previous = current_document();
             const bool preserve_metrics = previous.valid() && previous.has_presentation_metrics() &&
                                           previous.presentation_metrics(previous_metrics);
             gui_native::LoadedUiScript replacement = asset.reload_instance(*loaded_);
@@ -249,30 +266,24 @@ namespace termin {
             tc_value_dict_set(&reference, "kind", tc_value_string("ui_document"));
             tc_value_dict_set(&reference, "role", tc_value_string("ui_document"));
             tc_value_dict_set(&reference, "uuid", tc_value_string(uuid.c_str()));
-            const auto asset = ui_layout_.resolve();
-            if (asset) {
-                tc_value_dict_set(&reference, "name", tc_value_string(asset->name().c_str()));
-            }
+            tc_value_dict_set(&reference, "name", tc_value_string(ui_layout_.name().c_str()));
             tc_value_dict_set(&data, "ui_layout", reference);
         }
         return data;
     }
 
-    void UIComponent::on_added_to_entity() {
-        if (!loaded_ && ui_layout_.valid()) {
-            try {
-                loaded_.emplace(ui_layout_.instantiate());
-                bind_document_services();
-            } catch (const std::exception& error) {
-                tc::Log::error("[UIComponent] failed to restore UI asset '%s' on attach: %s",
-                               ui_layout_uuid().c_str(),
-                               error.what());
-            }
-        }
+    void UIComponent::on_scene_active() {
+        document();
+    }
+
+    void UIComponent::on_scene_inactive() {
+        clear_document();
+        platform_services_ = {};
     }
 
     void UIComponent::on_removed_from_entity() {
         clear_document();
+        platform_services_ = {};
     }
 
     void UIComponent::on_destroy() {
@@ -280,7 +291,7 @@ namespace termin {
     }
 
     void UIComponent::bind_document_services() {
-        const gui_native::TcDocument current = document();
+        const gui_native::TcDocument current = current_document();
         if (!current.valid())
             return;
         current.set_clipboard(&UIComponent::clipboard_get_text, &UIComponent::clipboard_set_text, this);
@@ -294,7 +305,7 @@ namespace termin {
     }
 
     void UIComponent::sync_platform_state() {
-        const gui_native::TcDocument current = document();
+        const gui_native::TcDocument current = current_document();
         const bool wants_text = current.valid() && !tc_widget_handle_is_invalid(current.focused_widget());
         if (platform_services_.set_text_input_enabled && wants_text != text_input_enabled_) {
             platform_services_.set_text_input_enabled(platform_services_.userdata, wants_text);
@@ -308,7 +319,7 @@ namespace termin {
     }
 
     void UIComponent::cancel_interaction(tc_ui_pointer_cancel_reason reason, bool clear_focus) {
-        const gui_native::TcDocument current = document();
+        const gui_native::TcDocument current = current_document();
         if (current.valid()) {
             current.cancel_pointer_interaction(reason);
             if (clear_focus) {
@@ -324,7 +335,7 @@ namespace termin {
     }
 
     bool UIComponent::dispatch_ui_pointer(const tc_ui_pointer_event& event) {
-        const gui_native::TcDocument current = document();
+        const gui_native::TcDocument current = current_document();
         if (!current.valid())
             return false;
         const bool handled = current.dispatch_pointer_event(event) == TC_UI_EVENT_HANDLED;
@@ -333,7 +344,7 @@ namespace termin {
     }
 
     void UIComponent::synchronize_presentation_revision() {
-        const gui_native::TcDocument current = document();
+        const gui_native::TcDocument current = current_document();
         if (!current.valid()) {
             input_presentation_revision_ = 0;
             touch_capture_.reset();
@@ -388,7 +399,7 @@ namespace termin {
 
         if (ui_event.type != TC_UI_POINTER_CANCEL && ui_event.type != TC_UI_POINTER_LEAVE) {
             tc_ui_presentation_metrics metrics{};
-            const gui_native::TcDocument current = document();
+            const gui_native::TcDocument current = current_document();
             if (!current.presentation_metrics(metrics)) {
                 tc::Log::error("[UIComponent] cannot dispatch world pointer before "
                                "presentation metrics are published");
@@ -413,7 +424,7 @@ namespace termin {
     }
 
     bool UIComponent::physical_to_logical(float physical_x, float physical_y, tc_ui_point& logical) {
-        const gui_native::TcDocument current = document();
+        const gui_native::TcDocument current = current_document();
         synchronize_presentation_revision();
         tc_ui_presentation_metrics metrics{};
         if (!current.valid() || !current.presentation_metrics(metrics)) {
@@ -522,7 +533,7 @@ namespace termin {
         ui_event.scancode = event->scancode;
         ui_event.modifiers = event->mods;
         ui_event.repeat = event->action == TC_ACTION_REPEAT;
-        event->handled = event->handled || document().dispatch_key_event(ui_event) == TC_UI_EVENT_HANDLED;
+        event->handled = event->handled || current_document().dispatch_key_event(ui_event) == TC_UI_EVENT_HANDLED;
         sync_platform_state();
     }
 
@@ -531,7 +542,7 @@ namespace termin {
             return;
         update_platform_services(event->platform_services);
         const tc_ui_text_event ui_event{event->text_utf8};
-        event->handled = event->handled || document().dispatch_text_event(ui_event) == TC_UI_EVENT_HANDLED;
+        event->handled = event->handled || current_document().dispatch_text_event(ui_event) == TC_UI_EVENT_HANDLED;
         sync_platform_state();
     }
 

@@ -670,15 +670,8 @@ NB_MODULE(_components_render_native, m) {
         .def_rw("static_batching", &MeshRenderer::static_batching)
         .def_prop_rw(
             "_override_material",
-            [](MeshRenderer& self) { return self._override_material; },
-            [](MeshRenderer& self, bool v) {
-                self._override_material = v;
-                if (v && !self._overridden_material.is_valid()) {
-                    self.try_create_override_material();
-                } else if (!v) {
-                    self._overridden_material = TcMaterial();
-                }
-            })
+            &MeshRenderer::override_material,
+            &MeshRenderer::set_override_material)
         .def("get_material", &MeshRenderer::get_material)
         .def("get_base_material", &MeshRenderer::get_base_material)
         .def_prop_ro("material_slot_count", &MeshRenderer::material_slot_count)

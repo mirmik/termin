@@ -46,31 +46,19 @@ namespace termin {
         TcMesh convex_hull_mesh;
 
     private:
-        enum class BuildState {
-            Detached,
-            PendingSource,
-            InvalidSource,
-            Ready,
+        struct SceneGeometry {
+            std::unique_ptr<colliders::ColliderPrimitive> primitive;
+            // AttachedCollider borrows both the primitive and the transform.
+            GeneralTransform3 transform;
+            std::unique_ptr<colliders::AttachedCollider> attached;
+            tc_scene_handle scene = TC_SCENE_HANDLE_INVALID;
+            tc_event_subscription mesh_changed_subscription = {0};
+            tc_event_subscription structure_changed_subscription = {0};
+            uint64_t revision = 0;
+            uint32_t bvh_transform_revision = 0;
+            std::string last_reported_error;
         };
-
-        // Owned collider primitive
-        std::unique_ptr<colliders::ColliderPrimitive> _collider;
-
-        // Attached collider (combines primitive + transform)
-        std::unique_ptr<colliders::AttachedCollider> _attached;
-
-        // Transform reference stored for AttachedCollider pointer stability
-        GeneralTransform3 _transform;
-
-        // Cached scene handle for collision world access
-        tc_scene_handle _scene_handle = TC_SCENE_HANDLE_INVALID;
-
-        tc_event_subscription _mesh_changed_subscription = {0};
-        tc_event_subscription _structure_changed_subscription = {0};
-        BuildState _build_state = BuildState::Detached;
-        bool _lifecycle_attached = false;
-        uint64_t _collider_revision = 0;
-        std::string _last_reported_build_error;
+        mutable SceneGeometry _geometry;
 
     public:
         // Inspect fields are registered from register_type().
@@ -86,17 +74,21 @@ namespace termin {
         void start() override;
         void on_added() override;
         void on_removed() override;
+        void on_scene_active() override;
+        void on_scene_inactive() override;
         void prepare_render(const RenderPrepareContext& context) override;
 
         // Accessors
         colliders::ColliderPrimitive* collider() const {
-            return _collider.get();
+            _ensure_collider(false);
+            return _geometry.primitive.get();
         }
         colliders::AttachedCollider* attached_collider() const {
-            return _attached.get();
+            _ensure_collider(false);
+            return _geometry.attached.get();
         }
         uint64_t collider_revision() const {
-            return _collider_revision;
+            return _geometry.revision;
         }
 
         // Rebuild collider after type or parameter change
@@ -112,31 +104,38 @@ namespace termin {
         }
         void set_convex_hull_mesh_source(const std::string& source);
         void set_convex_hull_mesh(const TcMesh& mesh);
+        void set_collider_offset_enabled(bool value);
+        void set_collider_offset_position(const Vec3& value);
+        void set_collider_offset_euler(const Vec3& value);
 
     private:
         bool _uses_mesh_component_mesh() const;
 
-        void _rebuild_collider(bool report_failure);
-        void _report_build_failure_once(const std::string& message);
-        void _subscribe_to_scene_events();
-        void _unsubscribe_from_scene_events();
+        void _rebuild_collider(bool report_failure) const;
+        void _ensure_collider(bool report_failure) const;
+        void _prepare_query();
+        void _invalidate_collider(bool report_failure);
+        void _discard_collider() const;
+        void _release_scene_geometry();
+        void _report_build_failure_once(const std::string& message) const;
+        void _subscribe_to_scene_events() const;
+        void _unsubscribe_from_scene_events() const;
         void _handle_mesh_component_changed(const tc_event* event);
         void _handle_scene_structure_changed(const tc_event* event);
         static void _mesh_component_changed_callback(const tc_event* event, void* user_data);
         static void _scene_structure_changed_callback(const tc_event* event, void* user_data);
 
         // Create collider primitive based on current type and parameters
-        std::unique_ptr<colliders::ColliderPrimitive> _create_collider(std::string& failure_reason,
-                                                                       bool& source_pending) const;
+        std::unique_ptr<colliders::ColliderPrimitive> _create_collider(std::string& failure_reason) const;
 
         // Get collision world from scene
         collision::CollisionWorld* _get_collision_world() const;
 
         // Remove attached collider from collision world
-        void _remove_from_collision_world();
+        void _remove_from_collision_world() const;
 
         // Add attached collider to collision world
-        void _add_to_collision_world();
+        void _add_to_collision_world() const;
     };
 
 } // namespace termin

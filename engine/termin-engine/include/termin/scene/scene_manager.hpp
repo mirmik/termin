@@ -126,7 +126,7 @@ namespace termin {
         bool set_scene_path(tc_scene_handle scene, const std::string& path);
 
         static std::string read_json_file(const std::string& path);
-        static void write_json_file(const std::string& path, const std::string& json);
+        static bool write_json_file(const std::string& path, const std::string& json);
 
         tc_scene_mode get_mode(const SceneKey& key) const;
         tc_scene_mode get_mode(tc_scene_handle scene) const;

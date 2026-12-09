@@ -195,6 +195,17 @@ def test_tree_builders_have_uniform_signature():
     assert isinstance(depth_phase.stages["vertex"], ShasderStage)
 
 
+def test_shader_phase_descriptors_survive_replacement_of_the_parsed_program():
+    program = ShaderMultyPhaseProgramm("phase-descriptors", [ShaderPhase("opaque")])
+    from_list = program.phases[0]
+    from_lookup = program.get_phase("opaque")
+    program.phases = [ShaderPhase("shadow")]
+    assert program.get_phase("opaque") is None
+    del program
+    assert from_list.phase_mark == "opaque"
+    assert from_lookup.phase_mark == "opaque"
+
+
 def test_parse_property_directive_float():
     """Тест парсинга @property директивы для Float."""
     prop = parse_property_directive("@property Float u_roughness = 0.5")

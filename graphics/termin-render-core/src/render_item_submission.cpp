@@ -239,8 +239,7 @@ namespace termin {
                 out_detail = "mesh item has no stable mesh handle";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
-            tc_mesh* mesh = tc_mesh_get(mesh_handle);
-            if (!mesh) {
+            if (!tc_mesh_is_valid(mesh_handle)) {
                 out_detail = "mesh handle is stale or invalid";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
@@ -276,6 +275,13 @@ namespace termin {
                 override_request.pass_contract = *request.contract->shader_contract;
                 override_request.debug_context = debug_context;
                 planned = assemble_material_shader_override(override_request);
+            }
+
+            tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
+            if (!mesh) {
+                out_detail =
+                    tc_mesh_is_valid(mesh_handle) ? "mesh geometry is unavailable" : "mesh handle is stale or invalid";
+                return RenderItemTaskRejection::ShaderPlanningRejected;
             }
 
             auto reject_missing_semantic = [&](const char* contract_name, const char* semantic) {

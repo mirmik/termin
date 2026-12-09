@@ -98,32 +98,37 @@ namespace termin {
         }
 
         tc_material* get() const {
-            return tc_material_get(handle);
+            return tc_material_get_loaded(handle);
         }
 
         bool is_valid() const {
             return tc_material_is_valid(handle);
         }
 
+        bool is_loaded() const {
+            const tc_material* m = tc_material_get(handle);
+            return m && m->header.is_loaded;
+        }
+
         const char* uuid() const {
-            tc_material* m = get();
+            tc_material* m = tc_material_get(handle);
             return m ? m->header.uuid : "";
         }
 
         const char* name() const {
-            tc_material* m = get();
+            tc_material* m = tc_material_get(handle);
             return (m && m->header.name) ? m->header.name : "";
         }
 
         void set_name(const char* new_name) {
-            tc_material* m = get();
+            tc_material* m = tc_material_get(handle);
             if (m) {
                 m->header.name = tc_intern_string(new_name);
             }
         }
 
         uint32_t version() const {
-            tc_material* m = get();
+            tc_material* m = tc_material_get(handle);
             return m ? m->header.version : 0;
         }
 
@@ -164,12 +169,12 @@ namespace termin {
         }
 
         const char* source_path() const {
-            tc_material* m = get();
+            tc_material* m = tc_material_get(handle);
             return (m && m->source_path) ? m->source_path : "";
         }
 
         void set_source_path(const char* path) {
-            tc_material* m = get();
+            tc_material* m = tc_material_get(handle);
             if (m) {
                 m->source_path = (path && path[0]) ? tc_intern_string(path) : nullptr;
             }
@@ -203,9 +208,8 @@ namespace termin {
 
         void clear_phases() {
             tc_material* m = get();
-            if (m) {
-                m->phase_count = 0;
-            }
+            while (m && m->phase_count)
+                tc_material_remove_phase(m, m->phase_count - 1);
         }
 
         tc_material_phase* add_phase(TcShader& shader, const char* mark = "opaque", int priority = 0) {
@@ -395,59 +399,30 @@ namespace termin {
         }
 
         void deserialize_from(const tc_value* data, void* = nullptr) {
-            if (tc_material* m = tc_material_get(handle)) {
-                tc_material_release(m);
-            }
-            handle = tc_material_handle_invalid();
-
-            if (!data)
-                return;
-
-            if (data->type == TC_VALUE_STRING && data->data.s && data->data.s[0]) {
-                const char* mat_name = data->data.s;
-                if (strcmp(mat_name, "(None)") == 0)
-                    return;
-
-                tc_material_handle h = tc_material_find_by_name(mat_name);
-                if (!tc_material_handle_is_invalid(h)) {
-                    handle = h;
-                    if (tc_material* m = tc_material_get(handle)) {
-                        tc_material_add_ref(m);
-                    }
-                } else {
-                    tc_log_error("[TcMaterial] Material '%s' not found", mat_name);
-                }
-                return;
-            }
-
-            if (data->type != TC_VALUE_DICT)
-                return;
-
-            tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
-            if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s) {
-                tc_material_handle h = tc_material_find(uuid_val->data.s);
-                if (!tc_material_handle_is_invalid(h)) {
-                    handle = h;
-                    if (tc_material* m = tc_material_get(handle)) {
-                        tc_material_add_ref(m);
-                    }
+            const char* mat_name = nullptr;
+            if (data && data->type == TC_VALUE_STRING) {
+                mat_name = data->data.s;
+            } else if (data && data->type == TC_VALUE_DICT) {
+                const tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
+                if (name_val && name_val->type == TC_VALUE_STRING)
+                    mat_name = name_val->data.s;
+                const tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
+                if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s && uuid_val->data.s[0]) {
+                    tc_material_handle h = tc_material_find(uuid_val->data.s);
+                    if (tc_material_handle_is_invalid(h))
+                        h = tc_material_declare(uuid_val->data.s, mat_name);
+                    *this = TcMaterial(h);
                     return;
                 }
             }
 
-            tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
-            if (name_val && name_val->type == TC_VALUE_STRING && name_val->data.s) {
-                const char* mat_name = name_val->data.s;
-                tc_material_handle h = tc_material_find_by_name(mat_name);
-                if (!tc_material_handle_is_invalid(h)) {
-                    handle = h;
-                    if (tc_material* m = tc_material_get(handle)) {
-                        tc_material_add_ref(m);
-                    }
-                } else {
+            tc_material_handle h = tc_material_handle_invalid();
+            if (mat_name && *mat_name && strcmp(mat_name, "(None)") != 0) {
+                h = tc_material_find_by_name(mat_name);
+                if (tc_material_handle_is_invalid(h))
                     tc_log_error("[TcMaterial] Material '%s' not found", mat_name);
-                }
             }
+            *this = TcMaterial(h);
         }
 
         static TcMaterial from_uuid(const std::string& uuid) {

@@ -1110,7 +1110,7 @@ namespace tgfx_bindings {
         m.def(
             "draw_tc_mesh",
             [](tgfx::RenderContext2& ctx, termin::TcMesh& mesh_wrapper) {
-                tc_mesh* mesh = tc_mesh_get(mesh_wrapper.handle);
+                tc_mesh* mesh = mesh_wrapper.get_loaded();
                 if (!mesh)
                     return false;
                 return tgfx::draw_tc_mesh(ctx, mesh);

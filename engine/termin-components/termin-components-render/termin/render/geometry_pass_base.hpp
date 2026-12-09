@@ -50,13 +50,7 @@ namespace termin {
             int pick_id = 0;
 
             tc_material_phase* resolve_material_phase() const {
-                if (!tc_material_handle_is_invalid(material) && phase_index != SIZE_MAX) {
-                    tc_material* mat = tc_material_get(material);
-                    if (mat && phase_index < mat->phase_count) {
-                        return &mat->phases[phase_index];
-                    }
-                }
-                return material_phase;
+                return tc_material_resolve_phase(material, phase_index, material_phase);
             }
         };
 

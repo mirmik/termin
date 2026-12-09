@@ -6,6 +6,10 @@
 
 #include <tcbase/tc_types.h>
 
+// Index the newly owned component before its attachment hooks, then join
+// the scene's current activity after both hooks have completed.
+bool tc_scene_attach_entity_component(tc_scene_handle scene, tc_component* component);
+
 typedef tc_vec3 Vec3;
 typedef tc_quat Quat;
 

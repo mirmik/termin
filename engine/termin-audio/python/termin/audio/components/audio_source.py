@@ -26,11 +26,11 @@ def _set_inspect_audio_clip(component: "AudioSource", value: dict[str, str | Non
         return
     uuid = value.get("uuid")
     if uuid:
-        clip = TcAudioClip.from_uuid(uuid)
+        clip = TcAudioClip.deserialize(value)
         if clip.is_valid:
             component.set_clip(clip)
             return
-        log.error(f"[AudioSource] Audio clip UUID '{uuid}' is not declared")
+        log.error(f"[AudioSource] Failed to declare audio clip UUID '{uuid}'")
     elif value.get("name"):
         log.error("[AudioSource] Refusing name-only audio clip reference; UUID is required")
     component.set_clip(None)
@@ -128,6 +128,9 @@ class AudioSource(PythonComponent):
         self.max_distance: float = max_distance
 
         self._voice: TcAudioVoice | None = None
+        self._mode_subscription = None
+        self._paused_by_scene = False
+        self._awaiting_first_play = True
 
     def set_clip(self, clip: TcAudioClip | None) -> None:
         """Set the audio clip. Stops playback if currently playing."""
@@ -135,18 +138,34 @@ class AudioSource(PythonComponent):
             self.stop()
         self.clip = clip
 
-    def on_added(self) -> None:
-        """Called when component is added."""
-        if self.play_on_awake and self.clip is not None:
-            self.play()
-
-    def on_removed(self) -> None:
-        """Called when component is removed."""
+    def on_scene_inactive(self) -> None:
         self.stop()
 
+    def on_removed(self) -> None:
+        self.stop()
+        self._awaiting_first_play = True
+
     def start(self) -> None:
-        """Called before first update."""
         super().start()
+        self._play_on_first_game_tick()
+
+    def _play_on_first_game_tick(self) -> None:
+        scene = self.scene
+        if self._awaiting_first_play and scene is not None and scene.is_playing:
+            self._awaiting_first_play = False
+            if self.play_on_awake and self.clip is not None and self._voice is None:
+                self.play()
+
+    def _on_scene_mode_changed(self, _event) -> None:
+        scene = self.scene
+        voice = self._voice
+        if scene is None or voice is None:
+            return
+        if scene.is_playing:
+            if self._paused_by_scene:
+                self.resume()
+        elif voice.is_playing:
+            self._paused_by_scene = voice.pause()
 
     def play(self) -> None:
         """Start playing the audio clip."""
@@ -178,6 +197,9 @@ class AudioSource(PythonComponent):
             voice.destroy()
             return
         self._voice = voice
+        scene = self.scene
+        if scene is not None:
+            self._mode_subscription = scene.subscribe_event("tc.scene.mode_changed", self._on_scene_mode_changed)
 
     def stop(self, fade_out_ms: int = 0) -> None:
         """Stop playback."""
@@ -185,16 +207,25 @@ class AudioSource(PythonComponent):
             return
         self._voice.stop(fade_out_ms)
         if fade_out_ms == 0:
-            self._voice.destroy()
-            self._voice = None
+            self._release_voice()
+
+    def _release_voice(self) -> None:
+        if self._mode_subscription is not None:
+            self._mode_subscription.unsubscribe()
+            self._mode_subscription = None
+        self._voice.destroy()
+        self._voice = None
+        self._paused_by_scene = False
 
     def pause(self) -> None:
         """Pause playback."""
+        self._paused_by_scene = False
         if self._voice is not None and self._voice.is_playing:
             self._voice.pause()
 
     def resume(self) -> None:
         """Resume paused playback."""
+        self._paused_by_scene = False
         if self._voice is not None and self._voice.is_paused:
             self._voice.resume()
 
@@ -210,13 +241,14 @@ class AudioSource(PythonComponent):
 
     def update(self, dt: float) -> None:
         """Update spatial audio positioning."""
+        if self._awaiting_first_play:
+            self._play_on_first_game_tick()
         voice = self._voice
         if voice is None:
             return
 
         if not voice.is_playing and not voice.is_paused:
-            voice.destroy()
-            self._voice = None
+            self._release_voice()
             return
 
         voice.volume = self.volume

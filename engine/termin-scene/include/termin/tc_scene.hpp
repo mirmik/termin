@@ -63,6 +63,12 @@ namespace termin {
         bool is_alive() const {
             return tc_scene_alive(_h);
         }
+        bool is_active() const {
+            return tc_scene_is_active(_h);
+        }
+        bool is_playing() const {
+            return tc_scene_is_playing(_h);
+        }
         bool valid() const {
             return is_alive();
         }

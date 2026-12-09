@@ -127,7 +127,10 @@ struct tc_component {
     bool has_update;
     bool has_fixed_update;
     bool has_late_update;
+    bool _scene_active;
+    bool _removing_from_entity;
     int lifecycle_priorities[TC_COMPONENT_LIFECYCLE_STAGE_COUNT];
+    uint32_t lifecycle_member_index;
     uint64_t lifecycle_registration_order;
     tc_scene_handle lifecycle_scene;
 
@@ -169,6 +172,9 @@ static inline void tc_component_init(tc_component* c, const tc_component_vtable*
     c->enabled = true;
     c->active_in_editor = false;
     c->_started = false;
+    c->_scene_active = false;
+    c->_removing_from_entity = false;
+    c->lifecycle_member_index = UINT32_MAX;
     c->has_update = (vtable && vtable->update != NULL);
     c->has_fixed_update = (vtable && vtable->fixed_update != NULL);
     c->has_late_update = (vtable && vtable->late_update != NULL);

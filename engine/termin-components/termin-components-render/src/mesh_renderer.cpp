@@ -222,7 +222,7 @@ namespace termin {
     tc_mesh* MeshRenderer::current_mesh_ptr() const {
         const_cast<MeshRenderer*>(this)->bind_mesh_component();
         if (_mesh_component) {
-            return _mesh_component->mesh.get();
+            return _mesh_component->mesh.get_loaded();
         }
         return nullptr;
     }
@@ -298,22 +298,12 @@ namespace termin {
 
     void MeshRenderer::set_material(const TcMaterial& mat) {
         material = mat;
-        if (_override_material) {
-            recreate_overridden_material();
-        }
+        _overridden_material = TcMaterial();
     }
 
     void MeshRenderer::set_material_by_name(const std::string& name) {
         tc_material_handle h = tc_material_find_by_name(name.c_str());
-        if (!tc_material_handle_is_invalid(h)) {
-            material = TcMaterial(h);
-        } else {
-            material = TcMaterial();
-        }
-
-        if (_override_material) {
-            recreate_overridden_material();
-        }
+        set_material(TcMaterial(h));
     }
 
     void MeshRenderer::set_override_material(bool value) {
@@ -322,12 +312,7 @@ namespace termin {
         }
 
         _override_material = value;
-
-        if (value) {
-            recreate_overridden_material();
-        } else {
-            _overridden_material = TcMaterial();
-        }
+        _overridden_material = TcMaterial();
     }
 
     TcMaterial MeshRenderer::get_overridden_material() const {
@@ -343,20 +328,6 @@ namespace termin {
             return;
         }
         try_create_override_material();
-    }
-
-    void MeshRenderer::recreate_overridden_material() {
-        _overridden_material = TcMaterial();
-
-        if (!material.is_valid())
-            return;
-
-        _overridden_material = TcMaterial::copy(material);
-        if (_overridden_material.is_valid()) {
-            std::string override_name = std::string(material.name()) + "_override";
-            _overridden_material.set_name(override_name.c_str());
-            apply_pending_override_data();
-        }
     }
 
     void MeshRenderer::try_create_override_material() {
@@ -632,9 +603,9 @@ namespace termin {
         for (size_t slot = 0; slot < materials.size(); ++slot) {
             add_material(get_material_ptr_for_slot(slot));
         }
-        if (current_mesh_ptr()) {
+        if (const tc_mesh* mesh = current_mesh_ptr()) {
             mask |= TC_PHASE_DEPTH | TC_PHASE_ID;
-            if (tc_vertex_layout_find(&current_mesh_ptr()->layout, "normal")) {
+            if (tc_vertex_layout_find(&mesh->layout, "normal")) {
                 mask |= TC_PHASE_NORMAL;
             }
         }
@@ -673,7 +644,8 @@ namespace termin {
         if (context.phase == TC_PHASE_SHADOW && !cast_shadow) {
             return true;
         }
-        tc_mesh* mesh = current_mesh_ptr();
+        const tc_mesh_handle mesh_handle = current_mesh_handle();
+        tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
         if (!mesh) {
             return true;
         }
@@ -682,7 +654,14 @@ namespace termin {
                            mesh->header.name ? mesh->header.name : mesh->header.uuid);
             return false;
         }
-        for (size_t submesh_index = 0; submesh_index < mesh->submesh_count; ++submesh_index) {
+        const size_t submesh_count = mesh->submesh_count;
+        for (size_t submesh_index = 0; submesh_index < submesh_count; ++submesh_index) {
+            // A material loader or a user-supplied sink can grow the mesh pool.
+            mesh = tc_mesh_get(mesh_handle);
+            if (!mesh) {
+                tc::Log::error("[MeshRenderer] mesh disappeared during render item collection");
+                return false;
+            }
             if (submesh_index > static_cast<size_t>(std::numeric_limits<int>::max())) {
                 tc::Log::error("[MeshRenderer] mesh '%s' has too many submeshes for RenderItem geometry_id",
                                mesh->header.name ? mesh->header.name : mesh->header.uuid);
@@ -817,8 +796,11 @@ namespace termin {
     }
 
     tc_value MeshRenderer::get_override_data() const {
-        if (_override_material && _overridden_material.is_valid()) {
-            tc_material* mat = _overridden_material.get();
+        if (_pending_override_data.type != TC_VALUE_NIL)
+            return tc_value_copy(&_pending_override_data);
+        const TcMaterial& source = _overridden_material.is_valid() ? _overridden_material : material;
+        if (_override_material && source.is_loaded()) {
+            tc_material* mat = source.get();
             if (mat) {
                 tc_value result = tc_value_dict_new();
 
@@ -868,21 +850,15 @@ namespace termin {
             }
         }
 
-        return tc_value_copy(&_pending_override_data);
+        return tc_value_nil();
     }
 
     void MeshRenderer::set_override_data(const tc_value* val) {
         tc_value_free(&_pending_override_data);
         _pending_override_data = val ? tc_value_copy(val) : tc_value_nil();
 
-        if (_override_material) {
-            if (!_overridden_material.is_valid()) {
-                try_create_override_material();
-            }
-            if (_overridden_material.is_valid()) {
-                apply_pending_override_data();
-            }
-        }
+        if (_override_material && _overridden_material.is_valid())
+            apply_pending_override_data();
     }
 
 } // namespace termin

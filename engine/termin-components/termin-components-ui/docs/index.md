@@ -17,6 +17,14 @@ The serialized `ui_layout` field is a typed UUID reference with
 documents before native scene deserialization, so creating `UIComponent`
 requires no Python bootstrap.
 
+A detached component or a newly created inactive scene stores the asset UUID,
+including references whose source has yet to be indexed. Project indexing
+declares the native handle with its name and path. Scene activation reads the
+recipe on demand and materializes the document, and deactivation releases the live
+widgets. Standalone tools can request a document through `document()`
+in C++ or `ui.document` in Python. A renderer requesting a document snapshot
+also materializes it. `has_document` reports whether an instance already exists.
+
 Asset and instance reload are replacement-first. A failed parse,
 materialization or stale asset resolution leaves the component's live document
 untouched. Engine-wide hot reload will publish coordinated replacements while

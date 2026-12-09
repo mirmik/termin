@@ -92,7 +92,7 @@ TERMIN_COLLISION_API void tc_scene_collision_update(tc_scene_handle scene) {
 }
 
 TERMIN_COLLISION_API void tc_scene_collision_set_broad_phase_mode(tc_scene_handle scene, int mode) {
-    void* cw = tc_collision_world_get_scene(scene);
+    void* cw = tc_collision_world_ensure_scene(scene);
     if (!cw)
         return;
 
@@ -119,7 +119,7 @@ TERMIN_COLLISION_API int tc_scene_collision_get_broad_phase_mode(tc_scene_handle
 }
 
 TERMIN_COLLISION_API int tc_scene_has_collisions(tc_scene_handle scene) {
-    void* cw = tc_collision_world_get_scene(scene);
+    void* cw = tc_collision_world_ensure_scene(scene);
     if (!cw)
         return 0;
 
@@ -136,7 +136,7 @@ TERMIN_COLLISION_API tc_contact_manifold* tc_scene_detect_collisions(tc_scene_ha
     if (out_count)
         *out_count = 0;
 
-    void* cw = tc_collision_world_get_scene(scene);
+    void* cw = tc_collision_world_ensure_scene(scene);
     if (!cw)
         return nullptr;
 

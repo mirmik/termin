@@ -32,8 +32,7 @@ class AudioListener(PythonComponent):
         self.volume: float = volume
         self._last_volume: float = volume
 
-    def on_added(self) -> None:
-        """Called when component is added."""
+    def on_scene_active(self) -> None:
         self._apply_volume()
 
     def start(self) -> None:

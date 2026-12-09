@@ -7,7 +7,7 @@ import numpy as np
 
 from termin.base import log
 
-from termin.csg._csg_native import to_mesh3
+from termin.csg import to_mesh3
 from termin.csg.document_eval import evaluate_document
 from termin.csg.procedural_document import ProceduralMeshDocument, ProceduralPlane
 from termin.geombase import Ray3, Vec3

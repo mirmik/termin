@@ -67,9 +67,11 @@ def test_asset_assignment_owns_independent_native_documents() -> None:
     second.ui_layout_uuid = asset.uuid
     assert first.ui_layout.uuid == asset.uuid
     assert second.ui_layout.uuid == asset.uuid
+    assert not first.has_document
+    assert not second.has_document
+    assert first.document != second.document
     assert first.has_document
     assert second.has_document
-    assert first.document != second.document
     assert first.document.live_widget_count == 2
     assert second.document.live_widget_count == 2
 
@@ -114,16 +116,11 @@ def test_native_scene_deserialization_does_not_import_tcgui() -> None:
                 import sys
                 import termin.bootstrap
                 from termin.gui_native import UiDocumentAsset
+                from termin.engine import scene as engine_scene
                 from termin.scene import Entity, TcScene
                 from termin.ui_components import UIComponent
 
                 termin.bootstrap.bootstrap_player()
-                asset = UiDocumentAsset.declare_source(
-                    "native-scene-ui",
-                    "Native scene UI",
-                    "UI/scene.uiscript",
-                    {SOURCE!r},
-                )
                 scene = TcScene.create("native-ui-deserialize")
                 payload = {{
                     "uuid": "native-ui-entity",
@@ -135,8 +132,8 @@ def test_native_scene_deserialization_does_not_import_tcgui() -> None:
                                 "type": "uuid",
                                 "kind": "ui_document",
                                 "role": "ui_document",
-                                "uuid": asset.uuid,
-                                "name": asset.name,
+                                "uuid": "native-scene-ui",
+                                "name": "Native scene UI",
                             }},
                             "priority": 31,
                             "input_source_mask": 1,
@@ -147,8 +144,24 @@ def test_native_scene_deserialization_does_not_import_tcgui() -> None:
                 entity = Entity.deserialize_hierarchy(payload, scene, None)
                 component = entity.get_component(UIComponent)
                 assert component is not None
-                assert component.ui_layout.uuid == asset.uuid
+                assert component.ui_layout.uuid == "native-scene-ui"
+                assert not component.ui_layout.is_loaded
+                assert not component.has_document
+                saved = scene.serialize()["entities"][0]["components"][0]["data"]["ui_layout"]
+                assert saved["uuid"] == "native-scene-ui" and saved["name"] == "Native scene UI"
+                assert not component.ui_layout.is_loaded
+                assert not component.has_document
+                asset = UiDocumentAsset.declare_source("native-scene-ui", "Native scene UI", "UI/scene.uiscript", {SOURCE!r})
+                scene.set_mode(engine_scene.SceneMode.STOP)
                 assert component.has_document
+                scene.set_mode(engine_scene.SceneMode.INACTIVE)
+                assert not component.has_document
+                scene.set_mode(engine_scene.SceneMode.PLAY)
+                late = UIComponent()
+                late.ui_layout = asset
+                assert not late.has_document
+                entity.add_component(late)
+                assert late.has_document
                 assert component.priority == 31
                 assert "tcgui" not in sys.modules
                 scene.destroy()

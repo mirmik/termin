@@ -153,8 +153,8 @@ namespace termin {
             Entity entity(component->owner);
             if (!entity.valid())
                 return false;
-            auto* mesh = tc_mesh_get(item.payload.mesh.mesh_handle);
-            auto* material = tc_material_get(item.material);
+            auto* material = tc_material_get_loaded(item.material);
+            auto* mesh = tc_mesh_get_loaded(item.payload.mesh.mesh_handle);
             if (!mesh || !material || !mesh->vertices || !mesh->indices ||
                 item.payload.mesh.submesh_index >= mesh->submesh_count)
                 return false;

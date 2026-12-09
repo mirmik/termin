@@ -18,7 +18,7 @@ namespace {
         termin::SpriteAnimator2D* animator;
         termin::TcSpriteAnimationClip clip;
 
-        Fixture() {
+        explicit Fixture(tc_scene_mode mode = TC_SCENE_MODE_PLAY) {
             register_sprite_test_types();
             for (const char* name : {"red", "green", "blue"}) {
                 auto sprite = termin::TcSpriteAsset::declare(name, name);
@@ -34,6 +34,7 @@ namespace {
             animator = new termin::SpriteAnimator2D;
             animator->set_clip_uuid("walk");
             entity.add_component(animator);
+            tc_scene_set_mode(scene.handle(), mode);
         }
         ~Fixture() {
             scene.destroy();
@@ -42,7 +43,7 @@ namespace {
 } // namespace
 
 TEST_CASE("Sprite animator sends each crossed marker and preserves authoring during editor preview") {
-    Fixture f;
+    Fixture f(TC_SCENE_MODE_STOP);
     std::vector<std::string> events;
     f.animator->set_frame_event_callback([&](const std::string& name, size_t frame) {
         events.push_back(name);

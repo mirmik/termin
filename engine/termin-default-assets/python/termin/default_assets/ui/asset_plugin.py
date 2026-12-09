@@ -81,9 +81,13 @@ class UIRuntimePlugin:
 
     def register(self, context: "AssetContext", result: "PreLoadResult") -> None:
         from termin.default_assets.ui.document_asset import UiDocumentSourceAsset
+        from termin.gui_native import UiDocumentAsset
 
         rm = context.resource_manager
         name = context.name
+        if not UiDocumentAsset.declare(context.uuid, name, str(Path(result.path))).valid:
+            log.error(f"[UIRuntimePlugin] Failed to declare '{result.path}' ({context.uuid})")
+            return
         asset = None
         candidate = rm.get_runtime_asset_by_uuid(self.type_id, context.uuid)
         if isinstance(candidate, UiDocumentSourceAsset):
@@ -97,12 +101,6 @@ class UIRuntimePlugin:
             )
         else:
             asset.source_path = result.path
-        if not asset.is_loaded and not asset.ensure_loaded():
-            log.error(
-                f"[UIRuntimePlugin] Failed to register native UI document "
-                f"'{result.path}' ({context.uuid})"
-            )
-            return
         rm.register_runtime_asset(self.type_id, name, asset, source_path=result.path, uuid=context.uuid)
 
     def reload(self, context: "AssetContext", result: "PreLoadResult") -> bool:
@@ -115,6 +113,10 @@ class UIRuntimePlugin:
             )
             return False
         asset.source_path = result.path
+        handle = asset.canonical_resource
+        if handle is not None and not handle.is_loaded:
+            # The first consumer will read the current file.
+            return True
         return bool(asset.reload())
 
     def unregister(self, context: "AssetContext", result: "PreLoadResult") -> None:

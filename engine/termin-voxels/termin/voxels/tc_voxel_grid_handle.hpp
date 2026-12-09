@@ -111,7 +111,7 @@ namespace termin {
             }
 
             VoxelGrid* grid() const {
-                return tc_voxel_grid_payload(handle);
+                return is_valid() && ensure_loaded() ? tc_voxel_grid_payload(handle) : nullptr;
             }
 
             bool set_grid(const VoxelGrid& payload) const {
@@ -165,20 +165,19 @@ namespace termin {
                 if (data->type != TC_VALUE_DICT)
                     return;
 
+                tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
                 tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
-                if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s) {
-                    tc_voxel_grid_handle h = tc_voxel_grid_find(uuid_val->data.s);
-                    if (!tc_voxel_grid_handle_is_invalid(h)) {
-                        handle = h;
-                        if (tc_voxel_grid* grid_data = tc_voxel_grid_get(handle)) {
-                            tc_voxel_grid_add_ref(grid_data);
-                        }
-                        ensure_loaded();
-                        return;
+                if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s && uuid_val->data.s[0]) {
+                    const char* name = name_val && name_val->type == TC_VALUE_STRING ? name_val->data.s : nullptr;
+                    *this = TcVoxelGrid(tc_voxel_grid_declare(uuid_val->data.s, name));
+                    tc_value* path = tc_value_dict_get(const_cast<tc_value*>(data), "path");
+                    if (is_valid() && !source_path()[0] && path && path->type == TC_VALUE_STRING &&
+                        path->data.s && path->data.s[0]) {
+                        tc_voxel_grid_set_metadata(get(), nullptr, path->data.s);
                     }
+                    return;
                 }
 
-                tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
                 if (name_val && name_val->type == TC_VALUE_STRING && name_val->data.s) {
                     const char* grid_name = name_val->data.s;
                     tc_voxel_grid_handle h = tc_voxel_grid_find_by_name(grid_name);
@@ -187,7 +186,6 @@ namespace termin {
                         if (tc_voxel_grid* grid_data = tc_voxel_grid_get(handle)) {
                             tc_voxel_grid_add_ref(grid_data);
                         }
-                        ensure_loaded();
                     } else {
                         tc_log_error("[TcVoxelGrid] Voxel grid '%s' not found", grid_name);
                     }

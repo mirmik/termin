@@ -19,7 +19,7 @@ public partial class SceneViewerControl : UserControl, IDisposable
     private bool _renderingSubscribed;
 
     // Viewport
-    private TcViewportHandle _viewportHandle;
+    private TcViewportHandle _viewportHandle = TcViewportHandle.Invalid;
     private TcRenderTargetHandle _renderTargetHandle = TcRenderTargetHandle.Invalid;
     private RenderPipeline? _pipeline;
     private ColorPass? _colorPass;
@@ -58,6 +58,8 @@ public partial class SceneViewerControl : UserControl, IDisposable
         {
             if (_scene != value)
             {
+                if (_scene?.IsAlive == true)
+                    _scene.Mode = SceneMode.Inactive;
                 _scene = value;
                 // Only update if viewport exists (will be set again after init)
                 if (_viewportHandle.IsValid)
@@ -241,6 +243,7 @@ public partial class SceneViewerControl : UserControl, IDisposable
 
         if (_scene != null)
         {
+            _scene.Mode = SceneMode.Play;
             TerminCore.ViewportSetScene(_viewportHandle, _scene.Handle);
             if (_renderTargetHandle.IsValid)
             {
@@ -346,6 +349,7 @@ public partial class SceneViewerControl : UserControl, IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        Scene = null;
 
         // Remove viewport from display
         if (_display != null && _viewportHandle.IsValid)

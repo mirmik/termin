@@ -1143,13 +1143,10 @@ void bind_gui_native_rendering_and_document(nb::module_& m) {
         .def(nb::init<>())
         .def_prop_ro("handle", &termin::gui_native::TcUiDocumentAsset::handle)
         .def_prop_ro("valid", &termin::gui_native::TcUiDocumentAsset::valid)
+        .def_prop_ro("is_loaded", &termin::gui_native::TcUiDocumentAsset::is_loaded)
         .def_prop_ro("uuid", &termin::gui_native::TcUiDocumentAsset::uuid)
         .def_prop_ro("name", &termin::gui_native::TcUiDocumentAsset::name)
-        .def_prop_ro("source_identity",
-                     [](const termin::gui_native::TcUiDocumentAsset& self) {
-                         const auto asset = self.resolve();
-                         return asset ? asset->source_identity() : std::string{};
-                     })
+        .def_prop_ro("source_identity", &termin::gui_native::TcUiDocumentAsset::source_identity)
         .def_prop_ro("revision", &termin::gui_native::TcUiDocumentAsset::revision)
         .def_prop_ro("type_dependencies",
                      [](const termin::gui_native::TcUiDocumentAsset& self) {
@@ -1185,6 +1182,11 @@ void bind_gui_native_rendering_and_document(nb::module_& m) {
             nb::arg("loaded"))
         .def("reload_source", &termin::gui_native::TcUiDocumentAsset::reload_source, nb::arg("source"))
         .def("remove", &termin::gui_native::TcUiDocumentAsset::remove)
+        .def_static("declare",
+                    &termin::gui_native::TcUiDocumentAsset::declare,
+                    nb::arg("uuid"),
+                    nb::arg("name") = "",
+                    nb::arg("source_identity") = "")
         .def_static("declare_source",
                     &termin::gui_native::TcUiDocumentAsset::declare_source,
                     nb::arg("uuid"),

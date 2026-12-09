@@ -1,4 +1,7 @@
 import json
+from unittest.mock import patch
+from uuid import uuid4
+
 import numpy as np
 import pytest
 
@@ -23,6 +26,59 @@ def _register_stdlib_shader(rm: DefaultResourceManager, name: str) -> None:
     shader_asset = ShaderAsset.from_file(shader_path, name=name)
     assert shader_asset.program is not None
     rm.register_shader_asset(name, shader_asset, source_path=str(shader_path))
+
+
+def test_scene_material_reference_can_precede_the_project_catalog(tmp_path) -> None:
+    from termin.bootstrap import bootstrap_player
+    from termin.default_assets.render.material_plugin import MaterialImportPlugin
+    from termin.materials import TcMaterial
+    from termin.render_components import MeshRenderer
+    from termin.scene import TcScene
+
+    bootstrap_player()
+    DefaultResourceManager._reset_for_testing()
+    manager = DefaultResourceManager.instance()
+    uuid = str(uuid4())
+    ref = {"type": "uuid", "kind": "tc_material", "uuid": uuid, "name": "scene hint"}
+    scene = TcScene.create("material authoring")
+    try:
+        scene.load_from_data({"entities": [{
+            "name": "Model", "uuid": str(uuid4()),
+            "components": [{"type": "MeshRenderer", "data": {
+                "material": ref, "materials": [ref], "_override_material": True,
+            }}],
+        }]})
+        material = TcMaterial.from_uuid(uuid)
+        assert material.is_valid and not material.is_loaded
+        renderer = scene.find_entity_by_name("Model").get_component(MeshRenderer)
+        components = scene.serialize()["entities"][0]["components"]
+        data = next(c["data"] for c in components if c["type"] == "MeshRenderer")
+        assert data["material"] == ref
+        assert data["materials"] == [ref]
+        assert not material.is_loaded
+
+        _register_stdlib_shader(manager, "CookTorrancePBR")
+        path = tmp_path / "Ground.material"
+        path.write_text(json.dumps({"uuid": uuid, "shader": "CookTorrancePBR"}), encoding="utf-8")
+        manager.register_file(MaterialImportPlugin().preload(str(path)))
+        asset = manager.get_material_asset_by_uuid(uuid)
+        assert manager.get_material("Ground").uuid == uuid
+        assert manager.get_material_by_uuid(uuid).name == "Ground"
+        assert not asset.is_loaded and not material.is_loaded
+        with patch.object(asset, "ensure_loaded", wraps=asset.ensure_loaded) as load:
+            assert renderer.phase_mask
+            assert material.phase_count > 0
+            assert material.shader_name == "CookTorrancePBR"
+            load.assert_called_once_with()
+
+        phase = material.default_phase()
+        mark = phase.phase_mark
+        extra = [TcMaterial.declare(str(uuid4()), "other") for _ in range(128)]
+        assert phase.phase_mark == mark
+        assert all(not other.is_loaded for other in extra)
+    finally:
+        scene.destroy()
+        DefaultResourceManager._reset_for_testing()
 
 
 def test_unconstrained_texture_default_keeps_its_native_encoding() -> None:
@@ -380,6 +436,8 @@ def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None
     assert live_material is not None
     phase_count = live_material.phase_count
     assert phase_count > 0
+    saved_phase = live_material.get_phase(0)
+    assert "u_removed" in saved_phase.uniforms
     assert "u_removed" in live_material.uniforms
     original_version = live_material.version
 
@@ -391,6 +449,8 @@ def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None
         assert asset.material.uuid == live_material.uuid
         assert live_material.phase_count == phase_count
         assert tuple(live_material.uniforms["u_color"]) == pytest.approx([0.826, 0.8, 0.7, 1.0])
+        assert tuple(saved_phase.uniforms["u_color"]) == pytest.approx([0.826, 0.8, 0.7, 1.0])
+        assert "u_removed" not in saved_phase.uniforms
         assert "u_removed" not in live_material.uniforms
         assert "u_albedo_texture" not in live_material.texture_sources
         assert live_material.version > original_version
@@ -403,3 +463,5 @@ def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None
     assert live_material.version == original_version
     assert live_material.phase_count == phase_count
     assert tuple(live_material.uniforms["u_color"]) == pytest.approx([0.826, 0.8, 0.7, 1.0])
+    assert saved_phase == live_material.get_phase(0)
+    assert tuple(saved_phase.uniforms["u_color"]) == pytest.approx([0.826, 0.8, 0.7, 1.0])

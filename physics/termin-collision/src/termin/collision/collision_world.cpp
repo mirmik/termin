@@ -7,7 +7,7 @@
 namespace termin::collision {
 
     CollisionWorld* CollisionWorld::from_scene(tc_scene_handle scene) {
-        return reinterpret_cast<CollisionWorld*>(tc_collision_world_get_scene(scene));
+        return static_cast<CollisionWorld*>(tc_collision_world_ensure_scene(scene));
     }
 
     void CollisionWorld::set_scene(tc_scene_handle scene) {
@@ -42,11 +42,40 @@ namespace termin::collision {
             bvh_.update(collider, collider->aabb());
     }
 
+    void CollisionWorld::prepare_query(uint64_t layer_mask) const {
+        if (!tc_scene_alive(scene_) || tc_scene_is_active(scene_))
+            return;
+
+        struct Query {
+            tc_entity_pool* pool;
+            uint64_t layer_mask;
+            tc_component_cap_id capability;
+        } query{tc_scene_entity_pool(scene_), layer_mask, tc_collision_shape_source_capability()};
+
+        tc_scene_foreach_with_capability(scene_, query.capability, [](tc_component* component, void* data) {
+            const auto& query = *static_cast<const Query*>(data);
+            if (query.layer_mask != ~uint64_t{0}) {
+                uint64_t layer = tc_entity_pool_layer(query.pool, component->owner.id);
+                if (layer >= 64 || !(query.layer_mask & (uint64_t{1} << layer)))
+                    return true;
+            }
+            auto* source = static_cast<tc_collision_shape_source*>(
+                tc_component_get_capability(component, query.capability));
+            if (!source || !source->prepare) {
+                tc_log_error("[CollisionWorld] Collision shape source has no prepare callback");
+                return true;
+            }
+            source->prepare(component);
+            return true;
+        }, &query, TC_SCENE_FILTER_NONE);
+    }
+
     bool CollisionWorld::contains(Collider* collider) const {
         return std::find(colliders_.begin(), colliders_.end(), collider) != colliders_.end();
     }
 
     size_t CollisionWorld::size() const {
+        prepare_query();
         return colliders_.size();
     }
 
@@ -59,6 +88,7 @@ namespace termin::collision {
     }
 
     std::vector<ContactPatch> CollisionWorld::detect_contacts() {
+        prepare_query();
         diagnostics_.clear();
         std::vector<ContactPatch> patches;
         if (broad_phase_mode_ == BroadPhaseMode::Naive) {
@@ -318,6 +348,7 @@ namespace termin::collision {
     }
 
     std::vector<Collider*> CollisionWorld::query_aabb(const AABB& aabb) const {
+        prepare_query();
         std::vector<Collider*> result;
         bvh_.query_aabb(aabb, [&](Collider* c) { result.push_back(c); });
         return result;
@@ -328,6 +359,7 @@ namespace termin::collision {
     }
 
     std::vector<RayHit> CollisionWorld::raycast(const Ray3& ray, const RaycastQuery& query) const {
+        prepare_query(query.layer_mask);
         std::vector<RayHit> hits;
         bvh_.query_ray(ray, [&](Collider* collider, double, double) {
             if (!accepts_raycast_collider(collider, query))
@@ -356,9 +388,11 @@ namespace termin::collision {
     }
 
     const BVH& CollisionWorld::bvh() const {
+        prepare_query();
         return bvh_;
     }
     const std::vector<Collider*>& CollisionWorld::colliders() const {
+        prepare_query();
         return colliders_;
     }
 

@@ -1,25 +1,8 @@
 """Constructive solid geometry helpers built on Manifold."""
 
-from termin_nanobind.runtime import preload_sdk_libs
+from importlib import import_module
 
-preload_sdk_libs("nanobind", "termin_csg")
-
-from termin.csg._csg_native import (  # noqa: E402
-    Point2,
-    Solid,
-    intersect,
-    make_box,
-    make_cone,
-    make_cylinder,
-    make_sphere,
-    subtract,
-    from_mesh3,
-    to_mesh3,
-    to_tc_mesh,
-    unite,
-)
-from termin.csg._csg_native import _extrude_pairs, _extrude_points  # noqa: E402
-from termin.csg.procedural_document import (  # noqa: E402
+from termin.csg.procedural_document import (
     CONTOUR_ROLE_HOLE,
     CONTOUR_ROLE_OUTER,
     CONTOUR_ROLES,
@@ -33,10 +16,7 @@ from termin.csg.procedural_document import (  # noqa: E402
     SketchItemDocument,
     SketchPathDocument,
 )
-from termin.csg.document_eval import EvaluatedSolid, evaluate_document  # noqa: E402
-from termin.csg.document_mesh import document_to_mesh3, document_to_tc_mesh  # noqa: E402
-from termin.csg.editor_controller import CsgEditorCommandResult, CsgEditorController  # noqa: E402
-from termin.csg.operation_specs import (  # noqa: E402
+from termin.csg.operation_specs import (
     OPERATION_SPECS_BY_KIND,
     OperationParamSpec,
     OperationSpec,
@@ -48,12 +28,38 @@ from termin.csg.operation_specs import (  # noqa: E402
     primitive_spec,
 )
 
+_NATIVE_EXPORTS = (
+    "Point2", "Solid", "intersect", "make_box", "make_cone", "make_cylinder", "make_sphere",
+    "subtract", "from_mesh3", "to_mesh3", "to_tc_mesh", "unite", "_extrude_pairs", "_extrude_points",
+)
+_MODULE_EXPORTS = {
+    "EvaluatedSolid": "document_eval",
+    "evaluate_document": "document_eval",
+    "document_to_mesh3": "document_mesh",
+    "document_to_tc_mesh": "document_mesh",
+    "CsgEditorCommandResult": "editor_controller",
+    "CsgEditorController": "editor_controller",
+}
 
-def _point2(value):
-    if type(value) is Point2:
-        return value
-    x, y = value
-    return Point2(float(x), float(y))
+
+def __getattr__(name: str):
+    if name in _NATIVE_EXPORTS:
+        from termin_nanobind.runtime import preload_sdk_libs
+
+        preload_sdk_libs("nanobind", "termin_csg")
+        bindings = vars(import_module("._csg_native", __name__))
+        globals().update({key: bindings[key] for key in _NATIVE_EXPORTS})
+        return bindings[name]
+    module = _MODULE_EXPORTS.get(name)
+    if module is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    value = vars(import_module("." + module, __name__))[name]
+    globals()[name] = value
+    return value
+
+
+def __dir__():
+    return sorted(set(globals()).union(__all__))
 
 
 def extrude(outer, height, holes=None):
@@ -62,6 +68,14 @@ def extrude(outer, height, holes=None):
     ``outer`` and ``holes`` may contain either ``Point2`` objects or plain
     ``(x, y)`` pairs. The contours are interpreted in local XY coordinates.
     """
+    from termin.csg import Point2, _extrude_pairs, _extrude_points
+
+    def point2(value):
+        if type(value) is Point2:
+            return value
+        x, y = value
+        return Point2(float(x), float(y))
+
     outer_items = list(outer)
     hole_items = [] if holes is None else holes
 
@@ -71,8 +85,8 @@ def extrude(outer, height, holes=None):
         break
 
     if use_point_objects:
-        converted_outer = [_point2(p) for p in outer_items]
-        converted_holes = [[_point2(p) for p in h] for h in hole_items]
+        converted_outer = [point2(p) for p in outer_items]
+        converted_holes = [[point2(p) for p in h] for h in hole_items]
         return _extrude_points(converted_outer, float(height), converted_holes)
 
     converted_outer = [(float(x), float(y)) for x, y in outer_items]

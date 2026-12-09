@@ -14,6 +14,7 @@ typedef struct tc_collision_world_ext_instance {
 } tc_collision_world_ext_instance;
 
 static void* collision_world_ext_create(tc_scene_handle scene, void* type_userdata) {
+    (void)scene;
     (void)type_userdata;
 
     tc_collision_world_ext_instance* inst =
@@ -21,15 +22,6 @@ static void* collision_world_ext_create(tc_scene_handle scene, void* type_userda
     if (!inst) {
         tc_log_error("[tc_collision_world] failed to allocate extension instance");
         return NULL;
-    }
-
-    if (s_collision_world_alloc_fn) {
-        inst->world = tc_collision_world_new();
-        if (!inst->world) {
-            free(inst);
-            return NULL;
-        }
-        tc_collision_world_bind_scene(inst->world, scene);
     }
 
     return inst;
@@ -55,12 +47,8 @@ static void collision_world_ext_on_scene_update(void* ext, double dt, void* type
         return;
 
     tc_collision_world_ext_instance* inst = (tc_collision_world_ext_instance*)ext;
-    if (!inst->world) {
-        tc_log_warn("[tc_collision_world] scene update skipped: world is NULL");
-        return;
-    }
-
-    tc_collision_world_update_all(inst->world);
+    if (inst->world)
+        tc_collision_world_update_all(inst->world);
 }
 
 static bool collision_world_requires_continuous_update(void* ext, void* type_userdata) {
@@ -83,7 +71,7 @@ void tc_collision_world_extension_init(void) {
     };
 
     if (!tc_scene_ext_register(
-            TC_SCENE_EXT_TYPE_COLLISION_WORLD, "collision_world", "collision_world", &vtable, NULL)) {
+            TC_SCENE_EXT_TYPE_COLLISION_WORLD, "collision_world", "", &vtable, NULL)) {
         tc_log_error("[tc_collision_world] failed to register collision_world extension type");
         return;
     }
@@ -118,15 +106,27 @@ tc_collision_world* tc_collision_world_get_scene(tc_scene_handle scene) {
     return inst ? inst->world : NULL;
 }
 
-bool tc_collision_world_set_scene(tc_scene_handle scene, tc_collision_world* cw) {
-    if (!tc_scene_ext_has(scene, TC_SCENE_EXT_TYPE_COLLISION_WORLD)) {
-        if (!tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_COLLISION_WORLD)) {
-            return false;
-        }
-    }
+static tc_collision_world_ext_instance* ensure_extension(tc_scene_handle scene) {
+    if (!tc_scene_ext_has(scene, TC_SCENE_EXT_TYPE_COLLISION_WORLD) &&
+        !tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_COLLISION_WORLD))
+        return NULL;
+    return (tc_collision_world_ext_instance*)tc_scene_ext_get(scene, TC_SCENE_EXT_TYPE_COLLISION_WORLD);
+}
 
-    tc_collision_world_ext_instance* inst =
-        (tc_collision_world_ext_instance*)tc_scene_ext_get(scene, TC_SCENE_EXT_TYPE_COLLISION_WORLD);
+tc_collision_world* tc_collision_world_ensure_scene(tc_scene_handle scene) {
+    tc_collision_world_ext_instance* inst = ensure_extension(scene);
+    if (!inst)
+        return NULL;
+    if (!inst->world) {
+        inst->world = tc_collision_world_new();
+        if (inst->world)
+            tc_collision_world_bind_scene(inst->world, scene);
+    }
+    return inst->world;
+}
+
+bool tc_collision_world_set_scene(tc_scene_handle scene, tc_collision_world* cw) {
+    tc_collision_world_ext_instance* inst = ensure_extension(scene);
     if (!inst) {
         return false;
     }
@@ -135,5 +135,14 @@ bool tc_collision_world_set_scene(tc_scene_handle scene, tc_collision_world* cw)
         tc_collision_world_free(inst->world);
     }
     inst->world = cw;
+    if (cw)
+        tc_collision_world_bind_scene(cw, scene);
     return true;
+}
+
+tc_component_cap_id tc_collision_shape_source_capability(void) {
+    static tc_component_cap_id id = TC_COMPONENT_CAPABILITY_INVALID_ID;
+    if (id == TC_COMPONENT_CAPABILITY_INVALID_ID)
+        id = tc_component_capability_register("collision_shape_source");
+    return id;
 }

@@ -9,7 +9,7 @@ import numpy as np
 from termin.base import log
 from termin.mesh import Mesh3
 
-from termin.csg._csg_native import (
+from termin.csg import (
     Solid,
     _extrude_pairs,
     from_mesh3,

@@ -80,8 +80,10 @@ TEST_CASE("UIComponent publishes independent native document snapshots") {
     UIComponent second(11);
     REQUIRE(first.set_ui_layout_uuid(asset.uuid()));
     REQUIRE(second.set_ui_layout_uuid(asset.uuid()));
-    REQUIRE(first.has_document());
-    REQUIRE(second.has_document());
+    CHECK_FALSE(first.has_document());
+    CHECK_FALSE(second.has_document());
+    REQUIRE(first.document().valid());
+    REQUIRE(second.document().valid());
     CHECK_FALSE(first.document() == second.document());
     CHECK_EQ(first.priority(), 7);
     CHECK_EQ(tc_component_get_input_priority(first.tc_component_ptr()), 7);
@@ -150,8 +152,7 @@ TEST_CASE("UIComponent asset replacement and failed reload are transactional") {
 
     component.on_removed_from_entity();
     CHECK_FALSE(component.has_document());
-    component.on_added_to_entity();
-    CHECK(component.has_document());
+    REQUIRE(component.document().valid());
 
     component.clear_document();
     TcUiDocumentAsset::clear_registry_for_tests();
@@ -201,7 +202,7 @@ TEST_CASE("UIComponent native inspect serialization uses a typed asset ref") {
     UIComponent restored;
     restored.deserialize_data(&data);
     CHECK_EQ(restored.ui_layout_uuid(), asset.uuid());
-    CHECK(restored.has_document());
+    CHECK_FALSE(restored.has_document());
     CHECK_EQ(restored.priority(), 23);
     CHECK_EQ(restored.input_source_mask(), static_cast<uint32_t>(TC_INPUT_SOURCE_EDITOR));
 

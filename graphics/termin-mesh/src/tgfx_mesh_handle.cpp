@@ -376,7 +376,7 @@ namespace termin {
         // Check if already in registry
         if (!uuid_str.empty()) {
             tc_mesh_handle h = tc_mesh_find(uuid_str.c_str());
-            if (!tc_mesh_handle_is_invalid(h)) {
+            if (tc_mesh_is_loaded(h)) {
                 return TcMesh(h);
             }
         }
@@ -479,7 +479,7 @@ namespace termin {
         // Check if already in registry
         if (!uuid_str.empty()) {
             tc_mesh_handle h = tc_mesh_find(uuid_str.c_str());
-            if (!tc_mesh_handle_is_invalid(h)) {
+            if (tc_mesh_is_loaded(h)) {
                 TcMesh mesh(h);
                 set_mesh_submeshes(mesh, create_info);
                 return mesh;

@@ -117,6 +117,34 @@ finally
     TerminCore.DisplayPoolShutdown();
 }
 
+TerminCore.InitFull();
+try
+{
+    using var scene = new Scene("managed scene lifecycle");
+    if (scene.Mode != SceneMode.Inactive || scene.IsActive || scene.IsPlaying ||
+        TerminCore.CollisionWorldGetScene(scene.Handle) != IntPtr.Zero)
+        throw new InvalidOperationException("A new scene must start inactive and without a collision world.");
+
+    scene.Mode = SceneMode.Stop;
+    if (!scene.IsActive || scene.IsPlaying)
+        throw new InvalidOperationException("A stopped scene must be active with its simulation paused.");
+    scene.Mode = SceneMode.Play;
+    if (!scene.IsActive || !scene.IsPlaying)
+        throw new InvalidOperationException("A playing scene must be active and executing.");
+    scene.Mode = SceneMode.Inactive;
+    if (scene.IsActive || scene.IsPlaying)
+        throw new InvalidOperationException("Parking a scene must leave its active lifecycle.");
+
+    var world = scene.CollisionWorldPtr;
+    if (world == IntPtr.Zero || scene.CollisionWorldSize != 0 ||
+        TerminCore.CollisionWorldGetScene(scene.Handle) != world || scene.CollisionWorldPtr != world)
+        throw new InvalidOperationException("An explicit collision query must reuse the scene-owned world.");
+}
+finally
+{
+    TerminCore.Shutdown();
+}
+
 Console.WriteLine("\nAll tests passed!");
 
 sealed class ManagedRenderSurfaceProbe : IDisposable

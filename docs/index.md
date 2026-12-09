@@ -87,6 +87,7 @@ SDK profiles и честный статус ещё незамкнутых гра
 | Задача | Документ |
 |---|---|
 | Увидеть Termin в работе | [Первые шаги](getting-started.md) |
+| Собрать из кода уровень, префаб или ресурс проекта | [Генерация сцен, префабов и ресурсов](scene-generation.md) |
 | Собрать только нижний SDK | [Core: первый спуск](districts/core/getting-started.md) |
 | Запустить графический showcase | [Graphics: первый кадр](districts/graphics/getting-started.md) |
 | Понять команды проекта | [Termin CLI](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/termin-cli.md) |

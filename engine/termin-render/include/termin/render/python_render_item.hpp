@@ -3,12 +3,15 @@
 #include <cstddef>
 
 #include <core/tc_render_item.h>
+#include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx/tgfx_mesh_handle.hpp>
 
 namespace termin {
 
     struct PythonRenderItem {
         tc_render_item item{};
+        TcMaterial material_owner;
+        TcMesh mesh_owner;
 
         PythonRenderItem() = default;
 

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 import termin.bootstrap
+from termin.engine import scene as engine_scene
 from termin.geombase import Affine3d, Basis3d, Ray3, Rect2, Vec2, Vec3
 from termin.navmesh import DetourPathfindingWorldComponent, PathfindingWorld
 from termin.navmesh.pathfinding import NavMeshGraph, RegionGraph
@@ -96,6 +97,98 @@ def test_pathfinding_world_tracks_multiple_components_on_one_entity() -> None:
         world.rebuild_from_scene()
         assert world.size == 2
     finally:
+        scene.destroy()
+
+
+def test_native_navigation_is_materialized_on_activation_or_request() -> None:
+    scene = TcScene.create("cold-navigation")
+    try:
+        scene.load_from_data({"extensions": {"pathfinding_world": {}}})
+        entity = scene.create_entity("surface")
+        surface = DetourPathfindingWorldComponent()
+        entity.add_component(surface)
+        assert PathfindingWorld.from_scene(scene) is None
+        assert "pathfinding_world" not in scene.serialize().get("extensions", {})
+
+        scene.set_mode(engine_scene.SceneMode.STOP)
+        world = PathfindingWorld.from_scene(scene)
+        assert world.size == 1
+        scene.set_mode(engine_scene.SceneMode.INACTIVE)
+        entity.remove_component(surface)
+        assert world.size == 0
+        assert "pathfinding_world" not in scene.serialize().get("extensions", {})
+    finally:
+        scene.destroy()
+
+
+def test_python_navigation_publishes_only_active_components(monkeypatch) -> None:
+    from termin.navmesh.agent_component import NavMeshAgentComponent
+    from termin.navmesh.builder_component import NavMeshBuilderComponent
+
+    reads = []
+    monkeypatch.setattr(NavMeshBuilderComponent, "_try_load_artifact", lambda self: reads.append(self.entity.uuid))
+    first = TcScene.create("first-navigation")
+    second = TcScene.create("second-navigation")
+    try:
+        first_entity = first.create_entity("first")
+        first_world = PathfindingWorldComponent()
+        first_entity.add_component(first_world)
+        agent = NavMeshAgentComponent()
+        first_entity.add_component(agent)
+        first_entity.add_component(NavMeshBuilderComponent())
+        first.serialize()
+        assert reads == []
+        assert PathfindingWorldComponent.instance() is None
+
+        first.set_mode(engine_scene.SceneMode.STOP)
+        assert reads == [first_entity.uuid]
+        assert PathfindingWorldComponent.instance() is first_world
+        assert agent._find_pathfinding_world() is first_world
+        second.set_mode(engine_scene.SceneMode.PLAY)
+        newer = PathfindingWorldComponent()
+        second_entity = second.create_entity("second")
+        second_entity.add_component(newer)
+        assert PathfindingWorldComponent.instance() is newer
+        first_entity.remove_component(first_world)
+        assert agent._find_pathfinding_world() is None
+        assert PathfindingWorldComponent.instance() is newer
+        second.set_mode(engine_scene.SceneMode.INACTIVE)
+        assert PathfindingWorldComponent.instance() is None
+        second.set_mode(engine_scene.SceneMode.PLAY)
+        assert PathfindingWorldComponent.instance() is newer
+    finally:
+        first.destroy()
+        second.destroy()
+    assert PathfindingWorldComponent.instance() is None
+
+
+def test_python_navigation_builds_on_query_and_refreshes_for_late_sources() -> None:
+    from termin.navmesh.registry import NavMeshRegistry
+    from termin.navmesh.types import NavMesh, NavPolygon
+
+    scene = TcScene.create("late-navigation-source")
+    try:
+        entity = scene.create_entity("world")
+        world = PathfindingWorldComponent()
+        entity.add_component(world)
+        scene.set_mode(engine_scene.SceneMode.STOP)
+        assert not world._initialized
+        assert world.region_count == 0
+
+        registry = NavMeshRegistry.for_scene(scene)
+        polygon = NavPolygon(
+            vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32),
+            triangles=np.array([[0, 1, 2]], dtype=np.int32),
+            normal=np.array([0, 0, 1], dtype=np.float32),
+        )
+        registry.register(world.agent_type_name, NavMesh(polygons=[polygon]), entity)
+        assert world.region_count == 1
+        graph = world.navmesh_graph
+        assert world.navmesh_graph is graph
+        registry.unregister(world.agent_type_name, entity.uuid)
+        assert world.region_count == 0
+    finally:
+        NavMeshRegistry.clear_instance(scene.uuid)
         scene.destroy()
 
 
@@ -199,7 +292,7 @@ def test_agent_click_forwards_canonical_ray_without_flattening() -> None:
 
     world = RecordingWorld()
     agent = NavMeshAgentComponent()
-    agent._pathfinding_world = world
+    agent._find_pathfinding_world = lambda: world
 
     agent.on_mouse_button(Event())
 

@@ -20,6 +20,18 @@ static tc_resource_map* g_material_uuid_to_index = NULL;
 static uint64_t g_material_next_uuid = 1;
 static bool g_material_initialized = false;
 
+// Phase pointers are handed to Python and render collectors. Loading another
+// material may grow the pool, so the pool stores individually owned materials.
+typedef struct {
+    tc_material* material;
+    bool loading;
+} material_slot;
+
+static tc_material* material_at(uint32_t index) {
+    material_slot* slot = (material_slot*)tc_pool_get_unchecked(&g_material_pool, index);
+    return slot->material;
+}
+
 // ============================================================================
 // Lifecycle
 // ============================================================================
@@ -27,7 +39,7 @@ static bool g_material_initialized = false;
 void tc_material_init(void) {
     TC_REGISTRY_INIT_GUARD(g_material_initialized, "tc_material");
 
-    if (!tc_pool_init_rebootstrap(&g_material_pool, sizeof(tc_material), 64, &g_material_generation_epoch)) {
+    if (!tc_pool_init_rebootstrap(&g_material_pool, sizeof(material_slot), 64, &g_material_generation_epoch)) {
         tc_log(TC_LOG_ERROR, "tc_material_init: failed to init pool");
         return;
     }
@@ -49,13 +61,14 @@ void tc_material_shutdown(void) {
     // Release shader references for all materials before freeing the pool.
     for (uint32_t i = 0; i < g_material_pool.capacity; i++) {
         if (g_material_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_material* mat = (tc_material*)tc_pool_get_unchecked(&g_material_pool, i);
+            tc_material* mat = material_at(i);
             for (size_t j = 0; j < mat->phase_count; j++) {
                 tc_shader* s = tc_shader_get(mat->phases[j].shader);
                 if (s) {
                     tc_shader_release(s);
                 }
             }
+            free(mat);
         }
     }
 
@@ -84,7 +97,15 @@ tc_material_handle tc_material_create(const char* uuid, const char* name) {
     const char* final_uuid;
 
     if (uuid && uuid[0] != '\0') {
-        if (tc_material_contains(uuid)) {
+        tc_material_handle existing = tc_material_find(uuid);
+        if (!tc_material_handle_is_invalid(existing)) {
+            tc_material* mat = tc_material_get(existing);
+            if (!mat->header.is_loaded) {
+                mat->header.is_loaded = 1;
+                mat->header.name = tc_intern_string(name);
+                mat->header.version++;
+                return existing;
+            }
             tc_log(TC_LOG_WARN, "tc_material_create: uuid '%s' already exists", uuid);
             return tc_material_handle_invalid();
         }
@@ -100,8 +121,15 @@ tc_material_handle tc_material_create(const char* uuid, const char* name) {
         return tc_material_handle_invalid();
     }
 
-    tc_material* mat = (tc_material*)tc_pool_get(&g_material_pool, h);
-    memset(mat, 0, sizeof(tc_material));
+    material_slot* slot = (material_slot*)tc_pool_get(&g_material_pool, h);
+    tc_material* mat = (tc_material*)calloc(1, sizeof(tc_material));
+    if (!mat) {
+        tc_log(TC_LOG_ERROR, "tc_material_create: material allocation failed");
+        tc_pool_free_slot(&g_material_pool, h);
+        return tc_material_handle_invalid();
+    }
+    slot->material = mat;
+    slot->loading = false;
     tc_resource_header_set_uuid(&mat->header, final_uuid, "tc_material_create");
     mat->header.name = tc_intern_string(name);
     mat->header.version = 1;
@@ -111,6 +139,7 @@ tc_material_handle tc_material_create(const char* uuid, const char* name) {
 
     if (!tc_resource_map_add(g_material_uuid_to_index, mat->header.uuid, tc_pack_index(h.index))) {
         tc_log(TC_LOG_ERROR, "tc_material_create: failed to add to uuid map");
+        free(mat);
         tc_pool_free_slot(&g_material_pool, h);
         return tc_material_handle_invalid();
     }
@@ -150,7 +179,7 @@ tc_material_handle tc_material_find_by_name(const char* name) {
 
     for (uint32_t i = 0; i < g_material_pool.capacity; i++) {
         if (g_material_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_material* mat = (tc_material*)tc_pool_get_unchecked(&g_material_pool, i);
+            tc_material* mat = material_at(i);
             if (mat->header.name && strcmp(mat->header.name, name) == 0) {
                 tc_material_handle h;
                 h.index = i;
@@ -170,7 +199,7 @@ tc_material_handle tc_material_get_or_create(const char* uuid, const char* name)
     }
 
     tc_material_handle h = tc_material_find(uuid);
-    if (!tc_material_handle_is_invalid(h)) {
+    if (!tc_material_handle_is_invalid(h) && tc_material_get(h)->header.is_loaded) {
         return h;
     }
 
@@ -180,7 +209,57 @@ tc_material_handle tc_material_get_or_create(const char* uuid, const char* name)
 tc_material* tc_material_get(tc_material_handle h) {
     if (!g_material_initialized)
         return NULL;
-    return (tc_material*)tc_pool_get_checked(&g_material_pool, h, "tc_material");
+    material_slot* slot = (material_slot*)tc_pool_get_checked(&g_material_pool, h, "tc_material");
+    return slot ? slot->material : NULL;
+}
+
+tc_material_handle tc_material_declare(const char* uuid, const char* name) {
+    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
+        tc_log(TC_LOG_ERROR, "tc_material_declare: invalid material UUID");
+        return tc_material_handle_invalid();
+    }
+    tc_material_handle h = tc_material_find(uuid);
+    if (!tc_material_handle_is_invalid(h)) {
+        if (name && *name)
+            tc_material_get(h)->header.name = tc_intern_string(name);
+        return h;
+    }
+    h = tc_material_create(uuid, name && *name ? name : uuid);
+    tc_material* mat = tc_material_get(h);
+    if (mat) {
+        mat->header.is_loaded = 0;
+        mat->header.version = 0;
+        if (!name || !*name)
+            mat->header.name = NULL;
+    }
+    return h;
+}
+
+tc_material* tc_material_get_loaded(tc_material_handle h) {
+    tc_material* mat = tc_material_get(h);
+    if (!mat || mat->header.is_loaded)
+        return mat;
+    material_slot* slot = (material_slot*)tc_pool_get(&g_material_pool, h);
+    if (slot->loading) {
+        tc_log(TC_LOG_ERROR, "tc_material_get_loaded: recursive load for '%s'", mat->header.uuid);
+        return NULL;
+    }
+    char uuid[TC_UUID_SIZE];
+    memcpy(uuid, mat->header.uuid, sizeof(uuid));
+    slot->loading = true;
+    const bool loaded = tc_resource_request_load(uuid);
+    mat = tc_material_get(h);
+    if (!mat || strcmp(mat->header.uuid, uuid) != 0) {
+        tc_log(TC_LOG_ERROR, "tc_material_get_loaded: material '%s' disappeared during loading", uuid);
+        return NULL;
+    }
+    slot = (material_slot*)tc_pool_get(&g_material_pool, h);
+    slot->loading = false;
+    if (!loaded || !mat->header.is_loaded) {
+        tc_log(TC_LOG_ERROR, "tc_material_get_loaded: no material content published for '%s'", uuid);
+        return NULL;
+    }
+    return mat;
 }
 
 bool tc_material_is_valid(tc_material_handle h) {
@@ -214,6 +293,7 @@ bool tc_material_destroy(tc_material_handle h) {
     material_release_shaders(mat);
 
     tc_resource_map_remove(g_material_uuid_to_index, mat->header.uuid);
+    free(mat);
     tc_pool_free_slot(&g_material_pool, h);
 
     return true;
@@ -936,7 +1016,7 @@ tc_material_info* tc_material_get_all_info(size_t* count) {
         if (g_material_pool.states[i] != TC_SLOT_OCCUPIED)
             continue;
 
-        tc_material* mat = (tc_material*)tc_pool_get_unchecked(&g_material_pool, i);
+        tc_material* mat = material_at(i);
         if (!mat)
             continue;
 
@@ -968,7 +1048,7 @@ void tc_material_foreach(tc_material_iter_fn callback, void* user_data) {
         if (g_material_pool.states[i] != TC_SLOT_OCCUPIED)
             continue;
 
-        tc_material* mat = (tc_material*)tc_pool_get_unchecked(&g_material_pool, i);
+        tc_material* mat = material_at(i);
         if (!mat)
             continue;
 
@@ -987,8 +1067,8 @@ void tc_material_foreach(tc_material_iter_fn callback, void* user_data) {
 // ============================================================================
 
 bool tc_material_replace_content(tc_material_handle dst, tc_material_handle src) {
+    tc_material* src_mat = tc_material_get_loaded(src);
     tc_material* dst_mat = tc_material_get(dst);
-    tc_material* src_mat = tc_material_get(src);
     if (!dst_mat || !src_mat) {
         tc_log(TC_LOG_ERROR, "tc_material_replace_content: invalid source or destination");
         return false;
@@ -1019,7 +1099,7 @@ bool tc_material_replace_content(tc_material_handle dst, tc_material_handle src)
 }
 
 tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid) {
-    tc_material* src_mat = tc_material_get(src);
+    tc_material* src_mat = tc_material_get_loaded(src);
     if (!src_mat) {
         return tc_material_handle_invalid();
     }
@@ -1034,16 +1114,6 @@ tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid
     snprintf(name_buf, sizeof(name_buf), "%s_copy", src_mat->header.name);
 
     tc_material_handle dst = tc_material_create(new_uuid, name_buf);
-    // tc_material_create can grow the pool and move existing materials.
-    // Re-fetch the source by handle before reading it again.
-    src_mat = tc_material_get(src);
-    if (!src_mat) {
-        if (!tc_material_handle_is_invalid(dst)) {
-            tc_material_destroy(dst);
-        }
-        return tc_material_handle_invalid();
-    }
-
     tc_material* dst_mat = tc_material_get(dst);
     if (!dst_mat) {
         return tc_material_handle_invalid();

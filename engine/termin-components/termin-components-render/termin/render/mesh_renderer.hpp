@@ -33,7 +33,6 @@ namespace termin {
         tc_mesh* current_mesh_ptr() const;
         tc_mesh_handle current_mesh_handle() const;
         void ensure_override_material_ready();
-        void recreate_overridden_material();
         void apply_pending_override_data();
         template <typename Visit>
         bool visit_material_phases(const tc_render_item_collect_context& context, Visit&& visit);

@@ -273,7 +273,7 @@ FragmentOutput fs_main(FragmentInput input)
         using termin::NormalPass::shader_pass_contract;
     };
 
-    termin::TcMesh make_two_submesh_mesh() {
+    termin::TcMesh make_two_submesh_mesh(const char* uuid = "mesh-renderer-geometry-ids-test") {
         const float vertices[] = {
             0.0f,
             0.0f,
@@ -314,7 +314,7 @@ FragmentOutput fs_main(FragmentInput input)
         create_info.submeshes = submeshes.data();
         create_info.submesh_count = submeshes.size();
         create_info.name = "mesh-renderer-geometry-ids-test";
-        create_info.uuid_hint = "mesh-renderer-geometry-ids-test";
+        create_info.uuid_hint = uuid;
         return termin::TcMesh::from_interleaved(create_info);
     }
 
@@ -604,7 +604,7 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
     tc_material_phase* phase = tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 11);
     REQUIRE(phase != nullptr);
 
-    termin::TcMesh mesh = make_two_submesh_mesh();
+    termin::TcMesh mesh(tc_mesh_declare("mesh-renderer-lazy-geometry", "Geometry"));
     REQUIRE(mesh.is_valid());
 
     termin::TcSceneRef scene = termin::TcSceneRef::create("mesh-renderer-render-items");
@@ -625,7 +625,17 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
     collect_context.debug_pass_name = "test";
 
     termin::RenderItemCollection collection;
-    REQUIRE(termin::collect_drawable_render_items(renderer->tc_component_ptr(), collect_context, collection));
+    CHECK_FALSE(tc_mesh_is_loaded(mesh.handle));
+    int load_requests = 0;
+    tc_resource_set_loader([](const char* uuid, void* calls) {
+        ++*static_cast<int*>(calls);
+        return make_two_submesh_mesh(uuid).is_valid();
+    }, &load_requests);
+    const bool collected =
+        termin::collect_drawable_render_items(renderer->tc_component_ptr(), collect_context, collection);
+    tc_resource_clear_loader();
+    REQUIRE(collected);
+    CHECK_EQ(load_requests, 1);
 
     const std::vector<tc_render_item>& items = collection.items;
     REQUIRE(items.size() == 2u);

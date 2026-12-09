@@ -329,7 +329,11 @@ namespace termin {
                  nb::arg("material_properties") = std::vector<MaterialProperty>{})
             .def_rw("program", &ShaderMultyPhaseProgramm::program)
             .def_rw("language", &ShaderMultyPhaseProgramm::language)
-            .def_rw("phases", &ShaderMultyPhaseProgramm::phases)
+            .def_prop_rw("phases",
+                         [](const ShaderMultyPhaseProgramm& program) { return program.phases; },
+                         [](ShaderMultyPhaseProgramm& program, std::vector<ShaderPhase> phases) {
+                             program.phases = std::move(phases);
+                         })
             .def_rw("source_path", &ShaderMultyPhaseProgramm::source_path)
             .def_rw("features", &ShaderMultyPhaseProgramm::features)
             .def_rw("material_properties", &ShaderMultyPhaseProgramm::material_properties)
@@ -337,7 +341,7 @@ namespace termin {
                  &ShaderMultyPhaseProgramm::has_feature,
                  nb::arg("feature"),
                  "Check if shader has a specific feature")
-            .def("get_phase", &ShaderMultyPhaseProgramm::get_phase, nb::arg("mark"), nb::rv_policy::reference)
+            .def("get_phase", &ShaderMultyPhaseProgramm::get_phase, nb::arg("mark"), nb::rv_policy::copy)
             // Backward compatibility: parse_shader_text now returns ShaderMultyPhaseProgramm directly
             .def_static(
                 "from_tree",

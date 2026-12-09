@@ -22,7 +22,23 @@ TGFX_API tc_material_handle tc_material_create(const char* uuid, const char* nam
 TGFX_API tc_material_handle tc_material_find(const char* uuid);
 TGFX_API tc_material_handle tc_material_find_by_name(const char* name);
 TGFX_API tc_material_handle tc_material_get_or_create(const char* uuid, const char* name);
+// A declaration retains catalog identity without shaders, textures or phases.
+TGFX_API tc_material_handle tc_material_declare(const char* uuid, const char* name);
+TGFX_API tc_material* tc_material_get_loaded(tc_material_handle h);
 TGFX_API tc_material* tc_material_get(tc_material_handle h);
+
+// A registered phase is addressed by owner generation and slot across reloads.
+// Only callers supplying an unregistered phase own the lifetime of the pointer.
+static inline tc_material_phase* tc_material_resolve_phase(tc_material_handle owner,
+                                                          size_t index,
+                                                          tc_material_phase* unregistered) {
+    // C producers may zero-initialize an item and supply only a phase pointer.
+    // The material registry starts its generations at one.
+    if (!owner.generation || tc_material_handle_is_invalid(owner) || index == SIZE_MAX)
+        return unregistered;
+    tc_material* material = tc_material_get_loaded(owner);
+    return material && index < material->phase_count ? &material->phases[index] : NULL;
+}
 
 static inline const char* tc_material_uuid(tc_material_handle h) {
     tc_material* m = tc_material_get(h);

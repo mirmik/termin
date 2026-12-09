@@ -1,6 +1,7 @@
 #include <termin/bootstrap/bootstrap.hpp>
 
 #include <algorithm>
+#include <utility>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
@@ -54,15 +55,16 @@ namespace termin::bootstrap {
 
         template <typename H> nb::object deserialize_uuid_handle(nb::object data) {
             if (nb::isinstance<nb::str>(data)) {
-                return nb::cast(H::from_uuid(nb::cast<std::string>(data)));
+                // Legacy Python fields stored the UUID directly.
+                nb::dict reference;
+                reference["uuid"] = data;
+                data = std::move(reference);
             }
-            if (nb::isinstance<nb::dict>(data)) {
-                nb::dict dict = nb::cast<nb::dict>(data);
-                if (dict.contains("uuid")) {
-                    return nb::cast(H::from_uuid(nb::cast<std::string>(dict["uuid"])));
-                }
-            }
-            return nb::cast(H());
+            tc_value value = tc::nb_to_tc_value(data);
+            H handle;
+            handle.deserialize_from(&value);
+            tc_value_free(&value);
+            return nb::cast(handle);
         }
 
         template <typename H> void register_python_uuid_handle_kind(const char* kind_name, nb::handle type_obj) {

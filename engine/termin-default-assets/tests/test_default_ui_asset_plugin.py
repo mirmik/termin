@@ -1,5 +1,8 @@
 from pathlib import Path
 
+import pytest
+
+from termin.base import clear_resource_loader, set_resource_loader
 from termin_assets import AssetContext, PreLoadResult
 from termin.default_assets.ui.asset_plugin import create_import_plugin, create_runtime_plugin
 from termin.default_assets.ui.document_asset import UiDocumentSourceAsset
@@ -22,6 +25,17 @@ class FakeResourceManager:
         if uuid is not None:
             self.by_uuid[(type_id, uuid)] = asset
 
+
+@pytest.fixture
+def resource_manager():
+    manager = FakeResourceManager()
+    set_resource_loader(lambda uuid: manager.get_runtime_asset_by_uuid("ui", uuid).ensure_loaded())
+    try:
+        yield manager
+    finally:
+        clear_resource_loader()
+
+
 def _source(text: str = "Hello") -> str:
     return f"""uiscript: 2
 root:
@@ -32,11 +46,9 @@ root:
 """
 
 
-def test_ui_runtime_plugin_registers_native_document(tmp_path: Path) -> None:
+def test_ui_runtime_plugin_registers_native_document(tmp_path: Path, resource_manager) -> None:
     UiDocumentAsset.clear_registry_for_tests()
-    resource_manager = FakeResourceManager()
     path = tmp_path / "main.uiscript"
-    path.write_text(_source(), encoding="utf-8")
     result = PreLoadResult(
         resource_type="ui",
         path=str(path),
@@ -53,15 +65,18 @@ def test_ui_runtime_plugin_registers_native_document(tmp_path: Path) -> None:
     assert isinstance(asset, UiDocumentSourceAsset)
     assert asset.uuid == "ui-uuid"
     assert asset.source_path == path
-    assert asset.is_loaded
     assert asset.resource.valid
     assert asset.resource.source_identity == str(path)
+    assert not asset.is_loaded and not asset.resource.is_loaded
+    assert asset.resource.revision == 0
+    path.write_text(_source(), encoding="utf-8")
+    assert "IconButton" in asset.resource.compiled_json()
+    assert asset.is_loaded and asset.resource.is_loaded
     assert asset.resource.revision == 1
 
 
-def test_ui_reload_is_transactional(tmp_path: Path) -> None:
+def test_ui_reload_is_transactional(tmp_path: Path, resource_manager) -> None:
     UiDocumentAsset.clear_registry_for_tests()
-    resource_manager = FakeResourceManager()
     path = tmp_path / "main.uiscript"
     path.write_text(_source("before"), encoding="utf-8")
     result = PreLoadResult(
@@ -78,6 +93,8 @@ def test_ui_reload_is_transactional(tmp_path: Path) -> None:
     plugin = create_runtime_plugin()
     plugin.register(context, result)
     before = UiDocumentAsset.from_uuid("ui-uuid")
+    assert plugin.reload(context, result)
+    assert not before.is_loaded
     before_json = before.compiled_json()
 
     path.write_text("uiscript: 999\n", encoding="utf-8")

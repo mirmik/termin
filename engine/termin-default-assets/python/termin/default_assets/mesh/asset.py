@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -72,7 +73,7 @@ class MeshAsset(DataAsset[TcMesh]):
         # Pre-register TcMesh for process-wide UUID lazy loading.
         # Only for standalone meshes (not embedded in GLB)
         if self._source_path is not None and self._parent_asset is None:
-            self._declare_tc_mesh()
+            self.declare_runtime_mesh()
 
     def _build_spec_data(self) -> dict:
         """Build spec data with mesh settings."""
@@ -104,18 +105,18 @@ class MeshAsset(DataAsset[TcMesh]):
 
     # --- Lazy loading with tc_mesh registry ---
 
-    def _declare_tc_mesh(self) -> None:
-        """Declare TcMesh in the registry for process-wide UUID lazy loading."""
+    def declare_runtime_mesh(self) -> TcMesh:
+        """Retain the native UUID, including any geometry already published for it."""
         from termin.mesh import (
             tc_mesh_declare,
             tc_mesh_is_loaded,
         )
 
-        # Declare empty mesh entry in registry
         tc_mesh = tc_mesh_declare(self._uuid, self._name)
-        if tc_mesh.is_valid and not tc_mesh_is_loaded(tc_mesh):
+        if tc_mesh.is_valid:
             self._data = tc_mesh
-            self._loaded = False
+            self._loaded = tc_mesh_is_loaded(tc_mesh)
+        return tc_mesh
 
     # --- Content parsing ---
 
@@ -298,3 +299,26 @@ class MeshAsset(DataAsset[TcMesh]):
         mesh3 = Mesh3(name=name, vertices=vertices, triangles=triangles)
         tc_mesh = TcMesh.from_mesh3(mesh3, name)
         return cls(mesh_data=tc_mesh, name=name)
+
+
+class BuiltinMeshAsset(MeshAsset):
+    """A named engine primitive whose geometry is generated on demand."""
+
+    def __init__(self, name: str, uuid: str, build_geometry: Callable[[], Mesh3]):
+        super().__init__(name=name, uuid=uuid)
+        self._build_geometry = build_geometry
+        self.declare_runtime_mesh()
+
+    def _load(self) -> bool:
+        from termin.mesh import tc_mesh_is_loaded
+
+        mesh = self.declare_runtime_mesh()
+        if not mesh.is_valid:
+            return False
+        if not self._loaded:
+            mesh = TcMesh.from_mesh3(self._build_geometry(), self.name, self.uuid)
+            if not mesh.is_valid or not tc_mesh_is_loaded(mesh):
+                log.error(f"[BuiltinMeshAsset] Failed to generate {self.name}")
+                return False
+            self.set_runtime_data(mesh)
+        return True

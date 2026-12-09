@@ -192,6 +192,9 @@ tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name) {
 
     tc_skeleton_handle existing = tc_skeleton_find(normalized_uuid);
     if (!tc_skeleton_handle_is_invalid(existing)) {
+        tc_skeleton* skeleton = tc_skeleton_get(existing);
+        if (skeleton && interned_name)
+            skeleton->header.name = interned_name;
         return existing;
     }
 

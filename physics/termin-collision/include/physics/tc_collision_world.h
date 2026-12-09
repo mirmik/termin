@@ -5,6 +5,7 @@
 
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_pool.h"
+#include "core/tc_component_capability.h"
 #include "tc_types.h"
 #include "termin_collision/termin_collision.h"
 
@@ -35,7 +36,15 @@ TERMIN_COLLISION_API void tc_collision_world_extension_init(void);
 
 // Scene-extension access helpers for collision world storage.
 TERMIN_COLLISION_API tc_collision_world* tc_collision_world_get_scene(tc_scene_handle scene);
+TERMIN_COLLISION_API tc_collision_world* tc_collision_world_ensure_scene(tc_scene_handle scene);
 TERMIN_COLLISION_API bool tc_collision_world_set_scene(tc_scene_handle scene, tc_collision_world* cw);
+
+// Scene-local providers materialize their shape when an inactive scene is queried.
+typedef struct tc_collision_shape_source {
+    void (*prepare)(tc_component* component);
+} tc_collision_shape_source;
+
+TERMIN_COLLISION_API tc_component_cap_id tc_collision_shape_source_capability(void);
 
 // Refresh broad-phase data for all colliders after entity transforms changed.
 TERMIN_COLLISION_API void tc_collision_world_update_all(tc_collision_world* cw);

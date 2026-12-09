@@ -3,6 +3,7 @@
 #include "core/tc_entity_pool_registry.h"
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_pool.h"
+#include "tc_entity_pool_internal.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,6 +113,10 @@ typedef struct tc_scene_slot {
 
     tc_entity_pool_handle pool_handle;
     tc_scene_mode mode;
+    bool destroying;
+    bool editor_start_pending;
+    unsigned activity_dispatch_depth;
+    ComponentList members;
     ComponentList pending_starts;
     uint64_t pending_start_revision;
     uint64_t pending_start_processed_revision[2];
@@ -346,6 +351,7 @@ tc_scene_handle tc_scene_pool_alloc(const char* name) {
     }
 
     list_init(&slot->pending_starts);
+    list_init(&slot->members);
     list_init(&slot->update_list);
     list_init(&slot->fixed_update_list);
     list_init(&slot->late_update_list);
@@ -373,10 +379,12 @@ void tc_scene_pool_free(tc_scene_handle h) {
 }
 
 void tc_scene_free(tc_scene_handle h) {
-    if (!handle_alive(h))
+    if (!handle_alive(h) || g_pool->slots[h.index].destroying)
         return;
 
     uint32_t idx = h.index;
+    g_pool->slots[idx].destroying = true;
+    tc_scene_set_mode(h, TC_SCENE_MODE_INACTIVE);
     tc_scene_slot* slot = &g_pool->slots[idx];
 
     // Components must be removed while the scene schedulers, type indices,
@@ -392,11 +400,23 @@ void tc_scene_free(tc_scene_handle h) {
                      slot->pool_handle.index,
                      slot->pool_handle.generation);
     }
+    slot = &g_pool->slots[idx];
     slot->pool_handle = TC_ENTITY_POOL_HANDLE_INVALID;
+
+    // Components registered directly through the C API have no owning entity.
+    while (slot->members.count > 0) {
+        tc_component* member = slot->members.items[slot->members.count - 1];
+        if (member)
+            tc_scene_unregister_component(h, member);
+        else
+            --slot->members.count;
+        slot = &g_pool->slots[idx];
+    }
 
     // Scene-owned extensions may now release resources that referenced
     // entities or components.
     tc_scene_ext_detach_all(h);
+    slot = &g_pool->slots[idx];
 
     // Free metadata.
     tc_value_free(&slot->metadata);
@@ -406,6 +426,7 @@ void tc_scene_free(tc_scene_handle h) {
 
     // Free component lists and type heads after components have unregistered.
     list_free(&slot->pending_starts);
+    list_free(&slot->members);
     list_free(&slot->update_list);
     list_free(&slot->fixed_update_list);
     list_free(&slot->late_update_list);
@@ -579,25 +600,28 @@ tc_entity_pool_handle tc_scene_entity_pool_handle(tc_scene_handle h) {
 // Component Registration
 // ============================================================================
 
-void tc_scene_register_component(tc_scene_handle h, tc_component* c) {
+static bool register_component_indices(tc_scene_handle h, tc_component* c) {
     if (!handle_alive(h) || !c)
-        return;
+        return false;
 
-    if (handle_alive(c->lifecycle_scene) && !tc_scene_handle_eq(c->lifecycle_scene, h)) {
+    if (handle_alive(c->lifecycle_scene)) {
+        if (tc_scene_handle_eq(c->lifecycle_scene, h))
+            return false;
         tc_log(TC_LOG_ERROR,
                "[tc_scene_register_component] component is already registered with scene (%u,%u); requested (%u,%u)",
                c->lifecycle_scene.index,
                c->lifecycle_scene.generation,
                h.index,
                h.generation);
-        return;
+        return false;
     }
 
     uint32_t idx = h.index;
     c->lifecycle_scene = h;
-    if (c->lifecycle_registration_order == 0) {
-        c->lifecycle_registration_order = ++g_pool->slots[idx].next_lifecycle_registration_order;
-    }
+    c->_scene_active = false;
+    c->lifecycle_member_index = UINT32_MAX;
+    const uint64_t registration = ++g_pool->slots[idx].next_lifecycle_registration_order;
+    c->lifecycle_registration_order = registration;
     scene_capability_sync_legacy_bridges(c);
 
     // Add to pending_start if not started
@@ -620,8 +644,6 @@ void tc_scene_register_component(tc_scene_handle h, tc_component* c) {
         scene_capability_attach(idx, c, slot);
     }
 
-    tc_scene_ext_on_component_registered(h, c);
-
     // Add to type list (intrusive doubly-linked list)
     const char* type_name = tc_component_type_name(c);
     if (type_name && c->type_prev == NULL && c->type_next == NULL) {
@@ -636,13 +658,80 @@ void tc_scene_register_component(tc_scene_handle h, tc_component* c) {
         }
     }
     tc_scene_notify_work_changed(h);
+    tc_scene_ext_on_component_registered(h, c);
+    return handle_alive(h) && tc_scene_handle_eq(c->lifecycle_scene, h) &&
+           c->lifecycle_registration_order == registration;
+}
+
+static void set_component_active(tc_component* c, bool active) {
+    if (c->_scene_active == active)
+        return;
+    c->_scene_active = active;
+    if (active)
+        tc_component_on_scene_active(c);
+    else
+        tc_component_on_scene_inactive(c);
+}
+
+// Entity-owned components can drop their last reference from inside a hook.
+// Directly registered C components retain their caller's lifetime contract.
+static bool retain_entity_owned_component(tc_component* c) {
+    if (!tc_entity_id_valid(c->owner.id))
+        return false;
+    tc_component_retain(c);
+    return true;
+}
+
+static void finish_component_attachment(tc_scene_handle h, tc_component* c) {
+    if (!handle_alive(h) || !tc_scene_handle_eq(c->lifecycle_scene, h))
+        return;
+    ComponentList* members = &g_pool->slots[h.index].members;
+    if (members->count >= UINT32_MAX) {
+        tc_log_error("[tc_scene] too many component memberships");
+        return;
+    }
+    c->lifecycle_member_index = (uint32_t)members->count;
+    list_push(members, c);
+    set_component_active(c, tc_scene_is_active(h));
+}
+
+void tc_scene_register_component(tc_scene_handle h, tc_component* c) {
+    if (!c)
+        return;
+    const bool retained = retain_entity_owned_component(c);
+    if (register_component_indices(h, c))
+        finish_component_attachment(h, c);
+    if (retained)
+        tc_component_release(c);
+}
+
+bool tc_scene_attach_entity_component(tc_scene_handle h, tc_component* c) {
+    // An attachment hook can remove itself or activate the scene. The
+    // component joins the activity traversal only after the structural hooks.
+    tc_component_retain(c);
+    const tc_entity_handle owner = c->owner;
+    const bool registered = register_component_indices(h, c);
+    if (tc_scene_handle_valid(h) && !registered) {
+        tc_component_release(c);
+        return false;
+    }
+    const uint64_t registration = c->lifecycle_registration_order;
+    tc_component_on_added_to_entity(c);
+    if (tc_entity_handle_eq(c->owner, owner) && c->lifecycle_registration_order == registration) {
+        tc_component_on_added(c);
+        if (registered && tc_entity_handle_eq(c->owner, owner) && c->lifecycle_registration_order == registration)
+            finish_component_attachment(h, c);
+    }
+    const bool attached = tc_entity_handle_eq(c->owner, owner) && c->lifecycle_registration_order == registration;
+    tc_component_release(c);
+    return attached;
 }
 
 void tc_scene_unregister_component(tc_scene_handle h, tc_component* c) {
     if (!handle_alive(h) || !c)
         return;
 
-    if (handle_alive(c->lifecycle_scene) && !tc_scene_handle_eq(c->lifecycle_scene, h)) {
+    if (!tc_scene_handle_eq(c->lifecycle_scene, h)) {
         tc_log(TC_LOG_ERROR,
                "[tc_scene_unregister_component] component belongs to scene (%u,%u); requested (%u,%u)",
                c->lifecycle_scene.index,
@@ -651,16 +740,43 @@ void tc_scene_unregister_component(tc_scene_handle h, tc_component* c) {
                h.generation);
         return;
     }
+    if (c->lifecycle_registration_order == 0)
+        return;
+    const bool retained = retain_entity_owned_component(c);
+    c->lifecycle_registration_order = 0;
 
     uint32_t idx = h.index;
+    tc_scene_slot* slot = &g_pool->slots[idx];
+    uint32_t member_index = c->lifecycle_member_index;
+    if (member_index != UINT32_MAX) {
+        c->lifecycle_member_index = UINT32_MAX;
+        if (slot->activity_dispatch_depth) {
+            // A callback can remove a member still ahead of the traversal.
+            slot->members.items[member_index] = NULL;
+        } else {
+            tc_component* last = slot->members.items[--slot->members.count];
+            if (member_index < slot->members.count) {
+                slot->members.items[member_index] = last;
+                last->lifecycle_member_index = member_index;
+            }
+        }
+    }
+    set_component_active(c, false);
     tc_scene_ext_on_component_unregistering(h, c);
     c->lifecycle_scene = TC_SCENE_HANDLE_INVALID;
+    if (!handle_alive(h)) {
+        // A departure hook closed the scene; its remaining members have
+        // already unlinked themselves and its scheduler storage is gone.
+        tc_component_on_removed(c);
+        if (retained)
+            tc_component_release(c);
+        return;
+    }
 
     list_remove(&g_pool->slots[idx].pending_starts, c);
     list_remove(&g_pool->slots[idx].update_list, c);
     list_remove(&g_pool->slots[idx].fixed_update_list, c);
     list_remove(&g_pool->slots[idx].late_update_list, c);
-    c->lifecycle_registration_order = 0;
 
     for (uint32_t slot = 0; slot < TC_COMPONENT_MAX_CAPABILITIES; slot++) {
         scene_capability_detach(idx, c, slot);
@@ -688,6 +804,8 @@ void tc_scene_unregister_component(tc_scene_handle h, tc_component* c) {
 
     tc_component_on_removed(c);
     tc_scene_notify_work_changed(h);
+    if (retained)
+        tc_component_release(c);
 }
 
 void tc_component_set_lifecycle_capabilities(tc_component* c,
@@ -921,7 +1039,7 @@ static void scene_capability_sync_legacy_bridges(tc_component* c) {
 }
 
 void tc_scene_update(tc_scene_handle h, double dt) {
-    if (!handle_alive(h))
+    if (!tc_scene_is_playing(h))
         return;
 
     uint32_t idx = h.index;
@@ -1001,7 +1119,7 @@ void tc_scene_update(tc_scene_handle h, double dt) {
 }
 
 void tc_scene_editor_update(tc_scene_handle h, double dt) {
-    if (!handle_alive(h))
+    if (tc_scene_get_mode(h) != TC_SCENE_MODE_STOP)
         return;
 
     uint32_t idx = h.index;
@@ -1242,43 +1360,53 @@ static bool notify_editor_start_callback(tc_entity_pool* pool, tc_entity_id id, 
 void tc_scene_notify_editor_start(tc_scene_handle h) {
     if (!handle_alive(h))
         return;
+    if (tc_scene_get_mode(h) != TC_SCENE_MODE_STOP) {
+        g_pool->slots[h.index].editor_start_pending = true;
+        return;
+    }
+    g_pool->slots[h.index].editor_start_pending = false;
     tc_entity_pool_foreach(scene_slot_entity_pool(&g_pool->slots[h.index]), notify_editor_start_callback, NULL);
 }
 
-static bool notify_scene_inactive_callback(tc_entity_pool* pool, tc_entity_id id, void* user_data) {
-    (void)user_data;
-    size_t count = tc_entity_pool_component_count(pool, id);
-    for (size_t i = 0; i < count; i++) {
-        tc_component* c = tc_entity_pool_component_at(pool, id, i);
-        if (c && c->vtable && c->vtable->on_scene_inactive) {
-            c->vtable->on_scene_inactive(c);
+static void sync_scene_activity(tc_scene_handle h) {
+    if (!handle_alive(h))
+        return;
+    tc_scene_slot* slot = &g_pool->slots[h.index];
+    ++slot->activity_dispatch_depth;
+    const size_t count = slot->members.count;
+    for (size_t i = 0; i < count; ++i) {
+        tc_component* c = slot->members.items[i];
+        if (c) {
+            const bool retained = retain_entity_owned_component(c);
+            set_component_active(c, tc_scene_is_active(h));
+            if (retained)
+                tc_component_release(c);
+            // A hook can grow the scene pool, change mode or destroy the scene.
+            if (!handle_alive(h))
+                return;
+            slot = &g_pool->slots[h.index];
         }
     }
-    return true;
+    if (--slot->activity_dispatch_depth == 0) {
+        size_t live = 0;
+        for (size_t i = 0; i < slot->members.count; ++i) {
+            if (slot->members.items[i]) {
+                slot->members.items[i]->lifecycle_member_index = (uint32_t)live;
+                slot->members.items[live++] = slot->members.items[i];
+            }
+        }
+        slot->members.count = live;
+    }
 }
 
 void tc_scene_notify_scene_inactive(tc_scene_handle h) {
-    if (!handle_alive(h))
-        return;
-    tc_entity_pool_foreach(scene_slot_entity_pool(&g_pool->slots[h.index]), notify_scene_inactive_callback, NULL);
-}
-
-static bool notify_scene_active_callback(tc_entity_pool* pool, tc_entity_id id, void* user_data) {
-    (void)user_data;
-    size_t count = tc_entity_pool_component_count(pool, id);
-    for (size_t i = 0; i < count; i++) {
-        tc_component* c = tc_entity_pool_component_at(pool, id, i);
-        if (c && c->vtable && c->vtable->on_scene_active) {
-            c->vtable->on_scene_active(c);
-        }
-    }
-    return true;
+    if (!tc_scene_is_active(h))
+        sync_scene_activity(h);
 }
 
 void tc_scene_notify_scene_active(tc_scene_handle h) {
-    if (!handle_alive(h))
-        return;
-    tc_entity_pool_foreach(scene_slot_entity_pool(&g_pool->slots[h.index]), notify_scene_active_callback, NULL);
+    if (tc_scene_is_active(h))
+        sync_scene_activity(h);
 }
 
 // ============================================================================
@@ -1510,19 +1638,36 @@ tc_scene_mode tc_scene_get_mode(tc_scene_handle h) {
     return g_pool->slots[h.index].mode;
 }
 
+bool tc_scene_is_active(tc_scene_handle h) {
+    return tc_scene_get_mode(h) != TC_SCENE_MODE_INACTIVE;
+}
+
+bool tc_scene_is_playing(tc_scene_handle h) {
+    return tc_scene_get_mode(h) == TC_SCENE_MODE_PLAY;
+}
+
 void tc_scene_set_mode(tc_scene_handle h, tc_scene_mode mode) {
     if (!handle_alive(h))
         return;
-
+    if (mode != TC_SCENE_MODE_INACTIVE && mode != TC_SCENE_MODE_STOP && mode != TC_SCENE_MODE_PLAY) {
+        tc_log_error("[tc_scene] invalid scene mode: %d", (int)mode);
+        return;
+    }
+    if (g_pool->slots[h.index].destroying && mode != TC_SCENE_MODE_INACTIVE)
+        return;
     tc_scene_mode old_mode = g_pool->slots[h.index].mode;
+    if (mode == old_mode)
+        return;
     g_pool->slots[h.index].mode = mode;
-    if (mode != old_mode)
-        tc_scene_request_render(h);
-
-    if (mode == TC_SCENE_MODE_INACTIVE && old_mode != TC_SCENE_MODE_INACTIVE) {
-        tc_scene_notify_scene_inactive(h);
-    } else if (mode != TC_SCENE_MODE_INACTIVE && old_mode == TC_SCENE_MODE_INACTIVE) {
-        tc_scene_notify_scene_active(h);
+    tc_scene_request_render(h);
+    if (mode == TC_SCENE_MODE_INACTIVE || old_mode == TC_SCENE_MODE_INACTIVE)
+        sync_scene_activity(h);
+    if (tc_scene_get_mode(h) == TC_SCENE_MODE_STOP && g_pool->slots[h.index].editor_start_pending)
+        tc_scene_notify_editor_start(h);
+    if (handle_alive(h) && tc_scene_get_mode(h) == mode) {
+        const tc_scene_mode_changed_event change = {old_mode, mode};
+        const tc_event event = {TC_EVENT_SCENE_MODE_CHANGED, NULL, &change, sizeof(change), 0};
+        tc_scene_publish_event(h, &event);
     }
 }
 

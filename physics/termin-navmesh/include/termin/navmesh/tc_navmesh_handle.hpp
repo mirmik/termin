@@ -143,20 +143,14 @@ namespace termin {
             if (data->type != TC_VALUE_DICT)
                 return;
 
+            tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
             tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
-            if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s) {
-                tc_navmesh_handle h = tc_navmesh_find(uuid_val->data.s);
-                if (!tc_navmesh_handle_is_invalid(h)) {
-                    handle = h;
-                    if (tc_navmesh* navmesh = tc_navmesh_get(handle)) {
-                        tc_navmesh_add_ref(navmesh);
-                    }
-                    ensure_loaded();
-                    return;
-                }
+            if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s && uuid_val->data.s[0]) {
+                const char* name = name_val && name_val->type == TC_VALUE_STRING ? name_val->data.s : nullptr;
+                *this = TcNavMesh(tc_navmesh_declare(uuid_val->data.s, name));
+                return;
             }
 
-            tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
             if (name_val && name_val->type == TC_VALUE_STRING && name_val->data.s) {
                 const char* navmesh_name = name_val->data.s;
                 tc_navmesh_handle h = tc_navmesh_find_by_name(navmesh_name);
@@ -165,7 +159,6 @@ namespace termin {
                     if (tc_navmesh* navmesh = tc_navmesh_get(handle)) {
                         tc_navmesh_add_ref(navmesh);
                     }
-                    ensure_loaded();
                 } else {
                     tc_log_error("[TcNavMesh] NavMesh '%s' not found", navmesh_name);
                 }

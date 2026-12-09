@@ -37,7 +37,7 @@ namespace termin::web {
         bool intersect_section(const tc_render_item& item, const Ray3& world_segment, double& nearest) {
             if (item.kind != TC_RENDER_ITEM_KIND_MESH || !(item.flags & TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS))
                 return false;
-            tc_mesh* mesh = tc_mesh_get(item.payload.mesh.mesh_handle);
+            tc_mesh* mesh = tc_mesh_get_loaded(item.payload.mesh.mesh_handle);
             const size_t section = item.payload.mesh.submesh_index;
             const tc_submesh* submesh = mesh ? tc_mesh_get_submesh(mesh, section) : nullptr;
             // Bounds are computed only after validating first_index/index_count,

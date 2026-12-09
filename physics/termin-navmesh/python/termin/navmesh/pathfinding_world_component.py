@@ -24,7 +24,6 @@ from termin.navmesh.types import NavMesh, Portal
 from termin.navmesh.region_growing import NEIGHBORS_26
 
 if TYPE_CHECKING:
-    from termin.scene import TcScene as Scene
     from termin.scene import Entity
 
 
@@ -73,8 +72,8 @@ class PathfindingWorldComponent(PythonComponent):
 
     Использование:
     1. Добавить компонент к любой сущности в сцене
-    2. Компонент автоматически соберёт NavMesh из всех VoxelizerComponent
-    3. Вызывать find_path(start, end) для поиска пути
+    2. Добавить источники NavMesh для выбранного типа агента
+    3. Вызвать find_path(start, end). Первый запрос построит граф из зарегистрированных источников.
 
     Доступ через статический instance:
         PathfindingWorldComponent.instance()
@@ -86,7 +85,7 @@ class PathfindingWorldComponent(PythonComponent):
 
     @classmethod
     def instance(cls) -> "PathfindingWorldComponent | None":
-        """Get the global PathfindingWorldComponent instance."""
+        """Return the most recently activated navigation world, if still active."""
         return cls._instance
 
     inspect_fields = {
@@ -167,6 +166,7 @@ class PathfindingWorldComponent(PythonComponent):
 
         self._navmesh_graph: NavMeshGraph = NavMeshGraph()
         self._initialized: bool = False
+        self._graph_source = None
         # (navmesh, entity) - from NavMeshRegistry
         self._navmesh_sources: List[tuple[NavMesh, "Entity"]] = []
         # Маппинг region_id -> entity (для получения актуальной трансформации)
@@ -179,40 +179,40 @@ class PathfindingWorldComponent(PythonComponent):
     @property
     def navmesh_graph(self) -> NavMeshGraph:
         """Глобальный граф навигации."""
+        self._ensure_current_graph()
         return self._navmesh_graph
 
     @property
     def region_count(self) -> int:
         """Количество регионов в графе."""
-        return len(self._navmesh_graph.regions)
+        return len(self.navmesh_graph.regions)
 
-    def on_added(self) -> None:
-        """Called when added. Build graph in editor mode."""
-        super().on_added()
-        # Register as global instance
+    def on_scene_active(self) -> None:
         PathfindingWorldComponent._instance = self
-        # Auto-rebuild in editor mode
-        self.rebuild()
 
-    def start(self) -> None:
-        """Инициализация при старте сцены (game mode)."""
-        super().start()
-        # Register as global instance
-        PathfindingWorldComponent._instance = self
-        # Rebuild graph for game mode
-        self.rebuild()
+    def on_scene_inactive(self) -> None:
+        if PathfindingWorldComponent._instance is self:
+            PathfindingWorldComponent._instance = None
+        self._discard_graph()
+
+    def on_removed(self) -> None:
+        # A query may have materialized the graph of an inactive scene.
+        self._discard_graph()
+
+    def _discard_graph(self) -> None:
+        if self._graph_source is not None:
+            self._navmesh_sources.clear()
+            self._clear_regions()
+            self._graph_source = None
+            self._initialized = False
 
     def update(self, dt: float) -> None:
         """Обновление каждый кадр."""
         self.draw()
 
-    def _collect_navmeshes(self, scene: "Scene") -> None:
+    def _collect_navmeshes(self, registry) -> None:
         """Собрать NavMesh из NavMeshRegistry для выбранного типа агента."""
-        from termin.navmesh.registry import NavMeshRegistry
-
         self._navmesh_sources.clear()
-
-        registry = NavMeshRegistry.for_scene(scene)
         entries = registry.get_all(self.agent_type_name)
 
         if not entries:
@@ -226,13 +226,15 @@ class PathfindingWorldComponent(PythonComponent):
             f"[PathfindingWorld] collected {len(self._navmesh_sources)} NavMesh for agent '{self.agent_type_name}'"
         )
 
-    def _build_graph(self) -> None:
-        """Построить NavMeshGraph из собранных NavMesh."""
+    def _clear_regions(self) -> None:
         self._navmesh_graph = NavMeshGraph()
         self._region_entities.clear()
         self._region_navmesh_info.clear()
         self._portals.clear()
 
+    def _build_graph(self) -> None:
+        """Построить NavMeshGraph из собранных NavMesh."""
+        self._clear_regions()
         region_id = 0
         for navmesh, entity in self._navmesh_sources:
             for poly_idx, polygon in enumerate(navmesh.polygons):
@@ -416,11 +418,20 @@ class PathfindingWorldComponent(PythonComponent):
 
     def rebuild(self) -> None:
         """Перестроить граф (вызывать после изменения NavMesh)."""
-        if self.scene is None:
-            return
-        self._collect_navmeshes(self.scene)
-        self._build_graph()
-        self._initialized = True
+        self._ensure_current_graph(force=True)
+
+    def _ensure_current_graph(self, *, force: bool = False) -> None:
+        from termin.navmesh.registry import NavMeshRegistry
+
+        scene = self.scene
+        if scene is not None:
+            registry = NavMeshRegistry.for_scene(scene)
+            source = (registry, registry.revision, self.agent_type_name)
+            if force or self._graph_source != source:
+                self._collect_navmeshes(registry)
+                self._build_graph()
+                self._graph_source = source
+                self._initialized = True
 
     def find_path(
         self,
@@ -438,6 +449,7 @@ class PathfindingWorldComponent(PythonComponent):
             Список точек пути (центры треугольников) в мировых координатах,
             или None если путь не найден.
         """
+        self._ensure_current_graph()
         if not self._initialized:
             log.warn("[PathfindingWorld] not initialized")
             return None
@@ -858,6 +870,7 @@ class PathfindingWorldComponent(PythonComponent):
         Returns:
             Список (region_id, triangle_id), или None если путь не найден.
         """
+        self._ensure_current_graph()
         if not self._initialized:
             return None
 
@@ -895,6 +908,7 @@ class PathfindingWorldComponent(PythonComponent):
 
     def get_triangle_center(self, region_id: int, triangle_id: int) -> Optional[np.ndarray]:
         """Получить центр треугольника по его индексам (в мировых координатах)."""
+        self._ensure_current_graph()
         if region_id >= len(self._navmesh_graph.regions):
             return None
 
@@ -933,6 +947,7 @@ class PathfindingWorldComponent(PythonComponent):
             (region_id, triangle_id) или None если точка вне NavMesh.
         """
         # log.debug(f"[PathfindingWorld] find_containing_triangle: point={point}")
+        self._ensure_current_graph()
         for region_id, region in enumerate(self._navmesh_graph.regions):
             # Трансформируем точку в локальные координаты региона
             entity = self._region_entities.get(region_id)
@@ -975,6 +990,7 @@ class PathfindingWorldComponent(PythonComponent):
         """
         if type(ray) is not Ray3:
             raise TypeError("PathfindingWorldComponent.raycast expects a Ray3")
+        self._ensure_current_graph()
 
         closest_hit: Optional[tuple[np.ndarray, float, int, int]] = None
         closest_dist = max_distance
@@ -1144,6 +1160,7 @@ class PathfindingWorldComponent(PythonComponent):
 
         if not self.show_graph_edges and not self.show_portals:
             return
+        self._ensure_current_graph()
 
         # Рисуем порталы
         if self.show_portals and self._portals:

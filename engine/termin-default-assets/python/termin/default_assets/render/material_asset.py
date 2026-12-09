@@ -8,12 +8,10 @@ NOTE: This class has some deviations from the standard DataAsset pattern:
 2. UUID is stored inside the .material JSON file, not in a separate .meta file.
    This requires manual UUID extraction in _parse_content().
 
-3. _on_loaded() auto-saves the file if UUID was missing.
-   This ensures all materials get persistent UUIDs.
+3. Loading a legacy file without a UUID persists its assigned UUID.
 
-These deviations exist because materials are self-contained JSON documents
-that embed their own metadata. Since materials are typically small files
-(a few KB), eager loading does not significantly impact engine performance.
+Catalog registration reads the embedded UUID and defers material construction
+and dependency resolution until a consumer asks for content.
 
 See also: PrefabAsset (same pattern).
 """
@@ -51,6 +49,31 @@ class MaterialAsset(DataAsset["TcMaterial"]):
         uuid: str | None = None,
     ):
         super().__init__(data=material, name=name, source_path=source_path, uuid=uuid)
+        self._pending_content: str | None = None
+
+    def declare_runtime_material(self) -> "TcMaterial":
+        from termin.materials import TcMaterial
+
+        material = TcMaterial.declare(self.uuid, self.name)
+        if material.is_valid:
+            self._data = material
+            self._loaded = material.is_loaded
+        return material
+
+    def stage_source(self, content: str | None) -> None:
+        """Retain the importer's document for the first load or a pending reload."""
+        self._pending_content = content
+
+    def _load_from_file(self) -> bool:
+        if self._pending_content is None:
+            return super()._load_from_file()
+        content = self._pending_content
+        self._pending_content = None
+        return self._load_content(content)
+
+    def reload(self) -> bool:
+        self._pending_content = None
+        return super().reload()
 
     # --- Convenience property ---
 
@@ -68,32 +91,21 @@ class MaterialAsset(DataAsset["TcMaterial"]):
 
     def _parse_content(self, content: str) -> "TcMaterial | None":
         """Parse JSON content into TcMaterial."""
-        material, file_uuid = _parse_material_content(
+        data = json.loads(content)
+        file_uuid = data.get("uuid")
+        if file_uuid:
+            self._adopt_uuid(file_uuid)
+        else:
+            data["uuid"] = self.uuid
+            content = json.dumps(data)
+        material, _ = _parse_material_content(
             content,
             name=self._name,
             source_path=str(self._source_path) if self._source_path else None,
         )
 
-        # Adopt UUID from file if present
-        if file_uuid:
-            self._uuid = file_uuid
-            self._runtime_id = hash(self._uuid) & 0xFFFFFFFFFFFFFFFF
-            # Mark that UUID was in the file, so we don't re-save
-            self._has_uuid_in_spec = True
-
+        self._has_uuid_in_spec = bool(file_uuid)
         return material
-
-    def _on_loaded(self) -> None:
-        """After loading, save file if it didn't have UUID."""
-        # Check if file has UUID by re-reading (not ideal but simple)
-        if self._source_path is not None:
-            try:
-                with open(self._source_path, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                if "uuid" not in data:
-                    self.save_to_file()
-            except Exception:
-                log.warning(f"[MaterialAsset] Failed to re-read material file for UUID check: {self._source_path}")
 
     # --- Saving (materials save to their own file, not spec) ---
 

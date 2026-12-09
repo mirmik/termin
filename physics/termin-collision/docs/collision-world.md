@@ -126,11 +126,26 @@ std::vector<Collider*> result = world.query_aabb(aabb);
 ## Интеграция со сценой
 
 ```cpp
-// C++ — получить CollisionWorld из сцены
+// Получить или создать мир для явного запроса.
 CollisionWorld* cw = CollisionWorld::from_scene(scene_handle);
 
-// C API
-tc_collision_world* cw = tc_collision_world_get_scene(scene);
+// Эквивалент в C.
+tc_collision_world* cw = tc_collision_world_ensure_scene(scene);
 ```
 
-CollisionWorld хранится как scene extension с типом `TC_SCENE_EXT_TYPE_COLLISION_WORLD`.
+Мир и его BVH принадлежат расширению `TC_SCENE_EXT_TYPE_COLLISION_WORLD`.
+`tc_collision_world_get_scene` позволяет проверить, создан ли уже мир.
+В файл сцены входят параметры компонентов. Мир и вычисленные формы восстанавливаются по ним.
+
+В режиме `INACTIVE` сборка, изменение полей и сохранение сцены откладывают
+построение форм. Первый `raycast`, запрос AABB или контактов подготавливает
+формы для запроса. Для Box, Sphere и Capsule достаточно параметров коллайдера.
+ConvexHull читает вершины меша по ссылке. Изменение формы или исходного меша
+обновляет результат следующего запроса. Между запросами можно менять
+трансформы без тика сцены.
+
+В `STOP` и `PLAY` коллайдер регистрируется при активации компонента.
+Переход в `INACTIVE` снимает его с регистрации. Явный запрос геометрии
+через `ColliderComponent.collider` или `attached_collider` также подготавливает
+соответствующую форму. Для процедурного меша генератор может предварительно
+вызвать `generate()` или `regenerate()`.

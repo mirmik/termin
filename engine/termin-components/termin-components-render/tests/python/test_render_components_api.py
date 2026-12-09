@@ -561,7 +561,7 @@ def test_line_renderer_cast_shadow_uses_default_shadow_phase_when_material_lacks
     assert renderer.phase_mask == (RENDER_PHASE_OPAQUE | RENDER_PHASE_DEPTH | RENDER_PHASE_ID | RENDER_PHASE_SHADOW)
 
 
-def test_mesh_renderer_get_phases_for_mark_returns_non_owning_phase_refs():
+def test_mesh_renderer_returned_phases_keep_their_owning_material():
     material = create_line_test_material()
     renderer = MeshRenderer(material=material)
 
@@ -571,6 +571,30 @@ def test_mesh_renderer_get_phases_for_mark_returns_non_owning_phase_refs():
     assert [phase.phase_mark for phase in opaque] == ["opaque"]
     assert [phase.phase_mark for phase in shadow] == ["shadow"]
     assert material.phases[0].phase_mark == "opaque"
+    renderer.material = TcMaterial()
+    del material
+    assert opaque[0].phase_mark == "opaque"
+    assert shadow[0].phase_mark == "shadow"
+
+
+def test_python_draw_call_and_render_item_own_their_phase():
+    from termin.mesh import TcMesh
+    from termin.render import PhaseDrawCall, RenderItem
+
+    material = create_line_test_material()
+    uuid = material.uuid
+    draw = PhaseDrawCall()
+    draw.phase = material.get_phase(0)
+    item = RenderItem.mesh(TcMesh(), draw.phase)
+    del material
+
+    assert TcMaterial.from_uuid(uuid).is_valid
+    assert draw.phase.phase_mark == "opaque"
+    draw.phase = None
+    assert draw.phase is None
+    assert TcMaterial.from_uuid(uuid).is_valid
+    del item
+    assert not TcMaterial.from_uuid(uuid).is_valid
 
 
 def test_mesh_renderer_material_slots_serialize_data_roundtrip():

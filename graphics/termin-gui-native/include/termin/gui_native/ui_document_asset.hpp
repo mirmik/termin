@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,7 @@ namespace termin::gui_native {
 
     class TERMIN_GUI_NATIVE_API UiDocumentAsset {
     public:
+        UiDocumentAsset(std::string uuid, std::string name, std::string source_identity);
         UiDocumentAsset(std::string uuid,
                         std::string name,
                         std::string source_identity,
@@ -46,10 +48,10 @@ namespace termin::gui_native {
             return revision_;
         }
         const UiScriptDescription& description() const {
-            return description_;
+            return description_.value();
         }
         const std::vector<std::string>& type_dependencies() const {
-            return description_.type_dependencies;
+            return description().type_dependencies;
         }
         std::string compiled_json(int indent = 2) const;
 
@@ -57,8 +59,8 @@ namespace termin::gui_native {
         std::string uuid_;
         std::string name_;
         std::string source_identity_;
-        std::uint64_t revision_ = 1;
-        UiScriptDescription description_;
+        std::uint64_t revision_ = 0;
+        std::optional<UiScriptDescription> description_;
     };
 
     // Generation-safe reference into the process native UI asset registry.
@@ -75,17 +77,22 @@ namespace termin::gui_native {
         bool is_valid() const {
             return valid();
         }
+        bool is_loaded() const;
+        // Request the compiled recipe from the process resource loader if necessary.
         std::shared_ptr<const UiDocumentAsset> resolve() const;
         std::string uuid() const;
         std::string name() const;
+        std::string source_identity() const;
         std::uint64_t revision() const;
         tc_value serialize_to_value() const;
+        void deserialize_from(const tc_value* data, void* context = nullptr);
 
         LoadedUiScript instantiate(TcDocument document = {}) const;
         LoadedUiScript reload_instance(LoadedUiScript& loaded) const;
         bool reload_source(const std::string& source);
         bool remove();
 
+        static TcUiDocumentAsset declare(std::string uuid, std::string name = {}, std::string source_identity = {});
         static TcUiDocumentAsset
         declare_source(std::string uuid, std::string name, std::string source_identity, const std::string& source);
         static TcUiDocumentAsset declare_compiled_json(const std::string& compiled_json,
@@ -96,6 +103,7 @@ namespace termin::gui_native {
         static void clear_registry_for_tests();
 
     private:
+        std::shared_ptr<const UiDocumentAsset> metadata() const;
         UiDocumentAssetHandle handle_;
     };
 

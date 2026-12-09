@@ -179,11 +179,6 @@ class GLBAsset(DataAsset["GLBSceneData"]):
 
         Also declares meshes for process-wide UUID lazy loading.
         """
-        from termin.mesh import (
-            tc_mesh_declare,
-            tc_mesh_is_loaded,
-        )
-
         for mesh_name, mesh_uuid in mesh_uuids.items():
             full_name = f"{self._name}_{mesh_name}"
             asset = cast(
@@ -192,10 +187,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             )
             self._mesh_assets[mesh_name] = asset
 
-            # Declare mesh in tc_mesh registry if not already loaded
-            tc_mesh = tc_mesh_declare(mesh_uuid, full_name)
-            if tc_mesh.is_valid and not tc_mesh_is_loaded(tc_mesh):
-                asset.set_runtime_data(tc_mesh, loaded=False)
+            asset.declare_runtime_mesh()
 
     def _create_skeleton_assets(self, skeleton_uuids: Dict[str, str]) -> None:
         """Get or create child SkeletonAssets with UUIDs from spec via ResourceManager.

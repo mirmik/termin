@@ -19,19 +19,8 @@ namespace termin {
         clear();
     }
 
-    void DetourPathfindingWorldComponent::on_added() {
-        const Entity owner = entity();
-        if (!owner.valid()) {
-            tc_log_warn("[DetourPathfindingWorldComponent] on_added skipped: owner entity is invalid");
-            return;
-        }
-
-        PathfindingWorld* world = PathfindingWorld::ensure_scene(owner.scene().handle());
-        if (!world) {
-            tc_log_warn("[DetourPathfindingWorldComponent] on_added skipped: pathfinding world is unavailable");
-            return;
-        }
-        world->add(this);
+    void DetourPathfindingWorldComponent::on_scene_active() {
+        PathfindingWorld::ensure_scene(_c.lifecycle_scene);
     }
 
     void DetourPathfindingWorldComponent::on_removed() {

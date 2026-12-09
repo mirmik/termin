@@ -191,37 +191,16 @@ class DefaultAssetResourceMixin:
         return self._material_registry.get_asset_by_uuid(uuid)
 
     def get_material(self, name: str) -> "Material":
-        """Get material by name, loading lazily and returning UnknownMaterial on miss."""
+        """Resolve the material handle by name, returning UnknownMaterial on miss."""
         from termin.materials import material_or_unknown
 
-        asset = self._material_registry.get_asset(name)
-        if asset is None:
-            return material_or_unknown(None, name)
-        if asset.material is None:
-            if not asset.ensure_loaded():
-                return material_or_unknown(None, name)
-        from termin.materials import TcMaterial
-
-        material = TcMaterial.from_uuid(asset.uuid)
-        return material_or_unknown(material if material.is_valid else None, name)
+        return material_or_unknown(self._material_registry.get(name), name)
 
     def get_material_by_uuid(self, uuid: str) -> "Material":
-        """Get material by UUID, loading lazily and returning UnknownMaterial on miss."""
+        """Resolve the material handle by UUID, returning UnknownMaterial on miss."""
         from termin.materials import material_or_unknown
 
-        asset: "MaterialAsset | None" = self._material_registry.get_asset_by_uuid(uuid)
-        if asset is None:
-            return material_or_unknown(None, f"uuid:{uuid}")
-        if asset.material is None:
-            if not asset.ensure_loaded():
-                return material_or_unknown(None, asset.name or f"uuid:{uuid}")
-        from termin.materials import TcMaterial
-
-        material = TcMaterial.from_uuid(uuid)
-        return material_or_unknown(
-            material if material.is_valid else None,
-            asset.name or f"uuid:{uuid}",
-        )
+        return material_or_unknown(self._material_registry.get_by_uuid(uuid), f"uuid:{uuid}")
 
     # --------- Shaders ---------
     def get_shader_asset(self, name: str) -> Optional["ShaderAsset"]:
@@ -300,14 +279,7 @@ class DefaultAssetResourceMixin:
 
     def find_mesh_name(self, mesh: "TcMesh") -> Optional[str]:
         """Find mesh name by TcMesh."""
-        if mesh is None:
-            return None
-        name = self._mesh_registry.find_name(mesh)
-        if name:
-            return name
-        if mesh.is_valid and mesh.name and mesh.name in self._mesh_assets:
-            return mesh.name
-        return None
+        return self._mesh_registry.find_name(mesh)
 
     def find_mesh_uuid(self, mesh: "TcMesh") -> Optional[str]:
         """Find mesh UUID by TcMesh."""
@@ -460,21 +432,10 @@ class DefaultAssetResourceMixin:
         self._animation_clip_registry.register(name, asset, source_path, asset_uuid)
 
     def get_animation_clip(self, name: str) -> Optional["TcAnimationClip"]:
-        asset = self._animation_clip_registry.get_asset(name)
-        if asset is None:
-            return None
-        return self.get_animation_clip_by_uuid(asset.uuid)
+        return self._animation_clip_registry.get(name)
 
     def get_animation_clip_by_uuid(self, uuid: str) -> Optional["TcAnimationClip"]:
-        asset = self._animation_clip_registry.get_asset_by_uuid(uuid)
-        if asset is None:
-            return None
-        from termin.animation import TcAnimationClip
-
-        clip = TcAnimationClip.from_uuid(uuid)
-        if not clip.is_valid and asset.ensure_loaded():
-            clip = TcAnimationClip.from_uuid(uuid)
-        return clip if clip.is_valid else None
+        return self._animation_clip_registry.get_by_uuid(uuid)
 
     def get_animation_clip_asset_by_uuid(self, uuid: str) -> Optional["AnimationClipAsset"]:
         return self._animation_clip_registry.get_asset_by_uuid(uuid)
@@ -529,10 +490,7 @@ class DefaultAssetResourceMixin:
         self._skeleton_registry.register(name, asset, source_path, asset_uuid)
 
     def get_skeleton(self, name: str) -> Optional["TcSkeleton"]:
-        asset = self._skeleton_registry.get_asset(name)
-        if asset is None:
-            return None
-        return self.get_skeleton_by_uuid(asset.uuid)
+        return self._skeleton_registry.get(name)
 
     def list_skeleton_names(self) -> list[str]:
         return self._skeleton_registry.list_names()
@@ -544,15 +502,7 @@ class DefaultAssetResourceMixin:
         return self._skeleton_registry.find_uuid(skeleton)
 
     def get_skeleton_by_uuid(self, uuid: str) -> Optional["TcSkeleton"]:
-        asset = self._skeleton_registry.get_asset_by_uuid(uuid)
-        if asset is None:
-            return None
-        from termin.skeleton import TcSkeleton
-
-        skeleton = TcSkeleton.from_uuid(uuid)
-        if not skeleton.is_valid and asset.ensure_loaded():
-            skeleton = TcSkeleton.from_uuid(uuid)
-        return skeleton if skeleton.is_valid else None
+        return self._skeleton_registry.get_by_uuid(uuid)
 
     def get_skeleton_asset_by_uuid(self, uuid: str) -> Optional["SkeletonAsset"]:
         return self._skeleton_registry.get_asset_by_uuid(uuid)

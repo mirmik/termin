@@ -42,18 +42,19 @@ class DefaultAssetRegistryFactoryMixin:
         from termin.materials import TcMaterial
 
         def data_from_asset(asset):
-            if asset.material is None:
-                asset.ensure_loaded()
-            material = TcMaterial.from_uuid(asset.uuid)
+            cached = asset.cached_data
+            if cached is not None and cached.is_valid:
+                return cached
+            if asset.source_path is not None:
+                material = asset.declare_runtime_material()
+            else:
+                material = TcMaterial.from_uuid(asset.uuid)
             return material if material.is_valid else None
 
         def data_to_asset(data):
             if not isinstance(data, TcMaterial) or not data.is_valid:
                 return None
-            for asset in self._material_registry.iter_assets():
-                if asset.uuid == data.uuid:
-                    return asset
-            return None
+            return self._material_registry.get_asset_by_uuid(data.uuid)
 
         def get_asset_class():
             from termin.default_assets.render.material_asset import MaterialAsset
@@ -102,15 +103,23 @@ class DefaultAssetRegistryFactoryMixin:
         from termin.mesh import TcMesh
 
         def data_from_asset(asset: MeshAsset) -> TcMesh | None:
-            if asset.mesh_data is None:
-                asset.ensure_loaded()
-            return asset.mesh_data
+            mesh = asset.cached_data
+            if mesh is not None and mesh.is_valid:
+                return mesh
+            if asset.source_path is not None or asset.embedded_parent is not None:
+                return asset.declare_runtime_mesh()
+            mesh = TcMesh.from_uuid(asset.uuid)
+            return mesh if mesh.is_valid else None
 
         def data_to_asset(mesh: TcMesh) -> MeshAsset | None:
             if mesh is None or not mesh.is_valid:
                 return None
+            canonical = self._mesh_registry.get_asset_by_uuid(mesh.uuid)
+            if canonical is not None:
+                return canonical
             for asset in self._mesh_registry.iter_assets():
-                if asset.mesh_data is not None and asset.mesh_data.uuid == mesh.uuid:
+                cached = asset.cached_data
+                if cached is not None and cached.uuid == mesh.uuid:
                     return asset
             return None
 
@@ -208,13 +217,15 @@ class DefaultAssetRegistryFactoryMixin:
         """Create AssetRegistry for animation clips."""
         from termin_assets import AssetRegistry
         from termin.animation import TcAnimationClip
+        from termin.animation._animation_native import tc_animation_declare
 
         def data_from_asset(asset):
-            clip = asset.clip
-            if clip is None:
-                asset.ensure_loaded()
             clip = TcAnimationClip.from_uuid(asset.uuid)
-            return clip if clip.is_valid else None
+            if clip.is_valid:
+                return clip
+            if asset.source_path is not None or asset.embedded_parent is not None:
+                return tc_animation_declare(asset.uuid, asset.name)
+            return None
 
         def data_to_asset(data):
             if not isinstance(data, TcAnimationClip) or not data.is_valid:
@@ -239,12 +250,15 @@ class DefaultAssetRegistryFactoryMixin:
         """Create AssetRegistry for skeletons."""
         from termin_assets import AssetRegistry
         from termin.skeleton import TcSkeleton
+        from termin.skeleton._skeleton_native import tc_skeleton_declare
 
         def data_from_asset(asset):
-            if asset.skeleton_data is None:
-                asset.ensure_loaded()
             skeleton = TcSkeleton.from_uuid(asset.uuid)
-            return skeleton if skeleton.is_valid else None
+            if skeleton.is_valid:
+                return skeleton
+            if asset.source_path is not None or asset.embedded_parent is not None:
+                return tc_skeleton_declare(asset.uuid, asset.name)
+            return None
 
         def data_to_asset(data):
             if not isinstance(data, TcSkeleton) or not data.is_valid:

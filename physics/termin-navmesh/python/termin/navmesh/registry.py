@@ -7,6 +7,7 @@ Components register their NavMesh data here. Other components
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import TYPE_CHECKING, Dict, List, Optional
 
 if TYPE_CHECKING:
@@ -31,7 +32,7 @@ class NavMeshRegistry:
     Entity is stored for coordinate transformations (NavMesh is in local coords).
     """
 
-    _instances: Dict[str, "NavMeshRegistry"] = {}
+    _instances: dict[int, tuple["Scene", "NavMeshRegistry"]] = {}
 
     # agent_type -> {source_uuid -> (NavMesh, Entity)}
     _meshes: Dict[str, Dict[str, NavMeshEntry]]
@@ -42,24 +43,41 @@ class NavMeshRegistry:
     def __init__(self) -> None:
         self._meshes = {}
         self._merged_cache = {}
+        self.revision = 0
 
     @classmethod
     def for_scene(cls, scene: "Scene") -> "NavMeshRegistry":
-        """Get registry instance for a scene."""
-        scene_uuid = scene.uuid
-        if scene_uuid not in cls._instances:
-            cls._instances[scene_uuid] = NavMeshRegistry()
-        return cls._instances[scene_uuid]
+        """Get the registry for this live scene instance."""
+        handle = scene.scene_handle()
+        entry = cls._instances.get(handle.index)
+        if entry is not None and entry[0].equal(scene):
+            return entry[1]
+        registry = cls()
+        cls._instances[handle.index] = (scene, registry)
+        return registry
 
     @classmethod
     def clear_instance(cls, scene_uuid: str) -> None:
-        """Remove cached instance for scene."""
-        cls._instances.pop(scene_uuid, None)
+        """Drop registries with the specified authored UUID."""
+        for index, (scene, _) in tuple(cls._instances.items()):
+            if not scene.is_alive() or scene.uuid == scene_uuid:
+                del cls._instances[index]
 
     @classmethod
     def instances(cls) -> tuple[tuple[str, "NavMeshRegistry"], ...]:
         """Return a stable snapshot of active per-scene registries."""
-        return tuple(sorted(cls._instances.items()))
+        for index, (scene, _) in tuple(cls._instances.items()):
+            if not scene.is_alive():
+                del cls._instances[index]
+        counts = Counter(scene.uuid for scene, _ in cls._instances.values())
+        rows = []
+        for scene, registry in cls._instances.values():
+            label = scene.uuid
+            if not label or counts[label] > 1:
+                handle = scene.scene_handle()
+                label = f"{label or scene.name} [{handle.index}, {handle.generation}]"
+            rows.append((label, registry))
+        return tuple(sorted(rows, key=lambda row: row[0]))
 
     def register(self, agent_type: str, navmesh: "NavMesh", entity: "Entity") -> None:
         """
@@ -74,6 +92,7 @@ class NavMeshRegistry:
             self._meshes[agent_type] = {}
         self._meshes[agent_type][entity.uuid] = (navmesh, entity)
         self._merged_cache.pop(agent_type, None)
+        self.revision += 1
 
     def unregister(self, agent_type: str, source_uuid: str) -> None:
         """
@@ -83,11 +102,12 @@ class NavMeshRegistry:
             agent_type: Agent type name.
             source_uuid: UUID of the source entity.
         """
-        if agent_type in self._meshes:
-            self._meshes[agent_type].pop(source_uuid, None)
+        if agent_type in self._meshes and source_uuid in self._meshes[agent_type]:
+            del self._meshes[agent_type][source_uuid]
             if not self._meshes[agent_type]:
                 del self._meshes[agent_type]
             self._merged_cache.pop(agent_type, None)
+            self.revision += 1
 
     def unregister_all(self, source_uuid: str) -> None:
         """
@@ -97,11 +117,7 @@ class NavMeshRegistry:
             source_uuid: UUID of the source entity.
         """
         for agent_type in list(self._meshes.keys()):
-            if source_uuid in self._meshes[agent_type]:
-                del self._meshes[agent_type][source_uuid]
-                self._merged_cache.pop(agent_type, None)
-                if not self._meshes[agent_type]:
-                    del self._meshes[agent_type]
+            self.unregister(agent_type, source_uuid)
 
     def get(self, agent_type: str) -> Optional["NavMesh"]:
         """
@@ -125,13 +141,13 @@ class NavMeshRegistry:
 
         # Single source - return directly
         if len(sources) == 1:
-            return next(iter(sources.values()))
+            return next(iter(sources.values()))[0]
 
         # Multiple sources - return merged (with caching)
         if agent_type in self._merged_cache:
             return self._merged_cache[agent_type]
 
-        merged = self._merge_navmeshes(list(sources.values()))
+        merged = self._merge_navmeshes([mesh for mesh, _entity in sources.values()])
         self._merged_cache[agent_type] = merged
         return merged
 
@@ -178,6 +194,7 @@ class NavMeshRegistry:
         """Clear all registered NavMesh."""
         self._meshes.clear()
         self._merged_cache.clear()
+        self.revision += 1
 
     def _merge_navmeshes(self, meshes: List["NavMesh"]) -> "NavMesh":
         """

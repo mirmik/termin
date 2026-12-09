@@ -217,6 +217,12 @@ tc_animation_handle tc_animation_declare(const char* uuid, const char* name) {
 
     tc_animation_handle existing = tc_animation_find(uuid);
     if (!tc_animation_handle_is_invalid(existing)) {
+        if (name && *name) {
+            const char* interned_name = tc_intern_string(name);
+            tc_animation* animation = tc_animation_get(existing);
+            if (animation)
+                animation->header.name = interned_name;
+        }
         return existing;
     }
 

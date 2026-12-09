@@ -31,7 +31,7 @@ namespace termin {
 
         static void register_type();
 
-        void on_added() override;
+        void on_scene_active() override;
         void on_removed() override;
 
         bool rebuild();

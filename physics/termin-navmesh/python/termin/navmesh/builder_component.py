@@ -32,6 +32,7 @@ from termin.navmesh.settings import NavigationSettingsManager
 from termin.base import log
 
 if TYPE_CHECKING:
+    from termin.navmesh.registry import NavMeshRegistry
     from termin.voxels.grid import VoxelGrid
     from termin.navmesh.types import NavMesh
     from termin.navmesh.polygon_builder import PolygonBuilder
@@ -185,23 +186,44 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
 
         # Generated NavMesh artifact (loaded from ArtifactStore or built)
         self._navmesh: Optional["NavMesh"] = None
-
-        log.warning("NavMeshBuilderComponent: " + str(self))
+        self._navmesh_agent_type = ""
+        self._registration: tuple[NavMeshRegistry, str, str] | None = None
 
     # --- Lifecycle ---
 
-    def on_added(self) -> None:
-        """Called when added. Load generated artifact if available."""
-        super().on_added()
-        self._try_load_artifact()
+    def on_scene_active(self) -> None:
+        if self._navmesh is not None and self._navmesh_agent_type == self.agent_type_name:
+            self._register_navmesh(self._navmesh)
+        else:
+            self._try_load_artifact()
+
+    def on_scene_inactive(self) -> None:
+        self._unregister_navmesh()
 
     def on_removed(self) -> None:
-        """Called when removed. Unregister from NavMeshRegistry."""
+        # An explicit bake can register a result in an inactive scene.
+        self._unregister_navmesh()
+        self._navmesh = None
+
+    def _unregister_navmesh(self) -> None:
+        if self._registration is None:
+            return
+        registry, agent_type, uuid = self._registration
+        entry = registry.get_for_source(agent_type, uuid)
+        if entry is not None and entry[0] is self._navmesh:
+            registry.unregister(agent_type, uuid)
+        self._registration = None
+
+    def _register_navmesh(self, navmesh: "NavMesh") -> None:
+        from termin.navmesh.registry import NavMeshRegistry
+
+        self._unregister_navmesh()
+        self._navmesh = navmesh
+        self._navmesh_agent_type = self.agent_type_name
         if self.scene is not None and self.entity is not None:
-            from termin.navmesh.registry import NavMeshRegistry
             registry = NavMeshRegistry.for_scene(self.scene)
-            registry.unregister_all(self.entity.uuid)
-        super().on_removed()
+            registry.register(self.agent_type_name, navmesh, self.entity)
+            self._registration = (registry, self.agent_type_name, self.entity.uuid)
 
     def _try_load_artifact(self) -> bool:
         """
@@ -215,13 +237,11 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
 
         # Scene must have name or uuid for artifact storage.
 
-        log.warning("NavMeshBuilderComponent::_try_load_artifact " + "ptr:" + str(self) + " scene:" + str(self.scene))
         if not self.scene.name and not self.scene.uuid:
             return False
 
         from termin.artifacts import current_artifact_store
         from termin.navmesh.persistence import NavMeshPersistence
-        from termin.navmesh.registry import NavMeshRegistry
 
         store = current_artifact_store()
         if store is None:
@@ -240,11 +260,7 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
 
         try:
             navmesh = NavMeshPersistence.from_bytes(data)
-            self._navmesh = navmesh
-
-            # Register in NavMeshRegistry
-            registry = NavMeshRegistry.for_scene(self.scene)
-            registry.register(self.agent_type_name, navmesh, self.entity)
+            self._register_navmesh(navmesh)
 
             log.warning(f"NavMeshBuilderComponent: loaded artifact ({navmesh.polygon_count()} polygons)")
             return True
@@ -654,17 +670,9 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
 
         # Set navmesh name
         navmesh.name = name
-        self._navmesh = navmesh
-
         # Save generated artifact
         self._save_artifact(navmesh)
-
-        # Register in NavMeshRegistry
-        if self.scene is not None:
-            from termin.navmesh.registry import NavMeshRegistry
-            registry = NavMeshRegistry.for_scene(self.scene)
-            registry.register(self.agent_type_name, navmesh, self.entity)
-            log.warning(f"NavMeshBuilderComponent: registered in NavMeshRegistry for agent type '{self.agent_type_name}'")
+        self._register_navmesh(navmesh)
 
         return True
 

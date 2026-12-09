@@ -15,14 +15,7 @@ namespace termin {
     namespace {
 
         tc_material_phase* resolve_phase(const tc_render_item& item) {
-            tc_material_phase* phase = nullptr;
-            if (!tc_material_handle_is_invalid(item.material) && item.material_phase_index != SIZE_MAX) {
-                tc_material* material = tc_material_get(item.material);
-                if (material && item.material_phase_index < material->phase_count) {
-                    phase = &material->phases[item.material_phase_index];
-                }
-            }
-            return phase ? phase : item.material_phase;
+            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
         }
 
     } // namespace

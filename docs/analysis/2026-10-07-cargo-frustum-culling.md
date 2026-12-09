@@ -107,4 +107,4 @@ TANGENT в vertex 0 внешнего `character_full_1536.glb`; в его suite 
 Собственный изолированный редактор закрыт штатно (exit 0); пользовательский
 редактор не перезапускался.
 
-Контракт реализации: [frustum-culling.md](../../engine/termin-render/docs/frustum-culling.md).
+Контракт реализации: [frustum-culling.md](https://github.com/mirmik/termin/blob/master/engine/termin-render/docs/frustum-culling.md).

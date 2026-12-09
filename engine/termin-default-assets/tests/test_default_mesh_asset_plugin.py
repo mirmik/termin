@@ -1,6 +1,9 @@
 from pathlib import Path
+from unittest.mock import patch
+from uuid import uuid4
 
 import numpy as np
+import pytest
 
 from termin_assets import (
     AssetContext,
@@ -144,6 +147,125 @@ def test_mesh_native_resource_lazy_loads_by_canonical_uuid(tmp_path: Path) -> No
         assert tc_mesh_ensure_loaded(resource)
         assert tc_mesh_is_loaded(resource)
         assert asset.is_loaded
+    finally:
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
+
+
+@pytest.mark.parametrize("consumer", ["raycast", "renderer", "vertices"])
+def test_scene_mesh_reference_stays_lazy_until_geometry_is_used(tmp_path: Path, consumer: str) -> None:
+    from termin.bootstrap import bootstrap_player
+    from termin.geombase import Ray3, Vec3
+    from termin.mesh.components import MeshComponent
+    from termin.render import RENDER_PHASE_NORMAL
+    from termin.render_components import MeshRenderer
+    from termin.scene import TcScene
+
+    bootstrap_player()
+    uuid = str(uuid4())
+    reference = {"type": "uuid", "kind": "tc_mesh", "uuid": uuid, "name": "scene hint"}
+    data = {
+        "entities": [{
+            "uuid": str(uuid4()),
+            "name": "Model",
+            "components": [
+                {"type": "MeshComponent", "data": {"mesh": reference}},
+                {"type": "MeshRenderer", "data": {}},
+            ],
+        }]
+    }
+    scene = TcScene.create("mesh authoring")
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    try:
+        scene.load_from_data(data)
+        entity = scene.find_entity_by_name("Model")
+        mesh = entity.get_component(MeshComponent).mesh
+        renderer = entity.get_component(MeshRenderer)
+        assert mesh.uuid == uuid
+        assert not tc_mesh_is_loaded(mesh)
+        components = scene.serialize()["entities"][0]["components"]
+        assert next(c["data"]["mesh"] for c in components if c["type"] == "MeshComponent") == reference
+        if consumer == "raycast":
+            ray = Ray3(Vec3(0.25, 0.25, 1.0), Vec3.down())
+            assert mesh.raycast(ray) is None
+            assert not tc_mesh_is_loaded(mesh)
+
+        path = tmp_path / "triangle.obj"
+        manager.register_file(PreLoadResult(
+            resource_type="mesh", path=str(path), content=None, uuid=uuid,
+            spec_data={"uuid": uuid, "axis_x": "x", "axis_y": "y", "axis_z": "z"},
+        ))
+        asset = manager.get_mesh_asset_by_uuid(uuid)
+        assert mesh.name == asset.name
+        assert manager.get_mesh(asset.name).uuid == uuid
+        assert manager.get_mesh_by_uuid(uuid).uuid == uuid
+        assert manager.find_mesh_name(mesh) == asset.name
+        assert manager.find_mesh_uuid(mesh) == uuid
+        assert not asset.is_loaded
+        assert not tc_mesh_is_loaded(mesh)
+
+        path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        with patch.object(asset, "ensure_loaded", wraps=asset.ensure_loaded) as load:
+            if consumer == "raycast":
+                assert mesh.raycast(ray) is not None
+            elif consumer == "renderer":
+                assert renderer.phase_mask & RENDER_PHASE_NORMAL
+            else:
+                assert mesh.vertices.shape == (3, 3)
+            assert tc_mesh_is_loaded(mesh)
+            assert mesh.vertex_count == 3
+            assert mesh.triangle_count == 1
+            assert renderer.phase_mask & RENDER_PHASE_NORMAL
+            load.assert_called_once_with()
+    finally:
+        scene.destroy()
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
+
+
+def test_mesh_asset_registered_after_geometry_retains_resident_payload(tmp_path: Path) -> None:
+    uuid = str(uuid4())
+    mesh3 = Mesh3(
+        vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32),
+        triangles=np.array([[0, 1, 2]], dtype=np.uint32),
+    )
+    mesh = TcMesh.from_mesh3(mesh3, "generator label", uuid)
+    manager = DefaultResourceManager()
+    try:
+        manager.register_file(PreLoadResult(
+            resource_type="mesh", path=str(tmp_path / "triangle.obj"), content=None,
+            uuid=uuid, spec_data={"uuid": uuid},
+        ))
+        asset = manager.get_mesh_asset_by_uuid(uuid)
+        assert asset.is_loaded
+        assert mesh.name == asset.name
+        assert asset.mesh_data.uuid == uuid
+        del mesh
+        assert asset.mesh_data.triangle_count == 1
+        assert manager.get_mesh(asset.name).uuid == uuid
+        unrelated = TcMesh.from_mesh3(mesh3, asset.name, str(uuid4()))
+        assert manager.find_mesh_name(unrelated) is None
+    finally:
+        manager.clear_runtime_state()
+
+
+def test_builtin_registry_generates_only_the_requested_mesh(monkeypatch) -> None:
+    from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
+
+    names = ("Cube", "Sphere", "Plane", "Cylinder")
+    for name in names:
+        monkeypatch.setitem(BUILTIN_UUIDS, name, str(uuid4()))
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    try:
+        assert manager.register_builtin_meshes() == list(names)
+        assert manager.register_builtin_meshes() == []
+        handles = {name: manager.get_mesh(name) for name in names}
+        assert all(not tc_mesh_is_loaded(mesh) for mesh in handles.values())
+        assert handles["Cube"].triangle_count == 12
+        assert manager.get_mesh_by_uuid(BUILTIN_UUIDS["Cube"]).triangle_count == 12
+        assert all(not tc_mesh_is_loaded(handles[name]) for name in names[1:])
     finally:
         set_resource_manager_factory(None)
         manager.clear_runtime_state()

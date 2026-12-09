@@ -33,10 +33,7 @@ class AudioClipAsset(Asset):
 
     @property
     def clip(self) -> TcAudioClip:
-        """Get AudioClip, loading it if needed."""
-        if not self._loaded:
-            self._load()
-        self._loaded = self._clip.is_loaded
+        """Return the canonical handle. Playback and PCM queries decode it on demand."""
         return self._clip
 
     @property
@@ -44,19 +41,17 @@ class AudioClipAsset(Asset):
         """Get the underlying resource."""
         return self.clip
 
+    @property
+    def is_loaded(self) -> bool:
+        return self._clip.is_loaded
+
+    def ensure_loaded(self) -> bool:
+        return self.is_loaded or self._run_load_operation("load")
+
     def _load(self) -> bool:
-        """Load audio data from source_path."""
-        if self._loaded:
-            return True
-
-        if self._source_path is None:
-            return False
-
-        self._clip.set_source_path(str(self._source_path))
-        if not self._clip.load_file():
+        if not self._clip.ensure_loaded():
             log.error(f"[AudioClipAsset] Failed to load: {self._source_path}")
             return False
-        self._loaded = True
         self._bump_version()
 
         log.debug(f"[AudioClipAsset] Loaded: {self._name}")
@@ -66,16 +61,14 @@ class AudioClipAsset(Asset):
         """Unload audio data to free memory."""
         if self._clip.is_loaded and not self._clip.unload():
             log.error(f"[AudioClipAsset] Cannot unload active clip: {self.uuid}")
-            return
-        self._loaded = False
 
     def reload(self) -> bool:
         """Reload audio data from source_path."""
-        self.unload()
-        result = self._load()
-        if result:
-            self._bump_version()
-        return result
+        if not self._clip.load_file():
+            log.error(f"[AudioClipAsset] Failed to reload: {self._source_path}")
+            return False
+        self._bump_version()
+        return True
 
     @classmethod
     def from_file(
@@ -94,8 +87,7 @@ class AudioClipAsset(Asset):
     @Asset.source_path.setter
     def source_path(self, value: Path | str | None) -> None:
         self._source_path = Path(value) if value else None
-        if self._source_path is not None:
-            self._clip.set_source_path(str(self._source_path))
+        self._clip.set_source_path(str(self._source_path) if self._source_path is not None else "")
 
     def _rename(self, value: str) -> None:
         super()._rename(value)

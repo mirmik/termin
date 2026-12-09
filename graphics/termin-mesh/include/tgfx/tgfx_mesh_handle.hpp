@@ -127,6 +127,10 @@ namespace termin {
             return tc_mesh_get(handle);
         }
 
+        tc_mesh* get_loaded() const {
+            return tc_mesh_get_loaded(handle);
+        }
+
         // For backwards compatibility
         tc_mesh* mesh_ptr() const {
             return get();
@@ -153,42 +157,39 @@ namespace termin {
         }
 
         size_t vertex_count() const {
-            tc_mesh* m = get();
-            return m ? m->vertex_count : 0;
+            return tc_mesh_get_vertex_count(handle);
         }
 
         size_t index_count() const {
-            tc_mesh* m = get();
-            return m ? m->index_count : 0;
+            return tc_mesh_get_index_count(handle);
         }
 
         size_t triangle_count() const {
-            tc_mesh* m = get();
-            return m ? m->index_count / 3 : 0;
+            return index_count() / 3;
         }
 
         uint16_t stride() const {
-            tc_mesh* m = get();
+            tc_mesh* m = get_loaded();
             return m ? m->layout.stride : 0;
         }
 
         const tc_vertex_layout* layout() const {
-            tc_mesh* m = get();
+            tc_mesh* m = get_loaded();
             return m ? &m->layout : nullptr;
         }
 
         tc_draw_mode draw_mode() const {
-            tc_mesh* m = get();
+            tc_mesh* m = get_loaded();
             return m ? static_cast<tc_draw_mode>(m->draw_mode) : TC_DRAW_TRIANGLES;
         }
 
         size_t submesh_count() const {
-            tc_mesh* m = get();
+            tc_mesh* m = get_loaded();
             return m ? tc_mesh_get_submesh_count(m) : 0;
         }
 
         const tc_submesh* submesh(size_t index) const {
-            tc_mesh* m = get();
+            tc_mesh* m = get_loaded();
             return m ? tc_mesh_get_submesh(m, index) : nullptr;
         }
 
@@ -200,7 +201,7 @@ namespace termin {
         }
 
         void set_draw_mode(tc_draw_mode mode) {
-            if (tc_mesh* m = get()) {
+            if (tc_mesh* m = get_loaded()) {
                 m->draw_mode = static_cast<uint8_t>(mode);
                 if (m->submesh_count == 1) {
                     m->submeshes[0].draw_mode = static_cast<uint8_t>(mode);
@@ -233,61 +234,30 @@ namespace termin {
         }
 
         void deserialize_from(const tc_value* data, void* = nullptr) {
-            if (tc_mesh* m = tc_mesh_get(handle)) {
-                tc_mesh_release(m);
-            }
-            handle = tc_mesh_handle_invalid();
-
-            if (!data)
-                return;
-
-            if (data->type == TC_VALUE_STRING && data->data.s && data->data.s[0]) {
-                const char* mesh_name = data->data.s;
-                if (strcmp(mesh_name, "(None)") == 0)
-                    return;
-
-                tc_mesh_handle h = tc_mesh_find_by_name(mesh_name);
-                if (!tc_mesh_handle_is_invalid(h)) {
-                    handle = h;
-                    if (tc_mesh* m = tc_mesh_get(handle)) {
-                        tc_mesh_add_ref(m);
-                    }
-                } else {
-                    tc_log_error("[TcMesh] Mesh '%s' not found", mesh_name);
-                }
-                return;
-            }
-
-            if (data->type != TC_VALUE_DICT)
-                return;
-
-            tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
-            if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s) {
-                tc_mesh_handle h = tc_mesh_find(uuid_val->data.s);
-                if (!tc_mesh_handle_is_invalid(h)) {
-                    handle = h;
-                    if (tc_mesh* m = tc_mesh_get(handle)) {
-                        tc_mesh_add_ref(m);
-                    }
-                    ensure_loaded();
+            const char* mesh_name = nullptr;
+            if (data && data->type == TC_VALUE_STRING) {
+                mesh_name = data->data.s;
+            } else if (data && data->type == TC_VALUE_DICT) {
+                const tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
+                if (name_val && name_val->type == TC_VALUE_STRING)
+                    mesh_name = name_val->data.s;
+                const tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
+                if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s && uuid_val->data.s[0]) {
+                    tc_mesh_handle h = tc_mesh_find(uuid_val->data.s);
+                    if (tc_mesh_handle_is_invalid(h))
+                        h = tc_mesh_declare(uuid_val->data.s, mesh_name);
+                    *this = TcMesh(h);
                     return;
                 }
             }
 
-            tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
-            if (name_val && name_val->type == TC_VALUE_STRING && name_val->data.s) {
-                const char* mesh_name = name_val->data.s;
-                tc_mesh_handle h = tc_mesh_find_by_name(mesh_name);
-                if (!tc_mesh_handle_is_invalid(h)) {
-                    handle = h;
-                    if (tc_mesh* m = tc_mesh_get(handle)) {
-                        tc_mesh_add_ref(m);
-                    }
-                    ensure_loaded();
-                } else {
+            tc_mesh_handle h = tc_mesh_handle_invalid();
+            if (mesh_name && mesh_name[0] && strcmp(mesh_name, "(None)") != 0) {
+                h = tc_mesh_find_by_name(mesh_name);
+                if (tc_mesh_handle_is_invalid(h))
                     tc_log_error("[TcMesh] Mesh '%s' not found", mesh_name);
-                }
             }
+            *this = TcMesh(h);
         }
 
         // Populate existing TcMesh with data from Mesh3

@@ -16,6 +16,8 @@ struct tc_event_bus {
     size_t count;
     size_t capacity;
     uint64_t next_id;
+    size_t dispatch_depth;
+    bool destroy_requested;
 };
 
 tc_event_bus* tc_event_bus_create(void) {
@@ -29,6 +31,10 @@ tc_event_bus* tc_event_bus_create(void) {
 void tc_event_bus_destroy(tc_event_bus* bus) {
     if (!bus)
         return;
+    if (bus->dispatch_depth) {
+        bus->destroy_requested = true;
+        return;
+    }
     free(bus->records);
     free(bus);
 }
@@ -88,15 +94,18 @@ bool tc_event_bus_unsubscribe(tc_event_bus* bus, tc_event_subscription subscript
 }
 
 void tc_event_bus_publish(tc_event_bus* bus, const tc_event* event) {
-    if (!bus || !event || !event->type)
+    if (!bus || bus->destroy_requested || !event || !event->type)
         return;
 
     tc_event_type type = tc_intern_string(event->type);
-    for (size_t i = 0; i < bus->count; ++i) {
+    ++bus->dispatch_depth;
+    for (size_t i = 0; i < bus->count && !bus->destroy_requested; ++i) {
         tc_event_subscription_record* record = &bus->records[i];
         if (!record->active || !record->handler || record->type != type) {
             continue;
         }
         record->handler(event, record->user_data);
     }
+    if (--bus->dispatch_depth == 0 && bus->destroy_requested)
+        tc_event_bus_destroy(bus);
 }

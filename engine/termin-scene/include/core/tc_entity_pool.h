@@ -204,6 +204,8 @@ TC_POOL_API void tc_entity_pool_get_world_affine(const tc_entity_pool* pool, tc_
 
 // World matrix (col-major 4x4)
 TC_POOL_API void tc_entity_pool_get_world_matrix(const tc_entity_pool* pool, tc_entity_id id, double* m16);
+// Changes when the local transform or any ancestor transform/hierarchy changes.
+TC_POOL_API uint32_t tc_entity_pool_world_transform_revision(const tc_entity_pool* pool, tc_entity_id id);
 
 // Mark transform dirty (will be recalculated)
 TC_POOL_API void tc_entity_pool_mark_dirty(tc_entity_pool* pool, tc_entity_id id);

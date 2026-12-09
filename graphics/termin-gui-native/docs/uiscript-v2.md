@@ -188,13 +188,14 @@ and overrides exactly.
 
 ## UI document assets
 
-`UiDocumentAsset` is the durable native asset wrapper around a validated
-description. Assets are registered by UUID and referenced through
-generation-checked `UiDocumentAssetHandle` values. The asset payload is
-immutable: a source reload parses and validates a complete replacement before
-atomically replacing the registry entry and incrementing its revision. Live
-widget trees are independent instances and are replaced separately with
-`reload_instance`.
+`UiDocumentAsset` uses generation-checked handles. A scene can declare a UUID
+before the project index supplies its name and source path. These references
+have revision zero. Reading their metadata or serializing the scene leaves the
+source file unopened. The first request for a compiled recipe or a widget
+instance asks the process resource loader for the UUID. A successful parse
+publishes revision one. Later source reloads validate a complete replacement
+before publishing it and incrementing the revision. Live widget trees are
+independent instances and can be replaced with `reload_instance`.
 
 Runtime packages store the normalized native recipe as
 `ui/<uuid>.ui-document.json` and list it as a `ui_document` resource. The

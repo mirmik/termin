@@ -237,7 +237,7 @@ namespace termin {
                 out_detail = "foliage item has no stable prototype mesh handle";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
-            const tc_mesh* prototype_mesh = tc_mesh_get(prototype_mesh_handle);
+            const tc_mesh* prototype_mesh = tc_mesh_get_loaded(prototype_mesh_handle);
             if (!prototype_mesh) {
                 out_detail = "foliage prototype mesh handle is stale or invalid";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
@@ -406,8 +406,9 @@ namespace termin {
 
     std::optional<std::array<float, 6>> FoliageLayerComponent::compute_world_bounds() const {
         TcFoliageData foliage = TcFoliageData::from_uuid(foliage_uuid);
-        tc_mesh* mesh = prototype_mesh.get();
-        if (!mesh || !foliage.ensure_loaded() || foliage.instance_count() == 0) return std::nullopt;
+        if (!foliage.ensure_loaded() || foliage.instance_count() == 0) return std::nullopt;
+        tc_mesh* mesh = prototype_mesh.get_loaded();
+        if (!mesh) return std::nullopt;
         float radius = 0.0f;
         for (size_t i = 0; i < mesh->vertex_count; ++i) {
             tc_vec3f p{};
@@ -446,7 +447,7 @@ namespace termin {
                 mask |= mat->phases[i].phase;
             }
         }
-        tc_mesh* mesh = prototype_mesh.get();
+        tc_mesh* mesh = prototype_mesh.get_loaded();
         if (mesh && tc_vertex_layout_find(&mesh->layout, "position")) {
             mask |= TC_PHASE_DEPTH | TC_PHASE_ID;
             if (tc_vertex_layout_find(&mesh->layout, "normal")) {
@@ -467,7 +468,7 @@ namespace termin {
             return true;
         }
 
-        tc_mesh* mesh = prototype_mesh.get();
+        tc_mesh* mesh = prototype_mesh.get_loaded();
         if (!mesh) {
             tc::Log::error("[FoliageLayerComponent] cannot emit foliage RenderItem: prototype mesh is missing");
             return false;
@@ -578,12 +579,6 @@ namespace termin {
             tc::Log::error("[FoliageLayerComponent] cannot draw foliage: prototype mesh payload has no stable handle");
             return false;
         }
-        tc_mesh* mesh = tc_mesh_get(mesh_handle);
-        if (!mesh) {
-            tc::Log::error("[FoliageLayerComponent] cannot draw foliage: prototype mesh handle is stale or invalid");
-            return false;
-        }
-
         tc_material_phase* phase = request.material_phase ? request.material_phase : item.material_phase;
         if (!phase) {
             tc::Log::error("[FoliageLayerComponent] cannot draw foliage: material phase is missing");
@@ -610,7 +605,8 @@ namespace termin {
             return false;
         }
 
-        if (!mesh->indices || mesh->index_count == 0) {
+        tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
+        if (!mesh || !mesh->indices || mesh->index_count == 0) {
             tc::Log::error("[FoliageLayerComponent] prototype mesh must be indexed for instanced foliage draw");
             return false;
         }

@@ -38,17 +38,7 @@ namespace termin {
             tc::KindRegistry::instance().register_type(navmesh_type, "navmesh_handle");
             tc::KindRegistry::instance().register_python(
                 "navmesh_handle",
-                nb::cpp_function([](nb::object obj) -> nb::object {
-                    TcNavMesh navmesh = nb::cast<TcNavMesh>(obj);
-                    nb::dict result;
-                    if (navmesh.is_valid()) {
-                        result["uuid"] = std::string(navmesh.uuid());
-                        result["name"] = std::string(navmesh.name());
-                        result["type"] = "uuid";
-                    }
-                    return result;
-                }),
-                nb::cpp_function([navmesh_type](nb::dict data) { return navmesh_type.attr("deserialize")(data); }));
+                navmesh_type.attr("serialize"), navmesh_type.attr("deserialize"));
 
             registered = true;
         }
@@ -177,14 +167,14 @@ namespace termin {
                  })
             .def_static(
                 "deserialize",
-                [](const nb::dict& data) {
-                    if (data.contains("uuid")) {
-                        return TcNavMesh::from_uuid(nb::cast<std::string>(data["uuid"]));
-                    }
-                    if (data.contains("name")) {
-                        return TcNavMesh::from_name(nb::cast<std::string>(data["name"]));
-                    }
-                    return TcNavMesh();
+                [](nb::object data) {
+                    if (nb::isinstance<nb::str>(data))
+                        return TcNavMesh::declare(nb::cast<std::string>(data));
+                    tc_value value = tc::nb_to_tc_value(data);
+                    TcNavMesh navmesh;
+                    navmesh.deserialize_from(&value);
+                    tc_value_free(&value);
+                    return navmesh;
                 },
                 nb::arg("data"));
 

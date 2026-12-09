@@ -130,7 +130,7 @@ WASD управляют тягой, пробел цепляет и отпуск�
 прикладывает тягу, сопротивление воды и силы натяжения троса на фиксированном
 шаге сцены, отсчитывает время и определяет доставку. Он слинкован с веб-движком
 в отдельный модуль `termin_web_salvage.wasm`. Страница передаёт ввод и читает
-состояние для приборов. [Код игровой механики](../platform/termin-web-core/examples/salvage/web_salvage.cpp).
+состояние для приборов. [Код игровой механики](https://github.com/mirmik/termin/blob/master/platform/termin-web-core/examples/salvage/web_salvage.cpp).
 
 Проверка `task test:web:salvage` открывает отдельную копию HTML без сети и
 проходит миссию в Chromium на WebGPU и WebGL2.
@@ -144,12 +144,12 @@ WASD управляют тягой, пробел цепляет и отпуск�
 Сцену отрисовывает Termin Web. Страница переключает источники света
 через `host.setLightEnabled`, а при нажатии определяет лампу в 3D-сцене
 через `host.pickEntity`. Правила игры и управление находятся
-в [bathyscaphe-scene.html](../platform/termin-web-core/web/bathyscaphe-scene.html).
+в [bathyscaphe-scene.html](https://github.com/mirmik/termin/blob/master/platform/termin-web-core/web/bathyscaphe-scene.html).
 
 ### Покадровая анимация спрайтов
 
 Из исходного проекта с установленным SDK и собранным веб-плеером можно
-сразу получить один HTML. Например, для [сцены со слизнем](../test-projects/sprite-flipbook/README.md)
+сразу получить один HTML. Например, для [сцены со слизнем](https://github.com/mirmik/termin/blob/master/test-projects/sprite-flipbook/README.md)
 выполните из корня репозитория
 
 ```bash
@@ -166,7 +166,7 @@ task package:web:project -- --project test-projects/sprite-flipbook --entry-scen
 После `task build:web` откройте `build/web-core/bin/Termin-UiScene.html` с диска.
 Щёлкните по флажку «Отметить сцену» или коснитесь его, чтобы поставить или снять галочку.
 Флажок и подпись рисует движок внутри canvas. Их описание лежит в
-[`hud.ui-document.json`](../platform/termin-web-core/examples/ui-scene/hud.ui-document.json).
+[`hud.ui-document.json`](https://github.com/mirmik/termin/blob/master/platform/termin-web-core/examples/ui-scene/hud.ui-document.json).
 
 Для своей панели укажите UI-документ в поле `ui_layout` компонента `UIComponent`.
 Экспортёр помещает скомпилированный ресурс `ui_document` в пакет. В стандартном

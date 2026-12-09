@@ -67,7 +67,9 @@ class MaterialRuntimePlugin:
                 uuid=context.uuid,
             )
 
-        asset.load_from_content(result.content)
+        asset.declare_runtime_material()
+        if not asset.is_loaded:
+            asset.stage_source(result.content)
         rm.register_material_asset(name, asset, source_path=result.path)
 
     def reload(self, context: "AssetContext", result: "PreLoadResult") -> None:
@@ -76,13 +78,13 @@ class MaterialRuntimePlugin:
         if asset is None:
             return
 
-        if not asset.is_loaded:
-            return
-
         if not asset.should_reload_from_file():
             return
 
-        asset.reload()
+        if asset.is_loaded:
+            asset.reload()
+        else:
+            asset.stage_source(result.content)
 
     def unregister(self, context: "AssetContext", result: "PreLoadResult") -> None:
         context.resource_manager.unregister_runtime_asset_by_uuid(self.type_id, context.uuid)

@@ -142,6 +142,23 @@ def test_tc_resource_rename_and_unregister_need_no_parallel_state() -> None:
     assert manager.get_material_by_uuid(material.uuid).uuid != material.uuid
 
 
+def test_rig_and_animation_lookup_only_needs_catalog_metadata(tmp_path) -> None:
+    from termin.animation._animation_native import tc_animation_is_loaded
+
+    manager = DefaultResourceManager()
+    animation = manager.get_or_create_animation_clip_asset(
+        "Walk", source_path=str(tmp_path / "pending.tanim"), uuid="pending-catalog-walk",
+    )
+    skeleton = manager.get_or_create_skeleton_asset(
+        "Bones", source_path=str(tmp_path / "pending.glb"), uuid="pending-catalog-rig",
+    )
+    clip = manager.get_animation_clip("Walk")
+    rig = manager.get_skeleton("Bones")
+    assert manager.get_animation_clip_by_uuid(animation.uuid).uuid == clip.uuid == animation.uuid
+    assert manager.get_skeleton_by_uuid(skeleton.uuid).uuid == rig.uuid == skeleton.uuid
+    assert not tc_animation_is_loaded(clip) and not rig.is_loaded
+
+
 def test_tc_resource_registration_rejects_split_asset_and_handle_uuids() -> None:
     from termin.animation import TcAnimationClip
     from termin.skeleton import TcSkeleton

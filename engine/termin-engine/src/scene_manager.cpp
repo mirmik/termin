@@ -9,6 +9,7 @@ extern "C" {
 #include "core/tc_scene_extension.h"
 #include "tc_profiler.h"
 #include <tcbase/tc_log.h>
+#include <tcbase/tc_uuid.h>
 }
 
 namespace termin {
@@ -415,28 +416,32 @@ namespace termin {
         return buffer.str();
     }
 
-    void SceneManager::write_json_file(const std::string& path, const std::string& json) {
+    bool SceneManager::write_json_file(const std::string& path, const std::string& json) {
         const std::filesystem::path filepath(path);
-        const std::filesystem::path temp_path = filepath.parent_path() / (filepath.filename().string() + ".tmp");
+        char save_id[TC_UUID_SIZE];
+        tc_generate_uuid(save_id);
+        const auto temp_path = filepath.parent_path() / (std::string(".termin-scene-") + save_id + ".tmp");
         std::ofstream file(temp_path);
         if (!file.is_open()) {
             tc_log(TC_LOG_ERROR, "[SceneManager] write_json_file: failed to create temp file for '%s'", path.c_str());
-            return;
+            return false;
         }
         file << json;
         file.close();
-        if (!file) {
-            tc_log(TC_LOG_ERROR, "[SceneManager] write_json_file: failed to write to '%s'", temp_path.string().c_str());
-            std::filesystem::remove(temp_path);
-            return;
-        }
         std::error_code ec;
-        std::filesystem::rename(temp_path, filepath, ec);
-        if (ec) {
+        if (file) {
+            std::filesystem::rename(temp_path, filepath, ec);
+            if (!ec)
+                return true;
             tc_log(TC_LOG_ERROR, "[SceneManager] write_json_file: failed to rename temp file to '%s': %s",
                    path.c_str(), ec.message().c_str());
-            std::filesystem::remove(temp_path);
+        } else {
+            tc_log(TC_LOG_ERROR, "[SceneManager] write_json_file: failed to write to '%s'", temp_path.string().c_str());
         }
+        std::filesystem::remove(temp_path, ec);
+        if (ec)
+            tc_log_error("[SceneManager] failed to remove '%s': %s", temp_path.string().c_str(), ec.message().c_str());
+        return false;
     }
 
     void SceneManager::set_on_after_render(AfterRenderCallback callback) { _on_after_render = std::move(callback); }

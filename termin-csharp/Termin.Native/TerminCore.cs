@@ -161,6 +161,20 @@ public static class TerminCore
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool SceneAlive(TcSceneHandle scene);
 
+    [DllImport(SCENE_DLL, EntryPoint = "tc_scene_get_mode")]
+    public static extern SceneMode SceneGetMode(TcSceneHandle scene);
+
+    [DllImport(SCENE_DLL, EntryPoint = "tc_scene_set_mode")]
+    public static extern void SceneSetMode(TcSceneHandle scene, SceneMode mode);
+
+    [DllImport(SCENE_DLL, EntryPoint = "tc_scene_is_active")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SceneIsActive(TcSceneHandle scene);
+
+    [DllImport(SCENE_DLL, EntryPoint = "tc_scene_is_playing")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool SceneIsPlaying(TcSceneHandle scene);
+
     [DllImport(SCENE_DLL, EntryPoint = "tc_scene_update")]
     public static extern void SceneUpdate(TcSceneHandle scene, double dt);
 
@@ -1144,6 +1158,12 @@ public static class TerminCore
     /// </summary>
     [DllImport(COLLISION_DLL, EntryPoint = "tc_collision_world_get_scene")]
     public static extern IntPtr CollisionWorldGetScene(TcSceneHandle scene);
+
+    /// <summary>
+    /// Obtain the scene-owned collision world, creating it on first use.
+    /// </summary>
+    [DllImport(COLLISION_DLL, EntryPoint = "tc_collision_world_ensure_scene")]
+    public static extern IntPtr CollisionWorldEnsureScene(TcSceneHandle scene);
 
     // ========================================================================
     // C# Component Lifecycle (in termin.dll)

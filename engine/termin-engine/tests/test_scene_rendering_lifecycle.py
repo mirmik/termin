@@ -66,6 +66,52 @@ def test_scene_local_render_request_is_consumed_by_scene_manager_tick():
     assert not manager.tick(0.0)
 
 
+def test_file_load_defers_editor_start_until_authoring_activation(tmp_path):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+    from termin.scene import PythonComponent, SceneMode, publish_python_component
+
+    calls = []
+
+    class EditorLoadProbe(PythonComponent):
+        def on_editor_start(self):
+            calls.append(self.scene.get_mode())
+
+    publish_python_component(EditorLoadProbe, owner="scene-file-test")
+    manager = SceneManager()
+    try:
+        source_key = SceneKey("source", SceneRole.AUTHORING)
+        source = manager.create_scene(source_key)
+        source.create_entity("item").add_component(EditorLoadProbe())
+        path = str(tmp_path / "example.scene")
+        assert manager.save_scene(source_key, path)
+        for role in (SceneRole.RUNTIME, SceneRole.AUTHORING):
+            scene = manager.load_scene(SceneKey("copy", role), path)
+            assert scene.find_entity_by_name("item").get_component(EditorLoadProbe) is not None
+            assert not scene.is_active and calls == []
+            scene.set_mode(SceneMode.STOP)
+            scene.set_mode(SceneMode.INACTIVE)
+            scene.set_mode(SceneMode.STOP)
+            assert calls == ([SceneMode.STOP] if role == SceneRole.AUTHORING else [])
+    finally:
+        manager.close_all_scenes()
+
+
+def test_saving_inactive_scene_reports_write_errors_and_keeps_last_path(tmp_path):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    manager = SceneManager()
+    key = SceneKey("generated", SceneRole.AUTHORING)
+    scene = manager.create_scene(key)
+    try:
+        path = str(tmp_path / "Generated.scene")
+        assert manager.save_scene(key, path)
+        assert not manager.save_scene(key, str(tmp_path / "missing" / "Generated.scene"))
+        assert manager.get_scene_path(key) == path
+        assert not scene.is_active
+    finally:
+        manager.close_all_scenes()
+
+
 def test_scene_local_invalidation_preserves_host_wide_and_play_rendering():
     from termin.engine import SceneManager, scene as engine_scene
 

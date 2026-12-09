@@ -18,6 +18,7 @@ struct tc_mesh;
 #include <termin/geom/mat44.hpp>
 #include <tgfx/resources/tc_material.h>
 #include <tgfx/resources/tc_material_registry.h>
+#include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx/tgfx_shader_handle.hpp>
 
 #include <termin/render/render_context.hpp>
@@ -79,15 +80,10 @@ namespace termin {
         tc_render_item item{};
         tc_material_handle material = tc_material_handle_invalid();
         size_t phase_index = SIZE_MAX;
+        TcMaterial material_owner;
 
         tc_material_phase* resolve_phase() const {
-            if (!tc_material_handle_is_invalid(material) && phase_index != SIZE_MAX) {
-                tc_material* mat = tc_material_get(material);
-                if (mat && phase_index < mat->phase_count) {
-                    return &mat->phases[phase_index];
-                }
-            }
-            return phase;
+            return tc_material_resolve_phase(material, phase_index, phase);
         }
     };
 

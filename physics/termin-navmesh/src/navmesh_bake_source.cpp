@@ -62,7 +62,7 @@ namespace termin {
                                     Entity source,
                                     const std::string& debug_name,
                                     NavMeshBakeInput& input) {
-            tc_mesh* m = mesh.get();
+            tc_mesh* m = mesh.get_loaded();
             if (!m || !m->vertices || m->vertex_count == 0) {
                 tc_log_error("[NavMesh] source '%s' has no mesh vertices", debug_name.c_str());
                 return false;

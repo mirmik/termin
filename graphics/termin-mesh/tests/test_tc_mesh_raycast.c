@@ -319,6 +319,10 @@ static bool mesh_test_loader(const char* uuid, void* user_data) {
         GUARD_C_CHECK(tc_mesh_is_valid(extra));
     }
     state->moved = old_address != (uintptr_t)tc_mesh_get(state->target);
+    if (state->mode == LOAD_GROW && state->calls == 1) {
+        // A loader may inspect its target after creating other resources.
+        GUARD_C_CHECK(tc_mesh_get_loaded(state->target) == NULL);
+    }
     // Read the loader argument after relocation, not just at callback entry.
     state->uuid_survived = strcmp(uuid, "mesh-loader-target") == 0;
     if (state->mode == LOAD_FAIL)

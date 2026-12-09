@@ -651,43 +651,47 @@ tc_entity_id tc_entity_pool_alloc(tc_entity_pool* pool, const char* name) {
     return tc_entity_pool_alloc_with_uuid(pool, name, NULL);
 }
 
+static bool entity_survived_callback(tc_entity_pool* pool, tc_entity_handle owner) {
+    return (!tc_entity_pool_handle_valid(owner.pool) || tc_entity_pool_registry_get(owner.pool) == pool) &&
+           tc_entity_pool_alive(pool, owner.id);
+}
+
+// The caller takes the entity-owned reference out of its array first. A hook
+// can then remove another component, the entity itself, or its entire scene.
+static void detach_entity_component(tc_scene_handle scene, tc_component* c) {
+    c->_removing_from_entity = true;
+    if (tc_scene_handle_valid(scene))
+        tc_scene_unregister_component(scene, c);
+    else
+        tc_component_on_removed(c);
+    tc_component_on_removed_from_entity(c);
+    c->owner = TC_ENTITY_HANDLE_INVALID;
+    c->_removing_from_entity = false;
+}
+
 void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
     if (!pool || !tc_entity_pool_alive(pool, id))
         return;
 
     uint32_t idx = id.index;
     tc_scene_handle scene = tc_entity_pool_get_scene(pool);
+    const tc_entity_handle owner = tc_entity_handle_make(tc_entity_pool_registry_find(pool), id);
     tc_entity_id old_parent_id = pool->parent_ids[idx];
 
     // Remove all components properly
     ComponentArray* comps = &pool->components[idx];
     while (comps->count > 0) {
         tc_component* c = comps->items[0];
+        component_array_remove(comps, c);
         if (!c) {
             tc_log(TC_LOG_ERROR, "[tc_entity_pool_free] NULL component in entity idx=%u", idx);
-            component_array_remove(comps, c);
             continue;
         }
-
-        // Unregistering from a live scene delivers on_removed and removes the
-        // component from all scene indices. Standalone pools have no scene to
-        // perform that notification, so deliver it directly there.
-        if (tc_scene_handle_valid(scene)) {
-            tc_scene_unregister_component(scene, c);
-        } else {
-            tc_component_on_removed(c);
-        }
-
-        // Notify component it's being removed from entity
-        tc_component_on_removed_from_entity(c);
-
-        // The component may outlive the entity through a Python reference.
-        // Do not leave that external reference pointing at a dead entity.
-        c->owner = TC_ENTITY_HANDLE_INVALID;
-
-        // Remove from array and release component
-        component_array_remove(comps, c);
+        detach_entity_component(scene, c);
         tc_component_release(c);
+        if (!entity_survived_callback(pool, owner))
+            return;
+        comps = &pool->components[idx];
     }
     // Free components array itself
     free(comps->items);
@@ -1101,6 +1105,14 @@ static void spread_changes_to_proximal(tc_entity_pool* pool, uint32_t idx) {
     }
 }
 
+uint32_t tc_entity_pool_world_transform_revision(const tc_entity_pool* pool, tc_entity_id id) {
+    if (!tc_entity_pool_alive(pool, id)) {
+        WARN_DEAD_ENTITY("world_transform_revision", id);
+        return 0;
+    }
+    return pool->version_for_walking_to_proximal[id.index];
+}
+
 void tc_entity_pool_mark_dirty(tc_entity_pool* pool, tc_entity_id id) {
     if (!tc_entity_pool_alive(pool, id))
         return;
@@ -1493,6 +1505,7 @@ static void tc_entity_pool_add_component_raw(tc_entity_pool* pool, tc_entity_id 
     // Set owner entity handle
     tc_entity_pool_handle pool_h = tc_entity_pool_registry_find(pool);
     c->owner = tc_entity_handle_make(pool_h, id);
+    c->_removing_from_entity = false;
 
     // Retain component unless factory already did it
     if (!c->factory_retained) {
@@ -1503,18 +1516,13 @@ static void tc_entity_pool_add_component_raw(tc_entity_pool* pool, tc_entity_id 
 
     component_array_push(&pool->components[id.index], c);
 
-    // Register with scene if pool belongs to one
-    tc_scene_handle scene = tc_entity_pool_get_scene(pool);
-    if (tc_scene_handle_valid(scene)) {
-        tc_scene_register_component(scene, c);
-    }
-
-    // Notify component it was added to entity
-    tc_component_on_added_to_entity(c);
-    tc_component_on_added(c);
+    const char* type_name = tc_component_type_name(c);
+    if (!tc_scene_attach_entity_component(pool->scene, c) ||
+        !entity_survived_callback(pool, tc_entity_handle_make(pool_h, id)))
+        return;
 
     publish_structure_changed(
-        pool, TC_SCENE_STRUCTURE_COMPONENT_ADDED, id, pool->parent_ids[id.index], tc_component_type_name(c));
+        pool, TC_SCENE_STRUCTURE_COMPONENT_ADDED, id, pool->parent_ids[id.index], type_name);
 }
 
 static bool tc_entity_pool_add_component_with_requirements(
@@ -1598,6 +1606,11 @@ bool tc_entity_pool_add_component_checked(tc_entity_pool* pool, tc_entity_id id,
         return false;
     }
 
+    if (tc_entity_id_valid(c->owner.id)) {
+        tc_log_error("[tc_entity_pool_add_component] component '%s' already has an owner", tc_component_type_name(c));
+        return false;
+    }
+
     StringArray resolving_stack = {0};
     bool added = tc_entity_pool_add_component_with_requirements(pool, id, c, &resolving_stack, false);
     free(resolving_stack.items);
@@ -1613,30 +1626,18 @@ void tc_entity_pool_add_component(tc_entity_pool* pool, tc_entity_id id, tc_comp
 }
 
 void tc_entity_pool_remove_component(tc_entity_pool* pool, tc_entity_id id, tc_component* c) {
-    if (!tc_entity_pool_alive(pool, id) || !c)
+    if (!tc_entity_pool_alive(pool, id) || !c || c->_removing_from_entity)
+        return;
+    const tc_entity_handle owner = tc_entity_handle_make(tc_entity_pool_registry_find(pool), id);
+    if (!tc_entity_handle_eq(c->owner, owner))
         return;
 
     const char* component_type = tc_component_type_name(c);
-
-    // Unregistering from a live scene delivers on_removed and updates its
-    // schedulers. Standalone pools still need the lifecycle notification.
-    if (tc_scene_handle_valid(pool->scene)) {
-        tc_scene_unregister_component(pool->scene, c);
-    } else {
-        tc_component_on_removed(c);
-    }
-
-    // Notify component it's being removed from entity
-    tc_component_on_removed_from_entity(c);
-
-    // Clear owner entity handle
-    c->owner = TC_ENTITY_HANDLE_INVALID;
-
-    // Remove from entity's component array
     component_array_remove(&pool->components[id.index], c);
-
-    publish_structure_changed(
-        pool, TC_SCENE_STRUCTURE_COMPONENT_REMOVED, id, pool->parent_ids[id.index], component_type);
+    detach_entity_component(pool->scene, c);
+    if (entity_survived_callback(pool, owner))
+        publish_structure_changed(
+            pool, TC_SCENE_STRUCTURE_COMPONENT_REMOVED, id, pool->parent_ids[id.index], component_type);
 
     // Release component - may delete if ref_count reaches 0
     // Works for both Python (Py_DECREF) and C++ (--ref_count, delete if 0)
@@ -1651,8 +1652,8 @@ bool tc_entity_pool_replace_component_at_checked(
 
     ComponentArray* components = &pool->components[id.index];
     const tc_entity_handle owner = tc_entity_handle_make(tc_entity_pool_registry_find(pool), id);
-    if (index >= components->count || components->items[index] != expected ||
-        !tc_entity_handle_eq(expected->owner, owner) || tc_entity_handle_valid(replacement->owner)) {
+    if (index >= components->count || components->items[index] != expected || expected->_removing_from_entity ||
+        !tc_entity_handle_eq(expected->owner, owner) || tc_entity_id_valid(replacement->owner.id)) {
         return false;
     }
 
@@ -1663,31 +1664,36 @@ bool tc_entity_pool_replace_component_at_checked(
     const char* replacement_type = tc_component_type_name(replacement);
     const tc_scene_handle scene = tc_entity_pool_get_scene(pool);
 
-    if (tc_scene_handle_valid(scene)) {
-        tc_scene_unregister_component(scene, expected);
-    } else {
-        tc_component_on_removed(expected);
+    component_array_remove(components, expected);
+    detach_entity_component(scene, expected);
+    if (!entity_survived_callback(pool, owner) || tc_entity_id_valid(replacement->owner.id)) {
+        tc_component_release(expected);
+        return false;
     }
-    tc_component_on_removed_from_entity(expected);
-    expected->owner = TC_ENTITY_HANDLE_INVALID;
 
     replacement->owner = owner;
     if (!replacement->factory_retained) {
         tc_component_retain(replacement);
     }
     replacement->factory_retained = false;
-    components->items[index] = replacement;
-
-    if (tc_scene_handle_valid(scene)) {
-        tc_scene_register_component(scene, replacement);
+    components = &pool->components[id.index];
+    if (index > components->count)
+        index = components->count;
+    component_array_push(components, replacement);
+    const size_t following = components->count - index - 1;
+    if (following) {
+        memmove(&components->items[index + 1], &components->items[index], following * sizeof(tc_component*));
+        components->items[index] = replacement;
     }
-    tc_component_on_added_to_entity(replacement);
-    tc_component_on_added(replacement);
 
-    publish_structure_changed(
-        pool, TC_SCENE_STRUCTURE_COMPONENT_REMOVED, id, pool->parent_ids[id.index], expected_type);
-    publish_structure_changed(
-        pool, TC_SCENE_STRUCTURE_COMPONENT_ADDED, id, pool->parent_ids[id.index], replacement_type);
+    const bool attached = tc_scene_attach_entity_component(scene, replacement);
+    if (entity_survived_callback(pool, owner)) {
+        publish_structure_changed(
+            pool, TC_SCENE_STRUCTURE_COMPONENT_REMOVED, id, pool->parent_ids[id.index], expected_type);
+        if (attached && entity_survived_callback(pool, owner))
+            publish_structure_changed(
+                pool, TC_SCENE_STRUCTURE_COMPONENT_ADDED, id, pool->parent_ids[id.index], replacement_type);
+    }
 
     tc_component_release(expected);
     return true;
@@ -1785,38 +1791,51 @@ tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_i
 
     // Move components (transfer ownership, don't copy)
     // Components keep their wrapper references
-    tc_entity_pool_handle dst_pool_h = tc_entity_pool_registry_find(dst_pool);
+    const tc_entity_handle src_owner = tc_entity_handle_make(tc_entity_pool_registry_find(src_pool), src_id);
+    const tc_entity_handle dst_owner = tc_entity_handle_make(tc_entity_pool_registry_find(dst_pool), dst_id);
     tc_scene_handle src_scene = tc_entity_pool_get_scene(src_pool);
     tc_scene_handle dst_scene = tc_entity_pool_get_scene(dst_pool);
 
-    ComponentArray* src_comps = &src_pool->components[src_idx];
-    for (size_t i = 0; i < src_comps->count; i++) {
-        tc_component* c = src_comps->items[i];
-
-        // Unregister from source scene (if any)
-        if (tc_scene_handle_valid(src_scene)) {
+    while (src_pool->components[src_idx].count > 0) {
+        ComponentArray* src_comps = &src_pool->components[src_idx];
+        tc_component* c = src_comps->items[0];
+        component_array_remove(src_comps, c);
+        c->_removing_from_entity = true;
+        if (tc_scene_handle_valid(src_scene))
             tc_scene_unregister_component(src_scene, c);
+        c->_removing_from_entity = false;
+        if (!entity_survived_callback(dst_pool, dst_owner)) {
+            if (entity_survived_callback(src_pool, src_owner)) {
+                component_array_push(&src_pool->components[src_idx], c);
+                tc_scene_register_component(src_scene, c);
+            } else {
+                tc_component_on_removed_from_entity(c);
+                c->owner = TC_ENTITY_HANDLE_INVALID;
+                tc_component_release(c);
+            }
+            return TC_ENTITY_ID_INVALID;
         }
 
-        // Update component's owner handle to new pool/entity
-        c->owner = tc_entity_handle_make(dst_pool_h, dst_id);
-        // Add to dst without incrementing refcount (we're transferring ownership)
+        c->owner = dst_owner;
         component_array_push(&dst_pool->components[dst_idx], c);
-
-        // Register with destination scene (if any)
-        if (tc_scene_handle_valid(dst_scene)) {
+        if (tc_scene_handle_valid(dst_scene))
             tc_scene_register_component(dst_scene, c);
-        }
+        if (!entity_survived_callback(dst_pool, dst_owner))
+            return TC_ENTITY_ID_INVALID;
+        if (!entity_survived_callback(src_pool, src_owner))
+            return dst_id;
     }
-    // Clear source without decrementing refcounts (ownership transferred)
-    src_comps->count = 0;
 
     // Recursively migrate children
-    EntityIdArray* src_children = &src_pool->children[src_idx];
-    while (src_children->count > 0) {
+    while (src_pool->children[src_idx].count > 0) {
+        EntityIdArray* src_children = &src_pool->children[src_idx];
         tc_entity_id child_src_id = src_children->items[0];
         if (tc_entity_pool_alive(src_pool, child_src_id)) {
             tc_entity_id child_dst_id = tc_entity_pool_migrate(src_pool, child_src_id, dst_pool);
+            if (!entity_survived_callback(dst_pool, dst_owner))
+                return TC_ENTITY_ID_INVALID;
+            if (!entity_survived_callback(src_pool, src_owner))
+                return dst_id;
             if (tc_entity_id_valid(child_dst_id)) {
                 // Set parent in destination pool
                 tc_entity_pool_set_parent(dst_pool, child_dst_id, dst_id);

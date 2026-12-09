@@ -141,10 +141,7 @@ namespace termin {
                 "bool",
                 [](ColliderComponent* c) -> bool& { return c->collider_offset_enabled; },
                 [](ColliderComponent* c, const bool& value) {
-                    if (c->collider_offset_enabled != value) {
-                        c->collider_offset_enabled = value;
-                        c->rebuild_collider();
-                    }
+                    c->set_collider_offset_enabled(value);
                 });
             builder.add_with_callbacks<ColliderComponent, tc_vec3>(
                 "ColliderComponent",
@@ -153,8 +150,7 @@ namespace termin {
                 "vec3",
                 [](ColliderComponent* c) -> tc_vec3& { return c->collider_offset_position; },
                 [](ColliderComponent* c, const tc_vec3& value) {
-                    c->collider_offset_position = value;
-                    c->rebuild_collider();
+                    c->set_collider_offset_position(value);
                 });
             builder.add_with_callbacks<ColliderComponent, tc_vec3>(
                 "ColliderComponent",
@@ -163,8 +159,7 @@ namespace termin {
                 "vec3",
                 [](ColliderComponent* c) -> tc_vec3& { return c->collider_offset_euler; },
                 [](ColliderComponent* c, const tc_vec3& value) {
-                    c->collider_offset_euler = value;
-                    c->rebuild_collider();
+                    c->set_collider_offset_euler(value);
                 });
         }
 
@@ -173,6 +168,13 @@ namespace termin {
     ColliderComponent::ColliderComponent()
         : CxxComponent("ColliderComponent") {
         install_render_lifecycle(&_c);
+        static tc_collision_shape_source source{
+            [](tc_component* component) {
+                static_cast<ColliderComponent*>(CxxComponent::from_tc(component))->_prepare_query();
+            }
+        };
+        if (!tc_component_attach_capability(&_c, tc_collision_shape_source_capability(), &source))
+            tc::Log::error("[ColliderComponent] failed to register collision shape source");
     }
 
     void ColliderComponent::register_type() {
@@ -186,13 +188,13 @@ namespace termin {
 
     void ColliderComponent::prepare_render(const RenderPrepareContext& context) {
         DebugGeometryDrawer drawer = context.debug_geometry(collider_debug_geometry_type().type_id());
-        if (!drawer || !_collider)
+        if (!drawer || !collider())
             return;
 
         Mat44f entity_world;
         if (!entity_world_matrix(_c, entity_world))
             return;
-        const GeneralPose3& local_pose = _collider->transform;
+        const GeneralPose3& local_pose = _geometry.primitive->transform;
         const Mat44f local = Mat44f::compose(local_pose.lin, local_pose.ang, local_pose.scale);
         const Mat44f world = entity_world * local;
         const Vec3 center = matrix_translation(world);
@@ -200,9 +202,9 @@ namespace termin {
         const Vec3 axis_y = matrix_column(world, 1);
         const Vec3 axis_z = matrix_column(world, 2);
 
-        switch (_collider->type()) {
+        switch (_geometry.primitive->type()) {
         case colliders::ColliderType::Box: {
-            const auto* box = static_cast<const colliders::BoxCollider*>(_collider.get());
+            const auto* box = static_cast<const colliders::BoxCollider*>(_geometry.primitive.get());
             drawer.wire_box(center,
                             axis_x * box->half_size.x,
                             axis_y * box->half_size.y,
@@ -212,13 +214,13 @@ namespace termin {
             break;
         }
         case colliders::ColliderType::Sphere: {
-            const auto* sphere = static_cast<const colliders::SphereCollider*>(_collider.get());
+            const auto* sphere = static_cast<const colliders::SphereCollider*>(_geometry.primitive.get());
             const double scale = std::min({axis_x.norm(), axis_y.norm(), axis_z.norm()});
             drawer.wire_sphere(center, sphere->radius * scale, collider_debug_color, 32, false);
             break;
         }
         case colliders::ColliderType::Capsule: {
-            const auto* capsule = static_cast<const colliders::CapsuleCollider*>(_collider.get());
+            const auto* capsule = static_cast<const colliders::CapsuleCollider*>(_geometry.primitive.get());
             const double z_scale = axis_z.norm();
             if (z_scale <= 1.0e-12)
                 return;
@@ -228,7 +230,7 @@ namespace termin {
             break;
         }
         case colliders::ColliderType::ConvexHull: {
-            const auto* hull = static_cast<const colliders::ConvexHullCollider*>(_collider.get());
+            const auto* hull = static_cast<const colliders::ConvexHullCollider*>(_geometry.primitive.get());
             for (const auto& [first, second] : hull->edges) {
                 drawer.line(world.transform_point(hull->vertices[first].to_float()).to_double(),
                             world.transform_point(hull->vertices[second].to_float()).to_double(),
@@ -243,99 +245,107 @@ namespace termin {
     }
 
     ColliderComponent::~ColliderComponent() {
-        _unsubscribe_from_scene_events();
-        _remove_from_collision_world();
+        _release_scene_geometry();
     }
 
     void ColliderComponent::start() {
-        if (_build_state != BuildState::Ready) {
-            _rebuild_collider(true);
-        }
+        _ensure_collider(true);
     }
 
     void ColliderComponent::on_added() {
-        CxxComponent::on_added();
-
-        _lifecycle_attached = true;
-
-        Entity ent = entity();
-        if (!ent.valid()) {
-            tc::Log::error("ColliderComponent::on_added: entity is invalid");
-            _lifecycle_attached = false;
-            return;
-        }
-
-        // Store transform for AttachedCollider
-        _transform = ent.transform();
-
-        // Get scene handle from pool
-        _scene_handle = TC_SCENE_HANDLE_INVALID;
-        if (tc_entity_handle_valid(_c.owner)) {
-            tc_entity_pool* pool = tc_entity_pool_registry_get(_c.owner.pool);
-            if (pool) {
-                _scene_handle = tc_entity_pool_get_scene(pool);
-            }
-        }
-
-        _subscribe_to_scene_events();
-        _rebuild_collider(false);
+        // A shape explicitly requested before attachment has no entity transform.
+        _discard_collider();
     }
 
     void ColliderComponent::on_removed() {
-        _unsubscribe_from_scene_events();
-        _remove_from_collision_world();
-        _attached.reset();
-        _collider.reset();
-        _scene_handle = TC_SCENE_HANDLE_INVALID;
-        _lifecycle_attached = false;
-        _build_state = BuildState::Detached;
-        _last_reported_build_error.clear();
+        _release_scene_geometry();
+    }
 
-        CxxComponent::on_removed();
+    void ColliderComponent::on_scene_active() {
+        _ensure_collider(false);
+    }
+
+    void ColliderComponent::on_scene_inactive() {
+        _release_scene_geometry();
+    }
+
+    void ColliderComponent::_release_scene_geometry() {
+        _unsubscribe_from_scene_events();
+        _discard_collider();
+        _geometry.scene = TC_SCENE_HANDLE_INVALID;
+        _geometry.last_reported_error.clear();
+    }
+
+    void ColliderComponent::_discard_collider() const {
+        _remove_from_collision_world();
+        _geometry.attached.reset();
+        _geometry.primitive.reset();
+    }
+
+    void ColliderComponent::_invalidate_collider(bool report_failure) {
+        if (!_uses_mesh_component_mesh() && tc_event_subscription_valid(_geometry.mesh_changed_subscription))
+            _unsubscribe_from_scene_events();
+        if (tc_scene_is_active(_c.lifecycle_scene))
+            _rebuild_collider(report_failure);
+        else
+            _discard_collider();
+    }
+
+    void ColliderComponent::_ensure_collider(bool report_failure) const {
+        if (!_geometry.primitive)
+            _rebuild_collider(report_failure);
+    }
+
+    void ColliderComponent::_prepare_query() {
+        _ensure_collider(true);
+        if (!_geometry.attached)
+            return;
+
+        // A generator can move a parent between queries without a scene tick.
+        const uint32_t revision = tc_entity_pool_world_transform_revision(entity().pool(), _c.owner.id);
+        if (revision != _geometry.bvh_transform_revision) {
+            if (auto* world = _get_collision_world())
+                world->update_pose(_geometry.attached.get());
+            _geometry.bvh_transform_revision = revision;
+        }
     }
 
     void ColliderComponent::rebuild_collider() {
         _rebuild_collider(true);
     }
 
-    void ColliderComponent::_rebuild_collider(bool report_failure) {
-        const bool detached = !_lifecycle_attached;
+    void ColliderComponent::_rebuild_collider(bool report_failure) const {
+        Entity owner = entity();
+        const bool detached = !owner.valid();
+        if (!detached) {
+            _geometry.transform = owner.transform();
+            _geometry.scene = tc_entity_pool_get_scene(owner.pool());
+            if (_uses_mesh_component_mesh() && !tc_event_subscription_valid(_geometry.mesh_changed_subscription))
+                _subscribe_to_scene_events();
+        }
         const bool apply_offset = collider_offset_enabled && !_uses_mesh_component_mesh();
         Quat offset_rotation;
         if (apply_offset && !try_rotation_from_euler_degrees(collider_offset_euler, offset_rotation)) {
-            _remove_from_collision_world();
-            _attached.reset();
-            _collider.reset();
-            _build_state = BuildState::InvalidSource;
+            _discard_collider();
             _report_build_failure_once("collider offset Euler angles must be finite");
             return;
         }
-        if (detached && collider_type == "ConvexHull") {
-            _attached.reset();
-            _collider.reset();
-            _build_state = BuildState::Detached;
-            return;
-        }
-
         // Remove old collider from collision world
         _remove_from_collision_world();
-        _attached.reset();
+        _geometry.attached.reset();
 
         // Create new collider
         std::string failure_reason;
-        bool source_pending = false;
-        _collider = _create_collider(failure_reason, source_pending);
-        if (!_collider) {
-            _build_state = source_pending ? BuildState::PendingSource : BuildState::InvalidSource;
+        _geometry.primitive = _create_collider(failure_reason);
+        if (!_geometry.primitive) {
             if (report_failure) {
                 _report_build_failure_once(failure_reason);
             }
             return;
         }
 
-        _build_state = BuildState::Ready;
-        ++_collider_revision;
-        _last_reported_build_error.clear();
+        ++_geometry.revision;
+        _geometry.last_reported_error.clear();
 
         if (detached) {
             return;
@@ -344,65 +354,73 @@ namespace termin {
         // MeshComponent-sourced convex hulls already follow the render mesh local data.
         // In that mode Collider Offset is intentionally ignored to avoid a second offset stack.
         if (apply_offset) {
-            _collider->transform.lin =
+            _geometry.primitive->transform.lin =
                 Vec3(collider_offset_position.x, collider_offset_position.y, collider_offset_position.z);
-            _collider->transform.ang = offset_rotation;
+            _geometry.primitive->transform.ang = offset_rotation;
         }
 
-        // Create attached collider if transform is valid
-        if (_transform.valid()) {
-            // Get entity ID for collision tracking
-            tc_entity_id entity_id = TC_ENTITY_ID_INVALID;
-            if (tc_entity_handle_valid(_c.owner)) {
-                entity_id = _c.owner.id;
-            }
-
-            _attached = std::make_unique<colliders::AttachedCollider>(_collider.get(), &_transform, entity_id);
+        if (_geometry.transform.valid()) {
+            _geometry.attached = std::make_unique<colliders::AttachedCollider>(
+                _geometry.primitive.get(), &_geometry.transform, _c.owner.id);
             _add_to_collision_world();
         }
     }
 
-    void ColliderComponent::_report_build_failure_once(const std::string& message) {
-        if (message.empty() || message == _last_reported_build_error) {
+    void ColliderComponent::_report_build_failure_once(const std::string& message) const {
+        if (message.empty() || message == _geometry.last_reported_error) {
             return;
         }
-        _last_reported_build_error = message;
+        _geometry.last_reported_error = message;
         tc::Log::error("ColliderComponent: %s", message.c_str());
     }
 
     void ColliderComponent::set_collider_type(const std::string& type) {
         if (type != collider_type) {
             collider_type = type;
-            _rebuild_collider(true);
+            _invalidate_collider(true);
         }
     }
 
     void ColliderComponent::set_box_size(const Vec3& size) {
         box_size = size;
-        _rebuild_collider(true);
+        _invalidate_collider(true);
     }
 
     void ColliderComponent::set_convex_hull_mesh_source(const std::string& source) {
         if (source != convex_hull_mesh_source) {
             convex_hull_mesh_source = source;
-            _rebuild_collider(true);
+            _invalidate_collider(true);
         }
     }
 
     void ColliderComponent::set_convex_hull_mesh(const TcMesh& mesh) {
         convex_hull_mesh = mesh;
-        _rebuild_collider(true);
+        _invalidate_collider(true);
+    }
+
+    void ColliderComponent::set_collider_offset_enabled(bool value) {
+        if (collider_offset_enabled != value) {
+            collider_offset_enabled = value;
+            _invalidate_collider(true);
+        }
+    }
+
+    void ColliderComponent::set_collider_offset_position(const Vec3& value) {
+        collider_offset_position = value;
+        _invalidate_collider(true);
+    }
+
+    void ColliderComponent::set_collider_offset_euler(const Vec3& value) {
+        collider_offset_euler = value;
+        _invalidate_collider(true);
     }
 
     bool ColliderComponent::_uses_mesh_component_mesh() const {
         return collider_type == "ConvexHull" && convex_hull_mesh_source == "MeshComponent";
     }
 
-    std::unique_ptr<colliders::ColliderPrimitive> ColliderComponent::_create_collider(std::string& failure_reason,
-                                                                                      bool& source_pending) const {
-        failure_reason.clear();
-        source_pending = false;
-
+    std::unique_ptr<colliders::ColliderPrimitive>
+    ColliderComponent::_create_collider(std::string& failure_reason) const {
         if (collider_type == "Box") {
             // Box uses box_size as local size (entity scale applied via transform)
             return std::make_unique<colliders::BoxCollider>(box_size * 0.5);
@@ -431,20 +449,18 @@ namespace termin {
                 MeshComponent* mesh_component = ent.get_component<MeshComponent>();
                 if (!mesh_component) {
                     failure_reason = "ConvexHull MeshComponent source requires MeshComponent on the same entity";
-                    source_pending = true;
                     return nullptr;
                 }
 
-                m = mesh_component->mesh.get();
+                m = mesh_component->mesh.get_loaded();
                 mesh_offset = mesh_component->get_mesh_offset_matrix();
                 from_mesh_component = true;
             } else {
-                m = convex_hull_mesh.get();
+                m = convex_hull_mesh.get_loaded();
             }
 
             if (!m || !m->vertices || m->vertex_count == 0) {
                 failure_reason = "ConvexHull requires source mesh with loaded vertex data";
-                source_pending = true;
                 return nullptr;
             }
 
@@ -481,49 +497,51 @@ namespace termin {
         }
     }
 
-    void ColliderComponent::_subscribe_to_scene_events() {
+    void ColliderComponent::_subscribe_to_scene_events() const {
         _unsubscribe_from_scene_events();
-        if (!tc_scene_alive(_scene_handle)) {
+        if (!tc_scene_alive(_geometry.scene)) {
             return;
         }
 
-        tc_event_bus* bus = tc_scene_event_bus(_scene_handle);
+        tc_event_bus* bus = tc_scene_event_bus(_geometry.scene);
         if (!bus) {
             tc::Log::error("ColliderComponent: scene event bus is unavailable");
             return;
         }
 
-        _mesh_changed_subscription =
-            tc_event_bus_subscribe(bus, TC_EVENT_MESH_COMPONENT_CHANGED, &_mesh_component_changed_callback, this);
-        if (!tc_event_subscription_valid(_mesh_changed_subscription)) {
+        // The C event bus accepts a mutable callback context.
+        auto* subscriber = const_cast<ColliderComponent*>(this);
+        _geometry.mesh_changed_subscription =
+            tc_event_bus_subscribe(bus, TC_EVENT_MESH_COMPONENT_CHANGED, &_mesh_component_changed_callback, subscriber);
+        if (!tc_event_subscription_valid(_geometry.mesh_changed_subscription)) {
             tc::Log::error("ColliderComponent: failed to subscribe to MeshComponent changes");
         }
 
-        _structure_changed_subscription =
-            tc_event_bus_subscribe(bus, TC_EVENT_SCENE_STRUCTURE_CHANGED, &_scene_structure_changed_callback, this);
-        if (!tc_event_subscription_valid(_structure_changed_subscription)) {
+        _geometry.structure_changed_subscription = tc_event_bus_subscribe(
+            bus, TC_EVENT_SCENE_STRUCTURE_CHANGED, &_scene_structure_changed_callback, subscriber);
+        if (!tc_event_subscription_valid(_geometry.structure_changed_subscription)) {
             tc::Log::error("ColliderComponent: failed to subscribe to scene structure changes");
         }
     }
 
-    void ColliderComponent::_unsubscribe_from_scene_events() {
-        if (!tc_scene_alive(_scene_handle)) {
-            _mesh_changed_subscription = {0};
-            _structure_changed_subscription = {0};
+    void ColliderComponent::_unsubscribe_from_scene_events() const {
+        if (!tc_scene_alive(_geometry.scene)) {
+            _geometry.mesh_changed_subscription = {0};
+            _geometry.structure_changed_subscription = {0};
             return;
         }
 
-        tc_event_bus* bus = tc_scene_event_bus(_scene_handle);
+        tc_event_bus* bus = tc_scene_event_bus(_geometry.scene);
         if (bus) {
-            if (tc_event_subscription_valid(_mesh_changed_subscription)) {
-                tc_event_bus_unsubscribe(bus, _mesh_changed_subscription);
+            if (tc_event_subscription_valid(_geometry.mesh_changed_subscription)) {
+                tc_event_bus_unsubscribe(bus, _geometry.mesh_changed_subscription);
             }
-            if (tc_event_subscription_valid(_structure_changed_subscription)) {
-                tc_event_bus_unsubscribe(bus, _structure_changed_subscription);
+            if (tc_event_subscription_valid(_geometry.structure_changed_subscription)) {
+                tc_event_bus_unsubscribe(bus, _geometry.structure_changed_subscription);
             }
         }
-        _mesh_changed_subscription = {0};
-        _structure_changed_subscription = {0};
+        _geometry.mesh_changed_subscription = {0};
+        _geometry.structure_changed_subscription = {0};
     }
 
     void ColliderComponent::_mesh_component_changed_callback(const tc_event* event, void* user_data) {
@@ -541,7 +559,7 @@ namespace termin {
     }
 
     void ColliderComponent::_handle_mesh_component_changed(const tc_event* event) {
-        if (!_lifecycle_attached || !_uses_mesh_component_mesh() || !event ||
+        if (!_uses_mesh_component_mesh() || !event ||
             event->payload_size != sizeof(MeshComponentChangedEvent)) {
             return;
         }
@@ -551,11 +569,11 @@ namespace termin {
             return;
         }
 
-        _rebuild_collider(started());
+        _invalidate_collider(started());
     }
 
     void ColliderComponent::_handle_scene_structure_changed(const tc_event* event) {
-        if (!_lifecycle_attached || !_uses_mesh_component_mesh() || !event ||
+        if (!_uses_mesh_component_mesh() || !event ||
             event->payload_size != sizeof(tc_scene_structure_changed_event)) {
             return;
         }
@@ -569,42 +587,36 @@ namespace termin {
 
         if (payload->kind == TC_SCENE_STRUCTURE_COMPONENT_ADDED ||
             payload->kind == TC_SCENE_STRUCTURE_COMPONENT_REMOVED) {
-            _rebuild_collider(started());
+            _invalidate_collider(started());
         }
     }
 
     collision::CollisionWorld* ColliderComponent::_get_collision_world() const {
-        if (!tc_scene_alive(_scene_handle)) {
+        if (!tc_scene_alive(_geometry.scene)) {
             return nullptr;
         }
-        void* cw = tc_collision_world_get_scene(_scene_handle);
+        void* cw = tc_collision_world_get_scene(_geometry.scene);
         return static_cast<collision::CollisionWorld*>(cw);
     }
 
-    void ColliderComponent::_remove_from_collision_world() {
-        if (!_attached)
+    void ColliderComponent::_remove_from_collision_world() const {
+        if (!_geometry.attached)
             return;
 
         collision::CollisionWorld* cw = _get_collision_world();
         if (cw) {
-            cw->remove(_attached.get());
+            cw->remove(_geometry.attached.get());
         }
     }
 
-    void ColliderComponent::_add_to_collision_world() {
-        if (!_attached)
+    void ColliderComponent::_add_to_collision_world() const {
+        if (!_geometry.attached || !tc_scene_alive(_geometry.scene))
             return;
 
-        collision::CollisionWorld* cw = _get_collision_world();
-        if (!cw && tc_scene_ext_is_registered(TC_SCENE_EXT_TYPE_COLLISION_WORLD)) {
-            if (!tc_scene_ext_attach(_scene_handle, TC_SCENE_EXT_TYPE_COLLISION_WORLD)) {
-                tc::Log::error("ColliderComponent: failed to attach CollisionWorld to scene");
-                return;
-            }
-            cw = _get_collision_world();
-        }
+        collision::CollisionWorld* cw = collision::CollisionWorld::from_scene(_geometry.scene);
         if (cw) {
-            cw->add(_attached.get());
+            cw->add(_geometry.attached.get());
+            _geometry.bvh_transform_revision = tc_entity_pool_world_transform_revision(entity().pool(), _c.owner.id);
         } else {
             tc::Log::error("ColliderComponent: scene has no registered CollisionWorld");
         }

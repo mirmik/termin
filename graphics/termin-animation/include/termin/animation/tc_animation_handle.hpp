@@ -10,6 +10,7 @@ extern "C" {
 }
 
 #include <cmath>
+#include <cstring>
 #include <string>
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_string.h>
@@ -81,6 +82,11 @@ namespace termin {
                 return tc_animation_get(handle);
             }
 
+            tc_animation* get_loaded() const {
+                const tc_animation_handle h = handle;
+                return tc_animation_ensure_loaded(h) ? tc_animation_get(h) : nullptr;
+            }
+
             // Query
             bool is_valid() const {
                 return tc_animation_is_valid(handle);
@@ -102,39 +108,39 @@ namespace termin {
             }
 
             double duration() const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a ? a->duration : 0.0;
             }
 
             double tps() const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a ? a->tps : 30.0;
             }
 
             size_t channel_count() const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a ? a->channel_count : 0;
             }
 
             size_t track_count() const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a ? a->track_count : 0;
             }
 
             bool loop() const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a && a->loop;
             }
 
             // Read-only channel access. Payload publication goes through the
             // transactional replace APIs.
             const tc_animation_channel* get_channel(size_t index) const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a ? tc_animation_get_channel(a, index) : nullptr;
             }
 
             const tc_animation_track* get_track(size_t index) const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a ? tc_animation_get_track(a, index) : nullptr;
             }
 
@@ -144,7 +150,7 @@ namespace termin {
             }
 
             int find_channel(const char* target_name) const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 return a ? tc_animation_find_channel(a, target_name) : -1;
             }
 
@@ -185,7 +191,7 @@ namespace termin {
             // Sample animation at time t_seconds
             // Returns vector of samples, one per channel
             std::vector<tc_channel_sample> sample(double t_seconds) const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 if (!a || a->channel_count == 0) {
                     return {};
                 }
@@ -198,7 +204,7 @@ namespace termin {
             // Sample animation into preallocated buffer
             // Returns number of channels sampled
             size_t sample_into(double t_seconds, tc_channel_sample* out_samples, size_t max_count) const {
-                tc_animation* a = get();
+                tc_animation* a = get_loaded();
                 if (!a || !out_samples || a->channel_count == 0) {
                     return 0;
                 }
@@ -224,51 +230,34 @@ namespace termin {
                 return d;
             }
 
-            // Deserialize from tc_value data
+            static TcAnimationClip from_reference(const char* uuid, const char* name = nullptr) {
+                if (uuid && *uuid) {
+                    if (std::strlen(uuid) >= TC_UUID_SIZE) {
+                        tc::Log::error("tc_animation_clip deserialize: UUID exceeds %u bytes", (unsigned)TC_UUID_SIZE - 1);
+                        return {};
+                    }
+                    auto h = tc_animation_find(uuid);
+                    if (tc_animation_handle_is_invalid(h))
+                        h = tc_animation_declare(uuid, name);
+                    return TcAnimationClip(h);
+                }
+                if (name && *name) {
+                    auto h = tc_animation_find_by_name(name);
+                    if (tc_animation_handle_is_invalid(h))
+                        tc::Log::warn("tc_animation_clip deserialize: animation not found by name=%s", name);
+                    return TcAnimationClip(h);
+                }
+                return {};
+            }
+
             void deserialize_from(const tc_value* data, void* = nullptr) {
-                // Release current handle
-                if (tc_animation* a = tc_animation_get(handle)) {
-                    tc_animation_release(a);
-                }
-                handle = tc_animation_handle_invalid();
-
-                if (!data || data->type != TC_VALUE_DICT) {
-                    return;
-                }
-
-                // Try UUID first
-                tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
-                if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s) {
-                    tc_animation_handle h = tc_animation_find(uuid_val->data.s);
-                    if (!tc_animation_handle_is_invalid(h)) {
-                        handle = h;
-                        if (tc_animation* a = tc_animation_get(handle)) {
-                            tc_animation_add_ref(a);
-                        }
-                        ensure_loaded();
-                        return;
-                    }
-                    tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
-                    const char* name =
-                        (name_val && name_val->type == TC_VALUE_STRING && name_val->data.s) ? name_val->data.s : "";
-                    tc::Log::warn(
-                        "tc_animation_clip deserialize: animation not found, uuid=%s name=%s", uuid_val->data.s, name);
-                }
-
-                // Try name lookup
-                tc_value* name_val = tc_value_dict_get(const_cast<tc_value*>(data), "name");
-                if (name_val && name_val->type == TC_VALUE_STRING && name_val->data.s) {
-                    tc_animation_handle h = tc_animation_find_by_name(name_val->data.s);
-                    if (!tc_animation_handle_is_invalid(h)) {
-                        handle = h;
-                        if (tc_animation* a = tc_animation_get(handle)) {
-                            tc_animation_add_ref(a);
-                        }
-                        ensure_loaded();
-                    } else {
-                        tc::Log::warn("tc_animation_clip deserialize: animation not found by name=%s",
-                                      name_val->data.s);
-                    }
+                if (data && data->type == TC_VALUE_DICT) {
+                    const tc_value* uuid = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
+                    const tc_value* name = tc_value_dict_get(const_cast<tc_value*>(data), "name");
+                    *this = from_reference(uuid && uuid->type == TC_VALUE_STRING ? uuid->data.s : nullptr,
+                                           name && name->type == TC_VALUE_STRING ? name->data.s : nullptr);
+                } else {
+                    *this = TcAnimationClip{};
                 }
             }
 

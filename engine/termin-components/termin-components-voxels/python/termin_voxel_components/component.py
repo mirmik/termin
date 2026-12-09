@@ -47,16 +47,14 @@ class VoxelGridComponent(PythonComponent):
         """Пометить визуализацию как требующую обновления."""
         self._visualization_dirty = True
 
-    def on_added(self) -> None:
-        """Создать визуализатор при добавлении."""
+    def on_scene_active(self) -> None:
         from termin_voxel_components.visualization import VoxelVisualizer
 
         if self._visualizer is None and self.entity is not None:
             self._visualizer = VoxelVisualizer(self._grid, self.entity)
             self._visualization_dirty = True
 
-    def on_removed(self) -> None:
-        """Очистить визуализатор при удалении."""
+    def on_scene_inactive(self) -> None:
         if self._visualizer is not None:
             self._visualizer.cleanup()
             self._visualizer = None

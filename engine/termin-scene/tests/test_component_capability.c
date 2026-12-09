@@ -43,8 +43,30 @@ typedef struct {
     tc_component component;
     int removed_count;
     int removed_from_entity_count;
+    int active_count;
+    int inactive_count;
     int last_event;
+    bool remove_on_activation;
+    int references;
+    int references_after_removal;
 } lifecycle_probe_component;
+
+static void lifecycle_probe_active(tc_component* component) {
+    lifecycle_probe_component* probe = (lifecycle_probe_component*)component;
+    probe->active_count++;
+    if (probe->remove_on_activation) {
+        tc_entity_handle owner = component->owner;
+        tc_entity_pool_remove_component(tc_entity_pool_registry_get(owner.pool), owner.id, component);
+        probe->references_after_removal = probe->references;
+    }
+}
+
+static void lifecycle_probe_retain(tc_component* c) { ((lifecycle_probe_component*)c)->references++; }
+static void lifecycle_probe_release(tc_component* c) { ((lifecycle_probe_component*)c)->references--; }
+
+static void lifecycle_probe_inactive(tc_component* component) {
+    ((lifecycle_probe_component*)component)->inactive_count++;
+}
 
 static void lifecycle_probe_on_removed(tc_component* component) {
     lifecycle_probe_component* probe = (lifecycle_probe_component*)component;
@@ -158,6 +180,8 @@ static int profile_section_index(const tc_frame_profile* frame, const tc_section
 }
 
 static const tc_component_vtable lifecycle_probe_vtable = {
+    .on_scene_active = lifecycle_probe_active,
+    .on_scene_inactive = lifecycle_probe_inactive,
     .on_removed_from_entity = lifecycle_probe_on_removed_from_entity,
     .on_removed = lifecycle_probe_on_removed,
 };
@@ -402,8 +426,55 @@ GUARD_C_TEST(test_component_removal_lifecycle_runs_once_in_order) {
     return 0;
 }
 
+GUARD_C_TEST(test_component_activity_on_replacement_and_scene_migration) {
+    tc_scene_handle first = tc_scene_new_named("first");
+    tc_scene_handle second = tc_scene_new_named("second");
+    tc_entity_pool* source = tc_scene_entity_pool(first);
+    tc_entity_id entity = tc_entity_pool_alloc(source, "moving");
+    lifecycle_probe_component original, replacement;
+    lifecycle_probe_init(&original);
+    lifecycle_probe_init(&replacement);
+    tc_scene_set_mode(first, TC_SCENE_MODE_STOP);
+    tc_entity_pool_add_component(source, entity, &original.component);
+    GUARD_C_CHECK_EQ_INT(1, original.active_count);
+    GUARD_C_REQUIRE(tc_entity_pool_replace_component_at_checked(source, entity, 0,
+                                                                 &original.component, &replacement.component));
+    GUARD_C_CHECK_EQ_INT(1, original.inactive_count);
+    GUARD_C_CHECK_EQ_INT(1, replacement.active_count);
+    tc_entity_id moved = tc_entity_pool_migrate(source, entity, tc_scene_entity_pool(second));
+    GUARD_C_REQUIRE(tc_entity_id_valid(moved));
+    GUARD_C_CHECK_EQ_INT(1, replacement.inactive_count);
+    GUARD_C_CHECK_EQ_INT(1, replacement.active_count);
+    tc_scene_set_mode(second, TC_SCENE_MODE_PLAY);
+    GUARD_C_CHECK_EQ_INT(2, replacement.active_count);
+    tc_scene_free(first);
+    tc_scene_free(second);
+    GUARD_C_CHECK_EQ_INT(2, replacement.inactive_count);
+    return 0;
+}
+
+GUARD_C_TEST(test_activation_keeps_self_removing_component_alive_through_its_callback) {
+    static const tc_component_ref_vtable refs = {.retain = lifecycle_probe_retain, .release = lifecycle_probe_release};
+    tc_scene_handle scene = tc_scene_new_named("self-removal");
+    tc_entity_pool* pool = tc_scene_entity_pool(scene);
+    tc_entity_id entity = tc_entity_pool_alloc(pool, "owner");
+    lifecycle_probe_component probe;
+    lifecycle_probe_init(&probe);
+    probe.component.ref_vtable = &refs;
+    probe.remove_on_activation = true;
+    tc_entity_pool_add_component(pool, entity, &probe.component);
+    tc_scene_set_mode(scene, TC_SCENE_MODE_STOP);
+    GUARD_C_CHECK(probe.references_after_removal > 0);
+    GUARD_C_CHECK_EQ_INT(0, probe.references);
+    GUARD_C_CHECK_EQ_INT(1, probe.inactive_count);
+    GUARD_C_CHECK_EQ_INT(1, probe.removed_count);
+    tc_scene_free(scene);
+    return 0;
+}
+
 GUARD_C_TEST(test_attached_lifecycle_capabilities_reindex_scene_scheduler) {
     tc_scene_handle scene = tc_scene_new_named("lifecycle-reindex");
+    tc_scene_set_mode(scene, TC_SCENE_MODE_PLAY);
     GUARD_C_REQUIRE(tc_scene_alive(scene));
     tc_scene_set_fixed_timestep(scene, 1.0);
 
@@ -456,6 +527,7 @@ GUARD_C_TEST(test_attached_lifecycle_capabilities_reindex_scene_scheduler) {
 
 GUARD_C_TEST(test_runtime_time_scale_controls_simulation_progress) {
     tc_scene_handle scene = tc_scene_new_named("runtime-time-scale");
+    tc_scene_set_mode(scene, TC_SCENE_MODE_PLAY);
     GUARD_C_REQUIRE(tc_scene_alive(scene));
     tc_scene_set_fixed_timestep(scene, 0.25);
 
@@ -493,6 +565,7 @@ GUARD_C_TEST(test_runtime_time_scale_controls_simulation_progress) {
     GUARD_C_CHECK(fabs(tc_scene_time_scale(scene)) < 1e-12);
 
     tc_scene_reset_accumulated_time(scene);
+    tc_scene_set_mode(scene, TC_SCENE_MODE_STOP);
     tc_scene_editor_update(scene, 0.25);
     GUARD_C_CHECK_EQ_INT(2, probe.fixed_update_count);
     GUARD_C_CHECK(fabs(probe.last_update_dt - 0.25f) < 1e-6f);
@@ -506,6 +579,7 @@ GUARD_C_TEST(test_runtime_time_scale_controls_simulation_progress) {
 
 GUARD_C_TEST(test_lifecycle_priorities_are_per_component_and_per_stage) {
     tc_scene_handle scene = tc_scene_new_named("lifecycle-priority-scene");
+    tc_scene_set_mode(scene, TC_SCENE_MODE_PLAY);
     GUARD_C_REQUIRE(tc_scene_alive(scene));
     tc_scene_set_fixed_timestep(scene, 1.0);
 
@@ -586,6 +660,7 @@ GUARD_C_TEST(test_lifecycle_priorities_are_per_component_and_per_stage) {
 
 GUARD_C_TEST(test_pending_start_scans_only_after_startability_changes) {
     tc_scene_handle scene = tc_scene_new_named("pending-start-revision");
+    tc_scene_set_mode(scene, TC_SCENE_MODE_STOP);
     GUARD_C_REQUIRE(tc_scene_alive(scene));
 
     scheduler_probe_component editor_probe;
@@ -622,6 +697,7 @@ GUARD_C_TEST(test_pending_start_scans_only_after_startability_changes) {
     tc_scene_register_component(scene, &runtime_probe.component);
     tc_scene_editor_update(scene, 0.0);
     GUARD_C_CHECK_EQ_INT(0, runtime_probe.start_count);
+    tc_scene_set_mode(scene, TC_SCENE_MODE_PLAY);
     tc_scene_update(scene, 0.0);
     GUARD_C_CHECK_EQ_INT(1, runtime_probe.start_count);
     tc_scene_update(scene, 0.0);
@@ -635,6 +711,7 @@ GUARD_C_TEST(test_pending_start_scans_only_after_startability_changes) {
 
 GUARD_C_TEST(test_pending_start_snapshot_handles_registration_during_start) {
     tc_scene_handle scene = tc_scene_new_named("pending-start-mutation");
+    tc_scene_set_mode(scene, TC_SCENE_MODE_PLAY);
     GUARD_C_REQUIRE(tc_scene_alive(scene));
 
     scheduler_probe_component added_probe;
@@ -661,6 +738,7 @@ GUARD_C_TEST(test_pending_start_snapshot_handles_registration_during_start) {
 
 GUARD_C_TEST(test_scene_update_profiles_lifecycle_phase_and_component_instance) {
     tc_scene_handle scene = tc_scene_new_named("profiled-lifecycle");
+    tc_scene_set_mode(scene, TC_SCENE_MODE_PLAY);
     GUARD_C_REQUIRE(tc_scene_alive(scene));
     tc_scene_set_fixed_timestep(scene, 1.0);
 
@@ -726,6 +804,7 @@ GUARD_C_TEST(test_scene_update_profiles_lifecycle_phase_and_component_instance) 
     GUARD_C_CHECK_EQ_INT(1, beta_update->call_count);
 
     tc_profiler_clear_history();
+    tc_scene_set_mode(scene, TC_SCENE_MODE_STOP);
     tc_profiler_begin_frame();
     tc_scene_editor_update(scene, 1.0);
     tc_profiler_end_frame();
@@ -815,6 +894,8 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_scene_capability_iteration);
     GUARD_C_RUN(test_scene_capability_priority_iteration);
     GUARD_C_RUN(test_component_removal_lifecycle_runs_once_in_order);
+    GUARD_C_RUN(test_component_activity_on_replacement_and_scene_migration);
+    GUARD_C_RUN(test_activation_keeps_self_removing_component_alive_through_its_callback);
     GUARD_C_RUN(test_attached_lifecycle_capabilities_reindex_scene_scheduler);
     GUARD_C_RUN(test_runtime_time_scale_controls_simulation_progress);
     GUARD_C_RUN(test_lifecycle_priorities_are_per_component_and_per_stage);

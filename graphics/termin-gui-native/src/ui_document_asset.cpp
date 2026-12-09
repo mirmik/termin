@@ -7,6 +7,7 @@
 #include <utility>
 
 #include <tcbase/tc_log.h>
+#include <tcbase/tc_resource.h>
 #include <tcbase/tc_trent_json.hpp>
 
 namespace termin::gui_native {
@@ -14,9 +15,17 @@ namespace termin::gui_native {
 
         struct AssetSlot {
             std::uint32_t generation = 1;
-            std::shared_ptr<const UiDocumentAsset> asset;
+            std::shared_ptr<const UiDocumentAsset> declaration;
+            std::shared_ptr<const UiDocumentAsset> leased_recipe;
             std::size_t leases = 0;
-            bool declared = false;
+            bool loading = false;
+
+            std::shared_ptr<const UiDocumentAsset> current() const {
+                if (leased_recipe && (!declaration || declaration->revision() == 0)) {
+                    return leased_recipe;
+                }
+                return declaration;
+            }
         };
 
         struct UiDocumentAssetRegistry {
@@ -40,24 +49,25 @@ namespace termin::gui_native {
                 return nullptr;
             }
             AssetSlot& slot = registry.slots[handle.index];
-            if (slot.generation != handle.generation || !slot.asset) {
+            if (slot.generation != handle.generation || !slot.current()) {
                 return nullptr;
             }
             return &slot;
         }
 
         void reset_slot_locked(AssetSlot& slot) {
-            slot.asset.reset();
+            slot.declaration.reset();
+            slot.leased_recipe.reset();
             slot.leases = 0;
-            slot.declared = false;
+            slot.loading = false;
             if (++slot.generation == 0) {
                 slot.generation = 1;
             }
         }
 
-        void retire_unowned_slot_locked(UiDocumentAssetRegistry& registry, AssetSlot& slot) {
-            if (!slot.declared && slot.leases == 0) {
-                registry.uuids.erase(slot.asset->uuid());
+        void retire_unowned_slot_locked(UiDocumentAssetRegistry& registry, AssetSlot& slot, const std::string& uuid) {
+            if (!slot.current()) {
+                registry.uuids.erase(uuid);
                 reset_slot_locked(slot);
             }
         }
@@ -197,14 +207,22 @@ namespace termin::gui_native {
             std::uint32_t index;
             if (found != uuids.end()) {
                 index = found->second;
-                const AssetSlot& slot = slots[index];
-                if (!slot.asset || slot.asset->compiled_json(-1) != asset->compiled_json(-1)) {
+                const auto existing = slots[index].current();
+                if (!existing->source_identity().empty() && !asset->source_identity().empty() &&
+                    existing->source_identity() != asset->source_identity()) {
                     tc_log_error("[gui-native-ui-asset] UUID collision for '%s'", asset->uuid().c_str());
                     return {};
                 }
+                if (existing->revision() && asset->revision()) {
+                    if (existing->compiled_json(-1) != asset->compiled_json(-1)) {
+                        tc_log_error("[gui-native-ui-asset] conflicting compiled recipes for '%s'", asset->uuid().c_str());
+                        return {};
+                    }
+                    asset = existing;
+                }
             } else {
                 for (index = 0; index < slots.size(); ++index) {
-                    if (!slots[index].asset) {
+                    if (!slots[index].current()) {
                         break;
                     }
                 }
@@ -212,13 +230,18 @@ namespace termin::gui_native {
                     slots.push_back({});
                 }
                 uuids.emplace(asset->uuid(), index);
-                slots[index].asset = std::move(asset);
             }
 
             AssetSlot& slot = slots[index];
             if (declared) {
-                slot.declared = true;
+                // A reference may precede the project index. Let the source record
+                // supply its name and path without replacing an already parsed recipe.
+                if (!slot.declaration || asset->revision() ||
+                    (slot.declaration->revision() == 0 && !asset->source_identity().empty())) {
+                    slot.declaration = std::move(asset);
+                }
             } else {
+                slot.leased_recipe = std::move(asset);
                 ++slot.leases;
             }
             return {index, slot.generation};
@@ -231,6 +254,9 @@ namespace termin::gui_native {
         std::lock_guard lock(registry.mutex);
         return resolve_slot_locked(registry, *this) != nullptr;
     }
+
+    UiDocumentAsset::UiDocumentAsset(std::string uuid, std::string name, std::string source_identity)
+        : uuid_(std::move(uuid)), name_(std::move(name)), source_identity_(std::move(source_identity)) {}
 
     UiDocumentAsset::UiDocumentAsset(std::string uuid,
                                      std::string name,
@@ -251,11 +277,11 @@ namespace termin::gui_native {
         payload.set("source_identity", source_identity_);
         payload.set("revision", static_cast<std::int64_t>(revision_));
         tc::trent dependencies = tc::trent::list();
-        for (const std::string& dependency : description_.type_dependencies) {
+        for (const std::string& dependency : type_dependencies()) {
             dependencies.push_back(dependency);
         }
         payload.set("type_dependencies", std::move(dependencies));
-        payload.set("recipe", encode_recipe(description_));
+        payload.set("recipe", encode_recipe(description()));
         return tc::json::dump(payload, indent);
     }
 
@@ -263,37 +289,92 @@ namespace termin::gui_native {
         return handle_.valid();
     }
 
-    std::shared_ptr<const UiDocumentAsset> TcUiDocumentAsset::resolve() const {
+    std::shared_ptr<const UiDocumentAsset> TcUiDocumentAsset::metadata() const {
         auto& registry = *asset_registry();
         std::lock_guard lock(registry.mutex);
         const auto* slot = resolve_slot_locked(registry, handle_);
-        return slot ? slot->asset : nullptr;
+        return slot ? slot->current() : nullptr;
+    }
+
+    bool TcUiDocumentAsset::is_loaded() const {
+        return revision() != 0;
+    }
+
+    std::shared_ptr<const UiDocumentAsset> TcUiDocumentAsset::resolve() const {
+        auto& registry = *asset_registry();
+        std::shared_ptr<const UiDocumentAsset> declared;
+        {
+            std::lock_guard lock(registry.mutex);
+            auto* slot = resolve_slot_locked(registry, handle_);
+            if (!slot)
+                return {};
+            declared = slot->current();
+            if (declared->revision())
+                return declared;
+            if (slot->loading) {
+                tc_log_error("[gui-native-ui-asset] load already in progress for '%s'", declared->uuid().c_str());
+                return {};
+            }
+            slot->loading = true;
+        }
+
+        // The loader may re-enter this registry, grow it, or remove this handle.
+        const bool requested = tc_resource_request_load(declared->uuid().c_str());
+        std::lock_guard lock(registry.mutex);
+        auto* slot = resolve_slot_locked(registry, handle_);
+        if (slot) {
+            slot->loading = false;
+            const auto asset = slot->current();
+            if (requested && asset->revision())
+                return asset;
+        }
+        tc_log_error("[gui-native-ui-asset] no compiled recipe after loading '%s'", declared->uuid().c_str());
+        return {};
     }
 
     std::string TcUiDocumentAsset::uuid() const {
-        const auto asset = resolve();
+        const auto asset = metadata();
         return asset ? asset->uuid() : std::string{};
     }
 
     std::string TcUiDocumentAsset::name() const {
-        const auto asset = resolve();
+        const auto asset = metadata();
         return asset ? asset->name() : std::string{};
     }
 
+    std::string TcUiDocumentAsset::source_identity() const {
+        const auto asset = metadata();
+        return asset ? asset->source_identity() : std::string{};
+    }
+
     std::uint64_t TcUiDocumentAsset::revision() const {
-        const auto asset = resolve();
+        const auto asset = metadata();
         return asset ? asset->revision() : 0;
     }
 
     tc_value TcUiDocumentAsset::serialize_to_value() const {
         tc_value result = tc_value_dict_new();
-        const auto asset = resolve();
+        const auto asset = metadata();
         if (!asset) {
             return result;
         }
         tc_value_dict_set(&result, "uuid", tc_value_string(asset->uuid().c_str()));
         tc_value_dict_set(&result, "name", tc_value_string(asset->name().c_str()));
         return result;
+    }
+
+    void TcUiDocumentAsset::deserialize_from(const tc_value* data, void*) {
+        handle_ = {};
+        if (!data || data->type != TC_VALUE_DICT)
+            return;
+        const auto* uuid = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
+        if (!uuid || uuid->type != TC_VALUE_STRING || !uuid->data.s || !uuid->data.s[0])
+            return;
+        *this = from_uuid(uuid->data.s);
+        if (!valid()) {
+            const auto* name = tc_value_dict_get(const_cast<tc_value*>(data), "name");
+            *this = declare(uuid->data.s, name && name->type == TC_VALUE_STRING && name->data.s ? name->data.s : "");
+        }
     }
 
     LoadedUiScript TcUiDocumentAsset::instantiate(TcDocument document) const {
@@ -325,7 +406,7 @@ namespace termin::gui_native {
     }
 
     bool TcUiDocumentAsset::reload_source(const std::string& source) {
-        const auto current = resolve();
+        const auto current = metadata();
         if (!current) {
             tc_log_error("[gui-native-ui-asset] cannot reload an invalid asset handle");
             return false;
@@ -346,11 +427,14 @@ namespace termin::gui_native {
         auto& registry = *asset_registry();
         std::lock_guard lock(registry.mutex);
         auto* slot = resolve_slot_locked(registry, handle_);
-        if (!slot) {
-            tc_log_error("[gui-native-ui-asset] asset '%s' disappeared during reload", current->uuid().c_str());
+        if (!slot || slot->current() != current) {
+            tc_log_error("[gui-native-ui-asset] asset '%s' changed during reload", current->uuid().c_str());
             return false;
         }
-        slot->asset = std::move(replacement);
+        if (slot->declaration)
+            slot->declaration = std::move(replacement);
+        else
+            slot->leased_recipe = std::move(replacement);
         return true;
     }
 
@@ -358,13 +442,22 @@ namespace termin::gui_native {
         auto& registry = *asset_registry();
         std::lock_guard lock(registry.mutex);
         auto* slot = resolve_slot_locked(registry, handle_);
-        if (!slot || !slot->declared) {
+        if (!slot || !slot->declaration) {
             return false;
         }
-        slot->declared = false;
-        retire_unowned_slot_locked(registry, *slot);
+        const auto previous = std::move(slot->declaration);
+        retire_unowned_slot_locked(registry, *slot, previous->uuid());
         handle_ = {};
         return true;
+    }
+
+    TcUiDocumentAsset TcUiDocumentAsset::declare(std::string uuid, std::string name, std::string source_identity) {
+        if (uuid.empty()) {
+            tc_log_error("[gui-native-ui-asset] cannot declare an empty UUID");
+            return {};
+        }
+        auto metadata = std::make_shared<UiDocumentAsset>(std::move(uuid), std::move(name), std::move(source_identity));
+        return TcUiDocumentAsset(register_asset(*asset_registry(), std::move(metadata), true));
     }
 
     TcUiDocumentAsset TcUiDocumentAsset::declare_source(std::string uuid,
@@ -468,8 +561,10 @@ namespace termin::gui_native {
         }
         std::lock_guard lock(registry_->mutex);
         if (auto* slot = resolve_slot_locked(*registry_, handle_)) {
-            --slot->leases;
-            retire_unowned_slot_locked(*registry_, *slot);
+            if (--slot->leases == 0) {
+                const auto previous = std::move(slot->leased_recipe);
+                retire_unowned_slot_locked(*registry_, *slot, previous->uuid());
+            }
         }
         handle_ = {};
     }

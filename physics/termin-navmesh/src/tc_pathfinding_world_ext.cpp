@@ -39,9 +39,12 @@ extern "C" void tc_pathfinding_world_extension_init(void) {
     tc_scene_ext_vtable vtable{};
     vtable.create = pathfinding_world_ext_create;
     vtable.destroy = pathfinding_world_ext_destroy;
+    vtable.on_component_registered = [](void* instance, tc_component* component, void*) {
+        static_cast<termin::PathfindingWorld*>(instance)->register_component(component);
+    };
 
     if (!tc_scene_ext_register(
-            TC_SCENE_EXT_TYPE_PATHFINDING_WORLD, "pathfinding_world", "pathfinding_world", &vtable, nullptr)) {
+            TC_SCENE_EXT_TYPE_PATHFINDING_WORLD, "pathfinding_world", "", &vtable, nullptr)) {
         tc_log_error("[tc_pathfinding_world] failed to register pathfinding_world extension type");
     }
 }

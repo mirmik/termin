@@ -81,7 +81,7 @@ namespace termin {
             auto it = _clips_map.find(_current_clip_name);
             if (it != _clips_map.end()) {
                 _current_index = (int)it->second;
-                _build_channel_mapping();
+                _mapped_clip_version = 0;
             }
         }
     }
@@ -110,10 +110,7 @@ namespace termin {
 
     void AnimationPlayer::set_target_skeleton_controller(SkeletonController* controller) {
         _target_skeleton_controller.reset(controller);
-        // Rebuild mapping if we have a clip
-        if (_current_index >= 0) {
-            _build_channel_mapping();
-        }
+        _mapped_clip_version = 0;
     }
 
     SkeletonInstance* AnimationPlayer::target_skeleton() const {
@@ -132,7 +129,7 @@ namespace termin {
         auto it = _clips_map.find(name);
         if (it != _clips_map.end()) {
             _current_index = (int)it->second;
-            _build_channel_mapping();
+            _mapped_clip_version = 0;
         } else {
             _current_index = -1;
             _channel_mappings.clear();
@@ -159,7 +156,7 @@ namespace termin {
 
         _current_index = new_index;
         _current_clip_name = name;
-        _build_channel_mapping();
+        _mapped_clip_version = 0;
         playing = true;
     }
 
@@ -295,11 +292,13 @@ namespace termin {
             return;
         }
         const tc_animation_handle handle = clips[_current_index].handle;
-        const tc_animation* anim = tc_animation_get(handle);
-        if (!anim) {
+        if (!tc_animation_ensure_loaded(handle) ||
+            _current_index < 0 || _current_index >= static_cast<int>(clips.size()) ||
+            !tc_animation_handle_eq(handle, clips[_current_index].handle)) {
             return;
         }
-        if (_mapped_clip_version != anim->header.version) {
+        const tc_animation* anim = tc_animation_get(handle);
+        if (_mapped_clip_version == 0 || _mapped_clip_version != anim->header.version) {
             _build_channel_mapping();
         }
         if (_mapped_clip_version == 0) {

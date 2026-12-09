@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import TYPE_CHECKING
 
 from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
@@ -79,42 +80,21 @@ def register_builtin_materials(rm: DefaultAssetsResourceApiMixin) -> None:
 
 
 def register_builtin_meshes(rm: DefaultAssetsResourceApiMixin) -> list[str]:
-    """Register built-in primitive meshes."""
-    from termin.default_assets.mesh.asset import MeshAsset
+    """Declare primitive meshes and defer their geometry until a consumer asks for it."""
+    from termin.default_assets.mesh.asset import BuiltinMeshAsset
     from termin.mesh import CylinderMesh, PlaneMesh, TexturedCubeMesh, UVSphereMesh
 
     registered: list[str] = []
-
-    if "Cube" not in rm._mesh_assets:
-        cube = MeshAsset.from_mesh3(
-            TexturedCubeMesh(size=1.0), name="Cube", uuid=BUILTIN_UUIDS["Cube"]
-        )
-        rm.register_mesh_asset("Cube", cube, uuid=BUILTIN_UUIDS["Cube"])
-        registered.append("Cube")
-
-    if "Sphere" not in rm._mesh_assets:
-        sphere = MeshAsset.from_mesh3(
-            UVSphereMesh(radius=0.5, n_meridians=32, n_parallels=16),
-            name="Sphere",
-            uuid=BUILTIN_UUIDS["Sphere"],
-        )
-        rm.register_mesh_asset("Sphere", sphere, uuid=BUILTIN_UUIDS["Sphere"])
-        registered.append("Sphere")
-
-    if "Plane" not in rm._mesh_assets:
-        plane = MeshAsset.from_mesh3(
-            PlaneMesh(width=1.0, height=1.0), name="Plane", uuid=BUILTIN_UUIDS["Plane"]
-        )
-        rm.register_mesh_asset("Plane", plane, uuid=BUILTIN_UUIDS["Plane"])
-        registered.append("Plane")
-
-    if "Cylinder" not in rm._mesh_assets:
-        cylinder = MeshAsset.from_mesh3(
-            CylinderMesh(radius=0.5, height=1.0), name="Cylinder", uuid=BUILTIN_UUIDS["Cylinder"]
-        )
-        rm.register_mesh_asset("Cylinder", cylinder, uuid=BUILTIN_UUIDS["Cylinder"])
-        registered.append("Cylinder")
-
+    for name, build_geometry in (
+        ("Cube", partial(TexturedCubeMesh, size=1.0)),
+        ("Sphere", partial(UVSphereMesh, radius=0.5, n_meridians=32, n_parallels=16)),
+        ("Plane", partial(PlaneMesh, width=1.0, height=1.0)),
+        ("Cylinder", partial(CylinderMesh, radius=0.5, height=1.0)),
+    ):
+        uuid = BUILTIN_UUIDS[name]
+        if rm.get_mesh_asset_by_uuid(uuid) is None:
+            rm.register_mesh_asset(name, BuiltinMeshAsset(name, uuid, build_geometry), uuid=uuid)
+            registered.append(name)
     return registered
 
 

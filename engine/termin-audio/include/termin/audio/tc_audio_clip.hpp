@@ -89,17 +89,17 @@ namespace termin::audio {
         }
 
         uint64_t frame_count() const {
-            const tc_audio_clip* clip = get();
+            const tc_audio_clip* clip = tc_audio_clip_get_loaded(handle);
             return clip ? clip->frame_count : 0;
         }
 
         uint32_t sample_rate() const {
-            const tc_audio_clip* clip = get();
+            const tc_audio_clip* clip = tc_audio_clip_get_loaded(handle);
             return clip ? clip->sample_rate : 0;
         }
 
         uint16_t channels() const {
-            const tc_audio_clip* clip = get();
+            const tc_audio_clip* clip = tc_audio_clip_get_loaded(handle);
             return clip ? clip->channels : 0;
         }
 

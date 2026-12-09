@@ -27,6 +27,30 @@ def _bone(
     }
 
 
+def test_skeleton_instance_rebound_by_its_loader_keeps_the_new_rig() -> None:
+    from termin.base import clear_resource_loader, set_resource_loader
+    from termin.skeleton._skeleton_native import tc_skeleton_declare
+
+    pending = tc_skeleton_declare(str(uuid.uuid4()), "pending")
+    loaded = TcSkeleton.create("resident", str(uuid.uuid4()))
+    loaded.set_bones([_bone("root")])
+    instance = SkeletonInstance(pending)
+
+    def rebind(requested):
+        assert requested == pending.uuid
+        instance.skeleton = loaded
+        return True
+
+    set_resource_loader(rebind)
+    try:
+        with pytest.raises(RuntimeError, match="cannot read bone_count"):
+            instance.bone_count()
+        assert instance.skeleton.uuid == loaded.uuid
+        assert instance.bone_count() == 1
+    finally:
+        clear_resource_loader()
+
+
 def test_bulk_bones_replace_complete_payload_and_roots() -> None:
     skeleton = TcSkeleton.create("Bulk", str(uuid.uuid4()))
     root_inverse_bind = Mat44.identity()

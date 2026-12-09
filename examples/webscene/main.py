@@ -91,7 +91,6 @@ def build_scene() -> TcScene:
                     translation_pose(-2.0, 0.0, -2.0),
                     [0.9, 0.5, 0.15])
 
-    scene.update(0)
     return scene
 
 

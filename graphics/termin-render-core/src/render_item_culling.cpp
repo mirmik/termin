@@ -75,7 +75,7 @@ namespace termin {
         if (tc_mesh_handle_is_invalid(item.payload.mesh.mesh_handle)) {
             return;
         }
-        tc_mesh* mesh = tc_mesh_get(item.payload.mesh.mesh_handle);
+        tc_mesh* mesh = tc_mesh_get_loaded(item.payload.mesh.mesh_handle);
         tc_aabb local;
         if (!mesh || !tc_mesh_get_submesh_bounds(mesh, item.payload.mesh.submesh_index, &local)) {
             return;

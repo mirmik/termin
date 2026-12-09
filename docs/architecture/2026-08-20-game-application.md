@@ -289,9 +289,10 @@ it does not roll back an otherwise valid gameplay transition. Before closing a
 runtime copy, Stop first makes editor-owned views release or rebind their
 references.
 
-`EditorSceneAttachment` never emits scene lifecycle callbacks. `SceneManager`
-mode transitions are their sole owner, so presenting an already active scene
-cannot redeliver `on_scene_active`.
+The scene core delivers `on_scene_active` when a component enters an active
+scene. This includes attaching a new component to an existing runtime
+instance. Showing that instance through `EditorSceneAttachment` preserves
+its current lifecycle state.
 
 The editor begins and ends the session from its ordinary event-poll callback.
 `EngineCore` commits a pending primary request at the start of the following

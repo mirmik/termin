@@ -89,6 +89,22 @@ def test_audio_clip_asset_decodes_ogg_into_native_pcm() -> None:
     assert asset.clip.frame_count == 400
 
 
+def test_audio_handle_lookup_decodes_on_first_pcm_query() -> None:
+    from termin.default_assets import DefaultResourceManager
+
+    path = Path(__file__).resolve().parents[2] / "termin-audio" / "tests" / "fixtures" / "tone.ogg"
+    manager = DefaultResourceManager()
+    asset = AudioClipAsset.from_file(path, uuid="audio-lookup-pcm")
+    manager.register_audio_clip_asset("tone", asset)
+    clip = manager.get_audio_clip("tone")
+    assert clip.uuid == manager.get_audio_clip_by_uuid(asset.uuid).uuid == asset.uuid
+    assert not asset.is_loaded and not clip.is_loaded
+    assert clip.frame_count == 400
+    assert asset.is_loaded and clip.sample_rate == 8_000
+    version = clip.version
+    assert asset.ensure_loaded() and clip.version == version
+
+
 def test_audio_clip_plugins_register_with_asset_registry() -> None:
     registry = AssetTypeRegistry()
 

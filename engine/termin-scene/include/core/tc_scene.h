@@ -19,9 +19,9 @@ extern "C" {
 // ============================================================================
 
 typedef enum tc_scene_mode {
-    TC_SCENE_MODE_INACTIVE = 0, // Loaded but not updated
-    TC_SCENE_MODE_STOP = 1,     // Editor update (gizmos, selection)
-    TC_SCENE_MODE_PLAY = 2      // Full simulation
+    TC_SCENE_MODE_INACTIVE = 0, // Editable and serializable, with passive component membership
+    TC_SCENE_MODE_STOP = 1,     // Active, with editor updates
+    TC_SCENE_MODE_PLAY = 2      // Active and executing the simulation
 } tc_scene_mode;
 
 // ============================================================================
@@ -29,6 +29,12 @@ typedef enum tc_scene_mode {
 // ============================================================================
 
 #define TC_EVENT_SCENE_STRUCTURE_CHANGED "tc.scene.structure_changed"
+#define TC_EVENT_SCENE_MODE_CHANGED "tc.scene.mode_changed"
+
+typedef struct tc_scene_mode_changed_event {
+    tc_scene_mode previous_mode;
+    tc_scene_mode mode;
+} tc_scene_mode_changed_event;
 
 typedef enum tc_scene_structure_change_kind {
     TC_SCENE_STRUCTURE_ENTITY_CREATED = 1,
@@ -89,7 +95,7 @@ TC_API void tc_scene_unregister_component(tc_scene_handle h, tc_component* c);
 // Update Loop
 // ============================================================================
 
-// Main update - executes full update cycle:
+// In PLAY, executes the full simulation update cycle:
 // 1. Process pending_start (call start() on enabled components)
 // 2. Fixed update loop (accumulator-based)
 // 3. Regular update
@@ -97,7 +103,7 @@ TC_API void tc_scene_unregister_component(tc_scene_handle h, tc_component* c);
 // 5. Late update
 TC_API void tc_scene_update(tc_scene_handle h, double dt);
 
-// Editor update - only updates components with active_in_editor=true
+// In STOP, runs the editor update for components with active_in_editor=true.
 TC_API void tc_scene_editor_update(tc_scene_handle h, double dt);
 
 // Non-consuming scheduler state. Scene mutation and these queries are confined
@@ -123,13 +129,13 @@ TC_API uint64_t tc_scene_render_revision(tc_scene_handle h);
 TC_API void tc_scene_request_frame(tc_scene_handle h);
 TC_API bool tc_scene_consume_render_request(tc_scene_handle h);
 
-// Notify all components that scene started in editor mode
+// Request editor startup. Delivered immediately in STOP or on the next entry into STOP.
 TC_API void tc_scene_notify_editor_start(tc_scene_handle h);
 
-// Notify all components that scene is becoming inactive
+// Reconcile component membership with an INACTIVE scene (idempotent).
 TC_API void tc_scene_notify_scene_inactive(tc_scene_handle h);
 
-// Notify all components that scene is becoming active
+// Reconcile component membership with a STOP or PLAY scene (idempotent).
 TC_API void tc_scene_notify_scene_active(tc_scene_handle h);
 
 // ============================================================================
@@ -246,6 +252,8 @@ TC_API tc_scene_component_type* tc_scene_get_all_component_types(tc_scene_handle
 
 // Get/set scene mode (INACTIVE, STOP, PLAY)
 TC_API tc_scene_mode tc_scene_get_mode(tc_scene_handle h);
+TC_API bool tc_scene_is_active(tc_scene_handle h);
+TC_API bool tc_scene_is_playing(tc_scene_handle h);
 TC_API void tc_scene_set_mode(tc_scene_handle h, tc_scene_mode mode);
 
 // Scheduler integration for component state setters. Runtime state changes

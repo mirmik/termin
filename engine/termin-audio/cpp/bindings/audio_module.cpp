@@ -51,7 +51,19 @@ NB_MODULE(_audio_native, module) {
             [](nb::dict data) {
                 if (!data.contains("uuid"))
                     return TcAudioClip();
-                return TcAudioClip::from_uuid(nb::cast<std::string>(data["uuid"]));
+                const std::string uuid = nb::cast<std::string>(data["uuid"]);
+                if (uuid.empty())
+                    return TcAudioClip();
+                if (uuid.size() >= TC_UUID_SIZE || uuid.find('\0') != std::string::npos) {
+                    tc_log_error("TcAudioClip.deserialize: invalid audio clip UUID");
+                    return TcAudioClip();
+                }
+                TcAudioClip clip = TcAudioClip::from_uuid(uuid);
+                if (clip.is_valid())
+                    return clip;
+                const std::string name = data.contains("name") && !data["name"].is_none()
+                    ? nb::cast<std::string>(data["name"]) : "";
+                return TcAudioClip::declare(uuid, name);
             },
             nb::arg("data"))
         .def("__repr__", [](const TcAudioClip& clip) {

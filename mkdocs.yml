@@ -46,6 +46,7 @@ extra_css:
 nav:
   - Главная: index.md
   - Первые шаги: getting-started.md
+  - Генерация сцен, префабов и ресурсов: scene-generation.md
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:

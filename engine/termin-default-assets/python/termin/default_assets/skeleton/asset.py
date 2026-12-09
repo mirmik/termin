@@ -55,7 +55,7 @@ class SkeletonAsset(DataAsset["TcSkeleton"]):
 
         skeleton = None
         if "skeleton_uuid" in data:
-            skeleton = TcSkeleton.from_uuid(data["skeleton_uuid"])
+            skeleton = TcSkeleton.deserialize({"uuid": data["skeleton_uuid"]})
         return cls(
             skeleton_data=skeleton,
             name=data.get("name", "skeleton"),
@@ -78,4 +78,4 @@ class SkeletonAsset(DataAsset["TcSkeleton"]):
         )
 
     def __repr__(self) -> str:
-        return f"<SkeletonAsset '{self._name}' bones={self.get_bone_count()}>"
+        return f"<SkeletonAsset '{self._name}' uuid='{self.uuid}'>"

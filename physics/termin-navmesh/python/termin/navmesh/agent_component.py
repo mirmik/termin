@@ -78,7 +78,6 @@ class NavMeshAgentComponent(InputComponent):
         self.debug_draw_path: bool = debug_draw_path
         self.click_to_move: bool = click_to_move
 
-        self._pathfinding_world: Optional["PathfindingWorldComponent"] = None
         self._current_path: List[np.ndarray] = []
         self._current_path_index: int = 0
         self._destination: Optional[np.ndarray] = None
@@ -106,47 +105,9 @@ class NavMeshAgentComponent(InputComponent):
             return self._current_path[self._current_path_index]
         return None
 
-    def start(self) -> None:
-        """Инициализация — находим PathfindingWorldComponent."""
-        super().start()
-        self._find_pathfinding_world()
-
-    def _find_pathfinding_world(self) -> None:
-        """Найти PathfindingWorldComponent в сцене."""
-        from termin.navmesh.pathfinding_world_component import PathfindingWorldComponent
-
-        scene = self.entity.scene if self.entity else None
-        if scene is None:
-            return
-
-        # Ищем в entity сцены
-        for entity in scene.get_all_entities():
-            comp = entity.get_component(PathfindingWorldComponent)
-            if comp is not None:
-                self._pathfinding_world = comp
-                log.info(f"[NavMeshAgent] found PathfindingWorld with {comp.region_count} regions")
-                return
-
-            # Ищем в детях
-            found = self._search_in_children(entity, PathfindingWorldComponent)
-            if found is not None:
-                self._pathfinding_world = found
-                log.info(f"[NavMeshAgent] found PathfindingWorld with {found.region_count} regions")
-                return
-
-        log.warn("[NavMeshAgent] PathfindingWorldComponent not found in scene")
-
-    def _search_in_children(self, entity, component_class):
-        """Рекурсивный поиск компонента в детях."""
-        for child_transform in entity.transform.children:
-            if child_transform.entity is not None:
-                comp = child_transform.entity.get_component(component_class)
-                if comp is not None:
-                    return comp
-                found = self._search_in_children(child_transform.entity, component_class)
-                if found is not None:
-                    return found
-        return None
+    def _find_pathfinding_world(self) -> Optional["PathfindingWorldComponent"]:
+        scene = self.scene
+        return scene.find_component_by_name("PathfindingWorldComponent") if scene is not None else None
 
     def set_destination(self, target: np.ndarray) -> bool:
         """
@@ -159,11 +120,10 @@ class NavMeshAgentComponent(InputComponent):
             True если путь найден, False если нет.
         """
         log.info("[NavMeshAgent] set_destination called")
-        if self._pathfinding_world is None:
-            self._find_pathfinding_world()
-            if self._pathfinding_world is None:
-                log.warn("[NavMeshAgent] no PathfindingWorld available")
-                return False
+        world = self._find_pathfinding_world()
+        if world is None:
+            log.warn("[NavMeshAgent] no PathfindingWorld available")
+            return False
 
         if self.entity is None:
             log.warn("[NavMeshAgent] entity is None")
@@ -176,7 +136,7 @@ class NavMeshAgentComponent(InputComponent):
 
         # Ищем путь
         log.info("[NavMeshAgent] calling find_path")
-        path = self._pathfinding_world.find_path(start, target)
+        path = world.find_path(start, target)
         log.info(f"[NavMeshAgent] find_path returned: {path}")
         if path is None or len(path) == 0:
             log.info(f"[NavMeshAgent] no path found to ({target[0]:.2f}, {target[1]:.2f}, {target[2]:.2f})")
@@ -260,11 +220,10 @@ class NavMeshAgentComponent(InputComponent):
         if event.button != MouseButton.LEFT or event.action != Action.PRESS:
             return
 
-        if self._pathfinding_world is None:
-            self._find_pathfinding_world()
-            if self._pathfinding_world is None:
-                log.warn("[NavMeshAgent] click ignored - no PathfindingWorld")
-                return
+        world = self._find_pathfinding_world()
+        if world is None:
+            log.warn("[NavMeshAgent] click ignored - no PathfindingWorld")
+            return
 
         # Получаем луч из позиции курсора
         ray = event.viewport.screen_point_to_ray(event.x, event.y)
@@ -274,7 +233,7 @@ class NavMeshAgentComponent(InputComponent):
 
         # Viewport returns a checked Ray3; preserve that semantic object until
         # PathfindingWorld reaches its internal NumPy triangle-storage loop.
-        hit = self._pathfinding_world.raycast(ray)
+        hit = world.raycast(ray)
         if hit is None:
             log.info("[NavMeshAgent] click missed NavMesh")
             return

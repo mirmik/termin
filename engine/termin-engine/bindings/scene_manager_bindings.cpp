@@ -43,11 +43,9 @@ namespace termin {
             .def_ro("render_requested", &tc_scene_work_state::render_requested);
         nb::class_<SceneUpdateRequest>(m, "SceneUpdateRequest")
             .def("close", &SceneUpdateRequest::reset);
-        nb::enum_<tc_scene_mode>(m, "SceneMode")
-            .value("INACTIVE", TC_SCENE_MODE_INACTIVE, "Loaded but not updated")
-            .value("STOP", TC_SCENE_MODE_STOP, "Editor update (gizmos, selection)")
-            .value("PLAY", TC_SCENE_MODE_PLAY, "Full simulation")
-            .export_values();
+        nb::module_ scene_core = nb::module_::import_("termin.scene._scene_native");
+        for (const char* name : {"SceneMode", "INACTIVE", "STOP", "PLAY"})
+            m.attr(name) = scene_core.attr(name);
 
         nb::enum_<SceneRole>(m, "SceneRole")
             .value("AUTHORING", SceneRole::Authoring)
@@ -191,7 +189,8 @@ namespace termin {
                         scene.attr("load_from_data")(scene_data, nb::none(), true);
                     }
                     self.set_scene_path(key, path);
-                    scene.attr("notify_editor_start")();
+                    if (key.role == SceneRole::Authoring)
+                        tc_scene_notify_editor_start(handle);
                     return scene;
                 },
                 nb::arg("key"),
@@ -217,9 +216,9 @@ namespace termin {
                     nb::object json_str =
                         json_module.attr("dumps")(data, nb::arg("indent") = 2, nb::arg("ensure_ascii") = false);
 
-                    SceneManager::write_json_file(path, nb::cast<std::string>(json_str));
-                    self.set_scene_path(key, path);
-                    return true;
+                    if (!SceneManager::write_json_file(path, nb::cast<std::string>(json_str)))
+                        return false;
+                    return self.set_scene_path(key, path);
                 },
                 nb::arg("key"),
                 nb::arg("path"),

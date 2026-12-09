@@ -8,23 +8,7 @@ from termin.base import log
 from termin.inspect import InspectField
 from termin.mesh.components.mesh_component import MeshComponent
 from termin.scene.python_component import PythonComponent
-from termin.csg import Solid, to_tc_mesh
 from termin.mesh import TcMesh
-from termin.csg.cad import (
-    Contour,
-    box,
-    circle,
-    cone,
-    contour,
-    cylinder,
-    extrude,
-    polygon,
-    rect,
-    rotate,
-    scale,
-    sphere,
-    translate,
-)
 
 
 def _generate_action(component) -> None:
@@ -90,17 +74,12 @@ class ScriptMeshComponent(PythonComponent):
         self.flat_shading = flat_shading
         self._last_build_key = None
 
-    def on_added(self) -> None:
+    def on_scene_active(self) -> None:
         if self.auto_generate:
             self._generate_if_needed()
 
-    def on_editor_start(self) -> None:
-        if self.auto_generate:
-            self._generate_if_needed()
-
-    def start(self) -> None:
-        if self.auto_generate:
-            self._generate_if_needed()
+    def on_removed(self) -> None:
+        self._last_build_key = None
 
     def _build_key(self) -> tuple[str, str, float, bool]:
         return (self.script, self.mesh_name, float(self.contour_height), bool(self.flat_shading))
@@ -108,10 +87,17 @@ class ScriptMeshComponent(PythonComponent):
     def _generate_if_needed(self) -> None:
         key = self._build_key()
         if self._last_build_key == key:
-            return
+            output = self._mesh_component()
+            if output is not None and output.mesh_is_generated and output.mesh.is_valid:
+                return
         self.generate()
 
     def _script_env(self) -> dict:
+        from termin.csg import Solid
+        from termin.csg.cad import (
+            Contour, box, circle, cone, contour, cylinder, extrude, polygon, rect, rotate, scale, sphere, translate,
+        )
+
         return {
             "Contour": Contour,
             "Solid": Solid,
@@ -162,6 +148,9 @@ class ScriptMeshComponent(PythonComponent):
             raise ValueError("script must be an expression or assign result/mesh") from None
 
     def _to_tc_mesh(self, value) -> TcMesh:
+        from termin.csg import Solid, to_tc_mesh
+        from termin.csg.cad import Contour
+
         value_type = type(value)
         if value_type is TcMesh:
             return value

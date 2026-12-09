@@ -39,6 +39,10 @@ namespace termin {
             tc::Log::error("[SkeletonController::%s] failed to load skeleton '%s'", operation, skeleton.uuid());
             return false;
         }
+        if (!tc_skeleton_handle_eq(handle, skeleton.native_handle())) {
+            tc::Log::warn("[SkeletonController::%s] skeleton was reassigned during loading", operation);
+            return false;
+        }
 
         const tc_skeleton* resource = skeleton.get();
         if (resource == nullptr) {
@@ -210,7 +214,7 @@ namespace termin {
     void SkeletonController::start() {
         CxxComponent::start();
         synchronize_cached_instance_resource();
-        if (!_has_bone_mapping_signature && !_bone_mapping_requires_republish) {
+        if (skeleton.is_loaded() && !_has_bone_mapping_signature && !_bone_mapping_requires_republish) {
             (void)try_publish_bone_mapping("start", false);
         }
     }
@@ -228,7 +232,8 @@ namespace termin {
         _has_bone_mapping_signature = false;
         _bone_mapping_requires_republish = false;
         _bone_mapping_error_reported = false;
-        (void)try_publish_bone_mapping("set_bone_entities", true);
+        if (skeleton.is_loaded())
+            (void)try_publish_bone_mapping("set_bone_entities", true);
     }
 
     void SkeletonController::set_skeleton_root(Entity root) {

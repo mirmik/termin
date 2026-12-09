@@ -76,6 +76,32 @@ def test_importing_bootstrap_has_no_component_registration_side_effects():
     )
 
 
+def test_runtime_bootstrap_keeps_project_meshes_unloaded():
+    _run_python(
+        """
+        from termin.base import clear_resource_loader, set_resource_loader
+        from termin.mesh import tc_mesh_count, tc_mesh_declare, tc_mesh_is_loaded
+
+        model = tc_mesh_declare("bootstrap-lazy-model", "Model")
+        requested = []
+        def record_request(uuid):
+            requested.append(uuid)
+            return False
+        set_resource_loader(record_request)
+        from termin.bootstrap import bootstrap_runtime
+        bootstrap_runtime()
+        from termin.audio.audio_engine import AudioEngine
+        from termin.graphics import tc_texture_count
+        assert requested == []
+        assert model.is_valid and not tc_mesh_is_loaded(model)
+        assert tc_mesh_count() == 1
+        assert tc_texture_count() == 0
+        assert not AudioEngine().is_initialized
+        clear_resource_loader()
+        """
+    )
+
+
 def test_declaring_python_component_has_no_registry_side_effects():
     _run_python(
         """

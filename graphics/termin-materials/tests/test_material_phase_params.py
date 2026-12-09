@@ -1,3 +1,5 @@
+from uuid import uuid4
+
 import numpy as np
 import pytest
 
@@ -19,9 +21,8 @@ void main() { out_color = vec4(1.0); }
 """
 
 
-def _phase():
-    material = TcMaterial.create("TypedMatrixParamMaterial", "")
-    phase = material.add_phase_from_sources(
+def _add_phase(material):
+    return material.add_phase_from_sources(
         VERTEX,
         FRAGMENT,
         "",
@@ -30,8 +31,50 @@ def _phase():
         0,
         language=ShaderLanguage.GLSL.value,
     )
+
+
+def _phase():
+    material = TcMaterial.create("TypedMatrixParamMaterial", "")
+    phase = _add_phase(material)
     assert phase is not None
     return phase
+
+
+@pytest.mark.parametrize("accessor", ["add_phase_from_sources", "add_phase", "get_phase", "default_phase", "phases"])
+def test_phase_keeps_material_alive_after_the_owner_leaves_scope(accessor) -> None:
+    uuid = str(uuid4())
+
+    def create_phase():
+        material = TcMaterial.create("BorrowedPhaseMaterial", uuid)
+        first = _add_phase(material)
+        if accessor == "add_phase_from_sources":
+            return first
+        if accessor == "add_phase":
+            return material.add_phase(first.shader)
+        if accessor == "get_phase":
+            return material.get_phase(0)
+        if accessor == "default_phase":
+            return material.default_phase()
+        return material.phases[0]
+
+    phase = create_phase()
+    assert TcMaterial.from_uuid(uuid).is_valid
+    phase.set_param("u_probe", 3.25)
+    owner = TcMaterial.from_uuid(uuid)
+    same_phase = owner.get_phase(1 if accessor == "add_phase" else 0)
+    assert {phase, same_phase} == {phase}
+    assert same_phase.uniforms["u_probe"] == pytest.approx(3.25)
+    del same_phase, owner, phase
+    assert not TcMaterial.from_uuid(uuid).is_valid
+
+
+def test_phase_detects_removed_slot() -> None:
+    material = TcMaterial.create("RemovedPhaseMaterial", "")
+    phase = _add_phase(material)
+    material.clear_phases()
+    assert material.get_phase(0) is None
+    with pytest.raises(RuntimeError, match="material phase is no longer available"):
+        phase.set_param("u_probe", 4.0)
 
 
 @pytest.mark.parametrize("matrix_type", [Mat44f, Mat44])

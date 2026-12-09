@@ -2,6 +2,78 @@
 
 Порядок вызовов для object-компонентов (`tc_component`) в сцене.
 
+## Активность и исполнение
+
+| Режим | Активна | Исполняет игру | Работа в кадре |
+|---|---|---|---|
+| `INACTIVE` | Нет | Нет | Можно собирать, загружать, проверять и сохранять граф сцены. |
+| `STOP` | Да | Нет | Доступны сервисы активной сцены и редакторский цикл для `active_in_editor`. В этом режиме также находится поставленная на паузу игра. |
+| `PLAY` | Да | Да | Выполняется полный цикл симуляции. |
+
+Новая сцена создаётся в `INACTIVE`. В тот же режим можно вернуть уже
+работавшую сцену. Обе сохраняют сущности, идентификаторы, ссылки и настройки.
+Состояния активности и исполнения вычисляются из одного `SceneMode`. В C это
+`tc_scene_is_active` и `tc_scene_is_playing`, в Python — свойства
+`scene.is_active` и `scene.is_playing`, в C# — `Scene.IsActive` и
+`Scene.IsPlaying`. Роль экземпляра в `SceneManager`
+(`AUTHORING` или `RUNTIME`) и подключение к рендеру задаются отдельно.
+
+### Сборка сцены из кода
+
+Примеры записи сцены и префаба из одного графа и загрузки экземпляров есть
+в [справочнике по генерации](https://mirmik.github.io/termin/scene-generation/).
+
+Генератор создаёт обычную `TcScene`, сущности и компоненты, задаёт поля и
+вызывает обычный `serialize()`. В конструкторе, сеттерах сериализуемых полей,
+`on_added_to_entity` и `on_added` компонент устанавливает данные модели
+и локальные связи. Например, кинематическое звено сохраняет исходную позу
+из трансформа сущности. Ссылке на меш достаточно UUID, чтобы пройти цикл
+загрузки и сохранения. Создание окна, запуск аудио, чтение геометрии и
+регистрация физической формы происходят при активации соответствующей
+подсистемы или при явном запросе данных.
+
+Генератор может запросить геометрию в любом режиме. Raycast по файловому
+мешу загружает его вершины при первом обращении. Для луча через примитивный
+box-коллайдер визуальный меш сущности не нужен. Если исходную геометрию
+должен вычислить скрипт, генератор может явно вызвать `generate()` или
+`regenerate()` перед запросом. При обычном открытии сцены автоматическую
+генерацию запускает активация. Возврат в `INACTIVE` завершает участие в
+активных сервисах. Уже загруженные данные ресурсов могут оставаться в кэше.
+
+Для генератора на штатных нативных компонентах достаточно `bootstrap_runtime()`
+и импорта используемых типов. `bootstrap_player()` дополнительно регистрирует
+Python-компоненты и render passes. Загрузка проектных модулей, регистрация
+каталога ассетов и явный импорт исходных файлов — отдельные операции.
+
+Пример генератора сохраняет обычный файл сцены через `SceneManager`.
+UUID меша известен из проекта, а его файл понадобится при чтении геометрии.
+
+```python
+from termin.bootstrap import bootstrap_runtime
+from termin.engine import SceneKey, SceneManager, SceneRole
+from termin.mesh import tc_mesh_declare
+from termin.mesh.components import MeshComponent
+
+bootstrap_runtime()
+manager = SceneManager()
+key = SceneKey("bridge", SceneRole.AUTHORING)
+scene = manager.create_scene(key)
+try:
+    deck = scene.create_entity("Deck")
+    geometry = MeshComponent()
+    geometry.mesh = tc_mesh_declare("a5dc60bb-84f4-4f48-8653-a98029741329", "Bridge deck")
+    deck.add_component(geometry)
+    if not manager.save_scene(key, "Bridge.scene"):
+        raise OSError("Could not save Bridge.scene")
+finally:
+    manager.close_all_scenes()
+```
+
+Для запроса `CollisionWorld.raycast` в неактивной сцене подготавливаются
+коллайдеры слоёв, попадающих в маску запроса. Для выпуклой оболочки может
+понадобиться исходный меш. Если он входит в GLB, существующий импортёр
+читает контейнер целиком и заполняет его дочерние ресурсы.
+
 ## Добавление компонента
 
 При `tc_entity_pool_add_component(pool, entity, c)`:
@@ -11,6 +83,14 @@
 3. Компонент регистрируется в scene-списках (`pending_start`, `update`, `fixed_update`, `late_update`) и capability-индексах.
 4. Вызывается `on_added_to_entity`.
 5. Вызывается `on_added`.
+6. Если компонент оказался в активной сцене, вызывается `on_scene_active`.
+
+Тот же хук приходит присоединённым компонентам при переходе из `INACTIVE` в
+`STOP` или `PLAY`. Событие означает, что **этот компонент оказался в активной
+сцене**. Оно доставляется один раз за период участия независимо от `enabled`
+и `active_in_editor`. Прямое переключение `STOP ↔ PLAY` сохраняет участие.
+Подсистемы, которым важен именно запуск игры или пауза, могут подписаться
+на событие сцены `tc.scene.mode_changed` с полями `previous_mode` и `mode`.
 
 Набор scheduler-фаз изменяется через
 `tc_component_set_lifecycle_capabilities`. Для уже добавленного компонента
@@ -54,7 +134,7 @@ scene extensions и `late_update`. Служебный `tc_scene_editor_update` �
 
 ## Основной update-цикл
 
-`tc_scene_update(scene, wall_dt)` сначала вычисляет
+`tc_scene_update(scene, wall_dt)` работает в `PLAY`. Сначала он вычисляет
 `dt = wall_dt * time_scale`, после чего исполняет:
 
 1. **start** — для компонентов из `pending_start` (с учётом `enabled`).
@@ -82,9 +162,10 @@ profiling scheduler не строит имена секций и не выдел
 
 ## Editor update-цикл
 
-`tc_scene_editor_update(scene, dt)` работает как обычный update, но добавляет
-фильтр `active_in_editor == true` для `start`, `fixed_update`, `update` и
-`late_update`.
+`tc_scene_editor_update(scene, dt)` работает в `STOP` и отбирает компоненты
+с `active_in_editor == true` для `start`, `fixed_update`, `update` и
+`late_update`. В `INACTIVE` оба публичных метода обновления пропускают тик.
+Для ручных шагов симуляции хост сначала переводит сцену в `PLAY`.
 
 Очередь `pending_start` не сканируется повторно в steady state. Регистрация
 компонента и переходы через `tc_component_set_enabled` /
@@ -127,11 +208,10 @@ priority и не расширяет simulation scheduler.
 
 При `tc_entity_pool_remove_component(pool, entity, c)`:
 
-1. Компонент удаляется из scene-списков и type/capability индексов.
-2. Вызывается `on_removed`.
-3. Вызывается `on_removed_from_entity`.
-4. `owner` сбрасывается в `TC_ENTITY_HANDLE_INVALID`.
-5. Вызывается `release`.
+1. Если компонент участвовал в активной сцене, вызывается `on_scene_inactive`. Владелец и сервисы сцены ещё доступны.
+2. Компонент удаляется из scene-списков и type/capability индексов.
+3. Вызывается `on_removed`, затем `on_removed_from_entity`.
+4. `owner` сбрасывается в `TC_ENTITY_HANDLE_INVALID`, и вызывается `release`.
 
 ## Массовые нотификации
 
@@ -139,5 +219,6 @@ priority и не расширяет simulation scheduler.
 
 | Нотификация | Когда |
 |------------|-------|
-| `on_editor_start` | Запуск editor mode |
-| `on_scene_inactive` / `on_scene_active` | Активация/деактивация сцены |
+| `on_editor_start` | Запрошенная редактором подготовка. При чтении authoring-файла откладывается до входа в `STOP`. Runtime-загрузчик её не запрашивает. |
+| `on_scene_active` | Вход компонента в активную сцену, включая добавление и замену компонента в уже активной сцене. |
+| `on_scene_inactive` | Выход из активной сцены при её деактивации, уничтожении, перемещении или снятии компонента. |
