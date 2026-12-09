@@ -783,6 +783,7 @@ namespace termin {
 
         nb::class_<FrameGraphDebugger>(m, "FrameGraphDebugger")
             .def(nb::init<RenderingManager&>(), nb::arg("rendering_manager"), nb::keep_alive<1, 2>())
+            .def("close", &FrameGraphDebugger::close)
             .def("refresh", &FrameGraphDebugger::refresh)
             .def("finish_frame", &FrameGraphDebugger::finish_frame)
             .def("select_target_at", &FrameGraphDebugger::select_target_at, nb::arg("index"))

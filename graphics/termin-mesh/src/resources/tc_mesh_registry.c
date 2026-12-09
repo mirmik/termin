@@ -19,6 +19,14 @@ static tc_resource_map* g_uuid_to_index = NULL;
 static uint64_t g_next_uuid = 1;
 static bool g_initialized = false;
 
+typedef struct tc_mesh_uuid_alias {
+    char uuid[TC_UUID_SIZE];
+    tc_mesh_handle target;
+    struct tc_mesh_uuid_alias* next;
+} tc_mesh_uuid_alias;
+
+static tc_mesh_uuid_alias* g_mesh_aliases = NULL;
+
 // Destroy-hook subscription table. See tc_mesh_registry.h.
 static tc_mesh_destroy_hook_fn g_destroy_hooks[TC_MAX_MESH_DESTROY_HOOKS];
 static void* g_destroy_hook_user[TC_MAX_MESH_DESTROY_HOOKS];
@@ -143,6 +151,11 @@ void tc_mesh_shutdown(void) {
     tc_pool_free(&g_mesh_pool);
     tc_resource_map_free(g_uuid_to_index);
     g_uuid_to_index = NULL;
+    while (g_mesh_aliases) {
+        tc_mesh_uuid_alias* alias = g_mesh_aliases;
+        g_mesh_aliases = alias->next;
+        free(alias);
+    }
     g_next_uuid = 1;
     g_initialized = false;
 }
@@ -203,6 +216,10 @@ tc_mesh_handle tc_mesh_find(const char* uuid) {
 
     void* ptr = tc_resource_map_get(g_uuid_to_index, uuid);
     if (!tc_has_index(ptr)) {
+        for (const tc_mesh_uuid_alias* alias = g_mesh_aliases; alias; alias = alias->next) {
+            if (strcmp(alias->uuid, uuid) == 0)
+                return alias->target;
+        }
         return tc_mesh_handle_invalid();
     }
 
@@ -219,6 +236,30 @@ tc_mesh_handle tc_mesh_find(const char* uuid) {
     h.index = index;
     h.generation = g_mesh_pool.generations[index];
     return h;
+}
+
+bool tc_mesh_register_uuid_alias(const char* uuid, tc_mesh_handle target) {
+    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE || !tc_mesh_is_valid(target)) {
+        tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: invalid UUID or target");
+        return false;
+    }
+    const tc_mesh_handle existing = tc_mesh_find(uuid);
+    if (!tc_mesh_handle_is_invalid(existing)) {
+        if (tc_handle_eq(existing, target))
+            return true;
+        tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: UUID '%s' is already bound to another mesh", uuid);
+        return false;
+    }
+    tc_mesh_uuid_alias* alias = malloc(sizeof(*alias));
+    if (!alias) {
+        tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: out of memory");
+        return false;
+    }
+    strcpy(alias->uuid, uuid);
+    alias->target = target;
+    alias->next = g_mesh_aliases;
+    g_mesh_aliases = alias;
+    return true;
 }
 
 tc_mesh_handle tc_mesh_find_by_name(const char* name) {
@@ -272,7 +313,7 @@ tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name) {
     tc_mesh_handle existing = tc_mesh_find(uuid);
     if (!tc_mesh_handle_is_invalid(existing)) {
         tc_mesh* mesh = tc_mesh_get(existing);
-        if (name && *name)
+        if (name && *name && strcmp(mesh->header.uuid, uuid) == 0)
             mesh->header.name = tc_intern_string(name);
         return existing;
     }
@@ -413,7 +454,16 @@ bool tc_mesh_destroy(tc_mesh_handle h) {
         return false;
     }
 
-    // Remove from UUID map
+    // Drop aliases before freeing the pool slot so a new generation cannot inherit them.
+    for (tc_mesh_uuid_alias** link = &g_mesh_aliases; *link;) {
+        tc_mesh_uuid_alias* alias = *link;
+        if (tc_handle_eq(alias->target, h)) {
+            *link = alias->next;
+            free(alias);
+        } else {
+            link = &alias->next;
+        }
+    }
     tc_resource_map_remove(g_uuid_to_index, mesh->header.uuid);
 
     // Free mesh data
@@ -447,9 +497,7 @@ void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user
 }
 
 bool tc_mesh_contains(const char* uuid) {
-    if (!g_initialized || !uuid)
-        return false;
-    return tc_resource_map_contains(g_uuid_to_index, uuid);
+    return !tc_mesh_handle_is_invalid(tc_mesh_find(uuid));
 }
 
 size_t tc_mesh_count(void) {

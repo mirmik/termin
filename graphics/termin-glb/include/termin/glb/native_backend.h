@@ -41,6 +41,7 @@ typedef struct termin_glb_document termin_glb_document;
 
 typedef struct termin_glb_mesh_info {
     const char* name;
+    const char* legacy_name; // Original cgltf spelling used by older mesh sidecars.
     size_t primitive_count;
     size_t vertex_count;
     size_t index_count;

@@ -65,6 +65,7 @@ namespace {
                 throw native_error(error);
             nb::dict result;
             result["name"] = info.name;
+            result["legacy_name"] = info.legacy_name;
             result["primitive_count"] = info.primitive_count;
             result["vertex_count"] = info.vertex_count;
             result["index_count"] = info.index_count;

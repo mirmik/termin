@@ -2,6 +2,7 @@
 
 #include <cgltf.h>
 #include <tcbase/tc_log.h>
+#include <tcbase/trent/json.h>
 #include <termin/geom/vec3.hpp>
 #include <geom/tc_vec3f.h>
 #include <tgfx/resources/tc_mesh_registry.h>
@@ -13,6 +14,7 @@
 #include <cstring>
 #include <limits>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -529,7 +531,7 @@ struct termin_glb_document {
     MappedFile mapping;
     cgltf_data* data = nullptr;
     std::string path;
-    std::vector<std::string> fallback_mesh_names;
+    std::vector<std::string> mesh_names;
     std::vector<std::string> fallback_image_names;
     std::vector<std::string> fallback_texture_names;
     std::vector<std::string> fallback_material_names;
@@ -610,15 +612,26 @@ termin_glb_document* termin_glb_document_open(const char* path, termin_glb_error
     }
 
     try {
-        document->fallback_mesh_names.reserve(document->data->meshes_count);
+        document->mesh_names.reserve(document->data->meshes_count);
         document->fallback_image_names.reserve(document->data->images_count);
         document->fallback_texture_names.reserve(document->data->textures_count);
         document->fallback_material_names.reserve(document->data->materials_count);
         document->fallback_node_names.reserve(document->data->nodes_count);
         document->fallback_skin_names.reserve(document->data->skins_count);
         document->fallback_animation_names.reserve(document->data->animations_count);
-        for (cgltf_size i = 0; i < document->data->meshes_count; ++i)
-            document->fallback_mesh_names.emplace_back("Mesh_" + std::to_string(i));
+        for (cgltf_size i = 0; i < document->data->meshes_count; ++i) {
+            const char* name = document->data->meshes[i].name;
+            if (!name) {
+                document->mesh_names.emplace_back("Mesh_" + std::to_string(i));
+                continue;
+            }
+            std::string decoded = std::strchr(name, '\\')
+                                      ? nos::json::parse(std::string("\"") + name + '"').as_string()
+                                      : std::string(name);
+            if (decoded.find('\0') != std::string::npos)
+                throw std::runtime_error("mesh name contains a NUL character");
+            document->mesh_names.push_back(std::move(decoded));
+        }
         for (cgltf_size i = 0; i < document->data->images_count; ++i)
             document->fallback_image_names.emplace_back("Image_" + std::to_string(i));
         for (cgltf_size i = 0; i < document->data->textures_count; ++i)
@@ -633,6 +646,10 @@ termin_glb_document* termin_glb_document_open(const char* path, termin_glb_error
             document->fallback_animation_names.emplace_back("Animation_" + std::to_string(i));
     } catch (const std::bad_alloc&) {
         set_error(error, TERMIN_GLB_ERROR_OUT_OF_MEMORY, "%s: cannot allocate mesh discovery data", path);
+        delete document;
+        return nullptr;
+    } catch (const std::exception& exception) {
+        set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT, "%s: invalid GLB mesh name: %s", path, exception.what());
         delete document;
         return nullptr;
     }
@@ -717,7 +734,8 @@ bool termin_glb_document_mesh_info(const termin_glb_document* document,
         return false;
     }
 
-    info->name = mesh.name ? mesh.name : document->fallback_mesh_names[mesh_index].c_str();
+    info->name = document->mesh_names[mesh_index].c_str();
+    info->legacy_name = mesh.name ? mesh.name : info->name;
     info->primitive_count = mesh.primitives_count;
     info->vertex_count = vertex_count;
     info->index_count = index_count;

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+import json
 from pathlib import Path
 import threading
 import time
@@ -23,6 +24,12 @@ class GLBResourceManager(Protocol):
     """Resource-manager surface needed by GLB child asset registration."""
 
     def get_or_create_embedded_asset(self, spec: EmbeddedAssetSpec):
+        ...
+
+    def get_asset_by_uuid(self, uuid: str) -> "Asset | None":
+        ...
+
+    def register_asset_uuid_alias(self, alias: str, asset: "Asset") -> None:
         ...
 
 
@@ -66,6 +73,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
 
         # Child assets (created during spec parsing)
         self._mesh_assets: Dict[str, "MeshAsset"] = {}
+        self._mesh_aliases: dict[str, str] = {}
+        self._mesh_spec_changed = False
         self._skeleton_assets: Dict[str, "SkeletonAsset"] = {}
         self._animation_assets: Dict[str, "AnimationClipAsset"] = {}
         self._resource_manager: GLBResourceManager | None = None
@@ -165,14 +174,68 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         # Create child assets from resources section
         resources = spec_data.get("resources", {})
         mesh_uuids = resources.get("meshes", {})
+        self._mesh_aliases = dict(resources.get("mesh_aliases", {}))
+        migrated_meshes = self._migrate_mesh_keys(mesh_uuids)
+        self._mesh_spec_changed = migrated_meshes != mesh_uuids
         skeleton_uuids = resources.get("skeletons", {})
         animation_uuids = resources.get("animations", {})
-        if mesh_uuids:
-            self._create_mesh_assets(mesh_uuids)
+        if migrated_meshes:
+            self._create_mesh_assets(migrated_meshes)
+            self._register_mesh_aliases()
         if skeleton_uuids:
             self._create_skeleton_assets(skeleton_uuids)
         if animation_uuids:
             self._create_animation_assets(animation_uuids)
+
+    def _migrate_mesh_keys(self, mesh_uuids: dict[str, str]) -> dict[str, str]:
+        if (self._source_path is None or self._effective_import_backend() != "cgltf"
+                or not any("\\" in key for key in mesh_uuids)):
+            return mesh_uuids
+
+        from termin.glb.native import NativeGLBDocument
+
+        document = NativeGLBDocument(self._source_path)
+        names = set(document.mesh_keys)
+        old_to_new = dict(zip(document.legacy_mesh_keys, document.mesh_keys, strict=True))
+        migrated = dict(mesh_uuids)
+        for key in sorted(mesh_uuids):
+            if key in names:
+                # The actual mesh name can itself contain a literal backslash.
+                continue
+            canonical_key = old_to_new.get(key)
+            if canonical_key is None and "\\" in key:
+                # The GLB may already have been re-exported using UTF-8.
+                try:
+                    canonical_key = json.loads(f'"{key}"')
+                except json.JSONDecodeError:
+                    continue
+            if canonical_key not in names:
+                continue
+            old_uuid = migrated.pop(key)
+            canonical_uuid = migrated.setdefault(canonical_key, old_uuid)
+            if old_uuid == canonical_uuid:
+                continue
+            existing = self._mesh_aliases.get(old_uuid)
+            if existing is not None and existing != canonical_uuid:
+                raise ValueError(f"Conflicting canonical UUIDs for GLB mesh alias {old_uuid!r}")
+            self._mesh_aliases[old_uuid] = canonical_uuid
+        return migrated
+
+    def _register_mesh_aliases(self) -> None:
+        if not self._mesh_aliases:
+            return
+        from termin.mesh import tc_mesh_register_uuid_alias
+
+        manager = self._child_resource_manager()
+        assets = {asset.uuid: asset for asset in self._mesh_assets.values()}
+        for alias, canonical_uuid in self._mesh_aliases.items():
+            asset = assets.get(canonical_uuid)
+            registered = manager.get_asset_by_uuid(alias)
+            if asset is None or (registered is not None and registered is not asset):
+                raise ValueError(f"Cannot bind GLB mesh alias {alias!r} to {canonical_uuid!r}")
+            if not tc_mesh_register_uuid_alias(alias, asset.declare_runtime_mesh()):
+                raise ValueError(f"Cannot register native GLB mesh alias {alias!r}")
+            manager.register_asset_uuid_alias(alias, asset)
 
     def _create_mesh_assets(self, mesh_uuids: Dict[str, str]) -> None:
         """Get or create child MeshAssets with UUIDs from spec via ResourceManager.
@@ -260,6 +323,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             resources["meshes"] = {
                 name: asset.uuid for name, asset in self._mesh_assets.items()
             }
+        if self._mesh_aliases:
+            resources["mesh_aliases"] = dict(self._mesh_aliases)
         if self._skeleton_assets:
             resources["skeletons"] = {
                 key: asset.uuid for key, asset in self._skeleton_assets.items()
@@ -364,7 +429,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             self._populate_child_assets()
 
         # Save spec if new child assets were created
-        if spec_changed and self._source_path:
+        if (spec_changed or self._mesh_spec_changed) and self._source_path:
             with self._load_stage("save-spec"):
                 self._save_spec_after_load()
 

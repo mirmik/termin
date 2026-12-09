@@ -104,7 +104,7 @@ class AssetRegistry(Generic[AssetT, DataT]):
             asset = self.get_asset_by_uuid(uuid)
             if asset is not None:
                 if asset.name != name:
-                    self.rename(uuid, name)
+                    self.rename(asset.uuid, name)
                 self._set_parent_if_applicable(asset, parent, parent_key)
                 return asset
         else:
@@ -177,6 +177,8 @@ class AssetRegistry(Generic[AssetT, DataT]):
 
     def rename(self, uuid: str, name: str) -> bool:
         """Atomically move an asset between name buckets."""
+        if uuid not in self._asset_uuids:
+            return False
         asset = self.get_asset_by_uuid(uuid)
         if asset is None:
             return False
@@ -218,14 +220,14 @@ class AssetRegistry(Generic[AssetT, DataT]):
         return None if asset is None else self._data_from_asset(asset)
 
     def get_asset_by_uuid(self, uuid: str) -> AssetT | None:
-        if uuid not in self._asset_uuids:
-            return None
         asset = self._asset_store.get(uuid)
-        if asset is None or not isinstance(asset, self._asset_class):
+        if asset is None or asset.uuid not in self._asset_uuids or not isinstance(asset, self._asset_class):
             return None
         return asset
 
     def unregister_by_uuid(self, uuid: str) -> AssetT | None:
+        if uuid not in self._asset_uuids:
+            return None
         asset = self.get_asset_by_uuid(uuid)
         if asset is None:
             return None

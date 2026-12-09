@@ -362,6 +362,14 @@ TEST_CASE("FrameGraphDebugger polls live RenderingManager targets") {
     CHECK(debugger.resolved_pipeline().index == pipeline.index);
     CHECK(debugger.resolved_pipeline().generation == pipeline.generation);
 
+    debugger.close();
+    debugger.close();
+    CHECK(debugger.state() == FrameGraphDebuggerState::Unbound);
+    CHECK(debugger.targets().empty());
+    CHECK_FALSE(debugger.refresh());
+    CHECK_FALSE(debugger.select_target_at(0));
+    CHECK_FALSE(debugger.capture_tex());
+
     manager.remove_editor_display(display);
     tc_display_remove_viewport(display, viewport);
     tc_viewport_free(viewport);

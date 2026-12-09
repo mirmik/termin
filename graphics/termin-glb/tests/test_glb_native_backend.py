@@ -22,9 +22,9 @@ from termin.default_assets.resource_manager import DefaultResourceManager
 _FIXTURES = Path(__file__).parents[3] / "termin-thirdparty" / "cgltf" / "fuzz" / "data"
 
 
-def _write_glb(path: Path, document: dict, binary: bytes) -> Path:
+def _write_glb(path: Path, document: dict, binary: bytes, *, ensure_ascii: bool = True) -> Path:
     document["buffers"] = [{"byteLength": len(binary)}]
-    json_data = json.dumps(document, separators=(",", ":")).encode("utf-8")
+    json_data = json.dumps(document, separators=(",", ":"), ensure_ascii=ensure_ascii).encode("utf-8")
     json_data += b" " * (-len(json_data) % 4)
     binary_data = binary + b"\0" * (-len(binary) % 4)
     total_size = 12 + 8 + len(json_data) + 8 + len(binary_data)
@@ -110,7 +110,7 @@ def _write_column_major_skin_glb(path: Path) -> Path:
 
 
 def _write_production_native_glb(
-    path: Path, *, duplicate_animation_name: bool = False
+    path: Path, *, duplicate_animation_name: bool = False, mesh_name: str = "Body", ensure_ascii: bool = True
 ) -> Path:
     positions = struct.pack(
         "<9f", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
@@ -179,7 +179,7 @@ def _write_production_native_glb(
             ],
             "meshes": [
                 {
-                    "name": "Body",
+                    "name": mesh_name,
                     "primitives": [
                         {
                             "attributes": {"POSITION": 0},
@@ -197,6 +197,7 @@ def _write_production_native_glb(
             "animations": animations,
         },
         binary,
+        ensure_ascii=ensure_ascii,
     )
 
 
@@ -1284,6 +1285,48 @@ def test_glb_asset_default_cgltf_backend_publishes_children_and_node_targets(
     assert result.animation_player is not None
     assert result.animation_player.node_targets[1].name == "Animated"
     assert result.animation_player.node_targets[2] is None
+
+
+@pytest.mark.parametrize("ensure_ascii", [True, False])
+def test_native_glb_mesh_names_reuse_canonical_uuid_and_load_legacy_alias(tmp_path, ensure_ascii):
+    from termin.mesh import TcMesh, tc_mesh_declare, tc_mesh_is_loaded
+    from termin_assets import read_spec_file
+
+    DefaultResourceManager._reset_for_testing()
+    manager = DefaultResourceManager.instance()
+    name = "Hair • 🚧"
+    legacy_key = json.dumps(name, ensure_ascii=True)[1:-1]
+    canonical_uuid, old_uuid, asset_uuid = (str(uuid.uuid4()) for _ in range(3))
+    path = _write_production_native_glb(tmp_path / "unicode.glb", mesh_name=name, ensure_ascii=ensure_ascii)
+    asset = GLBAsset(name="unicode", source_path=path)
+    asset.set_resource_manager(manager)
+    asset.parse_spec({
+        "uuid": asset_uuid,
+        "resources": {"meshes": {name: canonical_uuid, legacy_key: old_uuid}},
+    })
+    child, = asset.get_mesh_assets().values()
+    assert manager.get_runtime_asset_by_uuid("mesh", old_uuid) is child
+    assert manager.get_asset_by_uuid(canonical_uuid) is child
+    assert TcMesh.from_uuid(old_uuid).uuid == canonical_uuid
+    assert tc_mesh_declare(old_uuid, "Old name").name == child.name
+
+    assert asset.ensure_loaded()
+    assert asset.scene_data.meshes[0].name == name
+    assert asset.get_mesh_assets() == {name: child}
+    old_handle = TcMesh.from_uuid(old_uuid)
+    assert tc_mesh_is_loaded(old_handle) and old_handle.vertex_count == 3
+    saved = read_spec_file(str(path))
+    assert saved["resources"]["meshes"] == {name: canonical_uuid}
+    assert saved["resources"]["mesh_aliases"] == {old_uuid: canonical_uuid}
+
+    DefaultResourceManager._reset_for_testing()
+    manager = DefaultResourceManager.instance()
+    reopened = GLBAsset(name="unicode", source_path=path)
+    reopened.set_resource_manager(manager)
+    reopened.parse_spec(saved)
+    assert reopened.ensure_loaded()
+    assert manager.get_runtime_asset_by_uuid("mesh", old_uuid) is reopened.get_mesh_assets()[name]
+    assert TcMesh.from_uuid(old_uuid).uuid == canonical_uuid
 
 
 def test_glb_asset_cgltf_backend_rejects_duplicate_animation_names(tmp_path):

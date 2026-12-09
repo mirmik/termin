@@ -109,6 +109,8 @@ namespace termin {
         void reset_capture() {
             status_ = Status::Empty;
         }
+        // Release the backing texture while its device is still alive.
+        void release();
 
         // Exact CPU readback of the captured texture. Color is returned as
         // top-down RGBA float32 values and depth as top-down float32 values. The
@@ -118,7 +120,6 @@ namespace termin {
         bool read_depth_float(std::vector<float>& out) const;
 
     private:
-        void release();
         void ensure_capture_tex(tgfx::IRenderDevice& device, int w, int h, tgfx::PixelFormat fmt);
     };
 

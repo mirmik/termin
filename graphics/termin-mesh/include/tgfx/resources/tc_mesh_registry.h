@@ -20,6 +20,8 @@ TGFX_API void tc_mesh_shutdown(void);
 
 TGFX_API tc_mesh_handle tc_mesh_create(const char* uuid);
 TGFX_API tc_mesh_handle tc_mesh_find(const char* uuid);
+// A historical UUID resolves to the same mesh handle until that mesh is destroyed.
+TGFX_API bool tc_mesh_register_uuid_alias(const char* uuid, tc_mesh_handle target);
 TGFX_API tc_mesh_handle tc_mesh_find_by_name(const char* name);
 TGFX_API tc_mesh_handle tc_mesh_get_or_create(const char* uuid);
 // Publish catalog metadata. An existing UUID keeps its handle and payload.

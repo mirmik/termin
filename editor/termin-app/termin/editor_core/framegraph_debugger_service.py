@@ -24,6 +24,7 @@ class EditorFramegraphDebuggerService:
         self._rendering_manager = rendering_manager
         self._on_request_update = on_request_update
         self._debugger = None
+        self._closed = False
 
     @property
     def debugger(self):
@@ -261,7 +262,17 @@ class EditorFramegraphDebuggerService:
         if self._debugger is not None:
             self._debugger.cancel_request()
 
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        if self._debugger is not None:
+            self._debugger.close()
+            self._debugger = None
+
     def _ensure_debugger(self):
+        if self._closed:
+            raise RuntimeError("Framegraph debugger service is closed")
         if self._debugger is not None:
             return self._debugger
 

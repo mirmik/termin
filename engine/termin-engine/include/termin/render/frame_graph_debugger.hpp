@@ -54,8 +54,9 @@ namespace termin {
         }
     };
 
-    // Native, editor-agnostic debugger state. RenderingManager must outlive this
-    // object. The debugger deliberately stores handle identities, never borrowed
+    // Native, editor-agnostic debugger state. Call close() before releasing the
+    // rendering manager or device if the debugger will outlive either.
+    // The debugger deliberately stores handle identities, never borrowed
     // RenderPipeline/tc_pass pointers, and reconciles them by polling the manager.
     class TERMIN_ENGINE_API FrameGraphDebugger : private RenderExecutionObserver {
     public:
@@ -65,6 +66,7 @@ namespace termin {
         FrameGraphDebugger(const FrameGraphDebugger&) = delete;
         FrameGraphDebugger& operator=(const FrameGraphDebugger&) = delete;
 
+        void close();
         bool refresh();
         void finish_frame();
 

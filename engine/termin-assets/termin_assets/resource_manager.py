@@ -245,6 +245,10 @@ class AssetRuntimeManager:
         """Get any registered asset by UUID."""
         return self._asset_store.get(uuid)
 
+    def register_asset_uuid_alias(self, alias: str, asset: Asset) -> None:
+        """Resolve an already published UUID to the canonical asset."""
+        self._asset_store.register_uuid_alias(alias, asset)
+
     @property
     def assets_by_uuid(self):
         """Read-only view of canonical UUID-owned assets."""

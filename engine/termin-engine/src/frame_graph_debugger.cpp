@@ -91,11 +91,29 @@ namespace termin {
     }
 
     FrameGraphDebugger::~FrameGraphDebugger() {
-        if (manager_)
-            manager_->remove_render_execution_observer(*this);
+        close();
+    }
+
+    void FrameGraphDebugger::close() {
+        if (!manager_)
+            return;
+        manager_->remove_render_execution_observer(*this);
+        manager_ = nullptr;
+        request_active_ = false;
+        connected_ = false;
+        has_desired_target_ = false;
+        targets_.clear();
+        invalidate_request();
+        set_connection_state(
+            FrameGraphDebuggerState::Unbound, FrameGraphDebuggerSuspendReason::None, TC_PIPELINE_HANDLE_INVALID);
+        capture_.release();
+        depth_capture_.release();
+        ++revision_;
     }
 
     bool FrameGraphDebugger::refresh() {
+        if (!manager_)
+            return false;
         std::vector<RenderExecutionTargetInfo> next = manager_->execution_targets();
         bool changed = next != targets_;
         bool pipeline_rebound = false;
@@ -196,6 +214,8 @@ namespace termin {
     }
 
     bool FrameGraphDebugger::select_target(const RenderExecutionTargetId& target) {
+        if (!manager_)
+            return false;
         const RenderExecutionTargetId desired = target;
         desired_target_ = desired;
         has_desired_target_ = true;
@@ -223,6 +243,8 @@ namespace termin {
     }
 
     void FrameGraphDebugger::begin_request() {
+        if (!manager_)
+            return;
         request_active_ = true;
         invalidate_request();
         refresh();
@@ -287,6 +309,8 @@ namespace termin {
     }
 
     void FrameGraphDebugger::connect() {
+        if (!manager_)
+            return;
         connected_ = true;
         refresh();
         // Opening a debugger session is an explicit request to attach to what is
@@ -679,6 +703,8 @@ namespace termin {
     }
 
     std::string FrameGraphDebugger::format_render_stats() const {
+        if (!manager_)
+            return "Framegraph debugger is closed";
         size_t pipeline_count = 0;
         std::vector<std::string> scene_names;
         std::vector<std::string> pipeline_names;
@@ -715,7 +741,7 @@ namespace termin {
     }
 
     std::string FrameGraphDebugger::analyze_hdr() {
-        if (!capture_.has_capture())
+        if (!manager_ || !capture_.has_capture())
             return "No capture available";
         if (capture_.is_depth())
             return "HDR stats unavailable for depth texture";

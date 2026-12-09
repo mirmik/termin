@@ -1499,6 +1499,10 @@ def _compose_native_editor(
         rendering_manager=engine.rendering_manager,
         on_request_update=request_editor_frame,
     )
+    project_stage.own(
+        "framegraph debugger service", framegraph_debugger_service,
+        cleanup=framegraph_debugger_service.close,
+    )
     framegraph_debugger = project_stage.own(
         "framegraph debugger",
         build_native_framegraph_debugger(
@@ -1809,7 +1813,6 @@ def _compose_native_editor(
     project_stage.own("prefab edit controller", prefab_edit_controller)
     project_stage.own("scene file controller", scene_file_controller)
     project_stage.own("project build controller", project_build_controller)
-    project_stage.own("framegraph debugger service", framegraph_debugger_service)
     project_stage.own("project editor context", project_editor_context)
     project_stage.own("project session controller", project_session_controller)
     project_stage.own("resource loader", resource_loader)

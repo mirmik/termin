@@ -7,10 +7,16 @@ publishes selected meshes into the native registry.
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
 from termin.glb import _glb_native
+
+
+def _mesh_resource_keys(names: tuple[str, ...]) -> tuple[str, ...]:
+    counts = Counter(names)
+    return tuple(name if counts[name] == 1 else f"mesh_{index}" for index, name in enumerate(names))
 
 
 @dataclass(frozen=True)
@@ -98,6 +104,7 @@ class NativeGLBDocument:
     def __init__(self, path: Path | str):
         self._path = Path(path)
         self._document = _glb_native.NativeDocument(str(self._path))
+        mesh_entries = self._document.meshes
         self._meshes = tuple(
             NativeMeshInfo(
                 name=entry["name"],
@@ -110,8 +117,10 @@ class NativeGLBDocument:
                     for primitive_index in range(entry["primitive_count"])
                 ),
             )
-            for mesh_index, entry in enumerate(self._document.meshes)
+            for mesh_index, entry in enumerate(mesh_entries)
         )
+        self.mesh_keys = _mesh_resource_keys(tuple(mesh.name for mesh in self._meshes))
+        self.legacy_mesh_keys = _mesh_resource_keys(tuple(entry["legacy_name"] for entry in mesh_entries))
         self._images = tuple(
             NativeImageInfo(
                 index=index,
@@ -782,8 +791,6 @@ class NativeGLBSceneData:
         blender_z_up_fix: bool,
         normalize_scale: bool,
     ):
-        from collections import Counter
-
         from termin.glb.loader import GLBNodeData, GLBSkinData, GLBSubmeshData
 
         self.native_document = document
@@ -824,13 +831,10 @@ class NativeGLBSceneData:
         self.root_nodes = list(prepared["root_nodes"])
         self.skin_scale = prepared["skin_scale"]
 
-        mesh_name_counts = Counter(mesh.name for mesh in document.meshes)
         self.meshes = []
         self.mesh_index_map = {}
         for mesh_index, mesh in enumerate(document.meshes):
-            resource_key = (
-                mesh.name if mesh_name_counts[mesh.name] == 1 else f"mesh_{mesh_index}"
-            )
+            resource_key = document.mesh_keys[mesh_index]
             submeshes = tuple(
                 GLBSubmeshData(
                     name=f"{mesh.name}/primitive_{primitive_index}",

@@ -763,6 +763,12 @@ namespace tmesh_bindings {
             nb::arg("name") = "",
             "Declare a mesh that will be loaded lazily");
 
+        m.def("tc_mesh_register_uuid_alias",
+              [](const std::string& uuid, const TcMesh& mesh) {
+                  return tc_mesh_register_uuid_alias(uuid.c_str(), mesh.handle);
+              },
+              nb::arg("uuid"), nb::arg("target"));
+
         m.def(
             "tc_mesh_is_loaded",
             [](TcMesh& handle) { return tc_mesh_is_loaded(handle.handle); },
