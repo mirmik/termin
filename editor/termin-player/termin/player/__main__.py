@@ -11,6 +11,20 @@ import sys
 from pathlib import Path
 
 
+def _resolve_monitor(selector: str, names: list[str]) -> int:
+    if selector.isascii() and selector.isdecimal():
+        index = int(selector)
+        if index < len(names):
+            return index
+    else:
+        matches = [i for i, name in enumerate(names) if name == selector]
+        if len(matches) == 1:
+            return matches[0]
+        if matches:
+            raise ValueError(f"Ambiguous monitor {selector!r}; use an index from --list-monitors")
+    raise ValueError(f"Unknown monitor {selector!r}; see --list-monitors")
+
+
 def main():
     parser = argparse.ArgumentParser(
         description="Run a Termin project in standalone player mode"
@@ -46,6 +60,8 @@ def main():
         help="Window title",
     )
     window_mode = parser.add_mutually_exclusive_group()
+    parser.add_argument("--list-monitors", action="store_true", help="List monitor indices, names and bounds and exit")
+    parser.add_argument("--monitor", metavar="INDEX|NAME", help="Request a monitor from --list-monitors")
     window_mode.add_argument(
         "--fullscreen",
         action="store_const",
@@ -125,6 +141,21 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.monitor is not None and args.headless:
+        parser.error("--monitor requires a window")
+    monitor_index = None
+    if args.list_monitors or args.monitor is not None:
+        from termin.window import list_monitors
+
+        try:
+            monitors = list_monitors()
+            if args.list_monitors:
+                for i, monitor in enumerate(monitors):
+                    print(f"{i}\t{monitor.name}\t{monitor.width}x{monitor.height} at ({monitor.x}, {monitor.y})")
+                return
+            monitor_index = _resolve_monitor(args.monitor, [monitor.name for monitor in monitors])
+        except (RuntimeError, ValueError) as error:
+            parser.error(str(error))
     mcp_options = _mcp_options_from_args(args)
 
     if args.frames is not None and args.frames < 0:
@@ -186,6 +217,7 @@ def main():
         height=args.height,
         title=args.title,
         fullscreen=args.fullscreen,
+        monitor_index=monitor_index,
         mcp_enabled=args.mcp,
         mcp_options=mcp_options,
     )

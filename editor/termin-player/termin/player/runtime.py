@@ -80,6 +80,8 @@ def _create_player_backend_window(
     width: int,
     height: int,
     vsync: bool,
+    monitor_index: int | None = None,
+    fullscreen: bool = False,
 ):
     from termin.display.window import PresentationMode
 
@@ -90,6 +92,8 @@ def _create_player_backend_window(
             width,
             height,
             presentation_mode=presentation_mode,
+            monitor_index=monitor_index,
+            fullscreen=fullscreen,
         )
     except Exception as error:
         requested_mode = "vsync" if vsync else "immediate"
@@ -139,6 +143,7 @@ class PlayerRuntime:
         mcp_enabled: bool = False,
         mcp_options: dict | None = None,
         engine=None,
+        monitor_index: int | None = None,
     ):
         self.project_path = Path(project_path)
         self.scene_name = scene_name
@@ -151,6 +156,7 @@ class PlayerRuntime:
         self.width = window_settings.width
         self.height = window_settings.height
         self.title = title
+        self.monitor_index = monitor_index
         self.fullscreen = window_settings.fullscreen
         self.vsync = window_settings.vsync
         runtime_settings = load_project_runtime_settings(self.project_path)
@@ -301,12 +307,14 @@ class PlayerRuntime:
                 width=self.width,
                 height=self.height,
                 vsync=self.vsync,
+                monitor_index=self.monitor_index,
+                fullscreen=self.fullscreen and self.monitor_index is not None,
             )
             manager.render_engine.set_graphics_host(self._graphics_session.graphics)
             from termin.graphics import Tgfx2Context
 
             self.graphics = Tgfx2Context.from_runtime(self._graphics_session.graphics)
-            if self.fullscreen:
+            if self.fullscreen and self.monitor_index is None:
                 self.window.set_fullscreen(True)
         except Exception as e:
             log.error(f"[PlayerRuntime] Failed to create backend window: {e}")
@@ -898,6 +906,7 @@ def run_project(
     fullscreen: bool | None = None,
     mcp_enabled: bool = False,
     mcp_options: dict | None = None,
+    monitor_index: int | None = None,
 ):
     """
     Run a project in standalone player mode.
@@ -908,7 +917,8 @@ def run_project(
         width: Window width
         height: Window height
         title: Window title
-        fullscreen: Enable borderless desktop fullscreen after window creation
+        fullscreen: Enable borderless desktop fullscreen
+        monitor_index: SDL display index requested for initial window placement
     """
     runtime = PlayerRuntime(
         project_path=project_path,
@@ -917,6 +927,7 @@ def run_project(
         height=height,
         title=title,
         fullscreen=fullscreen,
+        monitor_index=monitor_index,
         mcp_enabled=mcp_enabled,
         mcp_options=mcp_options,
     )

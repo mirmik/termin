@@ -509,6 +509,31 @@ namespace termin {
     // Host graphics runtime
     // ---------------------------------------------------------------------------
 
+    std::vector<MonitorInfo> list_monitors() {
+        configure_sdl_window_hints();
+        if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
+            throw std::runtime_error(std::string("SDL video initialization failed: ") + SDL_GetError());
+        }
+        struct VideoReference {
+            ~VideoReference() { SDL_QuitSubSystem(SDL_INIT_VIDEO); }
+        } video_reference;
+
+        const int count = SDL_GetNumVideoDisplays();
+        if (count < 0) {
+            throw std::runtime_error(std::string("SDL_GetNumVideoDisplays failed: ") + SDL_GetError());
+        }
+        std::vector<MonitorInfo> monitors;
+        for (int i = 0; i < count; ++i) {
+            const char* name = SDL_GetDisplayName(i);
+            SDL_Rect bounds;
+            if (!name || SDL_GetDisplayBounds(i, &bounds) != 0) {
+                throw std::runtime_error(std::string("Cannot read SDL display: ") + SDL_GetError());
+            }
+            monitors.push_back({name, bounds.x, bounds.y, bounds.w, bounds.h});
+        }
+        return monitors;
+    }
+
     SDLWindowSystem::SDLWindowSystem()
         : impl_(std::make_unique<Impl>()) {
         // Windows DPI awareness must be selected before the video subsystem
@@ -654,8 +679,7 @@ namespace termin {
         if (impl_->closed || impl_->graphics_host != &graphics || graphics.is_closed()) {
             throw std::logic_error("SDLWindowSystem::create_window called after close");
         }
-        return std::make_unique<SDLBackendWindow>(
-            *this, graphics, config.title, config.width, config.height, config.presentation_mode);
+        return std::make_unique<SDLBackendWindow>(*this, graphics, config);
     }
 
     size_t SDLWindowSystem::live_window_count() const {
@@ -729,11 +753,17 @@ namespace termin {
 
     SDLBackendWindow::SDLBackendWindow(SDLWindowSystem& window_system,
                                        tgfx::GraphicsHost& graphics,
-                                       [[maybe_unused]] const std::string& title,
-                                       [[maybe_unused]] int width,
-                                       [[maybe_unused]] int height,
+                                       const std::string& title,
+                                       int width,
+                                       int height,
                                        tgfx::PresentationMode presentation_mode)
+        : SDLBackendWindow(window_system, graphics, WindowConfig{title, width, height, presentation_mode}) {}
+
+    SDLBackendWindow::SDLBackendWindow(SDLWindowSystem& window_system,
+                                       tgfx::GraphicsHost& graphics,
+                                       const WindowConfig& config)
         : impl_(std::make_unique<Impl>()) {
+        const auto presentation_mode = config.presentation_mode;
         impl_->window_system = &window_system;
         impl_->graphics_host = &graphics;
         impl_->backend = graphics.device().backend_type();
@@ -742,12 +772,29 @@ namespace termin {
         impl_->device_ref = &graphics.device();
         configure_sdl_window_hints();
 
+        int position = SDL_WINDOWPOS_UNDEFINED;
+        if (config.monitor_index) {
+            const int index = *config.monitor_index;
+            if (index < 0 || index >= SDL_GetNumVideoDisplays()) {
+                throw std::invalid_argument("Monitor index out of range: " + std::to_string(index));
+            }
+            position = SDL_WINDOWPOS_CENTERED_DISPLAY(index);
+            if (!config.fullscreen && std::strcmp(SDL_GetCurrentVideoDriver(), "wayland") == 0) {
+                tc_log_warn("Wayland compositor controls windowed placement; use --fullscreen to target a monitor");
+            }
+        }
+        const auto create_window = [&](Uint32 flags) {
+            if (config.fullscreen) {
+                flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
+            }
+            return SDL_CreateWindow(config.title.c_str(), position, position, config.width, config.height, flags);
+        };
+
         try {
             if (impl_->backend == tgfx::BackendType::OpenGL) {
 #ifdef TGFX2_HAS_OPENGL
                 Uint32 flags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
-                window_ = SDL_CreateWindow(
-                    title.c_str(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height, flags);
+                window_ = create_window(flags);
                 if (!window_) {
                     throw std::runtime_error(std::string("SDL_CreateWindow(OpenGL) failed: ") + SDL_GetError());
                 }
@@ -770,8 +817,7 @@ namespace termin {
 #ifdef TGFX2_HAS_VULKAN
             else if (impl_->backend == tgfx::BackendType::Vulkan) {
                 Uint32 flags = SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
-                window_ = SDL_CreateWindow(
-                    title.c_str(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height, flags);
+                window_ = create_window(flags);
                 if (!window_) {
                     throw std::runtime_error(std::string("SDL_CreateWindow(Vulkan) failed: ") + SDL_GetError());
                 }
@@ -794,8 +840,7 @@ namespace termin {
 #ifdef TGFX2_HAS_D3D11
             else if (impl_->backend == tgfx::BackendType::D3D11) {
                 Uint32 flags = SDL_WINDOW_RESIZABLE | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI;
-                window_ = SDL_CreateWindow(
-                    title.c_str(), SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height, flags);
+                window_ = create_window(flags);
                 if (!window_) {
                     throw std::runtime_error(std::string("SDL_CreateWindow(D3D11) failed: ") + SDL_GetError());
                 }
@@ -803,8 +848,8 @@ namespace termin {
                 int fb_w = 0, fb_h = 0;
                 get_sdl_window_size_in_pixels(window_, &fb_w, &fb_h);
                 if (fb_w <= 0 || fb_h <= 0) {
-                    fb_w = width;
-                    fb_h = height;
+                    fb_w = config.width;
+                    fb_h = config.height;
                 }
                 auto* d3d_dev = static_cast<tgfx::D3D11RenderDevice*>(impl_->device_ref);
                 impl_->d3d11_swapchain = std::make_unique<tgfx::D3D11Swapchain>(*d3d_dev,

@@ -38,6 +38,7 @@ namespace {
         bool build_if_missing = false;
         bool rebuild = false;
         bool dry_run = false;
+        bool list_monitors = false;
         std::optional<std::string> backend;
         std::optional<std::string> scene_override;
         std::vector<std::string> player_args;
@@ -97,6 +98,9 @@ namespace {
             << "  --height <pixels>         Forward to termin.player.\n"
             << "  --title <text>            Forward to termin.player.\n"
             << "  --windowed                Forward to termin.player normal-window mode.\n"
+            << "  --fullscreen              Start in desktop fullscreen mode.\n"
+            << "  --list-monitors           List available screens for play and exit (no project required).\n"
+            << "  --monitor <index|name>    Request a screen for play (Wayland windowed placement is compositor-controlled).\n"
             << "  --mcp                     Enable player MCP diagnostics endpoint.\n"
             << "  --mcp-host <host>         Forward player MCP bind host.\n"
             << "  --mcp-port <port>         Forward player MCP bind port.\n"
@@ -179,7 +183,15 @@ namespace {
                 }
                 break;
             }
-            if (arg == "--project") {
+            if (arg == "--help" || arg == "-h") {
+                parsed.command = "help";
+                return parsed;
+            } else if (arg == "--list-monitors" && parsed.command == "play") {
+                parsed.options.list_monitors = true;
+            } else if (arg == "--monitor" && parsed.command == "play") {
+                parsed.options.player_args.emplace_back(arg);
+                parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
+            } else if (arg == "--project") {
                 parsed.options.project_root = take_value(argc, argv, i, arg);
             } else if (arg == "--profiles") {
                 if (parsed.command == "play") {
@@ -211,7 +223,7 @@ namespace {
                 }
                 parsed.options.scene_override = take_value(argc, argv, i, arg);
             } else if (arg == "--headless" || arg == "--no-assets" || arg == "--no-modules" ||
-                       arg == "--no-stdlib-sync" || arg == "--windowed") {
+                       arg == "--no-stdlib-sync" || arg == "--windowed" || arg == "--fullscreen") {
                 parsed.options.player_args.emplace_back(arg);
             } else if (arg == "--frames" || arg == "--dt") {
                 parsed.options.player_args.emplace_back(arg);
@@ -688,27 +700,31 @@ namespace {
     }
 
     int command_play(const ParsedArgs& args) {
-        fs::path project_root = find_project_root(args.options.project_root);
-        std::string scene_name = resolve_play_scene(project_root, args);
-
-        std::cout << "Project: " << project_root << "\n"
-                  << "Run mode: play\n"
-                  << "Entry scene: " << scene_name << "\n"
-                  << std::flush;
-
         configure_python_backend_environment();
         if (args.options.backend.has_value()) {
             set_env_value("TERMIN_BACKEND", *args.options.backend);
         }
 
         std::vector<std::string> command = python_module_command();
-        command.emplace_back(project_root.string());
-        command.emplace_back("--scene");
-        command.emplace_back(scene_name);
+        if (args.options.list_monitors) {
+            command.emplace_back("--list-monitors");
+        } else {
+            fs::path project_root = find_project_root(args.options.project_root);
+            std::string scene_name = resolve_play_scene(project_root, args);
+            std::cout << "Project: " << project_root << "\n"
+                      << "Run mode: play\n"
+                      << "Entry scene: " << scene_name << "\n"
+                      << std::flush;
+            command.emplace_back(project_root.string());
+            command.emplace_back("--scene");
+            command.emplace_back(scene_name);
+        }
         command.insert(command.end(), args.options.player_args.begin(), args.options.player_args.end());
 
-        std::cout << "Player command: ";
-        print_command(command);
+        if (!args.options.list_monitors || args.options.dry_run) {
+            std::cout << "Player command: ";
+            print_command(command);
+        }
         if (args.options.dry_run) {
             std::cout << "Dry run: player execution skipped.\n";
             return 0;

@@ -42,6 +42,14 @@ namespace {
 NB_MODULE(_window_native, m) {
     nb::module_::import_("termin.graphics._graphics_native");
 
+    nb::class_<termin::MonitorInfo>(m, "MonitorInfo")
+        .def_ro("name", &termin::MonitorInfo::name)
+        .def_ro("x", &termin::MonitorInfo::x)
+        .def_ro("y", &termin::MonitorInfo::y)
+        .def_ro("width", &termin::MonitorInfo::width)
+        .def_ro("height", &termin::MonitorInfo::height);
+    m.def("list_monitors", &termin::list_monitors);
+
     nb::enum_<tgfx::PresentationMode>(m, "PresentationMode")
         .value("VSYNC", tgfx::PresentationMode::VSync)
         .value("IMMEDIATE", tgfx::PresentationMode::Immediate);
@@ -91,14 +99,19 @@ NB_MODULE(_window_native, m) {
                const std::string& title,
                int width,
                int height,
-               tgfx::PresentationMode presentation_mode) {
-                auto window = self.create_window(WindowConfig{title, width, height, presentation_mode});
+               tgfx::PresentationMode presentation_mode,
+               std::optional<int> monitor_index,
+               bool fullscreen) {
+                auto window = self.create_window(
+                    WindowConfig{title, width, height, presentation_mode, monitor_index, fullscreen});
                 return std::unique_ptr<SDLBackendWindow>(static_cast<SDLBackendWindow*>(window.release()));
             },
             nb::arg("title"),
             nb::arg("width"),
             nb::arg("height"),
             nb::arg("presentation_mode") = tgfx::PresentationMode::VSync,
+            nb::arg("monitor_index") = nb::none(),
+            nb::arg("fullscreen") = false,
             nb::keep_alive<0, 1>())
         .def_prop_ro(
             "graphics",

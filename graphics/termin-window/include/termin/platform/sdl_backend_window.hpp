@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include <SDL2/SDL.h>
 
@@ -12,6 +13,13 @@
 namespace termin {
 
     class SDLWindowSystem;
+
+    struct MonitorInfo {
+        std::string name;
+        int x, y, width, height;
+    };
+
+    TERMIN_WINDOW_API std::vector<MonitorInfo> list_monitors();
 
     class TERMIN_WINDOW_API SDLBackendWindow : public BackendWindow {
     private:
@@ -24,6 +32,9 @@ namespace termin {
     public:
         // Create one presentation window on an application-owned graphics
         // runtime. The runtime must outlive this window.
+        SDLBackendWindow(SDLWindowSystem& window_system,
+                         tgfx::GraphicsHost& graphics,
+                         const WindowConfig& config);
         SDLBackendWindow(SDLWindowSystem& window_system,
                          tgfx::GraphicsHost& graphics,
                          const std::string& title,

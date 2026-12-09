@@ -104,6 +104,8 @@ namespace termin {
         int width = 1280;
         int height = 720;
         tgfx::PresentationMode presentation_mode = tgfx::PresentationMode::VSync;
+        std::optional<int> monitor_index = std::nullopt;
+        bool fullscreen = false;
     };
 
     // Platform window/presentation service for one application graphics domain.
