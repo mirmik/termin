@@ -11,6 +11,7 @@ from termin.project_build.runtime_package.models import (
     RuntimeRefs,
 )
 from termin.project_build.runtime_package.package_files import project_relative_path
+from termin.scene.scene_file import matches_scene_resource_reference
 
 
 def resolve_entry_scene(project_root: Path, entry_scene: Path) -> Path:
@@ -208,24 +209,10 @@ def resource_ref_match_reason(
     field_name: str,
     resource_type: str,
 ) -> str | None:
-    if resource_type == "mesh":
-        canonical_kind = "tc_mesh"
-    elif resource_type == "material":
-        canonical_kind = "tc_material"
-    elif resource_type == "sprite_asset":
-        canonical_kind = "sprite_asset"
-    elif resource_type == "ui_document":
-        canonical_kind = "ui_document"
-    else:
-        raise ValueError(f"Unsupported runtime resource ref type: {resource_type}")
-
-    kind_value = value.get("kind")
-    role_value = value.get("role")
-    expected_role = "sprite" if resource_type == "sprite_asset" else resource_type
-    if kind_value == canonical_kind or role_value == expected_role:
-        return "explicit"
-
-    return None
+    try:
+        return "explicit" if matches_scene_resource_reference(value, resource_type) else None
+    except KeyError as error:
+        raise ValueError(f"Unsupported runtime resource ref type: {resource_type}") from error
 
 
 def legacy_resource_ref_reason(

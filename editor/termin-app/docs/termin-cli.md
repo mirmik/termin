@@ -16,6 +16,7 @@ termin profile PROFILE [--project path/to/project]
 termin build PROFILE [--project path/to/project] [--dry-run]
 termin run PROFILE [--project path/to/project] [run options]
 termin play [SCENE] [--project path/to/project] [play options]
+termin validate SCENE [--project path/to/project]
 termin preview SCENE [--project path/to/project] [preview options]
 termin show MODEL.glb [--width PX] [--height PX] [--title TEXT] [--backend NAME]
 termin stdlib [sync] [--project path/to/project] [--clean] [--dry-run]
@@ -444,6 +445,25 @@ termin run dev --windowed --width 1600 --height 900 --title Chess
 termin play Scenes/scene2.scene
 termin play --headless --frames 1 --no-assets --no-modules
 ```
+
+## Source Scene Validation
+
+`termin validate` reads a source `.scene` and checks registered component types
+and typed mesh and material UUIDs. It opens the project catalogue, including
+project modules, built-ins and stdlib. Asset lookups use catalogue entries and
+preserve lazy loading. The check runs before scene activation.
+
+```bash
+termin validate Scenes/Main.scene
+termin validate /tmp/Generated.scene --project /path/to/Game.terminproj
+```
+
+The command writes one JSON report to stdout with `ok`, `file` and
+`diagnostics`. Findings identify the source file, entity path, entity UUID
+and component type. A resource finding also includes `field`, `resource_type`
+and `target_uuid`. Startup logs go to stderr. Exit code 0 means the check
+passed, 1 means the scene has findings, and 2 means the command could not
+open the project or received invalid arguments.
 
 ## Scene Preview
 

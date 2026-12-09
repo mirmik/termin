@@ -5,6 +5,20 @@ from pathlib import Path
 from typing import Any
 
 
+_RESOURCE_REFERENCE_MARKERS = {
+    "mesh": ("tc_mesh", "mesh"),
+    "material": ("tc_material", "material"),
+    "sprite_asset": ("sprite_asset", "sprite"),
+    "ui_document": ("ui_document", "ui_document"),
+}
+
+
+def matches_scene_resource_reference(value: dict[str, Any], resource_type: str) -> bool:
+    """Match the explicit kind or role of a serialized resource reference."""
+    kind, role = _RESOURCE_REFERENCE_MARKERS[resource_type]
+    return value.get("kind") == kind or value.get("role") == role
+
+
 def extract_scene_data(document: object, path: str | Path) -> dict[str, Any]:
     """Select and check the scene graph before creating a scene."""
     if not isinstance(document, dict):

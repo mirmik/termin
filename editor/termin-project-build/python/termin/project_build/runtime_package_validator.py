@@ -19,6 +19,7 @@ from termin.project_build.runtime_package_resource_validator import (
     _validate_resources,
     _validate_shader_resource,
 )
+from termin.scene.scene_file import matches_scene_resource_reference
 
 
 SUPPORTED_RUNTIME_BACKENDS = frozenset({"vulkan", "opengl", "opengl330", "webgl2", "d3d11", "webgpu"})
@@ -469,13 +470,11 @@ def _validate_scene_pipeline_ref(
 
 
 def _expected_scene_resource_type(value: dict[str, Any], context: str) -> str | None:
-    kind_value = value.get("kind")
-    role_value = value.get("role")
-    if kind_value == "tc_mesh" or role_value == "mesh":
+    if matches_scene_resource_reference(value, "mesh"):
         return "mesh"
-    if kind_value == "tc_material" or role_value == "material":
+    if matches_scene_resource_reference(value, "material"):
         return "material"
-    if kind_value == "tile_map_asset":
+    if value.get("kind") == "tile_map_asset":
         return "tile_map_asset"
 
     return None
