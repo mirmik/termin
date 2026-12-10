@@ -157,6 +157,8 @@ class PlayerRuntime:
         self.height = window_settings.height
         self.title = title
         self.monitor_index = monitor_index
+        # Keep explicit launch options distinguishable from project defaults.
+        self.fullscreen_override = fullscreen
         self.fullscreen = window_settings.fullscreen
         self.vsync = window_settings.vsync
         runtime_settings = load_project_runtime_settings(self.project_path)

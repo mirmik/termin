@@ -164,8 +164,17 @@ class ProjectSettings:
     # Optional project composition root. Product identity above is unrelated:
     # it names the built application rather than a runtime controller class.
     world_controller: ProjectWorldControllerSelection | None = None
+    # Default scene for a source-project Player launch.
+    entry_scene: str | None = None
 
     def __post_init__(self) -> None:
+        if self.entry_scene is not None:
+            if not isinstance(self.entry_scene, str):
+                raise ValueError("entry_scene must be a project-relative .scene path")
+            path = PurePosixPath(self.entry_scene.replace("\\", "/"))
+            if path.is_absolute() or ".." in path.parts or path.suffix != ".scene" or ":" in path.parts[0]:
+                raise ValueError(f"Invalid project-relative entry_scene: {self.entry_scene!r}")
+            self.entry_scene = path.as_posix()
         try:
             self.layer_names = _normalize_classification_names(
                 self.layer_names, "layer_names"
@@ -181,6 +190,7 @@ class ProjectSettings:
         return {
             "render_sync_mode": self.render_sync_mode.value,
             "build_output_dir": self.build_output_dir,
+            "entry_scene": self.entry_scene,
             "ignored_resource_paths": list(self.ignored_resource_paths),
             "render_phase_names": list(self.render_phase_names),
             "layer_names": list(self.layer_names),
@@ -231,6 +241,7 @@ class ProjectSettings:
         return ProjectSettings(
             render_sync_mode=sync_mode,
             build_output_dir=build_output_dir,
+            entry_scene=data.get("entry_scene"),
             ignored_resource_paths=ignored_resource_paths,
             render_phase_names=render_phase_names,
             layer_names=layer_names,

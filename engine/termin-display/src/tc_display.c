@@ -619,6 +619,7 @@ void tc_display_remove_viewport(tc_display_handle handle, tc_viewport_handle vie
     tc_viewport_set_display_next(viewport, TC_VIEWPORT_HANDLE_INVALID);
     display->viewport_count--;
     tc_scene_request_frame(tc_viewport_get_scene(viewport));
+    tc_display_input_router_detach_viewport(display->input_endpoint, viewport);
 }
 
 size_t tc_display_get_viewport_count(tc_display_handle handle) {

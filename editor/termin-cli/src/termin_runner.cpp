@@ -361,30 +361,29 @@ namespace {
         return rel->generic_string();
     }
 
-    std::optional<std::string> read_last_scene_from_project_state(const fs::path& project_root) {
-        fs::path state_path = project_root / "project_settings" / ".editor_state.json";
+    std::optional<std::string> read_scene_setting(const fs::path& path, const char* key, bool strict) {
         std::error_code ec;
-        if (!fs::exists(state_path, ec)) {
+        if (!fs::exists(path, ec)) {
             return std::nullopt;
         }
 
         try {
-            nos::trent state = nos::json::parse_file(state_path.string());
+            nos::trent state = nos::json::parse_file(path.string());
             if (!state.is_dict()) {
-                std::cerr << "termin_runner: editor state root is not an object: " << state_path << "\n";
+                throw std::runtime_error("expected a JSON object");
+            }
+            const nos::trent* setting = state._get(key);
+            if (setting == nullptr || setting->is_nil()) {
                 return std::nullopt;
             }
-            const nos::trent* last_scene = state._get("last_scene");
-            if (last_scene == nullptr || last_scene->is_nil()) {
-                return std::nullopt;
+            if (!setting->is_string()) {
+                throw std::runtime_error(std::string(key) + " must be a string");
             }
-            if (!last_scene->is_string()) {
-                std::cerr << "termin_runner: editor state last_scene is not a string: " << state_path << "\n";
-                return std::nullopt;
-            }
-            return last_scene->as_string();
+            return setting->as_string();
         } catch (const std::exception& exc) {
-            std::cerr << "termin_runner: failed to read editor state " << state_path << ": " << exc.what() << "\n";
+            std::string message = "failed to read " + path.string() + ": " + exc.what();
+            if (strict) throw std::runtime_error(message);
+            std::cerr << "termin_runner: " << message << "\n";
             return std::nullopt;
         }
     }
@@ -428,7 +427,17 @@ namespace {
             return *resolve_scene_candidate(project_root, *args.play_scene, "positional", true);
         }
 
-        if (std::optional<std::string> last_scene = read_last_scene_from_project_state(project_root)) {
+        const auto settings = project_root / "project_settings";
+        if (auto entry = read_scene_setting(settings / "project.json", "entry_scene", true)) {
+            std::replace(entry->begin(), entry->end(), '\\', '/');
+            const fs::path path(*entry);
+            if (path.has_root_path() || entry->substr(0, entry->find('/')).find(':') != std::string::npos ||
+                std::find(path.begin(), path.end(), "..") != path.end()) {
+                throw std::runtime_error("entry_scene must be project-relative: " + *entry);
+            }
+            return *resolve_scene_candidate(project_root, *entry, "entry_scene", true);
+        }
+        if (auto last_scene = read_scene_setting(settings / ".editor_state.json", "last_scene", false)) {
             if (std::optional<std::string> resolved =
                     resolve_scene_candidate(project_root, *last_scene, "last_scene", false)) {
                 return *resolved;

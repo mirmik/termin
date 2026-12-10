@@ -26,6 +26,15 @@ from termin.render import (
 )
 
 
+def test_entry_scene_round_trips_as_a_project_relative_asset():
+    settings = ProjectSettings.from_dict({"entry_scene": "Scenes/MainMenu.scene"})
+    assert settings.to_dict()["entry_scene"] == "Scenes/MainMenu.scene"
+    assert ProjectSettings.from_dict({}).entry_scene is None
+    for path in ("../menu.scene", "/menu.scene", "C:/menu.scene", "menu.png"):
+        with pytest.raises(ValueError, match="entry_scene"):
+            ProjectSettings.from_dict({"entry_scene": path})
+
+
 def test_project_render_phase_registry_is_indexed_and_explicit() -> None:
     names = [""] * PROJECT_RENDER_PHASE_CAPACITY
     names[3] = "gameplay_overlay"

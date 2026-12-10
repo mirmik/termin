@@ -1,5 +1,7 @@
 import json
 from pathlib import Path
+import struct
+import uuid
 
 from termin_assets import PreLoadResult
 
@@ -117,16 +119,19 @@ def test_headless_asset_scan_skips_render_resources_and_keeps_gameplay_assets(
     project = tmp_path / "Game"
     material = project / "Assets" / "Surface.material"
     audio = project / "Assets" / "Step.wav"
+    menu = project / "Assets" / "Menu.uiscript"
     material.parent.mkdir(parents=True)
     material.write_text("{}", encoding="utf-8")
     audio.write_bytes(b"wave")
+    menu.write_text("Document {}", encoding="utf-8")
 
     material_preloader = RecordingPreloader("material")
     audio_preloader = RecordingPreloader("audio_clip")
+    menu_preloader = RecordingPreloader("ui")
     monkeypatch.setattr(
         project_runtime_support,
         "create_asset_import_plugin_map",
-        lambda: {".material": material_preloader, ".wav": audio_preloader},
+        lambda: {".material": material_preloader, ".wav": audio_preloader, ".uiscript": menu_preloader},
     )
     manager = RecordingResourceManager()
     monkeypatch.setattr(
@@ -141,7 +146,43 @@ def test_headless_asset_scan_skips_render_resources_and_keeps_gameplay_assets(
         include_render_resources=False,
     )
 
-    assert loaded_count == 1
+    assert loaded_count == 2
+    assert menu_preloader.paths == [str(menu)]
     assert material_preloader.paths == []
     assert audio_preloader.paths == [str(audio)]
-    assert [result.resource_type for result in manager.results] == ["audio_clip"]
+    assert {result.resource_type for result in manager.results} == {"audio_clip", "ui"}
+
+
+def test_headless_scan_resolves_embedded_glb_animation(monkeypatch, tmp_path: Path):
+    clip_id = str(uuid.uuid4())
+    model = tmp_path / "Guard.glb"
+    binary = struct.pack("<8f", 0, 1, 0, 0, 0, 1, 0, 0)
+    document = {
+        "asset": {"version": "2.0"},
+        "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"name": "Root"}],
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [{"buffer": 0, "byteLength": 8}, {"buffer": 0, "byteOffset": 8, "byteLength": 24}],
+        "accessors": [
+            {"bufferView": 0, "componentType": 5126, "count": 2, "type": "SCALAR", "min": [0], "max": [1]},
+            {"bufferView": 1, "componentType": 5126, "count": 2, "type": "VEC3"},
+        ],
+        "animations": [{
+            "name": "Walk",
+            "channels": [{"sampler": 0, "target": {"node": 0, "path": "translation"}}],
+            "samplers": [{"input": 0, "output": 1}],
+        }],
+    }
+    encoded = json.dumps(document).encode()
+    encoded += b" " * (-len(encoded) % 4)
+    chunks = struct.pack("<I4s", len(encoded), b"JSON") + encoded
+    chunks += struct.pack("<I4s", len(binary), b"BIN\0") + binary
+    model.write_bytes(struct.pack("<4sII", b"glTF", 2, 12 + len(chunks)) + chunks)
+    model.with_suffix(".glb.meta").write_text(json.dumps({
+        "uuid": str(uuid.uuid4()), "resources": {"animations": {"Walk": clip_id}},
+    }))
+    manager = project_runtime_support.DefaultResourceManager()
+    monkeypatch.setattr(project_runtime_support.DefaultResourceManager, "instance", staticmethod(lambda: manager))
+    assert project_runtime_support.scan_project_assets(tmp_path, log_prefix="[Test]", include_render_resources=False) == 1
+    clip = manager.get_runtime_asset_by_uuid("animation_clip", clip_id)
+    assert clip is not None and clip.ensure_loaded()
+    assert clip.duration == 1.0

@@ -398,12 +398,15 @@ editor-like Play Mode flows:
 termin play
 ```
 
-Scene selection order:
+The runner selects the first available scene in this order.
 
-1. explicit positional scene, for example `termin play Scenes/Main.scene`;
-2. explicit `--scene`, for compatibility with lower-level player options;
-3. project-local `project_settings/.editor_state.json` `last_scene`;
-4. first `.scene` file found under the project root.
+1. The `--scene` option.
+2. A positional scene such as `termin play Scenes/Main.scene`.
+3. The project-relative `entry_scene` in `project_settings/project.json`.
+4. The editor’s `last_scene` in `project_settings/.editor_state.json`.
+5. The first `.scene` file in alphabetical order under the project root.
+
+An invalid explicit scene or configured entry scene produces a launch error.
 
 Headless playback runs the same source scene update lifecycle without creating
 a window, `RenderingManager`, display surfaces, or render passes. It is intended

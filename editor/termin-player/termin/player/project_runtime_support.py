@@ -19,10 +19,11 @@ from termin.player.project_settings import (
     load_project_runtime_settings,
 )
 
+# Headless scenes still consume UI documents and CPU animation clips embedded in GLB containers.
 _RENDER_RESOURCE_TYPE_IDS = frozenset(
     {
-        "glb", "material", "mesh", "pipeline", "shader", "sprite_asset", "sprite_animation_clip",
-        "texture", "tile_map_asset", "tile_set_asset", "ui",
+        "material", "mesh", "pipeline", "shader", "sprite_asset", "sprite_animation_clip",
+        "texture", "tile_map_asset", "tile_set_asset",
     }
 )
 

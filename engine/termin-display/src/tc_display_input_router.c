@@ -192,6 +192,38 @@ static void router_release_pointer(tc_display_input_router* r, uint64_t pointer_
     free(capture);
 }
 
+void tc_display_input_router_detach_viewport(tc_input_manager* endpoint, tc_viewport_handle viewport) {
+    tc_display_input_router* r = router_from(endpoint);
+    if (!r)
+        return;
+
+    bool had_input = false;
+    if (tc_viewport_handle_eq(r->active_viewport, viewport)) {
+        r->active_viewport = TC_VIEWPORT_HANDLE_INVALID;
+        had_input = true;
+    }
+    if (tc_viewport_handle_eq(r->focused_viewport, viewport)) {
+        r->focused_viewport = TC_VIEWPORT_HANDLE_INVALID;
+        had_input = true;
+    }
+    tc_pointer_capture** link = &r->pointer_captures;
+    while (*link) {
+        tc_pointer_capture* capture = *link;
+        if (tc_viewport_handle_eq(capture->viewport, viewport)) {
+            *link = capture->next;
+            free(capture);
+            had_input = true;
+        } else {
+            link = &capture->next;
+        }
+    }
+    if (had_input) {
+        tc_input_manager* manager = router_viewport_manager(r, viewport);
+        if (manager)
+            tc_input_manager_on_focus_lost(manager);
+    }
+}
+
 // ============================================================================
 // Event handlers
 // ============================================================================

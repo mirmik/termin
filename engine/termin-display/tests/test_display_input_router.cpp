@@ -342,6 +342,23 @@ int main() {
     }
 #endif
 
+    // Rotate out a focused viewport with a mouse drag and a live touch.
+    // Keep its handle alive to catch input leaking to a detached scene.
+    init_counting_input(&left_input);
+    init_counting_input(&right_input);
+    tc_display_dispatch_pointer_button(display, 75.0, 50.0, TC_MOUSE_BUTTON_LEFT, TC_INPUT_PRESS, 0, 1);
+    tc_display_dispatch_pointer(display, 7, TC_POINTER_DEVICE_TOUCH, TC_POINTER_DOWN, 75.0, 50.0, 1.0f);
+    tc_display_remove_viewport(display, right);
+    tc_display_dispatch_key(display, TC_KEY_ESCAPE, 0, TC_INPUT_PRESS, 0);
+    tc_display_dispatch_text_utf8(display, "next");
+    tc_display_dispatch_pointer(display, 7, TC_POINTER_DEVICE_TOUCH, TC_POINTER_DOWN, 25.0, 50.0, 1.0f);
+    tc_display_dispatch_pointer(display, 7, TC_POINTER_DEVICE_TOUCH, TC_POINTER_UP, 25.0, 50.0, 0.0f);
+    if (right_input.focus_lost != 1 || right_input.last_key != -1 || right_input.pointer_events != 1 ||
+        left_input.last_key != TC_KEY_ESCAPE || left_input.last_text != "next" || left_input.pointer_events != 2) {
+        std::fprintf(stderr, "input focus or capture did not follow viewport removal\n");
+        return 1;
+    }
+    tc_display_add_viewport(display, right);
     const bool stacked_viewports_ok = check_stacked_viewports(display, left, right, left_input, right_input);
     tc_display_free(display);
     tc_display_pool_shutdown();
