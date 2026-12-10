@@ -525,6 +525,16 @@ namespace tgfx {
             return sampling;
         }
 
+        void apply_canvas_pipeline_state(RenderContext2& ctx) {
+            ctx.set_depth_test(false);
+            ctx.set_depth_write(false);
+            ctx.set_blend(true);
+            ctx.set_blend_func(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
+            // Canvas batches are filled triangles and support reflected transforms.
+            ctx.set_cull(CullMode::None);
+            ctx.set_polygon_mode(PolygonMode::Fill);
+        }
+
     } // namespace
 
     Canvas2DRenderer::Canvas2DRenderer(FontAtlas* default_font)
@@ -557,15 +567,7 @@ namespace tgfx {
         build_projection_();
 
         ctx.set_viewport(viewport_x_, viewport_y_, viewport_w_, viewport_h_);
-        ctx.set_depth_test(false);
-        ctx.set_depth_write(false);
-        ctx.set_blend(true);
-        ctx.set_blend_func(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
-        ctx.set_cull(CullMode::None);
-        // Canvas batches are filled triangle meshes.  Do not inherit a Line
-        // polygon mode from an earlier 3D pass: that reduces every image or
-        // rectangular widget to its outer edges and a screen-space diagonal.
-        ctx.set_polygon_mode(PolygonMode::Fill);
+        apply_canvas_pipeline_state(ctx);
         ctx.clear_scissor();
 
         text2d_.begin(&ctx, viewport_w_, viewport_h_, default_font_);
@@ -754,8 +756,7 @@ namespace tgfx {
                         const bool drawn = value.batch->draw(*ctx_, state);
                         ctx_->set_viewport(viewport_x_, viewport_y_, viewport_w_, viewport_h_);
                         ctx_->set_scissor(viewport_x_, viewport_y_, viewport_w_, viewport_h_);
-                        ctx_->set_blend(true);
-                        ctx_->set_blend_func(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
+                        apply_canvas_pipeline_state(*ctx_);
                         return drawn;
                     } else if constexpr (std::is_same_v<T, DrawText2D>) {
                         FontAtlas* font = resources.resolve_font(value.font);

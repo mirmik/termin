@@ -48,24 +48,24 @@ namespace {
         }
     };
 
-    class RetainedBlendBackground final : public tgfx::RetainedDrawBatch2D {
+    class RetainedBackground final : public tgfx::RetainedDrawBatch2D {
     public:
-        RetainedBlendBackground(tgfx::Canvas2DRenderer& canvas, bool blend, tgfx::BlendFactor dst)
-            : canvas_(canvas), blend_(blend), dst_(dst) {}
+        using ChangeState = void (*)(tgfx::RenderContext2&);
+
+        RetainedBackground(tgfx::Canvas2DRenderer& canvas, ChangeState change_state)
+            : canvas_(canvas), change_state_(change_state) {}
 
         bool draw(tgfx::RenderContext2& context, const tgfx::RetainedDrawState2D& state) override {
             canvas_.begin(context, state.viewport_width, state.viewport_height);
             canvas_.draw_rect(0, 0, width, height, {0, 0, 1, 1});
             canvas_.end();
-            context.set_blend_func(tgfx::BlendFactor::SrcAlpha, dst_);
-            context.set_blend(blend_);
+            change_state_(context);
             return true;
         }
 
     private:
         tgfx::Canvas2DRenderer& canvas_;
-        bool blend_;
-        tgfx::BlendFactor dst_;
+        ChangeState change_state_;
     };
 
     struct TempDirectory {
@@ -97,10 +97,10 @@ namespace {
     }
 
     bool draw_list_regressions(tgfx::IRenderDevice& device,
-                          tgfx::RenderContext2& context,
-                          tgfx::Canvas2DRenderer& canvas,
-                          NoFonts& resources,
-                          tgfx::TextureHandle target) {
+                               tgfx::RenderContext2& context,
+                               tgfx::Canvas2DRenderer& canvas,
+                               NoFonts& resources,
+                               tgfx::TextureHandle target) {
         using Pixels = std::vector<float>;
         const termin::LinearColor black{0, 0, 0, 1};
         const auto render = [&](tgfx::DrawList2DBuilder& builder, Pixels& pixels) {
@@ -137,25 +137,38 @@ namespace {
         };
 
         tgfx::Canvas2DRenderer background_canvas;
-        const auto blend_frame = [&](bool blend, tgfx::BlendFactor dst, Pixels& pixels) {
+        const auto retained_frame = [&](RetainedBackground::ChangeState change_state, Pixels& pixels) {
             tgfx::DrawList2DBuilder builder;
-            return builder.retained_batch(std::make_shared<RetainedBlendBackground>(background_canvas, blend, dst)) &&
+            return builder.retained_batch(std::make_shared<RetainedBackground>(background_canvas, change_state)) &&
                    builder.rect({8, 8, 32, 32}, tgfx::FillPaint{{1, 0, 0, 0.5f}}) &&
                    render(builder, pixels);
         };
-        Pixels normal_blend, disabled_blend, replaced_blend;
-        if (blend_frame(true, tgfx::BlendFactor::OneMinusSrcAlpha, normal_blend)) {
-            const auto* mixed = pixel(normal_blend, 16, 16);
+        Pixels control;
+        if (retained_frame([](tgfx::RenderContext2&) {}, control)) {
+            const auto* mixed = pixel(control, 17, 26);
             check(std::abs(mixed[0] - 0.5f) < 0.01f && std::abs(mixed[2] - 0.5f) < 0.01f,
                   "retained background and following translucent rect both contribute");
-            check(blend_frame(false, tgfx::BlendFactor::OneMinusSrcAlpha, disabled_blend) &&
-                      same(normal_blend, disabled_blend),
-                  "retained draw may leave blending disabled");
-            check(blend_frame(true, tgfx::BlendFactor::Zero, replaced_blend) &&
-                      same(normal_blend, replaced_blend),
-                  "retained draw may leave different blend factors");
+            struct StateCase {
+                RetainedBackground::ChangeState change_state;
+                const char* description;
+            };
+            const StateCase cases[] = {
+                {[](tgfx::RenderContext2& ctx) { ctx.set_blend(false); }, "retained draw may leave blending disabled"},
+                {[](tgfx::RenderContext2& ctx) {
+                     ctx.set_blend_func(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::Zero);
+                 },
+                 "retained draw may leave different blend factors"},
+                {[](tgfx::RenderContext2& ctx) { ctx.set_polygon_mode(tgfx::PolygonMode::Line); },
+                 "retained draw may leave wireframe enabled"},
+                {[](tgfx::RenderContext2& ctx) { ctx.set_cull(tgfx::CullMode::Back); },
+                 "retained draw may leave back-face culling enabled"},
+            };
+            Pixels changed;
+            for (const auto& test : cases) {
+                check(retained_frame(test.change_state, changed) && changed == control, test.description);
+            }
         } else {
-            check(false, "retained blend control frame executes");
+            check(false, "retained draw control frame executes");
         }
         background_canvas.release_gpu();
 
