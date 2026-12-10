@@ -100,7 +100,7 @@ def install_python_packages(
             sdk_prefix,
             python_executable=Path(py_exec),
         )
-    except RuntimeError as error:
+    except (OSError, RuntimeError) as error:
         print(f"ERROR: failed to synchronize bundled Python stdlib: {error}", file=sys.stderr)
         return 1
     if bundled_py_dir is None:

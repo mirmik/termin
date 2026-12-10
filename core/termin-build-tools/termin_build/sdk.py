@@ -16,6 +16,7 @@ from .sdk_artifact_publication import (
     _native_runtime_dependencies as _native_runtime_dependencies,
     write_artifacts as write_artifacts,
 )
+from .sdk_bundled_python import check_windows_python_runtime_writable
 from .sdk_build_support import (
     SDK_BUILD_REQUIREMENTS_RELATIVE as SDK_BUILD_REQUIREMENTS_RELATIVE,
     _clear_python_package_build_caches as _clear_python_package_build_caches,
@@ -193,6 +194,11 @@ def _run_sdk_build_impl(
         print("+ ensure pinned free-threaded Python toolchain")
         build_python = Path(_python_executable())
     else:
+        try:
+            check_windows_python_runtime_writable(sdk_prefix)
+        except RuntimeError as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 1
         try:
             build_python = prepare_pinned_python_build_environment(repo_root)
         except (PythonAbiError, PythonToolchainError, OSError, RuntimeError) as error:

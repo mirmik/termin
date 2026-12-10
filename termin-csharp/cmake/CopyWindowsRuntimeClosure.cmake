@@ -22,6 +22,7 @@ file(GET_RUNTIME_DEPENDENCIES
     DIRECTORIES "${RUNTIME_DIR}" "${SDK_BIN_DIR}"
     RESOLVED_DEPENDENCIES_VAR _resolved_dependencies
     UNRESOLVED_DEPENDENCIES_VAR _unresolved_dependencies
+    CONFLICTING_DEPENDENCIES_PREFIX _conflicts
     PRE_EXCLUDE_REGEXES
         "^api-ms-"
         "^ext-ms-"
@@ -67,6 +68,34 @@ endif()
 
 cmake_path(NORMAL_PATH RUNTIME_DIR OUTPUT_VARIABLE _runtime_dir_normalized)
 cmake_path(NORMAL_PATH SDK_BIN_DIR OUTPUT_VARIABLE _sdk_bin_dir_normalized)
+
+# A dependency found only in the SDK can import a DLL already copied beside
+# termin.dll. CMake resolves each import beside its importer and reports both
+# paths. Keep the staged copy only when it is identical to the SDK copy.
+foreach(_name IN LISTS _conflicts_FILENAMES)
+    set(_paths "${_conflicts_${_name}}")
+    set(_sdk_copy "")
+    set(_runtime_copy "")
+    foreach(_path IN LISTS _paths)
+        cmake_path(GET _path PARENT_PATH _parent)
+        cmake_path(NORMAL_PATH _parent)
+        if(_parent STREQUAL _sdk_bin_dir_normalized)
+            set(_sdk_copy "${_path}")
+        elseif(_parent STREQUAL _runtime_dir_normalized)
+            set(_runtime_copy "${_path}")
+        endif()
+    endforeach()
+    list(LENGTH _paths _path_count)
+    if(NOT _path_count EQUAL 2 OR NOT _sdk_copy OR NOT _runtime_copy)
+        message(FATAL_ERROR "Conflicting runtime dependency ${_name}: ${_paths}")
+    endif()
+    file(SHA256 "${_sdk_copy}" _sdk_hash)
+    file(SHA256 "${_runtime_copy}" _runtime_hash)
+    if(NOT _sdk_hash STREQUAL _runtime_hash)
+        message(FATAL_ERROR "Conflicting runtime dependency ${_name}: ${_paths} have different contents")
+    endif()
+endforeach()
+
 foreach(_dependency IN LISTS _resolved_dependencies)
     cmake_path(GET _dependency PARENT_PATH _dependency_dir)
     cmake_path(NORMAL_PATH _dependency_dir OUTPUT_VARIABLE _dependency_dir_normalized)

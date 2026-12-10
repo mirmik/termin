@@ -16,6 +16,24 @@ REPOSITORY_ROOT = Path(__file__).resolve().parents[3]
 HELPER = REPOSITORY_ROOT / "scripts" / "termin-editor-mcp"
 
 
+def test_broker_imports_without_site_packages() -> None:
+    result = subprocess.run(
+        [
+            sys.executable, "-I", "-S", "-c",
+            "import runpy, sys; "
+            "runpy.run_path(sys.argv[1]); "
+            "assert 'termin.base' not in sys.modules; "
+            "print(sys.executable)",
+            str(HELPER),
+        ],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()) == Path(sys.executable)
+
+
 class _EditorEndpoint:
     def __init__(self, token: str, *, tool_result: dict[str, object] | None = None) -> None:
         self.token = token

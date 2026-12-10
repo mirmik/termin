@@ -133,6 +133,29 @@ def test_core_sdk_build_uses_isolated_prefix_and_build_directory(
     assert child_env["BUILD_DIR"] == str(tmp_path / "build" / "Release-core")
 
 
+def test_sdk_build_checks_runtime_before_starting_any_stage(tmp_path, monkeypatch, capsys):
+    def report_lock(sdk_prefix):
+        assert sdk_prefix == tmp_path / "sdk"
+        raise RuntimeError("SDK Python runtime file is in use")
+
+    monkeypatch.setattr(sdk, "check_windows_python_runtime_writable", report_lock)
+    monkeypatch.setattr(
+        sdk, "prepare_pinned_python_build_environment",
+        lambda _root: pytest.fail("a locked SDK must be detected before toolchain setup"),
+    )
+
+    result = sdk.run_sdk_build(
+        repo_root=tmp_path,
+        build_type="Release",
+        stage_args=["--no-parallel"],
+        build_csharp=True,
+        dry_run=False,
+    )
+
+    assert result == 1
+    assert "SDK Python runtime file is in use" in capsys.readouterr().err
+
+
 def test_windows_dry_run_uses_powershell_stages_and_windows_python_layout(
     tmp_path,
     monkeypatch,
