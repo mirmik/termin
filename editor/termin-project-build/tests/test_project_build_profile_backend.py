@@ -99,9 +99,9 @@ def test_installed_builder_routes_capabilities_and_rejects_unknown_commands(
         [
             str(builder),
             "capabilities",
-            "dev",
             "--project",
             str(project),
+            "dev",
             "--json",
         ],
         check=False,
@@ -123,6 +123,38 @@ def test_installed_builder_routes_capabilities_and_rejects_unknown_commands(
 
     assert unknown.returncode == 2
     assert "unknown command: not-a-command" in unknown.stderr
+
+
+def test_installed_builder_accepts_attached_values_and_literal_profile_name(tmp_path: Path) -> None:
+    project, _ = _write_project(tmp_path)
+    profiles = project / "build profiles=custom.json"
+    _write_profiles(profiles, {"--help": _desktop_profile()})
+    result = subprocess.run(
+        [
+            str(_installed_termin_builder()), "profile", f"--project={project}",
+            f"--profiles={profiles}", "--", "--help",
+        ],
+        check=True, capture_output=True, text=True,
+    )
+    assert "Profile: --help" in result.stdout.splitlines()
+
+
+@pytest.mark.parametrize("command, option", [("build", "--help"), ("profile", "-h")])
+def test_installed_builder_help_without_profile_or_project(tmp_path: Path, command: str, option: str) -> None:
+    result = subprocess.run(
+        [str(_installed_termin_builder()), command, option],
+        cwd=tmp_path, check=True, capture_output=True, text=True,
+    )
+    assert "Usage:" in result.stdout
+
+
+def test_installed_builder_rejects_build_option_for_profile() -> None:
+    result = subprocess.run(
+        [str(_installed_termin_builder()), "profile", "dev", "--dry-run"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2
+    assert "--dry-run" in result.stderr
 
 
 def _allow_routing_without_local_preflight(

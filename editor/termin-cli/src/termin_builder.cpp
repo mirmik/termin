@@ -1,7 +1,9 @@
+#include "termin_cli_arguments.hpp"
 #include "termin_python_backend.hpp"
 
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -12,22 +14,31 @@ namespace {
 
     constexpr const char* kDefaultProfilePath = "project_settings/build_profiles.json";
 
+    struct ToolchainOption {
+        const char* name;
+        const char* metavar;
+    };
+
+    constexpr ToolchainOption kToolchainOptions[] = {
+        {"--sdk-root", "<dir>"},
+        {"--termin-root", "<dir>"},
+        {"--android-sdk-root", "<dir>"},
+        {"--android-home", "<dir>"},
+        {"--android-ndk-root", "<dir>"},
+        {"--java-home", "<dir>"},
+        {"--shader-compiler", "<file>"},
+        {"--fxc", "<file>"},
+        {"--android-build-script", "<file>"},
+        {"--quest-openxr-build-script", "<file>"},
+        {"--gradle", "<file>"},
+        {"--adb", "<file>"},
+    };
+
     struct GlobalOptions {
         fs::path project_root;
         fs::path profiles_path;
         fs::path request_output;
-        fs::path sdk_root;
-        fs::path termin_root;
-        fs::path android_sdk_root;
-        fs::path android_home;
-        fs::path android_ndk_root;
-        fs::path java_home;
-        fs::path shader_compiler;
-        fs::path fxc;
-        fs::path android_build_script;
-        fs::path quest_openxr_build_script;
-        fs::path gradle;
-        fs::path adb;
+        std::map<std::string, std::string> toolchain;
         bool dry_run = false;
         bool json = false;
     };
@@ -50,19 +61,11 @@ namespace {
                "[--json]\n"
             << "  termin_builder build <name> [--project <dir>] [--profiles <file>] [toolchain options] [--dry-run]\n"
             << "\n"
-            << "Build toolchain options:\n"
-            << "  --sdk-root <dir>\n"
-            << "  --termin-root <dir>\n"
-            << "  --android-sdk-root <dir>\n"
-            << "  --android-home <dir>\n"
-            << "  --android-ndk-root <dir>\n"
-            << "  --java-home <dir>\n"
-            << "  --shader-compiler <file>\n"
-            << "  --fxc <file>\n"
-            << "  --android-build-script <file>\n"
-            << "  --quest-openxr-build-script <file>\n"
-            << "  --gradle <file>\n"
-            << "  --adb <file>\n"
+            << "Build toolchain options:\n";
+        for (const auto& option : kToolchainOptions) {
+            std::cout << "  " << option.name << ' ' << option.metavar << '\n';
+        }
+        std::cout
             << "\n"
             << "Profile file:\n"
             << "  project_settings/build_profiles.json\n"
@@ -91,79 +94,49 @@ namespace {
 
     ParsedArgs parse_args(int argc, char** argv) {
         ParsedArgs parsed;
-        if (argc >= 2) {
-            const std::string first = argv[1];
-            if (first == "--help" || first == "-h" || first == "help") {
-                parsed.command = "help";
-                return parsed;
-            }
-        }
         if (argc < 2) {
             throw std::runtime_error("missing command");
         }
-
         parsed.command = argv[1];
+        if (parsed.command == "--help" || parsed.command == "-h" || parsed.command == "help") {
+            parsed.command = "help";
+            return parsed;
+        }
         if (parsed.command != "profiles" && parsed.command != "profile" && parsed.command != "capabilities" &&
             parsed.command != "build" && parsed.command != "resolve") {
             throw std::runtime_error("unknown command: " + parsed.command);
         }
-        const bool accepts_toolchain_options = parsed.command == "build" || parsed.command == "capabilities";
-
-        int i = 2;
-        if (parsed.command == "profile" || parsed.command == "capabilities" || parsed.command == "build" ||
-            parsed.command == "resolve") {
-            if (i >= argc || std::string(argv[i]).rfind("-", 0) == 0) {
-                throw std::runtime_error("missing profile name");
+        termin_cli::ArgumentParser parser;
+        parser.value("--project", parsed.options.project_root);
+        parser.value("--profiles", parsed.options.profiles_path);
+        if (parsed.command == "resolve") {
+            parser.value("--request-output", parsed.options.request_output);
+        }
+        if (parsed.command == "build" || parsed.command == "capabilities") {
+            for (const auto& option : kToolchainOptions) {
+                parser.value(option.name, parsed.options.toolchain[option.name]);
             }
-            parsed.profile_name = argv[i++];
+        }
+        if (parsed.command == "build") {
+            parser.flag("--dry-run", parsed.options.dry_run);
+        } else if (parsed.command == "capabilities") {
+            parser.flag("--json", parsed.options.json);
         }
 
-        for (; i < argc; ++i) {
-            const std::string arg = argv[i];
-            auto take_value = [&]() -> std::string {
-                if (i + 1 >= argc) {
-                    throw std::runtime_error("missing value for " + arg);
-                }
-                return argv[++i];
-            };
-
-            if (arg == "--project") {
-                parsed.options.project_root = take_value();
-            } else if (arg == "--profiles") {
-                parsed.options.profiles_path = take_value();
-            } else if (arg == "--request-output" && parsed.command == "resolve") {
-                parsed.options.request_output = take_value();
-            } else if (arg == "--sdk-root" && accepts_toolchain_options) {
-                parsed.options.sdk_root = take_value();
-            } else if (arg == "--termin-root" && accepts_toolchain_options) {
-                parsed.options.termin_root = take_value();
-            } else if (arg == "--android-sdk-root" && accepts_toolchain_options) {
-                parsed.options.android_sdk_root = take_value();
-            } else if (arg == "--android-home" && accepts_toolchain_options) {
-                parsed.options.android_home = take_value();
-            } else if (arg == "--android-ndk-root" && accepts_toolchain_options) {
-                parsed.options.android_ndk_root = take_value();
-            } else if (arg == "--java-home" && accepts_toolchain_options) {
-                parsed.options.java_home = take_value();
-            } else if (arg == "--shader-compiler" && accepts_toolchain_options) {
-                parsed.options.shader_compiler = take_value();
-            } else if (arg == "--fxc" && accepts_toolchain_options) {
-                parsed.options.fxc = take_value();
-            } else if (arg == "--android-build-script" && accepts_toolchain_options) {
-                parsed.options.android_build_script = take_value();
-            } else if (arg == "--quest-openxr-build-script" && accepts_toolchain_options) {
-                parsed.options.quest_openxr_build_script = take_value();
-            } else if (arg == "--gradle" && accepts_toolchain_options) {
-                parsed.options.gradle = take_value();
-            } else if (arg == "--adb" && accepts_toolchain_options) {
-                parsed.options.adb = take_value();
-            } else if (arg == "--dry-run" && parsed.command == "build") {
-                parsed.options.dry_run = true;
-            } else if (arg == "--json" && parsed.command == "capabilities") {
-                parsed.options.json = true;
-            } else {
-                throw std::runtime_error("unknown option: " + arg);
+        const auto args = parser.parse(argc, argv, 2);
+        if (args.help) {
+            parsed.command = "help";
+            return parsed;
+        }
+        const std::size_t profile_count = parsed.command == "profiles" ? 0 : 1;
+        if (args.operands.size() > profile_count) {
+            throw std::runtime_error("unexpected positional argument: " + args.operands[profile_count]);
+        }
+        if (profile_count == 1) {
+            if (args.operands.empty() || args.operands.front().empty()) {
+                throw std::runtime_error("missing profile name");
             }
+            parsed.profile_name = args.operands.front();
         }
         if (parsed.command == "resolve" && parsed.options.request_output.empty()) {
             throw std::runtime_error("resolve requires --request-output");
@@ -234,29 +207,15 @@ namespace {
                            profiles_path.string(),
                        });
         if (!args.profile_name.empty()) {
-            command.insert(command.end(), {"--profile", args.profile_name});
+            command.push_back("--profile=" + args.profile_name);
         }
         if (args.command == "build" && args.options.dry_run) {
             command.push_back("--dry-run");
         }
-        if (args.command == "build" || args.command == "capabilities") {
-            const auto append_path_option = [&command](const char* name, const fs::path& value) {
-                if (!value.empty()) {
-                    command.insert(command.end(), {name, value.string()});
-                }
-            };
-            append_path_option("--sdk-root", args.options.sdk_root);
-            append_path_option("--termin-root", args.options.termin_root);
-            append_path_option("--android-sdk-root", args.options.android_sdk_root);
-            append_path_option("--android-home", args.options.android_home);
-            append_path_option("--android-ndk-root", args.options.android_ndk_root);
-            append_path_option("--java-home", args.options.java_home);
-            append_path_option("--shader-compiler", args.options.shader_compiler);
-            append_path_option("--fxc", args.options.fxc);
-            append_path_option("--android-build-script", args.options.android_build_script);
-            append_path_option("--quest-openxr-build-script", args.options.quest_openxr_build_script);
-            append_path_option("--gradle", args.options.gradle);
-            append_path_option("--adb", args.options.adb);
+        for (const auto& [name, value] : args.options.toolchain) {
+            if (!value.empty()) {
+                command.push_back(name + "=" + value);
+            }
         }
         if (args.command == "capabilities" && args.options.json) {
             command.push_back("--json");

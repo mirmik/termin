@@ -1,3 +1,5 @@
+#include "termin_cli_arguments.hpp"
+
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
@@ -306,14 +308,13 @@ namespace {
         return 0;
     }
 
-    Options parse_options(int argc, char** argv) {
-        Options options;
+    int run(int argc, char** argv) {
         int index = 1;
         if (index < argc) {
             const std::string first = argv[index];
-            if (first == "--help" || first == "-h" || first == "help") {
+            if (first == "help") {
                 print_help();
-                std::exit(0);
+                return 0;
             }
             if (first == "sync" || first == "deploy") {
                 ++index;
@@ -322,41 +323,29 @@ namespace {
             }
         }
 
-        for (; index < argc; ++index) {
-            std::string arg = argv[index];
-            if (arg == "--help" || arg == "-h" || arg == "help") {
-                print_help();
-                std::exit(0);
-            }
-
-            auto take_value = [&]() -> std::string {
-                if (index + 1 >= argc) {
-                    throw std::runtime_error("missing value for " + arg);
-                }
-                return argv[++index];
-            };
-
-            if (arg == "--project") {
-                options.project_root = take_value();
-            } else if (arg == "--source" || arg == "--stdlib-source") {
-                options.stdlib_source = take_value();
-            } else if (arg == "--clean") {
-                options.clean = true;
-            } else if (arg == "--dry-run") {
-                options.dry_run = true;
-            } else {
-                throw std::runtime_error("unknown option: " + arg);
-            }
+        Options options;
+        termin_cli::ArgumentParser parser;
+        parser.value("--project", options.project_root);
+        parser.value("--source", options.stdlib_source);
+        parser.value("--stdlib-source", options.stdlib_source);
+        parser.flag("--clean", options.clean);
+        parser.flag("--dry-run", options.dry_run);
+        const auto args = parser.parse(argc, argv, index);
+        if (args.help || (!args.operands.empty() && args.operands.front() == "help")) {
+            print_help();
+            return 0;
         }
-        return options;
+        if (!args.operands.empty()) {
+            throw std::runtime_error("unexpected positional argument: " + args.operands.front());
+        }
+        return command_sync(options);
     }
 
 } // namespace
 
 int main(int argc, char** argv) {
     try {
-        Options options = parse_options(argc, argv);
-        return command_sync(options);
+        return run(argc, argv);
     } catch (const std::exception& exc) {
         std::cerr << "termin_stdlib: " << exc.what() << "\n";
         std::cerr << "Run 'termin_stdlib --help' for usage.\n";

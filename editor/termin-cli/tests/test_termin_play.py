@@ -3,6 +3,8 @@ import os
 from pathlib import Path
 import subprocess
 
+import pytest
+
 
 SDK_BIN = Path(__file__).resolve().parents[3] / "sdk" / "bin"
 TERMIN = SDK_BIN / ("termin.exe" if os.name == "nt" else "termin")
@@ -30,6 +32,29 @@ def test_project_play_entry_and_explicit_scene_override(tmp_path):
     assert failed.returncode != 0 and "entry_scene" in failed.stderr
 
 
+def test_play_scene_and_monitor_in_either_order(tmp_path):
+    (tmp_path / "Demo.terminproj").write_text("{}")
+    (tmp_path / "main.scene").write_text("{}")
+    for args in (["--monitor", "2", "main.scene"], ["main.scene", "--monitor=2"]):
+        result = subprocess.run(
+            [str(TERMIN), "play", *args, "-W800", "--dry-run", "--", "--title=demo game"],
+            cwd=tmp_path, check=True, capture_output=True, text=True,
+        )
+        assert "Entry scene: main.scene" in result.stdout
+        assert "--monitor 2 -W 800 --title=demo game" in result.stdout
+
+
+@pytest.mark.parametrize(("args", "error"), [
+    (["--monitor"], "missing value for --monitor"),
+    (["--unknown=7"], "unknown option: --unknown"),
+    (["--dry-run=false"], "option does not take a value: --dry-run"),
+])
+def test_play_argument_errors(tmp_path, args, error):
+    result = subprocess.run([str(TERMIN), "play", *args], cwd=tmp_path, capture_output=True, text=True)
+    assert result.returncode == 2
+    assert error in result.stderr
+
+
 def test_play_monitor_preference_is_persistent_without_a_project(tmp_path):
     env = os.environ.copy()
     env["APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME"] = str(tmp_path / "config")
@@ -45,6 +70,8 @@ def test_play_monitor_preference_is_persistent_without_a_project(tmp_path):
     assert "automatic" in play("--show-monitor")
     play("--set-monitor", "Desk Monitor")
     assert "Desk Monitor" in play("--show-monitor")
+    play("--set-monitor=--Desk = Monitor")
+    assert "--Desk = Monitor" in play("--show-monitor")
 
     project = tmp_path / "project"
     project.mkdir()

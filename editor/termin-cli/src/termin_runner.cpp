@@ -1,3 +1,4 @@
+#include "termin_cli_arguments.hpp"
 #include "termin_python_backend.hpp"
 
 #include <tcbase/trent/json.h>
@@ -79,6 +80,9 @@ namespace {
             << "  termin_runner run <profile> [--project <dir>] [--profiles <file>] [options] [-- player-args...]\n"
             << "  termin_runner play [project|scene] [--project <dir>] [options] [-- player-args...]\n"
             << "\n"
+            << "  Example: termin play Scenes/Main.scene -- --title Demo\n"
+            << "  Arguments following -- are passed directly to the player.\n"
+            << "\n"
             << "Run-only options:\n"
             << "  --profiles <file>         Override project_settings/build_profiles.json.\n"
             << "  --mode build|project\n"
@@ -117,11 +121,15 @@ namespace {
                   << "Run 'termin_runner --help' for full help.\n";
     }
 
-    std::string take_value(int argc, char** argv, int& index, const std::string& option) {
-        if (index + 1 >= argc) {
-            throw std::runtime_error("missing value for " + option);
+    void append_player_value(std::vector<std::string>& command, const std::string& option,
+                             const std::string& value, bool python_player) {
+        // argparse needs an attached value when the value itself looks like an option.
+        if (python_player && value.starts_with('-')) {
+            command.push_back(option + "=" + value);
+        } else {
+            command.push_back(option);
+            command.push_back(value);
         }
-        return argv[++index];
     }
 
     bool positional_play_arg_is_project(const std::string& value) {
@@ -147,119 +155,102 @@ namespace {
 
     ParsedArgs parse_args(int argc, char** argv) {
         ParsedArgs parsed;
-        if (argc >= 2) {
-            const std::string first = argv[1];
-            if (first == "--help" || first == "-h" || first == "help") {
-                parsed.command = "help";
-                return parsed;
-            }
-        }
         if (argc < 2) {
             throw std::runtime_error("missing command");
         }
-
         parsed.command = argv[1];
-        if (parsed.command != "run" && parsed.command != "play") {
+        if (parsed.command == "--help" || parsed.command == "-h" || parsed.command == "help") {
+            parsed.command = "help";
+            return parsed;
+        }
+        const bool play = parsed.command == "play";
+        if (!play && parsed.command != "run") {
             throw std::runtime_error("unknown command: " + parsed.command);
         }
 
-        int i = 2;
-        if (parsed.command == "run") {
-            if (i >= argc || std::string(argv[i]).rfind("-", 0) == 0) {
-                throw std::runtime_error("missing profile name");
-            }
-            parsed.profile_name = argv[i++];
-        } else if (i < argc && std::string(argv[i]).rfind("-", 0) != 0) {
-            std::string value = argv[i++];
-            if (positional_play_arg_is_project(value)) {
-                parsed.options.project_root = value;
-            } else {
-                parsed.play_scene = value;
-            }
+        auto& options = parsed.options;
+        termin_cli::ArgumentParser parser;
+        parser.value("--project", options.project_root);
+        parser.value("--backend", options.backend);
+        parser.value("--scene", options.scene_override);
+        parser.flag("--dry-run", options.dry_run);
+        if (!play) {
+            parser.value("--profiles", options.profiles_path);
+            parser.value("--mode", options.mode);
+            parser.flag("--build-if-missing", options.build_if_missing);
+            parser.flag("--rebuild", options.rebuild);
         }
 
-        for (; i < argc; ++i) {
-            std::string arg = argv[i];
-            if (arg == "--") {
-                for (++i; i < argc; ++i) {
-                    parsed.options.player_args.emplace_back(argv[i]);
-                }
-                break;
-            }
-            if (arg == "--help" || arg == "-h") {
-                parsed.command = "help";
-                return parsed;
-            } else if (parsed.command == "play" &&
-                       (arg == "--list-monitors" || arg == "--set-monitor" ||
-                        arg == "--show-monitor" || arg == "--clear-monitor")) {
-                if (parsed.options.monitor_only) {
+        std::vector<std::pair<std::string, std::optional<std::string>>> player_options;
+        for (const char* name : {"--headless", "--no-assets", "--no-modules", "--no-stdlib-sync",
+                                 "--windowed", "--fullscreen", "--mcp"}) {
+            parser.on_flag(name, [&, name] { player_options.emplace_back(name, std::nullopt); });
+        }
+        for (const char* name : {"--frames", "--dt", "--mcp-host", "--mcp-port", "--mcp-token",
+                                 "--mcp-session-file", "--width", "--height", "--title", "-W", "-H", "-t"}) {
+            parser.on_value(name, [&, name](const std::string& value) { player_options.emplace_back(name, value); });
+        }
+        if (play) {
+            parser.on_value("--monitor", [&](const std::string& value) {
+                player_options.emplace_back("--monitor", value);
+            });
+            auto monitor_command = [&](const char* name, std::optional<std::string> value) {
+                if (options.monitor_only) {
                     throw std::runtime_error("specify only one monitor command");
                 }
-                parsed.options.monitor_only = true;
-                parsed.options.player_args.emplace_back(arg);
-                if (arg == "--set-monitor") {
-                    parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
+                options.monitor_only = true;
+                player_options.emplace_back(name, std::move(value));
+            };
+            for (const char* name : {"--list-monitors", "--show-monitor", "--clear-monitor"}) {
+                parser.on_flag(name, [monitor_command, name] { monitor_command(name, std::nullopt); });
+            }
+            parser.on_value("--set-monitor", [monitor_command](const std::string& value) {
+                monitor_command("--set-monitor", value);
+            });
+        }
+
+        std::vector<std::string> passthrough;
+        const auto args = parser.parse(argc, argv, 2, &passthrough);
+        if (args.help) {
+            parsed.command = "help";
+            return parsed;
+        }
+        if (args.operands.size() > 1) {
+            throw std::runtime_error("unexpected positional argument: " + args.operands[1]);
+        }
+        if (!play) {
+            if (args.operands.empty() || args.operands.front().empty()) {
+                throw std::runtime_error("missing profile name");
+            }
+            parsed.profile_name = args.operands.front();
+            if (options.mode != "build" && options.mode != "project") {
+                throw std::runtime_error("unsupported run mode: " + options.mode);
+            }
+        } else if (!args.operands.empty()) {
+            const auto& operand = args.operands.front();
+            if (positional_play_arg_is_project(operand)) {
+                if (options.project_root.empty()) {
+                    options.project_root = operand;
                 }
-            } else if (arg == "--monitor" && parsed.command == "play") {
-                parsed.options.player_args.emplace_back(arg);
-                parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
-            } else if (arg == "--project") {
-                parsed.options.project_root = take_value(argc, argv, i, arg);
-            } else if (arg == "--profiles") {
-                if (parsed.command == "play") {
-                    throw std::runtime_error("--profiles is only supported by run");
-                }
-                parsed.options.profiles_path = take_value(argc, argv, i, arg);
-            } else if (arg == "--mode") {
-                if (parsed.command == "play") {
-                    throw std::runtime_error("--mode is only supported by run");
-                }
-                parsed.options.mode = take_value(argc, argv, i, arg);
-            } else if (arg == "--build-if-missing") {
-                if (parsed.command == "play") {
-                    throw std::runtime_error("--build-if-missing is only supported by run");
-                }
-                parsed.options.build_if_missing = true;
-            } else if (arg == "--rebuild") {
-                if (parsed.command == "play") {
-                    throw std::runtime_error("--rebuild is only supported by run");
-                }
-                parsed.options.rebuild = true;
-            } else if (arg == "--dry-run") {
-                parsed.options.dry_run = true;
-            } else if (arg == "--backend") {
-                parsed.options.backend = take_value(argc, argv, i, arg);
-            } else if (arg == "--scene") {
-                if (parsed.play_scene.has_value()) {
+            } else {
+                if (options.scene_override) {
                     throw std::runtime_error("scene specified both positionally and with --scene");
                 }
-                parsed.options.scene_override = take_value(argc, argv, i, arg);
-            } else if (arg == "--headless" || arg == "--no-assets" || arg == "--no-modules" ||
-                       arg == "--no-stdlib-sync" || arg == "--windowed" || arg == "--fullscreen") {
-                parsed.options.player_args.emplace_back(arg);
-            } else if (arg == "--frames" || arg == "--dt") {
-                parsed.options.player_args.emplace_back(arg);
-                parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
-            } else if (arg == "--mcp") {
-                parsed.options.player_args.emplace_back(arg);
-            } else if (arg == "--mcp-host" || arg == "--mcp-port" || arg == "--mcp-token" ||
-                       arg == "--mcp-session-file") {
-                parsed.options.player_args.emplace_back(arg);
-                parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
-            } else if (arg == "--width" || arg == "--height" || arg == "--title" || arg == "-W" || arg == "-H" ||
-                       arg == "-t") {
-                parsed.options.player_args.emplace_back(arg);
-                parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
-            } else {
-                throw std::runtime_error("unknown option: " + arg);
+                parsed.play_scene = operand;
             }
         }
 
-        if (parsed.command == "run" && parsed.options.mode != "build" && parsed.options.mode != "project") {
-            throw std::runtime_error("unsupported run mode: " + parsed.options.mode);
+        const bool python_player = play || options.mode == "project";
+        for (const auto& [name, value] : player_options) {
+            if (value) {
+                append_player_value(options.player_args, name, *value, python_player);
+            } else {
+                options.player_args.push_back(name);
+            }
         }
-        if (parsed.options.rebuild) {
-            parsed.options.build_if_missing = true;
+        options.player_args.insert(options.player_args.end(), passthrough.begin(), passthrough.end());
+        if (options.rebuild) {
+            options.build_if_missing = true;
         }
         return parsed;
     }
@@ -705,8 +696,7 @@ namespace {
             }
         } else {
             command.emplace_back(project_root.string());
-            command.emplace_back("--scene");
-            command.emplace_back(args.options.scene_override.value_or(profile.entry_scene));
+            append_player_value(command, "--scene", args.options.scene_override.value_or(profile.entry_scene), true);
         }
 
         command.insert(command.end(), args.options.player_args.begin(), args.options.player_args.end());
@@ -735,8 +725,7 @@ namespace {
                       << "Entry scene: " << scene_name << "\n"
                       << std::flush;
             command.emplace_back(project_root.string());
-            command.emplace_back("--scene");
-            command.emplace_back(scene_name);
+            append_player_value(command, "--scene", scene_name, true);
             command.emplace_back("--use-saved-monitor");
         }
         command.insert(command.end(), args.options.player_args.begin(), args.options.player_args.end());

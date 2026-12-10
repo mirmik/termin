@@ -17,7 +17,7 @@ Open a fresh Codex session in the Termin project. The installed skills resolve t
 python /path/to/termin/plugins/termin/scripts/termin_agent.py doctor
 ```
 
-The launcher finds the nearest directory with a single `.terminproj` and looks for the engine in its ancestors or a sibling checkout named `termin`. Use `--project` and `--engine-root` before the action for other layouts. `TERMIN_AGENT_ENGINE` supplies an engine default for the launcher. Run `task build` in the engine checkout if the SDK is missing.
+The launcher finds the nearest directory with a single `.terminproj` and looks for the engine in its ancestors or a sibling checkout named `termin`. For other layouts, pass `--project` and `--engine-root` before or after the action. With `editor`, place launcher options before the broker command. `TERMIN_AGENT_ENGINE` supplies an engine default for the launcher. Run `task build` in the engine checkout if the SDK is missing.
 
 ## Connect the editor
 
@@ -27,6 +27,6 @@ Enable the local MCP server in the editor settings or start it with `TERMIN_EDIT
 python /path/to/termin/plugins/termin/scripts/termin_agent.py setup-mcp
 ```
 
-This registers `termin_agent_editor` in the project's `.codex/config.toml`, using absolute paths and strict project selection. The project needs to be trusted by Codex. Start a fresh Codex session to load the entry. Restarting the editor keeps the broker configuration usable.
+This registers `termin_agent_editor` in the project's `.codex/config.toml` and `.qwen/settings.json`, using absolute paths and strict project selection. The project needs to be trusted by Codex, and a fresh Qwen session asks the user to approve the new project-level MCP server. Start a fresh session in the project to load the entry. Restarting the editor keeps the broker configuration usable.
 
 The editor broker is registered per project because the portable plugin's bundled MCP working directory is inside the installed plugin. For immediate calls, including from the session that sets up MCP, use the launcher with `editor editor-state` or `editor list-viewports`. Add `--session <file>` or `--instance <id>` after `editor` to select an instance belonging to the same project.
