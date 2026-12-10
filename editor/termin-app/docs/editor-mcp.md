@@ -77,6 +77,8 @@ MCP Inspector, and other local MCP clients. The client launches the broker as a
 child process. The broker performs the MCP lifecycle over stdin/stdout and
 serves the editor tool schemas locally. It forwards `tools/call` to the
 authenticated loopback endpoint inside the editor.
+The checkout's broker runs with the host Python and imports its client code
+from source, so it can stay connected while the SDK is rebuilt.
 
 Without `--session`, the broker discovers user-opened editors in the matching
 SDK registry and selects by canonical project path. A sole registered editor is

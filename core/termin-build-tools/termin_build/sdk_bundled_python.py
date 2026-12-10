@@ -27,6 +27,29 @@ def _clear_directory_except(directory: Path, preserved_names: set[str]) -> None:
             child.unlink()
 
 
+def check_windows_python_runtime_writable(sdk_prefix: Path) -> None:
+    if not _is_windows():
+        return
+
+    python_home = sdk_prefix / "python"
+    runtime_files = (
+        *(sdk_prefix / "bin").glob("python*.dll"),
+        *python_home.glob("python*.dll"),
+        *python_home.glob("python*.exe"),
+    )
+    for path in runtime_files:
+        try:
+            # Opening for update detects a running Python's mapped DLL without
+            # changing the file. A read-only open would succeed in that case.
+            with path.open("r+b"):
+                pass
+        except OSError as error:
+            raise RuntimeError(
+                f"Cannot update Windows SDK Python runtime file {path}: {error}. "
+                "Close applications using this SDK Python and check file permissions before rebuilding."
+            ) from error
+
+
 def _copy_windows_python_runtime_executables(
     sdk_prefix: Path,
     info: dict[str, object],
@@ -213,6 +236,7 @@ def ensure_bundled_python_cli(
 ) -> None:
     if not _is_windows():
         return
+    check_windows_python_runtime_writable(sdk_prefix)
     py_exec = (
         str(python_executable)
         if python_executable is not None
@@ -267,6 +291,7 @@ def ensure_bundled_python_runtime(
     if not stdlib.is_dir():
         raise RuntimeError(f"Python stdlib not found: {stdlib}")
 
+    check_windows_python_runtime_writable(sdk_prefix)
     if _is_windows():
         bundled_py_dir = sdk_prefix / "python" / "Lib"
     else:
@@ -281,13 +306,6 @@ def ensure_bundled_python_runtime(
     else:
         (sdk_prefix / "lib").mkdir(parents=True, exist_ok=True)
     bundled_site_packages.mkdir(parents=True, exist_ok=True)
-
-    # The SDK path is stable across Python patch-level upgrades. Merge-copying a
-    # new stdlib over it leaves modules removed or renamed by CPython behind and
-    # can combine Python sources from one release with the DLL from another.
-    # Preserve installed distributions, but replace the stdlib as one coherent
-    # payload from the pinned interpreter on every SDK population.
-    _clear_directory_except(bundled_py_dir, {"site-packages"})
 
     if _is_windows():
         _copy_windows_python_runtime_executables(sdk_prefix, info)
@@ -308,6 +326,9 @@ def ensure_bundled_python_runtime(
         _ensure_linux_python_shared_library(sdk_prefix, info)
     _copy_python_development_headers(sdk_prefix, info)
 
+    # Replace the stdlib after the native files are installed, so a failed DLL
+    # update cannot remove the existing stdlib. Preserve installed distributions.
+    _clear_directory_except(bundled_py_dir, {"site-packages"})
     _copy_tree_contents(
         stdlib,
         bundled_py_dir,

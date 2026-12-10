@@ -243,6 +243,37 @@ def test_windows_bundled_python_runtime_copies_exact_development_import_library(
     assert not (sdk_prefix / "lib" / "python3t.lib").exists()
 
 
+def test_windows_runtime_lock_preserves_existing_stdlib(tmp_path, monkeypatch):
+    sdk_prefix = tmp_path / "sdk"
+    locked_dll = sdk_prefix / "bin" / "python314t.dll"
+    locked_dll.parent.mkdir(parents=True)
+    locked_dll.write_bytes(b"old runtime")
+    old_stdlib = sdk_prefix / "python" / "Lib" / "encodings" / "__init__.py"
+    old_stdlib.parent.mkdir(parents=True)
+    old_stdlib.write_bytes(b"old stdlib")
+    source_stdlib = tmp_path / "stdlib"
+    source_stdlib.mkdir()
+    open_path = Path.open
+
+    def open_file(path, mode="r", *args, **kwargs):
+        if path == locked_dll and mode == "r+b":
+            raise PermissionError("DLL is in use")
+        return open_path(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(sdk_bundled_python, "_is_windows", lambda: True)
+    monkeypatch.setattr(Path, "open", open_file)
+
+    with pytest.raises(RuntimeError, match=r"python314t\.dll.*Close applications"):
+        sdk_bundled_python.ensure_bundled_python_runtime(
+            sdk_prefix,
+            python_executable=Path("python"),
+            runtime_info={"version": "3.14", "stdlib": str(source_stdlib)},
+        )
+
+    assert old_stdlib.read_bytes() == b"old stdlib"
+    assert locked_dll.read_bytes() == b"old runtime"
+
+
 def test_sdk_python_install_repairs_existing_runtime_shared_libpython(
     tmp_path,
     monkeypatch,
