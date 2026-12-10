@@ -11,6 +11,7 @@
 #include <type_traits>
 
 #include "internal/screen_text_geometry.hpp"
+#include "tgfx2/canvas_material2d.hpp"
 #include "tgfx2/enums.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/render_context.hpp"
@@ -28,12 +29,6 @@ extern "C" {
 namespace tgfx {
 
     namespace {
-
-        struct CanvasPushData {
-            float projection[16];
-            float color[4];
-        };
-        static_assert(sizeof(CanvasPushData) == 80, "CanvasPushData layout drift - shader and C++ disagree");
 
         constexpr const char* CANVAS2D_SOLID_SHADER_UUID = "termin-engine-canvas2d-solid";
         constexpr const char* CANVAS2D_TEXTURE_SHADER_UUID = "termin-engine-canvas2d-texture";
@@ -484,6 +479,20 @@ namespace tgfx {
             return true;
         }
 
+        std::array<DrawTriangle2D, 2> textured_rect(termin::Rect2f rect,
+                                                  termin::Rect2f uv,
+                                                  const termin::Affine2f& transform) {
+            const float x1 = rect.x + rect.width;
+            const float y1 = rect.y + rect.height;
+            const float u1 = uv.x + uv.width;
+            const float v1 = uv.y + uv.height;
+            const DrawVertex2D a{transform.transform_point({rect.x, rect.y}), {uv.x, uv.y}};
+            const DrawVertex2D b{transform.transform_point({rect.x, y1}), {uv.x, v1}};
+            const DrawVertex2D c{transform.transform_point({x1, y1}), {u1, v1}};
+            const DrawVertex2D d{transform.transform_point({x1, rect.y}), {u1, uv.y}};
+            return {{{{a, b, c}}, {{a, c, d}}}};
+        }
+
         ClipMesh2D stroke_contour(std::span<const termin::Vec2f> points,
                                   bool closed,
                                   float width,
@@ -699,25 +708,16 @@ namespace tgfx {
                         emit(triangles, with_opacity(value.stroke.color, opacities.back()));
                         return true;
                     } else if constexpr (std::is_same_v<T, DrawImage2D>) {
-                        const auto& transform = transforms.back();
-                        const float x0 = value.rect.x;
-                        const float y0 = value.rect.y;
-                        const float x1 = value.rect.x + value.rect.width;
-                        const float y1 = value.rect.y + value.rect.height;
-                        const float u0 = value.uv.x;
-                        const float v0 = value.uv.y;
-                        const float u1 = value.uv.x + value.uv.width;
-                        const float v1 = value.uv.y + value.uv.height;
-                        const DrawVertex2D a{transform.transform_point({x0, y0}), {u0, v0}};
-                        const DrawVertex2D b{transform.transform_point({x0, y1}), {u0, v1}};
-                        const DrawVertex2D c{transform.transform_point({x1, y1}), {u1, v1}};
-                        const DrawVertex2D d{transform.transform_point({x1, y0}), {u1, v0}};
-                        const ClipMesh2D triangles{{{a, b, c}}, {{a, c, d}}};
+                        const auto triangles = textured_rect(value.rect, value.uv, transforms.back());
                         emit(triangles,
                              with_opacity(value.tint, opacities.back()),
                              value.texture,
                              sampling_from(value.sampling));
                         return true;
+                    } else if constexpr (std::is_same_v<T, DrawMaterial2D>) {
+                        const auto triangles = textured_rect(value.rect, value.uv, transforms.back());
+                        const auto vertices = flatten_and_clip(triangles, clips, native_clips.back());
+                        return draw_material_(*value.material, vertices, opacities.back());
                     } else if constexpr (std::is_same_v<T, DrawCustomBatch2D>) {
                         ClipMesh2D triangles;
                         triangles.reserve(value.vertices.size() / 3);
@@ -754,6 +754,8 @@ namespace tgfx {
                         const bool drawn = value.batch->draw(*ctx_, state);
                         ctx_->set_viewport(viewport_x_, viewport_y_, viewport_w_, viewport_h_);
                         ctx_->set_scissor(viewport_x_, viewport_y_, viewport_w_, viewport_h_);
+                        ctx_->set_blend(true);
+                        ctx_->set_blend_func(BlendFactor::SrcAlpha, BlendFactor::OneMinusSrcAlpha);
                         return drawn;
                     } else if constexpr (std::is_same_v<T, DrawText2D>) {
                         FontAtlas* font = resources.resolve_font(value.font);
@@ -1261,7 +1263,7 @@ namespace tgfx {
             return false;
         }
 
-        CanvasPushData push;
+        CanvasDrawUniform2D push;
         std::memcpy(push.projection, projection_, sizeof(projection_));
         push.color[0] = color.r;
         push.color[1] = color.g;
@@ -1286,7 +1288,7 @@ namespace tgfx {
             return false;
         }
 
-        CanvasPushData push;
+        CanvasDrawUniform2D push;
         std::memcpy(push.projection, projection_, sizeof(projection_));
         push.color[0] = tint.r;
         push.color[1] = tint.g;
@@ -1303,6 +1305,42 @@ namespace tgfx {
             return false;
         }
         ctx_->bind_texture("u_texture", texture, sampler);
+        return true;
+    }
+
+    bool Canvas2DRenderer::draw_material_(const PreparedCanvasMaterial2D& material,
+                                          std::span<const DrawVertex2D> vertices,
+                                          float opacity) {
+        if (vertices.empty() || opacity == 0.0f)
+            return true;
+        const tc_shader* shader = material.shader.get();
+        if (material.device != &ctx_->device() || !shader || shader->version != material.shader_version ||
+            !material.vertex || !material.fragment) {
+            tc::Log::error("[Canvas2DRenderer] material rectangle needs a current shader prepared for this device");
+            return false;
+        }
+        if (!flush_())
+            return false;
+
+        CanvasDrawUniform2D draw{{}, {1.0f, 1.0f, 1.0f, opacity}};
+        std::memcpy(draw.projection, projection_, sizeof(projection_));
+        ctx_->bind_shader(material.vertex, material.fragment);
+        ctx_->use_shader_resource_layout(shader);
+        ctx_->bind_uniform_data("canvas_draw", &draw, sizeof(draw));
+        if (!material.uniforms.empty()) {
+            ctx_->bind_uniform_data(
+                material.uniform_name, material.uniforms.data(), static_cast<uint32_t>(material.uniforms.size()));
+        }
+        for (const auto& texture : material.textures) {
+            ctx_->bind_texture(texture.name, texture.texture, texture.sampler);
+        }
+        batch_vertices_.reserve(vertices.size() * 7);
+        for (const auto& vertex : vertices) {
+            const float packed[] = {vertex.position.x, vertex.position.y, 0.0f, vertex.uv.x, vertex.uv.y, 0.0f, 0.0f};
+            batch_vertices_.insert(batch_vertices_.end(), std::begin(packed), std::end(packed));
+        }
+        ctx_->draw_immediate_triangles(batch_vertices_.data(), static_cast<uint32_t>(vertices.size()));
+        batch_vertices_.clear();
         return true;
     }
 

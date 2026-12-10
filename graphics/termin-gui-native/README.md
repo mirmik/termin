@@ -255,6 +255,13 @@ The current foundation includes:
   file decoding, upload, update and destruction remain host responsibilities.
   `Canvas` provides fit/zoom/pan transforms plus a backend-neutral custom paint
   callback inside its clip;
+- `document.create_material_widget()` fills its layout rectangle with the first
+  phase of a `TcMaterial`. Use `material.copy()` for independent parameters,
+  `set_texture()` for `TcTexture` assets, and `widget.uv_rect` for the sampled
+  UV rectangle. Parent transforms, clip scopes and `WidgetRef.opacity` are
+  applied by Canvas. Textures, their samplers and reflected material uniforms
+  are prepared before the UI pass. The shader must follow the
+  [Canvas material contract](#canvas-material-contract).
 - `CollectionModel` owns flat item data and emits typed reset/insert/update/erase
   changes. `SelectionModel` provides reusable single, multiple and anchored
   range selection while preserving indices across structural insert/erase;
@@ -401,6 +408,22 @@ The current foundation includes:
   explicit paired hooks on `register_widget_type`; unsupported Python objects
   are rejected rather than reflected or stringified;
 - `examples/ui_rect_window.py` mirrors the C++ rectangle-window example.
+
+## Canvas material contract
+
+The material's first phase supplies an executable vertex and fragment shader.
+The vertex input uses `float3 POSITION` for Canvas pixel coordinates and
+`float4 TEXCOORD0` with UV in `.xy`. The draw-scoped `canvas_draw` block has a
+column-major `float4x4 u_projection` followed by `float4 u_color`. The vertex
+shader projects the position with `u_projection` and passes UV through. The
+fragment shader returns linear, straight-alpha color and multiplies its alpha
+by `canvas_draw.u_color.a` to apply the widget and ancestor opacity.
+
+Material properties use the ordinary reflected `material` block. Bind each
+sampled texture by shader resource name using a `TcTexture`. Its sampler
+settings are used when drawing. The
+[Python regression document](python/tests/test_gui_native_composition.py)
+includes a Slang shader and a material that mixes two textures.
 
 ## Widgets + TcVisualScene example
 

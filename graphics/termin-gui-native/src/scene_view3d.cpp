@@ -967,7 +967,7 @@ namespace termin::gui_native {
         return false;
     }
 
-    void SceneView3D::prepare_render(tgfx::RenderContext2& context, tgfx::FontAtlas&, float density_scale) {
+    void SceneView3D::prepare_render(tgfx::RenderContext2& context, tgfx::FontAtlas*, float density_scale) {
         if (density_scale_ != density_scale) {
             density_scale_ = density_scale;
             sync_framebuffer_size();

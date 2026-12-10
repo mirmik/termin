@@ -318,10 +318,15 @@ void bind_gui_native_offscreen(nb::module_& m) {
             "__enter__",
             [](PythonOffscreenGuiComposition& self) -> PythonOffscreenGuiComposition& { return self; },
             nb::rv_policy::reference_internal)
-        .def("__exit__", [](PythonOffscreenGuiComposition& self, nb::handle, nb::handle, nb::handle) {
-            self.close();
-            return false;
-        });
+        .def(
+            "__exit__",
+            [](PythonOffscreenGuiComposition& self, nb::handle, nb::handle, nb::handle) {
+                self.close();
+                return false;
+            },
+            nb::arg("exc_type").none(),
+            nb::arg("exc_value").none(),
+            nb::arg("traceback").none());
 
     nb::class_<DynamicTextureLease>(m, "DynamicTextureLease")
         .def(

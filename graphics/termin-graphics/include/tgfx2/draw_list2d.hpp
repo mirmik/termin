@@ -21,6 +21,7 @@ namespace tgfx {
 
     class FontAtlas;
     class RenderContext2;
+    struct PreparedCanvasMaterial2D;
 
     enum class DrawTextureSampling2D : std::uint8_t {
         Linear,
@@ -153,6 +154,12 @@ namespace tgfx {
         std::shared_ptr<RetainedDrawBatch2D> batch;
     };
 
+    struct DrawMaterial2D {
+        std::shared_ptr<const PreparedCanvasMaterial2D> material;
+        termin::Rect2f rect;
+        termin::Rect2f uv;
+    };
+
     using DrawCommand2D = std::variant<PushTransform2D,
                                        PopTransform2D,
                                        PushOpacity2D,
@@ -167,7 +174,8 @@ namespace tgfx {
                                        DrawText2D,
                                        DrawImage2D,
                                        DrawCustomBatch2D,
-                                       DrawRetainedBatch2D>;
+                                       DrawRetainedBatch2D,
+                                       DrawMaterial2D>;
 
     class DrawList2DBuilder;
 
@@ -237,6 +245,9 @@ namespace tgfx {
                           TextureHandle texture = {},
                           DrawTextureSampling2D sampling = DrawTextureSampling2D::Linear);
         bool retained_batch(std::shared_ptr<RetainedDrawBatch2D> batch);
+        bool material_rect(std::shared_ptr<const PreparedCanvasMaterial2D> material,
+                           termin::Rect2f rect,
+                           termin::Rect2f uv = {0.0f, 0.0f, 1.0f, 1.0f});
 
         // Fails without consuming the builder if any state scope is unbalanced.
         std::optional<DrawList2D> freeze();

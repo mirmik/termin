@@ -169,6 +169,9 @@ namespace tgfx {
         bool flush_();
         bool bind_solid_(termin::LinearColor color);
         bool bind_texture_(termin::LinearColor tint, TextureHandle texture, CanvasTextureSampling sampling);
+        bool draw_material_(const PreparedCanvasMaterial2D& material,
+                            std::span<const DrawVertex2D> vertices,
+                            float opacity);
         void push_quad_(termin::Bounds2f bounds, termin::Bounds2f uv);
         void append_solid_quad_(termin::Bounds2f bounds, termin::LinearColor color);
         void append_solid_triangle_(CanvasVec2 p0, CanvasVec2 p1, CanvasVec2 p2, termin::LinearColor color);

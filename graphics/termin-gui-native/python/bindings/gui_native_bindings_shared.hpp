@@ -238,6 +238,7 @@ namespace termin::gui_native::python_bindings {
     TERMIN_GUI_NATIVE_WIDGET_REF(IconButtonRef, IconButton);
     TERMIN_GUI_NATIVE_WIDGET_REF(ProgressBarRef, ProgressBar);
     TERMIN_GUI_NATIVE_WIDGET_REF(ImageWidgetRef, ImageWidget);
+    TERMIN_GUI_NATIVE_WIDGET_REF(MaterialWidgetRef, MaterialWidget);
     TERMIN_GUI_NATIVE_WIDGET_REF(CanvasRef, Canvas);
 
 #undef TERMIN_GUI_NATIVE_WIDGET_REF

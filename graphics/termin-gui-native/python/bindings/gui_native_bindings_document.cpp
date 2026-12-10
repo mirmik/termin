@@ -835,6 +835,10 @@ void bind_gui_native_rendering_and_document(nb::module_& m) {
              [](termin::gui_native::TcDocument& self) {
                  return ImageWidgetRef{document_make_native<termin::gui_native::ImageWidget>(self)};
              })
+        .def("create_material_widget",
+             [](termin::gui_native::TcDocument& self) {
+                 return MaterialWidgetRef{document_make_native<termin::gui_native::MaterialWidget>(self)};
+             })
         .def("create_canvas",
              [](termin::gui_native::TcDocument& self) {
                  return CanvasRef{document_make_native<termin::gui_native::Canvas>(self)};

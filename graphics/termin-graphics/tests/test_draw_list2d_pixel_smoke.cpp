@@ -48,6 +48,26 @@ namespace {
         }
     };
 
+    class RetainedBlendBackground final : public tgfx::RetainedDrawBatch2D {
+    public:
+        RetainedBlendBackground(tgfx::Canvas2DRenderer& canvas, bool blend, tgfx::BlendFactor dst)
+            : canvas_(canvas), blend_(blend), dst_(dst) {}
+
+        bool draw(tgfx::RenderContext2& context, const tgfx::RetainedDrawState2D& state) override {
+            canvas_.begin(context, state.viewport_width, state.viewport_height);
+            canvas_.draw_rect(0, 0, width, height, {0, 0, 1, 1});
+            canvas_.end();
+            context.set_blend_func(tgfx::BlendFactor::SrcAlpha, dst_);
+            context.set_blend(blend_);
+            return true;
+        }
+
+    private:
+        tgfx::Canvas2DRenderer& canvas_;
+        bool blend_;
+        tgfx::BlendFactor dst_;
+    };
+
     struct TempDirectory {
         std::filesystem::path path;
 
@@ -76,7 +96,7 @@ namespace {
         return pixel[0] < 0.05f && pixel[1] < 0.05f && pixel[2] < 0.05f && pixel[3] > 0.9f;
     }
 
-    bool clip_regressions(tgfx::IRenderDevice& device,
+    bool draw_list_regressions(tgfx::IRenderDevice& device,
                           tgfx::RenderContext2& context,
                           tgfx::Canvas2DRenderer& canvas,
                           NoFonts& resources,
@@ -112,9 +132,32 @@ namespace {
         bool passed = true;
         const auto check = [&](bool condition, const char* name) {
             if (!condition)
-                std::fprintf(stderr, "DrawList2D clip regression failed: %s\n", name);
+                std::fprintf(stderr, "DrawList2D regression failed: %s\n", name);
             passed &= condition;
         };
+
+        tgfx::Canvas2DRenderer background_canvas;
+        const auto blend_frame = [&](bool blend, tgfx::BlendFactor dst, Pixels& pixels) {
+            tgfx::DrawList2DBuilder builder;
+            return builder.retained_batch(std::make_shared<RetainedBlendBackground>(background_canvas, blend, dst)) &&
+                   builder.rect({8, 8, 32, 32}, tgfx::FillPaint{{1, 0, 0, 0.5f}}) &&
+                   render(builder, pixels);
+        };
+        Pixels normal_blend, disabled_blend, replaced_blend;
+        if (blend_frame(true, tgfx::BlendFactor::OneMinusSrcAlpha, normal_blend)) {
+            const auto* mixed = pixel(normal_blend, 16, 16);
+            check(std::abs(mixed[0] - 0.5f) < 0.01f && std::abs(mixed[2] - 0.5f) < 0.01f,
+                  "retained background and following translucent rect both contribute");
+            check(blend_frame(false, tgfx::BlendFactor::OneMinusSrcAlpha, disabled_blend) &&
+                      same(normal_blend, disabled_blend),
+                  "retained draw may leave blending disabled");
+            check(blend_frame(true, tgfx::BlendFactor::Zero, replaced_blend) &&
+                      same(normal_blend, replaced_blend),
+                  "retained draw may leave different blend factors");
+        } else {
+            check(false, "retained blend control frame executes");
+        }
+        background_canvas.release_gpu();
 
         tgfx::TextureDesc checker_desc;
         checker_desc.width = checker_desc.height = 4;
@@ -422,7 +465,7 @@ namespace {
                          immediate_control[2],
                          immediate_control[3]);
         }
-        const bool regressions_ok = clip_regressions(*device, context, canvas, resources, target);
+        const bool regressions_ok = draw_list_regressions(*device, context, canvas, resources, target);
 
         context.begin_frame();
         context.begin_pass(target, {}, &black, 1.0f, false);

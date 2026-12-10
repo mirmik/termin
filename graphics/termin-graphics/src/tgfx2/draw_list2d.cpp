@@ -238,6 +238,17 @@ namespace tgfx {
         return true;
     }
 
+    bool DrawList2DBuilder::material_rect(std::shared_ptr<const PreparedCanvasMaterial2D> material,
+                                          termin::Rect2f rect,
+                                          termin::Rect2f uv) {
+        if (!material || !valid_rect(rect) || rect.width <= 0.0f || rect.height <= 0.0f || !valid_rect(uv)) {
+            tc::Log::error("[DrawList2DBuilder] invalid material rectangle rejected");
+            return false;
+        }
+        commands_.emplace_back(DrawMaterial2D{std::move(material), rect, uv});
+        return true;
+    }
+
     bool DrawList2DBuilder::retained_batch(std::shared_ptr<RetainedDrawBatch2D> batch) {
         if (!batch) {
             tc::Log::error("[DrawList2DBuilder] null retained batch rejected");

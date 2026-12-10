@@ -367,6 +367,19 @@ void tc_ui_painter_pop_transform(tc_ui_paint_context* context) {
     append_draw_command(context, command);
 }
 
+void tc_ui_painter_push_opacity(tc_ui_paint_context* context, float opacity) {
+    tc_ui_draw_command command{};
+    command.type = TC_UI_DRAW_PUSH_OPACITY;
+    command.opacity = opacity;
+    append_draw_command(context, command);
+}
+
+void tc_ui_painter_pop_opacity(tc_ui_paint_context* context) {
+    tc_ui_draw_command command{};
+    command.type = TC_UI_DRAW_POP_OPACITY;
+    append_draw_command(context, command);
+}
+
 } // extern "C"
 
 namespace termin::gui_native {

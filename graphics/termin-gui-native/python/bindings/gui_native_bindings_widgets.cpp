@@ -181,6 +181,13 @@ void bind_gui_native_widgets(nb::module_& m) {
                 }
             })
         .def_prop_rw(
+            "opacity",
+            [](const WidgetRef& self) { return tc_widget_opacity(self.resolve_checked()); },
+            [](const WidgetRef& self, float value) {
+                if (!tc_widget_set_opacity(self.resolve_checked(), value))
+                    throw std::invalid_argument("invalid native UI widget opacity");
+            })
+        .def_prop_rw(
             "min_size",
             [](const WidgetRef& self) { return tc_widget_min_size(self.resolve_checked()); },
             [](const WidgetRef& self, tc_ui_size value) { tc_widget_set_min_size(self.resolve_checked(), value); })

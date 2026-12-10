@@ -24,6 +24,7 @@
 #include <termin/gui_native/h_stack.hpp>
 #include <termin/gui_native/icon_button.hpp>
 #include <termin/gui_native/image_widget.hpp>
+#include <termin/gui_native/material_widget.hpp>
 #include <termin/gui_native/input_dialog.hpp>
 #include <termin/gui_native/label.hpp>
 #include <termin/gui_native/list_widget.hpp>

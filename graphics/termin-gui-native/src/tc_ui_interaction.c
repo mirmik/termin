@@ -18,7 +18,14 @@ void tc_widget_paint_subtree(tc_widget* widget, tc_ui_document_handle document, 
     if (transformed) {
         tc_ui_painter_push_uniform_transform(context, transform);
     }
+    const float opacity = tc_widget_opacity(widget);
+    if (opacity != 1.0f) {
+        tc_ui_painter_push_opacity(context, opacity);
+    }
     widget->vtable->paint(widget, document, context);
+    if (opacity != 1.0f) {
+        tc_ui_painter_pop_opacity(context);
+    }
     if (transformed) {
         tc_ui_painter_pop_transform(context);
     }

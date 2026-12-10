@@ -73,6 +73,7 @@ void tc_widget_init_unowned(tc_widget* widget,
     widget->style_role = TC_UI_STYLE_GENERIC;
     widget->layout_spec = tc_ui_widget_layout_spec_default();
     widget->subtree_transform = tc_ui_uniform_transform_identity();
+    widget->opacity = 1.0f;
 }
 
 static void mark_style_subtree_dirty(tc_widget* widget) {
@@ -530,6 +531,22 @@ bool tc_widget_set_subtree_transform(tc_widget* widget, tc_ui_uniform_transform 
     }
     widget->subtree_transform = transform;
     mark_transform_subtree_dirty(widget);
+    return true;
+}
+
+float tc_widget_opacity(const tc_widget* widget) {
+    return widget ? widget->opacity : 1.0f;
+}
+
+bool tc_widget_set_opacity(tc_widget* widget, float opacity) {
+    if (!widget || !isfinite(opacity) || opacity < 0.0f || opacity > 1.0f) {
+        tc_log_error("[termin-gui-native] widget opacity must be in [0, 1]");
+        return false;
+    }
+    if (widget->opacity != opacity) {
+        widget->opacity = opacity;
+        tc_widget_mark_dirty(widget, TC_WIDGET_DIRTY_PAINT);
+    }
     return true;
 }
 

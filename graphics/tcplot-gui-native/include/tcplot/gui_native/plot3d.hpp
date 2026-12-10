@@ -56,7 +56,7 @@ namespace tcplot::gui_native {
 
         void layout(tc_ui_document_handle document, tc_ui_rect rect) override;
         void prepare_render(tgfx::RenderContext2& context,
-                            tgfx::FontAtlas& default_font,
+                            tgfx::FontAtlas* default_font,
                             float density_scale) override;
         void release_render_resources() override;
         void on_destroy(tc_ui_document_handle document) override;
