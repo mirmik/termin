@@ -11,6 +11,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_MODULE_H
 #include <hb-ot.h>
 #include <hb.h>
 
@@ -88,6 +89,15 @@ namespace tgfx {
         // stb again.
         int ascent_u = 0;
         int descent_u = 0; // stb convention: negative
+
+        FT_Error set_em_size(FT_F26Dot6 em) {
+            if (em == current_em)
+                return FT_Err_Ok;
+            const FT_Error error = FT_Set_Char_Size(ft_face, 0, em, 72, 72);
+            if (!error)
+                current_em = em;
+            return error;
+        }
 
         ~Impl() {
             if (shaping_font)
@@ -167,6 +177,11 @@ namespace tgfx {
                    error);
             throw std::runtime_error("FontAtlas: invalid scalable face in " + ttf_path);
         }
+        error = FT_Property_Set(impl_->ft_library, "sdf", "spread", &sdf_spread_);
+        if (error) {
+            tc_log(TC_LOG_ERROR, "[FontAtlas] FreeType could not configure SDF spread (error %d)", error);
+            throw std::runtime_error("FontAtlas: FreeType SDF renderer unavailable");
+        }
         hb_blob_t* blob = hb_blob_create(reinterpret_cast<const char*>(bytes.data()),
                                          static_cast<unsigned>(bytes.size()),
                                          HB_MEMORY_MODE_READONLY,
@@ -206,18 +221,8 @@ namespace tgfx {
             uint32_t cp = internal::utf8_decode(preload, i);
             ensure_glyph(cp, preload_px);
         }
-        // SDF glyphs are shared by every SDF display size, so warm the same
-        // common set once at the threshold. Without this, the first large
-        // text draw pays the full SDF bake cost inside the render frame and
-        // can appear a frame before later labels catch up.
-        i = 0;
-        while (i < preload.size()) {
-            uint32_t cp = internal::utf8_decode(preload, i);
-            ensure_glyph(cp, static_cast<float>(sdf_threshold_px_));
-        }
-        // Mark dirty so the first ensure_texture() uploads the preload.
+        // Bake SDF outlines on demand to keep bitmap-only initialization cheap.
         dirty_ = true;
-        sdf_dirty_ = true;
     }
 
     FontAtlas::~FontAtlas() {
@@ -312,13 +317,10 @@ namespace tgfx {
             return cached->second;
 
         const auto face = impl_->ft_face;
-        if (em != impl_->current_em) {
-            const FT_Error error = FT_Set_Char_Size(face, 0, em, 72, 72);
-            if (error) {
-                tc_log(TC_LOG_ERROR, "[FontAtlas] FreeType rejected em size %.3f (error %d)", em_px, error);
-                return std::nullopt;
-            }
-            impl_->current_em = em;
+        const FT_Error size_error = impl_->set_em_size(em);
+        if (size_error) {
+            tc_log(TC_LOG_ERROR, "[FontAtlas] FreeType rejected em size %.3f (error %d)", em_px, size_error);
+            return std::nullopt;
         }
         FT_Vector delta{static_cast<FT_Pos>(phase * (64 / kBitmapPhaseCount)), 0};
         FT_Set_Transform(face, nullptr, &delta);
@@ -498,6 +500,8 @@ namespace tgfx {
     // ---------------------------------------------------------------------------
 
     FontAtlas::PackedCell FontAtlas::pack_sdf_(int cell_w, int cell_h) {
+        if (cell_w > kSdfAtlasDim || cell_h > kSdfAtlasDim)
+            return {-1, -1};
         if (sdf_shelf_x_ + cell_w > kSdfAtlasDim) {
             sdf_shelf_y_ += sdf_shelf_h_;
             sdf_shelf_x_ = 0;
@@ -513,204 +517,79 @@ namespace tgfx {
     }
 
     bool FontAtlas::ensure_sdf_glyph_(uint32_t codepoint) {
-        // Already baked? SDF glyphs are keyed by codepoint only.
-        if (sdf_glyphs_.count(codepoint) != 0)
+        if (sdf_glyphs_.contains(codepoint))
             return false;
 
-        int glyph_idx = stbtt_FindGlyphIndex(&impl_->font, static_cast<int>(codepoint));
-        if (glyph_idx == 0)
+        const auto face = impl_->ft_face;
+        const FT_UInt glyph_id = FT_Get_Char_Index(face, codepoint);
+        if (!glyph_id)
             return false;
 
-        const int ref = sdf_reference_px_;
-        const SizeMetrics& sm = metrics_for_(ref);
+        const SizeMetrics& sm = metrics_for_(sdf_reference_px_);
+        const FT_F26Dot6 em = std::lround(em_from_line_height(sdf_reference_px_) * 64.0f);
+        FT_Error error = impl_->set_em_size(em);
+        if (!error) {
+            error = FT_Load_Glyph(face, glyph_id,
+                                 FT_LOAD_NO_BITMAP | FT_LOAD_NO_HINTING | FT_LOAD_IGNORE_TRANSFORM);
+        }
+        if (error || face->glyph->format != FT_GLYPH_FORMAT_OUTLINE) {
+            tc_log(TC_LOG_ERROR, "[FontAtlas] FreeType could not load SDF outline for U+%04X (error %d)",
+                   codepoint, error);
+            return false;
+        }
 
-        // Rasterise glyph at reference size, no oversampling — SDF doesn't
-        // need horizontal sub-pixel smoothing; the distance field itself
-        // provides the smoothness at render time.
-        int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
-        stbtt_GetGlyphBitmapBox(&impl_->font, glyph_idx, sm.scale, sm.scale, &x0, &y0, &x1, &y1);
-
-        const int gw = x1 - x0;
-        const int gh = y1 - y0;
-
-        int adv_w = 0, lsb = 0;
-        stbtt_GetGlyphHMetrics(&impl_->font, glyph_idx, &adv_w, &lsb);
-        const float advance_ref = adv_w * sm.scale;
-
-        // Guard: no-ink glyphs — register with zero-size UVs and real advance.
-        if (gw <= 0 || gh <= 0) {
-            GlyphInfo g{};
-            g.width_px = 0.0f;
-            g.height_px = static_cast<float>(sm.line_height);
-            g.advance_px = advance_ref;
-            sdf_glyphs_[codepoint] = g;
+        // Match the existing unhinted advance and line-cell metrics.
+        int advance_units = 0;
+        stbtt_GetGlyphHMetrics(&impl_->font, stbtt_FindGlyphIndex(&impl_->font, codepoint), &advance_units, nullptr);
+        GlyphInfo glyph{};
+        glyph.advance_px = advance_units * sm.scale;
+        glyph.height_px = static_cast<float>(sm.line_height);
+        if (face->glyph->outline.n_points == 0) {
+            sdf_glyphs_.emplace(codepoint, glyph);
             return true;
         }
 
-        const int spread = sdf_spread_;
-        // Padded bitmap: spread pixels on each side for the distance field.
-        const int padded_w = gw + spread * 2;
-        const int padded_h = gh + spread * 2;
-        // Stored cell height = line_height + spread*2 for baseline alignment.
-        const int cell_h = sm.line_height + spread * 2;
-        const int cell_w = padded_w + 2; // +2 for minimal padding between glyphs
+        error = FT_Render_Glyph(face->glyph, FT_RENDER_MODE_SDF);
+        if (error) {
+            tc_log(TC_LOG_ERROR, "[FontAtlas] FreeType could not render SDF for U+%04X (error %d)", codepoint, error);
+            return false;
+        }
 
-        auto cell = pack_sdf_(cell_w, cell_h);
+        // FreeType returns an R8 field with spread padding and an edge value of 128.
+        const auto& bitmap = face->glyph->bitmap;
+        const int width = static_cast<int>(bitmap.width);
+        const int height = static_cast<int>(bitmap.rows);
+        const int cell_height = sm.line_height + 2 * sdf_spread_;
+        const auto cell = pack_sdf_(width + 2, cell_height);
         if (cell.x < 0) {
             tc_log(TC_LOG_WARN, "[FontAtlas] SDF atlas full — cannot bake U+%04X", codepoint);
             return false;
         }
 
-        // Rasterise glyph bitmap into scratch (no oversampling).
-        std::vector<uint8_t> scratch(static_cast<size_t>(gw) * gh, 0);
-        stbtt_MakeGlyphBitmapSubpixel(
-            &impl_->font, scratch.data(), gw, gh, gw, sm.scale, sm.scale, 0.0f, 0.0f, glyph_idx);
-
-        // Build padded bitmap: glyph at (spread, spread), surrounded by
-        // `spread` pixels on all four sides. y0 is accounted for when
-        // placing the padded bitmap in the atlas cell, not here.
-        std::vector<uint8_t> padded(static_cast<size_t>(padded_w) * padded_h, 0);
-        for (int r = 0; r < gh; ++r) {
-            std::memcpy(padded.data() + (r + spread) * padded_w + spread, scratch.data() + r * gw, gw);
+        // The baseline sits at ascent + spread in the line cell. FreeType's
+        // bearings already include padding.
+        const int top = sm.ascent_px + sdf_spread_ - face->glyph->bitmap_top;
+        const int first_row = std::max(0, -top);
+        const int last_row = std::min(height, cell_height - top);
+        const uint8_t* src = bitmap.buffer;
+        if (bitmap.pitch < 0)
+            src -= static_cast<ptrdiff_t>(height - 1) * bitmap.pitch;
+        for (int row = first_row; row < last_row; ++row) {
+            std::memcpy(sdf_atlas_.data() + static_cast<size_t>(cell.y + top + row) * kSdfAtlasDim + cell.x,
+                        src + static_cast<ptrdiff_t>(row) * bitmap.pitch,
+                        width);
         }
 
-        // Compute signed distance field.
-        std::vector<uint8_t> sdf(static_cast<size_t>(padded_w) * padded_h, 0);
-        compute_sdf_(padded.data(), padded_w, padded_h, sdf.data(), padded_w);
-
-        // Place padded bitmap in the atlas cell. The glyph sits at (spread,
-        // spread) within the padded buffer. The glyph top should land at
-        // atlas row (ascent_px + y0) relative to the baseline row, which is
-        // at (spread + ascent_px) from the cell top. So padded-top goes to:
-        //   cell.y + spread + ascent_px + y0 - spread = cell.y + ascent_px + y0
-        const int dst_row0 = cell.y + sm.ascent_px + y0;
-        const int clip_top = std::max(0, -(dst_row0 - cell.y));
-        const int dst_row0_clamped = dst_row0 + clip_top;
-        const int rows_to_write = std::max(0, std::min(padded_h - clip_top, (cell.y + cell_h) - dst_row0_clamped));
-
-        if (rows_to_write > 0) {
-            uint8_t* dst = sdf_atlas_.data() + static_cast<size_t>(dst_row0_clamped) * kSdfAtlasDim + cell.x;
-            for (int r = 0; r < rows_to_write; ++r) {
-                std::memcpy(dst + static_cast<size_t>(r) * kSdfAtlasDim,
-                            sdf.data() + static_cast<size_t>(r + clip_top) * padded_w,
-                            static_cast<size_t>(padded_w));
-            }
-        }
-
-        // Stored region covers the padded glyph (spread on each side).
-        const int stored_w = padded_w;
-        const int stored_h = cell_h; // line_height + spread*2 for baseline alignment
-
-        GlyphInfo g{};
-        g.u0 = static_cast<float>(cell.x) / static_cast<float>(kSdfAtlasDim);
-        g.v0 = static_cast<float>(cell.y) / static_cast<float>(kSdfAtlasDim);
-        g.u1 = static_cast<float>(cell.x + stored_w) / static_cast<float>(kSdfAtlasDim);
-        g.v1 = static_cast<float>(cell.y + stored_h) / static_cast<float>(kSdfAtlasDim);
-        // get_glyph() scales all reference-size metrics to display pixels.
-        g.width_px = static_cast<float>(stored_w);
-        g.height_px = static_cast<float>(stored_h);
-        g.advance_px = advance_ref;
-        g.offset_x_px = static_cast<float>(x0 - spread);
-        sdf_glyphs_[codepoint] = g;
-
+        glyph.u0 = static_cast<float>(cell.x) / kSdfAtlasDim;
+        glyph.v0 = static_cast<float>(cell.y) / kSdfAtlasDim;
+        glyph.u1 = static_cast<float>(cell.x + width) / kSdfAtlasDim;
+        glyph.v1 = static_cast<float>(cell.y + cell_height) / kSdfAtlasDim;
+        glyph.width_px = static_cast<float>(width);
+        glyph.height_px = static_cast<float>(cell_height);
+        glyph.offset_x_px = static_cast<float>(face->glyph->bitmap_left);
+        sdf_glyphs_.emplace(codepoint, glyph);
         sdf_dirty_ = true;
         return true;
-    }
-
-    void FontAtlas::compute_sdf_(const uint8_t* bitmap, int w, int h, uint8_t* sdf, int sdf_stride) {
-        // Euclidean signed distance field via two-pass dead-reckoning
-        // distance transform (8SSEDT variant).
-        //
-        // Step 1: unsigned distance to nearest edge.
-        // Step 2: apply sign based on inside/outside.
-        // Step 3: encode to R8.
-
-        const int n = w * h;
-        std::vector<float> dist(n);
-
-        const int spread = sdf_spread_;
-        const float kMax = static_cast<float>(spread);
-
-        // Initialise unsigned distances: 0 at edges, kMax elsewhere.
-        // An edge is where a pixel and its neighbour differ (inside↔outside).
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                const int idx = y * w + x;
-                const bool inside = (bitmap[idx] > 127);
-                // Check 4-neighbours for a sign change → this pixel is an edge.
-                bool edge = false;
-                if (x > 0 && inside != (bitmap[idx - 1] > 127))
-                    edge = true;
-                if (x < w - 1 && inside != (bitmap[idx + 1] > 127))
-                    edge = true;
-                if (y > 0 && inside != (bitmap[idx - w] > 127))
-                    edge = true;
-                if (y < h - 1 && inside != (bitmap[idx + w] > 127))
-                    edge = true;
-                dist[idx] = edge ? 0.0f : kMax;
-            }
-        }
-
-        // Pass 1: top-left → bottom-right.
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                const int idx = y * w + x;
-                float d = dist[idx];
-
-                if (x > 0) {
-                    d = std::min(d, dist[idx - 1] + 1.0f);
-                }
-                if (y > 0) {
-                    d = std::min(d, dist[idx - w] + 1.0f);
-                    if (x > 0) {
-                        d = std::min(d, dist[idx - w - 1] + 1.414f);
-                    }
-                    if (x < w - 1) {
-                        d = std::min(d, dist[idx - w + 1] + 1.414f);
-                    }
-                }
-                dist[idx] = d;
-            }
-        }
-
-        // Pass 2: bottom-right → top-left.
-        for (int y = h - 1; y >= 0; --y) {
-            for (int x = w - 1; x >= 0; --x) {
-                const int idx = y * w + x;
-                float d = dist[idx];
-
-                if (x < w - 1) {
-                    d = std::min(d, dist[idx + 1] + 1.0f);
-                }
-                if (y < h - 1) {
-                    d = std::min(d, dist[idx + w] + 1.0f);
-                    if (x > 0) {
-                        d = std::min(d, dist[idx + w - 1] + 1.414f);
-                    }
-                    if (x < w - 1) {
-                        d = std::min(d, dist[idx + w + 1] + 1.414f);
-                    }
-                }
-                dist[idx] = d;
-            }
-        }
-
-        // Apply sign and encode to R8.
-        for (int y = 0; y < h; ++y) {
-            for (int x = 0; x < w; ++x) {
-                const int idx = y * w + x;
-                float sd = dist[idx]; // unsigned distance in [0, spread]
-                if (bitmap[idx] <= 127) {
-                    sd = -sd; // outside → negative
-                }
-                float v = 0.5f + 0.5f * (sd / static_cast<float>(spread));
-                if (v < 0.0f)
-                    v = 0.0f;
-                if (v > 1.0f)
-                    v = 1.0f;
-                sdf[static_cast<size_t>(y) * sdf_stride + x] = static_cast<uint8_t>(v * 255.0f);
-            }
-        }
     }
 
     // ---------------------------------------------------------------------------

@@ -3,7 +3,6 @@ import termin_prelude;
 struct Text2DSdfPushData {
     column_major float4x4 u_projection;
     float4 u_color;
-    float u_smoothing;
 };
 
 [[TerminScope("draw")]]
@@ -42,11 +41,11 @@ struct FragmentOutput {
 [shader("fragment")]
 FragmentOutput fs_main(FragmentInput input) {
     FragmentOutput output;
-    float d = u_font_atlas.Sample(input.uv).r;
-    float a = smoothstep(
-        0.5 - text2d_sdf_draw.u_smoothing,
-        0.5 + text2d_sdf_draw.u_smoothing,
-        d) * text2d_sdf_draw.u_color.a;
+    // FreeType encodes zero distance as byte 128. Use the screen-space
+    // change in distance across one pixel, with an R8 quantization floor.
+    float d = u_font_atlas.Sample(input.uv).r - (128.0 / 255.0);
+    float width = max(fwidth(d), 1.0 / 255.0);
+    float a = saturate(0.5 + d / width) * text2d_sdf_draw.u_color.a;
     if (a < (1.0 / 255.0)) {
         discard;
     }

@@ -318,15 +318,8 @@ namespace tgfx {
         // Bitmap glyph rasterisation (existing, renamed for clarity).
         bool ensure_bitmap_glyph_(uint32_t codepoint, float display_px);
 
-        // SDF glyph baking — rasterise at reference size and compute signed
-        // distance field, pack into SDF atlas.
+        // Bake the glyph outline into the SDF atlas at the reference size.
         bool ensure_sdf_glyph_(uint32_t codepoint);
-
-        // Compute signed distance field from a rasterised glyph bitmap.
-        // `bitmap` is (w × h) grayscale; result is written to `sdf` (same
-        // dimensions). Pixels within `spread` of an edge carry signed
-        // distance normalised to [-spread, +spread].
-        void compute_sdf_(const uint8_t* bitmap, int w, int h, uint8_t* sdf, int sdf_stride);
     };
 
 } // namespace tgfx

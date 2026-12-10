@@ -73,14 +73,12 @@ namespace tgfx {
         };
         static_assert(sizeof(Text2DPushData) == 96, "Text2DPushData layout drift — shader and C++ disagree");
 
-        // SDF push constants: mat4 + vec4 + float, padded to std140 vec4 alignment.
+        // SDF push constants: mat4 + vec4.
         struct Text2DSdfPushData {
             float projection[16];
             float color[4];
-            float smoothing;
-            float _pad[3];
         };
-        static_assert(sizeof(Text2DSdfPushData) == 96, "Text2DSdfPushData layout drift — shader and C++ disagree");
+        static_assert(sizeof(Text2DSdfPushData) == 80, "Text2DSdfPushData layout drift — shader and C++ disagree");
 
         // Build an ortho matrix (column-major) that maps pixel coords y+down
         // → clip-space y+down (Vulkan-native; OpenGL reaches this via
@@ -345,7 +343,6 @@ namespace tgfx {
             push.color[1] = color.g;
             push.color[2] = color.b;
             push.color[3] = color.a;
-            push.smoothing = 1.0f / (2.0f * static_cast<float>(font->sdf_spread()));
             ctx.use_shader_resource_layout(raw);
             ctx.bind_uniform_data("text2d_sdf_draw", &push, static_cast<uint32_t>(sizeof(push)));
         } else {

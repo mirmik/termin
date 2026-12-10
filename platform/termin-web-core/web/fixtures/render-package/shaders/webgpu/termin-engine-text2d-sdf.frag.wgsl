@@ -11,7 +11,6 @@ struct Text2DSdfPushData_std140_0
 {
     @align(16) u_projection_0 : _MatrixStorage_float4x4_ColMajorstd140_0,
     @align(16) u_color_0 : vec4<f32>,
-    @align(16) u_smoothing_0 : f32,
 };
 
 @binding(31) @group(0) var<uniform> text2d_sdf_draw_0 : Text2DSdfPushData_std140_0;
@@ -30,7 +29,8 @@ fn fs_main( _S1 : pixelInput_0, @builtin(position) screen_pos_0 : vec4<f32>) -> 
 {
     var output_0 : FragmentOutput_0;
     ;
-    var a_0 : f32 = smoothstep(0.5f - text2d_sdf_draw_0.u_smoothing_0, 0.5f + text2d_sdf_draw_0.u_smoothing_0, (textureSample((u_font_atlas_texture_0), (u_font_atlas_sampler_0), (_S1.uv_0))).x) * text2d_sdf_draw_0.u_color_0.w;
+    var d_0 : f32 = (textureSample((u_font_atlas_texture_0), (u_font_atlas_sampler_0), (_S1.uv_0))).x - 0.50196081399917603f;
+    var a_0 : f32 = saturate(0.5f + d_0 / max((fwidth((d_0))), 0.00392156885936856f)) * text2d_sdf_draw_0.u_color_0.w;
     if(a_0 < 0.00392156885936856f)
     {
         discard;

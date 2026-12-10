@@ -60,8 +60,9 @@ FragmentOutput fs_main(FragmentInput input) {
     float sample = u_font_atlas.Sample(input.uv).r;
     float glyph_alpha = sample;
     if (text3d_draw.u_flags.w != 0.0) {
-        glyph_alpha = smoothstep(0.5 - text3d_draw.u_flags.w,
-                                 0.5 + text3d_draw.u_flags.w,
+        const float edge = 128.0 / 255.0; // FreeType's zero distance in R8.
+        glyph_alpha = smoothstep(edge - text3d_draw.u_flags.w,
+                                 edge + text3d_draw.u_flags.w,
                                  sample);
     }
     float a = glyph_alpha * text3d_draw.u_color.a;

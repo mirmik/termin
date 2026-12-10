@@ -1,8 +1,10 @@
+#include <termin/gui_native/canvas.hpp>
 #include <termin/gui_native/color_picker.hpp>
 #include <termin/gui_native/draw_list2d_bridge.hpp>
 #include <termin/gui_native/native_document_painter.hpp>
 #include <termin/gui_native/native_widget.hpp>
 
+#include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/descriptors.hpp>
 #include <tgfx2/device_factory.hpp>
 #include <tgfx2/i_render_device.hpp>
@@ -15,6 +17,7 @@ extern "C" {
 }
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -212,6 +215,92 @@ namespace {
         ProbeDocument(const ProbeDocument&) = delete;
         ProbeDocument& operator=(const ProbeDocument&) = delete;
     };
+
+    bool check_canvas_text_edges(tgfx::IRenderDevice& device, tgfx::RenderContext2& context) {
+        termin::gui_native::NativeDocumentPainter painter;
+        const std::string font_path = std::string(TERMIN_GUI_NATIVE_SOURCE_DIR) +
+                                      "/../../termin-thirdparty/recastnavigation/RecastDemo/Contrib/imgui/misc/fonts/"
+                                      "DroidSans.ttf";
+        if (!painter.set_default_font_path(font_path, 14)) {
+            std::fprintf(stderr, "Failed to configure SDK Droid Sans for Canvas text edge probe\n");
+            return false;
+        }
+        constexpr int width = 320;
+        constexpr int row_height = 64;
+        constexpr std::array sizes{47.0f, 48.0f, 57.0f};
+        constexpr int height = row_height * static_cast<int>(sizes.size());
+        const auto target = device.create_texture(tgfx::TextureDesc{
+            .width = width,
+            .height = height,
+            .format = tgfx::PixelFormat::RGBA8_UNorm,
+            .usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc,
+        });
+        if (!target) {
+            std::fprintf(stderr, "Failed to create Canvas text edge target\n");
+            return false;
+        }
+
+        auto document = termin::gui_native::TcDocument{tc_ui_document_create()};
+        auto* canvas = new termin::gui_native::Canvas();
+        canvas->set_paint_callback([sizes](termin::gui_native::Canvas&, tc_ui_paint_context* paint) {
+            for (size_t row = 0; row < sizes.size(); ++row) {
+                tc_ui_painter_draw_text(paint, "ChronoSquad", {8, static_cast<float>(row * row_height + 48)},
+                                        sizes[row], {1, 1, 1, 1});
+            }
+        });
+        const auto root = document.adopt(canvas);
+        if (tc_widget_handle_is_invalid(root) || !tc_ui_document_add_root(document.handle(), root)) {
+            std::fprintf(stderr, "Failed to create Canvas text edge document\n");
+            tc_ui_document_destroy(document.handle());
+            device.destroy(target);
+            return false;
+        }
+        const auto metrics = tc_ui_presentation_metrics_identity({width, height});
+        const termin::gui_native::UiDocumentSubmission submission{document, 0, 0, metrics};
+        const termin::LinearColor clear{0, 0, 0, 1};
+        context.begin_frame();
+        context.begin_pass(target, {}, &clear, 1.0f, false);
+        const auto painted = painter.paint_documents(context, width, height, std::span(&submission, 1));
+        context.end_pass();
+        context.end_frame();
+        device.wait_idle();
+
+        std::vector<float> pixels(width * height * 4);
+        const bool read = device.read_texture_rgba_float(target, pixels.data());
+        device.destroy(target);
+        tc_ui_document_destroy(document.handle());
+        if (painted != 1 || !read) {
+            std::fprintf(stderr, "Failed to render or read Canvas text edge probe\n");
+            return false;
+        }
+
+        const auto coverage = [&](int x, int y) { return pixels[(y * width + x) * 4]; };
+        for (size_t row = 0; row < sizes.size(); ++row) {
+            int solid = 0, partial = 0, broad = 0;
+            const int y0 = static_cast<int>(row) * row_height;
+            for (int y = y0 + 1; y < y0 + row_height - 1; ++y) {
+                for (int x = 1; x < width - 1; ++x) {
+                    const float value = coverage(x, y);
+                    solid += value >= 0.95f;
+                    partial += value > 0.05f && value < 0.95f;
+                    if (value <= 0.35f || value >= 0.65f)
+                        continue;
+                    const std::array patch{value, coverage(x + 1, y), coverage(x, y + 1), coverage(x + 1, y + 1)};
+                    const auto [low, high] = std::minmax_element(patch.begin(), patch.end());
+                    broad += *low > 0.10f && *high < 0.90f;
+                }
+            }
+            std::printf("Canvas text edge at %.0f px: solid=%d partial=%d broad=%d\n",
+                        sizes[row], solid, partial, broad);
+            // The old SDF produced fully gray 2x2 patches for over 10% of
+            // edge pixels. Allow occasional patches at tight curved joins.
+            if (solid < 100 || partial < 100 || broad * 100 > partial) {
+                std::fprintf(stderr, "Canvas text edge coverage failed at %.0f px\n", sizes[row]);
+                return false;
+            }
+        }
+        return true;
+    }
 
     int run_smoke(const char* argv0, tgfx::BackendType backend) {
         const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
@@ -480,12 +569,15 @@ namespace {
             std::fprintf(stderr, "UI painter %s submission ordering smoke failed\n", tgfx::backend_name(backend));
             return 1;
         }
+        if (!check_canvas_text_edges(*device, context))
+            return 1;
         return 0;
     }
 
 } // namespace
 
 int main(int argc, char** argv) {
+    tgfx::set_builtin_shader_root(TERMIN_GUI_NATIVE_SOURCE_DIR "/../termin-graphics/resources/builtin_shaders");
     tc_shader_init();
     int result = 0;
     size_t tested_backends = 0;

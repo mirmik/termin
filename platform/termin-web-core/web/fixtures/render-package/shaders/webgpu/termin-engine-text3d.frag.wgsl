@@ -36,7 +36,7 @@ fn fs_main( _S1 : pixelInput_0, @builtin(position) screen_pos_0 : vec4<f32>) -> 
     var glyph_alpha_0 : f32;
     if((text3d_draw_0.u_flags_0.w) != 0.0f)
     {
-        glyph_alpha_0 = smoothstep(0.5f - text3d_draw_0.u_flags_0.w, 0.5f + text3d_draw_0.u_flags_0.w, sample_0);
+        glyph_alpha_0 = smoothstep(0.50196081399917603f - text3d_draw_0.u_flags_0.w, 0.50196081399917603f + text3d_draw_0.u_flags_0.w, sample_0);
     }
     else
     {

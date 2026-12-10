@@ -7,7 +7,6 @@ struct Text2DSdfPushData_std140_0
 {
     @align(16) u_projection_0 : _MatrixStorage_float4x4_ColMajorstd140_0,
     @align(16) u_color_0 : vec4<f32>,
-    @align(16) u_smoothing_0 : f32,
 };
 
 @binding(31) @group(0) var<uniform> text2d_sdf_draw_0 : Text2DSdfPushData_std140_0;
