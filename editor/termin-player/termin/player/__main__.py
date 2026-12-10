@@ -10,6 +10,12 @@ import argparse
 import sys
 from pathlib import Path
 
+from termin.player.monitor_preference import (
+    monitor_preference_path,
+    read_monitor_preference,
+    write_monitor_preference,
+)
+
 
 def _resolve_monitor(selector: str, names: list[str]) -> int:
     if selector.isascii() and selector.isdecimal():
@@ -23,6 +29,19 @@ def _resolve_monitor(selector: str, names: list[str]) -> int:
         if matches:
             raise ValueError(f"Ambiguous monitor {selector!r}; use an index from --list-monitors")
     raise ValueError(f"Unknown monitor {selector!r}; see --list-monitors")
+
+
+def _manage_monitor_preference(args) -> None:
+    path = monitor_preference_path()
+    if args.set_monitor is not None:
+        write_monitor_preference(path, args.set_monitor)
+        print(f"Saved play monitor: {args.set_monitor}")
+    elif args.clear_monitor:
+        path.unlink(missing_ok=True)
+        print("Play monitor: automatic")
+    else:
+        selector = read_monitor_preference(path)
+        print(f"Saved play monitor: {selector}" if selector is not None else "Play monitor: automatic")
 
 
 def main():
@@ -60,8 +79,15 @@ def main():
         help="Window title",
     )
     window_mode = parser.add_mutually_exclusive_group()
-    parser.add_argument("--list-monitors", action="store_true", help="List monitor indices, names and bounds and exit")
+    monitor_commands = parser.add_mutually_exclusive_group()
+    monitor_commands.add_argument(
+        "--list-monitors", action="store_true", help="List monitor indices, names and bounds and exit"
+    )
+    monitor_commands.add_argument("--set-monitor", metavar="INDEX|NAME", help="Save a default monitor for termin play")
+    monitor_commands.add_argument("--show-monitor", action="store_true", help="Show the saved monitor")
+    monitor_commands.add_argument("--clear-monitor", action="store_true", help="Restore automatic monitor selection")
     parser.add_argument("--monitor", metavar="INDEX|NAME", help="Request a monitor from --list-monitors")
+    parser.add_argument("--use-saved-monitor", action="store_true", help=argparse.SUPPRESS)
     window_mode.add_argument(
         "--fullscreen",
         action="store_const",
@@ -141,10 +167,23 @@ def main():
     )
 
     args = parser.parse_args()
+    if args.set_monitor is not None or args.show_monitor or args.clear_monitor:
+        try:
+            _manage_monitor_preference(args)
+        except (OSError, ValueError) as error:
+            parser.error(f"Cannot manage saved play monitor: {error}")
+        return
     if args.monitor is not None and args.headless:
         parser.error("--monitor requires a window")
+    selector = args.monitor
+    if args.use_saved_monitor and selector is None and not args.headless and not args.list_monitors:
+        try:
+            selector = read_monitor_preference(monitor_preference_path())
+        except (OSError, ValueError) as error:
+            print(f"Warning: Cannot read saved play monitor: {error}", file=sys.stderr)
+
     monitor_index = None
-    if args.list_monitors or args.monitor is not None:
+    if args.list_monitors or selector is not None:
         from termin.window import list_monitors
 
         try:
@@ -153,9 +192,11 @@ def main():
                 for i, monitor in enumerate(monitors):
                     print(f"{i}\t{monitor.name}\t{monitor.width}x{monitor.height} at ({monitor.x}, {monitor.y})")
                 return
-            monitor_index = _resolve_monitor(args.monitor, [monitor.name for monitor in monitors])
+            monitor_index = _resolve_monitor(selector, [monitor.name for monitor in monitors])
         except (RuntimeError, ValueError) as error:
-            parser.error(str(error))
+            if args.list_monitors or args.monitor is not None:
+                parser.error(str(error))
+            print(f"Warning: {error}. Using automatic monitor selection.", file=sys.stderr)
     mcp_options = _mcp_options_from_args(args)
 
     if args.frames is not None and args.frames < 0:

@@ -1,3 +1,7 @@
+import os
+import sys
+from types import SimpleNamespace
+
 import pytest
 
 
@@ -56,3 +60,45 @@ def test_monitor_selector_accepts_indices_and_unique_names():
     for selector in ("3", "-1", "Missing"):
         with pytest.raises(ValueError, match="Unknown monitor"):
             _resolve_monitor(selector, names)
+
+
+def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, capsys):
+    import termin.player
+    import termin.window
+    from termin.player.__main__ import main
+    from termin.player.monitor_preference import monitor_preference_path, write_monitor_preference
+
+    monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(tmp_path))
+    path = monitor_preference_path()
+    write_monitor_preference(path, "Side")
+    monitors = [SimpleNamespace(name="Desk"), SimpleNamespace(name="Side")]
+    monkeypatch.setattr(termin.window, "list_monitors", lambda: monitors)
+    window_monitors = []
+    monkeypatch.setattr(
+        termin.player, "run_project", lambda **kwargs: window_monitors.append(kwargs["monitor_index"]),
+    )
+    headless_calls = []
+
+    def run_headless(**kwargs):
+        headless_calls.append(kwargs)
+        return SimpleNamespace(exit_code=0)
+
+    monkeypatch.setattr(termin.player, "run_headless_project", run_headless)
+
+    def play(*args):
+        monkeypatch.setattr(sys, "argv", [
+            "termin.player", str(tmp_path), "--scene", "main.scene", "--no-stdlib-sync", *args,
+        ])
+        main()
+
+    play("--use-saved-monitor")
+    play("--use-saved-monitor", "--monitor", "0")
+    play()
+    write_monitor_preference(path, "Disconnected")
+    play("--use-saved-monitor")
+    assert window_monitors == [1, 0, None, None]
+    assert "Unknown monitor 'Disconnected'" in capsys.readouterr().err
+
+    play("--use-saved-monitor", "--headless", "--frames", "1")
+    assert len(headless_calls) == 1
+    assert capsys.readouterr().err == ""

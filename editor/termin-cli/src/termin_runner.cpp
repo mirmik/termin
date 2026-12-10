@@ -38,7 +38,7 @@ namespace {
         bool build_if_missing = false;
         bool rebuild = false;
         bool dry_run = false;
-        bool list_monitors = false;
+        bool monitor_only = false;
         std::optional<std::string> backend;
         std::optional<std::string> scene_override;
         std::vector<std::string> player_args;
@@ -101,6 +101,9 @@ namespace {
             << "  --fullscreen              Start in desktop fullscreen mode.\n"
             << "  --list-monitors           List available screens for play and exit (no project required).\n"
             << "  --monitor <index|name>    Request a screen for play (Wayland windowed placement is compositor-controlled).\n"
+            << "  --set-monitor <index|name> Save a user default for future play commands (no project required).\n"
+            << "  --show-monitor            Show the saved default screen.\n"
+            << "  --clear-monitor           Restore automatic screen selection.\n"
             << "  --mcp                     Enable player MCP diagnostics endpoint.\n"
             << "  --mcp-host <host>         Forward player MCP bind host.\n"
             << "  --mcp-port <port>         Forward player MCP bind port.\n"
@@ -186,8 +189,17 @@ namespace {
             if (arg == "--help" || arg == "-h") {
                 parsed.command = "help";
                 return parsed;
-            } else if (arg == "--list-monitors" && parsed.command == "play") {
-                parsed.options.list_monitors = true;
+            } else if (parsed.command == "play" &&
+                       (arg == "--list-monitors" || arg == "--set-monitor" ||
+                        arg == "--show-monitor" || arg == "--clear-monitor")) {
+                if (parsed.options.monitor_only) {
+                    throw std::runtime_error("specify only one monitor command");
+                }
+                parsed.options.monitor_only = true;
+                parsed.options.player_args.emplace_back(arg);
+                if (arg == "--set-monitor") {
+                    parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
+                }
             } else if (arg == "--monitor" && parsed.command == "play") {
                 parsed.options.player_args.emplace_back(arg);
                 parsed.options.player_args.emplace_back(take_value(argc, argv, i, arg));
@@ -715,9 +727,7 @@ namespace {
         }
 
         std::vector<std::string> command = python_module_command();
-        if (args.options.list_monitors) {
-            command.emplace_back("--list-monitors");
-        } else {
+        if (!args.options.monitor_only) {
             fs::path project_root = find_project_root(args.options.project_root);
             std::string scene_name = resolve_play_scene(project_root, args);
             std::cout << "Project: " << project_root << "\n"
@@ -727,10 +737,11 @@ namespace {
             command.emplace_back(project_root.string());
             command.emplace_back("--scene");
             command.emplace_back(scene_name);
+            command.emplace_back("--use-saved-monitor");
         }
         command.insert(command.end(), args.options.player_args.begin(), args.options.player_args.end());
 
-        if (!args.options.list_monitors || args.options.dry_run) {
+        if (!args.options.monitor_only || args.options.dry_run) {
             std::cout << "Player command: ";
             print_command(command);
         }

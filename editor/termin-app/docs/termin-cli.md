@@ -408,6 +408,23 @@ The runner selects the first available scene in this order.
 
 An invalid explicit scene or configured entry scene produces a launch error.
 
+Use `termin play --list-monitors` to see the available screen indices and
+names. These commands manage the default for future `termin play` launches
+across projects and work from any directory.
+
+```bash
+termin play --set-monitor 1
+termin play --show-monitor
+termin play --clear-monitor
+```
+
+The setting accepts a zero-based index or the exact monitor name. It lives in
+`$XDG_CONFIG_HOME/termin/play-monitor.json` (usually under `~/.config`) on
+Linux and `%APPDATA%/termin/play-monitor.json` on Windows. The monitor is
+resolved when opening a window. An unavailable saved screen produces a
+warning and automatic placement. An explicit `--monitor` overrides the
+preference for one run. Headless playback ignores the preference.
+
 Headless playback runs the same source scene update lifecycle without creating
 a window, `RenderingManager`, display surfaces, or render passes. It is intended
 for tests and simulation-only checks:
