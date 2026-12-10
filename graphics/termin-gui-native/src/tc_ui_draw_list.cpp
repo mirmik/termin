@@ -298,11 +298,24 @@ void tc_ui_painter_draw_icon(tc_ui_paint_context* context,
 
 void tc_ui_painter_draw_text(
     tc_ui_paint_context* context, const char* text, tc_ui_point position, float font_size, tc_ui_srgb_color color) {
+    tc_ui_painter_draw_text_with_role(context, text, position, font_size, color, TC_UI_FONT_BODY);
+}
+
+void tc_ui_painter_draw_text_with_role(tc_ui_paint_context* context,
+                                      const char* text,
+                                      tc_ui_point position,
+                                      float font_size,
+                                      tc_ui_srgb_color color,
+                                      tc_ui_font_role font_role) {
     if (!context || !context->draw_list) {
         tc_log_error("[termin-gui-native] cannot append UI text command without paint context");
         return;
     }
     if (!text || text[0] == '\0' || font_size <= 0.0f) {
+        return;
+    }
+    if (font_role < TC_UI_FONT_BODY || font_role >= TC_UI_FONT_ROLE_COUNT) {
+        tc_log_error("[termin-gui-native] invalid UI text font role %d", static_cast<int>(font_role));
         return;
     }
 
@@ -317,6 +330,7 @@ void tc_ui_painter_draw_text(
         command.color = color;
         command.text = stable_text;
         command.font_size = font_size;
+        command.font_role = font_role;
         append_draw_command(context, command);
     } catch (const std::exception& error) {
         tc_log_error("[termin-gui-native] failed to own UI text: %s", error.what());

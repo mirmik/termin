@@ -340,6 +340,9 @@ if(TERMIN_BUILD_TESTS)
         termin_render_passes_ui_widget_pass_pixel_smoke PRIVATE
         termin_render_passes
     )
+    target_compile_definitions(termin_render_passes_ui_widget_pass_pixel_smoke PRIVATE
+        TERMIN_RENDER_PASSES_REPOSITORY_ROOT="${CMAKE_SOURCE_DIR}"
+    )
     if(TARGET termin_shaderc)
         add_dependencies(
             termin_render_passes_ui_widget_pass_pixel_smoke

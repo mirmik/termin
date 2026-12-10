@@ -135,6 +135,7 @@ void bind_gui_native_rendering_and_document(nb::module_& m) {
         .def_prop_ro("thickness", [](const DrawCommand& command) { return command.value.thickness; })
         .def_prop_ro("text", [](const DrawCommand& command) { return command.text; })
         .def_prop_ro("font_size", [](const DrawCommand& command) { return command.value.font_size; })
+        .def_prop_ro("font_role", [](const DrawCommand& command) { return command.value.font_role; })
         .def_prop_ro("radius", [](const DrawCommand& command) { return command.value.radius; })
         .def_prop_ro("start_radians", [](const DrawCommand& command) { return command.value.start_radians; })
         .def_prop_ro("end_radians", [](const DrawCommand& command) { return command.value.end_radians; })
@@ -301,13 +302,16 @@ void bind_gui_native_rendering_and_document(nb::module_& m) {
                const std::string& text,
                tc_ui_point position,
                float font_size,
-               termin::SrgbColor color) {
-                tc_ui_painter_draw_text(self.get(), text.c_str(), position, font_size, to_tc_ui_srgb(color));
+               termin::SrgbColor color,
+               tc_ui_font_role font_role) {
+                tc_ui_painter_draw_text_with_role(
+                    self.get(), text.c_str(), position, font_size, to_tc_ui_srgb(color), font_role);
             },
             nb::arg("text"),
             nb::arg("position"),
             nb::arg("font_size"),
-            nb::arg("color"))
+            nb::arg("color"),
+            nb::arg("font_role") = TC_UI_FONT_BODY)
         .def(
             "push_clip",
             [](PaintContext& self, tc_ui_rect rect) { tc_ui_painter_push_clip(self.get(), rect); },
@@ -474,16 +478,20 @@ void bind_gui_native_rendering_and_document(nb::module_& m) {
         .def("ref", &document_ref, nb::arg("handle"))
         .def(
             "measure_text",
-            [](termin::gui_native::TcDocument& self, const std::string& text, float font_size) {
+            [](termin::gui_native::TcDocument& self,
+               const std::string& text,
+               float font_size,
+               tc_ui_font_role font_role) {
                 tc_ui_text_metrics metrics{};
-                if (!tc_ui_document_measure_text(
-                        checked_document_handle(self), text.data(), text.size(), font_size, &metrics)) {
+                if (!tc_ui_document_measure_text_with_role(
+                        checked_document_handle(self), text.data(), text.size(), font_size, font_role, &metrics)) {
                     throw std::runtime_error("text measurement failed");
                 }
                 return metrics;
             },
             nb::arg("text"),
-            nb::arg("font_size"))
+            nb::arg("font_size"),
+            nb::arg("font_role") = TC_UI_FONT_BODY)
         .def("set_clipboard_handlers", &set_document_clipboard_handlers, nb::arg("getter"), nb::arg("setter"))
         .def("set_cursor_changed_handler", &set_document_cursor_changed_handler, nb::arg("handler").none())
         .def(

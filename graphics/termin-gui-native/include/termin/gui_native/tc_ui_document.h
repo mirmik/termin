@@ -142,7 +142,8 @@ typedef enum tc_ui_font_role {
     TC_UI_FONT_BODY = 0,
     TC_UI_FONT_SMALL = 1,
     TC_UI_FONT_TITLE = 2,
-    TC_UI_FONT_MONOSPACE = 3
+    TC_UI_FONT_MONOSPACE = 3,
+    TC_UI_FONT_ROLE_COUNT = 4
 } tc_ui_font_role;
 
 typedef enum tc_ui_style_state_flag {
@@ -231,6 +232,13 @@ typedef struct tc_ui_text_metrics {
 typedef bool (*tc_ui_text_measure_fn)(
     void* user_data, const char* text_utf8, size_t text_byte_length, float font_size, tc_ui_text_metrics* out_metrics);
 
+typedef bool (*tc_ui_text_measure_with_role_fn)(void* user_data,
+                                               const char* text_utf8,
+                                               size_t text_byte_length,
+                                               float font_size,
+                                               tc_ui_font_role font_role,
+                                               tc_ui_text_metrics* out_metrics);
+
 typedef const char* (*tc_ui_clipboard_get_text_fn)(void* user_data);
 typedef bool (*tc_ui_clipboard_set_text_fn)(void* user_data, const char* text_utf8, size_t text_byte_length);
 
@@ -283,6 +291,7 @@ typedef struct tc_ui_draw_command {
     bool flip_v;
     const void* canvas2d_list;
     tc_ui_uniform_transform transform;
+    tc_ui_font_role font_role;
 } tc_ui_draw_command;
 
 typedef enum tc_ui_event_result {
@@ -691,11 +700,22 @@ TERMIN_GUI_NATIVE_API size_t tc_ui_document_live_widget_count(tc_ui_document_han
 TERMIN_GUI_NATIVE_API void
 tc_ui_document_set_text_measurer(tc_ui_document_handle document, tc_ui_text_measure_fn measure, void* user_data);
 
+TERMIN_GUI_NATIVE_API void tc_ui_document_set_text_measurer_with_role(tc_ui_document_handle document,
+                                                                     tc_ui_text_measure_with_role_fn measure,
+                                                                     void* user_data);
+
 TERMIN_GUI_NATIVE_API bool tc_ui_document_measure_text(tc_ui_document_handle document,
                                                        const char* text_utf8,
                                                        size_t text_byte_length,
                                                        float font_size,
                                                        tc_ui_text_metrics* out_metrics);
+
+TERMIN_GUI_NATIVE_API bool tc_ui_document_measure_text_with_role(tc_ui_document_handle document,
+                                                                 const char* text_utf8,
+                                                                 size_t text_byte_length,
+                                                                 float font_size,
+                                                                 tc_ui_font_role font_role,
+                                                                 tc_ui_text_metrics* out_metrics);
 
 TERMIN_GUI_NATIVE_API void tc_ui_document_set_clipboard(tc_ui_document_handle document,
                                                         tc_ui_clipboard_get_text_fn get_text,
@@ -836,6 +856,12 @@ tc_ui_painter_draw_text(tc_ui_paint_context* context,
                         tc_ui_point position,
                         float font_size,
                         tc_ui_srgb_color color);
+TERMIN_GUI_NATIVE_API void tc_ui_painter_draw_text_with_role(tc_ui_paint_context* context,
+                                                            const char* text,
+                                                            tc_ui_point position,
+                                                            float font_size,
+                                                            tc_ui_srgb_color color,
+                                                            tc_ui_font_role font_role);
 TERMIN_GUI_NATIVE_API void tc_ui_painter_push_clip(tc_ui_paint_context* context, tc_ui_rect rect);
 TERMIN_GUI_NATIVE_API void tc_ui_painter_pop_clip(tc_ui_paint_context* context);
 TERMIN_GUI_NATIVE_API void tc_ui_painter_push_uniform_transform(tc_ui_paint_context* context,

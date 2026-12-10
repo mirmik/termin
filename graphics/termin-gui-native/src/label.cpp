@@ -21,20 +21,20 @@ namespace termin::gui_native {
             bool truncated = false;
         };
 
-        float text_width(tc_ui_document_handle document, std::string_view text, float font_size) {
+        float text_width(tc_ui_document_handle document, std::string_view text, const tc_ui_style& style) {
             tc_ui_text_metrics metrics{};
-            return measure_text(document, text, font_size, metrics)
+            return measure_text(document, text, style.font_size, metrics, style.font_role)
                        ? metrics.width
-                       : static_cast<float>(text.size()) * font_size * 0.5f;
+                       : static_cast<float>(text.size()) * style.font_size * 0.5f;
         }
 
-        std::string ellipsize(tc_ui_document_handle document, std::string text, float font_size, float width) {
+        std::string ellipsize(tc_ui_document_handle document, std::string text, const tc_ui_style& style, float width) {
             constexpr std::string_view ellipsis = "\xE2\x80\xA6";
-            const float ellipsis_width = text_width(document, ellipsis, font_size);
+            const float ellipsis_width = text_width(document, ellipsis, style);
             if (width <= 0.0f || ellipsis_width > width) {
                 return {};
             }
-            while (!text.empty() && text_width(document, text, font_size) + ellipsis_width > width) {
+            while (!text.empty() && text_width(document, text, style) + ellipsis_width > width) {
                 text.resize(utf8_previous_boundary(text, text.size()));
             }
             text.append(ellipsis);
@@ -42,12 +42,12 @@ namespace termin::gui_native {
         }
 
         size_t
-        best_character_break(tc_ui_document_handle document, std::string_view text, float font_size, float width) {
+        best_character_break(tc_ui_document_handle document, std::string_view text, const tc_ui_style& style, float width) {
             size_t offset = 0;
             size_t best = 0;
             while (offset < text.size()) {
                 const size_t next = utf8_next_boundary(text, offset);
-                if (text_width(document, text.substr(0, next), font_size) > width) {
+                if (text_width(document, text.substr(0, next), style) > width) {
                     break;
                 }
                 best = next;
@@ -82,14 +82,14 @@ namespace termin::gui_native {
         void add_line(LabelTextLayout& result,
                       tc_ui_document_handle document,
                       std::string text,
-                      float font_size,
+                      const tc_ui_style& style,
                       float width,
                       TextOverflow overflow,
                       bool force_overflow = false) {
-            float measured = text_width(document, text, font_size);
+            float measured = text_width(document, text, style);
             if ((force_overflow || measured > width) && std::isfinite(width) && overflow == TextOverflow::Ellipsis) {
-                text = ellipsize(document, std::move(text), font_size, width);
-                measured = text_width(document, text, font_size);
+                text = ellipsize(document, std::move(text), style, width);
+                measured = text_width(document, text, style);
                 result.truncated = true;
             }
             result.width = std::max(result.width, std::isfinite(width) ? std::min(measured, width) : measured);
@@ -99,25 +99,25 @@ namespace termin::gui_native {
         void wrap_paragraph(LabelTextLayout& result,
                             tc_ui_document_handle document,
                             std::string_view paragraph,
-                            float font_size,
+                            const tc_ui_style& style,
                             float width,
                             TextWrapMode wrap,
                             TextOverflow overflow) {
             if (wrap == TextWrapMode::None || !std::isfinite(width)) {
-                add_line(result, document, std::string(paragraph), font_size, width, overflow);
+                add_line(result, document, std::string(paragraph), style, width, overflow);
                 return;
             }
             if (paragraph.empty()) {
-                add_line(result, document, {}, font_size, width, overflow);
+                add_line(result, document, {}, style, width, overflow);
                 return;
             }
 
             while (!paragraph.empty()) {
-                if (text_width(document, paragraph, font_size) <= width) {
-                    add_line(result, document, std::string(paragraph), font_size, width, overflow);
+                if (text_width(document, paragraph, style) <= width) {
+                    add_line(result, document, std::string(paragraph), style, width, overflow);
                     break;
                 }
-                size_t split = best_character_break(document, paragraph, font_size, width);
+                size_t split = best_character_break(document, paragraph, style, width);
                 if (wrap == TextWrapMode::Word) {
                     size_t whitespace = std::string_view::npos;
                     size_t offset = 0;
@@ -137,7 +137,7 @@ namespace termin::gui_native {
                             add_line(result,
                                      document,
                                      std::string(paragraph.substr(0, word_end)),
-                                     font_size,
+                                     style,
                                      width,
                                      overflow,
                                      true);
@@ -154,7 +154,7 @@ namespace termin::gui_native {
                 while (!line.empty() && std::isspace(static_cast<unsigned char>(line.back()))) {
                     line.pop_back();
                 }
-                add_line(result, document, std::move(line), font_size, width, overflow);
+                add_line(result, document, std::move(line), style, width, overflow);
                 paragraph.remove_prefix(split);
                 trim_leading_space(paragraph);
             }
@@ -162,26 +162,26 @@ namespace termin::gui_native {
 
         LabelTextLayout layout_text(tc_ui_document_handle document,
                                     std::string_view text,
-                                    float font_size,
+                                    const tc_ui_style& style,
                                     float width,
                                     TextWrapMode wrap,
                                     TextOverflow overflow,
                                     size_t line_limit) {
             LabelTextLayout result;
             tc_ui_text_metrics metrics{};
-            if (measure_text(document, "Mg", font_size, metrics)) {
+            if (measure_text(document, "Mg", style.font_size, metrics, style.font_role)) {
                 result.line_height = metrics.line_height > 0.0f ? metrics.line_height : metrics.height;
                 result.ascent = metrics.ascent > 0.0f ? metrics.ascent : result.line_height;
             } else {
-                result.line_height = font_size;
-                result.ascent = font_size;
+                result.line_height = style.font_size;
+                result.ascent = style.font_size;
             }
 
             size_t start = 0;
             do {
                 const size_t newline = text.find('\n', start);
                 const size_t end = newline == std::string_view::npos ? text.size() : newline;
-                wrap_paragraph(result, document, text.substr(start, end - start), font_size, width, wrap, overflow);
+                wrap_paragraph(result, document, text.substr(start, end - start), style, width, wrap, overflow);
                 if (newline == std::string_view::npos) {
                     break;
                 }
@@ -193,8 +193,8 @@ namespace termin::gui_native {
                 result.truncated = true;
                 if (overflow == TextOverflow::Ellipsis && !result.lines.empty()) {
                     LabelLine& last = result.lines.back();
-                    last.text = ellipsize(document, std::move(last.text), font_size, width);
-                    last.width = text_width(document, last.text, font_size);
+                    last.text = ellipsize(document, std::move(last.text), style, width);
+                    last.width = text_width(document, last.text, style);
                 }
             }
             result.width = 0.0f;
@@ -268,7 +268,7 @@ namespace termin::gui_native {
     tc_ui_size Label::measure(tc_ui_document_handle document, tc_ui_constraints constraints) {
         const tc_ui_style style = computed_style(document);
         tc_ui_text_metrics probe{};
-        if (!measure_text(document, text_, style.font_size, probe)) {
+        if (!measure_text(document, text_, style.font_size, probe, style.font_role)) {
             tc_ui_size measured = preferred_size();
             measured.width = std::max(measured.width, min_size().width);
             measured.height = std::max(measured.height, min_size().height);
@@ -277,7 +277,7 @@ namespace termin::gui_native {
         const bool width_definite = constraints.max_size.width > 0.0f && constraints.max_size.width < kHuge;
         const float width = width_definite ? constraints.max_size.width : std::numeric_limits<float>::infinity();
         const LabelTextLayout text_layout =
-            layout_text(document, text_, style.font_size, width, wrap_mode_, overflow_, max_lines_);
+            layout_text(document, text_, style, width, wrap_mode_, overflow_, max_lines_);
         tc_ui_size measured{text_layout.width, text_layout.line_height * static_cast<float>(text_layout.lines.size())};
         measured.width = std::max(measured.width, min_size().width);
         measured.height = std::max(measured.height, min_size().height);
@@ -288,7 +288,7 @@ namespace termin::gui_native {
         const tc_ui_style style = computed_style(document);
         tc_ui_text_metrics metrics{};
         float line_height = style.font_size;
-        if (measure_text(document, "Mg", style.font_size, metrics)) {
+        if (measure_text(document, "Mg", style.font_size, metrics, style.font_role)) {
             line_height = metrics.line_height > 0.0f ? metrics.line_height : metrics.height;
         }
         const size_t height_lines =
@@ -298,16 +298,17 @@ namespace termin::gui_native {
         }
         const size_t line_limit = max_lines_ == 0 ? height_lines : std::min(max_lines_, height_lines);
         const LabelTextLayout text_layout =
-            layout_text(document, text_, style.font_size, bounds().width, wrap_mode_, overflow_, line_limit);
+            layout_text(document, text_, style, bounds().width, wrap_mode_, overflow_, line_limit);
         tc_ui_painter_push_clip(context, bounds());
         for (size_t index = 0; index < text_layout.lines.size(); ++index) {
             const float baseline =
                 bounds().y + static_cast<float>(index) * text_layout.line_height + text_layout.ascent;
-            tc_ui_painter_draw_text(context,
-                                    text_layout.lines[index].text.c_str(),
-                                    tc_ui_point{bounds().x, baseline},
-                                    style.font_size,
-                                    style.foreground);
+            tc_ui_painter_draw_text_with_role(context,
+                                              text_layout.lines[index].text.c_str(),
+                                              tc_ui_point{bounds().x, baseline},
+                                              style.font_size,
+                                              style.foreground,
+                                              style.font_role);
         }
         tc_ui_painter_pop_clip(context);
     }

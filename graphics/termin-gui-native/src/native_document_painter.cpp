@@ -158,6 +158,13 @@ namespace termin::gui_native {
         return impl_->renderer.set_default_font_path(path, default_size_px);
     }
 
+    bool NativeDocumentPainter::set_font_paths(const std::string& default_path,
+                                               const std::array<std::string, TC_UI_FONT_ROLE_COUNT>& role_paths,
+                                               int default_size_px) {
+        impl_->require_open("set_font_paths");
+        return impl_->renderer.set_font_paths(default_path, role_paths, default_size_px);
+    }
+
     void NativeDocumentPainter::bind_text_measurer(TcDocument document) {
         impl_->require_open("bind_text_measurer");
         if (!document.valid()) {

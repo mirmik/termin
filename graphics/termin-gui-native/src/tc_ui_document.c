@@ -1298,9 +1298,10 @@ size_t tc_ui_document_live_widget_count(tc_ui_document_handle document_handle) {
     return document ? document->live_count : 0;
 }
 
-void tc_ui_document_set_text_measurer(tc_ui_document_handle document_handle,
-                                      tc_ui_text_measure_fn measure,
-                                      void* user_data) {
+static void set_text_measurer(tc_ui_document_handle document_handle,
+                              tc_ui_text_measure_fn measure,
+                              tc_ui_text_measure_with_role_fn measure_with_role,
+                              void* user_data) {
     tc_ui_document* document =
         tc_ui_internal_resolve_document_checked(document_handle, "tc_ui_document_set_text_measurer");
     if (!document) {
@@ -1308,9 +1309,22 @@ void tc_ui_document_set_text_measurer(tc_ui_document_handle document_handle,
         return;
     }
     document->measure_text = measure;
-    document->text_measurer_user_data = measure ? user_data : NULL;
+    document->measure_text_with_role = measure_with_role;
+    document->text_measurer_user_data = (measure || measure_with_role) ? user_data : NULL;
     document->missing_text_measurer_logged = false;
     document->text_measure_failure_logged = false;
+}
+
+void tc_ui_document_set_text_measurer(tc_ui_document_handle document_handle,
+                                      tc_ui_text_measure_fn measure,
+                                      void* user_data) {
+    set_text_measurer(document_handle, measure, NULL, user_data);
+}
+
+void tc_ui_document_set_text_measurer_with_role(tc_ui_document_handle document_handle,
+                                                tc_ui_text_measure_with_role_fn measure,
+                                                void* user_data) {
+    set_text_measurer(document_handle, NULL, measure, user_data);
 }
 
 bool tc_ui_document_measure_text(tc_ui_document_handle document_handle,
@@ -1318,11 +1332,21 @@ bool tc_ui_document_measure_text(tc_ui_document_handle document_handle,
                                  size_t text_byte_length,
                                  float font_size,
                                  tc_ui_text_metrics* out_metrics) {
+    return tc_ui_document_measure_text_with_role(
+        document_handle, text_utf8, text_byte_length, font_size, TC_UI_FONT_BODY, out_metrics);
+}
+
+bool tc_ui_document_measure_text_with_role(tc_ui_document_handle document_handle,
+                                           const char* text_utf8,
+                                           size_t text_byte_length,
+                                           float font_size,
+                                           tc_ui_font_role font_role,
+                                           tc_ui_text_metrics* out_metrics) {
     tc_ui_document* document = tc_ui_internal_resolve_document_checked(document_handle, "tc_ui_document_measure_text");
     float physical_font_size;
     float inverse_density;
     if (!document || !out_metrics || (!text_utf8 && text_byte_length > 0) || !isfinite(font_size) ||
-        font_size <= 0.0f) {
+        font_size <= 0.0f || font_role < TC_UI_FONT_BODY || font_role >= TC_UI_FONT_ROLE_COUNT) {
         tc_log_error("[termin-gui-native] invalid text measurement request");
         return false;
     }
@@ -1333,7 +1357,7 @@ bool tc_ui_document_measure_text(tc_ui_document_handle document_handle,
                      document->debug_name);
         return false;
     }
-    if (!document->measure_text) {
+    if (!document->measure_text && !document->measure_text_with_role) {
         if (!document->missing_text_measurer_logged) {
             tc_log_error("[termin-gui-native] UI document has no text measurement service");
             document->missing_text_measurer_logged = true;
@@ -1346,11 +1370,14 @@ bool tc_ui_document_measure_text(tc_ui_document_handle document_handle,
         tc_log_error("[termin-gui-native] effective physical font size is invalid");
         return false;
     }
-    if (!document->measure_text(document->text_measurer_user_data,
-                                text_utf8 ? text_utf8 : "",
-                                text_byte_length,
-                                physical_font_size,
-                                out_metrics) ||
+    const char* text = text_utf8 ? text_utf8 : "";
+    const bool measured = document->measure_text_with_role
+                              ? document->measure_text_with_role(document->text_measurer_user_data,
+                                                                 text, text_byte_length, physical_font_size,
+                                                                 font_role, out_metrics)
+                              : document->measure_text(document->text_measurer_user_data, text, text_byte_length,
+                                                       physical_font_size, out_metrics);
+    if (!measured ||
         !valid_text_metric(out_metrics->width) || !valid_text_metric(out_metrics->height) ||
         !valid_text_metric(out_metrics->ascent) || !valid_text_metric(out_metrics->descent) ||
         !valid_text_metric(out_metrics->line_height)) {

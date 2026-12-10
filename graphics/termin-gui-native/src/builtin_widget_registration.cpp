@@ -336,6 +336,23 @@ namespace termin::gui_native {
             return true;
         }
 
+        bool apply_font_role(tc_widget* widget, const tc_value* properties) {
+            const tc_value* value = property(properties, "font_role");
+            if (!value)
+                return true;
+            const auto role = value->type == TC_VALUE_STRING && value->data.s
+                                  ? detail::font_role_from_name(value->data.s)
+                                  : std::nullopt;
+            if (!role) {
+                tc_log_error("[termin-gui-native] invalid UiScript font_role");
+                return false;
+            }
+            auto style = tc_widget_style_override(widget);
+            style.fields |= TC_UI_STYLE_FONT_ROLE;
+            style.value.font_role = *role;
+            return tc_widget_set_style_override(widget, &style);
+        }
+
         bool apply_label_properties(tc_widget* widget, const tc_value* properties) {
             auto* label = static_cast<Label*>(widget->body);
             if (const tc_value* text = property(properties, "text")) {
@@ -361,7 +378,7 @@ namespace termin::gui_native {
             if (const tc_value* max_lines = property(properties, "max_lines")) {
                 label->set_max_lines(static_cast<size_t>(max_lines->data.i));
             }
-            return true;
+            return apply_font_role(widget, properties);
         }
 
         bool validate_text_widget_property(const char* name, const tc_value* value) {
@@ -401,7 +418,15 @@ namespace termin::gui_native {
             if (const tc_value* text = property(properties, "text")) {
                 static_cast<Button*>(widget->body)->set_text(text->data.s);
             }
-            return true;
+            return apply_font_role(widget, properties);
+        }
+
+        bool validate_button_property(const char* name, const tc_value* value) {
+            if (name && std::string_view(name) == "font_role") {
+                return value && value->type == TC_VALUE_STRING && value->data.s &&
+                       detail::font_role_from_name(value->data.s).has_value();
+            }
+            return validate_text_widget_property(name, value);
         }
 
         bool append_child(tc_widget* parent, tc_widget* child, const tc_value*) {
@@ -620,9 +645,10 @@ namespace termin::gui_native {
             "border_radius",
             "active",
         };
-        constexpr const char* kLabelProperties[] = {"text", "font_size", "color", "wrap", "overflow", "max_lines"};
+        constexpr const char* kLabelProperties[] = {
+            "text", "font_size", "font_role", "color", "wrap", "overflow", "max_lines"};
         constexpr const char* kCheckboxProperties[] = {"checked"};
-        constexpr const char* kButtonProperties[] = {"text"};
+        constexpr const char* kButtonProperties[] = {"text", "font_role"};
         constexpr const char* kTextWidgetProperties[] = {"text", "placeholder"};
 
         const tc_uiscript_type_descriptor kOverlayUiScript{
@@ -695,7 +721,7 @@ namespace termin::gui_native {
             TC_UISCRIPT_TYPE_ABI_VERSION,
             kButtonProperties,
             std::size(kButtonProperties),
-            &validate_text_widget_property,
+            &validate_button_property,
             &apply_button_properties,
             nullptr,
             nullptr,

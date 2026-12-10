@@ -155,15 +155,33 @@ namespace termin::gui_native::detail {
         return next;
     }
 
-    bool
-    measure_text(tc_ui_document_handle document, std::string_view text, float font_size, tc_ui_text_metrics& metrics) {
-        return tc_ui_document_measure_text(document, text.data(), text.size(), font_size, &metrics);
+    std::optional<tc_ui_font_role> font_role_from_name(std::string_view name) {
+        if (name == "body")
+            return TC_UI_FONT_BODY;
+        if (name == "small")
+            return TC_UI_FONT_SMALL;
+        if (name == "title")
+            return TC_UI_FONT_TITLE;
+        if (name == "monospace")
+            return TC_UI_FONT_MONOSPACE;
+        return std::nullopt;
     }
 
-    float
-    centered_text_baseline(tc_ui_document_handle document, std::string_view text, float font_size, tc_ui_rect rect) {
+    bool measure_text(tc_ui_document_handle document,
+                      std::string_view text,
+                      float font_size,
+                      tc_ui_text_metrics& metrics,
+                      tc_ui_font_role font_role) {
+        return tc_ui_document_measure_text_with_role(document, text.data(), text.size(), font_size, font_role, &metrics);
+    }
+
+    float centered_text_baseline(tc_ui_document_handle document,
+                                 std::string_view text,
+                                 float font_size,
+                                 tc_ui_rect rect,
+                                 tc_ui_font_role font_role) {
         tc_ui_text_metrics metrics{};
-        if (!measure_text(document, text, font_size, metrics)) {
+        if (!measure_text(document, text, font_size, metrics, font_role)) {
             return rect.y + rect.height * 0.5f + font_size * 0.35f;
         }
         const float line_height = metrics.line_height > 0.0f ? metrics.line_height : metrics.height;

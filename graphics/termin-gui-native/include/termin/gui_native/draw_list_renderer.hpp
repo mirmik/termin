@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <span>
 #include <string>
@@ -41,7 +42,9 @@ namespace termin::gui_native {
             uint32_t height = 0;
             tgfx::TextureHandle texture;
         };
-        std::unique_ptr<tgfx::FontAtlas> owned_font_;
+        std::unordered_map<std::string, std::shared_ptr<tgfx::FontAtlas>> fonts_;
+        std::array<tgfx::FontAtlas*, TC_UI_FONT_ROLE_COUNT> role_fonts_{};
+        int font_preload_size_ = 0;
         tgfx::Canvas2DRenderer canvas_;
         std::unordered_map<ColorPicker*, ColorPickerTextures> color_picker_textures_;
         tgfx::IRenderDevice* color_picker_device_ = nullptr;
@@ -51,6 +54,9 @@ namespace termin::gui_native {
 
     public:
         bool set_default_font_path(const std::string& path, int default_size_px = 14);
+        bool set_font_paths(const std::string& default_path,
+                            const std::array<std::string, TC_UI_FONT_ROLE_COUNT>& role_paths,
+                            int default_size_px = 14);
         tgfx::FontAtlas* default_font() const;
         void bind_text_measurer(tc_ui_document_handle document);
         // Upload generated picker surfaces to the active tgfx2 device and assign
@@ -70,6 +76,7 @@ namespace termin::gui_native {
                                  const char* text_utf8,
                                  size_t text_byte_length,
                                  float font_size,
+                                 tc_ui_font_role font_role,
                                  tc_ui_text_metrics* out_metrics);
 
         static void destroy_picker_surface_texture(tgfx::IRenderDevice* device, ColorPickerSurfaceTexture& surface);

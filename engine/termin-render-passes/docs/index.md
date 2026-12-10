@@ -119,6 +119,15 @@ entity, layer, and optional internal-hierarchy filtering, then submits the
 documents in stable `(priority, identity)` order to
 `NativeDocumentPainter`. The pass owns painter GPU resources; UI components
 and their document assets remain CPU-only.
+
+Set `body_font_path`, `small_font_path`, `title_font_path`, or
+`monospace_font_path` on `UIWidgetPass` to assign a font file to a native UI
+font role. Empty role paths use `font_path` or the runtime's default UI font.
+In UiScript, set `font_role: title` on a `termin.gui.Label` or
+`termin.gui.Button`. The available role names are `body`, `small`, `title`,
+and `monospace`. The selected font supplies the metrics used to wrap labels
+and center button text.
+
 `include_scene_entities` and `include_internal_entities` independently select
 documents owned by the rendered scene and by the render host's internal entity
 hierarchy. Runtime passes include scene documents by default; editor pipelines

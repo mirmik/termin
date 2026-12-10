@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -43,6 +44,9 @@ namespace termin::gui_native {
         NativeDocumentPainter& operator=(NativeDocumentPainter&&) = delete;
 
         bool set_default_font_path(const std::string& path, int default_size_px = 14);
+        bool set_font_paths(const std::string& default_path,
+                            const std::array<std::string, TC_UI_FONT_ROLE_COUNT>& role_paths,
+                            int default_size_px = 14);
 
         // Bind the configured font measurer before application code builds or
         // lays out a document. The painter owns the binding lifetime.

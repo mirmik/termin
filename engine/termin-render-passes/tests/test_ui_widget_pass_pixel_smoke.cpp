@@ -3,7 +3,9 @@
 #include <termin/render/scene_render_services.hpp>
 #include <termin/render/ui_widget_pass.hpp>
 #include <termin/tc_scene.hpp>
+#include <termin/ui/ui_component.hpp>
 
+#include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/descriptors.hpp>
 #include <tgfx2/device_factory.hpp>
 #include <tgfx2/i_render_device.hpp>
@@ -11,13 +13,16 @@
 #include <tgfx2/render_context.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
 
+#include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <memory>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -141,19 +146,17 @@ namespace {
         return pixel[0] > 0.65f && pixel[1] < 0.2f && pixel[2] < 0.2f && pixel[3] > 0.9f;
     }
 
-    bool render_and_check(tgfx::IRenderDevice& device,
-                          tgfx::RenderContext2& render_context,
-                          termin::UIWidgetPass& pass,
-                          termin::TcSceneRef scene,
-                          tgfx::TextureHandle input,
-                          tgfx::TextureHandle output,
-                          std::uint32_t width,
-                          std::uint32_t height,
-                          std::uint32_t outside_x,
-                          std::uint32_t outside_y) {
-        const termin::LinearColor green{0.05f, 0.8f, 0.1f, 1.0f};
+    void render(tgfx::IRenderDevice& device,
+                tgfx::RenderContext2& render_context,
+                termin::UIWidgetPass& pass,
+                termin::TcSceneRef scene,
+                tgfx::TextureHandle input,
+                tgfx::TextureHandle output,
+                int width,
+                int height,
+                termin::LinearColor background) {
         render_context.begin_frame();
-        render_context.begin_pass(input, {}, &green, 1.0f, false);
+        render_context.begin_pass(input, {}, &background, 1.0f, false);
         render_context.end_pass();
 
         termin::ExecuteContext ctx;
@@ -165,15 +168,27 @@ namespace {
         ctx.render_rect = {
             0,
             0,
-            static_cast<int>(width),
-            static_cast<int>(height),
+            width,
+            height,
         };
         ctx.tex2_reads.emplace(pass.input_res, input);
         ctx.tex2_writes.emplace(pass.output_res, output);
         pass.execute(ctx);
         render_context.end_frame();
         device.wait_idle();
+    }
 
+    bool render_and_check(tgfx::IRenderDevice& device,
+                          tgfx::RenderContext2& render_context,
+                          termin::UIWidgetPass& pass,
+                          termin::TcSceneRef scene,
+                          tgfx::TextureHandle input,
+                          tgfx::TextureHandle output,
+                          int width,
+                          int height,
+                          std::uint32_t outside_x,
+                          std::uint32_t outside_y) {
+        render(device, render_context, pass, scene, input, output, width, height, {0.05f, 0.8f, 0.1f, 1.0f});
         float inside[4]{};
         float outside[4]{};
         return device.read_pixel_rgba8(output, 4, 4, inside) &&
@@ -181,9 +196,171 @@ namespace {
                looks_green(outside);
     }
 
+    constexpr int kFontColumnWidth = 160;
+    constexpr int kFontProbeWidth = kFontColumnWidth * 2;
+    constexpr int kLabelHeight = 56;
+    constexpr int kButtonHeight = 40;
+    constexpr int kFontProbeHeight = kLabelHeight + kButtonHeight;
+    constexpr int kTextSize = 24;
+    // UTF-8 "Фронт волны". At this size the bundled fonts measure 115 and 130 px.
+    constexpr char kRoleText[] = "\xd0\xa4\xd1\x80\xd0\xbe\xd0\xbd\xd1\x82 "
+                                 "\xd0\xb2\xd0\xbe\xd0\xbb\xd0\xbd\xd1\x8b";
+
+    std::string font_probe_script() {
+        std::string source = "uiscript: 2\nroot:\n  type: termin.gui.HStack\n  children:\n";
+        for (const char* role : {"body", "title"}) {
+            source += R"(    - type: termin.gui.VStack
+      basis: 160
+      children:
+        - type: termin.gui.HStack
+          basis: 56
+          children:
+            - type: termin.gui.Label
+              basis: 122
+              wrap: word
+              text: )";
+            source += kRoleText;
+            source += "\n              font_role: ";
+            source += role;
+            source += R"(
+        - type: termin.gui.Button
+          basis: 40
+          text: )";
+            source += kRoleText;
+            source += "\n          font_role: ";
+            source += role;
+            source += '\n';
+        }
+        return source;
+    }
+
+    struct FontColumnPixels {
+        int first_line = 0;
+        int second_line = 0;
+        int button_left = kFontColumnWidth;
+        int button_right = -1;
+
+        bool centered_button() const {
+            return button_right - button_left > 80 &&
+                   std::abs(button_left + button_right - (kFontColumnWidth - 1)) <= 6;
+        }
+    };
+
+    FontColumnPixels inspect_column(const std::vector<float>& pixels, int column) {
+        FontColumnPixels result;
+        for (int y = 0; y < kFontProbeHeight; ++y) {
+            for (int x = 0; x < kFontColumnWidth; ++x) {
+                if (pixels[4 * (y * kFontProbeWidth + column * kFontColumnWidth + x)] <= 0.5f)
+                    continue;
+                if (y < kTextSize) {
+                    ++result.first_line;
+                } else if (y < kLabelHeight) {
+                    ++result.second_line;
+                } else {
+                    result.button_left = std::min(result.button_left, x);
+                    result.button_right = std::max(result.button_right, x);
+                }
+            }
+        }
+        return result;
+    }
+
+    bool check_font_roles(tgfx::IRenderDevice& device, tgfx::RenderContext2& context) {
+        using namespace termin::gui_native;
+        const auto asset = TcUiDocumentAsset::declare_source(
+            "ui-widget-pass-font-roles", "UI Font Roles", "UI/font-roles.uiscript",
+            font_probe_script());
+        auto scene = termin::TcSceneRef::create("ui-widget-pass-font-roles");
+        auto entity = scene.create_entity("Fonts");
+        auto* component = new termin::UIComponent();
+        entity.add_component(component);
+        if (!asset.valid() || !component->set_ui_layout_uuid(asset.uuid())) {
+            std::fprintf(stderr, "Failed to construct UIComponent for font roles\n");
+            scene.destroy();
+            return false;
+        }
+        auto document = component->document();
+        auto theme = document.theme();
+        theme.roles[TC_UI_STYLE_LABEL].base.font_size = kTextSize;
+        theme.roles[TC_UI_STYLE_BUTTON].base.font_size = kTextSize;
+        if (!document.set_theme(theme)) {
+            std::fprintf(stderr, "Failed to set UI font probe theme\n");
+            scene.destroy();
+            return false;
+        }
+
+        const auto target = device.create_texture(tgfx::TextureDesc{
+            .width = kFontProbeWidth,
+            .height = kFontProbeHeight,
+            .format = tgfx::PixelFormat::RGBA8_UNorm,
+            .usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc,
+        });
+        if (!target) {
+            std::fprintf(stderr, "Failed to create UI font probe target\n");
+            scene.destroy();
+            return false;
+        }
+        termin::UIWidgetPass pass("input", "output");
+        const std::string default_font = TERMIN_RENDER_PASSES_REPOSITORY_ROOT
+            "/termin-thirdparty/harfbuzz/test/api/fonts/OpenSans-Regular.ttf";
+        pass.font_path = default_font;
+        const auto capture = [&](std::vector<float>& pixels) {
+            render(device, context, pass, scene, target, target, kFontProbeWidth, kFontProbeHeight, {0, 0, 0, 1});
+            pixels.resize(kFontProbeWidth * kFontProbeHeight * 4);
+            return device.read_texture_rgba_float(target, pixels.data());
+        };
+        std::vector<float> default_pixels, role_pixels, reset_pixels;
+        const bool default_read = capture(default_pixels);
+        pass.body_font_path = default_font;
+        pass.title_font_path = TERMIN_RENDER_PASSES_REPOSITORY_ROOT
+            "/termin-thirdparty/recastnavigation/RecastDemo/Contrib/imgui/misc/fonts/DroidSans.ttf";
+        pass.font_path = pass.title_font_path;
+        const bool roles_read = capture(role_pixels);
+        tc_ui_text_metrics body{}, title{}, small{};
+        const bool measured = tc_ui_document_measure_text_with_role(
+                                  document.handle(), kRoleText, sizeof(kRoleText) - 1, kTextSize, TC_UI_FONT_BODY, &body) &&
+                              tc_ui_document_measure_text_with_role(
+                                  document.handle(), kRoleText, sizeof(kRoleText) - 1, kTextSize, TC_UI_FONT_TITLE, &title) &&
+                              tc_ui_document_measure_text_with_role(
+                                  document.handle(), kRoleText, sizeof(kRoleText) - 1, kTextSize, TC_UI_FONT_SMALL, &small);
+        pass.font_path = default_font;
+        pass.body_font_path.clear();
+        pass.title_font_path.clear();
+        const bool reset_read = capture(reset_pixels);
+        pass.destroy();
+        device.destroy(target);
+        scene.destroy();
+
+        const auto default_body = inspect_column(default_pixels, 0);
+        const auto default_title = inspect_column(default_pixels, 1);
+        const auto body_role = inspect_column(role_pixels, 0);
+        const auto title_role = inspect_column(role_pixels, 1);
+        const bool ok = default_read && roles_read && reset_read && measured &&
+                        body.width < 122 && title.width > 122 && small.width == title.width &&
+                        default_body.first_line > 50 && default_body.first_line == default_title.first_line &&
+                        default_body.second_line == 0 && default_title.second_line == 0 &&
+                        default_body.centered_button() && default_title.centered_button() &&
+                        body_role.first_line == default_body.first_line && body_role.second_line == 0 &&
+                        title_role.first_line > 50 && title_role.second_line > 50 &&
+                        body_role.centered_button() && title_role.centered_button() &&
+                        title_role.button_right - title_role.button_left > body_role.button_right - body_role.button_left + 8 &&
+                        default_pixels == reset_pixels;
+        if (!ok) {
+            std::fprintf(stderr, "UI font roles failed (pixels %d/%d/%d, widths %.2f/%.2f)\n",
+                         default_read, roles_read, reset_read, body.width, title.width);
+            for (const auto& column : {default_body, default_title, body_role, title_role}) {
+                std::fprintf(stderr, "  line pixels %d/%d, button bounds %d..%d\n",
+                             column.first_line, column.second_line, column.button_left, column.button_right);
+            }
+        }
+        return ok;
+    }
+
 } // namespace
 
 int main(int argc, char** argv) {
+    tgfx::set_builtin_shader_root(
+        TERMIN_RENDER_PASSES_REPOSITORY_ROOT "/graphics/termin-graphics/resources/builtin_shaders");
     const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
     const ScopedTempDirectory artifacts{std::filesystem::temp_directory_path() /
                                         ("termin-ui-widget-pass-smoke-" + std::to_string(unique))};
@@ -261,5 +438,5 @@ int main(int argc, char** argv) {
                      resized_metrics_ok);
         return 1;
     }
-    return 0;
+    return check_font_roles(*device, render_context) ? 0 : 1;
 }

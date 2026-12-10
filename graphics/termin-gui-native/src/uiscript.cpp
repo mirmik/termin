@@ -15,6 +15,7 @@
 #include <termin/gui_native/tc_widget_registry.h>
 
 #include "tc_ui_document_internal.h"
+#include "widgets_internal.hpp"
 
 namespace termin::gui_native {
     namespace {
@@ -338,6 +339,12 @@ namespace termin::gui_native {
             if (name == "icon" || name == "tooltip" || name == "text") {
                 if (!value.is_string())
                     fail(path, "expected a string");
+                return;
+            }
+            if (name == "font_role") {
+                if (!value.is_string() || !detail::font_role_from_name(value.as_string())) {
+                    fail(path, "expected 'body', 'small', 'title', or 'monospace'");
+                }
                 return;
             }
             if (name == "wrap") {

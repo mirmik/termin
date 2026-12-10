@@ -85,6 +85,7 @@ struct tc_ui_document {
     bool has_presentation_metrics;
 
     tc_ui_text_measure_fn measure_text;
+    tc_ui_text_measure_with_role_fn measure_text_with_role;
     void* text_measurer_user_data;
     bool missing_text_measurer_logged;
     bool text_measure_failure_logged;

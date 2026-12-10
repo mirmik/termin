@@ -72,16 +72,17 @@ namespace termin::gui_native {
         }
         if (!text_.empty()) {
             tc_ui_text_metrics metrics{};
-            const bool has_metrics = measure_text(document, text_, style.font_size, metrics);
+            const bool has_metrics = measure_text(document, text_, style.font_size, metrics, style.font_role);
             const float text_x = has_metrics ? bounds().x + std::max(0.0f, (bounds().width - metrics.width) * 0.5f)
                                              : bounds().x + style.padding_left;
             tc_ui_painter_push_clip(context, bounds());
-            tc_ui_painter_draw_text(
+            tc_ui_painter_draw_text_with_role(
                 context,
                 text_.c_str(),
-                tc_ui_point{text_x, centered_text_baseline(document, text_, style.font_size, bounds())},
+                tc_ui_point{text_x, centered_text_baseline(document, text_, style.font_size, bounds(), style.font_role)},
                 style.font_size,
-                style.foreground);
+                style.foreground,
+                style.font_role);
             tc_ui_painter_pop_clip(context);
         }
     }

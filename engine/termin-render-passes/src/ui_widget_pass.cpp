@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <exception>
 #include <filesystem>
+#include <string>
 #include <string_view>
 #include <unordered_set>
 #include <utility>
@@ -227,19 +228,27 @@ namespace termin {
     }
 
     void UIWidgetPass::configure_font() {
-        const std::string effective_font_path = font_path.empty() ? default_ui_font_path() : font_path;
-        if (font_configuration_attempted_ && effective_font_path == configured_font_path_) {
+        const std::string runtime_default = font_path.empty() ? default_ui_font_path() : std::string{};
+        const std::string& effective_font_path = font_path.empty() ? runtime_default : font_path;
+        const std::array<std::string_view, TC_UI_FONT_ROLE_COUNT> role_paths{
+            body_font_path,
+            small_font_path,
+            title_font_path,
+            monospace_font_path,
+        };
+        if (font_configuration_attempted_ && effective_font_path == configured_font_path_ &&
+            std::equal(role_paths.begin(), role_paths.end(), configured_role_font_paths_.begin())) {
             return;
         }
         font_configuration_attempted_ = true;
         configured_font_path_ = effective_font_path;
+        std::copy(role_paths.begin(), role_paths.end(), configured_role_font_paths_.begin());
         if (effective_font_path.empty()) {
-            tc::Log::error("[UIWidgetPass] native UI font is not configured; set "
+            tc::Log::error("[UIWidgetPass] default native UI font is not configured; set "
                            "TERMIN_UI_FONT or TERMIN_SDK");
-            return;
         }
-        if (!painter_->set_default_font_path(effective_font_path, 14)) {
-            tc::Log::error("[UIWidgetPass] failed to configure native UI font '%s'", effective_font_path.c_str());
+        if (!painter_->set_font_paths(configured_font_path_, configured_role_font_paths_)) {
+            tc::Log::error("[UIWidgetPass] failed to load one or more configured native UI fonts");
         }
     }
 
@@ -355,6 +364,10 @@ namespace termin {
         _register_inspect_input_res(inspect);
         _register_inspect_output_res(inspect);
         _register_inspect_font_path(inspect);
+        _register_inspect_body_font_path(inspect);
+        _register_inspect_small_font_path(inspect);
+        _register_inspect_title_font_path(inspect);
+        _register_inspect_monospace_font_path(inspect);
         _register_inspect_include_scene_entities(inspect);
         _register_inspect_include_internal_entities(inspect);
         _register_inspect_metadata_graph(inspect);

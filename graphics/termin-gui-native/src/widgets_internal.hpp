@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 #include <string_view>
 #include <tcbase/tc_log.h>
@@ -23,6 +24,7 @@ namespace termin::gui_native::detail {
     bool color_visible(tc_ui_srgb_color color);
     void set_style_color(Widget& widget, tc_ui_style_field_mask field, tc_ui_srgb_color color);
     void set_style_metric(Widget& widget, tc_ui_style_field_mask field, float value);
+    std::optional<tc_ui_font_role> font_role_from_name(std::string_view name);
     bool rect_contains(tc_ui_rect rect, float x, float y);
     bool command_modifier(int32_t modifiers);
     bool key_matches_ascii(int32_t key, char lower);
@@ -31,10 +33,16 @@ namespace termin::gui_native::detail {
     size_t utf8_floor_boundary(std::string_view text, size_t offset);
     size_t utf8_previous_boundary(std::string_view text, size_t offset);
     size_t utf8_next_boundary(std::string_view text, size_t offset);
-    bool
-    measure_text(tc_ui_document_handle document, std::string_view text, float font_size, tc_ui_text_metrics& metrics);
-    float
-    centered_text_baseline(tc_ui_document_handle document, std::string_view text, float font_size, tc_ui_rect rect);
+    bool measure_text(tc_ui_document_handle document,
+                      std::string_view text,
+                      float font_size,
+                      tc_ui_text_metrics& metrics,
+                      tc_ui_font_role font_role = TC_UI_FONT_BODY);
+    float centered_text_baseline(tc_ui_document_handle document,
+                                 std::string_view text,
+                                 float font_size,
+                                 tc_ui_rect rect,
+                                 tc_ui_font_role font_role = TC_UI_FONT_BODY);
     tc_ui_size clamp_size(tc_ui_size size, tc_ui_constraints constraints);
     float effective_max(float value);
     tc_ui_constraints unconstrained();

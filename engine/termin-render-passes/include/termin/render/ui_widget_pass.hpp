@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -23,12 +24,20 @@ namespace termin {
         std::string input_res = "color+ui";
         std::string output_res = "color+widgets";
         std::string font_path;
+        std::string body_font_path;
+        std::string small_font_path;
+        std::string title_font_path;
+        std::string monospace_font_path;
         bool include_scene_entities = true;
         bool include_internal_entities = false;
 
         INSPECT_FIELD(UIWidgetPass, input_res, "Input Resource", "string")
         INSPECT_FIELD(UIWidgetPass, output_res, "Output Resource", "string")
         INSPECT_FIELD(UIWidgetPass, font_path, "Font Path", "string")
+        INSPECT_FIELD(UIWidgetPass, body_font_path, "Body Font Path", "string")
+        INSPECT_FIELD(UIWidgetPass, small_font_path, "Small Font Path", "string")
+        INSPECT_FIELD(UIWidgetPass, title_font_path, "Title Font Path", "string")
+        INSPECT_FIELD(UIWidgetPass, monospace_font_path, "Monospace Font Path", "string")
         INSPECT_FIELD(UIWidgetPass, include_scene_entities, "Include Scene Entities", "bool")
         INSPECT_FIELD(UIWidgetPass, include_internal_entities, "Include Internal Entities", "bool")
         INSPECT_TYPE_METADATA(UIWidgetPass,
@@ -52,6 +61,7 @@ namespace termin {
 
         std::unique_ptr<gui_native::NativeDocumentPainter> painter_;
         std::string configured_font_path_;
+        std::array<std::string, TC_UI_FONT_ROLE_COUNT> configured_role_font_paths_;
         bool font_configuration_attempted_ = false;
     };
 

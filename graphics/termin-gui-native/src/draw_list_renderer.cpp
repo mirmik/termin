@@ -110,17 +110,25 @@ namespace termin::gui_native {
             return paint;
         }
 
+        // Native text lowering uses this range for role handles. Other draw
+        // list handles retain the native UI default font mapping.
+        constexpr uint32_t kFirstRoleFontHandle = 0x80000000u;
+
         class UiDrawResources final : public tgfx::DrawResourceResolver2D {
         public:
-            explicit UiDrawResources(tgfx::FontAtlas* font)
-                : font_(font) {}
+            UiDrawResources(tgfx::FontAtlas* default_font,
+                            const std::array<tgfx::FontAtlas*, TC_UI_FONT_ROLE_COUNT>& role_fonts)
+                : default_font_(default_font),
+                  role_fonts_(role_fonts) {}
 
-            tgfx::FontAtlas* resolve_font(tgfx::FontHandle) override {
-                return font_;
+            tgfx::FontAtlas* resolve_font(tgfx::FontHandle handle) override {
+                const uint32_t role = handle.id - kFirstRoleFontHandle;
+                return role < role_fonts_.size() ? role_fonts_[role] : default_font_;
             }
 
         private:
-            tgfx::FontAtlas* font_ = nullptr;
+            tgfx::FontAtlas* default_font_ = nullptr;
+            const std::array<tgfx::FontAtlas*, TC_UI_FONT_ROLE_COUNT>& role_fonts_;
         };
 
     } // namespace
@@ -223,25 +231,61 @@ namespace termin::gui_native {
     }
 
     bool UiDrawListRenderer::set_default_font_path(const std::string& path, int default_size_px) {
-        try {
-            owned_font_ = std::make_unique<tgfx::FontAtlas>(path, default_size_px);
-            canvas_.set_default_font(owned_font_.get());
-            missing_font_logged_ = false;
-            return true;
-        } catch (const std::exception& e) {
-            tc_log_error("[termin-gui-native] failed to load UI font '%s': %s", path.c_str(), e.what());
-            owned_font_.reset();
-            canvas_.set_default_font(nullptr);
+        if (path.empty()) {
+            tc_log_error("[termin-gui-native] UI default font path is empty");
             return false;
         }
+        return set_font_paths(path, {}, default_size_px);
+    }
+
+    bool UiDrawListRenderer::set_font_paths(const std::string& default_path,
+                                          const std::array<std::string, TC_UI_FONT_ROLE_COUNT>& role_paths,
+                                          int default_size_px) {
+        if (default_size_px <= 0) {
+            tc_log_error("[termin-gui-native] invalid UI font preload size %d", default_size_px);
+            return false;
+        }
+        decltype(fonts_) next_fonts;
+        bool loaded = true;
+        const auto load_font = [&](const std::string& path) -> tgfx::FontAtlas* {
+            if (path.empty())
+                return nullptr;
+            auto [entry, added] = next_fonts.try_emplace(path);
+            if (added) {
+                const auto existing = fonts_.find(path);
+                try {
+                    if (font_preload_size_ == default_size_px && existing != fonts_.end() && existing->second) {
+                        entry->second = existing->second;
+                    } else {
+                        entry->second = std::make_shared<tgfx::FontAtlas>(path, default_size_px);
+                    }
+                } catch (const std::exception& error) {
+                    tc_log_error("[termin-gui-native] failed to load UI font '%s': %s", path.c_str(), error.what());
+                    loaded = false;
+                }
+            }
+            return entry->second.get();
+        };
+        auto* default_font = load_font(default_path);
+        decltype(role_fonts_) next_role_fonts{};
+        for (size_t role = 0; role < role_paths.size(); ++role) {
+            auto* font = load_font(role_paths[role]);
+            next_role_fonts[role] = font ? font : default_font;
+        }
+        canvas_.set_default_font(default_font);
+        role_fonts_ = next_role_fonts;
+        fonts_ = std::move(next_fonts);
+        font_preload_size_ = default_size_px;
+        missing_font_logged_ = false;
+        return loaded;
     }
 
     tgfx::FontAtlas* UiDrawListRenderer::default_font() const {
-        return owned_font_.get();
+        return canvas_.default_font();
     }
 
     void UiDrawListRenderer::bind_text_measurer(tc_ui_document_handle document) {
-        tc_ui_document_set_text_measurer(document, &UiDrawListRenderer::measure_text, this);
+        tc_ui_document_set_text_measurer_with_role(document, &UiDrawListRenderer::measure_text, this);
     }
 
     void UiDrawListRenderer::sync_color_picker_surfaces(tgfx::RenderContext2& context, ColorPicker& picker) {
@@ -297,14 +341,18 @@ namespace termin::gui_native {
                                           const char* text_utf8,
                                           size_t text_byte_length,
                                           float font_size,
+                                          tc_ui_font_role font_role,
                                           tc_ui_text_metrics* out_metrics) {
         auto* self = static_cast<UiDrawListRenderer*>(user_data);
-        if (!self || !self->owned_font_ || !out_metrics) {
+        if (!self || !out_metrics) {
             return false;
         }
+        auto* font = self->role_fonts_[font_role];
+        if (!font)
+            return false;
         const std::string_view text(text_utf8 ? text_utf8 : "", text_byte_length);
-        const tgfx::FontAtlas::Size2f measured = self->owned_font_->measure_screen_text(text, font_size);
-        const auto line = self->owned_font_->screen_line_metrics(font_size);
+        const tgfx::FontAtlas::Size2f measured = font->measure_screen_text(text, font_size);
+        const auto line = font->screen_line_metrics(font_size);
         out_metrics->width = measured.width;
         out_metrics->height = measured.height;
         out_metrics->ascent = line.ascent;
@@ -624,8 +672,12 @@ namespace termin::gui_native {
                             builder.image(texture, *rect, {0.0f, 0.0f, 1.0f, 1.0f}, linear_color(command->color));
                         break;
                     }
-                    case TC_UI_DRAW_TEXT:
-                        if (canvas_.default_font()) {
+                    case TC_UI_DRAW_TEXT: {
+                        if (command->font_role < TC_UI_FONT_BODY || command->font_role >= TC_UI_FONT_ROLE_COUNT) {
+                            batch_ok = false;
+                            break;
+                        }
+                        if (auto* font = role_fonts_[command->font_role]) {
                             const auto baseline = snapped_point(command->p0);
                             const float physical_font_size =
                                 command->font_size * scale * batch.presentation_metrics.font_scale;
@@ -635,19 +687,22 @@ namespace termin::gui_native {
                             }
                             const termin::Vec2f line_top{
                                 baseline->x,
-                                baseline->y - static_cast<float>(owned_font_->ascent_px(physical_font_size)) / scale,
+                                baseline->y - font->screen_line_metrics(physical_font_size).ascent / scale,
                             };
                             batch_ok = builder.text(command->text ? command->text : "",
                                                     line_top,
                                                     command->font_size,
                                                     linear_color(command->color),
-                                                    tgfx::FontHandle{1});
+                                                    tgfx::FontHandle{kFirstRoleFontHandle +
+                                                                     static_cast<uint32_t>(command->font_role)});
                         } else if (!missing_font_logged_) {
                             tc_log_error(
-                                "[termin-gui-native] skipping UI text commands because no default font is configured");
+                                "[termin-gui-native] skipping UI text command without a font for role %d",
+                                static_cast<int>(command->font_role));
                             missing_font_logged_ = true;
                         }
                         break;
+                    }
                     case TC_UI_DRAW_CANVAS2D_LIST: {
                         const auto* nested = static_cast<const tgfx::DrawList2D*>(command->canvas2d_list);
                         batch_ok = nested && builder.append(*nested);
@@ -703,7 +758,7 @@ namespace termin::gui_native {
                 const tc::ProfilerScope scope("UI DrawList Freeze");
                 lowered = builder.freeze();
             }
-            UiDrawResources resources(canvas_.default_font());
+            UiDrawResources resources(canvas_.default_font(), role_fonts_);
             {
                 const tc::ProfilerScope scope("UI Canvas Execute");
                 if (!lowered || !canvas_.execute(*lowered, resources, batch.presentation_metrics.font_scale)) {
@@ -719,8 +774,9 @@ namespace termin::gui_native {
 
     void UiDrawListRenderer::release_gpu() {
         canvas_.release_gpu();
-        if (owned_font_) {
-            owned_font_->release_gpu();
+        for (auto& [path, font] : fonts_) {
+            if (font)
+                font->release_gpu();
         }
         const bool device_is_live =
             color_picker_device_ != nullptr && tgfx2_interop_get_device() == color_picker_device_;
