@@ -3,9 +3,11 @@
 
 #include <cstdint>
 #include <span>
+#include <vector>
 
 #include <termin/render/material_texture_source.hpp>
 #include <termin/render/render_export.hpp>
+#include <tgfx2/handles.hpp>
 
 extern "C" {
 #include "tgfx/resources/tc_material.h"
@@ -35,6 +37,19 @@ namespace termin {
     // Empty output means no usable layout or a packing error (logged).
     RENDER_CORE_API std::span<const uint8_t> pack_material_phase_uniforms(
         const tc_material_phase* phase, const tc_shader* shader, tgfx::FrameDataCache& cache);
+
+    struct MaterialPhaseTextureBinding {
+        const tc_shader_resource_binding* resource;
+        tgfx::TextureHandle texture;
+        tgfx::SamplerHandle sampler;
+    };
+
+    // The returned resource pointers belong to the shader's reflected layout.
+    RENDER_CORE_API std::vector<MaterialPhaseTextureBinding> resolve_material_phase_textures(
+        const tc_material_phase& phase,
+        const tc_shader& shader,
+        tgfx::IRenderDevice& device,
+        const ResolvedMaterialTextureSources* texture_sources = nullptr);
 
     // Dispatch entry point: if `shader` declares a material UBO layout,
     // packs + binds the phase's uniforms. Textures from phase->textures[] are

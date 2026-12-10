@@ -204,10 +204,7 @@ namespace termin::gui_native {
                 return;
             auto* native = widget->native_language == TC_LANGUAGE_CXX ? static_cast<Widget*>(widget->body) : nullptr;
             if (auto* prepared = native ? dynamic_cast<RenderPreparedWidget*>(native) : nullptr) {
-                if (!font) {
-                    painter_error("cannot prepare render widgets without a default font");
-                }
-                prepared->prepare_render(context, *font, density_scale);
+                prepared->prepare_render(context, font, density_scale);
                 next.push_back({document, widget->handle});
                 ++prepared_count;
             }

@@ -263,7 +263,9 @@ typedef enum tc_ui_draw_command_type {
     // renderer resolves it into a device-local antialiased mask.
     TC_UI_DRAW_ICON = 14,
     TC_UI_DRAW_PUSH_UNIFORM_TRANSFORM = 15,
-    TC_UI_DRAW_POP_TRANSFORM = 16
+    TC_UI_DRAW_POP_TRANSFORM = 16,
+    TC_UI_DRAW_PUSH_OPACITY = 17,
+    TC_UI_DRAW_POP_OPACITY = 18
 } tc_ui_draw_command_type;
 
 typedef enum tc_ui_texture_sampling {
@@ -292,6 +294,7 @@ typedef struct tc_ui_draw_command {
     const void* canvas2d_list;
     tc_ui_uniform_transform transform;
     tc_ui_font_role font_role;
+    float opacity;
 } tc_ui_draw_command;
 
 typedef enum tc_ui_event_result {
@@ -539,6 +542,7 @@ struct tc_widget {
     tc_ui_cursor_intent cursor_intent;
     tc_ui_style_role style_role;
     tc_ui_style_override style_override;
+    float opacity;
 };
 
 TERMIN_GUI_NATIVE_API tc_widget_handle tc_widget_handle_invalid_value(void);
@@ -586,6 +590,8 @@ TERMIN_GUI_NATIVE_API tc_ui_point tc_ui_uniform_transform_map_point(tc_ui_unifor
 TERMIN_GUI_NATIVE_API tc_ui_rect tc_ui_uniform_transform_map_rect(tc_ui_uniform_transform transform, tc_ui_rect rect);
 TERMIN_GUI_NATIVE_API tc_ui_uniform_transform tc_widget_subtree_transform(const tc_widget* widget);
 TERMIN_GUI_NATIVE_API bool tc_widget_set_subtree_transform(tc_widget* widget, tc_ui_uniform_transform transform);
+TERMIN_GUI_NATIVE_API float tc_widget_opacity(const tc_widget* widget);
+TERMIN_GUI_NATIVE_API bool tc_widget_set_opacity(tc_widget* widget, float opacity);
 TERMIN_GUI_NATIVE_API bool
 tc_widget_map_point_from_document(const tc_widget* widget, tc_ui_point document_point, tc_ui_point* out_widget_point);
 TERMIN_GUI_NATIVE_API tc_ui_point tc_widget_map_point_to_document(const tc_widget* widget, tc_ui_point widget_point);
@@ -867,6 +873,8 @@ TERMIN_GUI_NATIVE_API void tc_ui_painter_pop_clip(tc_ui_paint_context* context);
 TERMIN_GUI_NATIVE_API void tc_ui_painter_push_uniform_transform(tc_ui_paint_context* context,
                                                                 tc_ui_uniform_transform transform);
 TERMIN_GUI_NATIVE_API void tc_ui_painter_pop_transform(tc_ui_paint_context* context);
+TERMIN_GUI_NATIVE_API void tc_ui_painter_push_opacity(tc_ui_paint_context* context, float opacity);
+TERMIN_GUI_NATIVE_API void tc_ui_painter_pop_opacity(tc_ui_paint_context* context);
 
 #ifdef __cplusplus
 }

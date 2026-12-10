@@ -298,14 +298,18 @@ namespace tcplot::gui_native {
     }
 
     void Plot3D::prepare_render(tgfx::RenderContext2& context,
-                                tgfx::FontAtlas& default_font,
+                                tgfx::FontAtlas* default_font,
                                 float density_scale) {
+        if (!default_font) {
+            tc_log_error("[tcplot Plot3D] cannot prepare chart without a default font");
+            throw std::runtime_error("tcplot Plot3D requires a default font");
+        }
         const tc_ui_rect rect = bounds();
         const tc_ui_uniform_transform transform = subtree_transform();
         const float scale = std::max(0.01f, density_scale * transform.scale);
         const int width = std::max(1, static_cast<int>(std::round(rect.width * scale)));
         const int height = std::max(1, static_cast<int>(std::round(rect.height * scale)));
-        surface_->prepare(context, default_font, width, height);
+        surface_->prepare(context, *default_font, width, height);
         mark_dirty(TC_WIDGET_DIRTY_PAINT);
     }
 

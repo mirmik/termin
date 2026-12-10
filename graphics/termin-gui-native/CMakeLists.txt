@@ -30,8 +30,10 @@ else()
 endif()
 if(COMMAND termin_require_package)
     termin_require_package(termin_inspect termin_inspect::termin_inspect)
+    termin_require_package(termin_render_core termin_render_core::termin_render_core)
 else()
     find_package(termin_inspect REQUIRED)
+    find_package(termin_render_core REQUIRED)
 endif()
 if(TERMIN_GUI_NATIVE_BUILD_WINDOW_INTEGRATION)
     if(COMMAND termin_require_package)
@@ -125,6 +127,7 @@ add_library(termin_gui_native ${TERMIN_GUI_NATIVE_LIBRARY_TYPE}
     src/combo_box.cpp
     src/icon_button.cpp
     src/image_widget.cpp
+    src/material_widget.cpp
     src/canvas.cpp
     src/swatch.cpp
     src/spacer.cpp
@@ -151,6 +154,8 @@ target_link_libraries(termin_gui_native
         tgfx::termin_graphics2
         termin_visual_scene::termin_visual_scene
         termin_inspect::termin_inspect
+    PRIVATE
+        termin_render_core::termin_render_core
 )
 
 add_library(termin_gui_native_document_renderer ${TERMIN_GUI_NATIVE_LIBRARY_TYPE}

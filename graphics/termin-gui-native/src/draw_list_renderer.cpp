@@ -390,9 +390,11 @@ namespace termin::gui_native {
             tgfx::CompositionEvaluator2D evaluator;
             enum class ScopeKind {
                 Transform,
+                Opacity,
                 Clip,
                 EmptyClip,
                 SuppressedTransform,
+                SuppressedOpacity,
                 SuppressedClip,
             };
             std::vector<ScopeKind> scope_stack;
@@ -429,6 +431,14 @@ namespace termin::gui_native {
                         case TC_UI_DRAW_POP_TRANSFORM:
                             batch_ok = !scope_stack.empty() &&
                                        scope_stack.back() == ScopeKind::SuppressedTransform;
+                            if (batch_ok)
+                                scope_stack.pop_back();
+                            break;
+                        case TC_UI_DRAW_PUSH_OPACITY:
+                            scope_stack.push_back(ScopeKind::SuppressedOpacity);
+                            break;
+                        case TC_UI_DRAW_POP_OPACITY:
+                            batch_ok = !scope_stack.empty() && scope_stack.back() == ScopeKind::SuppressedOpacity;
                             if (batch_ok)
                                 scope_stack.pop_back();
                             break;
@@ -474,6 +484,20 @@ namespace termin::gui_native {
                     case TC_UI_DRAW_POP_TRANSFORM:
                         batch_ok =
                             !scope_stack.empty() && scope_stack.back() == ScopeKind::Transform && evaluator.pop();
+                        if (batch_ok)
+                            scope_stack.pop_back();
+                        break;
+                    case TC_UI_DRAW_PUSH_OPACITY: {
+                        tgfx::CompositionLayer2D layer;
+                        layer.opacity = command->opacity;
+                        batch_ok = evaluator.push(layer);
+                        if (batch_ok)
+                            scope_stack.push_back(ScopeKind::Opacity);
+                        break;
+                    }
+                    case TC_UI_DRAW_POP_OPACITY:
+                        batch_ok =
+                            !scope_stack.empty() && scope_stack.back() == ScopeKind::Opacity && evaluator.pop();
                         if (batch_ok)
                             scope_stack.pop_back();
                         break;

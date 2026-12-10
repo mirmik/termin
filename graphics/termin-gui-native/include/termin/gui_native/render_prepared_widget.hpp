@@ -11,13 +11,14 @@ namespace termin::gui_native {
     // resources consumed by their ordinary paint() implementation. The native
     // document painter discovers these widgets after layout and invokes them
     // before the UI render pass is opened, so implementations may safely run
-    // offscreen render passes in the canonical graphics domain.
+    // offscreen render passes in the canonical graphics domain. The font is
+    // null when the painter has no default font configured.
     class RenderPreparedWidget {
     public:
         virtual ~RenderPreparedWidget() = default;
 
         virtual void prepare_render(tgfx::RenderContext2& context,
-                                    tgfx::FontAtlas& default_font,
+                                    tgfx::FontAtlas* default_font,
                                     float density_scale) = 0;
         virtual void release_render_resources() = 0;
     };

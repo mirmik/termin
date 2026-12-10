@@ -69,7 +69,7 @@ namespace termin::gui_native {
         tc_ui_event_result pointer_event(tc_ui_document_handle document, const tc_ui_pointer_event* event) override;
         void on_destroy(tc_ui_document_handle document) override;
 
-        void prepare_render(tgfx::RenderContext2& context, tgfx::FontAtlas& default_font, float density_scale) override;
+        void prepare_render(tgfx::RenderContext2& context, tgfx::FontAtlas* default_font, float density_scale) override;
         void release_render_resources() override;
 
     private:

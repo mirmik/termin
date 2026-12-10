@@ -188,6 +188,22 @@ void bind_gui_native_control_views(nb::module_& m) {
             [](const ImageWidgetRef& self, bool preserve) { self.get().set_preserve_aspect(preserve); },
             nb::arg("preserve"));
 
+    nb::class_<MaterialWidgetRef>(m, "MaterialWidget")
+        .def_prop_ro("widget", [](const MaterialWidgetRef& self) { return self.widget; })
+        .def_prop_ro("handle", [](const MaterialWidgetRef& self) { return WidgetHandle{self.widget.handle}; })
+        .def("set_material",
+             [](const MaterialWidgetRef& self, termin::TcMaterial material) {
+                 self.get().set_material(std::move(material));
+             },
+             nb::arg("material"))
+        .def("clear_material", [](const MaterialWidgetRef& self) { self.get().set_material({}); })
+        .def_prop_rw("uv_rect",
+                     [](const MaterialWidgetRef& self) { return self.get().uv_rect(); },
+                     [](const MaterialWidgetRef& self, tc_ui_rect uv) {
+                         if (!self.get().set_uv_rect(uv))
+                             throw std::invalid_argument("invalid material UV rectangle");
+                     });
+
     nb::class_<CanvasRef>(m, "Canvas")
         .def_prop_ro("widget", [](const CanvasRef& self) { return self.widget; })
         .def_prop_ro("handle", [](const CanvasRef& self) { return WidgetHandle{self.widget.handle}; })
@@ -307,5 +323,7 @@ void bind_gui_native_control_views(nb::module_& m) {
         .value("Canvas2DList", TC_UI_DRAW_CANVAS2D_LIST)
         .value("Icon", TC_UI_DRAW_ICON)
         .value("PushUniformTransform", TC_UI_DRAW_PUSH_UNIFORM_TRANSFORM)
-        .value("PopTransform", TC_UI_DRAW_POP_TRANSFORM);
+        .value("PopTransform", TC_UI_DRAW_POP_TRANSFORM)
+        .value("PushOpacity", TC_UI_DRAW_PUSH_OPACITY)
+        .value("PopOpacity", TC_UI_DRAW_POP_OPACITY);
 }
