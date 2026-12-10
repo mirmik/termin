@@ -88,6 +88,7 @@ class _BrokerProcess:
         registry_dir: Path | None = None,
         project: Path | None = None,
         instance_id: str | None = None,
+        strict_project: bool = False,
     ) -> None:
         args = [sys.executable, str(HELPER)]
         if session_file is not None:
@@ -98,6 +99,8 @@ class _BrokerProcess:
             args.extend(["--project", str(project)])
         if instance_id is not None:
             args.extend(["--instance", instance_id])
+        if strict_project:
+            args.append("--strict-project")
         args.append("serve")
         self.process = subprocess.Popen(
             args,
@@ -230,7 +233,8 @@ def test_two_brokers_keep_explicit_editor_sessions_isolated(tmp_path: Path):
             second_broker.process.terminate()
 
 
-def test_registry_broker_selects_user_editor_by_project(tmp_path: Path):
+@pytest.mark.parametrize("strict_project", [False, True])
+def test_registry_broker_selects_user_editor_by_project(tmp_path: Path, strict_project: bool):
     first_endpoint = _EditorEndpoint("first-token")
     second_endpoint = _EditorEndpoint("second-token")
     first_endpoint.start()
@@ -252,19 +256,17 @@ def test_registry_broker_selects_user_editor_by_project(tmp_path: Path):
         instance_id="second-instance",
         project_path=second_project,
     )
-    broker = _BrokerProcess(registry_dir=registry, project=first_project)
+    broker = _BrokerProcess(registry_dir=registry, project=first_project, strict_project=strict_project)
     try:
         _initialize(broker)
 
         called = _call_execute(broker, "project-call", "selected-project")
 
         assert called["result"]["isError"] is False
-        assert [request["method"] for request in first_endpoint.requests] == [
-            "ping",
-            "tools/call",
-        ]
-        assert first_endpoint.requests[1]["params"]["arguments"]["script"] == ("print('selected-project')")
-        assert [request["method"] for request in second_endpoint.requests] == ["ping"]
+        discovery_requests = [] if strict_project else ["ping"]
+        assert [request["method"] for request in first_endpoint.requests] == [*discovery_requests, "tools/call"]
+        assert first_endpoint.requests[-1]["params"]["arguments"]["script"] == "print('selected-project')"
+        assert [request["method"] for request in second_endpoint.requests] == discovery_requests
         assert broker.close() == ("", "")
     finally:
         first_endpoint.stop()
@@ -319,6 +321,38 @@ def test_registry_broker_selects_editor_for_project_nested_under_workspace(
             broker.process.terminate()
 
 
+@pytest.mark.parametrize("explicit_session", [False, True])
+def test_strict_project_rejects_another_editor_before_forwarding(tmp_path: Path, explicit_session: bool):
+    endpoint = _EditorEndpoint("other-token")
+    endpoint.start()
+    registry = tmp_path / "registry"
+    requested_project = tmp_path / "project"
+    other_project = requested_project / "other-project"
+    other_project.mkdir(parents=True)
+    session_file = registry / "other.json"
+    _write_session(session_file, endpoint, project_path=other_project)
+    broker = _BrokerProcess(
+        session_file if explicit_session else None,
+        registry_dir=registry,
+        project=requested_project,
+        strict_project=True,
+    )
+    try:
+        _initialize(broker)
+
+        rejected = _call_execute(broker, "strict-call", "wrong project")
+
+        assert rejected["error"]["code"] == -32050
+        assert "No editor matches project" in rejected["error"]["data"]["detail"]
+        assert endpoint.requests == []
+        _, stderr = broker.close()
+        assert "No editor matches project" in stderr
+    finally:
+        endpoint.stop()
+        if broker.process.poll() is None:
+            broker.process.terminate()
+
+
 def test_registry_broker_falls_back_to_only_reachable_editor_without_project_match(
     tmp_path: Path,
 ):
@@ -369,8 +403,9 @@ def test_registry_broker_falls_back_to_only_reachable_editor_without_project_mat
             broker.process.terminate()
 
 
+@pytest.mark.parametrize("strict_project", [False, True])
 def test_registry_broker_reports_ambiguity_for_two_live_editors_of_one_project(
-    tmp_path: Path,
+    tmp_path: Path, strict_project: bool,
 ):
     first_endpoint = _EditorEndpoint("first-token")
     second_endpoint = _EditorEndpoint("second-token")
@@ -391,7 +426,7 @@ def test_registry_broker_reports_ambiguity_for_two_live_editors_of_one_project(
         instance_id="second-instance",
         project_path=project,
     )
-    broker = _BrokerProcess(registry_dir=registry, project=project)
+    broker = _BrokerProcess(registry_dir=registry, project=project, strict_project=strict_project)
     try:
         _initialize(broker)
 

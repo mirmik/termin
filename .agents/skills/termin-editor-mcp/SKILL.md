@@ -1,6 +1,6 @@
 ---
 name: termin-editor-mcp
-description: Control a running Termin editor through its project-scoped MCP server. Use when an agent should execute Python in the editor process, inspect or mutate the live scene, capture editor or framegraph images, inspect framegraph state, configure the Termin stdio MCP broker, launch an MCP-enabled editor, or fall back to the engine's local CLI client when native MCP tools are unavailable.
+description: Control a running Termin editor for Termin engine and Termin-based projects through its project-scoped MCP server. Use when an agent should execute Python in the editor process, inspect or mutate the live scene, capture editor or framegraph images, inspect framegraph state, configure the Termin stdio MCP broker, launch an MCP-enabled editor, or fall back to the engine's local CLI client when native MCP tools are unavailable.
 ---
 
 # Termin Editor MCP

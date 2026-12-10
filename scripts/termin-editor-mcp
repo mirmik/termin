@@ -96,6 +96,7 @@ class EditorSessionResolver:
     registry_dir: Path
     project_selector: Path | None
     instance_id: str | None
+    strict_project: bool = False
 
     def describe(self) -> dict[str, object]:
         if self.explicit_session is not None:
@@ -130,9 +131,17 @@ class EditorSessionResolver:
             raise EditorMcpClientError("; ".join(invalid))
         return sessions
 
+    def matches_exact_project(self, session: dict[str, Any]) -> bool:
+        project_path = session.get("project_path")
+        return (
+            isinstance(project_path, str)
+            and bool(project_path)
+            and _canonical_path(project_path) == self.project_selector
+        )
+
     def resolve(self) -> dict[str, Any]:
         sessions = self.discover()
-        if self.explicit_session is not None:
+        if self.explicit_session is not None and not self.strict_project:
             return sessions[0]
         if self.instance_id is not None:
             sessions = [session for session in sessions if session.get("instance_id") == self.instance_id]
@@ -143,12 +152,21 @@ class EditorSessionResolver:
 
         if not sessions:
             raise EditorMcpClientError(f"No editor sessions are registered in {self.registry_dir}")
+
+        if self.strict_project:
+            sessions = [session for session in sessions if self.matches_exact_project(session)]
+            if not sessions:
+                raise EditorMcpClientError(
+                    f"No editor matches project '{self.project_selector}'. "
+                    "Open this project with the editor MCP server enabled."
+                )
+
         if len(sessions) == 1:
             return sessions[0]
 
         reachable = [session for session in sessions if _session_is_reachable(session)]
         candidates = reachable
-        if self.project_selector is not None:
+        if not self.strict_project and self.project_selector is not None:
             project_candidates = [
                 session
                 for session in reachable
@@ -391,6 +409,11 @@ def main() -> int:
         help="Project path used to select a user editor. Default: current directory",
     )
     parser.add_argument(
+        "--strict-project",
+        action="store_true",
+        help="Require an editor whose registered project directory exactly matches --project",
+    )
+    parser.add_argument(
         "--instance",
         default=None,
         help="Explicit user editor instance id within the registry",
@@ -478,6 +501,7 @@ def main() -> int:
         registry_dir=args.registry,
         project_selector=_canonical_path(args.project) if args.project is not None else None,
         instance_id=args.instance,
+        strict_project=args.strict_project,
     )
 
     if args.command == "registry-path":
@@ -489,6 +513,8 @@ def main() -> int:
             sessions = resolver.discover()
         except EditorMcpClientError as exc:
             parser.exit(1, f"termin-editor-mcp: {exc}\n")
+        if resolver.strict_project:
+            sessions = [session for session in sessions if resolver.matches_exact_project(session)]
         print(
             json.dumps(
                 [_session_summary(session, reachable=_session_is_reachable(session)) for session in sessions],

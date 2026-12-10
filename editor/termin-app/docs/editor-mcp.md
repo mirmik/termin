@@ -83,6 +83,11 @@ SDK registry and selects by canonical project path. A sole registered editor is
 also accepted as an unambiguous fallback. Agent-owned editor processes must use
 explicit unique session files and are not published in the user registry.
 
+Use `--project /path/to/project --strict-project serve` to require an exact
+match with the project's registered directory. This applies to registry
+discovery and explicit session files. The [Termin Agent Plugin](../../../plugins/termin/README.md)
+configures this mode for Codex.
+
 The MCP client may start before the editor. Tool discovery succeeds without a
 session file, while calls return a structured `Termin Editor is unavailable`
 error until an applicable editor starts. The broker rescans descriptors before
