@@ -1,0 +1,118 @@
+#harbor {
+  display: block;
+  width: 100%;
+  margin: 1.25em 0;
+  container-type: inline-size;
+}
+
+#harbor .harbor-stage {
+  display: grid;
+  grid-template-columns: 3fr 1fr;
+  background: var(--md-code-bg-color);
+}
+
+#harbor img,
+#harbor svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  margin: 0;
+}
+
+#harbor .harbor-pose {
+  color: #097686;
+  fill: currentColor;
+}
+
+[data-md-color-scheme="slate"] #harbor .harbor-pose {
+  color: #64d5d9;
+}
+
+#harbor .harbor-shift,
+#harbor [role="radiogroup"] {
+  display: flex;
+  align-items: center;
+  gap: .35rem;
+}
+
+#harbor .harbor-controls {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: space-between;
+  align-items: center;
+  gap: .45rem;
+  margin: .65rem 0 .4rem;
+}
+
+#harbor .harbor-controls code {
+  justify-self: end;
+}
+
+#harbor .harbor-shift input {
+  width: .95rem;
+  height: .95rem;
+  margin: 0;
+  accent-color: var(--md-typeset-a-color);
+  cursor: pointer;
+}
+
+#harbor b {
+  margin-right: .25rem;
+}
+
+#harbor label {
+  position: relative;
+  cursor: pointer;
+}
+
+#harbor input[type="radio"] {
+  position: absolute;
+  opacity: 0;
+}
+
+#harbor label span {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  background: var(--md-code-bg-color);
+  border-radius: .2rem;
+  font-variant-numeric: tabular-nums;
+}
+
+#harbor label:hover span,
+#harbor input:focus-visible + span {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 1px;
+}
+
+#harbor input:checked + span {
+  background: var(--md-typeset-a-color);
+  color: var(--md-default-bg-color);
+  font-weight: bold;
+}
+
+#harbor figcaption {
+  display: block;
+  margin: 0;
+  max-width: none;
+  text-align: left;
+  font-style: normal;
+  color: var(--md-default-fg-color--light);
+}
+
+@container (max-width: 520px) {
+  #harbor .harbor-stage { display: block; }
+  #harbor svg { display: none; }
+  #harbor .harbor-controls {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  #harbor [role="radiogroup"], #harbor .harbor-shift {
+    flex-basis: 100%;
+    justify-content: center;
+  }
+  #harbor .harbor-controls code { order: 1; font-size: .75em; }
+  #harbor figcaption { min-height: 3.4em; text-align: center; }
+}

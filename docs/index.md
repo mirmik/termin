@@ -87,6 +87,7 @@ SDK profiles и честный статус ещё незамкнутых гра
 | Задача | Документ |
 |---|---|
 | Увидеть Termin в работе | [Первые шаги](getting-started.md) |
+| Задать положение и поворот игровой камеры в коде | [Куда пропал маяк?](first-camera/index.md) |
 | Собрать из кода уровень, префаб или ресурс проекта | [Генерация сцен, префабов и ресурсов](scene-generation.md) |
 | Собрать только нижний SDK | [Core: первый спуск](districts/core/getting-started.md) |
 | Запустить графический showcase | [Graphics: первый кадр](districts/graphics/getting-started.md) |

@@ -209,6 +209,7 @@ termin run PROFILE --project .
 
 ## Куда дальше
 
+- [Куда пропал маяк?](first-camera/index.md) — научитесь управлять игровой камерой в коде с помощью `eye` и `target`.
 - [Основные возможности и маршруты документации](index.md)
 - [Тестовые проекты](https://github.com/mirmik/termin/tree/master/test-projects)
 - [Termin CLI и build profiles](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/termin-cli.md)
