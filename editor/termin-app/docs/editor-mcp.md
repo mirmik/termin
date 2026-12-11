@@ -87,8 +87,8 @@ explicit unique session files and are not published in the user registry.
 
 Use `--project /path/to/project --strict-project serve` to require an exact
 match with the project's registered directory. This applies to registry
-discovery and explicit session files. The [Termin Agent Plugin](../../../plugins/termin/README.md)
-configures this mode for Codex.
+discovery and explicit session files. The [Termin Agent Plugin](https://github.com/mirmik/termin/blob/master/plugins/termin/README.md)
+configures this mode for Codex and Qwen.
 
 The MCP client may start before the editor. Tool discovery succeeds without a
 session file, while calls return a structured `Termin Editor is unavailable`
@@ -293,6 +293,9 @@ The Python namespace contains:
   (for example `Scenes/Main.scene`); this is not the short UI label.
 - `current_scene` / `current_scene_name`: aliases for the current editor scene.
 - `scene_manager`: the engine scene manager.
+- `scene_file_controller.load_scene_from_file(path)` opens a saved scene in the
+  current project. Use an absolute path in a disposable Edit session. This
+  replaces the open graph. Verify `active_scene.identity` via `get_editor_state`.
 - `selected` / `selected_entity`: currently selected editor entity or `None`.
 - `scene_edit`: public undo-aware local transform editing service. Use
   `scene_edit.set_selected_local_transform(position=(1, 2, 3))` to move the
@@ -443,6 +446,15 @@ scripts/smoke-editor-virtual-display
 ```
 
 ## No-display offscreen editor E2E
+
+For an interactive MCP session on Linux, set the private session variables
+above and start the editor with a frame budget. Headless mode defaults to one
+frame, which ends before a client can usually connect.
+
+```bash
+./sdk/bin/termin_editor /path/to/Game.terminproj --headless \
+  --offscreen-backend vulkan --offscreen-size 1600x1000 --frames 1000000
+```
 
 Use the offscreen MCP smoke when automation needs the production editor
 bootstrap, GUI composition and readback without SDL, Xvfb, `DISPLAY` or

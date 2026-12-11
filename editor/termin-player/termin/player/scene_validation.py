@@ -4,35 +4,18 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterator
+from difflib import get_close_matches
 import json
-import os
 from pathlib import Path
 import sys
 from typing import Any
 
 from termin.base import log
+from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
 from termin.player.project_authoring import open_authoring_project
 from termin.scene import ComponentRegistry
 from termin.scene.scene_file import DuplicateEntityUuidError, matches_scene_resource_reference, read_scene_data
-
-
-def _project_file(project: Path | None, scene: Path) -> Path:
-    if project is not None:
-        project = project.expanduser().resolve()
-        if project.suffix.lower() == ".terminproj" and not project.is_dir():
-            return project
-        directories = (project,)
-    else:
-        directory = scene.parent if scene.is_absolute() else Path.cwd()
-        directories = (directory, *directory.parents)
-
-    for directory in directories:
-        files = sorted(path for path in directory.glob("*.terminproj") if path.is_file())
-        if len(files) > 1:
-            raise ValueError(f"multiple .terminproj files in {directory}; pass one with --project")
-        if files:
-            return files[0]
-    raise ValueError(f"could not find a .terminproj file from {directories[0]}; pass --project")
+from termin_assets.data_asset import without_implicit_asset_metadata_writes
 
 
 def _resource_references(value: Any, field: str = "") -> Iterator[tuple[str, str, Any]]:
@@ -68,7 +51,8 @@ def _validate_scene_data(scene_data: dict[str, Any], source: Path, resources) ->
 
         location = {**location, "component_type": type_name}
         if not registry.has(type_name):
-            diagnose("unknown_component", f"component type {type_name!r} is not registered", **location)
+            diagnose("unknown_component", f"component type {type_name!r} is not registered",
+                     suggestions=get_close_matches(type_name, registry.list_all()), **location)
 
         for field, resource_type, uuid in _resource_references(component.get("data")):
             reference = {**location, "field": field, "resource_type": resource_type, "target_uuid": uuid}
@@ -108,7 +92,7 @@ def _run_validation(scene: Path, project: Path | None) -> tuple[Path, list[dict[
     if project is None and scene.is_file():
         scene = scene.resolve()
     try:
-        project_file = _project_file(project, scene)
+        project_file = resolve_authoring_project(project, scene)
     except (OSError, ValueError) as error:
         return scene.absolute(), [_fatal_diagnostic("project_error", scene.absolute(), error)], 2
 
@@ -130,7 +114,7 @@ def _run_validation(scene: Path, project: Path | None) -> tuple[Path, list[dict[
         return scene, [_fatal_diagnostic("invalid_scene", scene, error)], 1
 
     try:
-        with open_authoring_project(project_file) as catalog:
+        with without_implicit_asset_metadata_writes(), open_authoring_project(project_file) as catalog:
             diagnostics = _validate_scene_data(scene_data, scene, catalog.resource_manager)
     except Exception as error:
         return scene, [_fatal_diagnostic("project_error", scene, error)], 2
@@ -148,11 +132,7 @@ def _main() -> int:
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     args = parser.parse_args()
 
-    # Reserve the original stdout for JSON. Modules and importers can also
-    # write to stdout through native code while the project loads.
-    sys.stdout.flush()
-    with os.fdopen(os.dup(sys.stdout.fileno()), "w", encoding="utf-8") as output:
-        os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
+    with reserve_json_output() as output:
         scene, diagnostics, exit_code = _run_validation(args.scene, args.project)
         print(json.dumps({"ok": exit_code == 0, "file": str(scene), "diagnostics": diagnostics}), file=output)
     return exit_code

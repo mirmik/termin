@@ -99,6 +99,12 @@ termin editor .
 освещением, плоскостью и кубом. Существующие project-owned файлы она не
 перезаписывает.
 
+Для сборки сцены из кода начните с `termin inspect` в каталоге проекта.
+Команда `termin inspect --assets mesh` покажет доступные меши,
+а `termin inspect --component MeshRenderer` — поля и зависимости компонента.
+В [плагине для агентов](plugins/termin/README.md) есть генератор сцены с
+префабами, проверкой и двумя ракурсами для просмотра.
+
 ## Документация
 
 - [GitHub Pages](https://mirmik.github.io/termin/) — собранный пользовательский

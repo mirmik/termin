@@ -6,6 +6,8 @@ import argparse
 import sys
 from pathlib import Path
 
+from termin.player.authoring_cli import resolve_authoring_project
+
 from . import _VIEWS, PreviewCamera, PreviewFrame, ScenePreviewError, list_debug_geometry, render_frames, show_preview
 
 
@@ -26,14 +28,6 @@ def _debug_setting(value: str) -> tuple[str, bool]:
     return stable_id, state != "off"
 
 
-def _find_project(scene: Path) -> Path:
-    directory = scene.parent if scene.is_absolute() else Path.cwd()
-    for candidate in (directory, *directory.parents):
-        if any(path.is_file() for path in candidate.glob("*.terminproj")):
-            return candidate
-    raise ValueError("could not find a Termin project. Pass the project path with --project")
-
-
 def _camera(args) -> PreviewCamera | str:
     lens = {
         "up": args.up,
@@ -48,7 +42,7 @@ def _camera(args) -> PreviewCamera | str:
     if args.eye is None:
         if any(value is not None for value in lens.values()):
             raise ValueError("camera options require --eye and --target")
-        return args.view or "perspective"
+        return args.view[0] if args.view else "perspective"
     if args.view:
         raise ValueError("choose a preset with --view or an explicit pose with --eye and --target")
     return PreviewCamera(args.eye, args.target, **{name: value for name, value in lens.items() if value is not None})
@@ -60,10 +54,13 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     output = parser.add_mutually_exclusive_group(required=True)
     output.add_argument("-o", "--output", type=Path, help="Destination .png file")
+    output.add_argument("--output-dir", type=Path,
+                        help="Render presets in one session (default: perspective.png and top.png)")
     output.add_argument("--window", action="store_true", help="Show the preview in a native window")
     output.add_argument("--list-debug", action="store_true", help="List registered debug geometry layers")
     parser.add_argument("--size", type=_size, default=(1280, 720), metavar="WIDTHxHEIGHT")
-    parser.add_argument("--view", choices=_VIEWS, help="Automatically frame the scene (default: perspective)")
+    parser.add_argument("--view", choices=_VIEWS, action="append",
+                        help="Automatically frame the scene (repeatable with --output-dir)")
     parser.add_argument("--eye", type=float, nargs=3, metavar=("X", "Y", "Z"), help="World camera position")
     parser.add_argument("--target", type=float, nargs=3, metavar=("X", "Y", "Z"), help="World point to look at")
     parser.add_argument("--up", type=float, nargs=3, metavar=("X", "Y", "Z"), help="World up (default: 0 0 1)")
@@ -80,12 +77,23 @@ def main(argv: list[str] | None = None) -> int:
         scene = args.scene.expanduser()
         if args.project is None and scene.is_file():
             scene = scene.resolve()
-        project = args.project or _find_project(scene)
+        project = args.project or resolve_authoring_project(None, scene)
+        if args.view and len(args.view) > 1 and not args.output_dir:
+            raise ValueError("multiple --view presets require --output-dir")
         if args.list_debug:
             for layer in list_debug_geometry(project, scene):
                 print(f"{layer.stable_id}\t{layer.display_name}")
         elif args.window:
             show_preview(project, scene, camera=_camera(args), size=args.size, debug_geometry=dict(args.debug))
+        elif args.output_dir:
+            if not isinstance(_camera(args), str):
+                raise ValueError("--output-dir takes --view presets; use -o for an explicit pose")
+            frames = [
+                PreviewFrame(args.output_dir / f"{view}.png", view, args.size, dict(args.debug))
+                for view in args.view or ("perspective", "top")
+            ]
+            for path in render_frames(project, scene, frames):
+                print(path)
         else:
             frame = PreviewFrame(args.output, _camera(args), args.size, dict(args.debug))
             print(render_frames(project, scene, [frame])[0])

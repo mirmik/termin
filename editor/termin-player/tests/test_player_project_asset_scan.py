@@ -3,7 +3,7 @@ from pathlib import Path
 import struct
 import uuid
 
-from termin_assets import PreLoadResult
+from termin_assets import AssetRegistration, PreLoadResult
 
 from termin.player import project_runtime_support
 from termin.player import project_settings
@@ -13,8 +13,9 @@ class RecordingResourceManager:
     def __init__(self) -> None:
         self.results: list[PreLoadResult] = []
 
-    def register_file(self, result: PreLoadResult) -> None:
+    def register_file(self, result: PreLoadResult) -> AssetRegistration:
         self.results.append(result)
+        return AssetRegistration(result.resource_type, "test-uuid", Path(result.path).stem)
 
 
 class RecordingPreloader:
@@ -110,6 +111,18 @@ def test_source_asset_scan_does_not_allow_malformed_settings_to_ignore_project_r
 
     assert project_runtime_support.scan_project_assets(project, log_prefix="[Test]") == 1
     assert preloader.paths == [str(keep)]
+
+
+def test_source_scan_excludes_rejected_files_from_loaded_count(monkeypatch, tmp_path):
+    mesh = tmp_path / "Bare.obj"
+    mesh.write_text("", encoding="utf-8")
+    manager = project_runtime_support.DefaultResourceManager()
+    monkeypatch.setattr(project_runtime_support.DefaultResourceManager, "instance", staticmethod(lambda: manager))
+    issues = []
+    assert project_runtime_support.scan_project_assets(tmp_path, log_prefix="[Test]", asset_issues=issues) == 0
+    issue, = issues
+    assert (issue.type_id, issue.path, issue.code) == ("mesh", str(mesh), "missing_asset_uuid")
+    assert not mesh.with_suffix(".obj.meta").exists()
 
 
 def test_headless_asset_scan_skips_render_resources_and_keeps_gameplay_assets(

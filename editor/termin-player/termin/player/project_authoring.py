@@ -9,7 +9,7 @@ from pathlib import Path
 from threading import Lock
 from typing import TYPE_CHECKING
 
-from termin.player.project_runtime_support import open_source_project_resources
+from termin.player.project_runtime_support import SourceAssetIssue, open_source_project_resources
 from termin.player.project_settings import PROJECT_RENDER_PHASE_CAPACITY, load_project_runtime_settings
 
 if TYPE_CHECKING:
@@ -30,6 +30,7 @@ class AuthoringProject:
     settings: ProjectRuntimeSettings
     scene_manager: SceneManager
     resource_manager: DefaultResourceManager
+    asset_issues: tuple[SourceAssetIssue, ...] = ()
 
     @property
     def project_root(self) -> Path:
@@ -69,12 +70,13 @@ def open_authoring_project(project_file: str | Path) -> Iterator[AuthoringProjec
             configure_project_render_phases(settings.render_phase_names)
             scene_manager = SceneManager()
             scene_manager.configure_entity_classification(settings.layer_names, settings.flag_names)
+            asset_issues: list[SourceAssetIssue] = []
             resource_manager = cleanup.enter_context(open_source_project_resources(
-                project_file.parent, log_prefix=_LOG_PREFIX, scene_manager=scene_manager,
+                project_file.parent, log_prefix=_LOG_PREFIX, scene_manager=scene_manager, asset_issues=asset_issues,
             ))
             cleanup.callback(scene_manager.close_all_scenes)
         except Exception as error:
             log.error(f"{_LOG_PREFIX} Failed to open {project_file}: {error}")
             raise
 
-        yield AuthoringProject(project_file, settings, scene_manager, resource_manager)
+        yield AuthoringProject(project_file, settings, scene_manager, resource_manager, tuple(asset_issues))

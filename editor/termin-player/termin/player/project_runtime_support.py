@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from collections.abc import Iterator, Set
 from contextlib import ExitStack, contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -30,6 +31,28 @@ _RENDER_RESOURCE_TYPE_IDS = frozenset(
 
 class ProjectRuntimeSupportError(RuntimeError):
     """A project-backed runtime could not establish its strict runtime contract."""
+
+
+@dataclass(frozen=True)
+class SourceAssetIssue:
+    """A source file that could not be added to the runtime catalog."""
+
+    type_id: str
+    path: str
+    code: str
+    message: str
+
+    @classmethod
+    def rejected(cls, result: PreLoadResult) -> SourceAssetIssue:
+        from termin_assets import AssetIdentityPolicy
+
+        if result.uuid:
+            message = f"Could not register UUID {result.uuid!r}. See the asset log for details."
+            return cls(result.resource_type, result.path, "registration_failed", message)
+        message = "Asset has no persistent UUID."
+        if result.identity_policy is AssetIdentityPolicy.GENERATE_SIDECAR:
+            message += f" Check {Path(result.path).name}.meta before using this asset."
+        return cls(result.resource_type, result.path, "missing_asset_uuid", message)
 
 
 def register_project_runtime_resources(*, include_render_resources: bool) -> None:
@@ -152,6 +175,7 @@ def open_source_project_resources(
     log_prefix: str,
     scene_manager,
     preferred_assets: tuple[PreLoadResult, ...] = (),
+    asset_issues: list[SourceAssetIssue] | None = None,
 ) -> Iterator[DefaultResourceManager]:
     """Load source-project modules and assets, giving explicit files UUID precedence."""
     from termin.stdlib import stdlib_root
@@ -176,9 +200,13 @@ def open_source_project_resources(
             if registration is None:
                 raise ProjectRuntimeSupportError(f"could not register preferred source asset: {result.path}")
             preferred_keys.add((registration.type_id, registration.uuid))
-        scan_project_assets(project_root, log_prefix=log_prefix, excluded_asset_keys=preferred_keys)
+        roots = [project_root]
         if not (project_root / "stdlib").is_dir():
-            scan_project_assets(stdlib_root(), log_prefix=log_prefix, excluded_asset_keys=preferred_keys)
+            roots.append(stdlib_root())
+        for root in roots:
+            scan_project_assets(
+                root, log_prefix=log_prefix, excluded_asset_keys=preferred_keys, asset_issues=asset_issues,
+            )
         yield resource_manager
 
 
@@ -198,19 +226,8 @@ def create_asset_import_plugin_map():
     return build_import_plugin_extension_map(registry)
 
 
-def scan_project_assets(
-    project_path: str | Path,
-    *,
-    log_prefix: str,
-    include_render_resources: bool = True,
-    excluded_asset_keys: Set[tuple[str, str]] = frozenset(),
-) -> int:
-    """Scan project directory for source assets and register them."""
-    from termin.base import log
-
-    project_path = Path(project_path)
-    rm = DefaultResourceManager.instance()
-    ext_map = create_asset_import_plugin_map()
+def iter_project_files(project_path: Path) -> Iterator[str]:
+    """Walk source files using the player's project exclusions."""
     ignored_roots = _project_asset_ignored_roots(project_path)
 
     def is_service_ignored(path: str) -> bool:
@@ -220,8 +237,6 @@ def scan_project_assets(
             for ignored_root in ignored_roots
         )
 
-    pending = []
-    skipped_render_count = 0
     for root, dirs, files in os.walk(project_path):
         dirs[:] = [
             dirname for dirname in dirs
@@ -232,18 +247,33 @@ def scan_project_assets(
             if filename.startswith("."):
                 continue
             path = os.path.join(root, filename)
-            if is_service_ignored(path):
+            if not is_service_ignored(path):
+                yield path
+
+
+def scan_project_assets(
+    project_path: str | Path,
+    *,
+    log_prefix: str,
+    include_render_resources: bool = True,
+    excluded_asset_keys: Set[tuple[str, str]] = frozenset(),
+    asset_issues: list[SourceAssetIssue] | None = None,
+) -> int:
+    """Scan project directory for source assets and register them."""
+    from termin.base import log
+
+    rm = DefaultResourceManager.instance()
+    ext_map = create_asset_import_plugin_map()
+    pending = []
+    skipped_render_count = 0
+    for path in iter_project_files(Path(project_path)):
+        ext = os.path.splitext(path)[1].lower()
+        if ext in ext_map:
+            preloader = ext_map[ext]
+            if not include_render_resources and preloader.type_id in _RENDER_RESOURCE_TYPE_IDS:
+                skipped_render_count += 1
                 continue
-            ext = os.path.splitext(filename)[1].lower()
-            if ext in ext_map:
-                preloader = ext_map[ext]
-                if (
-                    not include_render_resources
-                    and preloader.type_id in _RENDER_RESOURCE_TYPE_IDS
-                ):
-                    skipped_render_count += 1
-                    continue
-                pending.append((preloader.priority, path, preloader))
+            pending.append((preloader.priority, path, preloader))
 
     pending.sort(key=lambda item: (item[0], item[1]))
 
@@ -256,10 +286,14 @@ def scan_project_assets(
             if result.uuid and (result.resource_type, result.uuid) in excluded_asset_keys:
                 continue
             log.info(f"{log_prefix} Loading {result.resource_type}: {os.path.basename(path)}")
-            rm.register_file(result)
-            loaded_count += 1
+            if rm.register_file(result) is not None:
+                loaded_count += 1
+            elif asset_issues is not None:
+                asset_issues.append(SourceAssetIssue.rejected(result))
         except Exception as e:
             log.error(f"{log_prefix} Failed to load {path}: {e}")
+            if asset_issues is not None:
+                asset_issues.append(SourceAssetIssue(preloader.type_id, path, "asset_import_failed", str(e)))
 
     if skipped_render_count:
         log.info(

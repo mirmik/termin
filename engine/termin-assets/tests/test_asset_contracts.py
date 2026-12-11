@@ -675,6 +675,7 @@ def test_external_runtime_plugin_can_reload_without_generic_asset_registry() -> 
     record = manager.external_assets.get_by_uuid("external", "external-uuid")
     assert record is not None
     assert record.path == "/tmp/probe.external"
+    assert list(manager.iter_asset_records()) == [record]
 
 
 def test_spec_file_helpers_use_meta_only_and_leave_unrelated_spec_files(tmp_path) -> None:

@@ -16,6 +16,7 @@ termin profile PROFILE [--project path/to/project]
 termin build PROFILE [--project path/to/project] [--dry-run]
 termin run PROFILE [--project path/to/project] [run options]
 termin play [SCENE] [--project path/to/project] [play options]
+termin inspect [SCENE|PREFAB] [--project path/to/project] [inspection options]
 termin validate SCENE [--project path/to/project]
 termin preview SCENE [--project path/to/project] [preview options]
 termin show MODEL.glb [--width PX] [--height PX] [--title TEXT] [--backend NAME]
@@ -466,6 +467,44 @@ termin play Scenes/scene2.scene
 termin play --headless --frames 1 --no-assets --no-modules
 ```
 
+## Inspect a Project, Scene or Prefab
+
+Run `termin inspect` in a project directory or specify a directory or descriptor
+with `--project`. The overview lists scene paths, asset counts, registered
+component count and named layers, flags and render phases. Catalog commands
+load the selected project's modules and query registered assets by identity.
+Use these commands with trusted projects.
+
+```bash
+termin inspect
+termin inspect --assets mesh
+termin inspect --assets --search stone --limit 10
+termin inspect --components --search light
+termin inspect --component MeshRenderer --component LightComponent
+termin inspect --component LightComponent --search shadow
+termin inspect Scenes/Main.scene --search CameraComponent --details
+termin inspect /tmp/trial/Span.prefab --search Deck
+```
+
+The report on stdout is JSON. Diagnostics go to stderr. Add `--verbose` for
+SDK startup logs. Search matches substrings without regard to case. Lists
+include `matched` before applying `--limit`. For `--component` both options
+apply to each type's fields. The schema includes dependencies, inherited
+paths, kinds, editor ranges and choices. Use the exact UUID from `--assets`
+when multiple assets share a name.
+
+The overview and `--assets` also report `diagnostics` for rejected source files.
+The query can succeed with a partial catalog. Check `diagnostic_count` before
+assuming a missing asset does not exist. For example, `missing_asset_uuid`
+on a new OBJ points to its expected `.obj.meta` file. Inspection does not assign
+asset UUIDs. Preserve existing UUIDs when recovering metadata.
+
+File inspection works independently of project modules. It reads a saved
+graph and lists entity paths, UUIDs, local transforms and component types.
+Search by path, UUID or component type. Add `--details` to see serialized
+components. For scenes, follow `viewports[].render_target.name` to the
+matching render target and its `camera_uuid`.
+
 ## Source Scene Validation
 
 `termin validate` reads a source `.scene` and checks registered component types
@@ -480,7 +519,8 @@ termin validate /tmp/Generated.scene --project /path/to/Game.terminproj
 
 The command writes one JSON report to stdout with `ok`, `file` and
 `diagnostics`. Findings identify the source file, entity path, entity UUID
-and component type. A resource finding also includes `field`, `resource_type`
+and component type. Unknown component types include `suggestions` for similar
+registered names. A resource finding also includes `field`, `resource_type`
 and `target_uuid`. Startup logs go to stderr. Exit code 0 means the check
 passed, 1 means the scene has findings, and 2 means the command could not
 open the project or received invalid arguments.
@@ -492,6 +532,8 @@ sRGB PNG without a display. Run it from a project directory or pass `--project`.
 
 ```bash
 termin preview Scenes/Main.scene --window --view perspective --debug physics.colliders
+termin preview Scenes/Main.scene --output-dir /tmp/views
+termin preview Scenes/Main.scene --output-dir /tmp/views --view front --view side
 termin preview Scenes/Main.scene --view top --size 960x540 -o /tmp/main-top.png
 termin preview Scenes/Main.scene --eye 4 -7 4 --target 0 0 0 \
   --debug physics.colliders -o /tmp/main-colliders.png
@@ -499,6 +541,12 @@ termin preview Scenes/Main.scene --list-debug
 termin preview /tmp/scene-trial/Main.scene --project /path/Game.terminproj \
   --view top --debug navigation.navmesh -o /tmp/trial.png
 ```
+
+`--output-dir` captures several preset views in one scene load, printing one
+absolute PNG path per line. The default pair is `perspective.png` and `top.png`.
+Repeat `--view` to select presets. Size and debug layers apply to all frames.
+Use `-o` for an explicit pose. Preview uses a separate camera. Check the scene's
+own camera and display routing in Play.
 
 Pass an absolute path for a scene outside the project. Preview uses the
 selected project's settings, modules, and assets. For an external scene,

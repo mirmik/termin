@@ -82,6 +82,30 @@ def test_preview_window_command_passes_view_settings_without_a_png(monkeypatch, 
     assert capsys.readouterr().out == ""
 
 
+def test_preview_batch_uses_one_load_and_checks_output_mode(monkeypatch, tmp_path, capsys):
+    run_preview = Mock(return_value={})
+    monkeypatch.setattr("termin.scene_preview._run_preview", run_preview)
+    project = tmp_path / "Demo.terminproj"
+    project.write_text("{}", encoding="utf-8")
+    scene = tmp_path / "Scenes" / "Demo.scene"
+    output = tmp_path / "views"
+    for views, options in [
+        (["perspective", "top"], []),
+        (["front", "side"], ["--view", "front", "--view", "side"]),
+    ]:
+        assert preview_main([str(scene), "--output-dir", str(output), "--debug", "physics.colliders", *options]) == 0
+        run_preview.assert_called_once()
+        descriptor, source, frames = run_preview.call_args.args
+        assert (descriptor, source) == (project, scene)
+        assert [f["camera"] for f in frames] == views
+        assert all(f["debug_geometry"] == {"physics.colliders": True} for f in frames)
+        assert capsys.readouterr().out.splitlines() == [str(output / f"{view}.png") for view in views]
+        run_preview.reset_mock()
+    assert preview_main([str(scene), "-o", "one.png", "--view", "top", "--view", "side"]) == 1
+    assert "--output-dir" in capsys.readouterr().err
+    run_preview.assert_not_called()
+
+
 def test_preview_window_presents_cached_frame_and_redraws_after_resize():
     window = Mock()
     window.should_close.side_effect = [False, False, False, False, True]

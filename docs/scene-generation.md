@@ -5,6 +5,116 @@
 создаёт сцену в режиме `INACTIVE`. В ней можно собрать уровень, сделать
 raycast и сохранить как всю сцену, так и отдельную ветвь иерархии.
 
+## Быстрый старт
+
+Из корня репозитория с собранным SDK можно одной командой получить сцену,
+префаб, проверку и два PNG. Путь вывода должен указывать на новый или пустой
+каталог. Для работы без графического устройства добавь `--no-preview`.
+
+```bash
+python3 plugins/termin/scripts/termin_agent.py example /tmp/termin-bridge \
+  --project test-projects/kinematic-point-tracking
+sdk/bin/termin inspect /tmp/termin-bridge/Bridge.scene --search Deck
+sdk/bin/termin inspect /tmp/termin-bridge/Span.prefab
+```
+
+[Генератор моста](https://github.com/mirmik/termin/blob/master/plugins/termin/skills/termin-scene-authoring/scripts/generate_bridge.py)
+собирает пролёт в отдельном графе в памяти. Три экземпляра префаба получают
+собственные ключи размещения. В сцене есть коллайдеры, солнце и камера для Play.
+Кадры лежат в `views/perspective.png` и `views/top.png`.
+Команда `python3 plugins/termin/scripts/termin_agent.py doctor --project <путь>`
+покажет абсолютные пути к SDK, генератору и справочникам.
+
+Дальше команды приведены для каталога проекта с `sdk/bin` в `PATH`.
+Для другого рабочего каталога укажи `--project /path/to/Game.terminproj`.
+
+| Что нужно узнать | Команда |
+|---|---|
+| Сцены, число ресурсов по типам, имена слоёв, флагов и фаз | `termin inspect` |
+| Типы компонентов проекта и движка | `termin inspect --components --search light` |
+| Зависимости, поля, диапазоны и допустимые значения | `termin inspect --component MeshRenderer --component LightComponent` |
+| Только поля для настройки теней | `termin inspect --component LightComponent --search shadow` |
+| Имена, UUID и пути к ресурсам | `termin inspect --assets material` или `termin inspect --assets --search stone` |
+| Иерархия, локальные трансформации и связь камеры с целью рендера | `termin inspect Scenes/Main.scene` |
+| Сохранённые поля компонента на конкретных объектах | `termin inspect Scenes/Main.scene --search ColliderComponent --details --limit 3` |
+
+В `stdout` приходит один JSON, в `stderr` — диагностика. Поиск по подстроке
+не зависит от регистра. `matched` показывает число совпадений до `--limit`.
+Файлы `.scene` и `.prefab` читаются без запуска кода проекта. Запросы к каталогу
+загружают проектные модули, поэтому запускай их в доверенном проекте.
+
+Если файл есть на диске, а ресурса в списке нет, проверь `diagnostics`
+в обзоре проекта или в `--assets`. К примеру, `missing_asset_uuid` для
+`Tower.obj` укажет на `Tower.obj.meta`. Для уже существующей модели восстанови
+её прежний UUID, чтобы сохранить ссылки. Для **новой** модели можно один раз
+создать метаданные до открытия проекта в генераторе.
+
+```python
+from termin_assets import ensure_uuid_in_spec
+
+if ensure_uuid_in_spec("Models/Tower.obj") is None:
+    raise RuntimeError("Не удалось подготовить Models/Tower.obj.meta")
+```
+
+`inspect` сам не присваивает UUID файлам. В Python сведения о сбоях импорта
+доступны в `project.asset_issues`.
+
+## Новая сцена за один скрипт
+
+Сохрани пример как `generate.py`. Выбери для своей сцены один постоянный UUID.
+При повторной генерации сохраняй ключи сущностей, даже если меняются имена,
+порядок создания и позиции. Тогда UUID сущностей и идентификаторы компонентов
+останутся прежними.
+
+```python
+import sys
+from termin.player import open_authoring_project
+from termin.player.scene_builder import SceneBuilder
+
+with open_authoring_project(sys.argv[1]) as project:
+    b = SceneBuilder(project, "Scenes/Demo.scene", scene_uuid="368f61b0-22ce-4b9d-ada1-55302db758ba")
+    deck = b.mesh("deck", name="Deck", position=(0, 0, 0.1), scale=(4, 2, 0.2), color=(0.2, 0.5, 0.6))
+    b.component(deck, "ColliderComponent", collider_type="Box", box_size=[1, 1, 1])
+    b.mesh("marker", "Sphere", position=(0, 0, 0.7), color=(1, 0.4, 0.1))
+    b.sun()
+    b.camera("Camera", eye=(4, -6, 4), target=(0, 0, 0.4))
+    print(b.save())
+```
+
+```bash
+termin_python generate.py Game.terminproj
+termin validate Scenes/Demo.scene
+termin preview Scenes/Demo.scene --output-dir /tmp/demo-views
+termin play Scenes/Demo.scene
+```
+
+- `SceneBuilder` создаёт пустой граф. `save()` защищает существующий файл.
+  `save(overwrite=True)` заменяет его целиком. Для правок существующей сцены
+  используй [загрузку через SceneManager](#загрузка-сцены-и-размещение-префаба).
+  Пробную сцену можно сохранить по абсолютному пути за пределами проекта.
+- `b.entity("group")` создаёт узел. Координаты `position`, поворот `rotation`
+  типа `Quat` и `scale` задаются относительно `parent`. Ось X направлена
+  вправо, Y вперёд, Z вверх. В файле порядок компонент кватерниона — x, y, z, w.
+- `b.mesh(key, mesh="Cube", material="NormalizedPBR")` принимает UUID или
+  точное уникальное имя. `color` задаёт цвет sRGB в диапазоне от 0 до 1
+  только этому экземпляру. Через `b.asset("mesh", selector)` можно получить
+  сам ресурс. Единичный куб и его единичный коллайдер наследуют масштаб узла.
+- У `Sphere` диаметр 1, `Plane` занимает квадрат 1×1 в XY.
+  У `Cylinder` высота и диаметр равны 1, **ось идёт вдоль локальной Y**.
+  Для вертикальной стойки передай `scale=(диаметр, высота, диаметр)` и
+  `rotation=Quat.from_axis_angle(Vec3(1, 0, 0), pi / 2)`.
+  Импортируй `Quat` и `Vec3` из `termin.geombase`, `pi` из `math`.
+- `b.component` проверяет зависимости и значения через `set_field_checked`.
+  При ошибке записи он убирает только что добавленный компонент.
+  Для нескольких компонентов одного типа и дополнительных камер доступны
+  исходная сущность, `b.scene` и `scene_render_mount`.
+- Для префаба создай `source = SceneBuilder(project, scene_uuid=prefab_uuid)`
+  без пути. Собери ветвь в `source`, сохрани `PrefabPersistence().save(root, path, uuid=prefab_uuid)`
+  и размещай её экземпляры с разными `placement_key` в `b.scene`. Так исходный
+  объект останется вне уровня. Сохранение префаба заменяет файл по указанному пути.
+
+## Базовые API
+
 | Что можно создать | Средства Termin |
 |---|---|
 | Уровень целиком | `SceneManager.save_scene(key, path)` записывает граф в `.scene`, `load_scene(key, path)` загружает его. |
@@ -28,6 +138,7 @@ from pathlib import Path
 
 from termin.engine import SceneKey, SceneRole
 from termin.kinematic import ArticulationComponent
+from termin.mesh.components import MeshComponent
 from termin.player import open_authoring_project
 from termin.render_components import MeshRenderer
 from termin.scene import ComponentRegistry
@@ -47,8 +158,10 @@ with open_authoring_project(project_file) as project:
     tracking = tracking_type()
     tracking.target = scene.create_entity("Target")
     arm.add_component(tracking)
+    arm.add_component(MeshComponent())
     arm.add_component(MeshRenderer(material=material.declare_runtime_material()))
     path = project.project_root / key.identity
+    path.parent.mkdir(parents=True, exist_ok=True)
     if not manager.save_scene(key, str(path)):
         raise OSError(f"Не удалось сохранить {path}")
 ```
@@ -70,22 +183,22 @@ JSON-отчёт укажет неизвестные компоненты и не
 
 ## Один граф, два файла
 
-Скрипт `generate_bridge.py` строит секцию моста из встроенного меша `Cube`.
+Следующий низкоуровневый пример `generate_section.py` строит одну секцию моста из встроенного меша `Cube`.
 Из одного графа получаются `Scenes/Bridge.scene` и `Prefabs/Section.prefab`.
 Аргумент команды — каталог проекта.
 
 ```bash
-sdk/bin/termin_python /path/to/project/tools/generate_bridge.py /path/to/project
+sdk/bin/termin_python /path/to/project/tools/generate_section.py /path/to/project
 ```
 
 Когда генератор состоит из нескольких модулей, передай их каталог опцией
 `--termin-site` перед именем скрипта. Тогда, например, `from geometry import deck`
-в файле `tools/generate_bridge.py` найдёт соседний `tools/geometry.py` при
+в файле `tools/generate_section.py` найдёт соседний `tools/geometry.py` при
 запуске из любого рабочего каталога.
 
 ```bash
 sdk/bin/termin_python --termin-site /path/to/project/tools \
-  /path/to/project/tools/generate_bridge.py /path/to/project
+  /path/to/project/tools/generate_section.py /path/to/project
 ```
 
 ```python
@@ -224,6 +337,8 @@ finally:
 
 ```bash
 termin preview Scenes/Bridge.scene --window --view perspective --debug physics.colliders
+termin preview Scenes/Bridge.scene --output-dir /tmp/bridge-views
+termin preview Scenes/Bridge.scene --output-dir /tmp/bridge-views --view front --view side
 termin preview Scenes/Bridge.scene --view top --size 960x540 -o /tmp/bridge-top.png
 termin preview Scenes/Bridge.scene --eye 4 -7 4 --target 0.7 0 0.45 \
   --debug physics.colliders -o /tmp/bridge-colliders.png
@@ -232,7 +347,11 @@ termin preview /tmp/scene-trial/Bridge.scene --project /path/Game.terminproj \
   --view top --debug navigation.navmesh -o /tmp/bridge-trial.png
 ```
 
-В режиме PNG команда выводит в `stdout` путь к файлу. В режиме `--list-debug`
+С `--output-dir` одна загрузка сцены даёт несколько PNG, по умолчанию
+`perspective.png` и `top.png`. Повтори `--view` для нужных ракурсов.
+Preview использует собственную камеру. Для проверки игровой камеры запусти Play.
+
+В режиме PNG команда выводит в `stdout` по одному пути на строку. В режиме `--list-debug`
 она выводит идентификатор и название каждого слоя через табуляцию. Диагностика
 идёт в `stderr`.
 

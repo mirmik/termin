@@ -118,10 +118,61 @@ def test_installed_sdk_component_import_in_fresh_process(tmp_path, import_statem
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_scene_builder_guards_invalid_edits_and_preserves_existing_files(tmp_path):
+    (tmp_path / "Demo.terminproj").write_text("{}", encoding="utf-8")
+    generator = """
+from pathlib import Path
+from unittest import TestCase
+
+from termin.player import open_authoring_project
+from termin.player.scene_builder import SceneBuilder
+
+check = TestCase()
+with open_authoring_project("Demo.terminproj") as project:
+    b = SceneBuilder(project, "Scenes/Demo.scene", scene_uuid="demo")
+    root = b.entity("group", position=(4, 0, 0))
+    with check.assertRaisesRegex(ValueError, "duplicate"):
+        b.entity("group")
+    with check.assertRaisesRegex(ValueError, "MeshComponent"):
+        b.component(root, "MeshRenderer")
+    with check.assertRaisesRegex(ValueError, "missing_field"):
+        b.component(root, "LightComponent", intensity=2, missing_field=True)
+    assert not root.has_component_type("LightComponent")
+    with check.assertRaisesRegex(ValueError, "termin inspect --assets mesh"):
+        b.mesh("box", mesh="UnknownMesh")
+    cube = b.asset("mesh", "Cube")
+    b.mesh("box", cube.uuid, parent=root, position=(1, 0, 0), color=(0.2, 0.6, 1))
+    b.mesh("plain")
+    with check.assertRaisesRegex(ValueError, "parallel"):
+        b.camera("cam", eye=(0, 0, 1), target=(0, 0, 0))
+    b.camera("cam", eye=(5, -4, 2), target=(0, 0, 0))
+    path = b.save()
+    assert path == Path.cwd() / "Scenes/Demo.scene"
+    original = path.read_bytes()
+    b.sun()
+    with check.assertRaises(FileExistsError):
+        b.save()
+    assert path.read_bytes() == original
+    b.save(overwrite=True)
+"""
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", generator], cwd=tmp_path,
+        capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    graph = json.loads((tmp_path / "Scenes" / "Demo.scene").read_text(encoding="utf-8"))["scene"]
+    roots = {e["name"]: e for e in graph["entities"]}
+    assert set(roots) == {"group", "plain", "cam", "Sun"}
+    box, = roots["group"]["children"]
+    assert box["pose"]["position"] == [1, 0, 0]
+    assert box["components"][1]["data"]["_override_material"]
+    assert not roots["plain"]["components"][1]["data"]["_override_material"]
+
+
 def test_authoring_project_round_trips_scene_using_installed_sdk(tmp_path):
     project = tmp_path / "source project"
     shutil.copytree(
-        _PROJECT, project, ignore=shutil.ignore_patterns(".venv", "__pycache__"),
+        _PROJECT, project, ignore=shutil.ignore_patterns(".venv", ".termin", "__pycache__", "stdlib"),
     )
     settings_path = project / "project_settings" / "project.json"
     settings = json.loads(settings_path.read_text(encoding="utf-8"))

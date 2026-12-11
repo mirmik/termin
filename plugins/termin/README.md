@@ -17,7 +17,27 @@ Open a fresh Codex session in the Termin project. The installed skills resolve t
 python /path/to/termin/plugins/termin/scripts/termin_agent.py doctor
 ```
 
-The launcher finds the nearest directory with a single `.terminproj` and looks for the engine in its ancestors or a sibling checkout named `termin`. For other layouts, pass `--project` and `--engine-root` before or after the action. With `editor`, place launcher options before the broker command. `TERMIN_AGENT_ENGINE` supplies an engine default for the launcher. Run `task build` in the engine checkout if the SDK is missing.
+The launcher finds the nearest directory with a single `.terminproj` and looks for the engine in its ancestors or a sibling checkout named `termin`. It also recognizes the launcher's own checkout and an engine with `sdk/bin/termin` on PATH. For other layouts, pass `--project` and `--engine-root` before or after the action. With `editor`, place launcher options before the broker command. `TERMIN_AGENT_ENGINE` supplies an engine default for the launcher. Run `task build` in the engine checkout if the SDK is missing.
+
+## Build and check a first scene
+
+From a game project, run the launcher against a new or empty trial directory.
+The [bridge example](skills/termin-scene-authoring/scripts/generate_bridge.py)
+creates a prefab and three instances, validates the level and renders two PNGs
+in `views/`. Add `--no-preview` on a machine without a rendering device.
+
+```sh
+python3 /path/to/termin/plugins/termin/scripts/termin_agent.py example /tmp/termin-bridge
+termin inspect /tmp/termin-bridge/Bridge.scene --search Deck
+termin inspect --component LightComponent --search shadow
+termin inspect --assets material
+```
+
+Use the absolute paths from `doctor` if SDK tools are outside PATH. Its
+`scene_guide`, `scene_example` and `editor_guide` point to the full reference,
+the generator and the editor protocol. The
+[scene skill](skills/termin-scene-authoring/SKILL.md) includes a short script
+for a new level and instructions for editing existing scenes.
 
 ## Connect the editor
 

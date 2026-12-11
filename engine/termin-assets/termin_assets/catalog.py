@@ -59,8 +59,10 @@ class AssetCatalog:
         records = self._records_by_type.get(type_id, {})
         return sorted(record.name for record in records.values())
 
-    def iter_records(self, type_id: str) -> tuple[AssetRecord, ...]:
+    def iter_records(self, type_id: str | None = None) -> tuple[AssetRecord, ...]:
         """Enumerate external assets in stable UUID insertion order."""
+        if type_id is None:
+            return tuple(record for records in self._records_by_type.values() for record in records.values())
         return tuple(self._records_by_type.get(type_id, {}).values())
 
     def get_by_name(self, type_id: str, name: str) -> AssetRecord | None:

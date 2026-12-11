@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Find a Termin project and use the broker from its engine checkout."""
+"""Locate a Termin SDK, generate an example, or connect to a project editor."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import codecs
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
@@ -19,6 +20,8 @@ from typing import NoReturn
 
 SERVER_NAME = "termin_agent_editor"
 EXE_SUFFIX = ".exe" if os.name == "nt" else ""
+PLUGIN = Path(__file__).resolve().parents[1]
+BRIDGE = PLUGIN / "skills" / "termin-scene-authoring" / "scripts" / "generate_bridge.py"
 
 
 def project_file(selector: Path) -> Path:
@@ -34,18 +37,27 @@ def project_file(selector: Path) -> Path:
             return projects[0]
         if projects:
             raise ValueError(f"Multiple .terminproj files in {directory}; select a project directory with one descriptor.")
-    raise ValueError(f"No .terminproj found from {selector}; pass --project.")
+    raise ValueError(f"No .terminproj found from {selector}; pass --project or run 'termin init' in a new project.")
 
 
 def find_engine(project_root: Path, override: Path | None) -> Path:
     if override is not None:
         candidates = [override.expanduser().resolve(strict=True)]
     else:
-        candidates = dict.fromkeys(
+        candidates = list(dict.fromkeys(
             candidate
             for directory in (project_root, *project_root.parents)
             for candidate in (directory, directory / "termin")
-        )
+        ))
+        # A launcher used from a checkout can serve projects elsewhere.
+        # A cached installation can find an SDK exposed by 'task sdk:path'.
+        if PLUGIN.parent.name == "plugins":
+            candidates.append(PLUGIN.parent.parent)
+        termin = shutil.which("termin" + EXE_SUFFIX)
+        if termin:
+            binary = Path(termin).resolve()
+            if binary.parent.name == "bin" and binary.parent.parent.name == "sdk":
+                candidates.append(binary.parents[2])
     for candidate in candidates:
         if not (candidate / "scripts" / "termin-editor-mcp").is_file():
             continue
@@ -56,6 +68,24 @@ def find_engine(project_root: Path, override: Path | None) -> Path:
             raise ValueError(f"SDK is incomplete at {bin_dir}: missing {', '.join(missing)}. Run task build in {candidate}.")
         return candidate.resolve()
     raise ValueError("Termin checkout not found; pass --engine-root or set TERMIN_AGENT_ENGINE.")
+
+
+def run_example(descriptor: Path, bin_dir: Path, output: Path, preview: bool) -> int:
+    python = str(bin_dir / ("termin_python" + EXE_SUFFIX))
+    termin = str(bin_dir / ("termin" + EXE_SUFFIX))
+    project = ["--project", str(descriptor)]
+    scene = output / "Bridge.scene"
+    commands = [
+        [python, "-I", str(BRIDGE), *project, str(output)],
+        [termin, "validate", str(scene), *project],
+    ]
+    if preview:
+        commands.append([termin, "preview", str(scene), *project, "--output-dir", str(output / "views")])
+    for command in commands:
+        code = subprocess.call(command)
+        if code:
+            return code
+    return 0
 
 
 def _read_config(path: Path) -> bytes | None:
@@ -228,6 +258,9 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, parents=[common])
     actions = parser.add_subparsers(dest="action", required=True)
     actions.add_parser("doctor", parents=[common], help="Print the resolved project, SDK executables and broker.")
+    example = actions.add_parser("example", parents=[common], help="Generate, validate and preview a bridge and prefab.")
+    example.add_argument("output", type=Path, help="New or empty trial directory")
+    example.add_argument("--no-preview", action="store_true", help="Generate and validate without a render device")
     actions.add_parser("setup-mcp", parents=[common], help="Register the bound broker in the project's Codex and Qwen configs.")
     editor = actions.add_parser("editor", parents=[common], help="Call the broker with strict project selection.")
     editor.add_argument("--session", type=Path, help="Use an explicit editor session file.")
@@ -251,6 +284,8 @@ def main() -> int:
         helper = engine / "scripts" / "termin-editor-mcp"
         command = [str(python), str(helper), "--project", str(project), "--strict-project"]
 
+        if args.action == "example":
+            return run_example(descriptor, bin_dir, args.output.expanduser().resolve(), not args.no_preview)
         if args.action == "editor":
             if not args.arguments or args.arguments[0].startswith("-"):
                 raise ValueError("Pass a broker command after editor, for example editor editor-state.")
@@ -275,6 +310,9 @@ def main() -> int:
             "termin": str(bin_dir / ("termin" + EXE_SUFFIX)),
             "termin_python": str(python),
             "termin_editor": str(bin_dir / ("termin_editor" + EXE_SUFFIX)),
+            "scene_guide": str(engine / "docs" / "scene-generation.md"),
+            "scene_example": str(BRIDGE),
+            "editor_guide": str(engine / "editor" / "termin-app" / "docs" / "editor-mcp.md"),
             "mcp_command": [*command, "serve"],
         }, ensure_ascii=False, indent=2))
         return 0

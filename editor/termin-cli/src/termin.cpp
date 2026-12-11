@@ -44,6 +44,7 @@ namespace {
                   << "  build <profile>        Run termin_builder build <profile>.\n"
                   << "  run <profile>          Run packaged build output for a profile.\n"
                   << "  play [scene]           Run project scene without building.\n"
+                  << "  inspect [file]         Explore project assets, component fields and scene or prefab graphs as JSON.\n"
                   << "  validate <scene>       Check source scene components and resources.\n"
                   << "  preview <scene>        View a source scene in a window or export a PNG.\n"
                   << "  show <model.glb>       Show a GLB model in an orbit-camera window.\n"
@@ -185,9 +186,14 @@ namespace {
             dispatch.args.emplace_back("play");
             std::vector<std::string> rest = tail_args(argc, argv, 2);
             dispatch.args.insert(dispatch.args.end(), rest.begin(), rest.end());
-        } else if (command == "validate" || command == "preview") {
+        } else if (command == "inspect" || command == "validate" || command == "preview") {
             dispatch.executable = "termin_python";
-            const char* module = command == "validate" ? "termin.player.scene_validation" : "termin.scene_preview";
+            const char* module = "termin.scene_preview";
+            if (command == "inspect") {
+                module = "termin.player.scene_inspection";
+            } else if (command == "validate") {
+                module = "termin.player.scene_validation";
+            }
             dispatch.args = {"-I", "-m", module};
             const auto rest = tail_args(argc, argv, 2);
             dispatch.args.insert(dispatch.args.end(), rest.begin(), rest.end());

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
@@ -11,7 +11,7 @@ from termin.base import log
 
 from termin_assets.asset import Asset
 from termin_assets.asset_store import AssetStore
-from termin_assets.catalog import AssetCatalog
+from termin_assets.catalog import AssetCatalog, AssetRecord
 from termin_assets.default_plugins import register_default_asset_plugins
 from termin_assets.embedded_asset import EmbeddedAssetSpec
 from termin_assets.plugin import AssetContext, AssetRuntimeUnregisterPlugin, AssetTypeRegistry
@@ -146,6 +146,13 @@ class AssetRuntimeManager:
             log.error(f"[AssetRuntimeManager] Runtime asset registry is not registered: {type_id}")
             return ()
         return registry.iter_assets()
+
+    def iter_asset_records(self) -> Iterator[AssetRecord]:
+        """List runtime and external asset identities without loading their payloads."""
+        for type_id, registry in self._runtime_asset_registries.items():
+            for asset in registry.iter_assets():
+                yield AssetRecord(type_id, asset.name, str(asset.source_path or ""), asset.uuid)
+        yield from self.external_assets.iter_records()
 
     def find_runtime_asset_name(self, type_id: str, data) -> str | None:
         """Find a registered runtime asset name by plugin type id and data value."""

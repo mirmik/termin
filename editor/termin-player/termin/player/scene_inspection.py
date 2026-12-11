@@ -1,0 +1,237 @@
+"""Query saved graphs or the live project catalog with `termin inspect`."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter
+from difflib import get_close_matches
+import json
+from pathlib import Path
+import sys
+
+from termin.base import log
+from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
+from termin.player.project_authoring import AuthoringProject, open_authoring_project
+from termin.player.project_runtime_support import iter_project_files
+from termin.scene import ComponentRegistry
+from termin.scene.scene_file import read_scene_data
+from termin_assets.data_asset import without_implicit_asset_metadata_writes
+
+
+def _matches(query: str, *values: str | None) -> bool:
+    return not query or any(query in value.casefold() for value in values if value)
+
+
+def _selection(key: str, rows: list, limit: int | None) -> dict:
+    return {key: rows[:limit], "matched": len(rows)}
+
+
+def _overview(project: AuthoringProject) -> dict:
+    root = project.project_root
+    settings = project.settings
+
+    def indexed(names):
+        return {index: name for index, name in enumerate(names) if name}
+
+    return {
+        "scenes": sorted(
+            Path(path).relative_to(root).as_posix()
+            for path in iter_project_files(root) if path.lower().endswith(".scene")
+        ),
+        "asset_counts": dict(sorted(Counter(
+            record.type_id for record in project.resource_manager.iter_asset_records()
+        ).items())),
+        "component_count": len(ComponentRegistry.instance().list_all()),
+        "layers": indexed(settings.layer_names),
+        "flags": indexed(settings.flag_names),
+        "render_phases": indexed(settings.render_phase_names),
+    }
+
+
+def _source_path(project: AuthoringProject, source: str) -> str | None:
+    if not source:
+        return None
+    path = Path(source)
+    if path.is_relative_to(project.project_root):
+        path = path.relative_to(project.project_root)
+    return path.as_posix()
+
+
+def _assets(project: AuthoringProject, kind: str, query: str, limit: int | None) -> dict:
+    rows = []
+    for record in project.resource_manager.iter_asset_records():
+        if kind and record.type_id != kind:
+            continue
+        source = _source_path(project, record.path)
+        if _matches(query, record.name, record.type_id, record.uuid, source):
+            rows.append({"type": record.type_id, "name": record.name, "uuid": record.uuid, "path": source})
+    rows.sort(key=lambda row: (row["type"], row["name"], row["uuid"]))
+    return _selection("assets", rows, limit)
+
+
+def _component(name: str, query: str, limit: int | None) -> dict:
+    from termin.inspect import InspectRegistry
+
+    registry = ComponentRegistry.instance()
+    if not registry.has(name):
+        alternatives = get_close_matches(name, registry.list_all())
+        hint = f" Did you mean {', '.join(alternatives)}?" if alternatives else " Try --components."
+        raise ValueError(f"Unknown component {name!r}.{hint}")
+
+    # The registry walks base classes first. Python components may redeclare
+    # inherited paths, and an author can only address one field by that path.
+    by_path = {field.path: field for field in InspectRegistry.instance().all_fields(name)}
+    fields = []
+    for field in by_path.values():
+        if not _matches(query, field.path, field.label, field.kind):
+            continue
+        row = {
+            "path": field.path, "kind": field.kind, "label": field.label,
+            "declared_by": field.type_name, "serializable": field.is_serializable,
+            "inspectable": field.is_inspectable,
+        }
+        if field.choices:
+            row["choices"] = [{"value": choice.value, "label": choice.label} for choice in field.choices]
+        if field.kind in ("int", "float", "double", "vec2", "vec3", "vec4"):
+            row.update(min=field.min, max=field.max, step=field.step)
+        fields.append(row)
+    return {
+        **registry.get_info(name), "requires": registry.requirements_of(name),
+        **_selection("fields", fields, limit),
+    }
+
+
+def _catalog(project: AuthoringProject, args: argparse.Namespace) -> dict:
+    if args.component:
+        return {"components": [_component(name, args.search, args.limit) for name in args.component]}
+    if args.components:
+        registry = ComponentRegistry.instance()
+        rows = [
+            name for name in sorted(registry.list_all())
+            if _matches(args.search, name, registry.category_of(name), registry.display_name_of(name))
+        ]
+        return _selection("components", rows, args.limit)
+    if args.assets is None:
+        report = _overview(project)
+    else:
+        report = _assets(project, args.assets, args.search, args.limit)
+    diagnostics = []
+    for issue in project.asset_issues:
+        path = _source_path(project, issue.path)
+        if args.assets and issue.type_id != args.assets:
+            continue
+        if _matches(args.search, path, issue.type_id):
+            diagnostics.append({"code": issue.code, "type": issue.type_id, "path": path, "message": issue.message})
+    return {**report, "diagnostics": diagnostics[:args.limit], "diagnostic_count": len(diagnostics)}
+
+
+def _graph(path: Path, args: argparse.Namespace) -> dict:
+    if path.suffix.lower() == ".prefab":
+        from termin.prefab.persistence import load_document
+
+        document = load_document(path)
+        roots = [document.data["root"]]
+        result = {"uuid": document.uuid}
+    elif path.suffix.lower() == ".scene":
+        data = read_scene_data(path)
+        roots = data.get("entities", [])
+        extensions = data.get("extensions", {})
+        if not isinstance(extensions, dict) or not isinstance(extensions.get("render_mount", {}), dict):
+            raise ValueError(f"{path}: extensions and render_mount must be objects")
+        mount = extensions.get("render_mount", {})
+        result = {
+            "uuid": data.get("uuid", ""),
+            "viewports": mount.get("viewport_configs", []),
+            "render_targets": mount.get("render_target_configs", []),
+        }
+    else:
+        raise ValueError(f"expected a .scene or .prefab file: {path}")
+
+    rows = []
+
+    def walk(entities, parent: str = "") -> None:
+        if not isinstance(entities, list):
+            raise ValueError(f"{path}: expected an array of entities under {parent!r}")
+        for index, entity in enumerate(entities):
+            if not isinstance(entity, dict):
+                raise ValueError(f"{path}: invalid entity at {parent}[{index}]")
+            uuid = entity.get("uuid", "")
+            name = entity.get("name") or uuid or f"[{index}]"
+            if not isinstance(name, str) or not isinstance(uuid, str):
+                raise ValueError(f"{path}: expected string name and UUID at {parent}[{index}]")
+            label = f"{parent}/{name}" if parent else name
+            components = entity.get("components", [])
+            if not isinstance(components, list) or not all(
+                isinstance(item, dict) and isinstance(item.get("type"), str) for item in components
+            ):
+                raise ValueError(f"{path}: invalid components on {label}")
+            types = [component["type"] for component in components]
+            if _matches(args.search, label, uuid, *types):
+                row = {"path": label, "uuid": uuid, "components": components if args.details else types}
+                for key in ("pose", "scale", "layer", "flags", "enabled", "visible"):
+                    if key in entity:
+                        row[key] = entity[key]
+                rows.append(row)
+            walk(entity.get("children", []), label)
+
+    walk(roots)
+    return {"file": str(path), **result, **_selection("entities", rows, args.limit)}
+
+
+def _inspect(args: argparse.Namespace) -> dict:
+    if args.file is not None:
+        path = args.file.expanduser()
+        if not path.is_absolute() and (args.project is not None or not path.is_file()):
+            path = resolve_authoring_project(args.project).parent / path
+        return _graph(path.resolve(), args)
+    with without_implicit_asset_metadata_writes(), open_authoring_project(resolve_authoring_project(args.project)) as project:
+        return {"project": str(project.project_file), **_catalog(project, args)}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(
+        prog="termin inspect",
+        description="Print JSON. With no selector, list scenes, asset counts and named layers, flags and phases. "
+                    "Catalog queries load project modules. Reading a scene or prefab does not.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Examples
+  termin inspect --assets mesh --search cube
+  termin inspect --components --search light
+  termin inspect --component LightComponent --search shadow
+  termin inspect Scenes/Main.scene --search CameraComponent --details --limit 2
+  termin inspect Prefabs/Span.prefab""",
+    )
+    parser.add_argument("--project", type=Path, help=".terminproj file or directory (default: discover)")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("file", nargs="?", type=Path, help="Saved .scene or .prefab with local transforms")
+    mode.add_argument("--components", action="store_true", help="List registered component types")
+    mode.add_argument("--component", action="append", metavar="TYPE", help="Show requirements and fields (repeatable)")
+    mode.add_argument("--assets", nargs="?", const="", metavar="TYPE", help="List assets, optionally by type, e.g. mesh")
+    parser.add_argument("--search", default="", help="Case-insensitive substring in a graph, list or component fields")
+    parser.add_argument("--limit", type=int, help="Maximum rows to return, matched counts all matches")
+    parser.add_argument("--details", action="store_true", help="Include saved component data in graph rows")
+    parser.add_argument("--verbose", action="store_true", help="Include SDK startup logs on stderr")
+    args = parser.parse_args()
+    args.search = args.search.casefold()
+    if args.details and args.file is None:
+        parser.error("--details requires a .scene or .prefab")
+    if args.limit is not None and args.limit < 1:
+        parser.error("--limit must be positive")
+    if (args.search or args.limit) and not (args.file or args.component or args.components or args.assets is not None):
+        parser.error("--search and --limit require a file, --component, --components or --assets")
+
+    with reserve_json_output() as output:
+        if not args.verbose:
+            log.set_level(log.WARN)
+        try:
+            report = {"ok": True, **_inspect(args)}
+            print(json.dumps(report, ensure_ascii=False, allow_nan=False), file=output)
+        except Exception as error:
+            print(f"termin inspect: {error}", file=sys.stderr)
+            print(json.dumps({"ok": False, "error": str(error)}, ensure_ascii=False), file=output)
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

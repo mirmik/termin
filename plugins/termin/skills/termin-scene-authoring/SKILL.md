@@ -1,13 +1,62 @@
 ---
 name: termin-scene-authoring
-description: Create or edit Termin scenes and prefabs with bundled SDK Python, plan prefab placements, validate scene resources, or render a headless preview. Use in Termin game projects and engine test projects.
+description: Build or edit Termin levels and prefabs, discover project assets and component fields, place objects, validate scenes and render headless previews. Use for .terminproj, .scene, .prefab and Termin scene generation tasks.
 ---
 
-# Author Termin scenes and prefabs
+# Build a Termin scene
 
-1. Read the target project's instructions. Resolve `../../scripts/termin_agent.py` relative to this skill's directory, then run `python <resolved-launcher> doctor` from the target project. It reports the `.terminproj`, SDK and checkout. Pass `--project <path>` before `doctor` when working outside that project. Use the reported `termin_python` and `termin` paths for the rest of the workflow.
-2. Read the relevant section of `docs/scene-generation.md` in the reported engine checkout. For project assets and components, use `open_authoring_project(project_file)` in a dedicated SDK Python process. Use `SceneManager.load_scene` and `save_scene` for the graph. Use `PrefabPersistence.load` and `save` for prefab definitions, and `PrefabAsset.instantiate` for placements. Keep stable scene and placement IDs when rebuilding generated content.
-3. Keep trial outputs in a separate directory and preserve hand-authored changes. For recipe-managed placements in an open editor, use `termin.scene_recipe plan` against an explicit session for this project. Inspect conflicts before `sync`. The sync is one Undo operation. Save the editor scene when the intended change is ready.
-4. Validate the output with `termin validate <scene> --project <project.terminproj>`. Read the JSON diagnostics and resolve component or resource errors. For visual verification, run `termin preview <scene> --project <project.terminproj> --view perspective -o <preview.png>`. Choose `--view top` for layout or `--debug physics.colliders` to check collision geometry. Use an absolute scene path when previewing a trial outside the project.
+## Orient yourself
 
-Run [generate_section.py](scripts/generate_section.py) with SDK Python and an empty output directory for a small example that writes a scene and a prefab. Validate and preview the generated scene against the selected project. For changes that require Play or inspection of the live renderer, use the Termin Editor skill.
+Read project instructions. Resolve `../../scripts/termin_agent.py` from **this skill directory**. Run `python3 <launcher> doctor` in the project or add `--project <path>`. The JSON gives absolute paths to the project file, SDK tools, example and guides. Use `--engine-root <checkout>` if discovery fails. For a new project, run `<checkout>/sdk/bin/termin init` in its new directory first.
+
+Below, `termin` and `termin_python` mean the executables from doctor. Run from the project or pass `--project <file.terminproj>` to CLI scene commands. Project catalog queries load its modules. File inspection alone does not.
+
+| Need | Command |
+| --- | --- |
+| Scene paths, asset counts, named layers, flags and render phases | `termin inspect` |
+| Saved hierarchy, local transforms, camera and viewport links | `termin inspect Scenes/Main.scene` |
+| One branch or component, with serialized values | `termin inspect Scenes/Main.scene --search Deck --details --limit 5` |
+| Prefab contents | `termin inspect Prefabs/Span.prefab` |
+| Exact asset names, UUIDs and paths | `termin inspect --assets material` or `termin inspect --assets --search stone` |
+| Registered types, including project modules | `termin inspect --components --search light` |
+| Required components, field paths, kinds, ranges and choices | `termin inspect --component MeshRenderer --component LightComponent` |
+| A few relevant fields | `termin inspect --component LightComponent --search shadow --limit 3` |
+
+Read JSON from stdout, keep stderr for diagnostics. Use UUIDs for ambiguous names. Search is case-insensitive. `matched` counts all matches before `--limit`.
+
+If a file is missing from the catalog, check `diagnostics` in the overview or asset query. Restore lost metadata for existing assets to preserve references. For a **new** OBJ with `missing_asset_uuid`, call `from termin_assets import ensure_uuid_in_spec` and check that `ensure_uuid_in_spec("Models/Tower.obj")` succeeds before opening the project. This writes the sidecar. Inspection alone never assigns UUIDs.
+
+## Choose how to author
+
+- **New scene** — use the short generator below or adapt [generate_bridge.py](scripts/generate_bridge.py). To run the complete example with validation and two PNGs, use `python3 <launcher> example <empty-trial-dir> --project <file.terminproj>`. Pick an external trial directory to keep the project clean. Add `--no-preview` if rendering is unavailable. For a minimal graph without project resources see [generate_section.py](scripts/generate_section.py).
+- **Existing work** — inspect first. Use `project.scene_manager.load_scene(key, path)` and `save_scene(key, output)` with a `SceneKey(identity, SceneRole.AUTHORING)`. Save a trial copy for review. A new builder starts from an empty graph. For unsaved editor work, use the Termin Editor skill and undo-aware `scene_edit`.
+- **Prefabs** — build the prototype in `source = SceneBuilder(project, scene_uuid=prefab_uuid)` without an output path to keep it out of the level. Save its root with `PrefabPersistence().save(root, path, uuid=prefab_uuid)`. Use `PrefabAsset.from_file(path).instantiate(scene=b.scene, placement_key="west", position=(-3, 0, 0))`. Keep the scene UUID, prefab UUID and placement keys stable. Prefab save replaces an existing file.
+- **Mixed manual and generated placements** — use `termin_python -m termin.scene_recipe plan <recipe.json> --session <file> --project <project>` before `sync` in an open editor. Resolve conflicts first. Sync is one Undo operation, Save is separate.
+
+Run a generator in its own SDK process with `termin_python generate.py <file.terminproj>`. Insert `--termin-site <script-dir>` before the script for local imports.
+
+```python
+import sys
+from termin.player import open_authoring_project
+from termin.player.scene_builder import SceneBuilder
+
+with open_authoring_project(sys.argv[1]) as project:
+    b = SceneBuilder(project, "Scenes/Demo.scene", scene_uuid="368f61b0-22ce-4b9d-ada1-55302db758ba")
+    deck = b.mesh("deck", name="Deck", position=(0, 0, 0.1), scale=(4, 2, 0.2), color=(0.2, 0.5, 0.6))
+    b.component(deck, "ColliderComponent", collider_type="Box", box_size=[1, 1, 1])
+    b.mesh("marker", "Sphere", position=(0, 0, 0.7), color=(1, 0.4, 0.1))
+    b.sun()
+    b.camera("Camera", eye=(4, -6, 4), target=(0, 0, 0.4))
+    print(b.save())
+```
+
+- Pick a fresh UUID **once** for a new scene. Entity keys are unique across the graph and independent of display names. Keep the keys when changing positions or reordering. Use `b.entity("group")` and `parent=group` for local transforms. +X right, +Y forward, +Z up. Use `Quat` for rotation, serialized as x,y,z,w. Colors above are sRGB floats in [0,1].
+- `b.mesh` accepts a mesh and `material=` by name or UUID. Use `b.asset("material", selector)` for the runtime asset. `b.component` returns a checked component reference. Add required components first. For specialized APIs use the native entity and `b.scene` directly.
+- The unit Cube and its unit Box collider both inherit scale. Sphere has diameter 1. Plane is 1×1 in XY. **Cylinder runs along local Y**, with diameter and height 1. For a vertical cylinder import `pi` from `math` and `Quat, Vec3` from `termin.geombase`. Pass `rotation=Quat.from_axis_angle(Vec3(1, 0, 0), pi / 2), scale=(diameter, height, diameter)` to `b.mesh`.
+- `save()` protects existing files. Use `overwrite=True` only for intentional replacements. Use an absolute external path to keep trials outside the project. See the `scene_guide` from doctor for custom assets, prefab editing, raycasts, procedural geometry, NavMesh and editor captures.
+
+## Verify the result
+
+1. Run `termin validate <scene>`. Resolve unknown types, duplicate IDs and missing mesh/material references. Check `termin inspect <scene> --search CameraComponent` for camera-to-target wiring when Play is needed.
+2. Run `termin preview <scene> --output-dir <trial-dir>/views` and inspect perspective.png and top.png. Repeat `--view front --view side` to choose other angles. For collision geometry use `termin preview <scene> --view top --debug physics.colliders -o <trial-dir>/collision.png`.
+3. Preview uses its own camera. For runtime camera framing, input or scripts, verify Play in the correct project and scene with the Termin Editor skill.

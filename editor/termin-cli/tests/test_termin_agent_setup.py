@@ -34,6 +34,53 @@ def write_config(path, content):
     path.write_bytes(content)
 
 
+def test_agent_example_from_unrelated_project_produces_stable_linked_spans(project, monkeypatch):
+    monkeypatch.delenv("TERMIN_AGENT_ENGINE", raising=False)
+
+    def launch(*args):
+        return subprocess.run(
+            [PYTHON, LAUNCHER, *args], cwd=project, text=True, capture_output=True, timeout=60,
+        )
+
+    doctor = launch("doctor")
+    assert doctor.returncode == 0, doctor.stderr
+    paths = json.loads(doctor.stdout)
+    assert Path(paths["engine_root"]) == ROOT
+    for key in ("scene_guide", "scene_example", "editor_guide"):
+        assert Path(paths[key]).is_file()
+
+    def inspect(path, *args):
+        result = subprocess.run(
+            [paths["termin"], "inspect", path, *args], cwd=project,
+            text=True, capture_output=True, timeout=30, check=True,
+        )
+        return json.loads(result.stdout)
+
+    trial = project / "trial output"
+    result = launch("example", trial, "--no-preview")
+    assert result.returncode == 0, result.stderr
+    assert json.loads(result.stdout.splitlines()[-1])["ok"]
+    scene = trial / "Bridge.scene"
+    source = inspect(trial / "Span.prefab", "--search", "Deck")
+    assert source["entities"][0]["path"] == "Span/Deck"
+    graph = inspect(scene, "--details")
+    nodes = {e["path"]: e for e in graph["entities"]}
+    assert graph["render_targets"][0]["camera_uuid"] == nodes["Camera"]["uuid"]
+    assert graph["viewports"][0]["render_target"]["name"] == graph["render_targets"][0]["name"]
+    for name in ("West", "Centre", "East"):
+        state, = nodes[name]["components"]
+        assert state["data"]["prefab_asset_uuid"] == source["uuid"]
+        assert "ColliderComponent" in {c["type"] for c in nodes[name + "/Deck"]["components"]}
+    assert "Span" not in nodes
+
+    original = scene.read_bytes()
+    assert launch("example", trial, "--no-preview").returncode != 0
+    assert scene.read_bytes() == original
+    other = project / "another"
+    assert launch("example", other, "--no-preview").returncode == 0
+    assert inspect(other / "Bridge.scene", "--details")["entities"] == graph["entities"]
+
+
 def test_setup_creates_matching_server_configs(project):
     result = setup_mcp(project)
     assert result.returncode == 0, result.stderr

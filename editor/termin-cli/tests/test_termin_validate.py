@@ -87,7 +87,7 @@ def test_installed_validate_reports_all_scene_findings_without_changing_source(t
     assert scene_path.read_bytes() == original
 
     deck["components"][0]["data"]["mesh"] = _mesh_ref("missing-mesh")
-    deck["components"].append({"type": "MissingComponent", "data": {}})
+    deck["components"].append({"type": "MeshRendrer", "data": {}})
     scene_path.write_text(json.dumps(document), encoding="utf-8")
     original = scene_path.read_bytes()
 
@@ -101,7 +101,8 @@ def test_installed_validate_reports_all_scene_findings_without_changing_source(t
     assert missing["resource_type"] == "mesh"
     assert missing["target_uuid"] == "missing-mesh"
     assert unknown["code"] == "unknown_component"
-    assert unknown["component_type"] == "MissingComponent"
+    assert unknown["component_type"] == "MeshRendrer"
+    assert "MeshRenderer" in unknown["suggestions"]
     for diagnostic in (missing, unknown):
         assert diagnostic["file"] == str(scene_path)
         assert diagnostic["entity_path"] == "Section/Deck"
@@ -112,7 +113,7 @@ def test_installed_validate_reports_all_scene_findings_without_changing_source(t
 def test_installed_validate_accepts_project_components_and_lazy_resources(tmp_path):
     project = tmp_path / "source project"
     shutil.copytree(
-        _SOURCE_PROJECT, project, ignore=shutil.ignore_patterns(".venv", "__pycache__"),
+        _SOURCE_PROJECT, project, ignore=shutil.ignore_patterns(".venv", ".termin", "__pycache__", "stdlib"),
     )
     module = project / "Scripts" / "point_tracking" / "__init__.py"
     with module.open("a", encoding="utf-8") as stream:
