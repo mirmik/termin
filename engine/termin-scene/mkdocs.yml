@@ -1,7 +1,9 @@
 site_name: termin-scene
 site_description: ECS scene-core library documentation
-repo_url: https://github.com/mirmik/termin-scene
-repo_name: mirmik/termin-scene
+site_url: https://mirmik.github.io/termin/termin-scene/
+repo_url: https://github.com/mirmik/termin
+repo_name: mirmik/termin
+edit_uri: edit/master/engine/termin-scene/docs/
 theme:
   name: material
   language: ru
@@ -20,6 +22,7 @@ nav:
   - Быстрый старт: getting-started.md
   - Философия и контекст: philosophy.md
   - Архитектура: architecture.md
+  - Иерархия и преобразования: transforms.md
   - Lifecycle: lifecycle.md
   - Handles и валидность: handles.md
   - Владение и память: ownership.md

@@ -1,7 +1,9 @@
 site_name: termin-collision
 site_description: Collision detection library documentation
-repo_url: https://github.com/mirmik/termin-collision
-repo_name: mirmik/termin-collision
+site_url: https://mirmik.github.io/termin/termin-collision/
+repo_url: https://github.com/mirmik/termin
+repo_name: mirmik/termin
+edit_uri: edit/master/physics/termin-collision/docs/
 theme:
   name: material
   language: ru

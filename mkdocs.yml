@@ -5,6 +5,8 @@ repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/docs/
 docs_dir: docs
+exclude_docs: |
+  /editorial/
 theme:
   name: material
   language: ru
@@ -70,6 +72,7 @@ nav:
       - Smoke-проверки: smoke-checks.md
       - Карта модулей: modules.md
       - Система документации: documentation-system.md
+      - Как писать о Termin: writing-guide.md
       - Linting: linting.md
       - Python linting: python-linting.md
       - C++ style: cpp-style.md
