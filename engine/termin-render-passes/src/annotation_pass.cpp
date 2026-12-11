@@ -5,19 +5,46 @@
 #include <tcbase/tc_log.hpp>
 #include <termin/render/execute_context.hpp>
 #include <termin_visual_scene/annotation_geometry3d.hpp>
+#include <tgfx2/font_atlas.hpp>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/render_context.hpp>
 
 namespace termin {
     namespace {
+        struct AnnotationLabel {
+            std::string text;
+            tgfx::Text3DRenderer::DrawOptions options;
+            std::vector<float> preceding_triangles;
+        };
+
         struct AnnotationBatch {
             ImmediateRenderer& renderer;
             Mat44 view_projection;
             float pixels_per_dip;
+            std::vector<AnnotationLabel> labels;
         };
 
         bool collect(const tc_visual_draw_submission3d* submission, void* user) {
             const auto& packet = submission->packet;
+            auto& batch = *static_cast<AnnotationBatch*>(user);
+            if (packet.protocol && std::strcmp(packet.protocol, TC_VISUAL_ANNOTATION_TEXT_PROTOCOL_3D) == 0) {
+                if (!packet.payload || packet.payload_size != sizeof(tc_visual_annotation_text_packet3d))
+                    return false;
+                const auto& label = *static_cast<const tc_visual_annotation_text_packet3d*>(packet.payload);
+                if (!label.text || !label.command.utf8_length)
+                    return false;
+                const auto options = visual::project_annotation_text(label.command,
+                                                                      submission->world_from_local,
+                                                                      batch.view_projection,
+                                                                      submission->view->viewport_width,
+                                                                      submission->view->viewport_height,
+                                                                      batch.pixels_per_dip);
+                if (options) {
+                    batch.labels.push_back({std::string(label.text, label.command.utf8_length), *options, {}});
+                    batch.renderer.tri_vertices.swap(batch.labels.back().preceding_triangles);
+                }
+                return true;
+            }
             if (!packet.protocol || std::strcmp(packet.protocol, TC_VISUAL_ANNOTATION_PROTOCOL_3D) != 0)
                 return true; // Other scene protocols belong to their own passes.
             if (!packet.payload || packet.payload_size != sizeof(tc_visual_annotation_packet3d))
@@ -25,7 +52,6 @@ namespace termin {
             const auto& annotations = *static_cast<const tc_visual_annotation_packet3d*>(packet.payload);
             if (annotations.count && !annotations.commands)
                 return false;
-            auto& batch = *static_cast<AnnotationBatch*>(user);
             visual::append_annotation_triangles(batch.renderer.tri_vertices,
                                                 annotations,
                                                 submission->world_from_local,
@@ -42,6 +68,7 @@ namespace termin {
           output_res(output) {
         pass_name_set("Annotations");
         link_to_type_registry("AnnotationPass");
+        text_.set_expansion_mode(tgfx::Text3DRenderer::ExpansionMode::ScreenAligned);
     }
 
     bool AnnotationPass::set_scene(uint32_t index, uint32_t generation, float pixels_per_dip) {
@@ -81,23 +108,58 @@ namespace termin {
                                     desc.width,
                                     desc.height,
                                     nullptr};
-        AnnotationBatch batch{renderer_, camera->projection * camera->view, pixels_per_dip_};
+        AnnotationBatch batch{renderer_, camera->projection * camera->view, pixels_per_dip_, {}};
         renderer_.begin();
         tc_visual_draw_sink3d sink{[](const tc_visual_view3d*, void*) { return true; },
                                    collect,
                                    [](void*) { return true; },
-                                   [](void* user) { static_cast<AnnotationBatch*>(user)->renderer.begin(); },
+                                   [](void* user) {
+                                       auto& batch = *static_cast<AnnotationBatch*>(user);
+                                       batch.renderer.begin();
+                                       batch.labels.clear();
+                                   },
                                    &batch};
         if (!tc_visual_scene3d_paint(scene_, &view, &sink)) {
             tc::Log::error("[AnnotationPass] failed to collect VisualScene3D annotations");
             return;
         }
-        if (renderer_.tri_vertices.empty())
+        if (renderer_.tri_vertices.empty() && batch.labels.empty())
             return;
-        ctx.ctx2->begin_pass(color->second, {}, nullptr, 1.0f, false);
+
+        if (font_) {
+            for (const auto& label : batch.labels)
+                font_->ensure_glyphs(label.text, label.options.size, ctx.ctx2);
+        } else if (!batch.labels.empty()) {
+            tc::Log::error("[AnnotationPass] a font atlas must be bound to render text annotations");
+        }
+        const FrameGraphColorAttachment attachment{
+            output_res.c_str(), tgfx::LoadOp::Load, tgfx::StoreOp::Store,
+        };
+        tgfx::RenderPassDesc pass;
+        if (!ctx.build_render_pass(std::span(&attachment, 1), nullptr, pass) || !ctx.ctx2->begin_pass(pass)) {
+            tc::Log::error("[AnnotationPass] could not begin the overlay pass");
+            return;
+        }
         ctx.ctx2->set_viewport(0, 0, desc.width, desc.height);
         ctx.ctx2->set_polygon_mode(tgfx::PolygonMode::Fill);
-        renderer_.flush(ctx.ctx2, Mat44::identity(), Mat44::identity(), false, true);
+        const auto identity = Mat44::identity();
+        if (font_ && !batch.labels.empty()) {
+            const auto clip_space = Mat44f::identity();
+            text_.begin(ctx.ctx2, clip_space.data, {}, {}, font_);
+            ctx.ctx2->set_depth_test(false);
+            ctx.ctx2->set_depth_write(false);
+            ctx.ctx2->set_blend(true);
+            ctx.ctx2->set_blend_func(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::OneMinusSrcAlpha);
+        }
+        for (auto& label : batch.labels) {
+            renderer_.tri_vertices.swap(label.preceding_triangles);
+            renderer_.flush(ctx.ctx2, identity, identity, false, true);
+            renderer_.tri_vertices.swap(label.preceding_triangles);
+            if (font_)
+                text_.draw(label.text, label.options);
+        }
+        text_.end();
+        renderer_.flush(ctx.ctx2, identity, identity, false, true);
         ctx.ctx2->end_pass();
     }
 

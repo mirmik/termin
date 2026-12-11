@@ -1148,4 +1148,10 @@ public:
     }
 }
 
+%extend termin::AnnotationPass {
+    void set_font_host(tcplot::GpuHost& host) {
+        $self->set_font(host.font());
+    }
+}
+
 %include "termin_document_host.i"

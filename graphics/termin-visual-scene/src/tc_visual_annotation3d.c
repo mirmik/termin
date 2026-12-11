@@ -10,20 +10,41 @@ typedef struct tc_annotation_item {
     tc_visual_item3d item;
     tc_visual_annotation3d* commands;
     size_t count;
+    tc_visual_annotation_text3d* labels;
+    size_t label_count;
+    char* utf8;
 } tc_annotation_item;
 
 static void destroy_annotation(tc_visual_item3d* base) {
     tc_annotation_item* item = base->body;
     free(item->commands);
+    free(item->labels);
+    free(item->utf8);
     free(item);
+}
+
+static bool submit_geometry(
+    const tc_annotation_item* item, size_t start, size_t end, tc_visual_item_paint_context3d* context) {
+    if (start == end)
+        return true;
+    const tc_visual_annotation_packet3d packet = {item->commands + start, end - start};
+    return tc_visual_item_paint_context3d_submit(context, TC_VISUAL_ANNOTATION_PROTOCOL_3D, &packet, sizeof(packet));
 }
 
 static bool paint_annotation(const tc_visual_item3d* base, tc_visual_item_paint_context3d* context) {
     const tc_annotation_item* item = base->body;
-    if (!item->count)
-        return true;
-    const tc_visual_annotation_packet3d packet = {item->commands, item->count};
-    return tc_visual_item_paint_context3d_submit(context, TC_VISUAL_ANNOTATION_PROTOCOL_3D, &packet, sizeof(packet));
+    size_t drawn_shapes = 0;
+    for (size_t i = 0; i < item->label_count; ++i) {
+        const tc_visual_annotation_text3d* label = &item->labels[i];
+        if (!submit_geometry(item, drawn_shapes, label->before_shape, context))
+            return false;
+        drawn_shapes = label->before_shape;
+        const tc_visual_annotation_text_packet3d packet = {*label, item->utf8 + label->utf8_offset};
+        if (!tc_visual_item_paint_context3d_submit(
+                context, TC_VISUAL_ANNOTATION_TEXT_PROTOCOL_3D, &packet, sizeof(packet)))
+            return false;
+    }
+    return submit_geometry(item, drawn_shapes, item->count, context);
 }
 
 static const tc_visual_item3d_vtable annotation_vtable = {
@@ -85,8 +106,21 @@ bool tc_visual_annotation_item3d_set(tc_visual_scene3d_handle scene,
                                      tc_visual_item3d_handle handle,
                                      const tc_visual_annotation3d* commands,
                                      size_t count) {
+    return tc_visual_annotation_item3d_set_with_text(scene, handle, commands, count, NULL, 0, NULL, 0);
+}
+
+bool tc_visual_annotation_item3d_set_with_text(tc_visual_scene3d_handle scene,
+                                                tc_visual_item3d_handle handle,
+                                                const tc_visual_annotation3d* commands,
+                                                size_t count,
+                                                const tc_visual_annotation_text3d* labels,
+                                                size_t label_count,
+                                                const char* utf8,
+                                                size_t utf8_size) {
     tc_visual_item3d* base = tc_visual_scene3d_resolve_item(scene, handle);
-    if (!base || base->vtable != &annotation_vtable || (!commands && count) || count > SIZE_MAX / sizeof(*commands)) {
+    if (!base || base->vtable != &annotation_vtable || (!commands && count) ||
+        (!labels && label_count) || (!utf8 && utf8_size) || count > SIZE_MAX / sizeof(*commands) ||
+        label_count > SIZE_MAX / sizeof(*labels)) {
         tc_log_error("Cannot replace annotation batch: invalid item or command array");
         return false;
     }
@@ -96,18 +130,46 @@ bool tc_visual_annotation_item3d_set(tc_visual_scene3d_handle scene,
             return false;
         }
     }
-    tc_visual_annotation3d* replacement = NULL;
-    if (count) {
-        replacement = malloc(count * sizeof(*replacement));
-        if (!replacement) {
-            tc_log_error("Cannot allocate annotation batch of %zu commands", count);
+    size_t previous = 0;
+    for (size_t i = 0; i < label_count; ++i) {
+        const tc_visual_annotation_text3d* label = &labels[i];
+        if (label->before_shape < previous || label->before_shape > count ||
+            label->utf8_offset > utf8_size || !label->utf8_length ||
+            label->utf8_length > utf8_size - label->utf8_offset ||
+            !positive_finite(label->font_size_dip) ||
+            !isfinite(label->anchor[0]) || !isfinite(label->anchor[1]) || !isfinite(label->anchor[2]) ||
+            !isfinite(label->offset_dip[0]) || !isfinite(label->offset_dip[1])) {
+            tc_log_error("Invalid visual annotation label at index %zu", i);
             return false;
         }
-        memcpy(replacement, commands, count * sizeof(*replacement));
+        previous = label->before_shape;
     }
+
+    tc_visual_annotation3d* geometry_copy = count ? malloc(count * sizeof(*commands)) : NULL;
+    tc_visual_annotation_text3d* label_copy = label_count ? malloc(label_count * sizeof(*labels)) : NULL;
+    char* text_copy = utf8_size ? malloc(utf8_size) : NULL;
+    if ((count && !geometry_copy) || (label_count && !label_copy) || (utf8_size && !text_copy)) {
+        tc_log_error("Cannot allocate annotation batch of %zu shapes and %zu labels", count, label_count);
+        free(geometry_copy);
+        free(label_copy);
+        free(text_copy);
+        return false;
+    }
+    if (count)
+        memcpy(geometry_copy, commands, count * sizeof(*commands));
+    if (label_count)
+        memcpy(label_copy, labels, label_count * sizeof(*labels));
+    if (utf8_size)
+        memcpy(text_copy, utf8, utf8_size);
+
     tc_annotation_item* item = base->body;
     free(item->commands);
-    item->commands = replacement;
+    free(item->labels);
+    free(item->utf8);
+    item->commands = geometry_copy;
     item->count = count;
+    item->labels = label_copy;
+    item->label_count = label_count;
+    item->utf8 = text_copy;
     return true;
 }

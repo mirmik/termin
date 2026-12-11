@@ -156,6 +156,26 @@ scan path. Rebind the display scale after DPI or render-resolution changes.
 The pass borrows the scene. Keep both alive while the pipeline uses them
 and destroy the pipeline before disposing the managed pass and scene.
 
+For a text label, add `VisualAnnotation3D.Text` next to the ring and
+bind the rendering host's font atlas with the three-argument overload of
+`Bind`. The two commands share the same camera and painter order.
+The offset moves the left baseline from the projected anchor in screen DIPs.
+Positive X points right and positive Y points down.
+
+```csharp
+annotations.SetCommandsWithText(new VisualAnnotationCommand3D[] {
+    VisualAnnotation3D.Ring(probeCenter, 0xC996FFFF, radiusDip: 5, widthDip: 2),
+    VisualAnnotation3D.Text(probeCenter, "P1", 0xFFFFFFFF, fontSizeDip: 12, offsetDip: new Vector2(8, -17))
+});
+annotations.Bind(annotationPass, framebufferPixelsPerDip, gpuHost);
+```
+
+In C, `tc_visual_annotation_item3d_set_with_text` atomically copies the
+geometry, label descriptors and UTF-8 bytes. The item interleaves geometry
+packets with `termin.visual.annotation.text.v1` packets. A deferred sink
+copies each packet's text bytes during submission. Keep the font host alive
+until text rendering finishes and update the density with `Bind` as before.
+
 The module is deliberately modeled after the native widget object model:
 
 - every implementation embeds one `tc_graphic_item` C base;

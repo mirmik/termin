@@ -7,12 +7,21 @@ namespace AvaloniaPositioner;
 
 internal sealed partial class PositionerScene : IDisposable
 {
+    private const float LabelSizeDip = 12;
+    private static readonly Vector2 LabelOffsetDip = new(8, -17);
+    private static readonly Vector3 SourceAnchor = new(1.55f, -1.25f, 0.6f);
+
     private Scene? _scene;
     private EngineCore? _engine;
     private RenderingManager? _renderer;
     private RenderEngine? _renderEngine;
     private RenderPipeline? _pipeline;
     private TransformGizmo? _gizmo;
+    private AnnotationPass? _annotationPass;
+    private VisualAnnotationScene? _annotations;
+    private float _annotationScale = 1;
+    private Vector2 _p1OffsetDip = LabelOffsetDip;
+    private (Vector3 P1, Vector3 Reference, Vector2 Offset)? _lastAnnotation;
     private OffscreenDisplay? _display;
     private TcViewportHandle _viewport = TcViewportHandle.Invalid;
     private TcRenderTargetHandle _target = TcRenderTargetHandle.Invalid;
@@ -69,7 +78,11 @@ internal sealed partial class PositionerScene : IDisposable
             using var colorPass = new PositionerColorPass { clear_depth = true };
             colorPass.AttachTo(_pipeline);
             _gizmo = new TransformGizmo(_pipeline, "color", "with_gizmo");
-            _pipeline.set_color_export("with_gizmo", ColorContent.DisplayLinear);
+            _annotationPass = new AnnotationPass("with_gizmo", "annotated");
+            _pipeline.add_pass(_annotationPass.tc_pass_ptr());
+            _annotations = new VisualAnnotationScene();
+            _annotations.Bind(_annotationPass, _annotationScale, host);
+            _pipeline.set_color_export("annotated", ColorContent.DisplayLinear);
 
             _display = new OffscreenDisplay(width, height, "Avalonia positioner");
             _viewport = TerminCore.ViewportNew("Positioner", _scene.Handle);
@@ -171,9 +184,35 @@ internal sealed partial class PositionerScene : IDisposable
 
     public void Resize(int width, int height) => _display!.Resize(width, height);
 
+    public void SetAnnotationScale(float pixelsPerDip)
+    {
+        if (_annotationScale == pixelsPerDip)
+            return;
+        _annotations!.Bind(_annotationPass!, pixelsPerDip);
+        _annotationScale = pixelsPerDip;
+    }
+
+    private void UpdateAnnotations()
+    {
+        Vector3 p1 = Vector3.Transform(new Vector3(0.42f, 0, 0), _roll.WorldMatrix);
+        Vector3 reference = _probe.WorldMatrix.Translation;
+        var update = (p1, reference, _p1OffsetDip);
+        if (_lastAnnotation == update)
+            return;
+        _annotations!.SetCommandsWithText(new VisualAnnotationCommand3D[]
+        {
+            VisualAnnotation3D.Ring(p1, 0xFF00FFFF, radiusDip: 5, widthDip: 2),
+            VisualAnnotation3D.Text(p1, "P1", 0x00FF00FF, LabelSizeDip, _p1OffsetDip),
+            VisualAnnotation3D.Text(reference, "REF", 0xFF0000FF, LabelSizeDip, LabelOffsetDip),
+            VisualAnnotation3D.Text(SourceAnchor, "Источник", 0xFFFFFFFF, LabelSizeDip, LabelOffsetDip),
+        });
+        _lastAnnotation = update;
+    }
+
     public void Render(IntPtr address, int rowBytes, nuint bufferBytes)
     {
         _scene!.Entities.UpdateTransforms();
+        UpdateAnnotations();
         _renderer!.render_display(_displayRef);
         _display!.ReadBgra(address, rowBytes, bufferBytes);
     }
@@ -371,6 +410,8 @@ internal sealed partial class PositionerScene : IDisposable
         _gizmo?.Dispose();
         _pipeline?.destroy();
         _pipeline?.Dispose();
+        _annotationPass?.Dispose();
+        _annotations?.Dispose();
         _scene?.Dispose();
         _cameraComponent?.Dispose();
         _renderer?.set_render_engine(null);

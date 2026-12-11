@@ -67,6 +67,25 @@ static bool end_batch(void* data) {
     return true;
 }
 
+static bool collect_mixed_annotations(const tc_visual_draw_submission3d* submission, void* data) {
+    size_t index = (*(size_t*)data)++;
+    if (index == 1) {
+        assert(strcmp(submission->packet.protocol, TC_VISUAL_ANNOTATION_TEXT_PROTOCOL_3D) == 0);
+        assert(submission->packet.payload_size == sizeof(tc_visual_annotation_text_packet3d));
+        const tc_visual_annotation_text_packet3d* label = submission->packet.payload;
+        assert(label->command.font_size_dip == 12);
+        assert(label->command.offset_dip[0] == 8 && label->command.offset_dip[1] == -17);
+        assert(label->command.utf8_length == 3 && memcmp(label->text, "P\xd0\xaf", 3) == 0);
+    } else {
+        assert(index == 0 || index == 2);
+        assert(strcmp(submission->packet.protocol, TC_VISUAL_ANNOTATION_PROTOCOL_3D) == 0);
+        const tc_visual_annotation_packet3d* batch = submission->packet.payload;
+        assert(batch->count == 1);
+        assert(batch->commands[0].kind == (index == 0 ? TC_VISUAL_ANNOTATION_ARROW : TC_VISUAL_ANNOTATION_RING));
+    }
+    return true;
+}
+
 static void abort_batch(void* data) {
     (void)data;
     assert(0 && "annotation batch aborted");
@@ -87,6 +106,19 @@ static void test_annotations(void) {
     tc_visual_view3d view = {.viewport_width = 32, .viewport_height = 32};
     tc_visual_draw_sink3d sink = {begin_batch, collect_annotations, end_batch, abort_batch, &count};
     assert(tc_visual_scene3d_paint(scene, &view, &sink) && count == 2);
+
+    commands[1].radius_dip = 6;
+    char text[] = "P\xd0\xaf";
+    tc_visual_annotation_text3d label = {
+        .font_size_dip = 12, .offset_dip = {8, -17}, .before_shape = 1, .utf8_length = sizeof(text) - 1,
+    };
+    assert(tc_visual_annotation_item3d_set_with_text(scene, item, commands, 2, &label, 1, text, sizeof(text) - 1));
+    memset(text, 0, sizeof(text));
+    label.utf8_offset = 100;
+    assert(!tc_visual_annotation_item3d_set_with_text(scene, item, commands, 2, &label, 1, text, sizeof(text) - 1));
+    sink.submit = collect_mixed_annotations;
+    assert(tc_visual_scene3d_paint(scene, &view, &sink) && count == 3);
+
     assert(tc_visual_annotation_item3d_set(scene, item, NULL, 0));
     assert(tc_visual_scene3d_paint(scene, &view, &sink) && count == 0);
     tc_visual_scene3d_destroy(scene);

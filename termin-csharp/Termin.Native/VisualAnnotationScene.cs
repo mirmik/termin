@@ -1,6 +1,8 @@
 using System;
+using System.Buffers;
 using System.Numerics;
 using System.Runtime.InteropServices;
+using System.Text;
 
 namespace Termin.Native;
 
@@ -9,20 +11,22 @@ namespace Termin.Native;
 public readonly struct VisualAnnotation3D
 {
     private readonly uint _kind;
-    private readonly uint _rgba;
-    private readonly Vector3 _a, _b, _c, _d;
-    private readonly float _widthDip, _radiusDip, _headDip;
+    internal readonly uint Rgba;
+    internal readonly Vector3 Anchor;
+    private readonly Vector3 _b, _c, _d;
+    internal readonly float WidthDip;
+    private readonly float _radiusDip, _headDip;
 
-    private VisualAnnotation3D(uint kind, uint rgba, Vector3 a, Vector3 b = default,
+    private VisualAnnotation3D(uint kind, uint rgba, Vector3 anchor, Vector3 b = default,
         Vector3 c = default, Vector3 d = default, float width = 0, float radius = 0, float head = 0)
     {
         _kind = kind;
-        _rgba = rgba;
-        _a = a;
+        Rgba = rgba;
+        Anchor = anchor;
         _b = b;
         _c = c;
         _d = d;
-        _widthDip = width;
+        WidthDip = width;
         _radiusDip = radius;
         _headDip = head;
     }
@@ -41,6 +45,54 @@ public readonly struct VisualAnnotation3D
 
     public static VisualAnnotation3D Quad(Vector3 a, Vector3 b, Vector3 c, Vector3 d, uint rgba) =>
         new(4, rgba, a, b, c, d);
+
+    /// <summary>A screen-aligned label. The offset locates its left baseline, with X right and Y down.</summary>
+    public static VisualAnnotationCommand3D Text(Vector3 anchor, string text, uint rgba, float fontSizeDip, Vector2 offsetDip)
+    {
+        if (text == null) throw new ArgumentNullException(nameof(text));
+        if (text.Length == 0) throw new ArgumentException("The label must contain text.", nameof(text));
+        return new VisualAnnotationCommand3D(new VisualAnnotation3D(0, rgba, anchor, width: fontSizeDip), text, offsetDip);
+    }
+}
+
+/// <summary>A geometry or text command in an ordered mixed annotation batch.</summary>
+public readonly struct VisualAnnotationCommand3D
+{
+    internal readonly VisualAnnotation3D Geometry;
+    internal readonly string? TextContent;
+    internal readonly Vector2 TextOffset;
+
+    internal VisualAnnotationCommand3D(VisualAnnotation3D geometry, string? text = null, Vector2 textOffset = default)
+    {
+        Geometry = geometry;
+        TextContent = text;
+        TextOffset = textOffset;
+    }
+
+    public static implicit operator VisualAnnotationCommand3D(VisualAnnotation3D geometry) => new(geometry);
+}
+
+[StructLayout(LayoutKind.Sequential)]
+internal readonly struct AnnotationText
+{
+    private readonly Vector3 _anchor;
+    private readonly uint _rgba;
+    private readonly float _sizeDip;
+    private readonly Vector2 _offsetDip;
+    private readonly nuint _beforeShape;
+    private readonly nuint _utf8Offset;
+    private readonly nuint _utf8Length;
+
+    internal AnnotationText(VisualAnnotationCommand3D command, int beforeShape, int offset, int length)
+    {
+        _anchor = command.Geometry.Anchor;
+        _rgba = command.Geometry.Rgba;
+        _sizeDip = command.Geometry.WidthDip;
+        _offsetDip = command.TextOffset;
+        _beforeShape = (nuint)beforeShape;
+        _utf8Offset = (nuint)offset;
+        _utf8Length = (nuint)length;
+    }
 }
 
 [StructLayout(LayoutKind.Sequential)]
@@ -89,6 +141,9 @@ public sealed class VisualAnnotationScene : IDisposable
     /// <summary>Replace the first batch. Additional batches retain their contents and order.</summary>
     public void SetCommands(ReadOnlySpan<VisualAnnotation3D> commands) => _first.SetCommands(commands);
 
+    /// <summary>Replace the first batch with geometry and text in painter order.</summary>
+    public void SetCommandsWithText(ReadOnlySpan<VisualAnnotationCommand3D> commands) => _first.SetCommandsWithText(commands);
+
     /// <summary>Borrow the scene for a framegraph pass. Keep it alive while rendering with the pass.</summary>
     public void Bind(AnnotationPass pass, float pixelsPerDip)
     {
@@ -99,6 +154,14 @@ public sealed class VisualAnnotationScene : IDisposable
         var scene = Handle;
         if (!pass.set_scene(scene.Index, scene.Generation, pixelsPerDip))
             throw new InvalidOperationException("Could not bind the annotation scene to the render pass.");
+    }
+
+    /// <summary>Bind the scene and borrow the host's font atlas for text. Keep the host alive while rendering.</summary>
+    public void Bind(AnnotationPass pass, float pixelsPerDip, GpuHost fontHost)
+    {
+        if (fontHost == null) throw new ArgumentNullException(nameof(fontHost));
+        Bind(pass, pixelsPerDip);
+        pass.set_font_host(fontHost);
     }
 
     public void Dispose()
@@ -130,6 +193,60 @@ public sealed class VisualAnnotationBatch
                 throw new InvalidOperationException("Could not update the annotation batch. See the native log.");
         }
     }
+
+    /// <summary>Replace the batch atomically. The native scene copies the commands and UTF-8 bytes.</summary>
+    public unsafe void SetCommandsWithText(ReadOnlySpan<VisualAnnotationCommand3D> commands)
+    {
+        var scene = _scene.Handle;
+        int labelCount = 0, utf8Size = 0;
+        foreach (ref readonly var command in commands)
+        {
+            if (command.TextContent is { } text)
+            {
+                ++labelCount;
+                utf8Size = checked(utf8Size + Encoding.UTF8.GetByteCount(text));
+            }
+        }
+
+        int shapeCount = commands.Length - labelCount;
+        VisualAnnotation3D[]? geometry = null;
+        AnnotationText[]? labels = null;
+        byte[]? utf8 = null;
+        try
+        {
+            geometry = shapeCount == 0 ? Array.Empty<VisualAnnotation3D>() : ArrayPool<VisualAnnotation3D>.Shared.Rent(shapeCount);
+            labels = labelCount == 0 ? Array.Empty<AnnotationText>() : ArrayPool<AnnotationText>.Shared.Rent(labelCount);
+            utf8 = utf8Size == 0 ? Array.Empty<byte>() : ArrayPool<byte>.Shared.Rent(utf8Size);
+            int shapeIndex = 0, labelIndex = 0, offset = 0;
+            foreach (ref readonly var command in commands)
+            {
+                if (command.TextContent is { } text)
+                {
+                    int length = Encoding.UTF8.GetBytes(text.AsSpan(), utf8.AsSpan(offset));
+                    labels[labelIndex++] = new AnnotationText(command, shapeIndex, offset, length);
+                    offset += length;
+                }
+                else
+                {
+                    geometry[shapeIndex++] = command.Geometry;
+                }
+            }
+            fixed (VisualAnnotation3D* shapes = geometry)
+            fixed (AnnotationText* text = labels)
+            fixed (byte* bytes = utf8)
+            {
+                if (!AnnotationNative.SetCommandsWithText(scene, _item, shapes, (nuint)shapeCount,
+                        text, (nuint)labelCount, bytes, (nuint)utf8Size))
+                    throw new InvalidOperationException("Could not update the annotation batch. See the native log.");
+            }
+        }
+        finally
+        {
+            if (geometry is { Length: > 0 }) ArrayPool<VisualAnnotation3D>.Shared.Return(geometry);
+            if (labels is { Length: > 0 }) ArrayPool<AnnotationText>.Shared.Return(labels);
+            if (utf8 is { Length: > 0 }) ArrayPool<byte>.Shared.Return(utf8);
+        }
+    }
 }
 
 internal static class AnnotationNative
@@ -149,4 +266,9 @@ internal static class AnnotationNative
     [return: MarshalAs(UnmanagedType.I1)]
     internal static extern unsafe bool SetCommands(VisualSceneNativeHandle scene, AnnotationItemHandle item,
         VisualAnnotation3D* commands, nuint count);
+
+    [DllImport(Dll, EntryPoint = "tc_visual_annotation_item3d_set_with_text")]
+    [return: MarshalAs(UnmanagedType.I1)]
+    internal static extern unsafe bool SetCommandsWithText(VisualSceneNativeHandle scene, AnnotationItemHandle item,
+        VisualAnnotation3D* commands, nuint count, AnnotationText* labels, nuint labelCount, byte* utf8, nuint utf8Size);
 }

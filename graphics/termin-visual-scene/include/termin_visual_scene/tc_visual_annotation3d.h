@@ -35,6 +35,26 @@ typedef struct tc_visual_annotation_packet3d {
     size_t count;
 } tc_visual_annotation_packet3d;
 
+#define TC_VISUAL_ANNOTATION_TEXT_PROTOCOL_3D "termin.visual.annotation.text.v1"
+
+typedef struct tc_visual_annotation_text3d {
+    float anchor[3];
+    uint32_t rgba;
+    float font_size_dip;
+    // Offset from the projected anchor to the left baseline, X right and Y down.
+    float offset_dip[2];
+    // Number of geometry commands preceding this label in the item.
+    size_t before_shape;
+    size_t utf8_offset;
+    size_t utf8_length;
+} tc_visual_annotation_text3d;
+
+typedef struct tc_visual_annotation_text_packet3d {
+    tc_visual_annotation_text3d command;
+    // Borrows command.utf8_length bytes during submit. No NUL terminator required.
+    const char* text;
+} tc_visual_annotation_text_packet3d;
+
 // Creates an empty item owned by the scene. Use the standard item API for
 // visibility, parenting, transforms, and destruction.
 TERMIN_VISUAL_SCENE_API tc_visual_item3d_handle tc_visual_annotation_item3d_create(tc_visual_scene3d_handle scene);
@@ -46,6 +66,18 @@ TERMIN_VISUAL_SCENE_API bool tc_visual_annotation_item3d_set(tc_visual_scene3d_h
                                                              tc_visual_item3d_handle item,
                                                              const tc_visual_annotation3d* commands,
                                                              size_t count);
+
+// Atomically replaces geometry and labels, copying each array and the UTF-8 bytes.
+// Labels must be sorted by before_shape, with equal indices drawn in array order.
+TERMIN_VISUAL_SCENE_API bool tc_visual_annotation_item3d_set_with_text(
+    tc_visual_scene3d_handle scene,
+    tc_visual_item3d_handle item,
+    const tc_visual_annotation3d* commands,
+    size_t count,
+    const tc_visual_annotation_text3d* labels,
+    size_t label_count,
+    const char* utf8,
+    size_t utf8_size);
 
 #ifdef __cplusplus
 }

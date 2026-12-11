@@ -8,6 +8,12 @@
 
 namespace termin::visual {
     namespace {
+        LinearColor annotation_color(uint32_t rgba) {
+            return srgb_to_linear({(rgba >> 24) / 255.f,
+                                   ((rgba >> 16) & 255) / 255.f,
+                                   ((rgba >> 8) & 255) / 255.f,
+                                   (rgba & 255) / 255.f});
+        }
 
         // Clip in homogeneous coordinates before dividing by W. Only the two
         // depth planes matter here: a marker centered outside a side plane can
@@ -138,11 +144,7 @@ namespace termin::visual {
         TriangleStream stream{vertices, width * 0.5, height * 0.5};
         for (size_t i = 0; i < packet.count; ++i) {
             const auto& command = packet.commands[i];
-            const auto rgba = command.rgba;
-            stream.color = srgb_to_linear({(rgba >> 24) / 255.f,
-                                           ((rgba >> 16) & 255) / 255.f,
-                                           ((rgba >> 8) & 255) / 255.f,
-                                           (rgba & 255) / 255.f});
+            stream.color = annotation_color(command.rgba);
             auto clip_point = [&](int index) {
                 const auto& p = command.points[index];
                 const Vec3 world = tc_affine3d_transform_point(world_from_local, {p[0], p[1], p[2]});
@@ -187,5 +189,33 @@ namespace termin::visual {
                 }
             }
         }
+    }
+
+    std::optional<tgfx::Text3DRenderer::DrawOptions> project_annotation_text(
+        const tc_visual_annotation_text3d& command,
+        const tc_affine3d& world_from_local,
+        const Mat44& view_projection,
+        uint32_t width,
+        uint32_t height,
+        float pixels_per_dip) {
+        if (width == 0 || height == 0)
+            return std::nullopt;
+        const auto& p = command.anchor;
+        const Vec3 world = tc_affine3d_transform_point(world_from_local, {p[0], p[1], p[2]});
+        const Vec4 clip = view_projection.transform_homogeneous({world.x, world.y, world.z, 1});
+        if (!clip.is_finite() || clip.w <= 0 || clip.z < 0 || clip.z > clip.w)
+            return std::nullopt;
+
+        const Vec3 position{
+            clip.x / clip.w + 2.0 * command.offset_dip[0] * pixels_per_dip / width,
+            clip.y / clip.w + 2.0 * command.offset_dip[1] * pixels_per_dip / height,
+            clip.z / clip.w,
+        };
+        const auto anchor = position.to_float();
+        const float size = command.font_size_dip * pixels_per_dip;
+        if (!anchor.is_finite() || !std::isfinite(size) || size <= 0)
+            return std::nullopt;
+        return tgfx::Text3DRenderer::DrawOptions{anchor, annotation_color(command.rgba), size,
+                                               tgfx::Text3DRenderer::Anchor::Left};
     }
 } // namespace termin::visual

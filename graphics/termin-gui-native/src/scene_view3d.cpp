@@ -163,6 +163,9 @@ namespace termin::gui_native {
             termin::visual::StaticMeshDrawPacket3D mesh;
             termin::visual::PointCloudDrawPacket3D point_cloud;
             std::vector<tc_visual_annotation3d> annotations;
+            tc_visual_annotation_text3d label{};
+            std::string label_text;
+            std::optional<tgfx::Text3DRenderer::DrawOptions> label_options;
         };
 
         class CollectingSink final : public termin::visual::ScenePaintSink3D {
@@ -204,6 +207,15 @@ namespace termin::gui_native {
                         }
                         draw.annotations.assign(packet.commands, packet.commands + packet.count);
                     }
+                } else if (draw.protocol == TC_VISUAL_ANNOTATION_TEXT_PROTOCOL_3D &&
+                           submission.packet.payload_size == sizeof(tc_visual_annotation_text_packet3d)) {
+                    const auto& packet = *static_cast<const tc_visual_annotation_text_packet3d*>(submission.packet.payload);
+                    if (!packet.text || !packet.command.utf8_length) {
+                        tc_log_error("[termin-gui-native] SceneView3D received an empty annotation label");
+                        return false;
+                    }
+                    draw.label = packet.command;
+                    draw.label_text.assign(packet.text, packet.command.utf8_length);
                 } else {
                     tc_log_error("[termin-gui-native] SceneView3D has no renderer for protocol '%s'",
                                  submission.packet.protocol);
@@ -368,6 +380,7 @@ namespace termin::gui_native {
         tgfx::TextureHandle color{};
         tgfx::TextureHandle depth{};
         termin::ImmediateRenderer immediate;
+        tgfx::Text3DRenderer text;
         tgfx::PointCloudRenderer point_renderer;
         std::vector<PointCloudCache> point_clouds;
         std::vector<BaseColorTextureCache> base_color_textures;
@@ -967,7 +980,7 @@ namespace termin::gui_native {
         return false;
     }
 
-    void SceneView3D::prepare_render(tgfx::RenderContext2& context, tgfx::FontAtlas*, float density_scale) {
+    void SceneView3D::prepare_render(tgfx::RenderContext2& context, tgfx::FontAtlas* font, float density_scale) {
         if (density_scale_ != density_scale) {
             density_scale_ = density_scale;
             sync_framebuffer_size();
@@ -1031,11 +1044,35 @@ namespace termin::gui_native {
             return;
         }
 
-        context.begin_pass(state.color, state.depth, &clear_color_, 1.0f, true);
-        context.set_viewport(0, 0, requested_size_.width, requested_size_.height);
         const termin::Mat44 view_matrix = termin::Mat44::from_tc_mat44(camera_.view_matrix);
         const termin::Mat44 projection_matrix = termin::Mat44::from_tc_mat44(camera_.projection_matrix);
         const termin::Mat44 view_projection = projection_matrix * view_matrix;
+        bool has_labels = false;
+        for (auto& draw : sink.draws) {
+            if (draw.label_text.empty())
+                continue;
+            draw.label_options = termin::visual::project_annotation_text(draw.label,
+                                                                          draw.world_from_local,
+                                                                          view_projection,
+                                                                          view.viewport_width,
+                                                                          view.viewport_height,
+                                                                          density_scale);
+            if (draw.label_options) {
+                has_labels = true;
+                if (font)
+                    font->ensure_glyphs(draw.label_text, draw.label_options->size, &context);
+            }
+        }
+        if (has_labels && !font)
+            tc_log_error("[termin-gui-native] SceneView3D has no font atlas for annotation labels");
+
+        context.begin_pass(state.color, state.depth, &clear_color_, 1.0f, true);
+        context.set_viewport(0, 0, requested_size_.width, requested_size_.height);
+        if (has_labels && font) {
+            const auto clip_space = termin::Mat44f::identity();
+            state.text.set_expansion_mode(tgfx::Text3DRenderer::ExpansionMode::ScreenAligned);
+            state.text.begin(&context, clip_space.data, {}, {}, font);
+        }
         std::array<float, 16> view_projection_float{};
         for (size_t index = 0; index < view_projection_float.size(); ++index)
             view_projection_float[index] = static_cast<float>(view_projection.data[index]);
@@ -1058,6 +1095,13 @@ namespace termin::gui_native {
                                                             view.viewport_height,
                                                             density_scale);
                 state.immediate.flush(&context, termin::Mat44::identity(), termin::Mat44::identity(), false, true);
+            } else if (draw.label_options && font) {
+                context.set_polygon_mode(tgfx::PolygonMode::Fill);
+                context.set_depth_test(false);
+                context.set_depth_write(false);
+                context.set_blend(true);
+                context.set_blend_func(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::OneMinusSrcAlpha);
+                state.text.draw(draw.label_text, *draw.label_options);
             } else if (draw.protocol == termin::visual::PrimitiveDrawProtocol3D && draw.primitive.geometry) {
                 context.set_polygon_mode(tgfx::PolygonMode::Fill);
                 const auto& geometry = *draw.primitive.geometry;
@@ -1313,6 +1357,7 @@ namespace termin::gui_native {
                 state.point_renderer.draw(context, *cache->gpu, draw.point_cloud.style, parameters);
             }
         }
+        state.text.end();
         // Wireframe is local to static meshes in this offscreen pass.  Keep it
         // from becoming implicit input state for the next prepared renderer or
         // for the Canvas2D quad that composites this viewport texture.

@@ -12,6 +12,10 @@ the entire instrument. The azimuth, lift and probe roll stay in the local
 hierarchy. Select **Reference probe** and drag the blue arrow to change its
 height. Press Esc during a drag to restore the pose at the start of the gesture.
 
+The viewport draws the **P1** ring and the **P1**, **REF** and **Источник**
+labels with `AnnotationPass`. P1 is anchored to the instrument probe, so
+the ring and label follow its placement, drive motion and camera orbit.
+
 ## Run against the installed SDK
 
 Use an SDK from this checkout with the full C# profile and built-in shader
@@ -49,6 +53,8 @@ dotnet run --project termin-csharp/examples/AvaloniaPositioner -r win-x64 "-p:Te
 
 Add `-- --smoke` to exercise rendering, XY placement, rotation around a
 supplied pivot, vertical placement and cancellation through the package API.
+The smoke also reads the rendered pixels to check the three labels and verifies
+P1 at 12 DIP with an offset of 8 DIP right and 17 DIP up at both 1× and 2× density.
 
 ## Embedding contract
 
@@ -61,6 +67,10 @@ supplied pivot, vertical placement and cancellation through the package API.
   `DisplayLinear` color export. The pipeline uses the target's RGBA16F format
   through `ResourceSpec.set_format("render_target")`. D3D11 requires matching
   formats for this copy.
+- Attach `AnnotationPass` after the gizmo pass and export the annotation pass
+  output. Bind the scene and font through `VisualAnnotationScene.Bind`, then
+  submit the probe ring and its label together. Use the same anchor for both
+  and rebind the framebuffer density when it changes.
 - Attach `TransformGizmo` after the scene color pass, then export its output.
   Bind a selected world pose and optional world-space pivot with `SetTarget`.
   Feed the gizmo normalized top-left viewport coordinates. Capture the pointer

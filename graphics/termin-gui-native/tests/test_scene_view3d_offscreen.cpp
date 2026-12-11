@@ -220,7 +220,16 @@ int main() {
                                                       static_cast<float>(camera.target.y),
                                                       static_cast<float>(camera.target.z)}},
                                           .radius_dip = 6.0f};
-        if (!tc_visual_annotation_item3d_set(scene_handle, marker, &disc, 1))
+        const char text[] = "P1";
+        const tc_visual_annotation_text3d label{
+            .anchor = {disc.points[0][0], disc.points[0][1], disc.points[0][2]},
+            .rgba = 0x00ff00ff,
+            .font_size_dip = 12.0f,
+            .offset_dip = {8.0f, -6.0f},
+            .before_shape = 1,
+            .utf8_length = sizeof(text) - 1,
+        };
+        if (!tc_visual_annotation_item3d_set_with_text(scene_handle, marker, &disc, 1, &label, 1, text, sizeof(text) - 1))
             return 1;
         for (const double distance : {5.0, 30.0}) {
             camera.distance = distance;
@@ -235,6 +244,18 @@ int main() {
             if (!magenta(32, 32) || !magenta(36, 32) || magenta(40, 32)) {
                 std::fprintf(
                     stderr, "SceneView3D disc has incorrect position, color or radius at distance %g\n", distance);
+                return 1;
+            }
+            int green_pixels = 0;
+            for (int y = 12; y <= 26; ++y) {
+                for (int x = 40; x < 60; ++x) {
+                    const auto index = (static_cast<std::size_t>(y) * 64 + x) * 4;
+                    if (marked[index] < 0.25f && marked[index + 1] > 0.6f && marked[index + 2] < 0.25f)
+                        ++green_pixels;
+                }
+            }
+            if (green_pixels < 8) {
+                std::fprintf(stderr, "SceneView3D label is missing at distance %g\n", distance);
                 return 1;
             }
         }

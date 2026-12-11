@@ -5,6 +5,7 @@
 #include <termin/render_passes/export.h>
 #include <termin_visual_scene/tc_visual_scene3d.h>
 #include <tgfx2/immediate_renderer.hpp>
+#include <tgfx2/text3d_renderer.hpp>
 
 namespace termin {
     // Painter-ordered VisualScene3D annotations over an engine camera's color output.
@@ -14,6 +15,8 @@ namespace termin {
         // Borrows a generation-checked scene handle. The host owns both the
         // scene and the conversion from logical DIPs to render-target pixels.
         bool set_scene(uint32_t index, uint32_t generation, float pixels_per_dip);
+        // The font is borrowed until replaced or the pass is destroyed.
+        void set_font(tgfx::FontAtlas& font) { font_ = &font; }
 
         std::string input_res, output_res;
         std::set<const char*> compute_reads() const override;
@@ -33,5 +36,7 @@ namespace termin {
         tc_visual_scene3d_handle scene_ = tc_visual_scene3d_handle_invalid();
         float pixels_per_dip_ = 1;
         ImmediateRenderer renderer_;
+        tgfx::FontAtlas* font_ = nullptr;
+        tgfx::Text3DRenderer text_;
     };
 } // namespace termin
