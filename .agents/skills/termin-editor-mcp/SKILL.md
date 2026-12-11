@@ -56,13 +56,6 @@ Follow the live MCP input schemas rather than assuming optional arguments. Keep
 captures inside the project checkout or the OS temporary directory unless the
 user explicitly selects another location.
 
-Before calling `inspect_framegraph` on ChronoSquad, check the Termin repository
-or task board for issue `#565`. As of 2026-07-18 it is Backlog and records that
-this call can terminate the editor. While it remains unresolved, warn the user,
-ensure work is saved, and obtain explicit acceptance before testing it. The CLI
-`framegraph` command reaches the same editor functionality and is not a known
-workaround.
-
 ## Launch the editor
 
 Without `--session`, the broker and user-opened editors compute the same

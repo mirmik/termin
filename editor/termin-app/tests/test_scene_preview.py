@@ -66,7 +66,7 @@ def test_source_scene_readers_preserve_uuid_and_hierarchy(tmp_path, layout):
         shutdown_player()
 
 
-def test_preview_window_command_passes_view_settings_without_a_png(monkeypatch, tmp_path):
+def test_preview_window_command_passes_view_settings_without_a_png(monkeypatch, tmp_path, capsys):
     run_preview = Mock(return_value={})
     monkeypatch.setattr("termin.scene_preview._run_preview", run_preview)
 
@@ -79,6 +79,7 @@ def test_preview_window_command_passes_view_settings_without_a_png(monkeypatch, 
         "size": (640, 480),
         "debug_geometry": {"physics.colliders": True},
     })
+    assert capsys.readouterr().out == ""
 
 
 def test_preview_window_presents_cached_frame_and_redraws_after_resize():
@@ -206,6 +207,7 @@ def test_preview_command_frames_geometry_and_lists_debug_layers(preview_project,
         cwd=preview_project, capture_output=True, text=True, timeout=45, check=False,
     )
     assert result.returncode != 0
+    assert result.stdout == ""
     assert "unknown debug geometry IDs: unknown.layer" in result.stderr
     assert not failed_output.exists()
 
@@ -226,8 +228,12 @@ def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_pr
         encoding="utf-8",
     )
     (package / "__init__.py").write_text(
+        "import os\n"
         "import sys\n"
         "from termin.scene import PythonComponent\n"
+        "\n"
+        "print('PreviewProbe project stdout')\n"
+        "os.write(1, b'PreviewProbe native stdout\\n')\n"
         "\n"
         "class PreviewProbe(PythonComponent):\n"
         "    def on_added(self):\n"
@@ -294,7 +300,11 @@ for path, extent in zip(sys.argv[2:], (1.7, 3.2)):
         capture_output=True, text=True, timeout=45, check=False,
     )
     assert listed.returncode == 0, listed.stderr
-    assert "navigation.navmesh\tNavMesh" in listed.stdout.splitlines()
+    layers = listed.stdout.splitlines()
+    assert "navigation.navmesh\tNavMesh" in layers
+    assert all(layer.count("\t") == 1 for layer in layers)
+    assert "PreviewProbe project stdout" in listed.stderr
+    assert "PreviewProbe native stdout" in listed.stderr
 
     def render(scene, filename, debug):
         output = tmp_path / filename
@@ -307,6 +317,8 @@ for path, extent in zip(sys.argv[2:], (1.7, 3.2)):
         )
         assert result.returncode == 0, result.stderr
         assert Path(result.stdout.strip()) == output
+        assert "PreviewProbe project stdout" in result.stderr
+        assert "PreviewProbe native stdout" in result.stderr
         assert "PreviewProbe attached to Deck" in result.stderr
         assert f"type=MaterialAsset name='Deck' uuid='{material_uuid}' status=ok" in result.stderr
         assert "Shader not found" not in result.stderr

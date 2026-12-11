@@ -178,6 +178,7 @@ def _run_preview(
         )
         completed = subprocess.run(
             [str(python), "-I", "-B", "-m", "termin.scene_preview._worker", str(request)],
+            stdout=2,  # Send worker diagnostics to the parent's stderr.
             check=False,
         )
         response = workspace / "response.json"

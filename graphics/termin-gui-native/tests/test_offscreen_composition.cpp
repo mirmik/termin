@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <stdexcept>
 #include <vector>
 
 #include <tc_profiler.h>
@@ -10,12 +11,92 @@
 #include <termin/gui_native/dynamic_texture_lease.hpp>
 #include <termin/gui_native/menu_bar.hpp>
 #include <termin/gui_native/offscreen_composition.hpp>
+#include <termin/gui_native/overlay_layout.hpp>
+#include <termin/gui_native/render_prepared_widget.hpp>
 #include <termin/gui_native/text_input.hpp>
 
 #include <tgfx2/device_factory.hpp>
 #include <tgfx2/graphics_host.hpp>
 
 namespace {
+
+    class PreparedPaintProbe final : public termin::gui_native::NativeWidget,
+                                     public termin::gui_native::RenderPreparedWidget {
+    public:
+        PreparedPaintProbe(tc_ui_rect rect, tc_ui_srgb_color color)
+            : rect_(rect), color_(color) {}
+
+        void prepare_render(tgfx::RenderContext2&, tgfx::FontAtlas*, float) override {
+            ++preparations;
+            ready_to_paint_ = true;
+        }
+
+        void release_render_resources() override {
+            ++releases;
+            ready_to_paint_ = false;
+        }
+
+        void paint(tc_ui_document_handle, tc_ui_paint_context* context) override {
+            if (!ready_to_paint_) {
+                throw std::runtime_error("probe painted before preparation in the current frame");
+            }
+            ready_to_paint_ = false;
+            tc_ui_painter_fill_rect(context, rect_, color_);
+        }
+
+        int preparations = 0;
+        int releases = 0;
+
+    private:
+        tc_ui_rect rect_;
+        tc_ui_srgb_color color_;
+        bool ready_to_paint_ = false;
+    };
+
+    bool check_render_preparation_visibility(termin::gui_native::OffscreenGuiComposition& composition) {
+        using termin::gui_native::OverlayLayout;
+
+        const auto document = composition.document();
+        auto* root = new OverlayLayout();
+        auto* branch = new OverlayLayout();
+        auto* nested = new PreparedPaintProbe({4, 4, 8, 8}, {1, 0, 0, 1});
+        auto* sibling = new PreparedPaintProbe({20, 4, 8, 8}, {0, 1, 0, 1});
+        document.adopt(root);
+        const auto branch_handle = document.adopt(branch);
+        const auto nested_handle = document.adopt(nested);
+        const auto sibling_handle = document.adopt(sibling);
+        if (!branch->add_child(nested_handle) || !root->add_child(branch_handle) ||
+            !root->add_child(sibling_handle) || !document.add_root(*root)) {
+            std::fprintf(stderr, "failed to attach render preparation probes\n");
+            return false;
+        }
+
+        const auto [width, height] = composition.framebuffer_size();
+        const auto check_frame = [&](bool visible, int preparations, int releases, int frame) {
+            branch->set_visible(visible);
+            if (!composition.render_frame() || nested->preparations != preparations || nested->releases != releases ||
+                sibling->preparations != frame || sibling->releases != 0) {
+                std::fprintf(stderr, "incorrect render preparation on frame %d: nested=(%d, %d), sibling=(%d, %d)\n",
+                             frame, nested->preparations, nested->releases, sibling->preparations, sibling->releases);
+                return false;
+            }
+            const auto pixels = composition.read_frame_rgba_float();
+            if (pixels.size() != static_cast<size_t>(width) * height * 4u) {
+                std::fprintf(stderr, "failed to read render preparation probe frame %d\n", frame);
+                return false;
+            }
+            const float nested_red = pixels[(8u * width + 8u) * 4u];
+            const float sibling_green = pixels[(8u * width + 24u) * 4u + 1u];
+            if ((visible ? nested_red < 0.9f : nested_red > 0.1f) || sibling_green < 0.9f) {
+                std::fprintf(stderr, "incorrect render preparation probe pixels on frame %d\n", frame);
+                return false;
+            }
+            return true;
+        };
+        return check_frame(true, 1, 0, 1) && check_frame(false, 1, 1, 2) &&
+               check_frame(false, 1, 1, 3) && check_frame(true, 2, 1, 4) &&
+               document.remove_root(*root);
+    }
 
     int find_section(const tc_frame_profile& frame, const char* name, int parent_index) {
         for (int index = 0; index < frame.section_count; ++index) {
@@ -135,6 +216,9 @@ int main() {
         const std::vector<float> first = composition.read_frame_rgba_float();
         if (first.size() != 64u * 48u * 4u || first[3] < 0.9f || std::fabs(first[0] - 0.03f) > 0.03f) {
             std::fprintf(stderr, "offscreen readback returned invalid pixels\n");
+            return 1;
+        }
+        if (!check_render_preparation_visibility(composition)) {
             return 1;
         }
 

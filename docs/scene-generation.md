@@ -232,6 +232,10 @@ termin preview /tmp/scene-trial/Bridge.scene --project /path/Game.terminproj \
   --view top --debug navigation.navmesh -o /tmp/bridge-trial.png
 ```
 
+В режиме PNG команда выводит в `stdout` путь к файлу. В режиме `--list-debug`
+она выводит идентификатор и название каждого слоя через табуляцию. Диагностика
+идёт в `stderr`.
+
 Для `--window` нужна графическая сессия. Окно показывает выбранный ракурс,
 а команда завершается после его закрытия. Для того же режима из Python
 вызови `termin.scene_preview.show_preview(project, scene, camera="perspective")`.

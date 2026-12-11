@@ -200,7 +200,7 @@ namespace termin::gui_native {
                                       tc_ui_document_handle document,
                                       tc_widget* widget,
                                       float density_scale) -> void {
-            if (!widget)
+            if (!tc_widget_is_visible(widget))
                 return;
             auto* native = widget->native_language == TC_LANGUAGE_CXX ? static_cast<Widget*>(widget->body) : nullptr;
             if (auto* prepared = native ? dynamic_cast<RenderPreparedWidget*>(native) : nullptr) {
