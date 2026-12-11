@@ -7,6 +7,7 @@
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_uuid.h>
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
+#include <termin/navmesh/tc_navmesh_handle.hpp>
 
 namespace termin {
     namespace {
@@ -167,6 +168,9 @@ namespace termin {
                      << "  \"version\": 2\n"
                      << "}\n";
             publish_asset(fs::absolute(path), payload.str(), metadata.str());
+            if (!TcNavMesh::declare(uuid, asset_name).is_valid()) {
+                throw std::runtime_error("cannot declare the published navmesh with UUID " + uuid);
+            }
             tc_log_info("[NavMesh] Saved Detour navmesh '%s' (%d bytes, uuid=%s)",
                         utf8_path(path).c_str(), tile.data_size(), uuid.c_str());
         } catch (const std::exception& error) {

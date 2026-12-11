@@ -14,10 +14,13 @@ from pathlib import Path
 
 import numpy as np
 
-from termin.navmesh import RecastNavMeshBuilderComponent
+from termin.engine import SceneKey, SceneRole
+from termin.navmesh import DetourPathfindingWorldComponent, NavMeshKeeperComponent, RecastNavMeshBuilderComponent
+from termin.player import open_authoring_project
 
 path = Path(sys.argv[1])
 uuid = sys.argv[2]
+project_file = Path(sys.argv[3])
 builder = RecastNavMeshBuilderComponent()
 builder.cell_size = 0.2
 builder.cell_height = 0.1
@@ -28,7 +31,19 @@ builder.build_detail_mesh = True
 vertices = np.array([[-2, 0, -2], [2, 0, -2], [2, 0, 2], [-2, 0, 2]], dtype=np.float32)
 triangles = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int32)
 areas = np.array([9, 9], dtype=np.uint8)
-assert builder.bake_detour_asset(path, uuid, vertices, triangles, triangle_area_ids=areas) == uuid
+with open_authoring_project(project_file) as project:
+    navmesh_uuid = builder.bake_detour_asset(path, uuid, vertices, triangles, triangle_area_ids=areas)
+    assert navmesh_uuid == uuid
+    manager = project.scene_manager
+    key = SceneKey("Floor.scene", SceneRole.AUTHORING)
+    floor = manager.create_scene(key).create_entity("Floor")
+    keeper = NavMeshKeeperComponent()
+    keeper.navmesh_uuid = navmesh_uuid
+    floor.add_component(keeper)
+    world = DetourPathfindingWorldComponent()
+    world.navmesh_uuid = navmesh_uuid
+    floor.add_component(world)
+    assert manager.save_scene(key, str(project.project_root / "Floor.scene"))
 
 original = path.read_bytes()
 sidecar = path.with_suffix(".navmesh.meta")
@@ -74,7 +89,8 @@ blocked_meta.rmdir()
 _READ = """
 import sys
 
-from termin.navmesh import DetourPathfindingWorldComponent, TcNavMesh
+from termin.engine import SceneKey, SceneRole
+from termin.navmesh import DetourPathfindingWorldComponent, NavMeshKeeperComponent, TcNavMesh
 from termin.player import open_authoring_project
 
 with open_authoring_project(sys.argv[1]) as project:
@@ -83,10 +99,16 @@ with open_authoring_project(sys.argv[1]) as project:
     assert asset is not None and asset.uuid == uuid
     navmesh = TcNavMesh.from_uuid(uuid)
     assert navmesh.is_valid and not navmesh.is_loaded
-    world = DetourPathfindingWorldComponent()
-    world.navmesh = {"uuid": uuid}
+    key = SceneKey("Floor.scene", SceneRole.AUTHORING)
+    scene = project.scene_manager.load_scene(key, str(project.project_root / "Floor.scene"))
+    floor = scene.find_entity_by_name("Floor")
+    assert floor.get_component(NavMeshKeeperComponent).navmesh_uuid == uuid
+    world = floor.get_component(DetourPathfindingWorldComponent)
+    assert world.navmesh_uuid == uuid
     path = world.find_detailed_path((-1.0, -1.0, 0.2), (1.0, 1.0, 0.2))
     assert navmesh.is_loaded and world.is_ready() and len(path) >= 2
+    assert path[0]["point"][:2] == [-1.0, -1.0]
+    assert path[-1]["point"][:2] == [1.0, 1.0]
     assert {point["area"] for point in path if point["poly_ref"]} == {9}
 """
 
@@ -107,12 +129,20 @@ def test_installed_sdk_detour_bake_is_reproducible_and_loads_by_uuid(tmp_path):
     project.write_text('{"name":"NavMesh","version":1}', encoding="utf-8")
     output = tmp_path / "navmeshes" / "Площадка.navmesh"
     metadata = output.with_suffix(".navmesh.meta")
+    scene = tmp_path / "Floor.scene"
 
-    _run_sdk_script(_WRITE, output, _UUID)
+    _run_sdk_script(_WRITE, output, _UUID, project)
     first = output.read_bytes(), metadata.read_bytes()
     assert json.loads(first[0])["format"] == "termin.detour_navmesh"
     assert json.loads(first[1])["uuid"] == _UUID
+    first_scene = json.loads(scene.read_bytes())
 
-    _run_sdk_script(_WRITE, output, _UUID)
+    _run_sdk_script(_WRITE, output, _UUID, project)
     assert (output.read_bytes(), metadata.read_bytes()) == first
+    for saved in (first_scene, json.loads(scene.read_bytes())):
+        components = saved["scene"]["entities"][0]["components"]
+        refs = {component["type"]: component["data"]["navmesh"] for component in components}
+        for component_type in ("NavMeshKeeperComponent", "DetourPathfindingWorldComponent"):
+            assert refs[component_type]["type"] == "uuid"
+            assert refs[component_type]["uuid"] == _UUID
     _run_sdk_script(_READ, project, _UUID)

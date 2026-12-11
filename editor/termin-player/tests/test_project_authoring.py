@@ -5,14 +5,18 @@ import shutil
 import subprocess
 import sys
 
+import pytest
+
 
 _PROJECT = Path(__file__).resolve().parents[3] / "test-projects" / "kinematic-point-tracking"
 _AUTHOR_SCENE = """
 import sys
 from pathlib import Path
 
+from termin.colliders.collider_component import ColliderComponent
 from termin.engine import SceneKey, SceneMode, SceneRole
 from termin.kinematic import ArticulationComponent
+from termin.mesh.components import MeshComponent
 from termin.player import open_authoring_project
 from termin.render import find_render_phase
 from termin.render_components import MeshRenderer
@@ -57,6 +61,8 @@ try:
             scene = manager.create_scene(key)
             arm = scene.create_entity("Arm")
             arm.add_component(ArticulationComponent())
+            arm.add_component(MeshComponent())
+            arm.add_component(ColliderComponent())
             tracking = component_class()
             tracking.target = scene.create_entity("Target")
             arm.add_component(tracking)
@@ -68,6 +74,8 @@ try:
         else:
             scene = manager.load_scene(key, str(output))
             arm = scene.find_entity_by_name("Arm")
+            assert arm.get_component(MeshComponent) is not None
+            assert arm.get_component(ColliderComponent) is not None
             assert arm.get_component(component_class).target.name == "Target"
             assert arm.get_component(MeshRenderer).material.uuid == material_uuid
         assert manager.get_mode(key) == SceneMode.INACTIVE
@@ -93,6 +101,21 @@ assert resources.get_material_asset("ArmA") is None
 with open_authoring_project(project_file) as reopened:
     assert reopened.resource_manager.get_material_asset("ArmA") is not None
 """
+
+
+@pytest.mark.parametrize("import_statement", [
+    "from termin.mesh.components import MeshComponent",
+    "from termin.colliders.collider_component import ColliderComponent",
+])
+def test_installed_sdk_component_import_in_fresh_process(tmp_path, import_statement):
+    env = os.environ.copy()
+    env.pop("LD_LIBRARY_PATH", None)
+    env.pop("TERMIN_SDK", None)
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", import_statement],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
 
 
 def test_authoring_project_round_trips_scene_using_installed_sdk(tmp_path):

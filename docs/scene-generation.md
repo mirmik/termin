@@ -453,11 +453,11 @@ navmesh_uuid = builder.bake_detour_asset(
 ```
 
 Для зон навигации можно передать массив `triangle_area_ids` типа `uint8`
-с одним элементом на треугольник. Сохрани возвращённый UUID в ссылке
-`DetourPathfindingWorldComponent.navmesh` или в
-`NavMeshKeeperComponent.navmesh_uuid`. При открытии проекта стандартный
-сканер регистрирует файл по его sidecar. При ошибке геометрии запекание
-завершается до записи.
+с одним элементом на треугольник. После записи бейкер объявляет ресурс по UUID,
+и сцену можно сразу сохранить со ссылками `DetourPathfindingWorldComponent.navmesh_uuid`
+и `NavMeshKeeperComponent.navmesh_uuid`. При следующем открытии проекта сканер
+находит файл по sidecar, а первый запрос пути загружает тайл. При ошибке
+геометрии запекание завершается до записи.
 
 ### Другие форматы
 

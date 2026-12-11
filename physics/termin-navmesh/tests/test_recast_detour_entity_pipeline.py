@@ -16,6 +16,7 @@ from termin.navmesh import (
     MeshSource,
     NavMeshKeeperComponent,
     RecastNavMeshBuilderComponent,
+    TcNavMesh,
     navmesh_bake_frame_from_transform,
     navmesh_bake_to_world_point,
     navmesh_world_to_bake_point,
@@ -220,6 +221,8 @@ def test_entity_bake_and_legacy_action_share_the_asset_format(tmp_path) -> None:
         keeper = root.get_component(NavMeshKeeperComponent)
         assert keeper is not None
         assert builder.bake_detour_asset(explicit, resource_uuid) == resource_uuid
+        resource = TcNavMesh.from_uuid(resource_uuid)
+        assert resource.is_valid and not resource.is_loaded
         assert keeper.navmesh_uuid == ""
 
         keeper.navmesh_uuid = resource_uuid
