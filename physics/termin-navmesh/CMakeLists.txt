@@ -113,6 +113,11 @@ if(TERMIN_NAVMESH_BUILD_RECAST)
 endif()
 
 if(TERMIN_HAS_RECAST)
+    if(COMMAND termin_require_package)
+        termin_require_package(termin_collision termin_collision::termin_collision)
+    else()
+        find_package(termin_collision REQUIRED)
+    endif()
     add_library(termin_navmesh_components SHARED
         src/components_bootstrap.cpp
         src/detour_navmesh_build.cpp
@@ -132,6 +137,7 @@ if(TERMIN_HAS_RECAST)
         src/recast_navmesh_bake.cpp
         src/recast_navmesh_asset.cpp
         src/recast_navmesh_entity_geometry.cpp
+        src/recast_navmesh_obstacles.cpp
         src/recast_navmesh_builder_component.cpp
         src/tc_pathfinding_world_ext.cpp
     )
@@ -152,6 +158,7 @@ if(TERMIN_HAS_RECAST)
         termin_components_mesh::termin_components_mesh
         Recast
         Detour
+        PRIVATE termin_collision::termin_collision
     )
     target_compile_features(termin_navmesh_components PUBLIC cxx_std_20)
     target_compile_definitions(termin_navmesh_components PRIVATE TERMIN_NAVMESH_COMPONENTS_EXPORTS)

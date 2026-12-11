@@ -171,7 +171,10 @@ namespace termin {
         static tc_collision_shape_source source{
             [](tc_component* component) {
                 static_cast<ColliderComponent*>(CxxComponent::from_tc(component))->_prepare_query();
-            }
+            },
+            [](tc_component* component) -> const tc_attached_collider* {
+                return static_cast<ColliderComponent*>(CxxComponent::from_tc(component))->attached_collider();
+            },
         };
         if (!tc_component_attach_capability(&_c, tc_collision_shape_source_capability(), &source))
             tc::Log::error("[ColliderComponent] failed to register collision shape source");

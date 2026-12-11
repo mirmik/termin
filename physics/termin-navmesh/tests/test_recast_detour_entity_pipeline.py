@@ -9,6 +9,7 @@ import pytest
 
 
 import termin.bootstrap
+from termin.colliders.collider_component import ColliderComponent
 from termin.geombase import Pose3, Vec3
 from termin.mesh.components import MeshComponent
 from termin.navmesh import (
@@ -204,6 +205,74 @@ def test_current_mesh_source_does_not_implicitly_use_child_geometry() -> None:
     result = builder.build_from_entity_geometry()
     assert not result.success
     assert result.error == "no mesh geometry found"
+
+
+def test_obstacle_layers_carve_shared_ground_and_preserve_canopy_passage() -> None:
+    scene = TcScene.create("warehouse-navmesh")
+    try:
+        root = scene.create_entity("Ground")
+        root.transform.set_local_position(Vec3(10, 20, 0))
+        root.transform.set_local_rotation(Pose3.rotateZ(0.35).ang)
+        floor = _attach_cube_mesh(root, "warehouse-ground")
+        floor.deserialize_data({"mesh_offset_enabled": True, "mesh_offset_scale": [16.0, 16.0, 0.4]})
+
+        builder = RecastNavMeshBuilderComponent()
+        root.add_component(builder)
+        _configure_builder(builder)
+        assert builder.walkable_layer_mask == (1 << 64) - 1
+        assert builder.obstacle_layer_mask == 0
+        builder.walkable_layer_mask = 1 << root.layer
+
+        warehouse = root.create_child("Warehouse")
+        warehouse.layer = 63
+        warehouse.transform.set_local_position(Vec3(0, 0, 1.5))
+        warehouse.transform.set_local_rotation(Pose3.rotateZ(0.45).ang)
+        warehouse.transform.set_local_scale(4.0, 3.0, 3.0)
+        _attach_cube_mesh(warehouse, "warehouse-visible-roof")
+        hull = ColliderComponent()
+        hull.collider_type = "ConvexHull"
+        hull.convex_hull_mesh_source = "MeshComponent"
+        warehouse.add_component(hull)
+
+        canopy = root.create_child("Open canopy roof")
+        canopy.layer = warehouse.layer
+        canopy.transform.set_local_position(Vec3(0, 5, 3))
+        _attach_cube_mesh(canopy, "canopy-visible-roof")
+        ceiling = ColliderComponent()
+        ceiling.box_size = (4.0, 2.0, 0.4)
+        canopy.add_component(ceiling)
+
+        center = (0.0, 0.0, 0.2)
+        builder.mesh_source = MeshSource.AllDescendants.value
+        assert _build_query_session(builder).closest_point(center).over_poly
+
+        builder.obstacle_layer_mask = 1 << warehouse.layer
+        builder.mesh_source = MeshSource.CurrentMesh.value
+        assert _build_query_session(builder).closest_point(center).over_poly
+
+        builder.mesh_source = MeshSource.AllDescendants.value
+        saved = builder.serialize_data()
+        assert saved["obstacle_layer_mask"] == "0x8000000000000000"
+        builder.walkable_layer_mask = 0
+        builder.obstacle_layer_mask = 0
+        builder.deserialize_data(saved)
+        assert builder.walkable_layer_mask == 1 << root.layer
+        assert builder.obstacle_layer_mask == 1 << warehouse.layer
+
+        query = _build_query_session(builder)
+        query.query_extent_z = 0.4
+        assert not query.closest_point(center).over_poly
+        assert not query.closest_point((0.0, 0.0, 3.0)).over_poly
+        path = query.find_path((-6.0, 0.0, 0.2), (6.0, 0.0, 0.2))
+        assert len(path) > 2
+        assert path[0][:2] == pytest.approx((-6.0, 0.0))
+        assert path[-1][:2] == pytest.approx((6.0, 0.0))
+        _assert_query_path(query, start=(-3.0, 5.0, 0.2), end=(3.0, 5.0, 0.2))
+
+        hull.enabled = False
+        assert _build_query_session(builder).closest_point(center).over_poly
+    finally:
+        scene.destroy()
 
 
 def test_entity_bake_and_legacy_action_share_the_asset_format(tmp_path) -> None:

@@ -8,6 +8,8 @@
 
 #include <tcbase/tc_log.hpp>
 
+#include "recast_navmesh_obstacles.hpp"
+
 namespace termin {
 
     namespace {
@@ -221,6 +223,11 @@ namespace termin {
         rcFreeHeightField(hf);
         hf = nullptr;
 
+        if (!carve_recast_obstacles(*chf, build_config.obstacles)) {
+            result.error = "Invalid obstacle collider volume";
+            rcFreeCompactHeightfield(chf);
+            return result;
+        }
         if (!rcErodeWalkableArea(&ctx, cfg.walkableRadius, *chf)) {
             result.error = "Failed to erode walkable area";
             rcFreeCompactHeightfield(chf);

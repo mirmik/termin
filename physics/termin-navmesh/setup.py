@@ -31,6 +31,7 @@ setup(
     },
     install_requires=[
         "termin-base",
+        "termin-collision",
         "termin-graphics-core",
         "termin-assets",
         "termin-components-mesh",

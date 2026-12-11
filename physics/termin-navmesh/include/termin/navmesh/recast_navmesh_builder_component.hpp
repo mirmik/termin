@@ -60,6 +60,8 @@ namespace termin {
 
         // Mesh source
         int mesh_source = static_cast<int>(MeshSource::CurrentMesh);
+        uint64_t walkable_layer_mask = ~uint64_t{0};
+        uint64_t obstacle_layer_mask = 0;
 
         // Debug capture flags (auto-enable corresponding show flags)
         bool capture_heightfield = false;
@@ -190,7 +192,8 @@ namespace termin {
                                          const int* tris,
                                          int ntris,
                                          const unsigned char* triangle_area_ids,
-                                         bool clear_bake_input);
+                                         bool clear_bake_input,
+                                         std::span<const std::unique_ptr<colliders::ColliderPrimitive>> obstacles = {});
     };
 
 } // namespace termin

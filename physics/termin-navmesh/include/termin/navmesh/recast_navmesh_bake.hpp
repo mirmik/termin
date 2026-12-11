@@ -1,12 +1,18 @@
 #pragma once
 
 #include <functional>
+#include <memory>
+#include <span>
 #include <string>
 
 #include <Recast.h>
 #include <termin/navmesh/termin_navmesh_components_api.hpp>
 
 namespace termin {
+
+    namespace colliders {
+        class ColliderPrimitive;
+    }
 
     struct TERMIN_NAVMESH_COMPONENTS_API RecastBuildResult {
         bool success = false;
@@ -36,6 +42,8 @@ namespace termin {
         float detail_sample_max_error = 1.0f;
         bool build_detail_mesh = false;
         int default_area_id = 0;
+        // Solid shapes in Termin bake space, borrowed for the synchronous Recast build.
+        std::span<const std::unique_ptr<colliders::ColliderPrimitive>> obstacles;
     };
 
     struct TERMIN_NAVMESH_COMPONENTS_API RecastNavMeshBuildDebugHooks {

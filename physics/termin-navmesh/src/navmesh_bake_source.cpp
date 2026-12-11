@@ -415,7 +415,8 @@ namespace termin {
         int visited = 0;
         const std::string type_name = component_type ? component_type : "";
         if (!type_name.empty() && type_name != "Component") {
-            if (const NavMeshBakeVisitor* visitor = geometry_visitor(type_name)) {
+            const bool collect_geometry = (context.walkable_layer_mask & (uint64_t{1} << entity.layer())) != 0;
+            if (const NavMeshBakeVisitor* visitor = collect_geometry ? geometry_visitor(type_name) : nullptr) {
                 (*visitor)(entity, component, context, input);
                 visited++;
             }

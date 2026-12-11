@@ -39,9 +39,13 @@ TERMIN_COLLISION_API tc_collision_world* tc_collision_world_get_scene(tc_scene_h
 TERMIN_COLLISION_API tc_collision_world* tc_collision_world_ensure_scene(tc_scene_handle scene);
 TERMIN_COLLISION_API bool tc_collision_world_set_scene(tc_scene_handle scene, tc_collision_world* cw);
 
+typedef void tc_attached_collider;
+
 // Scene-local providers materialize their shape when an inactive scene is queried.
 typedef struct tc_collision_shape_source {
     void (*prepare)(tc_component* component);
+    // Borrowed shape in its current entity transform, or NULL if unavailable.
+    const tc_attached_collider* (*get_attached_collider)(tc_component* component);
 } tc_collision_shape_source;
 
 TERMIN_COLLISION_API tc_component_cap_id tc_collision_shape_source_capability(void);

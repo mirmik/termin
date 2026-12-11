@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <unordered_map>
@@ -21,6 +22,7 @@ namespace termin {
         float agent_height = 2.0f;
         float agent_max_climb = 0.4f;
         int default_area_id = 0;
+        uint64_t walkable_layer_mask = ~uint64_t{0};
     };
 
     struct TERMIN_NAVMESH_COMPONENTS_API NavMeshGeometryBatch {

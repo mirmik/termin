@@ -682,6 +682,8 @@ namespace termin {
             .def_rw("build_detail_mesh", &RecastNavMeshBuilderComponent::build_detail_mesh)
             // Mesh source
             .def_rw("mesh_source", &RecastNavMeshBuilderComponent::mesh_source)
+            .def_rw("walkable_layer_mask", &RecastNavMeshBuilderComponent::walkable_layer_mask)
+            .def_rw("obstacle_layer_mask", &RecastNavMeshBuilderComponent::obstacle_layer_mask)
             // Debug capture flags
             .def_rw("capture_heightfield", &RecastNavMeshBuilderComponent::capture_heightfield)
             .def_rw("capture_compact", &RecastNavMeshBuilderComponent::capture_compact)

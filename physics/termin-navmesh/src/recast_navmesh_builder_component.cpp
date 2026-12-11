@@ -1,11 +1,14 @@
 #include <array>
 #include <cmath>
+#include <charconv>
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 #include <iomanip>
 #include <iterator>
 #include <set>
 #include <sstream>
+#include <string_view>
 #include <tc_inspect_cpp.hpp>
 #include <tcbase/tc_log.hpp>
 #include <termin/geom/mat44.hpp>
@@ -24,6 +27,47 @@ namespace termin {
     namespace {
 
         constexpr const char* NAVMESH_DEBUG_SHADER_UUID = "termin-engine-navmesh-debug";
+
+        void stage_navmesh_layer_mask(tc::InspectFacetBuilder& inspect,
+                                      uint64_t RecastNavMeshBuilderComponent::*member,
+                                      const char* path,
+                                      const char* label) {
+            tc::InspectFieldInfo field;
+            field.type_name = "RecastNavMeshBuilderComponent";
+            field.path = path;
+            field.label = label;
+            field.kind = "layer_mask";
+            field.getter = [member](void* object) {
+                const auto mask = static_cast<RecastNavMeshBuilderComponent*>(object)->*member;
+                char text[19];
+                std::snprintf(text, sizeof(text), "0x%llx", static_cast<unsigned long long>(mask));
+                return tc_value_string(text);
+            };
+            field.setter = [member](void* object, tc_value value, void*) {
+                auto& mask = static_cast<RecastNavMeshBuilderComponent*>(object)->*member;
+                if (value.type == TC_VALUE_INT) {
+                    mask = static_cast<uint64_t>(value.data.i);
+                    return true;
+                }
+                if (value.type != TC_VALUE_STRING || !value.data.s) {
+                    return false;
+                }
+                std::string_view text(value.data.s);
+                const bool hex = text.starts_with("0x") || text.starts_with("0X");
+                if (hex) {
+                    text.remove_prefix(2);
+                }
+                uint64_t parsed = 0;
+                const auto end = text.data() + text.size();
+                const auto result = std::from_chars(text.data(), end, parsed, hex ? 16 : 10);
+                if (result.ec != std::errc{} || result.ptr != end) {
+                    return false;
+                }
+                mask = parsed;
+                return true;
+            };
+            (void)inspect.add_field(std::move(field));
+        }
 
         // Raw vertex-buffer payload shared by the navmesh debug meshes.
         struct NavMeshDebugVertex {
@@ -184,12 +228,16 @@ namespace termin {
                                         &RecastNavMeshBuilderComponent::mesh_source,
                                         "RecastNavMeshBuilderComponent",
                                         "mesh_source",
-                                        "Mesh Source",
+                                        "Source Scope",
                                         "enum",
                                         {
-                                            {"0", "Current Mesh"},
+                                            {"0", "Current Entity"},
                                             {"1", "All Descendants"},
                                         });
+        stage_navmesh_layer_mask(descriptor.inspect(), &RecastNavMeshBuilderComponent::walkable_layer_mask,
+                                 "walkable_layer_mask", "Walkable Layers");
+        stage_navmesh_layer_mask(descriptor.inspect(), &RecastNavMeshBuilderComponent::obstacle_layer_mask,
+                                 "obstacle_layer_mask", "Obstacle Layers");
         tc::stage_inspect_field(descriptor.inspect(),
                                 &RecastNavMeshBuilderComponent::capture_heightfield,
                                 "RecastNavMeshBuilderComponent",
@@ -309,7 +357,8 @@ namespace termin {
                                                                     const int* tris,
                                                                     int ntris,
                                                                     const unsigned char* triangle_area_ids,
-                                                                    bool clear_bake_input) {
+                                                                    bool clear_bake_input,
+                                                                    std::span<const std::unique_ptr<colliders::ColliderPrimitive>> obstacles) {
         free_result(last_result);
         clear_debug_data();
         if (clear_bake_input) {
@@ -332,6 +381,7 @@ namespace termin {
         config.detail_sample_max_error = detail_sample_max_error;
         config.build_detail_mesh = build_detail_mesh;
         config.default_area_id = area_id;
+        config.obstacles = obstacles;
 
         RecastNavMeshBuildDebugHooks debug_hooks;
         debug_hooks.build_input_mesh = [this](const float* v, int nv, const int* t, int nt) {
