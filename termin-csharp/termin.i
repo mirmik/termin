@@ -36,6 +36,7 @@
 #include "tgfx/opengl/tc_opengl.h"
 #endif
 #include "core/tc_component.h"
+#include "termin_csharp/transform_gizmo_binding.hpp"
 %}
 
 // Use std::string
@@ -918,6 +919,24 @@ public:
     AnnotationPass(const std::string& input = "color", const std::string& output = "annotated");
     bool set_scene(unsigned int index, unsigned int generation, float pixels_per_dip);
     tc_pass* tc_pass_ptr();
+};
+
+%typemap(csclassmodifiers) TransformGizmoBinding "internal class"
+class TransformGizmoBinding {
+public:
+    TransformGizmoBinding();
+    ~TransformGizmoBinding();
+    bool attach(RenderPipeline& pipeline, const std::string& input, const std::string& output);
+    void detach();
+    void set_target(const Vec3& pivot, const Quat& rotation, bool floor);
+    void clear_target();
+    Vec3 pivot() const;
+    Quat rotation() const;
+    bool pointer_move(double x, double y);
+    bool pointer_down(double x, double y);
+    void pointer_leave();
+    void release();
+    void cancel();
 };
 
 class ColorPass {

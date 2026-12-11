@@ -1,6 +1,6 @@
 #pragma once
 
-#include "termin/editor/transform_gizmo.hpp"
+#include "termin/render/transform_gizmo.hpp"
 #include <termin/entity/component.hpp>
 #include <termin/entity/entity.hpp>
 

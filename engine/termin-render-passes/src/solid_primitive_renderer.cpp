@@ -1,4 +1,4 @@
-#include "solid_primitive_renderer.hpp"
+#include "termin/render/solid_primitive_renderer.hpp"
 #include <tcbase/tc_log.hpp>
 
 #include <tgfx2/builtin_shader_sources.hpp>

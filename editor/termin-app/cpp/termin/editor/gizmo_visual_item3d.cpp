@@ -53,13 +53,10 @@ namespace termin {
             return std::nullopt;
         const Vec3f origin = to_vec3f(context.world_ray.origin);
         const Vec3f direction = to_vec3f(context.world_ray.direction);
-        std::optional<visual::HitCandidate3D> nearest;
-        for (const auto& collider : _gizmo->get_colliders()) {
-            const auto distance = collider.ray_intersect(origin, direction);
-            if (distance && *distance > 0.0f && (!nearest || *distance < nearest->distance))
-                nearest = visual::HitCandidate3D{*distance, static_cast<std::uint64_t>(collider.id)};
-        }
-        return nearest;
+        const auto hit = pick_gizmo_collider(_gizmo->get_colliders(), origin, direction);
+        if (!hit)
+            return std::nullopt;
+        return visual::HitCandidate3D{hit->distance, static_cast<std::uint64_t>(hit->collider.id)};
     }
 
     bool GizmoVisualItem3D::paint(visual::GraphicItemPaintContext3D& context) const {
@@ -138,7 +135,7 @@ namespace termin {
             }
             const Vec3f origin = to_vec3f(event.pointer_event.world_ray.origin);
             const Vec3f direction = to_vec3f(event.pointer_event.world_ray.direction);
-            const auto position = _project_ray_to_constraint(origin, direction, _active_collider->constraint);
+            const auto position = project_gizmo_drag(origin, direction, _active_collider->constraint);
             _has_last_drag_position = position.has_value();
             if (position)
                 _last_drag_position = *position;
@@ -165,7 +162,7 @@ namespace termin {
     void GizmoVisualItem3D::_update_drag(const visual::PointerEvent3D& event) {
         if (!_active_collider || std::holds_alternative<NoDrag>(_active_collider->constraint))
             return;
-        const auto position = _project_ray_to_constraint(to_vec3f(event.world_ray.origin),
+        const auto position = project_gizmo_drag(to_vec3f(event.world_ray.origin),
                                                          to_vec3f(event.world_ray.direction),
                                                          _active_collider->constraint);
         if (!position)
@@ -176,20 +173,6 @@ namespace termin {
         _last_drag_position = *position;
         _has_last_drag_position = true;
         _gizmo->on_drag(_active_collider->id, *position, delta);
-    }
-
-    std::optional<Vec3f> GizmoVisualItem3D::_project_ray_to_constraint(const Vec3f& ray_origin,
-                                                                       const Vec3f& ray_direction,
-                                                                       const DragConstraint& constraint) {
-        if (const auto* axis = std::get_if<AxisConstraint>(&constraint))
-            return closest_point_on_axis(ray_origin, ray_direction, axis->origin, axis->axis);
-        if (const auto* plane = std::get_if<PlaneConstraint>(&constraint))
-            return ray_plane_intersect(ray_origin, ray_direction, plane->origin, plane->normal);
-        if (const auto* angle = std::get_if<AngleConstraint>(&constraint))
-            return ray_plane_intersect(ray_origin, ray_direction, angle->center, angle->axis);
-        if (const auto* radius = std::get_if<RadiusConstraint>(&constraint))
-            return ray_plane_intersect(ray_origin, ray_direction, radius->center, Vec3f{0.0f, 1.0f, 0.0f});
-        return std::nullopt;
     }
 
     void GizmoVisualItem3D::_reset_drag() {

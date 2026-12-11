@@ -239,7 +239,6 @@ if(TERMIN_BUILD_EDITOR_MINIMAL)
     endif()
     add_executable(termin_editor
         app/main_minimal.cpp
-        termin/editor/gizmo_types.cpp
     )
     target_include_directories(termin_editor PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}
@@ -336,10 +335,7 @@ if(TERMIN_BUILD_TESTS)
         termin/editor/editor_snap.cpp
         termin/editor/editor_overlay_scene3d.cpp
         termin/editor/gizmo_visual_item3d.cpp
-        termin/editor/gizmo_types.cpp
         termin/editor/camera_frustum_math.cpp
-        termin/editor/transform_gizmo.cpp
-        termin/render/solid_primitive_renderer.cpp
         tests/tests_general_pose3.cpp
         tests/tests_editor_interaction_system.cpp
         tests/tests_editor_viewport_input_manager.cpp

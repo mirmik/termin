@@ -9,7 +9,8 @@
 #include "termin/editor/camera_frustum_debug_gizmo.hpp"
 #include "termin/editor/editor_overlay_scene3d.hpp"
 #include "termin/editor/selection_manager.hpp"
-#include "termin/editor/transform_gizmo.hpp"
+#include "termin/render/transform_gizmo.hpp"
+#include "termin/editor/editor_snap.hpp"
 #include "termin/input/input_events.hpp"
 #include <termin/camera/screen_ray.hpp>
 #include <termin/geom/affine3.hpp>

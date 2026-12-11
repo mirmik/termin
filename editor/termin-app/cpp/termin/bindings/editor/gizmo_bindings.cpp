@@ -4,8 +4,8 @@
 #include <nanobind/stl/vector.h>
 #include <nanobind/trampoline.h>
 
-#include "termin/editor/gizmo.hpp"
-#include "termin/editor/transform_gizmo.hpp"
+#include "termin/render/gizmo.hpp"
+#include "termin/render/transform_gizmo.hpp"
 #include "termin/render/solid_primitive_renderer.hpp"
 #include <termin/entity/entity.hpp>
 #include <tgfx2/immediate_renderer.hpp>

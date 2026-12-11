@@ -81,6 +81,7 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/debug_triangle_pass.cpp
     src/debug_geometry_pass.cpp
     src/environment_lighting.cpp
+    src/gizmo_types.cpp
     src/grayscale_pass.cpp
     src/ground_grid_pass.cpp
     src/id_pass.cpp
@@ -91,10 +92,12 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/shadow_pass.cpp
     src/shadow_resource.cpp
     src/skybox_pass.cpp
+    src/solid_primitive_renderer.cpp
     src/standard_deferred_lighting_pass.cpp
     src/standard_gbuffer_pass.cpp
     src/tc_picking.c
     src/tonemap_pass.cpp
+    src/transform_gizmo.cpp
     src/ui_widget_pass.cpp
     src/world2d_pass.cpp
 )

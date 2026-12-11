@@ -7,6 +7,7 @@
 #include "tgfx2/handles.hpp"
 #include <termin/geom/mat44.hpp>
 #include <termin/geom/color.hpp>
+#include <termin/render_passes/export.h>
 
 extern "C" {
 #include <tgfx/resources/tc_shader_registry.h>
@@ -23,7 +24,7 @@ namespace termin {
     // Rendered through tgfx::RenderContext2 end-to-end.
     // All geometry is created once at initialization via tgfx2 buffers;
     // drawing sets model matrices and colors per-primitive through push constants.
-    class SolidPrimitiveRenderer {
+    class TERMIN_RENDER_PASSES_API SolidPrimitiveRenderer {
     public:
         // Mesh parameters
         static constexpr int TORUS_MAJOR_SEGMENTS = 32;

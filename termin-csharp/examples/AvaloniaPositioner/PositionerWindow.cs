@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.Globalization;
+using Vector2 = System.Numerics.Vector2;
 using Avalonia;
 using Avalonia.Controls;
 using Avalonia.Controls.Primitives;
@@ -34,6 +35,12 @@ internal sealed partial class PositionerWindow : Window
     private readonly Slider _height = new() { Minimum = 0, Maximum = 1.6 };
     private readonly TextBlock _azimuthValue = new() { Foreground = ReadoutColor };
     private readonly TextBlock _heightValue = new() { Foreground = ReadoutColor };
+    private readonly ComboBox _placementTarget = new()
+    {
+        ItemsSource = new[] { "None", "Floor base", "Reference probe" },
+        SelectedIndex = 0,
+        HorizontalAlignment = HorizontalAlignment.Stretch,
+    };
     private readonly Button _scan = new() { Content = "Start scan", HorizontalContentAlignment = HorizontalAlignment.Center };
     private readonly DispatcherTimer _timer = new() { Interval = ScanInterval };
     private readonly Stopwatch _scanClock = new();
@@ -41,6 +48,7 @@ internal sealed partial class PositionerWindow : Window
     private PositionerScene? _scene;
     private WriteableBitmap? _bitmap;
     private IPointer? _orbitPointer;
+    private IPointer? _placementPointer;
     private Point _lastPointer;
     private double _scanStartAzimuth;
     private double _orbit = DefaultOrbit;
@@ -71,11 +79,37 @@ internal sealed partial class PositionerWindow : Window
             CornerRadius = new CornerRadius(8),
             Child = _viewport,
         };
-        _viewportHost.PointerPressed += OnOrbitPressed;
-        _viewportHost.PointerMoved += OnOrbitMoved;
-        _viewportHost.PointerReleased += OnOrbitReleased;
-        _viewportHost.PointerCaptureLost += (_, _) => _orbitPointer = null;
+        _viewportHost.PointerPressed += OnViewportPressed;
+        _viewportHost.PointerMoved += OnViewportMoved;
+        _viewportHost.PointerReleased += OnViewportReleased;
+        _viewportHost.PointerExited += (_, _) =>
+        {
+            _scene?.LeavePlacementViewport();
+            RequestFrame();
+        };
+        _viewportHost.PointerCaptureLost += (_, args) =>
+        {
+            if (args.Pointer == _placementPointer)
+                CancelPlacement();
+            if (args.Pointer == _orbitPointer)
+                _orbitPointer = null;
+        };
         _viewportHost.PointerWheelChanged += OnZoom;
+        _placementTarget.SelectionChanged += (_, _) =>
+        {
+            CancelPlacement();
+            _scene?.SelectPlacementTarget(_placementTarget.SelectedIndex);
+            RequestFrame();
+        };
+        Deactivated += (_, _) => CancelPlacement();
+        AddHandler(KeyDownEvent, (_, args) =>
+        {
+            if (args.Key == Key.Escape && _placementPointer is not null)
+            {
+                CancelPlacement();
+                args.Handled = true;
+            }
+        }, Avalonia.Interactivity.RoutingStrategies.Tunnel);
 
         var resetCamera = new Button
         {
@@ -97,7 +131,17 @@ internal sealed partial class PositionerWindow : Window
                 AxisControls("Carriage height", _heightValue, _height),
                 _scan,
                 new Separator(),
-                new TextBlock { Text = "Drag to orbit · Scroll to zoom", Foreground = ReadoutColor, TextWrapping = TextWrapping.Wrap },
+                new StackPanel
+                {
+                    Spacing = 6,
+                    Children = { new TextBlock { Text = "Place object" }, _placementTarget },
+                },
+                new TextBlock
+                {
+                    Text = "Drag a handle to move · Esc to cancel\nDrag the background to orbit · Scroll to zoom",
+                    Foreground = ReadoutColor,
+                    TextWrapping = TextWrapping.Wrap,
+                },
                 resetCamera,
             },
         };
@@ -202,39 +246,80 @@ internal sealed partial class PositionerWindow : Window
         RequestFrame();
     }
 
-    private void OnOrbitPressed(object? sender, PointerPressedEventArgs args)
+    private void OnViewportPressed(object? sender, PointerPressedEventArgs args)
     {
-        if (sender is not Control control || !args.GetCurrentPoint(control).Properties.IsLeftButtonPressed)
+        if (_placementPointer is not null || _orbitPointer is not null ||
+            args.GetCurrentPoint(_viewportHost).Properties.PointerUpdateKind != PointerUpdateKind.LeftButtonPressed)
             return;
-        _orbitPointer = args.Pointer;
-        _lastPointer = args.GetPosition(control);
-        args.Pointer.Capture(control);
+        Point point = args.GetPosition(_viewportHost);
+        if (_scene?.BeginPlacement(NormalizePointer(point)) == true)
+        {
+            _placementPointer = args.Pointer;
+            RequestFrame();
+        }
+        else
+        {
+            _orbitPointer = args.Pointer;
+            _lastPointer = point;
+        }
+        args.Pointer.Capture(_viewportHost);
         args.Handled = true;
     }
 
-    private void OnOrbitMoved(object? sender, PointerEventArgs args)
+    private void OnViewportMoved(object? sender, PointerEventArgs args)
     {
-        if (_orbitPointer != args.Pointer || sender is not Control control)
-            return;
-        Point point = args.GetPosition(control);
-        SetCamera(_orbit - (point.X - _lastPointer.X) * 0.45,
-            _elevation + (point.Y - _lastPointer.Y) * 0.35, _distance);
-        _lastPointer = point;
-        args.Handled = true;
+        Point point = args.GetPosition(_viewportHost);
+        if (_orbitPointer == args.Pointer)
+        {
+            SetCamera(_orbit - (point.X - _lastPointer.X) * 0.45,
+                _elevation + (point.Y - _lastPointer.Y) * 0.35, _distance);
+            _lastPointer = point;
+            args.Handled = true;
+        }
+        else if (_placementPointer is null || _placementPointer == args.Pointer)
+        {
+            bool handled = _scene?.MovePlacementPointer(NormalizePointer(point)) == true;
+            if (_placementTarget.SelectedIndex > 0)
+                RequestFrame();
+            args.Handled = handled;
+        }
     }
 
-    private void OnOrbitReleased(object? sender, PointerReleasedEventArgs args)
+    private void OnViewportReleased(object? sender, PointerReleasedEventArgs args)
     {
-        if (_orbitPointer != args.Pointer)
+        if (args.InitialPressMouseButton != MouseButton.Left)
             return;
-        _orbitPointer = null;
+        if (_placementPointer == args.Pointer)
+        {
+            _scene?.EndPlacement(NormalizePointer(args.GetPosition(_viewportHost)));
+            _placementPointer = null;
+            RequestFrame();
+        }
+        else if (_orbitPointer == args.Pointer)
+            _orbitPointer = null;
+        else
+            return;
         args.Pointer.Capture(null);
         args.Handled = true;
     }
 
+    private Vector2 NormalizePointer(Point point) =>
+        new((float)(point.X / _viewportHost.Bounds.Width), (float)(point.Y / _viewportHost.Bounds.Height));
+
+    private void CancelPlacement()
+    {
+        if (_placementPointer is not { } pointer)
+            return;
+        _placementPointer = null;
+        _scene?.CancelPlacement();
+        pointer.Capture(null);
+        RequestFrame();
+    }
+
     private void OnZoom(object? sender, PointerWheelEventArgs args)
     {
-        SetCamera(_orbit, _elevation, _distance * Math.Pow(0.87, args.Delta.Y));
+        if (_placementPointer is null)
+            SetCamera(_orbit, _elevation, _distance * Math.Pow(0.87, args.Delta.Y));
         args.Handled = true;
     }
 
@@ -275,7 +360,11 @@ internal sealed partial class PositionerWindow : Window
             var size = new PixelSize(
                 (int)Math.Ceiling(bounds.Width * scale),
                 (int)Math.Ceiling(bounds.Height * scale));
-            _scene ??= new PositionerScene(size.Width, size.Height);
+            if (_scene is null)
+            {
+                _scene = new PositionerScene(size.Width, size.Height);
+                _scene.SelectPlacementTarget(_placementTarget.SelectedIndex);
+            }
             if (_bitmap?.PixelSize != size || _bitmapScale != scale)
             {
                 _scene.Resize(size.Width, size.Height);
@@ -305,6 +394,7 @@ internal sealed partial class PositionerWindow : Window
         _frameRequested = false;
         _timer.Stop();
         _scanClock.Stop();
+        CancelPlacement();
         _orbitPointer?.Capture(null);
         _orbitPointer = null;
         var scene = _scene;

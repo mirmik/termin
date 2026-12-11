@@ -1,4 +1,4 @@
-#include "termin/editor/gizmo_types.hpp"
+#include "termin/render/gizmo_types.hpp"
 #include <cmath>
 
 namespace termin {
@@ -105,4 +105,28 @@ namespace termin {
         float t = (p - o).dot(n) / den;
         return o + d * t;
     }
+    std::optional<Vec3f> project_gizmo_drag(
+        const Vec3f& origin, const Vec3f& direction, const DragConstraint& constraint) {
+        if (const auto* axis = std::get_if<AxisConstraint>(&constraint))
+            return closest_point_on_axis(origin, direction, axis->origin, axis->axis);
+        if (const auto* plane = std::get_if<PlaneConstraint>(&constraint))
+            return ray_plane_intersect(origin, direction, plane->origin, plane->normal);
+        if (const auto* angle = std::get_if<AngleConstraint>(&constraint))
+            return ray_plane_intersect(origin, direction, angle->center, angle->axis);
+        if (const auto* radius = std::get_if<RadiusConstraint>(&constraint))
+            return ray_plane_intersect(origin, direction, radius->center, Vec3f{0, 1, 0});
+        return std::nullopt;
+    }
+
+    std::optional<GizmoHit> pick_gizmo_collider(
+        const std::vector<GizmoCollider>& colliders, const Vec3f& origin, const Vec3f& direction) {
+        std::optional<GizmoHit> nearest;
+        for (const auto& collider : colliders) {
+            const auto distance = collider.ray_intersect(origin, direction);
+            if (distance && *distance > 0.0f && (!nearest || *distance < nearest->distance))
+                nearest = GizmoHit{collider, *distance};
+        }
+        return nearest;
+    }
+
 } // namespace termin

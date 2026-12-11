@@ -2,18 +2,12 @@
 
 #include <termin/entity/entity.hpp>
 #include <termin/geom/vec3.hpp>
+#include <termin/render/transform_gizmo.hpp>
 
 #include <memory>
 #include <vector>
 
 namespace termin {
-
-    enum class EditorSnapSource {
-        None = 0,
-        VisibleGeometry = 1,
-        NavMesh = 2,
-        GroundCollision = 3,
-    };
 
     struct EditorSnapRequest {
         EditorSnapSource source = EditorSnapSource::None;

@@ -5,20 +5,28 @@ using Termin.Native;
 
 namespace AvaloniaPositioner;
 
-internal sealed class PositionerScene : IDisposable
+internal sealed partial class PositionerScene : IDisposable
 {
     private Scene? _scene;
     private EngineCore? _engine;
     private RenderingManager? _renderer;
     private RenderEngine? _renderEngine;
     private RenderPipeline? _pipeline;
+    private TransformGizmo? _gizmo;
     private OffscreenDisplay? _display;
     private TcViewportHandle _viewport = TcViewportHandle.Invalid;
     private TcRenderTargetHandle _target = TcRenderTargetHandle.Invalid;
     private tc_display_handle? _displayRef;
     private Entity _turntable;
     private Entity _carriage;
+    private Entity _base;
+    private Entity _probe;
+    private Entity _roll;
     private Entity _camera;
+    private CameraComponent? _cameraComponent;
+    private TransformGizmoPose _basePose = new(Vector3.Zero, Quaternion.Identity);
+    private TransformGizmoPose _probePose = new(new Vector3(-1.7f, 0.65f, 0.9f), Quaternion.Identity);
+    private bool _placeProbe;
     private bool _runtimeInitialized;
     private bool _hostAcquired;
     private bool _disposed;
@@ -43,9 +51,8 @@ internal sealed class PositionerScene : IDisposable
             _scene = new Scene("Azimuth and lift");
             BuildPositioner(_scene.Entities);
             _camera = _scene.Entities.CreateEntity("Camera");
-            var cameraComponent = _camera.AddComponentByName("CameraComponent");
-            if (!cameraComponent.IsValid)
-                throw new InvalidOperationException("Termin could not create the camera component.");
+            _cameraComponent = new CameraComponent();
+            _camera.AddComponent(_cameraComponent);
             _scene.Mode = SceneMode.Stop;
 
             _pipeline = new RenderPipeline("Positioner");
@@ -61,7 +68,8 @@ internal sealed class PositionerScene : IDisposable
             _pipeline.add_spec(colorBuffer);
             using var colorPass = new PositionerColorPass { clear_depth = true };
             colorPass.AttachTo(_pipeline);
-            _pipeline.set_color_export("color", ColorContent.DisplayLinear);
+            _gizmo = new TransformGizmo(_pipeline, "color", "with_gizmo");
+            _pipeline.set_color_export("with_gizmo", ColorContent.DisplayLinear);
 
             _display = new OffscreenDisplay(width, height, "Avalonia positioner");
             _viewport = TerminCore.ViewportNew("Positioner", _scene.Handle);
@@ -72,7 +80,7 @@ internal sealed class PositionerScene : IDisposable
             TerminCore.RenderTargetSetScene(_target, _scene.Handle);
             using var pipelineHandle = _pipeline.handle();
             TerminCore.RenderTargetSetPipeline(_target, pipelineHandle);
-            TerminCore.RenderTargetSetCamera(_target, cameraComponent.Ptr);
+            TerminCore.RenderTargetSetCamera(_target, _cameraComponent.tc_component_ptr());
             TerminCore.RenderTargetSetDynamicResolution(_target, true);
             TerminCore.RenderTargetSetEnabled(_target, true);
             TerminCore.ViewportSetRenderTarget(_viewport, _target);
@@ -92,6 +100,58 @@ internal sealed class PositionerScene : IDisposable
     }
 
     public Vector3 CarriageWorldPosition => _carriage.WorldMatrix.Translation;
+
+    public bool IsPlacing => _gizmo!.IsDragging;
+
+    public void SelectPlacementTarget(int index)
+    {
+        CancelPlacement();
+        _placeProbe = index == 2;
+        if (index == 0)
+            _gizmo!.ClearTarget();
+        else
+            _gizmo!.SetTarget(_placeProbe ? _probePose : _basePose,
+                _placeProbe ? TransformGizmoMode.Free : TransformGizmoMode.Floor);
+    }
+
+    public bool BeginPlacement(Vector2 pointer) => _gizmo!.BeginDrag(pointer);
+
+    public bool MovePlacementPointer(Vector2 pointer)
+    {
+        bool handled = _gizmo!.MovePointer(pointer);
+        if (IsPlacing && _gizmo.PreviewPose is { } preview)
+            ApplyPlacement(preview);
+        return handled;
+    }
+
+    public void LeavePlacementViewport() => _gizmo!.LeaveViewport();
+
+    public void EndPlacement(Vector2 pointer)
+    {
+        if (_gizmo!.EndDrag(pointer) is not { } edit)
+            return;
+        ApplyPlacement(edit.After);
+        if (edit.HasChanged)
+        {
+            if (_placeProbe)
+                _probePose = edit.After;
+            else
+                _basePose = edit.After;
+        }
+    }
+
+    public void CancelPlacement()
+    {
+        if (_gizmo!.CancelDrag() is { } original)
+            ApplyPlacement(original);
+    }
+
+    private void ApplyPlacement(TransformGizmoPose pose)
+    {
+        var target = _placeProbe ? _probe : _base;
+        target.Position = pose.Position;
+        target.Rotation = pose.Rotation;
+    }
 
     public void SetPose(double azimuthDegrees, double heightMeters)
     {
@@ -179,8 +239,10 @@ internal sealed class PositionerScene : IDisposable
         var amber = CreateBoxMesh("Amber", new Vector3(0.92f, 0.33f, 0.025f));
         var blue = CreateBoxMesh("Blue", new Vector3(0.025f, 0.44f, 0.85f));
 
-        AddBox("Base", default, new Vector3(0, 0, -0.08f), new Vector3(2.75f, 2.15f, 0.16f), steel);
+        _base = entities.CreateEntity("Base placement");
+        AddBox("Base", _base, new Vector3(0, 0, 0.08f), new Vector3(2.75f, 2.15f, 0.16f), steel);
         _turntable = entities.CreateEntity("Azimuth");
+        _turntable.SetParent(_base);
         AddBox("Platform", _turntable, new Vector3(0, 0, 0.12f), new Vector3(2.25f, 1.25f, 0.24f), amber);
         AddBox("Left rail", _turntable, new Vector3(0.58f, -0.38f, 1.27f), new Vector3(0.14f, 0.14f, 2.1f), steel);
         AddBox("Right rail", _turntable, new Vector3(0.58f, 0.38f, 1.27f), new Vector3(0.14f, 0.14f, 2.1f), steel);
@@ -189,7 +251,14 @@ internal sealed class PositionerScene : IDisposable
         _carriage = entities.CreateEntity("Z lift");
         _carriage.SetParent(_turntable);
         AddBox("Carriage", _carriage, Vector3.Zero, new Vector3(0.52f, 0.89f, 0.33f), blue);
-        AddBox("Mount", _carriage, new Vector3(0.3f, 0, 0), new Vector3(0.3f, 0.47f, 0.15f), blue);
+        _roll = entities.CreateEntity("Roll");
+        _roll.SetParent(_carriage);
+        _roll.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, Radians(20));
+        AddBox("Mount and probe", _roll, new Vector3(0.3f, 0, 0), new Vector3(0.3f, 0.47f, 0.15f), blue);
+
+        _probe = entities.CreateEntity("Reference probe");
+        _probe.Position = _probePose.Position;
+        AddBox("Probe body", _probe, Vector3.Zero, new Vector3(0.32f, 0.32f, 0.32f), steel);
 
         void AddBox(string name, Entity parent, Vector3 position, Vector3 scale, TcMeshHandle mesh)
         {
@@ -299,9 +368,11 @@ internal sealed class PositionerScene : IDisposable
         if (_target.IsValid)
             TerminCore.RenderTargetFree(_target);
         _display?.Dispose();
+        _gizmo?.Dispose();
         _pipeline?.destroy();
         _pipeline?.Dispose();
         _scene?.Dispose();
+        _cameraComponent?.Dispose();
         _renderer?.set_render_engine(null);
         _renderer?.Dispose();
         _renderEngine?.Dispose();

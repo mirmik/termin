@@ -26,6 +26,7 @@
     <Compile Remove="D3D11OffscreenDisplay.cs" />
     <Compile Remove="OffscreenDisplay.cs" />
     <Compile Remove="VisualAnnotationScene.cs" />
+    <Compile Remove="TransformGizmo.cs" />
     <Compile Remove="ComponentRef.cs" />
     <Compile Remove="CSharpComponent.cs" />
     <Compile Remove="CSharpComponentRuntime.cs" />

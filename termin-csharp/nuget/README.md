@@ -12,14 +12,21 @@ The app's build copies the selected native runtime and the shader files.
 Linux binaries require glibc 2.43, libstdc++ with GLIBCXX_3.4.32, and
 `libshaderc.so.1`.
 
+Set `TerminEngineVersion` to the exact version you are using.
+
 ```xml
-<PackageReference Include="Termin.Engine" Version="[0.5.5]" />
+<PackageReference Include="Termin.Engine" Version="[$(TerminEngineVersion)]" />
 ```
 
 Initialize Termin at app scope and acquire a `Tgfx2Host` for the backend.
 Build a `Scene` from entities, rendering components and a camera. Render to
 an `OffscreenDisplay` and use `ReadBgra` to fill the bitmap buffer on the
 render thread. The result is opaque sRGB BGRA8888 in top-to-bottom row order.
+
+Use `TransformGizmo` to add interactive world-space placement handles to a
+viewport. It supports floor placement and free transforms around an optional
+world-space pivot. The host applies preview poses and commits an edit when
+the drag ends.
 
 `Termin.Engine` and `Termin.Graphics` both supply a `Termin.Native` assembly.
 Choose one profile per application, including transitive dependencies.

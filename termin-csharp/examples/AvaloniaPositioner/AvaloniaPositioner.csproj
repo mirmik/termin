@@ -9,8 +9,10 @@
   <ItemGroup>
     <PackageReference Include="Avalonia.Desktop" Version="11.3.9" />
     <PackageReference Include="Avalonia.Themes.Fluent" Version="11.3.9" />
-    <Reference Include="Termin.Native">
+    <Reference Include="Termin.Native" Condition="'$(TerminEngineVersion)' == ''">
       <HintPath>$(TerminSdkRoot)/csharp/lib/Termin.Native.dll</HintPath>
     </Reference>
+    <PackageReference Include="Termin.Engine" Version="[$(TerminEngineVersion)]"
+                      Condition="'$(TerminEngineVersion)' != ''" />
   </ItemGroup>
 </Project>

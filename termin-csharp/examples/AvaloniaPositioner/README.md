@@ -4,7 +4,13 @@ This .NET 8 / Avalonia 11.3.9 sample models the AntennaBench positioning preview
 An amber platform rotates about world +Z and a blue carriage moves along its
 parent's local +Z. The carriage keeps its horizontal offset from the turntable
 axis, so it also inherits the turn. The sliders set azimuth in degrees and lift
-in meters. Drag to orbit, scroll to zoom, or start the 33 ms scan.
+in meters. Drag the background to orbit, scroll to zoom, or start the 33 ms scan.
+
+Select **Floor base** under **Place object**. Drag the XY square or an arrow to
+translate in the floor plane at the original height. Drag the Z ring to rotate
+the entire instrument. The azimuth, lift and probe roll stay in the local
+hierarchy. Select **Reference probe** and drag the blue arrow to change its
+height. Press Esc during a drag to restore the pose at the start of the gesture.
 
 ## Run against the installed SDK
 
@@ -14,7 +20,7 @@ also needs .NET 8 and Python 3.10+.
 
 | Platform | SDK build |
 | --- | --- |
-| Windows | `task build -- --sdl --no-vulkan --no-opengl` |
+| Windows | `task build -- --no-sdl --no-vulkan --no-opengl` |
 | Linux | `task build -- --vulkan --no-opengl` |
 
 Run from the repository root in a desktop session.
@@ -31,6 +37,19 @@ Use `--sdk-root <directory>` to select another full SDK installation.
 On Windows the smoke can be built under SSH with `--build-only` and started in
 the interactive desktop with `--run-only`.
 
+## Run against a Termin.Engine package
+
+Pass the exact version of a package built from this checkout. Add its local feed
+to the NuGet sources if using a preview build.
+
+```powershell
+$version = '0.5.8-preview.1'
+dotnet run --project termin-csharp/examples/AvaloniaPositioner -r win-x64 "-p:TerminEngineVersion=$version"
+```
+
+Add `-- --smoke` to exercise rendering, XY placement, rotation around a
+supplied pivot, vertical placement and cancellation through the package API.
+
 ## Embedding contract
 
 - Build the mesh and material once and attach them through `MeshComponent` and
@@ -42,6 +61,14 @@ the interactive desktop with `--run-only`.
   `DisplayLinear` color export. The pipeline uses the target's RGBA16F format
   through `ResourceSpec.set_format("render_target")`. D3D11 requires matching
   formats for this copy.
+- Attach `TransformGizmo` after the scene color pass, then export its output.
+  Bind a selected world pose and optional world-space pivot with `SetTarget`.
+  Feed the gizmo normalized top-left viewport coordinates. Capture the pointer
+  when `BeginDrag` succeeds and apply `PreviewPose` to the scene during moves.
+  Write one document edit from `EndDrag` when `HasChanged` is true. Apply the
+  pose returned by `CancelDrag` on Esc or capture loss. End or cancel the
+  gesture before switching the selected object. Dispose the gizmo before
+  releasing the render pipeline and graphics device.
 - `Termin.Native.OffscreenDisplay` creates a display on the active device.
   `ReadBgra` submits the display composite before readback on Vulkan,
   converts linear RGB to sRGB, and writes opaque BGRA8888 into the caller's
@@ -54,10 +81,9 @@ the interactive desktop with `--run-only`.
   full process runtime and shuts it down when closing the viewport. An app
   sharing the runtime should own its initialization and shutdown at app scope.
 
-The development runner loads the full managed binding and matching native
-libraries, shader resources and font from an installed SDK. The published
-Windows plot package covers the `plot-d3d11` profile. The app-local full runtime
-for both RIDs is tracked in #3911.
+The development runner loads the managed binding, native libraries and shader
+resources from an installed SDK. The package uses the same public APIs and
+provides its own native libraries, shader resources and font.
 
 ## Smoke evidence
 

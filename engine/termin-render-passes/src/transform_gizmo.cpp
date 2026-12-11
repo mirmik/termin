@@ -1,4 +1,4 @@
-#include "transform_gizmo.hpp"
+#include "termin/render/transform_gizmo.hpp"
 #include "termin/render/solid_primitive_renderer.hpp"
 #include <tcbase/tc_log.h>
 #include <termin/entity/entity.hpp>
@@ -217,6 +217,8 @@ namespace termin {
     }
 
     bool TransformGizmo::_element_enabled(TransformElement element) const {
+        if ((_enabled_elements & (1u << static_cast<unsigned int>(element))) == 0)
+            return false;
         return !_planar_rotation || element == TransformElement::TRANSLATE_X ||
                element == TransformElement::TRANSLATE_Z || element == TransformElement::TRANSLATE_XZ ||
                element == TransformElement::ROTATE_Y;
@@ -485,13 +487,8 @@ namespace termin {
             std::string axis = _get_axis_for_element(element);
             _drag_axis = _get_world_axis(axis);
 
-            if (hit_position != nullptr) {
-                _grab_offset = origin - *hit_position;
-                _has_grab_offset = true;
-            } else {
-                _grab_offset = Vec3f{0.0f, 0.0f, 0.0f};
-                _has_grab_offset = false;
-            }
+            if (hit_position)
+                _drag_start_projection = *hit_position;
         }
 
         // Rotation
@@ -567,17 +564,15 @@ namespace termin {
     void TransformGizmo::_reset_drag_state() {
         _drag_active = false;
         _active_element = std::nullopt;
-        _has_grab_offset = false;
+        _drag_start_projection.reset();
         _has_rot_vec0 = false;
     }
 
     void TransformGizmo::_apply_translation(const Vec3f& projected_position) {
-        Vec3f new_position = projected_position;
-        if (_has_grab_offset) {
-            new_position = projected_position + _grab_offset;
-        }
-
-        _target->set_global_position(_constrain_position(new_position.to_double(), _drag_start_global_position));
+        Vec3 new_position = projected_position.to_double();
+        if (_drag_start_projection)
+            new_position = _drag_start_global_position + (new_position - _drag_start_projection->to_double());
+        _target->set_global_position(_constrain_position(new_position, _drag_start_global_position));
     }
 
     void TransformGizmo::_apply_rotation(TransformElement element, const Vec3f& plane_hit) {
@@ -610,7 +605,7 @@ namespace termin {
         float angle = std::atan2(sin_angle, dot) * sign;
 
         const Quat delta_rotation = Quat::from_axis_angle(axis_dir.to_double(), static_cast<double>(angle));
-        _target->set_global_orientation((delta_rotation * _rot_start_quat).normalized());
+        _target->set_global_orientation(angle == 0 ? _rot_start_quat : (delta_rotation * _rot_start_quat).normalized());
     }
 
     bool TransformGizmo::_is_translate_element(TransformElement e) {

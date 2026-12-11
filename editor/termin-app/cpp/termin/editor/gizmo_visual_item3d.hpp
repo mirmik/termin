@@ -1,7 +1,7 @@
 #pragma once
 
 #include "termin/editor/editor_overlay_scene3d.hpp"
-#include "termin/editor/gizmo.hpp"
+#include "termin/render/gizmo.hpp"
 
 #include <memory>
 #include <optional>
@@ -38,8 +38,6 @@ namespace termin {
     private:
         void _on_pointer(const visual::TargetPointerEvent3D& event);
         std::optional<GizmoCollider> _collider_for_part(std::uint64_t part) const;
-        static std::optional<Vec3f>
-        _project_ray_to_constraint(const Vec3f& ray_origin, const Vec3f& ray_direction, const DragConstraint& constraint);
         void _update_drag(const visual::PointerEvent3D& event);
         void _reset_drag();
 

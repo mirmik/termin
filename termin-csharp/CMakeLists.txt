@@ -155,6 +155,7 @@ if(TERMIN_CSHARP_BUILD_NATIVE)
         set(_termin_csharp_bridge_sources
             ${CMAKE_CURRENT_SOURCE_DIR}/src/tc_component_csharp.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/src/tc_inspect_csharp.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/transform_gizmo_binding.cpp
         )
     endif()
 

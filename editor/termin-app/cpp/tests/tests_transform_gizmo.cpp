@@ -1,7 +1,7 @@
 #include "guard_main.h"
 
 #include "core/tc_entity_pool_registry.h"
-#include "termin/editor/transform_gizmo.hpp"
+#include "termin/render/transform_gizmo.hpp"
 
 #include <cmath>
 

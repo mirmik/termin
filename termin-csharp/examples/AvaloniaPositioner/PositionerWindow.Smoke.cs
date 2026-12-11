@@ -55,6 +55,11 @@ internal sealed partial class PositionerWindow
 
         await MeasureScanAsync();
 
+        SetCamera(DefaultOrbit, DefaultElevation, DefaultDistance);
+        DrawFrame();
+        var viewport = _bitmap!.PixelSize;
+        _scene.VerifyPlacement(DrawFrame, stage => CaptureFrame(stage).Hash, (double)viewport.Width / viewport.Height);
+
         if (verifyLineRenderer)
         {
             SetCamera(DefaultOrbit, DefaultElevation, DefaultDistance);
