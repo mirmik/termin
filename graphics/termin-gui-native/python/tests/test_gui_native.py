@@ -17,6 +17,7 @@ from termin.gui_native import (
     DrawListRenderer,
     EdgeInsets,
     EventResult,
+    FontRole,
     FrameTimeModel,
     FrameTimelineModel,
     FrameTimelineSample,
@@ -1204,6 +1205,39 @@ def test_widget_ref_wraps_native_cpp_widgets_without_duplicate_state():
     assert not root.widget.alive
     assert not panel.widget.alive
     assert not label.widget.alive
+
+
+def test_style_override_fields_round_trip_preserves_existing_button_style():
+    style = StyleOverride()
+    assert style.fields == 0
+
+    style.fields = StyleField.Foreground
+    assert style.fields is StyleField.Foreground
+    style.fields = 0
+    assert style.fields == 0
+
+    color_fields = StyleField.Foreground | StyleField.Background
+    style.fields = int(color_fields)
+    assert isinstance(style.fields, StyleField)
+    assert style.fields == color_fields
+    style.value.foreground = SrgbColor(1.0, 0.75, 0.0, 1.0)
+    style.value.background = SrgbColor(0.25, 0.0, 0.0, 1.0)
+
+    document = tc_ui_document_create()
+    button = document.create_button("Apply").widget
+    assert document.add_root(button.handle)
+    button.style_override = style
+
+    override = button.style_override
+    override.fields |= StyleField.FontRole
+    override.value.font_role = FontRole.Title
+    button.style_override = override
+
+    assert button.style_override.fields == color_fields | StyleField.FontRole
+    resolved = button.resolve_style()
+    assert resolved.font_role == FontRole.Title
+    assert resolved.foreground.g == 0.75
+    assert resolved.background.r == 0.25
 
 
 def test_theme_style_inheritance_state_and_runtime_update():

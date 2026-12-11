@@ -287,7 +287,7 @@ void bind_gui_native_core(nb::module_& m) {
         .value("Disabled", TC_UI_STYLE_STATE_DISABLED)
         .value("Checked", TC_UI_STYLE_STATE_CHECKED);
 
-    nb::enum_<StyleField>(m, "StyleField", nb::is_arithmetic())
+    nb::enum_<StyleField>(m, "StyleField", nb::is_arithmetic(), nb::is_flag())
         .value("Background", StyleField::Background)
         .value("Foreground", StyleField::Foreground)
         .value("Border", StyleField::Border)
