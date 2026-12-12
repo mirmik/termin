@@ -22,7 +22,7 @@ from collections.abc import Iterable
 from typing import TYPE_CHECKING, Callable, Dict, Protocol, Set, runtime_checkable
 
 from termin.base import log
-from termin_assets.preload import AssetRegistration, PreLoadResult
+from termin_assets.preload import AssetRegistration, FileReloadStatus, PreLoadResult
 from termin_assets.spec_file import get_uuid_from_spec, read_spec_file, write_spec_file
 
 if TYPE_CHECKING:
@@ -181,13 +181,14 @@ class FilePreLoader(ABC):
             return False
         registration = next(iter(registrations))
 
-        # ResourceManager handles reload logic
-        if not self._resource_manager.reload_file(result, registration):
+        status = self._resource_manager.reload_file_status(result, registration)
+        if status is FileReloadStatus.FAILED:
             log.error(f"[FilePreLoader] Resource reload failed for changed file: {path}")
             return False
         self._file_to_preload_result[path] = result
 
-        self._notify_reloaded(registration.name)
+        if status is FileReloadStatus.RELOADED:
+            self._notify_reloaded(registration.name)
         return True
 
     def on_file_removed(self, path: str) -> None:

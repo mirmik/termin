@@ -75,6 +75,18 @@ class MeshAsset(DataAsset[TcMesh]):
         if self._source_path is not None and self._parent_asset is None:
             self.declare_runtime_mesh()
 
+    def reload_with_spec(self, spec_data: dict | None) -> bool:
+        """Keep the live geometry and its import settings in sync on failure."""
+        previous = self._build_spec_data()
+        success = False
+        try:
+            self.parse_spec(spec_data)
+            success = self.reload()
+            return success
+        finally:
+            if not success:
+                self.parse_spec(previous)
+
     def _build_spec_data(self) -> dict:
         """Build spec data with mesh settings."""
         spec = super()._build_spec_data()
