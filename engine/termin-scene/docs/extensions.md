@@ -1,101 +1,95 @@
-# Scene Extensions
+# Расширения сцены
 
-`tc_scene_extension` позволяет подключать stateful-модули к сцене без изменения core-структур.
+Коллайдер прикреплён к одной сущности. Чтобы найти первый предмет на пути
+луча, нужна пространственная структура, общая для множества коллайдеров.
+В Termin она принадлежит расширению `collision_world`. При двух открытых
+сценах луч в одной комнате никак не задевает предметы из другой.
 
-## Что даёт extension-слой
+Тип расширения регистрируется один раз на время работы ядра. Сама сцена
+получает отдельный экземпляр по мере надобности. Для каждого типа в сцене
+предусмотрено ровно одно место.
 
-- Отдельный реестр типов расширений.
-- Экземпляры расширений на конкретных сценах.
-- Хук `update` и нотификации регистрации/удаления компонентов.
-- Сериализация/десериализация по `persistence_key`.
+## Встроенные типы
 
-## Базовый поток работы
+Номер места задан в [таблице ядра](https://github.com/mirmik/termin/blob/master/engine/termin-scene/include/core/tc_scene_extension_ids.h).
+В ней пять мест. Передать произвольное число как новый номер нельзя.
+Для добавления ещё одного системного типа нужно расширить эту таблицу
+и согласовать регистрацию с запуском подсистемы.
 
-Реестр типов живёт столько же, сколько процесс runtime. Его создаёт только
-канонический `tc_init`/`bootstrap_runtime`, а уничтожает `tc_shutdown` после
-закрытия всех сцен. `EngineCore` реестром не владеет. Регистрация или attach до
-явного bootstrap завершаются ошибкой и не создают реестр лениво.
+| Константа после `TC_SCENE_EXT_TYPE_` | Назначение | Ключ в `extensions` |
+| --- | --- | --- |
+| [`RENDER_MOUNT`](https://github.com/mirmik/termin/blob/master/engine/termin-render/src/tc_scene_render_mount.c) | Подключение сцены к отрисовке | `render_mount` |
+| [`RENDER_STATE`](https://github.com/mirmik/termin/blob/master/engine/termin-render/src/tc_scene_render_state.c) | Параметры изображения сцены | `render_state` |
+| [`COLLISION_WORLD`](https://github.com/mirmik/termin/blob/master/physics/termin-collision/src/termin/collision/tc_collision_world_ext.c) | Мир столкновений | Нет |
+| [`PATHFINDING_WORLD`](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/src/tc_pathfinding_world_ext.cpp) | Мир навигации | Нет |
+| [`WORLD_CONTEXT`](https://github.com/mirmik/termin/blob/master/engine/termin-engine/src/world_context.cpp) | Связь со средой исполнения мира | Нет |
 
-### 1. Зарегистрировать тип
+Наличие номера в заголовке ещё не означает, что тип зарегистрирован
+в данном процессе или экземпляр уже есть в конкретной сцене.
+Для этого предусмотрены разные проверки, `tc_scene_ext_is_registered(id)`
+и `tc_scene_ext_has(scene, id)`.
 
-```c
-tc_scene_ext_type_id type_id = tc_scene_ext_register(&(tc_scene_ext_type_desc){
-    .name = "MyExtension",
-    .persistence_key = "my_ext",
-    .create = my_ext_create,
-    .destroy = my_ext_destroy,
-    .on_scene_update = my_ext_update,
-    .on_component_registered = my_ext_component_registered,
-    .on_component_unregistering = my_ext_component_unregistering,
-    .serialize = my_ext_serialize,
-    .deserialize = my_ext_deserialize,
-});
-```
+## Регистрация и подключение
 
-### 2. Подключить к сцене
+Инициализация процесса через `tc_init` создаёт реестр. Вызов
+`tc_scene_ext_register(id, debug_name, persistence_key, vtable, userdata)`
+возвращает `bool`. Он отклоняет занятое место, выход за границы,
+отсутствие реестра, таблицы функций или обязательной функции `create`.
+Таблица `tc_scene_ext_vtable` копируется по значению. Указатели на строки
+и `userdata` сохраняются, поэтому срок их жизни должен охватывать работу
+реестра.
 
-```c
-tc_scene_ext_attach(scene, type_id);
-```
+`tc_scene_ext_attach(scene, id)` вызывает `create(scene, userdata)`.
+Если экземпляр уже есть, повторное подключение успешно и сохраняет
+прежний экземпляр. Если `create` вернула `NULL`, подключение не состоялось.
+`tc_scene_ext_get(scene, id)` возвращает заимствованный указатель на
+экземпляр или `NULL`. Отключение через `tc_scene_ext_detach` заканчивает
+его срок жизни и вызывает `destroy`, если эта функция задана.
 
-### 3. Получить instance
+Расширение может наблюдать за компонентами. Уведомление
+`on_component_registered` приходит после их индексации,
+`on_component_unregistering` — перед снятием с учёта. Само подключение
+не воспроизводит прошлые события регистрации. Если службе нужен перечень
+уже живых участников, его приходится получать при подключении.
 
-```c
-void* ext = tc_scene_ext_get(scene, type_id);
-```
+## Обновление и ожидание
 
-### 4. Отключить
+`on_scene_update` вызывается после обычных `update` компонентов
+и до `late_update`. В игровом режиме передаётся время с учётом
+`time_scale`, в редакторском — прошедшее время без масштабирования.
 
-```c
-tc_scene_ext_detach(scene, type_id);
-// или отключить все:
-tc_scene_ext_detach_all(scene);
-```
+В редакторе важно различать две потребности. Часы в сцене могут каждую
+секунду менять показания, даже если пользователь не двигает мышью.
+Индексу столкновений достаточно синхронизировать положения, когда
+кто-нибудь уже попросил обновить сцену.
 
-## Хуки расширения
+По умолчанию подключённое расширение с `on_scene_update` требует
+непрерывных обновлений. Если его `requires_continuous_update` возвращает
+`false`, оно по-прежнему получает запрошенные обновления, но само
+по себе не мешает редактору ждать событий. При смене этого условия
+в покое служба вызывает `tc_scene_notify_work_changed(scene)` в потоке
+владельца. Подключение и отключение уведомляют владельца автоматически.
 
-| Хук | Когда вызывается |
-|-----|-----------------|
-| `on_scene_update(ext, dt, userdata)` | В конце `tc_scene_update`, после update компонентов |
-| `on_component_registered(ext, component, userdata)` | После индексации нового компонента |
-| `on_component_unregistering(ext, component, userdata)` | Перед снятием component/capability indexes |
-| `serialize(ext, out_data, userdata)` | При сериализации сцены |
-| `deserialize(ext, in_data, userdata)` | При десериализации сцены |
+## Запись и восстановление
 
-## Формат сериализации
+`persistence_key` определяет имя поля в словаре `extensions`.
+У `NULL` и пустой строки разный смысл. `NULL` подставляет `debug_name`,
+а `""` исключает экземпляр из записи. В частности, контекст работающего
+мира никогда не переезжает в другую сессию вместе с файлом.
 
-Сериализация сцены формирует словарь, где ключ — `persistence_key` расширения:
+Для каждого подключённого типа с непустым ключом ядро подготавливает
+словарь и даёт `serialize` заполнить его. Даже без обработчика в запись
+попадёт пустой словарь. При чтении ядро перебирает зарегистрированные
+типы. Если по ключу есть словарь, оно подключает недостающий экземпляр,
+затем вызывает `deserialize` при наличии функции. Неизвестный ключ при
+таком чтении будет пропущен. Отказ обработчика сопровождается предупреждением
+в журнале, общего отката загрузки сцены нет.
 
-```json
-{
-  "my_ext": { ... },
-  "physics": { ... }
-}
-```
+При [закрытии сцены](ownership.md) компоненты выходят из службы до
+уничтожения её экземпляра. `tc_shutdown` завершает работу реестра после
+закрытия сцен. Попытка отдельно уничтожить реестр при живых сценах
+отклоняется.
 
-## Когда использовать
-
-Extensions подходят для систем, которые:
-
-- Работают на уровне всей сцены, а не отдельной сущности.
-- Имеют собственное состояние, которое нужно сохранять.
-- Должны обновляться каждый кадр.
-
-Примеры: физический мир, навигационная сетка, аудио-менеджер, система частиц.
-
-## Scheduling update hooks
-
-An attached `on_scene_update` callback is a continuous update consumer by
-default. This preserves existing extension lifecycle semantics in event-driven
-hosts. An extension which only synchronizes state on requested updates may set
-`requires_continuous_update` in its vtable. Returning false lets the editor
-sleep; the update callback still runs whenever the scene is updated. Collision
-transform synchronization uses this contract because it has no independent
-clock.
-
-If this predicate changes while the scene is otherwise idle, call
-`tc_scene_notify_work_changed(scene)` on the owner thread. Attach/detach and
-component lifecycle changes notify the owner automatically. Reading
-`tc_scene_get_work_state` does not consume a render request. Temporary owners
-can pair `tc_scene_acquire_update_request` and `tc_scene_release_update_request`
-to keep updates active; use the C++ `SceneUpdateRequest` RAII owner when possible.
+[Интерфейс C](https://github.com/mirmik/termin/blob/master/engine/termin-scene/include/core/tc_scene_extension.h) ·
+[Реестр и сериализация](https://github.com/mirmik/termin/blob/master/engine/termin-scene/src/tc_scene_extension.c) ·
+[Проверка порядка запуска и завершения](https://github.com/mirmik/termin/blob/master/engine/termin-bootstrap/tests/test_scene_extension_lifecycle.cpp)

@@ -20,9 +20,11 @@ Termin — 3D-движок и нативный редактор для инте�
 
 ### Создавать сцены
 
-Редактор предоставляет иерархию сущностей, 3D viewport, инспектор свойств,
-project browser, undo/redo и Play Mode. Сцена хранит authoring state, а
-симуляция запускается отдельно и не переписывает его при остановке.
+В [сцене](https://mirmik.github.io/termin/termin-scene/) есть два порядка, которые особенно легко
+перепутать. [Дерево](https://mirmik.github.io/termin/termin-scene/architecture/) определяет, как вместе
+движутся связанные объекты. Очерёдность обновления задают
+[компоненты](https://mirmik.github.io/termin/termin-scene/lifecycle/). При [смене родителя](https://mirmik.github.io/termin/termin-scene/transforms/)
+можно сохранить локальные координаты или положение и форму в мире.
 
 ### Настраивать графику
 

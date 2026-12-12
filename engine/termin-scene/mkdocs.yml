@@ -1,5 +1,5 @@
 site_name: termin-scene
-site_description: ECS scene-core library documentation
+site_description: Сцена и сущности в Termin. Устройство, время жизни и интерфейсы C, C++ и Python.
 site_url: https://mirmik.github.io/termin/termin-scene/
 repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
@@ -10,23 +10,30 @@ theme:
   features:
     - navigation.sections
     - navigation.top
+    - navigation.footer
+    - content.code.copy
     - search.suggest
     - search.highlight
 markdown_extensions:
   - admonition
-  - codehilite
+  - pymdownx.highlight
+  - pymdownx.superfences
   - toc:
       permalink: true
 nav:
-  - Главная: index.md
-  - Быстрый старт: getting-started.md
-  - Философия и контекст: philosophy.md
-  - Архитектура: architecture.md
-  - Иерархия и преобразования: transforms.md
-  - Lifecycle: lifecycle.md
-  - Handles и валидность: handles.md
-  - Владение и память: ownership.md
-  - SoA и архетипы: soa.md
-  - Scene Extensions: extensions.md
-  - API Reference: api.md
-  - Ограничения и подводные камни: gotchas.md
+  - Сцена и сущности: index.md
+  - Модель сцены:
+      - Содержимое сцены: architecture.md
+      - Идентичность сущности: handles.md
+      - Иерархия и преобразования: transforms.md
+      - Сущность, компонент и расширение: philosophy.md
+  - Исполнение и данные:
+      - Жизненный цикл компонента: lifecycle.md
+      - Расширения сцены: extensions.md
+      - Массивы и архетипы: soa.md
+      - Владение и удаление: ownership.md
+  - Справочник:
+      - Интерфейсы C, C++ и Python: api.md
+      - Ограничения и диагностика: gotchas.md
+  - Пример без окна: getting-started.md
+  - К документации Termin: https://mirmik.github.io/termin/

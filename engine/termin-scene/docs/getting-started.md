@@ -1,59 +1,92 @@
-# Быстрый старт
+# Минимальная сцена без окна
 
-Минимальный поток: создать сцену, добавить сущность с компонентом, выполнить update и корректно освободить ресурсы.
+У этого примера две сущности и одна связь. Содержимое сцены помещается
+в словаре, так что можно уничтожить сцену, создать другую и проверить,
+какие свойства двери сохранились. Проект, камера и графическое устройство
+для такого опыта не нужны.
 
-## 1. Создать сцену и получить пул сущностей
+## Python · запись и чтение
 
-```c
-tc_scene_handle scene = tc_scene_new_named("Main");
-tc_entity_pool* pool = tc_scene_entity_pool(scene);
+Пример рассчитан на отдельный процесс Python из полного SDK.
+Из корня репозитория сохранённый код можно выполнить командой
+`sdk/bin/termin_python workshop.py` в Linux.
+
+```python
+import termin.bootstrap
+from termin.scene import TcScene
+
+termin.bootstrap.bootstrap_player()
+try:
+    scene = TcScene.create("Workshop", uuid="d48eeb22-928b-432a-ab1a-debb6d7f0f15")
+    try:
+        hinge = scene.create_entity("Hinge")
+        door = hinge.create_child("Door")
+        key = door.uuid
+        document = scene.serialize()
+    finally:
+        scene.destroy()
+
+    restored = TcScene.create("Workshop", uuid=document["uuid"])
+    try:
+        count = restored.load_from_data(document)
+        current = restored.get_entity(key)
+        print(count, door.valid(), current.parent.name, current.name)
+    finally:
+        restored.destroy()
+finally:
+    termin.bootstrap.shutdown_player()
 ```
 
-## 2. Создать сущность
+В строке `2 False Hinge Door` первое число учитывает оба узла, хотя
+в массиве `document["entities"]` один корень. `False` относится
+к прежнему объекту `door`. Вторая сцена знает дверь с тем же UUID
+и прежним родителем, но у этой двери уже [другой дескриптор](handles.md).
+
+Здесь именно пример владеет запуском и завершением движка.
+Код внутри уже работающего редактора или плеера пользуется их окружением.
+Для записи файла проекта есть [справочник по генерации](https://mirmik.github.io/termin/scene-generation/).
+
+## C · создание той же иерархии
+
+В C явно видна граница между сценой и пулом. Программа печатает `2`
+при успешном создании и связывании обоих узлов. Она работает с полным
+SDK, включая библиотеку инициализации процесса.
 
 ```c
-tc_entity_id e = tc_entity_pool_alloc(pool, "Player");
+#include <core/tc_scene.h>
+#include <termin/bootstrap/bootstrap_c.h>
+#include <stdio.h>
+
+int main(void) {
+    tc_init();
+    tc_scene_handle scene = tc_scene_new_named("Workshop");
+    tc_entity_pool *pool = tc_scene_entity_pool(scene);
+    tc_entity_id hinge = tc_entity_pool_alloc(pool, "Hinge");
+    tc_entity_id door = tc_entity_pool_alloc(pool, "Door");
+    int ok = tc_entity_pool_alive(pool, hinge) &&
+             tc_entity_pool_set_parent_checked(pool, door, hinge);
+    if (ok)
+        printf("%zu\n", tc_scene_entity_count(scene));
+    else
+        fprintf(stderr, "Could not create Hinge/Door\n");
+    tc_scene_free(scene);
+    tc_shutdown();
+    return ok ? 0 : 1;
+}
 ```
 
-## 3. Создать и добавить компонент
+Команда для Linux при установке SDK в `sdk/` и исходнике `workshop.c`
+в текущем каталоге.
 
-```c
-// c должен быть корректно инициализирован
-// (vtable, ref_vtable и другие поля по контракту вашего типа компонента)
-tc_entity_pool_add_component(pool, e, c);
+```bash
+cc -std=c11 -I sdk/include workshop.c -L sdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
+    -ltermin_bootstrap -ltermin_scene -o workshop
+./workshop
 ```
 
-При добавлении:
+`tc_scene_free` освобождает оба узла и пул. Обращаться через `pool`
+после этого вызова уже нельзя. Если ссылка должна пережить возможное
+закрытие сцены, вместо адреса пула используют проверяемый
+[дескриптор](handles.md).
 
-1. Устанавливается `c->owner`.
-2. Вызывается `retain` (если `factory_retained == false`).
-3. Вызываются `on_added_to_entity` и `on_added`.
-
-Подробнее: [Lifecycle](lifecycle.md).
-
-## 4. Выполнить update кадра
-
-```c
-tc_scene_update(scene, dt);          // start -> fixed_update -> update -> late_update
-```
-
-## 5. Освобождение
-
-```c
-tc_scene_free(scene);
-```
-
-При освобождении сцены удаляются все сущности и вызывается `release` для каждого компонента.
-
-## Что важно помнить
-
-- Все `handle/id` в ядре generational: после `free` старые значения становятся невалидными.
-- `tc_scene_update` выполняет `start` (для новых компонентов), затем
-  `fixed_update`, `update`, extension updates и `late_update`.
-- При удалении сцены освобождаются компоненты по ref-count контракту (`retain/release`).
-
-## Что дальше
-
-- [Философия](philosophy.md) — зачем так устроено.
-- [Архитектура](architecture.md) — слои, модули, поток кадра.
-- [Handles](handles.md) — как работают generational идентификаторы.
+[Состав сцены](architecture.md) · [Интерфейсы](api.md) · [Смена родителя](transforms.md)

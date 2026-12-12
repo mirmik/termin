@@ -50,6 +50,11 @@ nav:
   - Первые шаги: getting-started.md
   - Камера в коде: first-camera/index.md
   - Генерация сцен, префабов и ресурсов: scene-generation.md
+  - Сцена и исполнение:
+      - Сцена и сущности: https://mirmik.github.io/termin/termin-scene/
+      - Идентичность сущности: https://mirmik.github.io/termin/termin-scene/handles/
+      - Иерархия и преобразования: https://mirmik.github.io/termin/termin-scene/transforms/
+      - Интерфейсы сцены: https://mirmik.github.io/termin/termin-scene/api/
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:
