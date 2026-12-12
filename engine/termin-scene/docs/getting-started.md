@@ -90,3 +90,39 @@ cc -std=c11 -I sdk/include workshop.c -L sdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
 [дескриптор](handles.md).
 
 [Состав сцены](architecture.md) · [Интерфейсы](api.md) · [Смена родителя](transforms.md)
+
+## Python · файл со ссылкой на геометрию
+
+Для записи ссылки на меш достаточно знать его UUID. В примере
+`tc_mesh_declare` объявляет геометрию настила. Ни одной вершины
+этот фрагмент не задаёт. В результате в `Bridge.scene` можно увидеть
+компонент `MeshComponent` с UUID меша, а саму геометрию по этой ссылке
+позднее должен предоставить проект.
+
+Пример выполняется отдельно, в каталоге, где можно записать `Bridge.scene`.
+При совпадении имени существующий файл будет перезаписан.
+
+```python
+from termin.bootstrap import bootstrap_runtime
+from termin.engine import SceneKey, SceneManager, SceneRole
+from termin.mesh import tc_mesh_declare
+from termin.mesh.components import MeshComponent
+
+bootstrap_runtime()
+manager = SceneManager()
+key = SceneKey("bridge", SceneRole.AUTHORING)
+scene = manager.create_scene(key)
+try:
+    deck = scene.create_entity("Deck")
+    geometry = MeshComponent()
+    geometry.mesh = tc_mesh_declare("a5dc60bb-84f4-4f48-8653-a98029741329", "Bridge deck")
+    deck.add_component(geometry)
+    if not manager.save_scene(key, "Bridge.scene"):
+        raise OSError("Could not save Bridge.scene")
+finally:
+    manager.close_all_scenes()
+```
+
+Здесь используются встроенные нативные типы и `bootstrap_runtime()`.
+Для автоматической загрузки ресурсов и кода конкретного проекта
+предназначено [окружение генератора](https://mirmik.github.io/termin/scene-generation/).
