@@ -118,7 +118,6 @@ def harbor(b):
     sun = b.sun(direction=(-2, 1.7, -2.8), intensity=1.1)
     light = sun.get_tc_component("LightComponent")
     light.set_field_checked("shadows_map_resolution", 2048)
-    light.set_field_checked("shadows_bias", 0.003)
     sky = scene_render_state(b.scene)
     sky.ambient_intensity = 0.27
     sky.skybox_top_srgb_color = SrgbColor(0.05, 0.61, 0.91, 1)

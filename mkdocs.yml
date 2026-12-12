@@ -89,6 +89,8 @@ nav:
       - Один силуэт, два положения блика: render/normals.md
       - Что описывает файл .shader: render/shaders.md
       - Компиляция для устройства: render/artifacts.md
+      - Свет в сцене и в точке: render/lighting.md
+      - Карты теней и каскады: render/shadows.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md
