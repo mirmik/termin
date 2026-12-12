@@ -1,10 +1,14 @@
 # Native FEM physics components
 
-This module binds scene authoring to the native `termin-physics-qopt` dynamics
-stack and the solver-neutral articulation model from `termin-robotics`.
-It owns no solver implementation: `FEMPhysicsWorldComponent` compiles enabled
-body and joint components into a `Multibody3DSystem`, whose body and constraint
-contributions are stepped by the common `DynamicsSystem` orchestrator.
+The scene adapter gathers bodies, articulations and joints in the configured
+world scope and passes them to a registered `WorldBackend`. The built-in
+`termin.qopt` implementation uses `termin-physics-qopt` and the common
+`DynamicsSystem`. The optional `mujoco` project module builds its own model.
+
+[Области мира и компиляция](../../../docs/models/world.md) ·
+[Приводы](../../../docs/models/motor.md) ·
+[Контакты сцены](../../../docs/models/patches.md) ·
+[Модуль MuJoCo](../../../docs/models/mujoco.md)
 
 The module registers the serialized names `FEMPhysicsWorldComponent`,
 `FEMArticulationComponent`, `FEMRigidBodyComponent`,
@@ -15,7 +19,7 @@ The module registers the serialized names `FEMPhysicsWorldComponent`,
 do not need a Python module or NumPy at runtime.
 
 The current native slice supports rigid transforms, diagonal body-local
-inertia, fixed point joints, true axial revolute joints, damping wrenches,
+inertia, world-anchored and body-to-body hinges, damping wrenches,
 fixed-step scheduling, constraint projection, and solver-to-scene pose
 synchronization. It intentionally remains separate from the gameplay physics
 world in `termin-physics`.
@@ -133,7 +137,7 @@ against the physical motor limit to prevent further windup during saturation.
 Disable the position loop to operate as a pure velocity regulator with optional
 direct effort feed-forward.
 
-and writes the result to the motor's `commanded_effort` field.
+The servo writes the result to the motor's `commanded_effort` field.
 `ArticulationMotorContribution` adds that command, clamped by the motor's
 `maximum_effort`, to the articulation load vector. Targets use the kinematic
 component's authored coordinate unit; gains and effort limits are physical SI
@@ -152,10 +156,8 @@ speed, tangent impulse, available friction capacity, and friction work. A loaded
 friction contact counts as sliding when its post-solve tangential speed exceeds
 1e-8 m/s and the impulse reaches a face of the configured friction polygon
 (within a relative tolerance of 1e-8).
-The global friction QP uses the configured QP tolerance, relaxed only up to one
-hundredth of the physical velocity tolerance. This avoids rejecting a
-physically negligible friction residual while keeping it well below the
-step-level acceptance threshold.
+The friction solve receives the velocity projection tolerances assembled
+in [DynamicsSystem::step](../../../physics/termin-physics-qopt/src/dynamics.cpp).
 
 `test-projects/fem-standing-robot` combines the floating-base scene compiler,
 eight reduced servo/motor channels, four frictional feet, and native HUD
@@ -180,7 +182,7 @@ the FEM world applies them and integrates once at the later physics priority.
 three-dimensional azimuth/shoulder/elbow manipulator and a two-level Cartesian
 task hierarchy assembled visibly in Python.
 
-## Scene contacts
+## Scene contacts in the QOpt backend
 
 The FEM scene adapter consumes solver-neutral `ContactPatch` values from the
 scene's single `CollisionWorld`; it never creates a gameplay `PhysicsWorld`.

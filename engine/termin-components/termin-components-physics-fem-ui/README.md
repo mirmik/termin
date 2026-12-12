@@ -12,3 +12,6 @@ For acceptance scenes, `servo_group_root_entity_name` may bind a named
 `Checkbox` to all descendant servo components; the HUD polls the current
 generation of the document instead of retaining widget pointers across UI
 rebuilds.
+
+[Откуда берутся показания](../../../docs/models/telemetry.md) ·
+[Пример с регулятором](../../../docs/models/motor.md)

@@ -36,3 +36,11 @@
   .termin-model:not([hidden]) { break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
   .termin-model input, .termin-model button[aria-pressed=false] { display: none; }
 }
+.termin-model .model-a { color: #ffbc7b; }
+.termin-model .model-b { color: #7cf2cf; }
+.termin-model .model-readings { margin-top: .5em; }
+.termin-model .model-readings span { font-weight: 600; }
+.termin-model .model-play { min-width: 5em; }
+@media print {
+  .termin-model .model-play { display: none; }
+}

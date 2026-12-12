@@ -2,7 +2,7 @@
 
 В Termin есть два разных способа поручить движку расчёт движения.
 Игровой `PhysicsWorld` сам хранит тела и разрешает контакты импульсами.
-В расчётных сценах `FEMPhysicsWorldComponent` собирает модель и
+В расчётных сценах [`FEMPhysicsWorldComponent`](../models/world.md) собирает модель и
 передаёт её выбранной реализации `WorldBackend`. Разницу между
 ними можно заметить даже в пустом мире с одним грузом.
 
@@ -35,7 +35,7 @@ print(i, body.pose.lin.z, body.linear_velocity.z)
 ```
 
 В расчёте `termin.qopt` для переноса в этом опыте берётся
-[скорость на середине интервала](https://github.com/mirmik/termin/blob/master/physics/termin-physics-qopt/src/dynamics.cpp).
+[скорость на середине интервала](../models/dynamics.md).
 Она равна −0,5. Перемещение −0,05 совпадает с
 `g · dt² / 2`. Равенство получается при свободном падении с постоянным
 ускорением. Для механизма с трением и меняющимися связями одного
@@ -90,10 +90,10 @@ print(i, body.pose.lin.z, body.linear_velocity.z)
 представляет неподвижную геометрию мира.
 
 * Встроенный [`termin.qopt`](https://github.com/mirmik/termin/blob/master/physics/termin-physics-world-qopt/src/backend.cpp)
-  использует контакты сцены. Для опыта со свободным грузом ему
+  использует [контакты сцены](../models/patches.md). Для опыта со свободным грузом ему
   достаточно регистрации тела, `finalize(nullptr)` и пустого списка
   контактов.
-* Модуль [`mujoco`](https://github.com/mirmik/termin/blob/master/physics/termin-physics-world-mujoco/src/backend.cpp)
+* Модуль [`mujoco`](../models/mujoco.md)
   строит собственную модель и сам обрабатывает столкновения.
   Ему нужен `WorldModel` в `finalize`. В этом описании переносимые
   формы представлены сферой и ящиком. Замена имени фабрики не

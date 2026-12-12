@@ -124,6 +124,12 @@ nav:
       - Контакт, импульс и трение: models/friction.md
       - Наискосок по тому же полу: models/disk.md
       - Пять миллиметров при нулевой скорости: models/drift.md
+      - Расчётный мир в сцене: models/world.md
+      - Один маятник, две траектории: models/pendulum.md
+      - Команда двигателя и обратная связь: models/motor.md
+      - Что измеряет физическая панель: models/telemetry.md
+      - Какая точка коснулась пола: models/patches.md
+      - Мир MuJoCo: models/mujoco.md
   - Анимация:
       - Клип, дорожка и время: animation/clip.md
       - Файл анимации .tanim: animation/file.md
