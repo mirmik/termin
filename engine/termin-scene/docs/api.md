@@ -55,10 +55,14 @@ C возвращает `TC_ENTITY_ID_INVALID` при промахе, C++ — п�
 
 | Параметр | C | Python | Смысл |
 | --- | --- | --- | --- |
-| Шаг | `tc_scene_set_fixed_timestep` | `s.fixed_timestep` | Конечное положительное число секунд. По умолчанию `1/60` |
+| Шаг | `tc_scene_set_fixed_timestep` | `s.fixed_timestep` | Положительное число секунд в диапазоне `float`. По умолчанию `1/60` |
 | Масштаб времени | `tc_scene_set_time_scale` | `s.time_scale` | Конечное число от нуля, по умолчанию `1` |
 | Игровой шаг | `tc_scene_update(s, dt)` | `s.update(dt)` | Входное время в секундах до масштабирования. Режим `PLAY` |
 | Редакторский шаг | `tc_scene_editor_update(s, dt)` | `s.editor_update(dt)` | Время в секундах без масштабирования. Режим `STOP` |
+
+[Правила обработки времени](architecture.md) общие для обоих
+режимов. Накопленное время доступно через `tc_scene_accumulated_time(s)`
+или `s.accumulated_time`.
 
 `tc_scene_get_work_state(s)` сообщает о трёх независимых условиях.
 `pending_update` отражает необработанное изменение очереди запуска,

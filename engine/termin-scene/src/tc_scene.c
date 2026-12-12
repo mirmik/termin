@@ -4,6 +4,7 @@
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_pool.h"
 #include "tc_entity_pool_internal.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1038,32 +1039,67 @@ static void scene_capability_sync_legacy_bridges(tc_component* c) {
         return;
 }
 
-void tc_scene_update(tc_scene_handle h, double dt) {
-    if (!tc_scene_is_playing(h))
+// Components receive float intervals even though the scene clock uses double.
+static bool valid_component_step(double dt) {
+    return isfinite(dt) && dt >= FLT_TRUE_MIN && dt <= FLT_MAX;
+}
+
+static void scene_update_frame(tc_scene_handle h, double wall_dt, bool editor_mode) {
+    const uint32_t idx = h.index;
+    const double scale = editor_mode ? 1.0 : g_pool->slots[idx].time_scale;
+    const double fixed_dt = g_pool->slots[idx].fixed_timestep;
+    if (!isfinite(wall_dt) || wall_dt < 0.0) {
+        tc_log_error("[tc_scene] scene %u rejected invalid frame interval %g", idx, wall_dt);
         return;
+    }
+    const double dt = wall_dt * scale;
+    if (wall_dt > 0.0 && scale > 0.0 && !valid_component_step(dt)) {
+        tc_log_error("[tc_scene] scene %u frame interval out of range (dt=%g, scale=%g)", idx, wall_dt, scale);
+        return;
+    }
 
-    uint32_t idx = h.index;
+    // Reject the whole frame if a fixed step is smaller than the clock's
+    // resolution. A step budget alone would keep that debt forever.
+    const double previous = g_pool->slots[idx].accumulated_time;
+    const double total = previous + dt;
+    if (dt > 0.0 && total == previous) {
+        tc_log_error("[tc_scene] scene %u cannot accumulate interval %g at time %g", idx, dt, previous);
+        return;
+    }
+    if (!isfinite(total) || total * DBL_EPSILON >= fixed_dt) {
+        tc_log_error("[tc_scene] scene %u cannot advance fixed step %g at accumulated time %g", idx, fixed_dt, total);
+        return;
+    }
+
     const bool profile = tc_profiler_enabled();
-    const double scaled_dt = dt * g_pool->slots[idx].time_scale;
-
     // 1. Process pending start
     if (profile)
         tc_profiler_begin_section("Start");
-    process_pending_start(idx, false, profile);
+    process_pending_start(idx, editor_mode, profile);
     if (profile)
         tc_profiler_end_section();
 
     // 2. Fixed update loop
     if (profile)
         tc_profiler_begin_section("Fixed Update");
-    g_pool->slots[idx].accumulated_time += scaled_dt;
-    double fixed_dt = g_pool->slots[idx].fixed_timestep;
+    g_pool->slots[idx].accumulated_time += dt;
     ComponentList* fixed_list = &g_pool->slots[idx].fixed_update_list;
-
-    while (g_pool->slots[idx].accumulated_time >= fixed_dt) {
+    int steps = 0;
+    while (scale != 0.0 && g_pool->slots[idx].accumulated_time >= fixed_dt) {
+        if (steps == TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE) {
+            tc_log_warn("[tc_scene] scene %u deferred fixed updates after %d steps (%g s remaining)",
+                        idx,
+                        steps,
+                        g_pool->slots[idx].accumulated_time);
+            break;
+        }
+        // Consume before dispatch so a callback resetting the clock cannot
+        // leave a negative balance when it returns.
+        g_pool->slots[idx].accumulated_time -= fixed_dt;
+        ++steps;
         for (size_t i = 0; i < fixed_list->count; i++) {
             tc_component* c = fixed_list->items[i];
-            if (c->enabled && component_entity_enabled(c)) {
+            if (c->enabled && (!editor_mode || c->active_in_editor) && component_entity_enabled(c)) {
                 if (profile)
                     profile_component_begin(c);
                 tc_component_fixed_update(c, (float)fixed_dt);
@@ -1071,7 +1107,6 @@ void tc_scene_update(tc_scene_handle h, double dt) {
                     tc_profiler_end_section();
             }
         }
-        g_pool->slots[idx].accumulated_time -= fixed_dt;
     }
     if (profile)
         tc_profiler_end_section();
@@ -1082,85 +1117,7 @@ void tc_scene_update(tc_scene_handle h, double dt) {
     ComponentList* update_list = &g_pool->slots[idx].update_list;
     for (size_t i = 0; i < update_list->count; i++) {
         tc_component* c = update_list->items[i];
-        if (c->enabled && component_entity_enabled(c)) {
-            if (profile)
-                profile_component_begin(c);
-            tc_component_update(c, (float)scaled_dt);
-            if (profile)
-                tc_profiler_end_section();
-        }
-    }
-    if (profile)
-        tc_profiler_end_section();
-
-    // Extension update hooks
-    if (profile)
-        tc_profiler_begin_section("Extensions");
-    tc_scene_ext_on_scene_update(h, scaled_dt);
-    if (profile)
-        tc_profiler_end_section();
-
-    // 4. Late update runs after all regular component and extension updates.
-    if (profile)
-        tc_profiler_begin_section("Late Update");
-    ComponentList* late_update_list = &g_pool->slots[idx].late_update_list;
-    for (size_t i = 0; i < late_update_list->count; i++) {
-        tc_component* c = late_update_list->items[i];
-        if (c->enabled && component_entity_enabled(c)) {
-            if (profile)
-                profile_component_begin(c);
-            tc_component_late_update(c, (float)scaled_dt);
-            if (profile)
-                tc_profiler_end_section();
-        }
-    }
-    if (profile)
-        tc_profiler_end_section();
-}
-
-void tc_scene_editor_update(tc_scene_handle h, double dt) {
-    if (tc_scene_get_mode(h) != TC_SCENE_MODE_STOP)
-        return;
-
-    uint32_t idx = h.index;
-    const bool profile = tc_profiler_enabled();
-
-    if (profile)
-        tc_profiler_begin_section("Start");
-    process_pending_start(idx, true, profile);
-    if (profile)
-        tc_profiler_end_section();
-
-    // Fixed update - only active_in_editor
-    if (profile)
-        tc_profiler_begin_section("Fixed Update");
-    g_pool->slots[idx].accumulated_time += dt;
-    double fixed_dt = g_pool->slots[idx].fixed_timestep;
-    ComponentList* fixed_list = &g_pool->slots[idx].fixed_update_list;
-
-    while (g_pool->slots[idx].accumulated_time >= fixed_dt) {
-        for (size_t i = 0; i < fixed_list->count; i++) {
-            tc_component* c = fixed_list->items[i];
-            if (c->enabled && c->active_in_editor && component_entity_enabled(c)) {
-                if (profile)
-                    profile_component_begin(c);
-                tc_component_fixed_update(c, (float)fixed_dt);
-                if (profile)
-                    tc_profiler_end_section();
-            }
-        }
-        g_pool->slots[idx].accumulated_time -= fixed_dt;
-    }
-    if (profile)
-        tc_profiler_end_section();
-
-    // Regular update - only active_in_editor
-    if (profile)
-        tc_profiler_begin_section("Update");
-    ComponentList* update_list = &g_pool->slots[idx].update_list;
-    for (size_t i = 0; i < update_list->count; i++) {
-        tc_component* c = update_list->items[i];
-        if (c->enabled && c->active_in_editor && component_entity_enabled(c)) {
+        if (c->enabled && (!editor_mode || c->active_in_editor) && component_entity_enabled(c)) {
             if (profile)
                 profile_component_begin(c);
             tc_component_update(c, (float)dt);
@@ -1171,20 +1128,20 @@ void tc_scene_editor_update(tc_scene_handle h, double dt) {
     if (profile)
         tc_profiler_end_section();
 
-    // Extension update hooks (editor mode uses same dt callback contract)
+    // Extension update hooks
     if (profile)
         tc_profiler_begin_section("Extensions");
     tc_scene_ext_on_scene_update(h, dt);
     if (profile)
         tc_profiler_end_section();
 
-    // Late update - only active_in_editor
+    // 4. Late update runs after all regular component and extension updates.
     if (profile)
         tc_profiler_begin_section("Late Update");
     ComponentList* late_update_list = &g_pool->slots[idx].late_update_list;
     for (size_t i = 0; i < late_update_list->count; i++) {
         tc_component* c = late_update_list->items[i];
-        if (c->enabled && c->active_in_editor && component_entity_enabled(c)) {
+        if (c->enabled && (!editor_mode || c->active_in_editor) && component_entity_enabled(c)) {
             if (profile)
                 profile_component_begin(c);
             tc_component_late_update(c, (float)dt);
@@ -1194,6 +1151,16 @@ void tc_scene_editor_update(tc_scene_handle h, double dt) {
     }
     if (profile)
         tc_profiler_end_section();
+}
+
+void tc_scene_update(tc_scene_handle h, double dt) {
+    if (tc_scene_is_playing(h))
+        scene_update_frame(h, dt, false);
+}
+
+void tc_scene_editor_update(tc_scene_handle h, double dt) {
+    if (tc_scene_get_mode(h) == TC_SCENE_MODE_STOP)
+        scene_update_frame(h, dt, true);
 }
 
 void tc_scene_set_work_callback(tc_scene_handle h, tc_scene_work_callback callback, void* userdata) {
@@ -1420,8 +1387,18 @@ double tc_scene_fixed_timestep(tc_scene_handle h) {
 }
 
 void tc_scene_set_fixed_timestep(tc_scene_handle h, double dt) {
-    if (!handle_alive(h) || dt <= 0)
+    if (!handle_alive(h))
         return;
+    if (!valid_component_step(dt)) {
+        tc_log_error("[tc_scene] fixed timestep must fit a positive finite float, got %g", dt);
+        return;
+    }
+    if (g_pool->slots[h.index].accumulated_time * DBL_EPSILON >= dt) {
+        tc_log_error("[tc_scene] fixed timestep %g is too small for the current accumulated time %g",
+                     dt,
+                     g_pool->slots[h.index].accumulated_time);
+        return;
+    }
     g_pool->slots[h.index].fixed_timestep = dt;
 }
 
