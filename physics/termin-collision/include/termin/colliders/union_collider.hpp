@@ -84,58 +84,19 @@ namespace termin {
             }
 
             ColliderHit closest_to_collider(const Collider& other) const override {
-                ColliderHit best;
-                best.distance = std::numeric_limits<double>::infinity();
-
-                const UnionCollider* other_union = dynamic_cast<const UnionCollider*>(&other);
-
-                for (const auto* c : colliders_) {
-                    if (other_union != nullptr) {
-                        for (const auto* oc : other_union->colliders_) {
-                            ColliderHit hit = c->closest_to_collider(*oc);
-                            if (hit.distance < best.distance) {
-                                best = hit;
-                            }
-                        }
-                    } else {
-                        ColliderHit hit = c->closest_to_collider(other);
-                        if (hit.distance < best.distance) {
-                            best = hit;
-                        }
-                    }
-                }
-                return best;
+                return closest_part([&](const Collider& part) { return part.closest_to_collider(other); });
             }
 
-            ColliderHit closest_to_box_impl(const BoxCollider& box) const override {
-                ColliderHit best;
-                best.distance = std::numeric_limits<double>::infinity();
-                for (const auto* c : colliders_) {
-                    ColliderHit hit = c->closest_to_box_impl(box);
-                    if (hit.distance < best.distance) {
-                        best = hit;
-                    }
-                }
-                return best;
+            ColliderHit closest_from_primitive(const ColliderPrimitive& first) const override {
+                return closest_part([&](const Collider& part) { return part.closest_from_primitive(first); });
             }
 
-            ColliderHit closest_to_sphere_impl(const SphereCollider& sphere) const override {
-                ColliderHit best;
+        private:
+            template <typename Query> ColliderHit closest_part(Query query) const {
+                ColliderHit best{};
                 best.distance = std::numeric_limits<double>::infinity();
-                for (const auto* c : colliders_) {
-                    ColliderHit hit = c->closest_to_sphere_impl(sphere);
-                    if (hit.distance < best.distance) {
-                        best = hit;
-                    }
-                }
-                return best;
-            }
-
-            ColliderHit closest_to_capsule_impl(const CapsuleCollider& capsule) const override {
-                ColliderHit best;
-                best.distance = std::numeric_limits<double>::infinity();
-                for (const auto* c : colliders_) {
-                    ColliderHit hit = c->closest_to_capsule_impl(capsule);
+                for (const auto* part : colliders_) {
+                    ColliderHit hit = query(*part);
                     if (hit.distance < best.distance) {
                         best = hit;
                     }

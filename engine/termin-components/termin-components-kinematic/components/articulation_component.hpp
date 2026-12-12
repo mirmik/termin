@@ -45,6 +45,7 @@ namespace termin {
         static void register_type();
         void start() override;
         void on_destroy() override;
+        void on_removed() override;
 
         [[nodiscard]] bool rebuild();
         [[nodiscard]] bool synchronize();
@@ -62,9 +63,14 @@ namespace termin {
         [[nodiscard]] std::shared_ptr<robotics::Articulation3D> articulation_shared() const noexcept;
 
     private:
+        struct UnitBinding {
+            Entity entity;
+            std::string source_id;
+            double coordinate_scale;
+        };
+        void clear_model() noexcept;
         std::shared_ptr<robotics::Articulation3D> articulation_;
-        std::vector<KinematicUnitComponent*> bindings_;
-        std::vector<double> coordinate_scales_;
+        std::vector<UnitBinding> bindings_;
         ArticulationComponentDiagnostic diagnostic_ = ArticulationComponentDiagnostic::None;
         std::string diagnostic_entity_;
     };

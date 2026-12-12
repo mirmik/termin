@@ -86,3 +86,72 @@ def test_get_body_rejects_an_index_after_clear():
     world.clear()
     with pytest.raises(IndexError):
         world.get_body(index)
+
+
+def test_body_reference_survives_growth_but_not_clear_or_index_reuse():
+    from termin.geombase import Vec3
+    from termin.physics import RigidBody
+
+    world = PhysicsWorld()
+    index = world.add_body(RigidBody.create_sphere(1, 2))
+    body = world.get_body(index)
+    velocity = body.linear_velocity
+    for _ in range(64):
+        world.add_body(body)
+        world.add_sphere(1, 1, Pose3())
+        world.add_box(1, 1, 1, 1, Pose3())
+    body.apply_impulse(Vec3(4, 0, 0))
+    assert velocity.x == 2
+    velocity.y = 3
+    assert world.get_body(index).linear_velocity == Vec3(2, 3, 0)
+    world.clear()
+    assert world.add_sphere(1, 7, Pose3()) == index
+    with pytest.raises(RuntimeError, match="no longer registered"):
+        _ = body.mass
+    with pytest.raises(RuntimeError, match="no longer registered"):
+        body.mass = 4
+    with pytest.raises(RuntimeError, match="no longer registered"):
+        body.apply_impulse(Vec3(2, 0, 0))
+    with pytest.raises(RuntimeError, match="no longer registered"):
+        world.add_body(body)
+    del body
+    gc.collect()
+    velocity.x = 5
+    assert world.get_body(index).mass == 7
+    assert world.get_body(index).linear_velocity == Vec3(0, 0, 0)
+
+
+def test_body_reference_expires_with_its_world():
+    world = PhysicsWorld()
+    ref = world.get_body(world.add_sphere(1, 1, Pose3()))
+    del world
+    gc.collect()
+    with pytest.raises(RuntimeError, match="no longer registered"):
+        ref.position()
+
+
+def test_remove_body_compacts_indices_and_removes_only_its_shape():
+    from termin.geombase import Vec3
+
+    world = PhysicsWorld()
+    world.gravity = Vec3(0, 0, 0)
+    world.add_box(1, 1, 1, 1, Pose3())
+    world.add_sphere(1, 2, Pose3(lin=Vec3(1, 0, 0)))
+    removed = world.get_body(0)
+    survivor = world.get_body(1)
+    world.step(0.01)
+    assert world.contact_count() > 0
+    world.remove_body(0)
+    assert world.contact_count() == 0
+    assert world.collision_world().size() == 1
+    assert world.body_count() == 1
+    with pytest.raises(RuntimeError, match="no longer registered"):
+        removed.inv_mass()
+    with pytest.raises(IndexError):
+        world.remove_body(1)
+    survivor.linear_velocity = Vec3(2, 0, 0)
+    world.step(0.1)
+    assert survivor.position() == world.get_body(0).position()
+    assert survivor.position().x > 1.1
+    world.remove_body(0)
+    assert world.collision_world().size() == 0

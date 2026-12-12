@@ -185,3 +185,41 @@ TEST_CASE("ArticulationComponent rejects units hidden behind fixed scene "
     CHECK(component->diagnostic() == ArticulationComponentDiagnostic::IndirectUnit);
     CHECK(component->diagnostic_entity() == "Forbidden Spacer");
 }
+
+TEST_CASE("Articulation bindings reject removed and replaced units before synchronization") {
+    using namespace termin;
+
+    register_types();
+    TcSceneRef scene = TcSceneRef::create("articulation binding lifetime");
+    Entity root = scene.create_entity("Root");
+    auto* owner = new ArticulationComponent();
+    root.add_component(owner);
+    Entity node = root.create_child("Joint");
+    auto* unit = new RotatorComponent();
+    node.add_component(unit);
+    REQUIRE(owner->rebuild());
+    auto original = owner->articulation_shared();
+    REQUIRE(owner->unit_component(0) == unit);
+    node.remove_component(unit);
+    CHECK(owner->unit_component(0) == nullptr);
+    CHECK_FALSE(owner->synchronize());
+    CHECK(owner->diagnostic() == ArticulationComponentDiagnostic::SynchronizationFailure);
+
+    auto* replacement = new RotatorComponent();
+    node.add_component(replacement);
+    replacement->set_coordinate(0.25);
+    CHECK_FALSE(owner->synchronize());
+    CHECK(replacement->get_coordinate() == 0.25);
+    REQUIRE(owner->rebuild());
+    CHECK(owner->unit_component(0) == replacement);
+    CHECK(owner->articulation() != original.get());
+    CHECK(owner->synchronize());
+
+    scene.remove_entity(node);
+    CHECK_FALSE(owner->synchronize());
+    CHECK_FALSE(owner->rebuild());
+    CHECK_FALSE(owner->initialized());
+    scene.destroy();
+    CHECK(original->unit_count() == 1);
+    CHECK(original->point_kinematics(0, {1, 0, 0}).ok());
+}

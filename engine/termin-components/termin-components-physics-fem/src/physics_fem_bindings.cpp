@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/vector.h>
 
 #include <stdexcept>
@@ -30,14 +31,13 @@ NB_MODULE(_components_physics_fem_native, m) {
                      })
         .def_prop_ro(
             "articulation",
-            [](FEMArticulationComponent& component) -> robotics::Articulation3D& {
-                robotics::Articulation3D* articulation = component.articulation();
+            [](const FEMArticulationComponent& component) {
+                auto articulation = component.articulation_shared();
                 if (articulation == nullptr) {
                     throw std::runtime_error("FEMArticulationComponent is not initialized");
                 }
-                return *articulation;
-            },
-            nb::rv_policy::reference_internal)
+                return articulation;
+            })
         .def("apply_inverse_dynamics_control",
              &FEMArticulationComponent::apply_inverse_dynamics_control,
              nb::arg("control"));

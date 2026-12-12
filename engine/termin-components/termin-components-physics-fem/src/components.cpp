@@ -126,8 +126,6 @@ namespace termin {
         if (world_ != nullptr) {
             world_->detach(*this);
         }
-        shared_articulation_.reset();
-        legacy_articulation_.reset();
         CxxComponent::on_destroy();
     }
 
@@ -135,8 +133,6 @@ namespace termin {
         if (world_ != nullptr) {
             world_->detach(*this);
         }
-        shared_articulation_.reset();
-        legacy_articulation_.reset();
         CxxComponent::on_removed();
     }
 
@@ -154,10 +150,14 @@ namespace termin {
     }
 
     robotics::Articulation3D* FEMArticulationComponent::articulation() noexcept {
-        return articulation_;
+        return articulation_.get();
     }
 
     const robotics::Articulation3D* FEMArticulationComponent::articulation() const noexcept {
+        return articulation_.get();
+    }
+
+    std::shared_ptr<robotics::Articulation3D> FEMArticulationComponent::articulation_shared() const noexcept {
         return articulation_;
     }
 
@@ -785,7 +785,7 @@ namespace termin {
                                                        : nullptr;
             if (articulation != nullptr && articulation->articulation_owner_ != nullptr &&
                 (current_owner != articulation->articulation_owner_ ||
-                 current_owner->articulation() != articulation->articulation_)) {
+                 current_owner->articulation() != articulation->articulation())) {
                 tc::Log::error("[FEMPhysicsWorldComponent] ArticulationComponent on "
                                "'%s' was rebuilt while its FEM model was active; rebuild "
                                "the physics world before continuing",
@@ -1065,22 +1065,18 @@ namespace termin {
             }
         }
 
-        std::unique_ptr<robotics::Articulation3D> legacy_articulation;
-        std::shared_ptr<robotics::Articulation3D> shared_articulation = std::move(compiled.borrowed_articulation);
-        robotics::Articulation3D* articulation = shared_articulation.get();
+        auto articulation = std::move(compiled.borrowed_articulation);
         if (articulation == nullptr && compiled.floating_base.has_value()) {
-            legacy_articulation = std::make_unique<robotics::Articulation3D>(
+            articulation = std::make_shared<robotics::Articulation3D>(
                 std::move(*compiled.floating_base),
                 std::move(compiled.units),
                 std::move(compiled.state),
                 component.entity().name() ? component.entity().name() : "articulation");
-            articulation = legacy_articulation.get();
         } else if (articulation == nullptr) {
-            legacy_articulation = std::make_unique<robotics::Articulation3D>(
+            articulation = std::make_shared<robotics::Articulation3D>(
                 std::move(compiled.units),
                 std::move(compiled.state),
                 component.entity().name() ? component.entity().name() : "articulation");
-            articulation = legacy_articulation.get();
         }
         if (articulation == nullptr || articulation->diagnostic() != robotics::Articulation3DDiagnostic::None) {
             tc::Log::error("[FEMArticulationComponent] reduced model is invalid: %s",
@@ -1146,15 +1142,13 @@ namespace termin {
             return false;
         }
         component.articulation_owner_ = compiled.articulation_owner;
-        component.shared_articulation_ = std::move(shared_articulation);
-        component.legacy_articulation_ = std::move(legacy_articulation);
-        component.articulation_ = articulation;
+        component.articulation_ = std::move(articulation);
         component.backend_articulation_ = backend_articulation;
         component.world_ = this;
         component.base_body_ = compiled.base_body;
         if (component.base_body_ != nullptr) {
             component.base_body_->world_ = this;
-            component.base_body_->articulation_ = articulation;
+            component.base_body_->articulation_ = component.articulation();
             component.base_body_->backend_articulation_ = backend_articulation;
             component.base_body_->articulation_unit_index_ = robotics::articulation_root_frame;
             component.base_body_->articulation_base_ = true;
@@ -1172,14 +1166,14 @@ namespace termin {
             component.joint_coordinate_scales_.push_back(binding.coordinate_scale);
             if (binding.body != nullptr) {
                 binding.body->world_ = this;
-                binding.body->articulation_ = articulation;
+                binding.body->articulation_ = component.articulation();
                 binding.body->backend_articulation_ = backend_articulation;
                 binding.body->articulation_unit_index_ = joint_index;
                 binding.body->articulation_base_ = false;
             }
             if (binding.motor != nullptr && binding.motor->enabled()) {
                 binding.motor->world_ = this;
-                binding.motor->articulation_ = articulation;
+                binding.motor->articulation_ = component.articulation();
                 binding.motor->backend_articulation_ = backend_articulation;
                 binding.motor->dof_index_ = joint_dof_offset + joint_index;
                 binding.motor->joint_index_ = joint_index;
@@ -1190,7 +1184,7 @@ namespace termin {
                 binding.servo->world_ = this;
                 binding.servo->joint_entity_ = binding.joint_entity;
                 binding.servo->motor_component_ = binding.motor;
-                binding.servo->articulation_ = articulation;
+                binding.servo->articulation_ = component.articulation();
                 binding.servo->dof_index_ = joint_index;
                 binding.servo->coordinate_scale_ = binding.coordinate_scale;
                 binding.servo->position_effort_ = 0.0;

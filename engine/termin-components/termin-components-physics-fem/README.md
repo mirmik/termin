@@ -38,8 +38,8 @@ the scene scheduler.
 ## Reduced articulation hierarchy
 
 The native path places `ArticulationComponent` and
-`FEMArticulationComponent` on the same root. `ArticulationComponent` owns the
-solver-neutral `Articulation3D`; the FEM marker borrows that exact model and
+`FEMArticulationComponent` on the same root. `ArticulationComponent` compiles the
+solver-neutral `Articulation3D`. The FEM marker shares that exact model and
 contributes dynamics and bounded motor channels:
 
 ```text
@@ -101,9 +101,15 @@ not clamp the authored transform after integration.
 
 `compile_fem_articulation_scene()` exposes this translation as a separate,
 testable pass. It produces public `ArticulationUnit3D` values and bindings.
-For transitional scenes `FEMArticulationComponent` retains the resulting
-model. On the shared native path it borrows the model owned by
-`ArticulationComponent`. The physics world inserts a borrowing
+For both scene layouts, `FEMArticulationComponent.articulation` retains the
+model in Python. Its state follows the FEM world while attached. After world
+rebuild or teardown, existing references and HQP controllers still operate on
+their original model. After changing the unit tree, rebuild the kinematic
+owner if present, restart the FEM world, and construct controllers from the
+current model. A failed world rebuild leaves the FEM property unavailable
+and reading it raises `RuntimeError`.
+
+The physics world inserts a borrowing
 `Articulation3DDynamicsContribution` into
 the generic system, copies solved SI coordinates back to the authored units,
 and writes a floating base pose back to the root entity. Floating generalized coordinates

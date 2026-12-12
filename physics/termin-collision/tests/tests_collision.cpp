@@ -517,6 +517,86 @@ TEST_CASE("AttachedCollider in CollisionWorld") {
     tc_entity_pool_registry_destroy(pool_h);
 }
 
+namespace {
+    void check_mixed_pair(Collider& a, Collider& b, const ColliderHit& expected) {
+        const auto check_hit = [&](const ColliderHit& hit, bool reversed) {
+            CHECK_EQ(hit.distance, Approx(expected.distance).epsilon(1e-8));
+            CHECK((hit.normal - (reversed ? -expected.normal : expected.normal)).norm() < 1e-8);
+            CHECK((hit.point_on_a - (reversed ? expected.point_on_b : expected.point_on_a)).norm() < 1e-8);
+            CHECK((hit.point_on_b - (reversed ? expected.point_on_a : expected.point_on_b)).norm() < 1e-8);
+        };
+        for (bool reverse : {false, true}) {
+            Collider* first = reverse ? &b : &a;
+            Collider* second = reverse ? &a : &b;
+            check_hit(first->closest_to_collider(*second), reverse);
+            for (auto mode : {BroadPhaseMode::Naive, BroadPhaseMode::BVH}) {
+                CollisionWorld world;
+                world.set_broad_phase_mode(mode);
+                world.add(first);
+                world.add(second);
+                const auto patches = world.detect_contacts();
+                if (!expected.colliding()) {
+                    CHECK(patches.empty());
+                    continue;
+                }
+                REQUIRE_EQ(patches.size(), 1u);
+                const auto& patch = patches.front();
+                CHECK(((patch.collider_a == &a && patch.collider_b == &b) ||
+                       (patch.collider_a == &b && patch.collider_b == &a)));
+                REQUIRE_EQ(patch.points.size(), 1u);
+                const auto& point = patch.points.front();
+                check_hit({point.point_on_a_world, point.point_on_b_world, patch.normal_world, point.signed_gap},
+                          patch.collider_a == &b);
+            }
+        }
+    }
+} // namespace
+
+TEST_CASE("Mixed collider pairs preserve world-space witnesses and contact order") {
+    const auto pool_handle = tc_entity_pool_registry_create(16);
+    auto* pool = tc_entity_pool_registry_get(pool_handle);
+    const auto id = tc_entity_pool_alloc(pool, "offset");
+    double pos[3] = {5.0, 0.0, 0.0};
+    tc_entity_pool_set_local_position(pool, id, pos);
+    tc_entity_pool_update_transforms(pool);
+    GeneralTransform3 transform(pool_handle, id);
+
+    SphereCollider local(1.0, GeneralPose3(Quat::identity(), Vec3(1.5, 0, 0)));
+    AttachedCollider attached(&local, &transform);
+    const GeneralPose3 pose(Quat::identity(), Vec3(5, 0, 0));
+    BoxCollider box(Vec3(1, 1, 1), pose);
+    SphereCollider sphere(1.0, pose);
+    CapsuleCollider capsule(1.0, 1.0, pose);
+    BoxCollider remote(Vec3(1, 1, 1), GeneralPose3(Quat::identity(), Vec3(20, 0, 0)));
+    UnionCollider right({&remote, &attached});
+    UnionCollider left({&sphere});
+    const ColliderHit expected{{6, 0, 0}, {5.5, 0, 0}, {1, 0, 0}, -0.5};
+    check_mixed_pair(box, attached, expected);
+    check_mixed_pair(sphere, attached, expected);
+    check_mixed_pair(capsule, attached, expected);
+    check_mixed_pair(box, right, expected);
+    check_mixed_pair(left, attached, expected);
+    check_mixed_pair(left, right, expected);
+
+    auto hull = ConvexHullCollider::from_points(
+        {{-1, -1, -1}, {1, -1, -1}, {-1, 1, -1}, {1, 1, -1}, {-1, -1, 1}, {1, -1, 1}, {-1, 1, 1}, {1, 1, 1}}, pose);
+    SphereCollider world_sphere(1.0, GeneralPose3(Quat::identity(), Vec3(6.5, 0, 0)));
+    const auto hull_hit = hull.closest_to_collider(world_sphere);
+    REQUIRE(hull_hit.colliding());
+    check_mixed_pair(hull, attached, hull_hit);
+    check_mixed_pair(hull, right, hull_hit);
+
+    pos[0] = 7.0;
+    tc_entity_pool_set_local_position(pool, id, pos);
+    tc_entity_pool_update_transforms(pool);
+    check_mixed_pair(sphere, right, {{6, 0, 0}, {7.5, 0, 0}, {1, 0, 0}, 1.5});
+
+    UnionCollider empty;
+    CHECK(std::isinf(sphere.closest_to_collider(empty).distance));
+    CHECK(std::isinf(empty.closest_to_collider(sphere).distance));
+    tc_entity_pool_registry_destroy(pool_handle);
+}
+
 TEST_CASE("AttachedCollider projects affine ancestry through lossy scale") {
     tc_entity_pool_handle pool_h = tc_entity_pool_registry_create(4);
     tc_entity_pool* pool = tc_entity_pool_registry_get(pool_h);

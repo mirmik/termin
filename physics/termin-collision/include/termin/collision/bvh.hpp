@@ -66,6 +66,10 @@ namespace termin {
         public:
             BVH() = default;
 
+            bool has_collider(Collider* collider) const {
+                return collider_to_node_.contains(collider);
+            }
+
             // ==================== Core operations ====================
 
             /**
@@ -202,6 +206,12 @@ namespace termin {
              * Callback receives (attached_a, attached_b) for each pair.
              */
             template <typename Callback> void query_all_pairs(Callback&& callback) const {
+                query_pairs_if([](const Collider*) { return true; }, callback);
+            }
+
+            // Test membership before reading centres for deterministic ordering.
+            template <typename Include, typename Callback>
+            void query_pairs_if(Include&& include, Callback&& callback) const {
                 if (root_ == BVH_NULL_NODE)
                     return;
 
@@ -222,7 +232,8 @@ namespace termin {
 
                     const BVHNode& node = nodes_[node_index];
                     if (node.is_leaf()) {
-                        leaves.push_back(node_index);
+                        if (include(node.collider))
+                            leaves.push_back(node_index);
                     } else {
                         stack.push_back(node.left);
                         stack.push_back(node.right);
@@ -235,7 +246,7 @@ namespace termin {
                     query_aabb(leaf.bounds, [&](Collider* other) {
                         // Avoid duplicate pairs and self-collision
                         // Use center position for deterministic ordering
-                        if (collider_less(leaf.collider, other)) {
+                        if (leaf.collider != other && include(other) && collider_less(leaf.collider, other)) {
                             callback(leaf.collider, other);
                         }
                     });

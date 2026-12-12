@@ -91,6 +91,9 @@ namespace termin {
             return _geometry.revision;
         }
 
+        // Release motion published by a simulation without recreating detached geometry.
+        void reset_motion();
+
         // Rebuild collider after type or parameter change
         void rebuild_collider();
 

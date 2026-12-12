@@ -181,6 +181,13 @@ lexicographic priority. The older `solve_point_velocity()` and
 single-objective callers, but examples intended to teach HQP should use the
 explicit task API.
 
+The Python controllers retain the exact `Articulation3D` passed to their
+constructor. Models obtained from either `ArticulationComponent.articulation`
+or `FEMArticulationComponent.articulation` survive scene destruction and
+successful or failed rebuilds. They contain numerical state only. After a
+topology change, obtain the newly compiled model and construct new controllers
+before sending commands to the scene.
+
 Solving does not mutate the articulation. A caller that wants to advance the
 model must explicitly call `integrate_articulation_velocity()`. Scalar joints
 use explicit Euler integration. A floating root uses the right-trivialized

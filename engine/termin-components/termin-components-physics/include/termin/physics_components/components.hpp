@@ -27,13 +27,17 @@ namespace termin {
         ~RigidBodyComponent() override = default;
 
         static void register_type();
+        void on_added() override;
         void start() override;
+        void on_removed() override;
         void on_destroy() override;
 
         [[nodiscard]] bool initialized() const noexcept;
         [[nodiscard]] std::size_t body_index() const noexcept;
         [[nodiscard]] physics::RigidBody* rigid_body() noexcept;
         [[nodiscard]] const physics::RigidBody* rigid_body() const noexcept;
+
+        [[nodiscard]] physics::RigidBodyHandle body_handle() const;
 
         bool sync_to_physics();
         bool reset_to_initial_pose();
@@ -50,14 +54,19 @@ namespace termin {
         ColliderComponent* collider_component_ = nullptr;
         colliders::Collider* registered_collider_ = nullptr;
         std::uint64_t registered_collider_revision_ = 0;
+        Vec3 registered_scale_{};
+        double registered_mass_ = 0;
+        bool registered_static_ = false;
+        bool ready_for_step_ = false;
         Pose3 last_synced_entity_pose_{};
         std::optional<Pose3> initial_shape_pose_;
         bool has_last_synced_entity_pose_ = false;
 
         [[nodiscard]] bool physics_pose_and_scale(Pose3& pose, Vec3& scale, bool report_error) const;
-        [[nodiscard]] bool make_body(physics::RigidBody& body);
-        [[nodiscard]] bool ensure_collider_registered();
-        void reconcile_external_transform();
+        void attach_to_world(bool report_missing);
+        [[nodiscard]] bool make_body(physics::RigidBody& body, const Pose3& pose, const Vec3& scale, bool report) const;
+        [[nodiscard]] bool refresh_body(physics::RigidBody& body, bool initial);
+        void prepare_step();
         void sync_from_physics();
         void clear_runtime_link();
     };
@@ -75,13 +84,11 @@ namespace termin {
         static void register_type();
         void start() override;
         void fixed_update(float dt) override;
+        void on_removed() override;
         void on_destroy() override;
 
         [[nodiscard]] bool initialized() const noexcept {
             return initialized_;
-        }
-        [[nodiscard]] physics::PhysicsWorld& physics_world() noexcept {
-            return world_;
         }
         [[nodiscard]] const physics::PhysicsWorld& physics_world() const noexcept {
             return world_;
@@ -91,7 +98,8 @@ namespace termin {
         void remove_rigid_body_component(RigidBodyComponent& component);
 
     private:
-        physics::PhysicsWorld world_;
+        friend class RigidBodyComponent;
+        physics::PhysicsWorld world_{physics::PhysicsWorld::Ownership::Scene};
         std::vector<RigidBodyComponent*> bodies_;
         bool initialized_ = false;
 

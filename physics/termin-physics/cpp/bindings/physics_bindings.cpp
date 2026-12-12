@@ -13,6 +13,31 @@ namespace nb = nanobind;
 using namespace termin;
 using namespace termin::physics;
 
+namespace {
+    void require_standalone(const PhysicsWorld& world) {
+        if (world.ownership() == PhysicsWorld::Ownership::Scene)
+            throw std::runtime_error("PhysicsWorldComponent manages this world. Change the scene components instead.");
+    }
+
+    template <typename R, typename... Args> auto standalone(R (PhysicsWorld::*method)(Args...)) {
+        return [method](PhysicsWorld& world, Args... args) {
+            require_standalone(world);
+            return (world.*method)(args...);
+        };
+    }
+
+    template <typename R, typename... Args> auto checked_method(R (RigidBody::*method)(Args...)) {
+        return [method](RigidBodyHandle& ref, Args... args) {
+            return (ref.get().*method)(args...);
+        };
+    }
+    template <typename R, typename... Args> auto checked_method(R (RigidBody::*method)(Args...) const) {
+        return [method](const RigidBodyHandle& ref, Args... args) {
+            return (ref.get().*method)(args...);
+        };
+    }
+} // namespace
+
 NB_MODULE(_physics_native, m) {
     m.doc() = "Native C++ physics module for termin";
 
@@ -33,38 +58,45 @@ NB_MODULE(_physics_native, m) {
         nb::arg("entity_scale"),
         nb::arg("mass"));
 
-    nb::class_<RigidBody>(m, "RigidBody")
-        .def(nb::init<>())
-        .def_rw("pose", &RigidBody::pose)
-        .def_rw("linear_velocity", &RigidBody::linear_velocity)
-        .def_rw("angular_velocity", &RigidBody::angular_velocity)
-        .def_rw("mass", &RigidBody::mass)
-        .def_rw("inertia", &RigidBody::inertia)
-        .def_rw("inertia_frame_local", &RigidBody::inertia_frame_local)
-        .def_rw("force", &RigidBody::force)
-        .def_rw("torque", &RigidBody::torque)
-        .def_rw("is_static", &RigidBody::is_static)
-        .def_rw("is_kinematic", &RigidBody::is_kinematic)
-        .def_rw("linear_damping", &RigidBody::linear_damping)
-        .def_rw("angular_damping", &RigidBody::angular_damping)
-        .def("inv_mass", &RigidBody::inv_mass)
-        .def("inv_inertia", &RigidBody::inv_inertia)
-        .def("position", &RigidBody::position)
-        .def("shape_pose", &RigidBody::shape_pose)
-        .def("set_shape_pose", &RigidBody::set_shape_pose)
-        .def("point_velocity", &RigidBody::point_velocity)
-        .def("add_force", &RigidBody::add_force)
-        .def("add_torque", &RigidBody::add_torque)
-        .def("add_force_at_point", &RigidBody::add_force_at_point)
-        .def("apply_impulse", &RigidBody::apply_impulse)
-        .def("apply_angular_impulse", &RigidBody::apply_angular_impulse)
-        .def("apply_impulse_at_point", &RigidBody::apply_impulse_at_point)
-        .def("integrate_forces", &RigidBody::integrate_forces)
-        .def("integrate_positions", &RigidBody::integrate_positions)
+    nb::class_<RigidBodyHandle> body(m, "RigidBody");
+    body.def(nb::init<>());
+    auto field = [&body]<typename T>(const char* name, T RigidBody::*member) {
+        body.def_prop_rw(
+            name,
+            [member](const RigidBodyHandle& ref) -> T& { return ref.get().*member; },
+            [member](RigidBodyHandle& ref, const T& value) { ref.get().*member = value; },
+            nb::rv_policy::reference_internal);
+    };
+    field("pose", &RigidBody::pose);
+    field("linear_velocity", &RigidBody::linear_velocity);
+    field("angular_velocity", &RigidBody::angular_velocity);
+    field("mass", &RigidBody::mass);
+    field("inertia", &RigidBody::inertia);
+    field("inertia_frame_local", &RigidBody::inertia_frame_local);
+    field("force", &RigidBody::force);
+    field("torque", &RigidBody::torque);
+    field("is_static", &RigidBody::is_static);
+    field("is_kinematic", &RigidBody::is_kinematic);
+    field("linear_damping", &RigidBody::linear_damping);
+    field("angular_damping", &RigidBody::angular_damping);
+    body.def("inv_mass", checked_method(&RigidBody::inv_mass))
+        .def("inv_inertia", checked_method(&RigidBody::inv_inertia))
+        .def("position", checked_method(&RigidBody::position))
+        .def("shape_pose", checked_method(&RigidBody::shape_pose))
+        .def("set_shape_pose", checked_method(&RigidBody::set_shape_pose))
+        .def("point_velocity", checked_method(&RigidBody::point_velocity))
+        .def("add_force", checked_method(&RigidBody::add_force))
+        .def("add_torque", checked_method(&RigidBody::add_torque))
+        .def("add_force_at_point", checked_method(&RigidBody::add_force_at_point))
+        .def("apply_impulse", checked_method(&RigidBody::apply_impulse))
+        .def("apply_angular_impulse", checked_method(&RigidBody::apply_angular_impulse))
+        .def("apply_impulse_at_point", checked_method(&RigidBody::apply_impulse_at_point))
+        .def("integrate_forces", checked_method(&RigidBody::integrate_forces))
+        .def("integrate_positions", checked_method(&RigidBody::integrate_positions))
         .def_static(
             "create_box",
             [](double sx, double sy, double sz, double mass, std::optional<Pose3> pose, bool is_static) {
-                return RigidBody::create_box({sx, sy, sz}, mass, pose.value_or(Pose3{}), is_static);
+                return RigidBodyHandle(RigidBody::create_box({sx, sy, sz}, mass, pose.value_or(Pose3{}), is_static));
             },
             nb::arg("sx"),
             nb::arg("sy"),
@@ -75,7 +107,7 @@ NB_MODULE(_physics_native, m) {
         .def_static(
             "create_sphere",
             [](double radius, double mass, std::optional<Pose3> pose, bool is_static) {
-                return RigidBody::create_sphere(radius, mass, pose.value_or(Pose3{}), is_static);
+                return RigidBodyHandle(RigidBody::create_sphere(radius, mass, pose.value_or(Pose3{}), is_static));
             },
             nb::arg("radius"),
             nb::arg("mass"),
@@ -84,7 +116,8 @@ NB_MODULE(_physics_native, m) {
         .def_static(
             "create_with_mass_properties",
             [](const SpatialInertia3& properties, std::optional<Pose3> shape_pose, bool is_static) {
-                return RigidBody::create_with_mass_properties(properties, shape_pose.value_or(Pose3{}), is_static);
+                return RigidBodyHandle(
+                    RigidBody::create_with_mass_properties(properties, shape_pose.value_or(Pose3{}), is_static));
             },
             nb::arg("properties"),
             nb::arg("shape_pose").none() = nb::none(),
@@ -106,41 +139,43 @@ NB_MODULE(_physics_native, m) {
         .def_rw("restitution", &PhysicsWorld::restitution)
         .def_rw("friction", &PhysicsWorld::friction)
         .def("set_collision_world",
-             &PhysicsWorld::set_collision_world,
+             standalone(&PhysicsWorld::set_collision_world),
              nb::arg("collision_world"),
              nb::keep_alive<1, 2>())
         .def("collision_world", &PhysicsWorld::collision_world, nb::rv_policy::reference_internal)
-        .def("add_body", &PhysicsWorld::add_body)
-        .def("register_collider", &PhysicsWorld::register_collider, nb::arg("body_idx"), nb::arg("collider"))
-        .def(
-            "get_body",
-            [](PhysicsWorld& world, size_t index) -> RigidBody& { return world.bodies().at(index); },
-            nb::rv_policy::reference_internal)
+        .def("add_body",
+             [](PhysicsWorld& world, const RigidBodyHandle& ref) {
+                 require_standalone(world);
+                 return world.add_body(ref.get());
+             })
+        .def("remove_body", standalone(&PhysicsWorld::remove_body), nb::arg("index"))
+        .def("register_collider",
+             standalone(&PhysicsWorld::register_collider),
+             nb::arg("body_idx"),
+             nb::arg("collider"),
+             nb::keep_alive<1, 3>())
+        .def("get_body", &PhysicsWorld::body_handle)
         .def("body_count", &PhysicsWorld::body_count)
-        .def("clear", &PhysicsWorld::clear)
-        .def("add_box",
-             [](PhysicsWorld& world,
-                double sx,
-                double sy,
-                double sz,
-                double mass,
-                const Pose3& pose,
-                bool is_static) {
-                 return world.add_box({sx, sy, sz}, mass, pose, is_static);
-             },
-             nb::arg("sx"),
-             nb::arg("sy"),
-             nb::arg("sz"),
-             nb::arg("mass"),
-             nb::arg("pose"),
-             nb::arg("is_static") = false)
+        .def("clear", standalone(&PhysicsWorld::clear))
+        .def(
+            "add_box",
+            [](PhysicsWorld& world, double sx, double sy, double sz, double mass, const Pose3& pose, bool is_static) {
+                require_standalone(world);
+                return world.add_box({sx, sy, sz}, mass, pose, is_static);
+            },
+            nb::arg("sx"),
+            nb::arg("sy"),
+            nb::arg("sz"),
+            nb::arg("mass"),
+            nb::arg("pose"),
+            nb::arg("is_static") = false)
         .def("add_sphere",
-             &PhysicsWorld::add_sphere,
+             standalone(&PhysicsWorld::add_sphere),
              nb::arg("radius"),
              nb::arg("mass"),
              nb::arg("pose"),
              nb::arg("is_static") = false)
-        .def("step", &PhysicsWorld::step)
+        .def("step", standalone(&PhysicsWorld::step))
         .def("get_positions",
              [](const PhysicsWorld& world) {
                  size_t n = world.body_count();

@@ -88,6 +88,7 @@ namespace termin {
         [[nodiscard]] double total_energy() const noexcept;
         [[nodiscard]] robotics::Articulation3D* articulation() noexcept;
         [[nodiscard]] const robotics::Articulation3D* articulation() const noexcept;
+        [[nodiscard]] std::shared_ptr<robotics::Articulation3D> articulation_shared() const noexcept;
         [[nodiscard]] Vec3 gravity_world() const noexcept;
         [[nodiscard]] std::vector<std::size_t> actuator_dof_indices() const;
         [[nodiscard]] std::vector<double> actuator_effort_limits() const;
@@ -96,12 +97,9 @@ namespace termin {
 
     private:
         friend class FEMPhysicsWorldComponent;
-        // ArticulationComponent owns the target model. legacy_articulation_
-        // exists only while old joint/body scenes are being migrated.
+        // Both compiler paths share the active model with its Python consumers.
         ArticulationComponent* articulation_owner_ = nullptr;
-        std::shared_ptr<robotics::Articulation3D> shared_articulation_;
-        std::unique_ptr<robotics::Articulation3D> legacy_articulation_;
-        robotics::Articulation3D* articulation_ = nullptr;
+        std::shared_ptr<robotics::Articulation3D> articulation_;
         physics_world::ArticulationId backend_articulation_;
         FEMPhysicsWorldComponent* world_ = nullptr;
         FEMRigidBodyComponent* base_body_ = nullptr;

@@ -14,6 +14,7 @@
 // Один вызов step(dt) исполняет ровно один шаг. Время накапливает вызывающий.
 
 #include <memory>
+#include <stdexcept>
 #include <termin/collision/collision_world.hpp>
 #include <termin/geom/general_pose3.hpp>
 #include <termin/geom/pose3.hpp>
@@ -33,15 +34,63 @@ namespace termin {
         using collision::CollisionWorld;
         using collision::ContactPatch;
 
+        // A registration has its own identity, independent of the current dense index.
+        // Handles keep the storage (including borrowed Pose3/Vec3 fields) alive, but
+        // removal revokes access even when the next registration reuses the index.
+        class RigidBodyHandle {
+            friend class PhysicsWorld;
+            struct State {
+                RigidBody body;
+                bool valid = true;
+            };
+            std::shared_ptr<State> state_;
+
+        public:
+            explicit RigidBodyHandle(const RigidBody& body = {})
+                : state_(std::make_shared<State>(body)) {}
+
+            RigidBody& get() const {
+                if (!state_->valid)
+                    throw std::runtime_error("RigidBody is no longer registered in its PhysicsWorld");
+                return state_->body;
+            }
+        };
+
         class TERMIN_PHYSICS_API PhysicsWorld {
         public:
+            enum class Ownership {
+                Standalone,
+                Scene
+            };
+            PhysicsWorld() = default;
+            explicit PhysicsWorld(Ownership ownership)
+                : ownership_(ownership) {}
+
+            Ownership ownership() const noexcept {
+                return ownership_;
+            }
+
             Vec3 gravity{0, 0, -9.81};
             int solver_iterations = 10;
             double restitution = 0.3;
             double friction = 0.5;
 
         private:
-            std::vector<RigidBody> bodies_;
+            Ownership ownership_ = Ownership::Standalone;
+            struct Registration {
+                RigidBodyHandle handle;
+                bool simulated = true;
+
+                explicit Registration(const RigidBody& body)
+                    : handle(body) {}
+                Registration(Registration&&) noexcept = default;
+                Registration& operator=(Registration&&) = delete;
+                ~Registration() {
+                    if (handle.state_)
+                        handle.state_->valid = false;
+                }
+            };
+            std::vector<Registration> bodies_;
             std::unordered_map<Collider*, size_t> collider_to_body_;
             std::unordered_map<size_t, Collider*> body_to_collider_;
             // Keep the index and its registrations together across moves. Only
@@ -49,11 +98,11 @@ namespace termin {
             struct Geometry {
                 std::unique_ptr<CollisionWorld> local;
                 CollisionWorld* current = nullptr;
-                std::vector<colliders::ColliderPtr> shapes;
+                std::unordered_map<const RigidBody*, colliders::ColliderPtr> shapes;
 
                 void detach() {
                     if (current)
-                        for (const auto& shape : shapes)
+                        for (const auto& [body, shape] : shapes)
                             current->remove(shape.get());
                 }
 
@@ -76,6 +125,14 @@ namespace termin {
 
             size_t add_body(const RigidBody& body);
 
+            // Removes one registration. The last body takes its index.
+            void remove_body(size_t index);
+            void set_simulated(size_t index, bool simulated);
+
+            RigidBodyHandle body_handle(size_t index) const {
+                return bodies_.at(index).handle;
+            }
+
             void reset_body_pose(size_t body_idx, const Pose3& shape_pose);
 
             void register_collider(size_t body_idx, Collider* collider);
@@ -83,10 +140,10 @@ namespace termin {
             void unregister_collider(size_t body_idx);
 
             RigidBody& get_body(size_t idx) {
-                return bodies_[idx];
+                return bodies_.at(idx).handle.get();
             }
             const RigidBody& get_body(size_t idx) const {
-                return bodies_[idx];
+                return bodies_.at(idx).handle.get();
             }
             size_t body_count() const {
                 return bodies_.size();
@@ -103,16 +160,9 @@ namespace termin {
             const std::vector<Contact>& contacts() const {
                 return contacts_;
             }
-            std::vector<RigidBody>& bodies() {
-                return bodies_;
-            }
-            const std::vector<RigidBody>& bodies() const {
-                return bodies_;
-            }
 
         private:
             void sync_colliders_after_step();
-            void sync_collider_poses();
             void sync_collider_pose(const RigidBody& body, Collider* collider);
 
             RigidBody* find_body(Collider* collider);

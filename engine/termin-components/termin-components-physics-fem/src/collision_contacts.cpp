@@ -234,7 +234,7 @@ namespace termin {
                                                             .emplace(articulation->base_body_,
                                                                      ContactRefreshState::ArticulationBinding{
                                                                          .articulation = articulation->backend_articulation_,
-                                                                         .kinematics = articulation->articulation_,
+                                                                         .kinematics = articulation->articulation(),
                                                                          .base = true,
                                                                      })
                                                             .second) {
@@ -251,7 +251,7 @@ namespace termin {
                          .emplace(body,
                                   ContactRefreshState::ArticulationBinding{
                                       .articulation = articulation->backend_articulation_,
-                                      .kinematics = articulation->articulation_,
+                                      .kinematics = articulation->articulation(),
                                       .unit_index = unit_index,
                                   })
                          .second) {
@@ -276,7 +276,7 @@ namespace termin {
                                             .emplace(unit,
                                                      ContactRefreshState::ArticulationBinding{
                                                          .articulation = articulation->backend_articulation_,
-                                                         .kinematics = articulation->articulation_,
+                                                         .kinematics = articulation->articulation(),
                                                          .unit_index = unit_index,
                                                      })
                                             .second) {

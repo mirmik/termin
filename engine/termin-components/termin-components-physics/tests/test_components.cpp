@@ -266,3 +266,58 @@ TEST_CASE("collider rebuild replaces rigid-body collision mapping") {
 
     fixture.scene.destroy();
 }
+
+TEST_CASE("contact pointers survive growth and compaction preserves a moved registration") {
+    using namespace termin;
+    physics::PhysicsWorld world;
+    world.gravity = {};
+    world.add_box({1, 1, 1}, 1, {}, true);
+    world.add_sphere(0.75, 1, Pose3{Quat::identity(), Vec3{1, 0, 0}});
+    world.step(0.01);
+    REQUIRE(!world.contacts().empty());
+    const auto& contact = world.contacts().front();
+    auto* a = contact.body_a;
+    auto* b = contact.body_b;
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    for (int i = 0; i < 128; ++i)
+        world.add_body(physics::RigidBody{});
+    CHECK((a == &world.get_body(0) && b == &world.get_body(1)) || (a == &world.get_body(1) && b == &world.get_body(0)));
+    CHECK(contact.body_a == a);
+    CHECK(contact.body_b == b);
+    auto* last = &world.get_body(world.body_count() - 1);
+    world.remove_body(0);
+    CHECK(world.contacts().empty());
+    CHECK(&world.get_body(0) == last);
+    CHECK(world.collision_world()->size() == 1);
+}
+
+TEST_CASE("suspended shapes are excluded before projecting invalid transforms") {
+    using namespace termin;
+
+    initialize_runtime();
+    for (auto mode : {collision::BroadPhaseMode::Naive, collision::BroadPhaseMode::BVH}) {
+        auto fixture = make_falling_box_scene();
+        const auto& world = fixture.world->physics_world();
+        auto* geometry = world.collision_world();
+        geometry->set_broad_phase_mode(mode);
+        fixture.box_entity.transform().set_local_position({0, 0, 0.4});
+        fixture.world->fixed_update(0.01F);
+        REQUIRE(!world.contacts().empty());
+
+        // Leave the previous overlapping BVH bounds in place. The collider
+        // rejects a singular transform even for a simple bounds query.
+        fixture.box_entity.transform().set_local_scale({0, 1, 1});
+        {
+            LogCapture logs;
+            fixture.world->fixed_update(0.01F);
+            CHECK(captured_error_count > 0);
+        }
+        CHECK(world.contacts().empty());
+        fixture.box_entity.transform().set_local_scale({1, 1, 1});
+        fixture.box_entity.transform().set_local_position({0, 0, 0.4});
+        fixture.world->fixed_update(0.01F);
+        CHECK(!world.contacts().empty());
+        fixture.scene.destroy();
+    }
+}

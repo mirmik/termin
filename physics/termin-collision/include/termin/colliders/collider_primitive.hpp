@@ -59,6 +59,15 @@ namespace termin {
                 return transform.to_pose3();
             }
 
+            ColliderHit closest_to_collider(const Collider& other) const final {
+                return other.closest_from_primitive(*this);
+            }
+
+            // Double dispatch для коллизий между примитивами
+            virtual ColliderHit closest_to_box_impl(const BoxCollider& box) const = 0;
+            virtual ColliderHit closest_to_sphere_impl(const SphereCollider& sphere) const = 0;
+            virtual ColliderHit closest_to_capsule_impl(const CapsuleCollider& capsule) const = 0;
+
             // Создать копию примитива с другим трансформом.
             // Используется AttachedCollider для создания world-space копий.
             virtual std::unique_ptr<ColliderPrimitive> clone_at(const GeneralPose3& pose) const = 0;

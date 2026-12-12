@@ -116,8 +116,8 @@ for step in range(1, 4):
 формы. Список контактов сохраняет данные на момент поиска в начале шага.
 
 В сцене `AttachedCollider` получает позу от сущности, куда её после
-шага записывает `RigidBodyComponent`. У такого запроса отдельно
-важен [момент обновления дерева](https://mirmik.github.io/termin/termin-collision/collision-world/).
+шага записывает `RigidBodyComponent`. Сразу после записи позы компонент
+обновляет границы формы в [дереве столкновений](https://mirmik.github.io/termin/termin-collision/collision-world/).
 
 [Шаг мира](https://github.com/mirmik/termin/blob/master/physics/termin-physics/src/physics_world.cpp)
 · [Решатель контактов](https://github.com/mirmik/termin/blob/master/physics/termin-physics/include/termin/physics/contact_solver.hpp)

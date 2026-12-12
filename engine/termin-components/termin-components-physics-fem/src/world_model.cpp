@@ -110,7 +110,7 @@ namespace termin {
             if (body != nullptr && body->enabled()) {
                 if (body->articulation_ != nullptr) {
                     const auto owner = std::find_if(articulations_.begin(), articulations_.end(),
-                        [body](const auto* robot) { return robot->articulation_ == body->articulation_; });
+                        [body](const auto* robot) { return robot->articulation() == body->articulation_; });
                     if (owner == articulations_.end()) {
                         reject_collider(candidate, "articulation is not registered in this world");
                         return;

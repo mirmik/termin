@@ -68,17 +68,8 @@ namespace {
             return {Vec3{-1.0, -1.0, -1.0}, Vec3{1.0, 1.0, 1.0}};
         }
 
-        termin::colliders::ColliderHit closest_to_box_impl(const BoxCollider&) const override {
-            return {Vec3::zero(), Vec3::zero(), normal_, -1.0};
-        }
-
-        termin::colliders::ColliderHit closest_to_sphere_impl(
-            const termin::colliders::SphereCollider&) const override {
-            return {Vec3::zero(), Vec3::zero(), normal_, -1.0};
-        }
-
-        termin::colliders::ColliderHit closest_to_capsule_impl(
-            const termin::colliders::CapsuleCollider&) const override {
+        termin::colliders::ColliderHit
+        closest_from_primitive(const termin::colliders::ColliderPrimitive&) const override {
             return {Vec3::zero(), Vec3::zero(), normal_, -1.0};
         }
 

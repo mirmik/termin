@@ -313,6 +313,13 @@ namespace termin {
         }
     }
 
+    void ColliderComponent::reset_motion() {
+        if (!_geometry.attached)
+            return;
+        _geometry.attached->linear_velocity = {};
+        _geometry.attached->angular_velocity = {};
+    }
+
     void ColliderComponent::rebuild_collider() {
         _rebuild_collider(true);
     }

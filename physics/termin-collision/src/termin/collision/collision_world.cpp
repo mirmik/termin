@@ -34,7 +34,7 @@ namespace termin::collision {
     }
 
     void CollisionWorld::update_pose(Collider* collider) {
-        if (!collider || !contains(collider))
+        if (!collider || !bvh_.has_collider(collider))
             return;
         bvh_.update(collider, collider->aabb());
     }
@@ -44,7 +44,7 @@ namespace termin::collision {
             bvh_.update(collider, collider->aabb());
     }
 
-    void CollisionWorld::prepare_query(uint64_t layer_mask) const {
+    void CollisionWorld::prepare_query(uint64_t layer_mask, const std::unordered_set<const Collider*>* excluded) const {
         if (!tc_scene_alive(scene_) || tc_scene_is_active(scene_))
             return;
 
@@ -52,7 +52,8 @@ namespace termin::collision {
             tc_entity_pool* pool;
             uint64_t layer_mask;
             tc_component_cap_id capability;
-        } query{tc_scene_entity_pool(scene_), layer_mask, tc_collision_shape_source_capability()};
+            const std::unordered_set<const Collider*>* excluded;
+        } query{tc_scene_entity_pool(scene_), layer_mask, tc_collision_shape_source_capability(), excluded};
 
         tc_scene_foreach_with_capability(scene_, query.capability, [](tc_component* component, void* data) {
             const auto& query = *static_cast<const Query*>(data);
@@ -66,6 +67,14 @@ namespace termin::collision {
             if (!source || !source->prepare) {
                 tc_log_error("[CollisionWorld] Collision shape source has no prepare callback");
                 return true;
+            }
+            // Lazy preparation can itself evaluate bounds. Exclude suspended
+            // bodies before attempting to project a rejected transform.
+            if (query.excluded && source->get_attached_collider) {
+                const auto* shape =
+                    static_cast<const colliders::AttachedCollider*>(source->get_attached_collider(component));
+                if (query.excluded->contains(shape))
+                    return true;
             }
             source->prepare(component);
             return true;
@@ -90,7 +99,12 @@ namespace termin::collision {
     }
 
     std::vector<ContactPatch> CollisionWorld::detect_contacts() {
-        prepare_query();
+        return detect_contacts_excluding({});
+    }
+
+    std::vector<ContactPatch>
+    CollisionWorld::detect_contacts_excluding(const std::unordered_set<const Collider*>& excluded) {
+        prepare_query(~uint64_t{0}, excluded.empty() ? nullptr : &excluded);
         diagnostics_.clear();
         std::vector<ContactPatch> patches;
         if (broad_phase_mode_ == BroadPhaseMode::Naive) {
@@ -98,12 +112,15 @@ namespace termin::collision {
                 for (size_t j = i + 1; j < colliders_.size(); ++j) {
                     Collider* a = colliders_[i];
                     Collider* b = colliders_[j];
+                    if (excluded.contains(a) || excluded.contains(b))
+                        continue;
                     if (a->aabb().intersects(b->aabb()))
                         test_contact_pair(a, b, patches);
                 }
             }
         } else {
-            bvh_.query_all_pairs([&](Collider* a, Collider* b) { test_contact_pair(a, b, patches); });
+            bvh_.query_pairs_if([&](const Collider* shape) { return !excluded.contains(shape); },
+                                [&](Collider* a, Collider* b) { test_contact_pair(a, b, patches); });
         }
         return patches;
     }
