@@ -2,6 +2,9 @@ from contextlib import contextmanager
 from math import isclose
 from pathlib import Path
 
+import numpy as np
+import pytest
+
 from termin.base import Action, MouseButton
 from termin.gui_native import TreeDropPosition
 
@@ -232,6 +235,82 @@ def test_procedural_document_extrudes_along_oblique_and_downward_vectors():
     assert isclose(max(zs), 0.0, abs_tol=1.0e-6)
     assert isclose(max(xs), 1.5, abs_tol=1.0e-6)
     assert isclose(max(ys), 1.25, abs_tol=1.0e-6)
+
+
+def _extrude_frame(document, plane, vector):
+    outer = document.add_contour_from_points(
+        [plane.unproject(p) for p in [(0, 0), (4, 0), (4, 3), (0, 3)]]
+    )
+    sketch_id = document.find_sketch_id_for_contour(outer.id)
+    hole = document.add_contour_to_sketch_from_points(
+        sketch_id,
+        [plane.unproject(p) for p in [(1, 1), (3, 1), (3, 2), (1, 2)]],
+        role=CONTOUR_ROLE_HOLE,
+        parent_contour_id=outer.id,
+    )
+    assert hole is not None
+    return document.add_extrude_operation_for_sketch(sketch_id, vector=vector)
+
+
+def _faces(mesh):
+    vertices = np.asarray(mesh.vertices, dtype=np.float64).reshape(-1, 3)
+    return vertices[np.asarray(mesh.triangles).reshape(-1, 3)]
+
+
+def _signed_volume(faces):
+    a, b, c = faces.transpose(1, 0, 2)
+    return np.einsum("ij,ij->", a, np.cross(b, c)) / 6
+
+
+@pytest.mark.parametrize("height", [0.25, -0.25])
+@pytest.mark.parametrize("shear", [0.0, 0.5])
+def test_extruded_frame_has_outward_caps_in_document_and_cad(height, shear):
+    plane = ProceduralPlane(origin=(2, -3, 1), x_axis=(0.6, 0.8, 0), y_axis=(0, 0, 1))
+    normal = np.array(plane.normal)
+    vector = height * normal + shear * np.array(plane.x_axis)
+    document = ProceduralMeshDocument()
+    _extrude_frame(document, plane, tuple(vector))
+    preview, = build_document_solid_meshes(document)
+    runtime = document_to_mesh3(document)
+    for surface in (runtime, preview):
+        faces = _faces(surface)
+        assert _signed_volume(faces) == pytest.approx(2.5, abs=1e-5)
+        heights = (faces - plane.origin) @ normal
+        for offset, direction in [(0, -np.sign(height)), (height, np.sign(height))]:
+            cap = faces[np.isclose(heights, offset, atol=1e-6).all(axis=1)]
+            assert len(cap) > 0
+            a, b, c = cap.transpose(1, 0, 2)
+            assert np.all((np.cross(b - a, c - a) @ normal) * direction > 0)
+
+    a, b, c = _faces(runtime).transpose(1, 0, 2)
+    face_normals = np.cross(b - a, c - a)
+    face_normals /= np.linalg.norm(face_normals, axis=1, keepdims=True)
+    vertex_normals = np.asarray(runtime.vertex_normals)[runtime.triangles]
+    np.testing.assert_allclose(vertex_normals, np.repeat(face_normals[:, None, :], 3, axis=1), atol=1e-6)
+
+    outside = np.sign(height) * normal
+    target = np.array(plane.unproject((0.4, 0.6))) + vector
+    hit = raycast_document(document, Ray3(Vec3(tuple(target + outside)), Vec3(tuple(-outside))))
+    assert hit is not None
+    np.testing.assert_allclose(hit.normal, outside, atol=1e-6)
+    np.testing.assert_allclose(hit.vertices, _faces(runtime)[hit.triangle_index], atol=1e-6)
+
+
+def test_opposite_extrusions_preserve_each_body_before_and_after_union():
+    document = ProceduralMeshDocument()
+    left = _extrude_frame(document, ProceduralPlane(y_axis=(0, 0, 1)), (0, -0.25, 0))
+    right = _extrude_frame(document, ProceduralPlane(origin=(6, 0, 0), y_axis=(0, 0, 1)), (0, 0.25, 0))
+    for combined in (False, True):
+        if combined:
+            assert document.add_boolean_operation("union", [left.id, right.id]) is not None
+            solid, = evaluate_document(document)
+            assert solid.solid.volume == pytest.approx(5.0)
+        faces = _faces(document_to_mesh3(document))
+        on_left = faces[:, :, 0].mean(axis=1) < 5
+        assert _signed_volume(faces[on_left]) == pytest.approx(2.5)
+        assert _signed_volume(faces[~on_left]) == pytest.approx(2.5)
+        preview = build_document_solid_meshes(document)
+        assert [_signed_volume(_faces(m)) for m in preview] == pytest.approx([5.0] if combined else [2.5, 2.5])
 
 
 def test_procedural_document_extrudes_outer_contours_with_holes():

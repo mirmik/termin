@@ -11,6 +11,7 @@
 #include "termin_collision/termin_collision.h"
 #include <array>
 #include <span>
+#include <unordered_set>
 #include <vector>
 
 namespace termin {
@@ -61,6 +62,9 @@ namespace termin {
             void set_broad_phase_mode(BroadPhaseMode mode);
             BroadPhaseMode broad_phase_mode() const;
             std::vector<ContactPatch> detect_contacts();
+            // The caller can suspend solver participation without hiding scene
+            // shapes from raycasts or other consumers of this collision world.
+            std::vector<ContactPatch> detect_contacts_excluding(const std::unordered_set<const Collider*>& excluded);
 
             // C queries share a per-world snapshot. Native geometric queries
             // do not touch it, and reading the snapshot never runs detection.
@@ -71,7 +75,8 @@ namespace termin {
             const std::vector<CollisionDiagnostic>& diagnostics() const;
 
         private:
-            void prepare_query(uint64_t layer_mask = ~uint64_t{0}) const;
+            void prepare_query(uint64_t layer_mask = ~uint64_t{0},
+                               const std::unordered_set<const Collider*>* excluded = nullptr) const;
             void test_contact_pair(Collider* a, Collider* b, std::vector<ContactPatch>& patches);
 
             struct ClipVertex {

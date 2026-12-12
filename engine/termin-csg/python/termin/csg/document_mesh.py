@@ -7,7 +7,6 @@ import numpy as np
 from termin.base import log
 from termin.mesh import Mesh3, TcMesh
 
-from termin.csg import to_mesh3
 from termin.csg.document_eval import evaluate_document
 from termin.csg.procedural_document import ProceduralMeshDocument
 
@@ -49,19 +48,12 @@ def document_to_mesh3(
             continue
         mesh_name = f"{name}-{index}"
         try:
-            mesh = to_mesh3(evaluated.solid, mesh_name, "", True)
-            vertices = np.asarray(mesh.vertices, dtype=np.float32).reshape(-1, 3)
-            if vertices.size == 0:
+            points, triangles = evaluated.document_geometry(mesh_name)
+            if not points:
                 continue
-            transformed_vertices = np.asarray(
-                [evaluated.point_transform((float(v[0]), float(v[1]), float(v[2]))) for v in vertices],
-                dtype=np.float32,
-            )
-            triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1, 3)
-            triangles = np.ascontiguousarray(triangles + vertex_offset, dtype=np.uint32)
-            vertices_chunks.append(np.ascontiguousarray(transformed_vertices, dtype=np.float32))
-            triangle_chunks.append(triangles)
-            vertex_offset += transformed_vertices.shape[0]
+            vertices_chunks.append(np.asarray(points, dtype=np.float32))
+            triangle_chunks.append(triangles + vertex_offset)
+            vertex_offset += len(points)
         except Exception as e:
             log.error(
                 "[ProceduralMeshDocument] failed to convert evaluated solid to Mesh3 "

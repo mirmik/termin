@@ -4,7 +4,6 @@
 #include "core/tc_component.h"
 #include "core/tc_scene.h"
 #include "tc_entity_pool_internal.h"
-#include "tc_hash_map.h"
 #include <geom/tc_affine3.h>
 #include <geom/tc_quat.h>
 #include <math.h>
@@ -105,13 +104,24 @@ static void entity_id_array_free(EntityIdArray* arr) {
     arr->capacity = 0;
 }
 
-static void entity_id_array_push(EntityIdArray* arr, tc_entity_id id) {
-    if (arr->count >= arr->capacity) {
-        size_t new_cap = arr->capacity == 0 ? INITIAL_CHILDREN_CAPACITY : arr->capacity * 2;
-        arr->items = realloc(arr->items, new_cap * sizeof(tc_entity_id));
-        arr->capacity = new_cap;
+static bool entity_id_array_reserve(EntityIdArray* arr, size_t required, tc_calloc_fn allocate) {
+    if (required <= arr->capacity)
+        return true;
+    size_t capacity = arr->capacity ? arr->capacity : INITIAL_CHILDREN_CAPACITY;
+    while (capacity < required) {
+        if (capacity > SIZE_MAX / 2)
+            return false;
+        capacity *= 2;
     }
-    arr->items[arr->count++] = id;
+    tc_entity_id* items = allocate(capacity, sizeof(*items));
+    if (!items)
+        return false;
+    if (arr->count)
+        memcpy(items, arr->items, arr->count * sizeof(*items));
+    free(arr->items);
+    arr->items = items;
+    arr->capacity = capacity;
+    return true;
 }
 
 static void entity_id_array_remove(EntityIdArray* arr, tc_entity_id id) {
@@ -242,18 +252,90 @@ static void string_array_pop(StringArray* arr) {
     arr->count--;
 }
 
-static char* str_dup(const char* s) {
-    if (!s)
-        return NULL;
-    size_t len = strlen(s) + 1;
-    char* copy = malloc(len);
-    memcpy(copy, s, len);
-    return copy;
-}
-
 // ============================================================================
 // Pool lifecycle
 // ============================================================================
+
+// Lay out one column at a time without wrapping either padding or byte count.
+static bool plan_column(size_t* bytes, size_t count, size_t width, size_t alignment, size_t* offset) {
+    size_t remainder = *bytes % alignment;
+    size_t padding = remainder ? alignment - remainder : 0;
+    if (padding > SIZE_MAX - *bytes)
+        return false;
+    *offset = *bytes + padding;
+    if (count > (SIZE_MAX - *offset) / width)
+        return false;
+    *bytes = *offset + count * width;
+    return true;
+}
+
+// Called on creation and whenever a full pool needs more slots. Only the
+// columns move. Strings, child lists, components and archetypes keep their
+// existing allocations and ownership.
+static bool reserve_slots(tc_entity_pool* pool, size_t capacity) {
+    if (capacity <= pool->capacity || capacity > UINT32_MAX) {
+        tc_log_error("[tc_entity_pool] invalid slot capacity %zu", capacity);
+        return false;
+    }
+
+    size_t bytes = 0;
+#define PLAN_COLUMN(type, name)                                                                                        \
+    size_t name##_offset;                                                                                              \
+    if (!plan_column(&bytes, capacity, sizeof(type), _Alignof(type), &name##_offset)) {                                \
+        tc_log_error("[tc_entity_pool] slot storage size overflow at %zu entities", capacity);                         \
+        return false;                                                                                                  \
+    }
+    TC_ENTITY_SLOT_COLUMNS(PLAN_COLUMN)
+#undef PLAN_COLUMN
+
+    unsigned char* storage = pool->allocate(1, bytes);
+    if (!storage) {
+        tc_log_error("[tc_entity_pool] failed to allocate %zu bytes for %zu entities", bytes, capacity);
+        return false;
+    }
+
+    tc_entity_pool next = *pool;
+    next.slot_storage = storage;
+#define MOVE_COLUMN(type, name)                                                                                        \
+    next.name = (type*)(storage + name##_offset);                                                                      \
+    if (pool->capacity)                                                                                                \
+        memcpy(next.name, pool->name, pool->capacity * sizeof(type));
+    TC_ENTITY_SLOT_COLUMNS(MOVE_COLUMN)
+#undef MOVE_COLUMN
+
+    for (size_t i = pool->capacity; i < capacity; ++i) {
+        next.free_stack[next.free_count++] = (uint32_t)(capacity - 1 - (i - pool->capacity));
+        next.parent_ids[i] = TC_ENTITY_ID_INVALID;
+        next.soa_archetype_ids[i] = UINT32_MAX;
+    }
+    next.capacity = capacity;
+    void* old_storage = pool->slot_storage;
+    *pool = next;
+    free(old_storage);
+    return true;
+}
+
+// The pool is either empty or its entities have already been torn down.
+static void free_pool_storage(tc_entity_pool* pool) {
+    if (!pool)
+        return;
+
+    free(pool->slot_storage);
+    entity_id_array_free(&pool->roots);
+
+    // Free hash maps
+    tc_str_map_free(pool->by_uuid);
+    tc_u32_map_free(pool->by_pick_id);
+
+    // Free SoA archetype storage
+    for (size_t i = 0; i < pool->archetype_count; i++) {
+        tc_archetype_destroy(pool->archetypes[i], tc_soa_global_registry());
+    }
+    free(pool->archetypes);
+    tc_u64_map_free(pool->archetype_by_mask);
+
+    free(pool);
+}
 
 tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
     if (initial_capacity == 0)
@@ -266,77 +348,35 @@ tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
         rand_seeded = true;
     }
 
-    tc_entity_pool* pool = calloc(1, sizeof(tc_entity_pool));
-    pool->capacity = initial_capacity;
-    pool->count = 0;
-    pool->next_runtime_id = 1;
+    tc_entity_pool* pool = calloc(1, sizeof(*pool));
+    if (!pool)
+        goto allocation_failed;
 
-    // Allocate all arrays
-    pool->free_stack = malloc(initial_capacity * sizeof(uint32_t));
-    pool->free_count = initial_capacity;
-    for (size_t i = 0; i < initial_capacity; i++) {
-        pool->free_stack[i] = (uint32_t)(initial_capacity - 1 - i);
+    pool->allocate = calloc;
+    if (!reserve_slots(pool, initial_capacity)) {
+        free(pool);
+        return NULL;
     }
 
-    pool->generations = calloc(initial_capacity, sizeof(uint32_t));
-    pool->alive = calloc(initial_capacity, sizeof(bool));
-
-    pool->visible = calloc(initial_capacity, sizeof(bool));
-    pool->enabled = calloc(initial_capacity, sizeof(bool));
-    pool->pickable = calloc(initial_capacity, sizeof(bool));
-    pool->selectable = calloc(initial_capacity, sizeof(bool));
-    pool->transform_dirty = calloc(initial_capacity, sizeof(bool));
-    pool->version_for_walking_to_proximal = calloc(initial_capacity, sizeof(uint32_t));
-    pool->version_for_walking_to_distal = calloc(initial_capacity, sizeof(uint32_t));
-    pool->version_only_my = calloc(initial_capacity, sizeof(uint32_t));
-    pool->priorities = calloc(initial_capacity, sizeof(int));
-    pool->layers = calloc(initial_capacity, sizeof(uint64_t));
-    pool->entity_flags = calloc(initial_capacity, sizeof(uint64_t));
-    pool->pick_ids = calloc(initial_capacity, sizeof(uint32_t));
-    pool->next_pick_id = 1;
-
-    pool->local_positions = calloc(initial_capacity, sizeof(Vec3));
-    pool->local_rotations = calloc(initial_capacity, sizeof(Quat));
-    pool->local_scales = calloc(initial_capacity, sizeof(Vec3));
-    pool->world_positions = calloc(initial_capacity, sizeof(Vec3));
-    pool->world_rotations = calloc(initial_capacity, sizeof(Quat));
-    pool->world_scales = calloc(initial_capacity, sizeof(Vec3));
-    pool->world_transform_kinds = calloc(initial_capacity, sizeof(uint8_t));
-    pool->world_basis_x = calloc(initial_capacity, sizeof(Vec3));
-    pool->world_basis_y = calloc(initial_capacity, sizeof(Vec3));
-    pool->world_basis_z = calloc(initial_capacity, sizeof(Vec3));
-
-    pool->names = calloc(initial_capacity, sizeof(char*));
-    pool->uuids = calloc(initial_capacity, sizeof(char*));
-    pool->runtime_ids = calloc(initial_capacity, sizeof(uint64_t));
-
-    pool->parent_ids = calloc(initial_capacity, sizeof(tc_entity_id));
-    for (size_t i = 0; i < initial_capacity; i++) {
-        pool->parent_ids[i] = TC_ENTITY_ID_INVALID;
-    }
-
-    entity_id_array_init(&pool->roots);
-    pool->children = calloc(initial_capacity, sizeof(EntityIdArray));
-    pool->components = calloc(initial_capacity, sizeof(ComponentArray));
-
-    // Create hash maps for O(1) lookup
     pool->by_uuid = tc_str_map_new(initial_capacity);
+    if (!pool->by_uuid)
+        goto allocation_failed;
     pool->by_pick_id = tc_u32_map_new(initial_capacity);
-
-    // Scene starts as invalid handle (set by tc_scene when pool is created)
-    pool->scene = TC_SCENE_HANDLE_INVALID;
-
-    // SoA archetype storage
-    pool->archetypes = NULL;
-    pool->archetype_count = 0;
-    pool->archetype_capacity = 0;
+    if (!pool->by_pick_id)
+        goto allocation_failed;
     pool->archetype_by_mask = tc_u64_map_new(16);
-    pool->soa_archetype_ids = malloc(initial_capacity * sizeof(uint32_t));
-    pool->soa_archetype_rows = calloc(initial_capacity, sizeof(uint32_t));
-    pool->soa_type_masks = calloc(initial_capacity, sizeof(uint64_t));
-    memset(pool->soa_archetype_ids, 0xFF, initial_capacity * sizeof(uint32_t)); // UINT32_MAX = none
+    if (!pool->archetype_by_mask)
+        goto allocation_failed;
 
+    pool->next_runtime_id = 1;
+    pool->next_pick_id = 1;
+    pool->scene = TC_SCENE_HANDLE_INVALID;
     return pool;
+
+allocation_failed:
+    tc_log_error("[tc_entity_pool] failed to allocate storage for %zu entities", initial_capacity);
+    free_pool_storage(pool);
+    return NULL;
 }
 
 void tc_entity_pool_set_scene(tc_entity_pool* pool, tc_scene_handle scene) {
@@ -391,171 +431,95 @@ void tc_entity_pool_destroy(tc_entity_pool* pool) {
         component_array_free(&pool->components[i]);
     }
 
-    free(pool->free_stack);
-    free(pool->generations);
-    free(pool->alive);
-    free(pool->visible);
-    free(pool->enabled);
-    free(pool->pickable);
-    free(pool->selectable);
-    free(pool->transform_dirty);
-    free(pool->version_for_walking_to_proximal);
-    free(pool->version_for_walking_to_distal);
-    free(pool->version_only_my);
-    free(pool->priorities);
-    free(pool->layers);
-    free(pool->entity_flags);
-    free(pool->pick_ids);
-    free(pool->local_positions);
-    free(pool->local_rotations);
-    free(pool->local_scales);
-    free(pool->world_positions);
-    free(pool->world_rotations);
-    free(pool->world_scales);
-    free(pool->world_transform_kinds);
-    free(pool->world_basis_x);
-    free(pool->world_basis_y);
-    free(pool->world_basis_z);
-    free(pool->names);
-    free(pool->uuids);
-    free(pool->runtime_ids);
-    free(pool->parent_ids);
-    entity_id_array_free(&pool->roots);
-    free(pool->children);
-    free(pool->components);
-
-    // Free hash maps
-    tc_str_map_free(pool->by_uuid);
-    tc_u32_map_free(pool->by_pick_id);
-
-    // Free SoA archetype storage
-    for (size_t i = 0; i < pool->archetype_count; i++) {
-        tc_archetype_destroy(pool->archetypes[i], tc_soa_global_registry());
-    }
-    free(pool->archetypes);
-    tc_u64_map_free(pool->archetype_by_mask);
-    free(pool->soa_archetype_ids);
-    free(pool->soa_archetype_rows);
-    free(pool->soa_type_masks);
-
-    free(pool);
+    free_pool_storage(pool);
 }
 
 // ============================================================================
 // Allocation
 // ============================================================================
 
-static void pool_grow(tc_entity_pool* pool) {
-    size_t old_cap = pool->capacity;
-    size_t new_cap = old_cap * 2;
-
-    tc_log_debug("[tc_entity_pool] Growing pool from %zu to %zu", old_cap, new_cap);
-
-    pool->free_stack = realloc(pool->free_stack, new_cap * sizeof(uint32_t));
-    for (size_t i = old_cap; i < new_cap; i++) {
-        pool->free_stack[pool->free_count++] = (uint32_t)(new_cap - 1 - (i - old_cap));
+static void generate_uuid(char uuid_buf[37]) {
+    unsigned char bytes[16];
+    for (int i = 0; i < 16; i++) {
+        bytes[i] = (unsigned char)(rand() & 0xFF);
     }
-
-    pool->generations = realloc(pool->generations, new_cap * sizeof(uint32_t));
-    pool->alive = realloc(pool->alive, new_cap * sizeof(bool));
-    memset(pool->generations + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->alive + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-
-    pool->visible = realloc(pool->visible, new_cap * sizeof(bool));
-    pool->enabled = realloc(pool->enabled, new_cap * sizeof(bool));
-    pool->pickable = realloc(pool->pickable, new_cap * sizeof(bool));
-    pool->selectable = realloc(pool->selectable, new_cap * sizeof(bool));
-    pool->transform_dirty = realloc(pool->transform_dirty, new_cap * sizeof(bool));
-    memset(pool->visible + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->enabled + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->pickable + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->selectable + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->transform_dirty + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-
-    pool->version_for_walking_to_proximal = realloc(pool->version_for_walking_to_proximal, new_cap * sizeof(uint32_t));
-    pool->version_for_walking_to_distal = realloc(pool->version_for_walking_to_distal, new_cap * sizeof(uint32_t));
-    pool->version_only_my = realloc(pool->version_only_my, new_cap * sizeof(uint32_t));
-    memset(pool->version_for_walking_to_proximal + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->version_for_walking_to_distal + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->version_only_my + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    pool->priorities = realloc(pool->priorities, new_cap * sizeof(int));
-    pool->layers = realloc(pool->layers, new_cap * sizeof(uint64_t));
-    pool->entity_flags = realloc(pool->entity_flags, new_cap * sizeof(uint64_t));
-    pool->pick_ids = realloc(pool->pick_ids, new_cap * sizeof(uint32_t));
-    memset(pool->priorities + old_cap, 0, (new_cap - old_cap) * sizeof(int));
-    memset(pool->layers + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-    memset(pool->entity_flags + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-    memset(pool->pick_ids + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-
-    pool->local_positions = realloc(pool->local_positions, new_cap * sizeof(Vec3));
-    pool->local_rotations = realloc(pool->local_rotations, new_cap * sizeof(Quat));
-    pool->local_scales = realloc(pool->local_scales, new_cap * sizeof(Vec3));
-    pool->world_positions = realloc(pool->world_positions, new_cap * sizeof(Vec3));
-    pool->world_rotations = realloc(pool->world_rotations, new_cap * sizeof(Quat));
-    pool->world_scales = realloc(pool->world_scales, new_cap * sizeof(Vec3));
-    pool->world_transform_kinds = realloc(pool->world_transform_kinds, new_cap * sizeof(uint8_t));
-    pool->world_basis_x = realloc(pool->world_basis_x, new_cap * sizeof(Vec3));
-    pool->world_basis_y = realloc(pool->world_basis_y, new_cap * sizeof(Vec3));
-    pool->world_basis_z = realloc(pool->world_basis_z, new_cap * sizeof(Vec3));
-    memset(pool->local_positions + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->local_rotations + old_cap, 0, (new_cap - old_cap) * sizeof(Quat));
-    memset(pool->local_scales + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_positions + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_rotations + old_cap, 0, (new_cap - old_cap) * sizeof(Quat));
-    memset(pool->world_scales + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_transform_kinds + old_cap, 0, (new_cap - old_cap) * sizeof(uint8_t));
-    memset(pool->world_basis_x + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_basis_y + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_basis_z + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-
-    pool->names = realloc(pool->names, new_cap * sizeof(char*));
-    pool->uuids = realloc(pool->uuids, new_cap * sizeof(char*));
-    pool->runtime_ids = realloc(pool->runtime_ids, new_cap * sizeof(uint64_t));
-    memset(pool->names + old_cap, 0, (new_cap - old_cap) * sizeof(char*));
-    memset(pool->uuids + old_cap, 0, (new_cap - old_cap) * sizeof(char*));
-    memset(pool->runtime_ids + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-
-    pool->parent_ids = realloc(pool->parent_ids, new_cap * sizeof(tc_entity_id));
-    for (size_t i = old_cap; i < new_cap; i++) {
-        pool->parent_ids[i] = TC_ENTITY_ID_INVALID;
-    }
-
-    pool->children = realloc(pool->children, new_cap * sizeof(EntityIdArray));
-    pool->components = realloc(pool->components, new_cap * sizeof(ComponentArray));
-    memset(pool->children + old_cap, 0, (new_cap - old_cap) * sizeof(EntityIdArray));
-    memset(pool->components + old_cap, 0, (new_cap - old_cap) * sizeof(ComponentArray));
-
-    // SoA per-entity arrays
-    pool->soa_archetype_ids = realloc(pool->soa_archetype_ids, new_cap * sizeof(uint32_t));
-    pool->soa_archetype_rows = realloc(pool->soa_archetype_rows, new_cap * sizeof(uint32_t));
-    pool->soa_type_masks = realloc(pool->soa_type_masks, new_cap * sizeof(uint64_t));
-    memset(pool->soa_archetype_ids + old_cap, 0xFF, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->soa_archetype_rows + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->soa_type_masks + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-
-    pool->capacity = new_cap;
+    // Set version (4) and variant (RFC 4122)
+    bytes[6] = (bytes[6] & 0x0F) | 0x40; // Version 4
+    bytes[8] = (bytes[8] & 0x3F) | 0x80; // Variant 1
+    snprintf(uuid_buf,
+             37,
+             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             bytes[0],
+             bytes[1],
+             bytes[2],
+             bytes[3],
+             bytes[4],
+             bytes[5],
+             bytes[6],
+             bytes[7],
+             bytes[8],
+             bytes[9],
+             bytes[10],
+             bytes[11],
+             bytes[12],
+             bytes[13],
+             bytes[14],
+             bytes[15]);
 }
 
-tc_entity_id tc_entity_pool_alloc_with_uuid(tc_entity_pool* pool, const char* name, const char* uuid) {
+static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name, const char* uuid) {
     if (!pool) {
         tc_log_error("[tc_entity_pool_alloc_with_uuid] pool is null");
         return TC_ENTITY_ID_INVALID;
     }
-    if (uuid && uuid[0]) {
-        const tc_entity_id existing = tc_entity_pool_find_by_uuid(pool, uuid);
-        if (tc_entity_id_valid(existing)) {
-            tc_log_error("[tc_entity_pool_alloc_with_uuid] duplicate UUID rejected: %s", uuid);
-            return TC_ENTITY_ID_INVALID;
-        }
+    char generated[37];
+    if (!uuid || !uuid[0]) {
+        generate_uuid(generated);
+        uuid = generated;
+    }
+    if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(pool, uuid))) {
+        tc_log_error("[tc_entity_pool_alloc_with_uuid] duplicate UUID rejected: %s", uuid);
+        return TC_ENTITY_ID_INVALID;
     }
     if (pool->free_count == 0) {
-        pool_grow(pool);
+        // UINT32_MAX is the invalid index, so it is also the largest count.
+        size_t capacity = pool->capacity > UINT32_MAX / 2 ? UINT32_MAX : 2 * pool->capacity;
+        if (!reserve_slots(pool, capacity))
+            return TC_ENTITY_ID_INVALID;
     }
 
-    uint32_t idx = pool->free_stack[--pool->free_count];
-    uint32_t gen = pool->generations[idx];
+    // Peek at the slot. Neither its generation nor the ID counters are consumed
+    // until the strings, hierarchy storage and both indexes are ready.
+    uint32_t idx = pool->free_stack[pool->free_count - 1];
+    tc_entity_id result = {idx, pool->generations[idx]};
+    uint64_t packed = pack_entity_id(result);
+    const char* stage = "name";
+    char* new_uuid = NULL;
+    char* new_name = tc_copy_string(name ? name : "entity", pool->allocate);
+    if (!new_name)
+        goto failed;
+    stage = "UUID";
+    new_uuid = tc_copy_string(uuid, pool->allocate);
+    if (!new_uuid)
+        goto failed;
 
-    pool->alive[idx] = true;
+    // Any live entity may become a root when its parent is removed. Reserve
+    // enough space here so detaching those children never needs to allocate.
+    stage = "roots";
+    if (!entity_id_array_reserve(&pool->roots, pool->count + 1, pool->allocate))
+        goto failed;
+
+    stage = "pick ID index";
+    if (!pool->next_pick_id || !tc_u32_map_insert_new(pool->by_pick_id, pool->next_pick_id, packed, pool->allocate))
+        goto failed;
+    stage = "UUID index";
+    if (!tc_str_map_insert_new(pool->by_uuid, new_uuid, packed, pool->allocate)) {
+        tc_u32_map_remove(pool->by_pick_id, pool->next_pick_id);
+        goto failed;
+    }
+
+    // No further allocations or callbacks before publication.
+    --pool->free_count;
     pool->visible[idx] = true;
     pool->enabled[idx] = true;
     pool->pickable[idx] = true;
@@ -586,44 +550,9 @@ tc_entity_id tc_entity_pool_alloc_with_uuid(tc_entity_pool* pool, const char* na
     pool->world_basis_z[idx] = (Vec3){0.0, 0.0, 1.0};
 
     free(pool->names[idx]);
-    pool->names[idx] = str_dup(name ? name : "entity");
-
-    // Set UUID - use provided or generate random
     free(pool->uuids[idx]);
-    if (uuid && uuid[0]) {
-        pool->uuids[idx] = str_dup(uuid);
-    } else {
-        // Generate random UUID4-style identifier
-        char uuid_buf[37]; // 32 hex chars + 4 dashes + null
-        unsigned char bytes[16];
-        for (int i = 0; i < 16; i++) {
-            bytes[i] = (unsigned char)(rand() & 0xFF);
-        }
-        // Set version (4) and variant (RFC 4122)
-        bytes[6] = (bytes[6] & 0x0F) | 0x40; // Version 4
-        bytes[8] = (bytes[8] & 0x3F) | 0x80; // Variant 1
-        snprintf(uuid_buf,
-                 sizeof(uuid_buf),
-                 "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-                 bytes[0],
-                 bytes[1],
-                 bytes[2],
-                 bytes[3],
-                 bytes[4],
-                 bytes[5],
-                 bytes[6],
-                 bytes[7],
-                 bytes[8],
-                 bytes[9],
-                 bytes[10],
-                 bytes[11],
-                 bytes[12],
-                 bytes[13],
-                 bytes[14],
-                 bytes[15]);
-        pool->uuids[idx] = str_dup(uuid_buf);
-    }
-
+    pool->names[idx] = new_name;
+    pool->uuids[idx] = new_uuid;
     pool->runtime_ids[idx] = pool->next_runtime_id++;
     pool->parent_ids[idx] = TC_ENTITY_ID_INVALID;
 
@@ -633,17 +562,22 @@ tc_entity_id tc_entity_pool_alloc_with_uuid(tc_entity_pool* pool, const char* na
     component_array_free(&pool->components[idx]);
     component_array_init(&pool->components[idx]);
 
-    pool->count++;
+    pool->roots.items[pool->roots.count++] = result;
+    pool->alive[idx] = true;
+    ++pool->count;
+    return result;
 
-    tc_entity_id result = (tc_entity_id){idx, gen};
-    entity_id_array_push(&pool->roots, result);
+failed:
+    free(new_name);
+    free(new_uuid);
+    tc_log_error("[tc_entity_pool_alloc_with_uuid] failed to prepare %s for slot %u", stage, idx);
+    return TC_ENTITY_ID_INVALID;
+}
 
-    // Register in hash maps for O(1) lookup
-    tc_str_map_set(pool->by_uuid, pool->uuids[idx], pack_entity_id(result));
-    tc_u32_map_set(pool->by_pick_id, pool->pick_ids[idx], pack_entity_id(result));
-
-    publish_structure_changed(pool, TC_SCENE_STRUCTURE_ENTITY_CREATED, result, TC_ENTITY_ID_INVALID, NULL);
-
+tc_entity_id tc_entity_pool_alloc_with_uuid(tc_entity_pool* pool, const char* name, const char* uuid) {
+    tc_entity_id result = allocate_entity_slot(pool, name, uuid);
+    if (tc_entity_id_valid(result))
+        publish_structure_changed(pool, TC_SCENE_STRUCTURE_ENTITY_CREATED, result, TC_ENTITY_ID_INVALID, NULL);
     return result;
 }
 
@@ -709,12 +643,13 @@ void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
         entity_id_array_remove(&pool->roots, id);
     }
 
-    // Orphan children (or could recursively delete)
+    // Keep local poses and invalidate each subtree in its new coordinate frame.
     for (size_t i = 0; i < pool->children[idx].count; i++) {
         tc_entity_id child = pool->children[idx].items[i];
         if (tc_entity_pool_alive(pool, child)) {
             pool->parent_ids[child.index] = TC_ENTITY_ID_INVALID;
-            entity_id_array_push(&pool->roots, child);
+            pool->roots.items[pool->roots.count++] = child;
+            tc_entity_pool_mark_dirty(pool, child);
         }
     }
     // Clear children array so reused slot doesn't inherit stale children
@@ -734,20 +669,8 @@ void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
     pool->names[idx] = NULL;
 
     // Remove from SoA archetype if present
-    if (pool->soa_archetype_ids[idx] != UINT32_MAX) {
-        uint32_t arch_id = pool->soa_archetype_ids[idx];
-        uint32_t row = pool->soa_archetype_rows[idx];
-        tc_archetype* arch = pool->archetypes[arch_id];
-
-        tc_entity_id swapped = tc_archetype_free_row(arch, row, tc_soa_global_registry());
-        if (tc_entity_id_valid(swapped)) {
-            pool->soa_archetype_rows[swapped.index] = row;
-        }
-
-        pool->soa_archetype_ids[idx] = UINT32_MAX;
-        pool->soa_archetype_rows[idx] = 0;
-        pool->soa_type_masks[idx] = 0;
-    }
+    if (pool->soa_type_masks[idx])
+        tc_entity_pool_move_soa(pool, id, pool, id, NULL);
 
     publish_structure_changed(pool, TC_SCENE_STRUCTURE_ENTITY_DESTROYED, id, old_parent_id, NULL);
 
@@ -795,8 +718,13 @@ void tc_entity_pool_set_name(tc_entity_pool* pool, tc_entity_id id, const char* 
         WARN_DEAD_ENTITY("set_name", id);
         return;
     }
+    char* copy = name ? tc_copy_string(name, pool->allocate) : NULL;
+    if (name && !copy) {
+        tc_log_error("[tc_entity_pool_set_name] failed to copy name for slot %u", id.index);
+        return;
+    }
     free(pool->names[id.index]);
-    pool->names[id.index] = str_dup(name);
+    pool->names[id.index] = copy;
 }
 
 const char* tc_entity_pool_uuid(const tc_entity_pool* pool, tc_entity_id id) {
@@ -812,22 +740,28 @@ void tc_entity_pool_set_uuid(tc_entity_pool* pool, tc_entity_id id, const char* 
         WARN_DEAD_ENTITY("set_uuid", id);
         return;
     }
-    if (!uuid)
+    if (!uuid || !uuid[0]) {
+        tc_log_error("[tc_entity_pool_set_uuid] empty UUID rejected");
         return;
-
-    uint32_t idx = id.index;
-
-    // Remove old UUID from hash map
-    if (pool->uuids[idx]) {
-        tc_str_map_remove(pool->by_uuid, pool->uuids[idx]);
-        free(pool->uuids[idx]);
     }
 
-    // Set new UUID
-    pool->uuids[idx] = str_dup(uuid);
+    uint32_t idx = id.index;
+    if (strcmp(pool->uuids[idx], uuid) == 0)
+        return;
+    if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(pool, uuid))) {
+        tc_log_error("[tc_entity_pool_set_uuid] duplicate UUID rejected: %s", uuid);
+        return;
+    }
 
-    // Register in hash map
-    tc_str_map_set(pool->by_uuid, pool->uuids[idx], pack_entity_id(id));
+    char* new_uuid = tc_copy_string(uuid, pool->allocate);
+    if (!new_uuid || !tc_str_map_insert_new(pool->by_uuid, new_uuid, pack_entity_id(id), pool->allocate)) {
+        free(new_uuid);
+        tc_log_error("[tc_entity_pool_set_uuid] failed to register UUID for slot %u", idx);
+        return;
+    }
+    tc_str_map_remove(pool->by_uuid, pool->uuids[idx]);
+    free(pool->uuids[idx]);
+    pool->uuids[idx] = new_uuid;
 }
 
 uint64_t tc_entity_pool_runtime_id(const tc_entity_pool* pool, tc_entity_id id) {
@@ -1387,6 +1321,13 @@ bool tc_entity_pool_set_parent_checked(tc_entity_pool* pool, tc_entity_id id, tc
     if (tc_entity_id_eq(old_parent_id, new_parent_id))
         return true;
 
+    EntityIdArray* destination =
+        tc_entity_id_valid(new_parent_id) ? &pool->children[new_parent_id.index] : &pool->roots;
+    if (!entity_id_array_reserve(destination, destination->count + 1, pool->allocate)) {
+        tc_log_error("[tc_entity_pool_set_parent] failed to reserve destination for slot %u", idx);
+        return false;
+    }
+
     // Remove from old parent's children
     if (tc_entity_id_valid(old_parent_id) && tc_entity_pool_alive(pool, old_parent_id)) {
         entity_id_array_remove(&pool->children[old_parent_id.index], id);
@@ -1394,14 +1335,8 @@ bool tc_entity_pool_set_parent_checked(tc_entity_pool* pool, tc_entity_id id, tc
         entity_id_array_remove(&pool->roots, id);
     }
 
-    // Set new parent (store full entity_id including generation)
-    if (tc_entity_id_valid(new_parent_id)) {
-        pool->parent_ids[idx] = new_parent_id;
-        entity_id_array_push(&pool->children[new_parent_id.index], id);
-    } else {
-        pool->parent_ids[idx] = TC_ENTITY_ID_INVALID;
-        entity_id_array_push(&pool->roots, id);
-    }
+    pool->parent_ids[idx] = new_parent_id;
+    destination->items[destination->count++] = id;
 
     tc_entity_pool_mark_dirty(pool, id);
 
@@ -1758,20 +1693,33 @@ bool tc_entity_pool_set_component_index(tc_entity_pool* pool, tc_entity_id id, t
 // Migration between pools
 // ============================================================================
 
-tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
-    if (!src_pool || !dst_pool || src_pool == dst_pool) {
-        return TC_ENTITY_ID_INVALID;
+static bool migration_uuids_available(const tc_entity_pool* src, tc_entity_id id, const tc_entity_pool* dst) {
+    const char* uuid = src->uuids[id.index];
+    if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(dst, uuid))) {
+        tc_log_error("[tc_entity_pool_migrate] destination already contains UUID: %s", uuid);
+        return false;
     }
-    if (!tc_entity_pool_alive(src_pool, src_id)) {
-        return TC_ENTITY_ID_INVALID;
+    const EntityIdArray* children = &src->children[id.index];
+    for (size_t i = 0; i < children->count; ++i) {
+        tc_entity_id child = children->items[i];
+        if (tc_entity_pool_alive(src, child) && !migration_uuids_available(src, child, dst))
+            return false;
     }
+    return true;
+}
 
+static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
     uint32_t src_idx = src_id.index;
+    uint64_t mask = src_pool->soa_type_masks[src_idx];
+    tc_archetype* target = mask ? tc_entity_pool_ensure_archetype(dst_pool, mask) : NULL;
+    if (mask && !target) {
+        tc_log_error("[tc_entity_pool_migrate] cannot prepare destination archetype for %s", src_pool->uuids[src_idx]);
+        return TC_ENTITY_ID_INVALID;
+    }
 
-    // Keep the UUID stable across pools. Allocation validates a destination
-    // collision before any source entity/component ownership is mutated.
+    // Allocation still checks for conflicts introduced by lifecycle callbacks.
     const char* src_uuid = src_pool->uuids[src_idx];
-    tc_entity_id dst_id = tc_entity_pool_alloc_with_uuid(dst_pool, src_pool->names[src_idx], src_uuid);
+    tc_entity_id dst_id = allocate_entity_slot(dst_pool, src_pool->names[src_idx], src_uuid);
     if (!tc_entity_id_valid(dst_id)) {
         return TC_ENTITY_ID_INVALID;
     }
@@ -1793,10 +1741,18 @@ tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_i
     dst_pool->local_scales[dst_idx] = src_pool->local_scales[src_idx];
     dst_pool->transform_dirty[dst_idx] = true;
 
-    // Move components (transfer ownership, don't copy)
-    // Components keep their wrapper references
+    // Publish only after the new handle owns its row, before any attachment hooks run.
     const tc_entity_handle src_owner = tc_entity_handle_make(tc_entity_pool_registry_find(src_pool), src_id);
     const tc_entity_handle dst_owner = tc_entity_handle_make(tc_entity_pool_registry_find(dst_pool), dst_id);
+    if (target)
+        tc_entity_pool_move_soa(src_pool, src_id, dst_pool, dst_id, target);
+    publish_structure_changed(dst_pool, TC_SCENE_STRUCTURE_ENTITY_CREATED, dst_id, TC_ENTITY_ID_INVALID, NULL);
+    if (!entity_survived_callback(dst_pool, dst_owner))
+        return TC_ENTITY_ID_INVALID;
+    if (!entity_survived_callback(src_pool, src_owner))
+        return dst_id;
+
+    // Move components (transfer ownership, don't copy).
     tc_scene_handle src_scene = tc_entity_pool_get_scene(src_pool);
     tc_scene_handle dst_scene = tc_entity_pool_get_scene(dst_pool);
 
@@ -1835,7 +1791,7 @@ tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_i
         EntityIdArray* src_children = &src_pool->children[src_idx];
         tc_entity_id child_src_id = src_children->items[0];
         if (tc_entity_pool_alive(src_pool, child_src_id)) {
-            tc_entity_id child_dst_id = tc_entity_pool_migrate(src_pool, child_src_id, dst_pool);
+            tc_entity_id child_dst_id = migrate_subtree(src_pool, child_src_id, dst_pool);
             if (!entity_survived_callback(dst_pool, dst_owner))
                 return TC_ENTITY_ID_INVALID;
             if (!entity_survived_callback(src_pool, src_owner))
@@ -1851,6 +1807,10 @@ tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_i
             entity_id_array_remove(src_children, child_src_id);
         }
     }
+
+    // A hook may have attached fresh values to the departing source after its row moved.
+    if (src_pool->soa_type_masks[src_idx])
+        tc_entity_pool_move_soa(src_pool, src_id, src_pool, src_id, NULL);
 
     // Remove source entity from source hash maps
     tc_entity_id src_parent = src_pool->parent_ids[src_idx];
@@ -1872,6 +1832,14 @@ tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_i
     src_pool->count--;
 
     return dst_id;
+}
+
+tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
+    if (!dst_pool || src_pool == dst_pool || !tc_entity_pool_alive(src_pool, src_id))
+        return TC_ENTITY_ID_INVALID;
+    if (!migration_uuids_available(src_pool, src_id, dst_pool))
+        return TC_ENTITY_ID_INVALID;
+    return migrate_subtree(src_pool, src_id, dst_pool);
 }
 
 // ============================================================================

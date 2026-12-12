@@ -840,6 +840,54 @@ def test_headless_runtime_strips_render_components_but_keeps_gameplay_component(
         runtime.shutdown()
 
 
+def test_headless_convex_hull_uses_the_same_mesh_and_offset_as_an_unfiltered_scene(tmp_path: Path) -> None:
+    from termin.collision import CollisionWorld
+    from termin.geombase import Ray3, Vec3
+
+    mesh_id = "headless-offset-tetrahedron"
+    (tmp_path / "Hull.obj").write_text(
+        "v -1 -1 -1\nv 1 1 -1\nv 1 -1 1\nv -1 1 1\n"
+        "f 1 3 2\nf 1 2 4\nf 1 4 3\nf 2 3 4\n"
+    )
+    (tmp_path / "Hull.obj.meta").write_text(json.dumps({"uuid": mesh_id}))
+    mesh = {"type": "MeshComponent", "data": {
+        "mesh": {"type": "uuid", "kind": "tc_mesh", "uuid": mesh_id},
+        "mesh_offset_enabled": True, "mesh_offset_position": [3, 0, 0],
+    }}
+    renderer = {"type": "MeshRenderer", "data": {}}
+    collider = {"type": "ColliderComponent", "data": {
+        "collider_type": "ConvexHull", "convex_hull_mesh_source": "MeshComponent",
+    }}
+    data = {"entities": [{
+        "name": "Parent", "uuid": "parent", "components": [mesh, renderer],
+        "children": [{"name": "Hull", "uuid": "hull", "components": [collider, renderer, mesh]}],
+    }]}
+    (tmp_path / "Main.scene").write_text(json.dumps({"scene": data}))
+    runtime = HeadlessRuntime(tmp_path, "Main.scene", load_modules=False, manage_bootstrap=False)
+
+    def hit_distance(scene):
+        world = CollisionWorld.from_scene(scene)
+        assert not world.raycast_closest(Ray3(Vec3(0, 0, 4), Vec3(0, 0, -1))).hit()
+        hit = world.raycast_closest(Ray3(Vec3(3, 0, 4), Vec3(0, 0, -1)))
+        assert hit.hit()
+        return hit.distance
+
+    try:
+        runtime.initialize()
+        runtime.step(1 / 60)
+        assert len(runtime.scene.get_components_of_type("MeshComponent")) == 1
+        assert not runtime.scene.get_components_of_type("MeshRenderer")
+        distance = hit_distance(runtime.scene)
+        reference = create_scene("unfiltered", extensions=[])
+        try:
+            reference.load_from_data(data)
+            assert distance == pytest.approx(hit_distance(reference))
+        finally:
+            reference.destroy()
+    finally:
+        runtime.shutdown()
+
+
 def test_headless_render_resource_opt_in_preserves_render_components() -> None:
     document = {
         "scene": {

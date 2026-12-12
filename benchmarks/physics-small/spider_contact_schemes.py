@@ -16,7 +16,6 @@ twister-capper Python and select mujoco (NoSlip 10). Time runs use fresh
 uninstrumented processes. Each timed sweep covers simulated seconds 1–4.
 """
 import argparse
-import ctypes
 import json
 import math
 import sys
@@ -28,18 +27,13 @@ import numpy as np
 
 SPIDER = Path(__file__).resolve().parents[3] / "twister-capper/scripts/spider"
 sys.path.insert(0, str(SPIDER))
-import run
-
-
-class Contact(ctypes.Structure):
-    _fields_ = [(name, ctypes.c_double) for name in
-                ("x", "y", "z", "gap", "normal_impulse", "tangent_speed", "tangent_travel", "work")] + [("sliding", ctypes.c_int)]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import run  # noqa: E402
+from spider_contact_probe import ContactProbe  # noqa: E402
 
 
 def trajectory(args, joints, advance, observe):
-    probe = ctypes.CDLL(None)
-    probe.spider_contacts.restype = ctypes.POINTER(Contact)
-    probe.spider_contacts.argtypes = [ctypes.POINTER(ctypes.c_int)] * 3
+    probe = ContactProbe()
     t = np.arange(round(4 / args.dt) + 1) * args.dt
     target = np.zeros(len(t)) if args.case == "hold" else np.array([run.command(time) for time in t])
     frames = [observe()]
@@ -50,23 +44,13 @@ def trajectory(args, joints, advance, observe):
     passes = np.zeros(len(t), dtype=int)
     other_impulse = np.zeros(len(t))
     for k, angle in enumerate(target[:-1], start=1):
-        probe.spider_begin_observation()
+        probe.begin()
         advance(angle)
         frame = observe()
         frames.append(frame)
-        centers = np.asarray(frame[1])
-        count, evaluations, accepted = [ctypes.c_int() for _ in range(3)]
-        rows = probe.spider_contacts(ctypes.byref(count), ctypes.byref(evaluations), ctypes.byref(accepted))
-        if accepted.value != 1:
-            raise RuntimeError(f"Step {k} committed {accepted.value} contact sets")
-        passes[k] = evaluations.value
-        for index in range(count.value):
-            row = rows[index]
-            # Dynamic material point on a sphere of radius 25 mm. Body-ground
-            # contacts in the tumbling stress run do not belong to a foot.
-            distance = np.linalg.norm(centers - (row.x, row.y, row.z), axis=1)
-            leg = int(distance.argmin())
-            if distance[leg] > 0.030:
+        passes[k], contacts = probe.read(frame[1])
+        for leg, row in contacts:
+            if leg is None:
                 other_impulse[k] += row.normal_impulse
                 continue
             impulse[k, leg] += row.normal_impulse

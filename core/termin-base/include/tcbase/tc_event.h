@@ -30,6 +30,8 @@ typedef struct tc_event_subscription {
 typedef void (*tc_event_handler_fn)(const tc_event* event, void* user_data);
 
 TCBASE_API tc_event_bus* tc_event_bus_create(void);
+// During dispatch, stop delivery immediately and free the bus when the
+// outermost publish returns. Access to a bus must be serialized by its owner.
 TCBASE_API void tc_event_bus_destroy(tc_event_bus* bus);
 
 TCBASE_API tc_event_subscription tc_event_bus_subscribe(tc_event_bus* bus,
@@ -38,6 +40,10 @@ TCBASE_API tc_event_subscription tc_event_bus_subscribe(tc_event_bus* bus,
                                                         void* user_data);
 
 TCBASE_API bool tc_event_bus_unsubscribe(tc_event_bus* bus, tc_event_subscription subscription);
+// Synchronous, in subscription order. Unsubscribed handlers are skipped
+// immediately. New subscriptions can receive the event already in progress.
+// Nested publications see the same live list. Compaction preserves IDs and
+// order and is deferred until the outermost publication completes.
 TCBASE_API void tc_event_bus_publish(tc_event_bus* bus, const tc_event* event);
 
 static inline bool tc_event_subscription_valid(tc_event_subscription subscription) {

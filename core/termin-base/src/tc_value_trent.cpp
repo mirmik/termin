@@ -13,12 +13,10 @@ namespace tc {
         }
 
         if (t.is_numer()) {
-            double val = static_cast<double>(t.as_numer());
-            // Check if it's an integer value
-            if (val == static_cast<double>(static_cast<int64_t>(val))) {
-                return tc_value_int(static_cast<int64_t>(val));
+            if (t.is_integer()) {
+                return tc_value_int(t.as_integer());
             }
-            return tc_value_double(val);
+            return tc_value_double(static_cast<double>(t.as_numer()));
         }
 
         if (t.is_string()) {

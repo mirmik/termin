@@ -268,6 +268,29 @@ def test_skinned_mesh_renderer_computes_bones_in_renderer_space():
         assert matrix[12] == pytest.approx(2.0)
         assert matrix[13] == pytest.approx(0.0)
         assert matrix[14] == pytest.approx(0.0)
+
+        pose = controller.skeleton_instance
+        assert pose.get_bone_world_matrix(0)[0, 3] == pytest.approx(15.0)
+        first = pose.get_bone_matrices()
+        assert first[0, 0, 3] == pytest.approx(2.0)
+        assert pose.get_bone_world_matrix(0)[0, 3] == pytest.approx(15.0)
+
+        other = scene.create_entity("Other")
+        other.transform.set_local_position(Vec3(3.0, 0.0, 0.0))
+        other.set_parent(armature)
+        second = SkinnedMeshRenderer(None, controller, True)
+        other.add_component(second)
+        second.update_bone_matrices()
+        assert pose.get_bone_matrices()[0, 0, 3] == pytest.approx(1.0)
+        assert pose.get_bone_world_matrix(0)[0, 3] == pytest.approx(15.0)
+        assert second.get_bone_matrices_flat().reshape(-1)[12] == pytest.approx(1.0)
+        assert renderer.get_bone_matrices_flat().reshape(-1)[12] == pytest.approx(2.0)
+        assert first[0, 0, 3] == pytest.approx(2.0)
+
+        pose.update()
+        assert pose.get_bone_world_matrix(0)[0, 3] == pytest.approx(0.0)
+        renderer.update_bone_matrices()
+        assert pose.get_bone_matrices()[0, 0, 3] == pytest.approx(2.0)
     finally:
         scene.destroy()
 
@@ -358,6 +381,7 @@ def test_skinned_mesh_renderer_reconciles_live_skeleton_mapping_changes():
         assert renderer._bone_count == 1
         assert renderer.get_bone_matrices_flat().reshape(-1)[12] == pytest.approx(2.0)
         assert retained_instance.skeleton.uuid == skeleton.uuid
+        assert retained_instance.get_bone_matrices()[0, 0, 3] == pytest.approx(2.0)
 
         # Positional entity mappings cannot be reused when bone identity changes,
         # even if the count is unchanged.

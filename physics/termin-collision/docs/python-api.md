@@ -24,7 +24,7 @@
 В `ColliderType` есть `ConvexHull`, но конструктора `ConvexHullCollider`
 в этих биндингах нет. Оболочку в сцене можно получить через
 `ColliderComponent` из `termin.colliders.collider_component`.
-[Размеры, привязка и ограничения смешанных пар](colliders.md).
+[Размеры, привязка и смешанные пары](colliders.md).
 
 ## Запросы к миру
 

@@ -32,9 +32,8 @@ def test_editor_camera_target_and_picking_use_interpolated_projection():
         target.camera = camera
         assert isinstance(target.camera, EditorCameraComponent)
         assert target.camera.c_component_ptr() == camera.c_component_ptr()
-        viewport = Viewport("editor-camera-binding", scene, camera,
+        viewport = Viewport("editor-camera-binding", scene, render_target=target,
                             pixel_rect=(0, 0, 800, 600))
-        viewport.render_target = target
         plane_point = Vec3(1.0, 5.0, 0.5)
         rect = Rect2(0.0, 0.0, 800.0, 600.0)
         baseline = camera.try_project_world_point(plane_point, rect)

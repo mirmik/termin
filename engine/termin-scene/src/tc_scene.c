@@ -4,6 +4,7 @@
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_pool.h"
 #include "tc_entity_pool_internal.h"
+#include <float.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -105,7 +106,6 @@ list_set_lifecycle_membership(ComponentList* list, tc_component* c, bool present
 // ============================================================================
 
 #define MAX_SCENES 256
-#define INITIAL_POOL_CAPACITY 16
 
 typedef struct tc_scene_slot {
     uint32_t generation;
@@ -147,12 +147,12 @@ typedef struct tc_scene_slot {
 } tc_scene_slot;
 
 typedef struct {
-    tc_scene_slot* slots;
-
-    // Pool management
-    uint32_t* free_stack;
+    // Callbacks can create scenes while another scene is dispatching.
+    // Reserve the bounded slot table once. Only used slots own resources.
+    tc_scene_slot slots[MAX_SCENES];
+    uint32_t free_stack[MAX_SCENES];
     size_t free_count;
-    size_t capacity;
+    size_t slot_count;
     size_t count;
 } ScenePool;
 
@@ -195,27 +195,6 @@ void tc_scene_pool_init(void) {
         tc_log_error("[tc_scene_pool] allocation failed");
         return;
     }
-
-    size_t cap = INITIAL_POOL_CAPACITY;
-
-    g_pool->slots = (tc_scene_slot*)malloc(cap * sizeof(tc_scene_slot));
-    g_pool->free_stack = (uint32_t*)malloc(cap * sizeof(uint32_t));
-    if (!g_pool->slots || !g_pool->free_stack) {
-        tc_log_error("[tc_scene_pool] slot storage allocation failed");
-        free(g_pool->slots);
-        free(g_pool->free_stack);
-        free(g_pool);
-        g_pool = NULL;
-        return;
-    }
-
-    for (size_t i = 0; i < cap; i++) {
-        scene_slot_reset(&g_pool->slots[i], 0);
-        g_pool->free_stack[i] = (uint32_t)(cap - 1 - i);
-    }
-    g_pool->free_count = cap;
-    g_pool->capacity = cap;
-    g_pool->count = 0;
 }
 
 void tc_scene_pool_shutdown(void) {
@@ -225,59 +204,15 @@ void tc_scene_pool_shutdown(void) {
     }
 
     // Free all alive scenes
-    for (size_t i = 0; i < g_pool->capacity; i++) {
+    for (size_t i = 0; i < g_pool->slot_count; i++) {
         if (g_pool->slots[i].alive) {
             tc_scene_handle h = {(uint32_t)i, g_pool->slots[i].generation};
             tc_scene_free(h);
         }
     }
 
-    free(g_pool->slots);
-    free(g_pool->free_stack);
     free(g_pool);
     g_pool = NULL;
-}
-
-// ============================================================================
-// Pool Growth
-// ============================================================================
-
-static bool pool_grow(void) {
-    size_t old_cap = g_pool->capacity;
-    size_t new_cap = old_cap * 2;
-    if (new_cap > MAX_SCENES)
-        new_cap = MAX_SCENES;
-    if (new_cap <= old_cap) {
-        tc_log_error("[tc_scene_pool] max capacity reached");
-        return false;
-    }
-
-    tc_scene_slot* new_slots = (tc_scene_slot*)malloc(new_cap * sizeof(tc_scene_slot));
-    uint32_t* new_free_stack = (uint32_t*)malloc(new_cap * sizeof(uint32_t));
-    if (!new_slots || !new_free_stack) {
-        tc_log_error("[tc_scene_pool] failed to grow scene pool");
-        free(new_slots);
-        free(new_free_stack);
-        return false;
-    }
-
-    memcpy(new_slots, g_pool->slots, old_cap * sizeof(tc_scene_slot));
-    memcpy(new_free_stack, g_pool->free_stack, g_pool->free_count * sizeof(uint32_t));
-    for (size_t i = old_cap; i < new_cap; i++) {
-        scene_slot_reset(&new_slots[i], 0);
-    }
-
-    free(g_pool->slots);
-    free(g_pool->free_stack);
-    g_pool->slots = new_slots;
-    g_pool->free_stack = new_free_stack;
-
-    for (size_t i = new_cap; i > old_cap; i--) {
-        g_pool->free_stack[g_pool->free_count++] = (uint32_t)(i - 1);
-    }
-
-    g_pool->capacity = new_cap;
-    return true;
 }
 
 // ============================================================================
@@ -287,7 +222,7 @@ static bool pool_grow(void) {
 static inline bool handle_alive(tc_scene_handle h) {
     if (!g_pool)
         return false;
-    if (h.index >= g_pool->capacity)
+    if (h.index >= g_pool->slot_count)
         return false;
     return g_pool->slots[h.index].alive && g_pool->slots[h.index].generation == h.generation;
 }
@@ -314,14 +249,15 @@ tc_scene_handle tc_scene_pool_alloc(const char* name) {
         }
     }
 
-    if (g_pool->free_count == 0) {
-        if (!pool_grow()) {
-            tc_log_error("[tc_scene_pool] no free slots");
-            return TC_SCENE_HANDLE_INVALID;
-        }
+    uint32_t idx;
+    if (g_pool->free_count > 0) {
+        idx = g_pool->free_stack[--g_pool->free_count];
+    } else if (g_pool->slot_count < MAX_SCENES) {
+        idx = (uint32_t)g_pool->slot_count++;
+    } else {
+        tc_log_error("[tc_scene_pool] max capacity of %d scenes reached", MAX_SCENES);
+        return TC_SCENE_HANDLE_INVALID;
     }
-
-    uint32_t idx = g_pool->free_stack[--g_pool->free_count];
     uint32_t gen = g_pool->slots[idx].generation;
     tc_scene_slot* slot = &g_pool->slots[idx];
     scene_slot_reset(slot, gen);
@@ -400,7 +336,6 @@ void tc_scene_free(tc_scene_handle h) {
                      slot->pool_handle.index,
                      slot->pool_handle.generation);
     }
-    slot = &g_pool->slots[idx];
     slot->pool_handle = TC_ENTITY_POOL_HANDLE_INVALID;
 
     // Components registered directly through the C API have no owning entity.
@@ -410,13 +345,11 @@ void tc_scene_free(tc_scene_handle h) {
             tc_scene_unregister_component(h, member);
         else
             --slot->members.count;
-        slot = &g_pool->slots[idx];
     }
 
     // Scene-owned extensions may now release resources that referenced
     // entities or components.
     tc_scene_ext_detach_all(h);
-    slot = &g_pool->slots[idx];
 
     // Free metadata.
     tc_value_free(&slot->metadata);
@@ -539,7 +472,7 @@ void tc_scene_pool_foreach(tc_scene_pool_iter_fn callback, void* user_data) {
     if (!g_pool || !callback)
         return;
 
-    for (size_t i = 0; i < g_pool->capacity; i++) {
+    for (size_t i = 0; i < g_pool->slot_count; i++) {
         if (g_pool->slots[i].alive) {
             tc_scene_handle h = {(uint32_t)i, g_pool->slots[i].generation};
             if (!callback(h, user_data)) {
@@ -562,7 +495,7 @@ tc_scene_info* tc_scene_pool_get_all_info(size_t* count) {
         return NULL;
 
     size_t idx = 0;
-    for (size_t i = 0; i < g_pool->capacity && idx < g_pool->count; i++) {
+    for (size_t i = 0; i < g_pool->slot_count && idx < g_pool->count; i++) {
         if (g_pool->slots[i].alive) {
             tc_scene_handle h = {(uint32_t)i, g_pool->slots[i].generation};
             tc_entity_pool* entity_pool = scene_slot_entity_pool(&g_pool->slots[i]);
@@ -899,7 +832,8 @@ static void profile_component_begin(const tc_component* component) {
     tc_profiler_begin_section(name);
 }
 
-static void process_pending_start(uint32_t idx, bool editor_mode, bool profile) {
+static void process_pending_start(tc_scene_handle h, bool editor_mode, bool profile) {
+    const uint32_t idx = h.index;
     tc_scene_slot* slot = &g_pool->slots[idx];
     ComponentList* pending = &slot->pending_starts;
     const size_t mode_index = editor_mode ? 1 : 0;
@@ -932,12 +866,18 @@ static void process_pending_start(uint32_t idx, bool editor_mode, bool profile) 
         if (editor_mode && !c->active_in_editor)
             continue;
 
+        const bool retained = retain_entity_owned_component(c);
         if (profile)
             profile_component_begin(c);
         tc_component_start(c);
         if (profile)
             tc_profiler_end_section();
-        list_remove(pending, c);
+        if (handle_alive(h))
+            list_remove(pending, c);
+        if (retained)
+            tc_component_release(c);
+        if (!handle_alive(h))
+            break;
     }
 
     free(copy);
@@ -1038,162 +978,137 @@ static void scene_capability_sync_legacy_bridges(tc_component* c) {
         return;
 }
 
-void tc_scene_update(tc_scene_handle h, double dt) {
-    if (!tc_scene_is_playing(h))
+// A slot has a stable address, but the callback can close its scene and
+// create a different one there. Never dispatch the old frame to its successor.
+static bool dispatch_updates(tc_scene_handle h,
+                             const ComponentList* list,
+                             void (*invoke)(tc_component*, float),
+                             float dt,
+                             bool editor_mode,
+                             bool profile) {
+    for (size_t i = 0; i < list->count; ++i) {
+        tc_component* c = list->items[i];
+        if (!c->enabled || (editor_mode && !c->active_in_editor) || !component_entity_enabled(c))
+            continue;
+
+        const bool retained = retain_entity_owned_component(c);
+        if (profile)
+            profile_component_begin(c);
+        invoke(c, dt);
+        if (profile)
+            tc_profiler_end_section();
+        if (retained)
+            tc_component_release(c);
+        if (!handle_alive(h))
+            return false;
+    }
+    return true;
+}
+
+// Components receive float intervals even though the scene clock uses double.
+static bool valid_component_step(double dt) {
+    return isfinite(dt) && dt >= FLT_TRUE_MIN && dt <= FLT_MAX;
+}
+
+static void scene_update_frame(tc_scene_handle h, double wall_dt, bool editor_mode) {
+    const uint32_t idx = h.index;
+    const double scale = editor_mode ? 1.0 : g_pool->slots[idx].time_scale;
+    const double fixed_dt = g_pool->slots[idx].fixed_timestep;
+    if (!isfinite(wall_dt) || wall_dt < 0.0) {
+        tc_log_error("[tc_scene] scene %u rejected invalid frame interval %g", idx, wall_dt);
         return;
+    }
+    const double dt = wall_dt * scale;
+    if (wall_dt > 0.0 && scale > 0.0 && !valid_component_step(dt)) {
+        tc_log_error("[tc_scene] scene %u frame interval out of range (dt=%g, scale=%g)", idx, wall_dt, scale);
+        return;
+    }
 
-    uint32_t idx = h.index;
+    // Reject the whole frame if a fixed step is smaller than the clock's
+    // resolution. A step budget alone would keep that debt forever.
+    const double previous = g_pool->slots[idx].accumulated_time;
+    const double total = previous + dt;
+    if (dt > 0.0 && total == previous) {
+        tc_log_error("[tc_scene] scene %u cannot accumulate interval %g at time %g", idx, dt, previous);
+        return;
+    }
+    if (!isfinite(total) || total * DBL_EPSILON >= fixed_dt) {
+        tc_log_error("[tc_scene] scene %u cannot advance fixed step %g at accumulated time %g", idx, fixed_dt, total);
+        return;
+    }
+
     const bool profile = tc_profiler_enabled();
-    const double scaled_dt = dt * g_pool->slots[idx].time_scale;
-
     // 1. Process pending start
     if (profile)
         tc_profiler_begin_section("Start");
-    process_pending_start(idx, false, profile);
+    process_pending_start(h, editor_mode, profile);
     if (profile)
         tc_profiler_end_section();
+
+    if (!handle_alive(h))
+        return;
 
     // 2. Fixed update loop
     if (profile)
         tc_profiler_begin_section("Fixed Update");
-    g_pool->slots[idx].accumulated_time += scaled_dt;
-    double fixed_dt = g_pool->slots[idx].fixed_timestep;
-    ComponentList* fixed_list = &g_pool->slots[idx].fixed_update_list;
-
-    while (g_pool->slots[idx].accumulated_time >= fixed_dt) {
-        for (size_t i = 0; i < fixed_list->count; i++) {
-            tc_component* c = fixed_list->items[i];
-            if (c->enabled && component_entity_enabled(c)) {
-                if (profile)
-                    profile_component_begin(c);
-                tc_component_fixed_update(c, (float)fixed_dt);
-                if (profile)
-                    tc_profiler_end_section();
-            }
+    tc_scene_slot* slot = &g_pool->slots[idx];
+    slot->accumulated_time += dt;
+    int steps = 0;
+    while (scale != 0.0 && slot->accumulated_time >= fixed_dt) {
+        if (steps == TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE) {
+            tc_log_warn("[tc_scene] scene %u deferred fixed updates after %d steps (%g s remaining)",
+                        idx,
+                        steps,
+                        slot->accumulated_time);
+            break;
         }
-        g_pool->slots[idx].accumulated_time -= fixed_dt;
+        // Consume before dispatch so a callback resetting the clock cannot
+        // leave a negative balance when it returns.
+        slot->accumulated_time -= fixed_dt;
+        ++steps;
+        if (!dispatch_updates(
+                h, &slot->fixed_update_list, tc_component_fixed_update, (float)fixed_dt, editor_mode, profile))
+            break;
     }
     if (profile)
         tc_profiler_end_section();
+    if (!handle_alive(h))
+        return;
 
     // 3. Regular update
     if (profile)
         tc_profiler_begin_section("Update");
-    ComponentList* update_list = &g_pool->slots[idx].update_list;
-    for (size_t i = 0; i < update_list->count; i++) {
-        tc_component* c = update_list->items[i];
-        if (c->enabled && component_entity_enabled(c)) {
-            if (profile)
-                profile_component_begin(c);
-            tc_component_update(c, (float)scaled_dt);
-            if (profile)
-                tc_profiler_end_section();
-        }
-    }
+    const bool alive = dispatch_updates(h, &slot->update_list, tc_component_update, (float)dt, editor_mode, profile);
     if (profile)
         tc_profiler_end_section();
-
-    // Extension update hooks
-    if (profile)
-        tc_profiler_begin_section("Extensions");
-    tc_scene_ext_on_scene_update(h, scaled_dt);
-    if (profile)
-        tc_profiler_end_section();
-
-    // 4. Late update runs after all regular component and extension updates.
-    if (profile)
-        tc_profiler_begin_section("Late Update");
-    ComponentList* late_update_list = &g_pool->slots[idx].late_update_list;
-    for (size_t i = 0; i < late_update_list->count; i++) {
-        tc_component* c = late_update_list->items[i];
-        if (c->enabled && component_entity_enabled(c)) {
-            if (profile)
-                profile_component_begin(c);
-            tc_component_late_update(c, (float)scaled_dt);
-            if (profile)
-                tc_profiler_end_section();
-        }
-    }
-    if (profile)
-        tc_profiler_end_section();
-}
-
-void tc_scene_editor_update(tc_scene_handle h, double dt) {
-    if (tc_scene_get_mode(h) != TC_SCENE_MODE_STOP)
+    if (!alive)
         return;
 
-    uint32_t idx = h.index;
-    const bool profile = tc_profiler_enabled();
-
-    if (profile)
-        tc_profiler_begin_section("Start");
-    process_pending_start(idx, true, profile);
-    if (profile)
-        tc_profiler_end_section();
-
-    // Fixed update - only active_in_editor
-    if (profile)
-        tc_profiler_begin_section("Fixed Update");
-    g_pool->slots[idx].accumulated_time += dt;
-    double fixed_dt = g_pool->slots[idx].fixed_timestep;
-    ComponentList* fixed_list = &g_pool->slots[idx].fixed_update_list;
-
-    while (g_pool->slots[idx].accumulated_time >= fixed_dt) {
-        for (size_t i = 0; i < fixed_list->count; i++) {
-            tc_component* c = fixed_list->items[i];
-            if (c->enabled && c->active_in_editor && component_entity_enabled(c)) {
-                if (profile)
-                    profile_component_begin(c);
-                tc_component_fixed_update(c, (float)fixed_dt);
-                if (profile)
-                    tc_profiler_end_section();
-            }
-        }
-        g_pool->slots[idx].accumulated_time -= fixed_dt;
-    }
-    if (profile)
-        tc_profiler_end_section();
-
-    // Regular update - only active_in_editor
-    if (profile)
-        tc_profiler_begin_section("Update");
-    ComponentList* update_list = &g_pool->slots[idx].update_list;
-    for (size_t i = 0; i < update_list->count; i++) {
-        tc_component* c = update_list->items[i];
-        if (c->enabled && c->active_in_editor && component_entity_enabled(c)) {
-            if (profile)
-                profile_component_begin(c);
-            tc_component_update(c, (float)dt);
-            if (profile)
-                tc_profiler_end_section();
-        }
-    }
-    if (profile)
-        tc_profiler_end_section();
-
-    // Extension update hooks (editor mode uses same dt callback contract)
+    // Extension update hooks
     if (profile)
         tc_profiler_begin_section("Extensions");
     tc_scene_ext_on_scene_update(h, dt);
     if (profile)
         tc_profiler_end_section();
+    if (!handle_alive(h))
+        return;
 
-    // Late update - only active_in_editor
+    // 4. Late update runs after all regular component and extension updates.
     if (profile)
         tc_profiler_begin_section("Late Update");
-    ComponentList* late_update_list = &g_pool->slots[idx].late_update_list;
-    for (size_t i = 0; i < late_update_list->count; i++) {
-        tc_component* c = late_update_list->items[i];
-        if (c->enabled && c->active_in_editor && component_entity_enabled(c)) {
-            if (profile)
-                profile_component_begin(c);
-            tc_component_late_update(c, (float)dt);
-            if (profile)
-                tc_profiler_end_section();
-        }
-    }
+    dispatch_updates(h, &slot->late_update_list, tc_component_late_update, (float)dt, editor_mode, profile);
     if (profile)
         tc_profiler_end_section();
+}
+
+void tc_scene_update(tc_scene_handle h, double dt) {
+    if (tc_scene_is_playing(h))
+        scene_update_frame(h, dt, false);
+}
+
+void tc_scene_editor_update(tc_scene_handle h, double dt) {
+    if (tc_scene_get_mode(h) == TC_SCENE_MODE_STOP)
+        scene_update_frame(h, dt, true);
 }
 
 void tc_scene_set_work_callback(tc_scene_handle h, tc_scene_work_callback callback, void* userdata) {
@@ -1381,10 +1296,9 @@ static void sync_scene_activity(tc_scene_handle h) {
             set_component_active(c, tc_scene_is_active(h));
             if (retained)
                 tc_component_release(c);
-            // A hook can grow the scene pool, change mode or destroy the scene.
+            // A hook can destroy the scene and reuse the same slot.
             if (!handle_alive(h))
                 return;
-            slot = &g_pool->slots[h.index];
         }
     }
     if (--slot->activity_dispatch_depth == 0) {
@@ -1420,8 +1334,18 @@ double tc_scene_fixed_timestep(tc_scene_handle h) {
 }
 
 void tc_scene_set_fixed_timestep(tc_scene_handle h, double dt) {
-    if (!handle_alive(h) || dt <= 0)
+    if (!handle_alive(h))
         return;
+    if (!valid_component_step(dt)) {
+        tc_log_error("[tc_scene] fixed timestep must fit a positive finite float, got %g", dt);
+        return;
+    }
+    if (g_pool->slots[h.index].accumulated_time * DBL_EPSILON >= dt) {
+        tc_log_error("[tc_scene] fixed timestep %g is too small for the current accumulated time %g",
+                     dt,
+                     g_pool->slots[h.index].accumulated_time);
+        return;
+    }
     g_pool->slots[h.index].fixed_timestep = dt;
 }
 

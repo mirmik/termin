@@ -210,7 +210,6 @@ void tc_init(void) {
     tc_pipeline_template_init();
     tc_pipeline_pool_init();
     tc_display_pool_init();
-    tc_entity_pool_registry_init();
     tc_scene_pool_init();
     tc_scene_ext_registry_init();
     g_runtime_initialized = true;

@@ -6,6 +6,14 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 
+class FileReloadStatus(Enum):
+    """Outcome of dispatching a file change to its runtime plugin."""
+
+    FAILED = "failed"
+    UNCHANGED = "unchanged"
+    RELOADED = "reloaded"
+
+
 class AssetIdentityPolicy(Enum):
     """How an import result obtains its persistent file identity."""
 

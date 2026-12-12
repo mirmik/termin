@@ -7,8 +7,7 @@ from __future__ import annotations
 import numpy as np
 from typing import Iterator
 
-CHUNK_SIZE = 16
-CHUNK_VOLUME = CHUNK_SIZE ** 3
+from ._chunk_codec import CHUNK_SIZE, CHUNK_VOLUME, decode_chunk, encode_chunk
 
 
 class VoxelChunk:
@@ -85,27 +84,15 @@ class VoxelChunk:
         self._non_empty_count = int(np.count_nonzero(self._data))
 
     def serialize(self) -> dict:
-        """Сериализовать чанк в dict."""
-        import base64
-        import gzip
-
-        compressed = gzip.compress(self._data.tobytes())
-        return {
-            "data": base64.b64encode(compressed).decode("ascii"),
-            "count": self._non_empty_count,
-        }
+        """Сохранить блок в порядке сетки, где быстрее всего меняется X."""
+        return encode_chunk(self._data.tobytes(order="F"))
 
     @classmethod
     def deserialize(cls, data: dict) -> VoxelChunk:
-        """Десериализовать чанк из dict."""
-        import base64
-        import gzip
-
+        """У старых самостоятельных блоков Python без метки быстрее меняется Z."""
+        raw = decode_chunk(data)
+        order = "F" if "layout" in data else "C"
         chunk = cls()
-        compressed = base64.b64decode(data["data"])
-        raw = gzip.decompress(compressed)
-        chunk._data = np.frombuffer(raw, dtype=np.uint8).reshape(
-            CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE
-        ).copy()  # copy() чтобы массив был writable
-        chunk._non_empty_count = data.get("count", 0)
+        chunk._data[:] = np.frombuffer(raw, dtype=np.uint8).reshape(chunk._data.shape, order=order)
+        chunk.recalculate_count()
         return chunk

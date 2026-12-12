@@ -173,12 +173,7 @@ TC_API tc_inspect_apply_result tc_inspect_deserialize_checked(void* obj,
 // Parse "list[T]" → ("list", "T"), returns false if not parameterized
 TC_API bool tc_kind_parse(const char* kind, char* container, size_t container_size, char* element, size_t element_size);
 
-// ============================================================================
-// JSON interop
-// ============================================================================
-
-TC_API char* tc_value_to_json(const tc_value* v);
-TC_API tc_value tc_value_from_json(const char* json);
+// For JSON in C++, see tc::json in <tcbase/tc_trent_json.hpp>.
 
 // ============================================================================
 // Cleanup

@@ -88,6 +88,57 @@ def test_scene_local_render_request_is_consumed_by_scene_manager_tick():
     assert not manager.tick(0.0)
 
 
+def test_missing_components_survive_scene_save_reopen_and_upgrade(tmp_path):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+    from termin.inspect import InspectField
+    from termin.scene import PythonComponent, publish_python_component, upgrade_unknown_components
+
+    def chime(count):
+        return {"type": "MissingChime", "source_id": f"chime-{count}", "data": {"count": count}}
+
+    tower = {
+        "name": "Tower",
+        "uuid": "tower",
+        "components": [chime(1), chime(2)],
+        "children": [{"name": "Bell", "uuid": "bell", "components": [chime(3)]}],
+    }
+
+    def check_branch(data):
+        assert data["components"] == tower["components"]
+        assert data["children"][0]["components"] == tower["children"][0]["components"]
+
+    manager = SceneManager()
+    key = SceneKey("clock", SceneRole.AUTHORING)
+    path = tmp_path / "clock.scene"
+    try:
+        scene = manager.create_scene(key)
+        assert scene.load_from_data({"entities": [tower]}) == 2
+        root = scene.get_entity("tower")
+        check_branch(root.serialize())
+        check_branch(root.serialize_hierarchy())
+        check_branch(scene.serialize()["entities"][0])
+        assert manager.save_scene(key, str(path))
+        check_branch(json.loads(path.read_text(encoding="utf-8"))["scene"]["entities"][0])
+        manager.close_scene(key)
+        reopened = manager.load_scene(key, str(path))
+        check_branch(reopened.serialize()["entities"][0])
+
+        class MissingChime(PythonComponent):
+            inspect_fields = {"count": InspectField(path="count", kind="int")}
+
+            def __init__(self):
+                super().__init__()
+                self.count = 0
+
+        publish_python_component(MissingChime, owner="scene-file-test")
+        assert upgrade_unknown_components(reopened, ["MissingChime"]).upgraded == 3
+        for uuid, counts in (("tower", [1, 2]), ("bell", [3])):
+            components = reopened.get_entity(uuid).components
+            assert [(c.count, c.source_id) for c in components] == [(n, f"chime-{n}") for n in counts]
+    finally:
+        manager.close_all_scenes()
+
+
 def test_file_load_defers_editor_start_until_authoring_activation(tmp_path):
     from termin.engine import SceneKey, SceneManager, SceneRole
     from termin.scene import PythonComponent, SceneMode, publish_python_component

@@ -62,6 +62,7 @@ namespace termin {
         // ==================== Forward declarations ====================
 
         class Collider;
+        class ColliderPrimitive;
         class BoxCollider;
         class SphereCollider;
         class CapsuleCollider;
@@ -124,10 +125,9 @@ namespace termin {
              */
             virtual AABB aabb() const = 0;
 
-            // Double dispatch для коллизий между примитивами
-            virtual ColliderHit closest_to_box_impl(const BoxCollider& box) const = 0;
-            virtual ColliderHit closest_to_sphere_impl(const SphereCollider& sphere) const = 0;
-            virtual ColliderHit closest_to_capsule_impl(const CapsuleCollider& capsule) const = 0;
+            // The first operand has already been resolved to a world-space primitive.
+            // type() describes geometry, not the dynamic type of a wrapper.
+            virtual ColliderHit closest_from_primitive(const ColliderPrimitive& first) const = 0;
         };
 
     } // namespace colliders

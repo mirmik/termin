@@ -66,9 +66,9 @@ def voxelize_mesh_native(
     if vertices is None or triangles is None:
         return VoxelGrid(origin=(0, 0, 0), cell_size=cell_size)
 
-    # Ensure correct dtypes
+    # Preserve the index width until the native binding has checked the range.
     vertices = np.asarray(vertices, dtype=np.float64)
-    triangles = np.asarray(triangles, dtype=np.int32)
+    triangles = np.asarray(triangles)
 
     # Create native grid
     native_grid = VoxelGrid(cell_size=cell_size, origin=(0, 0, 0))
@@ -151,12 +151,12 @@ def benchmark_voxelization(mesh: "Mesh3", cell_size: float = 0.25, iterations: i
         native_times = []
         native_voxel_count = 0
         vertices_f64 = np.asarray(vertices, dtype=np.float64)
-        triangles_i32 = np.asarray(triangles, dtype=np.int32)
+        triangle_indices = np.asarray(triangles)
 
         for i in range(iterations):
             native_grid = VoxelGrid(cell_size=cell_size, origin=(0, 0, 0))
             start = time.perf_counter()
-            native_grid.voxelize_mesh(vertices_f64, triangles_i32)
+            native_grid.voxelize_mesh(vertices_f64, triangle_indices)
             elapsed = time.perf_counter() - start
             native_times.append(elapsed)
             native_voxel_count = native_grid.voxel_count

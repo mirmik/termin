@@ -60,13 +60,18 @@ class GLBRuntimePlugin:
             )
 
         asset.set_resource_manager(rm)
-        asset.parse_spec(result.spec_data)
-        rm.register_runtime_asset(
-            self.type_id,
-            name,
-            asset,
-            source_path=result.path,
-        )
+        try:
+            asset.parse_spec(result.spec_data)
+            rm.register_runtime_asset(
+                self.type_id,
+                name,
+                asset,
+                source_path=result.path,
+            )
+        except Exception:
+            if candidate is None:
+                asset.unregister_children()
+            raise
 
     def reload(self, context: "AssetContext", result: "PreLoadResult") -> bool | None:
         rm = context.resource_manager
@@ -80,11 +85,16 @@ class GLBRuntimePlugin:
         if not asset.should_reload_from_file():
             return
 
-        asset.parse_spec(result.spec_data)
-        return asset.reload()
+        return asset.reload_with_spec(result.spec_data)
 
     def unregister(self, context: "AssetContext", result: "PreLoadResult") -> None:
-        context.resource_manager.unregister_runtime_asset_by_uuid(self.type_id, context.uuid)
+        rm = context.resource_manager
+        asset = rm.get_runtime_asset_by_uuid(self.type_id, context.uuid)
+        if asset is not None:
+            asset.unregister_children()
+            rm.unregister_runtime_asset_by_uuid(self.type_id, context.uuid)
+            asset.unload()
+            asset.source_path = None
 
 
 class GLBAssetPlugin(GLBImportPlugin, GLBRuntimePlugin):

@@ -182,15 +182,6 @@ namespace tgfx {
             return true;
         }
 
-        bool semantic_in_list(std::string_view semantic, std::initializer_list<std::string_view> used_semantics) {
-            for (std::string_view requested : used_semantics) {
-                if (semantic == requested) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
         const tc_submesh* validate_submesh_range(tc_mesh* mesh, size_t submesh_index) {
             if (!mesh)
                 return nullptr;
@@ -345,23 +336,31 @@ namespace tgfx {
         out.use_shader_input_locations = use_shader_input_locations;
         bool compatible = true;
         const uint32_t attribute_count = std::min(layout.attribute_count, TGFX2_VERTEX_ATTRIBUTE_MAX);
-        for (uint32_t i = 0; i < attribute_count; ++i) {
-            const VertexAttributeDesc& attr = layout.attributes[i];
-            if (semantic_in_list(vertex_attribute_semantic(attr), used_semantics)) {
-                if (out.attribute_count >= TGFX2_VERTEX_ATTRIBUTE_MAX) {
-                    tc::Log::error("filter_vertex_layout_to_semantics: output attribute overflow");
-                    return false;
-                }
-                out.attributes[out.attribute_count++] = attr;
-            }
-        }
+        // Reflection follows shader input order. Preserve the buffer offsets
+        // and give backends without reflection dense fallback locations.
         for (std::string_view semantic : used_semantics) {
-            if (!vertex_layout_has_semantic(out, semantic)) {
+            const auto* end = layout.attributes + attribute_count;
+            const auto* attr = std::find_if(layout.attributes, end, [semantic](const auto& candidate) {
+                return vertex_attribute_semantic(candidate) == semantic;
+            });
+            if (attr == end) {
                 tc::Log::error("filter_vertex_layout_to_semantics: layout has no '%.*s' attribute",
                                static_cast<int>(semantic.size()),
                                semantic.data());
                 compatible = false;
+                continue;
             }
+            if (out.attribute_count >= TGFX2_VERTEX_ATTRIBUTE_MAX) {
+                tc::Log::error("filter_vertex_layout_to_semantics: output attribute overflow");
+                return false;
+            }
+            auto& dst = out.attributes[out.attribute_count];
+            dst = *attr;
+            if (use_shader_input_locations) {
+                if (!dst.semantic || !*dst.semantic) dst.semantic = intern_vertex_semantic(semantic);
+                dst.location = out.attribute_count;
+            }
+            ++out.attribute_count;
         }
         return compatible;
     }
@@ -491,6 +490,7 @@ namespace tgfx {
             release_mesh_binding(ctx.device(), binding);
             return false;
         }
+        if (ctx.device().backend_type() == BackendType::WebGPU) filtered.use_shader_input_locations = false;
         ctx.set_vertex_layout(filtered);
         ctx.set_topology(binding.topology);
         ctx.draw(binding.vertex_buffer, binding.index_buffer, binding.index_count, binding.index_type);
@@ -519,6 +519,7 @@ namespace tgfx {
             release_mesh_binding(ctx.device(), binding);
             return false;
         }
+        if (ctx.device().backend_type() == BackendType::WebGPU) filtered.use_shader_input_locations = false;
         draw_tc_submesh_binding(ctx, binding, *submesh, &filtered);
         release_mesh_binding(ctx.device(), binding);
         return true;

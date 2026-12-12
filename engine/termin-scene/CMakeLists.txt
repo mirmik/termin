@@ -239,6 +239,8 @@ if(TERMIN_BUILD_TESTS)
     )
     target_link_libraries(termin_scene_component_capability_test PRIVATE termin_scene)
     add_test(NAME termin_scene_component_capability_test COMMAND termin_scene_component_capability_test)
+    # A regression in non-finite frame handling can stall the scheduler.
+    set_tests_properties(termin_scene_component_capability_test PROPERTIES TIMEOUT 30)
 
     add_executable(termin_scene_lifecycle_test tests/test_scene_lifecycle.c)
     target_include_directories(termin_scene_lifecycle_test PRIVATE

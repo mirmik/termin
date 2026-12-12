@@ -40,6 +40,7 @@ from termin.project_build.runtime_package.meshes import (
     prepare_project_mesh_resources as _prepare_project_mesh_resources,
     write_meshes as _write_meshes,
 )
+from termin.project_build.runtime_package.glb import collect_glb_sources
 from termin.project_build.runtime_package.materials import (
     export_material_spec,
     fallback_material_spec,
@@ -164,9 +165,13 @@ def export_runtime_package(
     if refs is None:
         raise ValueError("Runtime package must contain at least one scene root")
     _collect_project_material_refs(project_root_path, refs, diagnostics)
+    glb = collect_glb_sources(project_root_path, refs.meshes, diagnostics)
+    for texture_uuid, (path, _) in glb.textures.items():
+        refs.textures.setdefault(texture_uuid, path.stem)
     try:
         _prepare_standard_resources(refs.meshes, refs.materials)
-        _prepare_project_mesh_resources(project_root_path, refs.meshes, diagnostics)
+        standalone = {key: name for key, name in refs.meshes.items() if key not in glb.meshes}
+        _prepare_project_mesh_resources(project_root_path, standalone, diagnostics)
         _prepare_project_material_resources(
             project_root_path,
             refs.materials,
@@ -201,6 +206,7 @@ def export_runtime_package(
         resources,
         diagnostics,
         resource_policy,
+        glb.meshes,
     )
     _write_materials(
         output_dir_path,
@@ -232,7 +238,7 @@ def export_runtime_package(
         resources,
         diagnostics,
     )
-    _write_textures(project_root_path, output_dir_path, refs.textures, resources, diagnostics)
+    _write_textures(project_root_path, output_dir_path, refs.textures, resources, diagnostics, glb.textures)
     compiled_pipelines = _write_pipelines(project_root_path, output_dir_path, refs.pipelines, resources, diagnostics)
     temporary_ui_assets = _stage_ui_documents_for_scene_analysis(output_dir_path, resources, diagnostics)
     try:

@@ -1,5 +1,5 @@
 // tc_archetype.c - SoA archetype storage implementation
-#include "core/tc_archetype.h"
+#include "tc_entity_pool_internal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <tcbase/tc_log.h>
@@ -88,8 +88,6 @@ static void archetype_grow(tc_archetype* arch, const tc_soa_type_registry* reg) 
         size_t elem_size = desc->element_size;
 
         arch->data[i] = realloc(arch->data[i], new_cap * elem_size);
-        // Zero-init new slots
-        memset((char*)arch->data[i] + arch->capacity * elem_size, 0, (new_cap - arch->capacity) * elem_size);
     }
 
     arch->capacity = new_cap;
@@ -164,7 +162,7 @@ void tc_archetype_destroy(tc_archetype* arch, const tc_soa_type_registry* reg) {
     free(arch);
 }
 
-uint32_t tc_archetype_alloc_row(tc_archetype* arch, tc_entity_id entity, const tc_soa_type_registry* reg) {
+static uint32_t reserve_row(tc_archetype* arch, tc_entity_id entity, const tc_soa_type_registry* reg) {
     if (arch->count >= arch->capacity) {
         archetype_grow(arch, reg);
     }
@@ -172,14 +170,22 @@ uint32_t tc_archetype_alloc_row(tc_archetype* arch, tc_entity_id entity, const t
     uint32_t row = (uint32_t)arch->count;
     arch->entities[row] = entity;
 
-    // Init each component for this row
+    return row;
+}
+
+static void init_element(const tc_soa_type_desc* desc, void* ptr) {
+    // A reused slot may still contain the bytes of a destroyed or relocated value.
+    memset(ptr, 0, desc->element_size);
+    if (desc->init)
+        desc->init(ptr);
+}
+
+uint32_t tc_archetype_alloc_row(tc_archetype* arch, tc_entity_id entity, const tc_soa_type_registry* reg) {
+    uint32_t row = reserve_row(arch, entity, reg);
     for (size_t i = 0; i < arch->type_count; i++) {
         const tc_soa_type_desc* desc = tc_soa_get_type(reg, arch->type_ids[i]);
         void* ptr = (char*)arch->data[i] + row * desc->element_size;
-        if (desc->init) {
-            desc->init(ptr);
-        }
-        // else: already zeroed from calloc/memset in grow
+        init_element(desc, ptr);
     }
 
     arch->count++;
@@ -206,6 +212,38 @@ static tc_entity_id archetype_swap_remove(tc_archetype* arch, uint32_t row, cons
 
     arch->count--;
     return swapped;
+}
+
+tc_entity_id tc_archetype_move_row(tc_archetype* src,
+                                   uint32_t src_row,
+                                   tc_archetype* dst,
+                                   tc_entity_id dst_id,
+                                   uint32_t* dst_row,
+                                   const tc_soa_type_registry* reg) {
+    *dst_row = reserve_row(dst, dst_id, reg);
+
+    // Merge the sorted columns. Common values transfer ownership by relocation.
+    size_t i = 0, j = 0;
+    while (i < src->type_count || j < dst->type_count) {
+        tc_soa_type_id old_type = i < src->type_count ? src->type_ids[i] : TC_SOA_TYPE_INVALID;
+        tc_soa_type_id new_type = j < dst->type_count ? dst->type_ids[j] : TC_SOA_TYPE_INVALID;
+        const tc_soa_type_desc* desc = tc_soa_get_type(reg, old_type < new_type ? old_type : new_type);
+        size_t size = desc->element_size;
+        if (old_type == new_type) {
+            memcpy((char*)dst->data[j] + *dst_row * size, (char*)src->data[i] + src_row * size, size);
+            ++i;
+            ++j;
+        } else if (old_type < new_type) {
+            if (desc->destroy)
+                desc->destroy((char*)src->data[i] + src_row * size);
+            ++i;
+        } else {
+            init_element(desc, (char*)dst->data[j] + *dst_row * size);
+            ++j;
+        }
+    }
+    dst->count++;
+    return archetype_swap_remove(src, src_row, reg);
 }
 
 tc_entity_id tc_archetype_free_row(tc_archetype* arch, uint32_t row, const tc_soa_type_registry* reg) {

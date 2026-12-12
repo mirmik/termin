@@ -45,27 +45,21 @@
 восстановление либо указать другой тип и преобразованные данные.
 Выбор стратегии относится к коду, который знает об изменении формата.
 
-## Ограничение при сохранении
+## Сохранение и повторное открытие
 
-!!! warning "Пока тип недоступен, сохраняйте изменения в отдельную копию"
+При записи сущности, ветки или всей сцены замена возвращает исходные
+`type`, `source_id` и `data`. Если класс `Chime` недоступен, в файле
+`SceneManager.save_scene` останется запись вида
+`{"type": "Chime", "source_id": "bell-1", "data": {"count": 5}}`.
+После повторного открытия можно опубликовать тип и вызвать
+`upgrade_unknown_components(scene, ["Chime"])`. Два экземпляра одного
+типа сохраняют каждый свой счётчик и идентификатор.
 
-    В текущей реализации результат зависит от пути записи.
-    При входных `type = "Chime"` и `data = {"count": 5}` метод
-    `entity.serialize()` возвращает исходное имя `Chime`.
-    Методы `entity.serialize_hierarchy()` и `scene.serialize()`
-    могут записать `type = "UnknownComponent"` с тем же счётчиком
-    и `source_id`. Этот вариант попадает и в файл через
-    `SceneManager.save_scene`. После повторного открытия исходное имя
-    уже нельзя узнать по этой записи.
-
-Пока сцена остаётся открытой, в экземпляре замены всё ещё есть
-`original_type`. Успешное восстановление в памяти и проверка типа
-в записанном файле поэтому отвечают на разные вопросы. Перед заменой
-исходного файла стоит проверить, что в `components` снова указано имя
-проектного класса.
+Если старая версия уже записала `"type": "UnknownComponent"` вместо
+имени класса, из такой записи исходное имя автоматически не восстановить.
 
 [Неизвестный тип](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/entity/unknown_component.cpp) ·
 [Подготовка и восстановление](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/entity/unknown_component_ops.cpp) ·
-[Запись одного компонента](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/bindings/tc_component_ref_bindings.cpp) ·
+[Запись компонентов](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/entity/component_serialization.hpp) ·
 [Запись сцены](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/tc_scene.cpp) ·
 [Загрузчик модулей](https://mirmik.github.io/termin/termin-modules/)

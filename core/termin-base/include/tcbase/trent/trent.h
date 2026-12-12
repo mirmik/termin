@@ -77,10 +77,19 @@ namespace nos {
         };
 
     private:
+        // Keep the floating view for the reference accessors. On platforms where
+        // long double is binary64 it cannot reconstruct every signed integer.
+        struct numeric_value {
+            numer_type value;
+            integer_type integer;
+            bool exact_integer;
+        };
+        bool fits_integer() const;
+
         type m_type = type::nil;
         union {
             bool m_bool;
-            numer_type m_num;
+            numeric_value m_num;
             list_type m_arr;
             dict_type m_dct;
             string_type m_str;
@@ -265,6 +274,7 @@ namespace nos {
         bool is_nil() const;
         bool is_bool() const;
         bool is_numer() const;
+        bool is_integer() const;
         bool is_list() const;
         bool is_dict() const;
         bool is_string() const;
@@ -290,10 +300,11 @@ namespace nos {
             } else if constexpr (std::is_same_v<DT, bool>) {
                 return as_bool();
             } else {
-                if (is_numer())
-                    return static_cast<T>(as_numer());
-                else
+                if (!is_numer())
                     return static_cast<T>(std::stod(as_string()));
+                if constexpr (std::is_same_v<DT, integer_type>)
+                    return as_integer();
+                return static_cast<T>(as_numer());
             }
         }
     };

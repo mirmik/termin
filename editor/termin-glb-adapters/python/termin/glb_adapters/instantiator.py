@@ -266,77 +266,6 @@ def _glb_mesh_to_tc_mesh(glb_mesh: "GLBMeshData", uuid: str = "") -> "TcMesh":
     )
 
 
-def _populate_tc_mesh_from_glb(tc_mesh: TcMesh, glb_mesh: "GLBMeshData") -> bool:
-    """Populate an existing declared TcMesh with data from GLBMeshData.
-
-    Returns True if successful, False otherwise.
-    """
-    from termin.mesh import TcVertexLayout, tc_mesh_set_data, tc_mesh_set_submeshes
-
-    vertices = glb_mesh.vertices.astype(np.float32)
-    indices = glb_mesh.indices.astype(np.uint32).ravel()
-    num_verts = len(vertices)
-
-    # Compute normals if not provided
-    if glb_mesh.normals is not None:
-        normals = glb_mesh.normals.astype(np.float32)
-    else:
-        normals = _compute_vertex_normals(vertices, indices)
-
-    # UVs (default to zeros)
-    if glb_mesh.uvs is not None:
-        uvs = glb_mesh.uvs.astype(np.float32)
-    else:
-        uvs = np.zeros((num_verts, 2), dtype=np.float32)
-
-    # Tangents (optional in glTF, generated when normal+uv are available)
-    tangents = _mesh_tangents_for_material_layout(glb_mesh, vertices, normals, uvs, indices)
-    has_tangents = tangents is not None
-
-    is_skinned = glb_mesh.is_skinned
-
-    if is_skinned:
-        # Skinned layout: pos(3) + normal(3) + uv(2) + tangent(4) +
-        # joints(4) + weights(4) = 20 floats = 80 bytes. See _glb_mesh_to_tc_mesh.
-        layout = TcVertexLayout.skinned()
-
-        joint_indices = glb_mesh.joint_indices.astype(np.float32)
-        joint_weights = glb_mesh.joint_weights.astype(np.float32)
-
-        buffer = np.zeros((num_verts, 20), dtype=np.float32)
-        buffer[:, 0:3] = vertices
-        buffer[:, 3:6] = normals
-        buffer[:, 6:8] = uvs
-        if has_tangents:
-            buffer[:, 8:12] = tangents
-        # else: zeros — fragment shader handles vec3(0) tangent.
-        buffer[:, 12:16] = joint_indices
-        buffer[:, 16:20] = joint_weights
-    elif has_tangents:
-        # Layout with tangents: pos(3) + normal(3) + uv(2) + tangent(4) = 12 floats
-        layout = TcVertexLayout.pos_normal_uv_tangent()
-
-        buffer = np.zeros((num_verts, 12), dtype=np.float32)
-        buffer[:, 0:3] = vertices
-        buffer[:, 3:6] = normals
-        buffer[:, 6:8] = uvs
-        buffer[:, 8:12] = tangents
-    else:
-        # Standard layout: pos(3) + normal(3) + uv(2) = 8 floats
-        layout = TcVertexLayout.pos_normal_uv()
-
-        buffer = np.zeros((num_verts, 8), dtype=np.float32)
-        buffer[:, 0:3] = vertices
-        buffer[:, 3:6] = normals
-        buffer[:, 6:8] = uvs
-
-    buffer_flat = buffer.ravel().astype(np.float32)
-
-    if not tc_mesh_set_data(tc_mesh, buffer_flat, num_verts, layout, indices, glb_mesh.name):
-        return False
-    return tc_mesh_set_submeshes(tc_mesh, _glb_submeshes_to_tc(glb_mesh))
-
-
 def _glb_skin_to_tc_skeleton(skin, nodes, uuid: str = "") -> "TcSkeleton":
     """Convert GLB skin data to TcSkeleton.
 
@@ -446,6 +375,20 @@ class _GLBSampler:
     mipmap: bool
     u: TextureAddress
     v: TextureAddress
+
+    def file_settings(self) -> dict | None:
+        if (
+            self.min_filter != self.mag_filter
+            or (self.mipmap and self.min_filter != self.mip_filter)
+            or self.u != self.v
+            or self.u not in (TextureAddress.REPEAT, TextureAddress.CLAMP_TO_EDGE)
+        ):
+            return None
+        return {
+            "filter": "nearest" if self.min_filter == TextureFilter.NEAREST else "linear",
+            "wrap": "repeat" if self.u == TextureAddress.REPEAT else "clamp",
+            "mipmaps": self.mipmap,
+        }
 
     def matches(self, texture: TcTexture) -> bool:
         return (
@@ -631,6 +574,13 @@ def _texture_asset_matches_source_content(asset, source_path: Path) -> bool:
         return False
 
 
+def _file_sampler_matches(metadata: dict, settings: dict) -> bool:
+    return all(
+        metadata.get(key, default) == settings[key]
+        for key, default in (("filter", "linear"), ("wrap", "clamp"), ("mipmaps", False))
+    )
+
+
 def _register_external_texture_asset(
     rm,
     source_path: Path,
@@ -647,19 +597,9 @@ def _register_external_texture_asset(
         return None
 
     spec_data = read_spec_file(str(source_path))
-    # Ordinary file-backed assets can represent uniform filtering and wrapping.
-    if (
-        sampler.min_filter != sampler.mag_filter
-        or (sampler.mipmap and sampler.min_filter != sampler.mip_filter)
-        or sampler.u != sampler.v
-        or sampler.u not in (TextureAddress.REPEAT, TextureAddress.CLAMP_TO_EDGE)
-    ):
+    sampler_spec = sampler.file_settings()
+    if sampler_spec is None:
         return None
-    sampler_spec = {
-        "filter": "nearest" if sampler.min_filter == TextureFilter.NEAREST else "linear",
-        "wrap": "repeat" if sampler.u == TextureAddress.REPEAT else "clamp",
-        "mipmaps": sampler.mipmap,
-    }
     if spec_data is not None:
         metadata_encoding = spec_data.get("encoding", "srgb")
         if metadata_encoding != encoding:
@@ -669,10 +609,7 @@ def _register_external_texture_asset(
                 f"glTF={encoding}; creating an immutable glTF runtime texture"
             )
             return None
-        if any(
-            spec_data.get(field, default) != sampler_spec[field]
-            for field, default in (("filter", "linear"), ("wrap", "clamp"), ("mipmaps", False))
-        ):
+        if not _file_sampler_matches(spec_data, sampler_spec):
             return None
     texture_uuid = spec_data.get("uuid") if spec_data else _stable_glb_texture_uuid(texture)
     name = source_path.stem
@@ -891,6 +828,31 @@ def _plan_texture_imports(scene_data: "GLBSceneData") -> tuple[GLBTextureImport,
             )
             imports.append(GLBTextureImport(key, encoding, indices, collision))
     return tuple(imports)
+
+
+def external_texture_sources(scene_data: "GLBSceneData"):
+    """Yield the file-backed imports needed by a package, without registering editor assets."""
+    from termin_assets import read_spec_file
+
+    textures = {texture.index: texture for texture in scene_data.textures}
+    for plan in _plan_texture_imports(scene_data):
+        texture = textures[plan.texture_indices[0]]
+        path = texture.source_path
+        if path is None:
+            continue
+        settings = _native_sampler(texture).file_settings()
+        if settings is None:
+            raise ValueError(f"glTF sampler for '{path}' cannot be represented by a packaged texture")
+        metadata = read_spec_file(str(path)) or {}
+        compatible = (
+            not plan.collision
+            and metadata.get("encoding", "srgb") == plan.encoding
+            and _file_sampler_matches(metadata, settings)
+        )
+        texture_uuid = metadata.get("uuid") if compatible else None
+        if not texture_uuid:
+            texture_uuid = _stable_glb_texture_uuid(texture, plan.encoding if plan.collision else None)
+        yield texture_uuid, path, {**settings, "encoding": plan.encoding}
 
 
 def _build_texture_lookup(

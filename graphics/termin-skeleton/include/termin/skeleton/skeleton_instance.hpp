@@ -26,6 +26,7 @@ namespace termin {
         TcSkeleton _skeleton;
         uint32_t _observed_skeleton_version = 0;
         bool _has_observed_skeleton_version = false;
+        bool _local_pose_dirty = false;
         std::vector<GeneralPose3> _local_poses;
         std::vector<Mat44> _bone_world_matrices;
         std::vector<Mat44> _bone_matrices;
@@ -75,6 +76,9 @@ namespace termin {
 
         // Evaluate world and skinning matrices from the owned local pose.
         bool update();
+
+        // Resolve pending local edits without replacing a host-evaluated pose.
+        bool synchronize_matrices();
 
         // Evaluate skinning matrices from world matrices supplied by a host
         // adapter. The matrices must follow skeleton bone order.

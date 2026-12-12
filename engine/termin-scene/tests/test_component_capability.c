@@ -1,10 +1,12 @@
 #include "guard_c.h"
 
+#include "core/tc_archetype.h"
 #include "core/tc_component.h"
 #include "core/tc_component_capability.h"
 #include "core/tc_entity_pool.h"
 #include "core/tc_entity_pool_registry.h"
 #include "core/tc_scene.h"
+#include <float.h>
 #include <math.h>
 #include <tc_profiler.h>
 
@@ -49,11 +51,14 @@ typedef struct {
     bool remove_on_activation;
     int references;
     int references_after_removal;
+    uint64_t active_soa_mask;
 } lifecycle_probe_component;
 
 static void lifecycle_probe_active(tc_component* component) {
     lifecycle_probe_component* probe = (lifecycle_probe_component*)component;
     probe->active_count++;
+    probe->active_soa_mask =
+        tc_entity_pool_soa_mask(tc_entity_pool_registry_get(component->owner.pool), component->owner.id);
     if (probe->remove_on_activation) {
         tc_entity_handle owner = component->owner;
         tc_entity_pool_remove_component(tc_entity_pool_registry_get(owner.pool), owner.id, component);
@@ -89,6 +94,7 @@ typedef struct {
     float last_update_dt;
     float last_fixed_update_dt;
     float last_late_update_dt;
+    const tc_scene_handle* reset_clock_on_fixed;
     int* order_counter;
     int late_update_order;
     component_order* update_log;
@@ -112,6 +118,8 @@ static void scheduler_probe_fixed_update(tc_component* component, float dt) {
     probe->fixed_update_count++;
     probe->last_fixed_update_dt = dt;
     append_component_order(probe->fixed_update_log, component);
+    if (probe->reset_clock_on_fixed)
+        tc_scene_reset_accumulated_time(*probe->reset_clock_on_fixed);
 }
 
 static void scheduler_probe_late_update(tc_component* component, float dt) {
@@ -453,6 +461,29 @@ GUARD_C_TEST(test_component_activity_on_replacement_and_scene_migration) {
     return 0;
 }
 
+GUARD_C_TEST(test_migration_activates_components_after_soa_transfer) {
+    tc_scene_handle first = tc_scene_new_named("source");
+    tc_scene_handle second = tc_scene_new_named("destination");
+    tc_scene_set_mode(second, TC_SCENE_MODE_PLAY);
+    tc_entity_pool* source = tc_scene_entity_pool(first);
+    tc_entity_id entity = tc_entity_pool_alloc(source, "moving");
+    tc_soa_type_id type = tc_entity_pool_register_soa_type(
+        source, &(tc_soa_type_desc){.name = "ActivationValue", .element_size = sizeof(int)});
+    GUARD_C_REQUIRE(type != TC_SOA_TYPE_INVALID);
+    tc_entity_pool_add_soa(source, entity, type);
+    lifecycle_probe_component probe;
+    lifecycle_probe_init(&probe);
+    tc_entity_pool_add_component(source, entity, &probe.component);
+    GUARD_C_CHECK_EQ_INT(0, probe.active_count);
+    tc_entity_id moved = tc_entity_pool_migrate(source, entity, tc_scene_entity_pool(second));
+    GUARD_C_REQUIRE(tc_entity_id_valid(moved));
+    GUARD_C_CHECK_EQ_INT(1, probe.active_count);
+    GUARD_C_CHECK(probe.active_soa_mask == (1ULL << type));
+    tc_scene_free(first);
+    tc_scene_free(second);
+    return 0;
+}
+
 GUARD_C_TEST(test_activation_keeps_self_removing_component_alive_through_its_callback) {
     static const tc_component_ref_vtable refs = {.retain = lifecycle_probe_retain, .release = lifecycle_probe_release};
     tc_scene_handle scene = tc_scene_new_named("self-removal");
@@ -574,6 +605,105 @@ GUARD_C_TEST(test_runtime_time_scale_controls_simulation_progress) {
 
     tc_scene_unregister_component(scene, &probe.component);
     tc_scene_free(scene);
+    return 0;
+}
+
+GUARD_C_TEST(test_scene_rejects_invalid_time_without_consuming_the_frame) {
+    for (int editor = 0; editor <= 1; ++editor) {
+        tc_scene_handle scene = tc_scene_new_named("invalid-time");
+        tc_scene_set_mode(scene, editor ? TC_SCENE_MODE_STOP : TC_SCENE_MODE_PLAY);
+        void (*tick)(tc_scene_handle, double) = editor ? tc_scene_editor_update : tc_scene_update;
+        tc_scene_set_fixed_timestep(scene, 0.25);
+        tick(scene, 0.125);
+
+        scheduler_probe_component probe;
+        scheduler_probe_init(&probe);
+        probe.component.active_in_editor = true;
+        tc_scene_register_component(scene, &probe.component);
+        tc_component_set_lifecycle_capabilities(&probe.component, true, true, true);
+
+        const double invalid[] = {-1.0, NAN, INFINITY, -INFINITY, DBL_MAX, DBL_MIN};
+        for (size_t i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+            tc_scene_set_fixed_timestep(scene, invalid[i]);
+            GUARD_C_CHECK(tc_scene_fixed_timestep(scene) == 0.25);
+            tick(scene, invalid[i]);
+            GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.125);
+        }
+        tc_scene_set_fixed_timestep(scene, 0.0);
+        GUARD_C_CHECK(tc_scene_fixed_timestep(scene) == 0.25);
+        // These fit in a float, but addition or subtraction would not advance the clock.
+        tc_scene_set_fixed_timestep(scene, 1.0e-20);
+        GUARD_C_CHECK(tc_scene_fixed_timestep(scene) == 0.25);
+        tick(scene, 1.0e-20);
+        tick(scene, 1.0e20);
+        if (!editor) {
+            tc_scene_set_time_scale(scene, DBL_MAX);
+            tick(scene, 2.0);
+            tc_scene_set_time_scale(scene, DBL_MIN);
+            tick(scene, DBL_MIN);
+            tc_scene_set_time_scale(scene, 1.0);
+        }
+        GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.125);
+        GUARD_C_CHECK_EQ_INT(0, probe.start_count);
+        GUARD_C_CHECK_EQ_INT(0, probe.fixed_update_count);
+        GUARD_C_CHECK_EQ_INT(0, probe.update_count);
+        GUARD_C_CHECK_EQ_INT(0, probe.late_update_count);
+
+        tick(scene, 0.75);
+        GUARD_C_CHECK_EQ_INT(1, probe.start_count);
+        GUARD_C_CHECK_EQ_INT(3, probe.fixed_update_count);
+        GUARD_C_CHECK_EQ_INT(1, probe.update_count);
+        GUARD_C_CHECK_EQ_INT(1, probe.late_update_count);
+        GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.125);
+        tick(scene, 0.125);
+        GUARD_C_CHECK_EQ_INT(4, probe.fixed_update_count);
+        GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.0);
+        tc_scene_unregister_component(scene, &probe.component);
+        tc_scene_free(scene);
+    }
+    return 0;
+}
+
+GUARD_C_TEST(test_scene_defers_excess_fixed_steps_and_preserves_fractional_time) {
+    for (int editor = 0; editor <= 1; ++editor) {
+        tc_scene_handle scene = tc_scene_new_named("fixed-step-budget");
+        tc_scene_set_mode(scene, editor ? TC_SCENE_MODE_STOP : TC_SCENE_MODE_PLAY);
+        void (*tick)(tc_scene_handle, double) = editor ? tc_scene_editor_update : tc_scene_update;
+        tc_scene_set_fixed_timestep(scene, 0.25);
+        scheduler_probe_component probe;
+        scheduler_probe_init(&probe);
+        probe.component.active_in_editor = true;
+        tc_scene_register_component(scene, &probe.component);
+        tc_component_set_lifecycle_capabilities(&probe.component, true, true, true);
+
+        const double dt = (TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE + 2) * 0.25 + 0.125;
+        tick(scene, dt);
+        GUARD_C_CHECK_EQ_INT(TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE, probe.fixed_update_count);
+        GUARD_C_CHECK_EQ_INT(1, probe.update_count);
+        GUARD_C_CHECK(probe.last_update_dt == dt);
+        GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.625);
+        tc_scene_set_time_scale(scene, 0.0);
+        if (!editor) {
+            tick(scene, 1.0);
+            GUARD_C_CHECK_EQ_INT(TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE, probe.fixed_update_count);
+            GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.625);
+            tc_scene_set_time_scale(scene, 1.0);
+        }
+        tick(scene, 0.0);
+        GUARD_C_CHECK_EQ_INT(TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE + 2, probe.fixed_update_count);
+        GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.125);
+        tick(scene, 0.125);
+        GUARD_C_CHECK_EQ_INT(TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE + 3, probe.fixed_update_count);
+        GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.0);
+
+        // A reset from the first callback also cancels the second step.
+        probe.reset_clock_on_fixed = &scene;
+        tick(scene, 0.5);
+        GUARD_C_CHECK_EQ_INT(TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE + 4, probe.fixed_update_count);
+        GUARD_C_CHECK(tc_scene_accumulated_time(scene) == 0.0);
+        tc_scene_unregister_component(scene, &probe.component);
+        tc_scene_free(scene);
+    }
     return 0;
 }
 
@@ -895,9 +1025,14 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_scene_capability_priority_iteration);
     GUARD_C_RUN(test_component_removal_lifecycle_runs_once_in_order);
     GUARD_C_RUN(test_component_activity_on_replacement_and_scene_migration);
+    GUARD_C_RUN(test_migration_activates_components_after_soa_transfer);
     GUARD_C_RUN(test_activation_keeps_self_removing_component_alive_through_its_callback);
     GUARD_C_RUN(test_attached_lifecycle_capabilities_reindex_scene_scheduler);
+    GUARD_C_RUN(test_pending_start_scans_only_after_startability_changes);
+    GUARD_C_RUN(test_pending_start_snapshot_handles_registration_during_start);
     GUARD_C_RUN(test_runtime_time_scale_controls_simulation_progress);
+    GUARD_C_RUN(test_scene_rejects_invalid_time_without_consuming_the_frame);
+    GUARD_C_RUN(test_scene_defers_excess_fixed_steps_and_preserves_fractional_time);
     GUARD_C_RUN(test_lifecycle_priorities_are_per_component_and_per_stage);
     GUARD_C_RUN(test_scene_update_profiles_lifecycle_phase_and_component_instance);
     GUARD_C_RUN(test_component_reorder_preserves_attachment_and_lifecycle);

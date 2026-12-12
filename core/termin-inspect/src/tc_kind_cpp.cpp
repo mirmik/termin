@@ -2,6 +2,7 @@
 // Compiled into termin_inspect to ensure a single instance across modules.
 
 #include "inspect/tc_kind_cpp.hpp"
+#include "tc_kind_names.hpp"
 #include <any>
 #include <cstring>
 
@@ -58,22 +59,15 @@ namespace tc {
     }
 
     static size_t cpp_list(const char** out_names, size_t max_count, void* ctx) {
-        (void)out_names;
-        (void)max_count;
         (void)ctx;
-        auto kinds = KindRegistryCpp::instance().kinds();
-        // Note: returning pointers to temporary strings is unsafe for this API.
-        // For now, we just return the count. Caller should use KindRegistryCpp::kinds() directly.
-        return kinds.size();
+        return KindRegistryCpp::instance().list_names(out_names, max_count);
     }
 
-    static bool g_cpp_kind_vtable_initialized = false;
     static bool g_cpp_kind_builtins_registered = false;
 
     static void init_cpp_lang_vtable() {
-        if (g_cpp_kind_vtable_initialized)
+        if (tc_kind_get_lang_registry(TC_KIND_LANG_CPP))
             return;
-        g_cpp_kind_vtable_initialized = true;
 
         static tc_kind_lang_registry cpp_registry = {cpp_has, cpp_serialize, cpp_deserialize, cpp_list, nullptr};
 
@@ -143,13 +137,16 @@ namespace tc {
         return result;
     }
 
+    size_t KindRegistryCpp::list_names(const char** out_names, size_t max_count) const {
+        return detail::list_names(_kinds, out_names, max_count);
+    }
+
     void KindRegistryCpp::clear() {
         _kinds.clear();
     }
 
     void reset_kind_registry_cpp() {
         KindRegistryCpp::instance().clear();
-        g_cpp_kind_vtable_initialized = false;
         g_cpp_kind_builtins_registered = false;
     }
 

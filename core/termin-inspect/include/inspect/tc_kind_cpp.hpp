@@ -72,6 +72,8 @@ namespace tc {
 
         // Get all registered kind names
         std::vector<std::string> kinds() const;
+        // Borrow keys until the registry changes (tc_kind_list_fn contract).
+        size_t list_names(const char** out_names, size_t max_count) const;
 
         // Clear registered C++ handlers.
         void clear();

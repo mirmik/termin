@@ -159,6 +159,17 @@ namespace {
         return result;
     }
 
+    StandingRobotScene make_tilted_standing_robot_scene() {
+        // Match Robot Base in fem-standing-robot/Scenes/Main.scene.
+        return make_standing_robot_scene({0.0, 0.0, 3.3596982955932617},
+                                         termin::Quat{
+                                             -0.03302609427971528,
+                                             -0.0715192083359704,
+                                             -0.002369370458237609,
+                                             0.9968894953901635,
+                                         });
+    }
+
 } // namespace
 
 TEST_CASE("FEM publishes a floating robot model with frame-local collision geometry") {
@@ -394,18 +405,24 @@ TEST_CASE("FEM MuJoCo constrains world and body hinges alongside the floating ro
 
     fixture.world->start();
     REQUIRE(fixture.world->telemetry().initialized);
-    double max_gap = 0.;
+    double max_world_gap = 0.;
+    double max_body_gap = 0.;
     double lowest = 4.;
     for (int step = 0; step < 3000; ++step) {
         fixture.world->fixed_update(.001F);
-        const Vec3 pin = first.transform().transform_point({-1., 0., 0.});
-        const Vec3 left = first.transform().transform_point({.5, 0., 0.});
-        const Vec3 right = second.transform().transform_point({-.5, 0., 0.});
-        max_gap = std::max({max_gap, (pin - anchor).norm(), (left - right).norm()});
+        // Check both ends of each axis so a tilted hinge cannot pass at its midpoint.
+        for (double y : {-.5, .5}) {
+            const Vec3 pin = first.transform().transform_point({-1., y, 0.});
+            const Vec3 left = first.transform().transform_point({.5, y, 0.});
+            const Vec3 right = second.transform().transform_point({-.5, y, 0.});
+            max_world_gap = std::max(max_world_gap, (pin - (anchor + Vec3{0., y, 0.})).norm());
+            max_body_gap = std::max(max_body_gap, (left - right).norm());
+        }
         lowest = std::min(lowest, second.transform().global_position().z);
     }
     CHECK(fixture.world->telemetry().successful_steps == 3000U);
-    CHECK_LT(max_gap, .025);
+    CHECK_LT(max_world_gap, .025);
+    CHECK_LT(max_body_gap, .025);
     CHECK_LT(lowest, 2.5);
     CHECK_LT(std::abs(second.transform().global_position().y), .01);
     fixture.scene.destroy();
@@ -552,13 +569,7 @@ TEST_CASE("FEM floating robot survives an asymmetric high tilted landing") {
     using namespace termin;
 
     register_test_component_types();
-    StandingRobotScene fixture = make_standing_robot_scene({0.0, 0.0, 3.3596982955932617},
-                                                           Quat{
-                                                               -0.03302609427971528,
-                                                               -0.0715192083359704,
-                                                               -0.002369370458237609,
-                                                               0.9968894953901635,
-                                                           });
+    StandingRobotScene fixture = make_tilted_standing_robot_scene();
     fixture.world->start();
 
     bool contact_seen = false;
@@ -578,5 +589,46 @@ TEST_CASE("FEM floating robot survives an asymmetric high tilted landing") {
     CHECK(std::isfinite(position.z));
     CHECK(position.z > 1.0);
 
+    fixture.scene.destroy();
+}
+
+TEST_CASE("FEM floating robot retains contact after disabling servos following a tilted landing") {
+    using namespace termin;
+
+    register_test_component_types();
+    StandingRobotScene fixture = make_tilted_standing_robot_scene();
+    fixture.world->start();
+
+    // Disabling at 20.38 s used to stop the friction projection at step 10440.
+    constexpr int servo_off_step = 10190;
+    for (int step = 0; step < servo_off_step; ++step) {
+        fixture.world->fixed_update(0.002F);
+    }
+    const auto standing = fixture.world->telemetry();
+    REQUIRE(standing.successful_steps == servo_off_step);
+    REQUIRE(standing.active_contact_count >= 4U);
+    const double standing_height = fixture.root.transform().global_position().z;
+    REQUIRE(standing_height > 1.37);
+    for (FEMJointServoComponent* servo : fixture.servos) {
+        servo->set_enabled(false);
+    }
+
+    constexpr int collapse_steps = 5000;
+    for (int step = 1; step <= collapse_steps; ++step) {
+        fixture.world->fixed_update(0.002F);
+        const auto telemetry = fixture.world->telemetry();
+        REQUIRE(telemetry.successful_steps == static_cast<std::uint64_t>(servo_off_step + step));
+        REQUIRE(std::isfinite(telemetry.total_energy));
+        REQUIRE(std::isfinite(telemetry.minimum_contact_gap));
+        REQUIRE(telemetry.minimum_contact_gap >= -1.0e-7);
+        const Vec3 position = fixture.root.transform().global_position();
+        REQUIRE(std::isfinite(position.x));
+        REQUIRE(std::isfinite(position.y));
+        REQUIRE(std::isfinite(position.z));
+        if (step > collapse_steps - 500) {
+            REQUIRE(telemetry.active_contact_count > 0U);
+            REQUIRE(position.z < standing_height - 0.25);
+        }
+    }
     fixture.scene.destroy();
 }

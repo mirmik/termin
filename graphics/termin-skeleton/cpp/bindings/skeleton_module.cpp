@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <tcbase/tc_resource_payload.hpp>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
@@ -149,6 +150,10 @@ namespace {
                         throw std::runtime_error("skeleton replacement failed; previous payload was preserved");
                 },
                 nb::arg("bones"))
+            .def("_unpublish", [](const termin::TcSkeleton& self) { return tc_skeleton_unpublish(self.native_handle()); })
+            .def("_exchange_payload", [](const termin::TcSkeleton& self, const termin::TcSkeleton& prepared) {
+                tc::exchange_resource_payload(tc_skeleton_get(self.native_handle()), tc_skeleton_get(prepared.native_handle()));
+            })
             .def_static("from_uuid", &termin::TcSkeleton::from_uuid, nb::arg("uuid"))
             .def_static("get_or_create", &termin::TcSkeleton::get_or_create, nb::arg("uuid"))
             .def_static("create", &termin::TcSkeleton::create, nb::arg("name") = "", nb::arg("uuid_hint") = "")
@@ -313,7 +318,7 @@ namespace {
                  })
             .def("get_bone_matrices",
                  [](termin::SkeletonInstance& si) {
-                     if (!si.update())
+                     if (!si.synchronize_matrices())
                          throw std::runtime_error(
                              "cannot read matrices from a SkeletonInstance whose resource handle is stale");
                      int n = si.bone_count();
@@ -341,7 +346,7 @@ namespace {
             .def(
                 "get_bone_world_matrix",
                 [](termin::SkeletonInstance& si, int bone_index) {
-                    if (!si.synchronize())
+                    if (!si.synchronize_matrices())
                         throw std::runtime_error(
                             "cannot read matrices from a SkeletonInstance whose resource handle is stale");
                     termin::Mat44 m = si.get_bone_world_matrix(bone_index);

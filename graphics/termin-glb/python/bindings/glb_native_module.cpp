@@ -108,6 +108,8 @@ namespace {
             result["has_name"] = info.has_name;
             result["mime_type"] = info.mime_type;
             result["uri"] = info.uri;
+            const char* source_path = termin_glb_document_image_source_path(document_, image_index);
+            result["source_path"] = source_path ? source_path : "";
             result["embedded"] = info.embedded;
             result["encoded_size"] = info.encoded_size;
             return result;

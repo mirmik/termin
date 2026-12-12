@@ -130,16 +130,23 @@ namespace termin {
         (void)rebuild();
     }
 
-    void ArticulationComponent::on_destroy() {
+    void ArticulationComponent::clear_model() noexcept {
         articulation_.reset();
         bindings_.clear();
-        coordinate_scales_.clear();
+    }
+
+    void ArticulationComponent::on_destroy() {
+        clear_model();
+        CxxComponent::on_destroy();
+    }
+
+    void ArticulationComponent::on_removed() {
+        clear_model();
+        CxxComponent::on_removed();
     }
 
     bool ArticulationComponent::rebuild() {
-        articulation_.reset();
-        bindings_.clear();
-        coordinate_scales_.clear();
+        clear_model();
         diagnostic_ = ArticulationComponentDiagnostic::None;
         diagnostic_entity_.clear();
 
@@ -230,8 +237,7 @@ namespace termin {
                 });
                 state.coordinates.push_back(unit->physical_coordinate());
                 state.velocities.push_back(0.0);
-                bindings_.push_back(unit);
-                coordinate_scales_.push_back(scale);
+                bindings_.push_back({child, unit->source_id(), scale});
                 compile_children(child, unit_index);
                 if (diagnostic_ != ArticulationComponentDiagnostic::None) {
                     return;
@@ -250,8 +256,7 @@ namespace termin {
             tc::Log::error("[ArticulationComponent] compilation failed at '%s': %s",
                            diagnostic_entity_.c_str(),
                            articulation_component_diagnostic_name(diagnostic_).data());
-            bindings_.clear();
-            coordinate_scales_.clear();
+            clear_model();
             return false;
         }
 
@@ -260,9 +265,7 @@ namespace termin {
         if (articulation_->diagnostic() != robotics::Articulation3DDiagnostic::None) {
             tc::Log::error("[ArticulationComponent] reduced model is invalid: %s",
                            robotics::articulation3d_diagnostic_name(articulation_->diagnostic()).data());
-            articulation_.reset();
-            bindings_.clear();
-            coordinate_scales_.clear();
+            clear_model();
             diagnostic_ = ArticulationComponentDiagnostic::InvalidModel;
             diagnostic_entity_ = entity_name(root);
             return false;
@@ -272,7 +275,6 @@ namespace termin {
 
     bool ArticulationComponent::synchronize() {
         if (articulation_ == nullptr || bindings_.size() != articulation_->unit_count() ||
-            coordinate_scales_.size() != bindings_.size() ||
             articulation_->state().coordinates.size() != bindings_.size()) {
             diagnostic_ = ArticulationComponentDiagnostic::SynchronizationFailure;
             tc::Log::error("[ArticulationComponent] cannot synchronize an incomplete "
@@ -280,8 +282,8 @@ namespace termin {
             return false;
         }
         for (std::size_t index = 0; index < bindings_.size(); ++index) {
-            KinematicUnitComponent* unit = bindings_[index];
-            const double scale = coordinate_scales_[index];
+            KinematicUnitComponent* unit = unit_component(index);
+            const double scale = bindings_[index].coordinate_scale;
             if (unit == nullptr || !std::isfinite(scale) || scale <= 0.0) {
                 diagnostic_ = ArticulationComponentDiagnostic::SynchronizationFailure;
                 tc::Log::error("[ArticulationComponent] invalid unit binding at index %zu", index);
@@ -320,15 +322,33 @@ namespace termin {
     }
 
     KinematicUnitComponent* ArticulationComponent::unit_component(std::size_t unit_index) noexcept {
-        return unit_index < bindings_.size() ? bindings_[unit_index] : nullptr;
+        return const_cast<KinematicUnitComponent*>(std::as_const(*this).unit_component(unit_index));
     }
 
     const KinematicUnitComponent* ArticulationComponent::unit_component(std::size_t unit_index) const noexcept {
-        return unit_index < bindings_.size() ? bindings_[unit_index] : nullptr;
+        if (!articulation_ || unit_index >= bindings_.size()) {
+            return nullptr;
+        }
+        // A unit can disappear independently of the model. Resolve the generation-checked
+        // entity and the authored component identity before touching the current unit.
+        const auto& binding = bindings_[unit_index];
+        const auto parent = articulation_->units()[unit_index].parent_unit;
+        const Entity expected_parent = parent == robotics::articulation_root_frame ? entity() : bindings_[parent].entity;
+        if (!binding.entity.valid() || !expected_parent.valid() || binding.entity.parent() != expected_parent) {
+            return nullptr;
+        }
+        for (std::size_t index = 0; index < binding.entity.component_count(); ++index) {
+            tc_component* component = binding.entity.component_at(index);
+            if (component != nullptr && binding.source_id == tc_component_get_source_id(component)) {
+                auto* unit = dynamic_cast<KinematicUnitComponent*>(CxxComponent::from_tc(component));
+                return unit != nullptr && unit->enabled() ? unit : nullptr;
+            }
+        }
+        return nullptr;
     }
 
     double ArticulationComponent::unit_coordinate_scale(std::size_t unit_index) const noexcept {
-        return unit_index < coordinate_scales_.size() ? coordinate_scales_[unit_index] : 0.0;
+        return unit_index < bindings_.size() ? bindings_[unit_index].coordinate_scale : 0.0;
     }
 
     ArticulationComponentDiagnostic ArticulationComponent::diagnostic() const noexcept {

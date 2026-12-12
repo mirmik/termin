@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
@@ -40,14 +41,13 @@ NB_MODULE(_components_kinematic_native, m) {
             nb::arg("time_step"))
         .def_prop_ro(
             "articulation",
-            [](ArticulationComponent& component) -> robotics::Articulation3D& {
-                robotics::Articulation3D* articulation = component.articulation();
+            [](const ArticulationComponent& component) {
+                auto articulation = component.articulation_shared();
                 if (articulation == nullptr) {
                     throw std::runtime_error("ArticulationComponent has not been rebuilt");
                 }
-                return *articulation;
-            },
-            nb::rv_policy::reference_internal);
+                return articulation;
+            });
 
     // KinematicUnitComponent (abstract base)
     nb::class_<KinematicUnitComponent, CxxComponent>(m, "KinematicUnitComponent")

@@ -21,9 +21,8 @@
 `tc_inspect_deserialize_checked` оставляет вызывающей стороне как
 входные данные, так и ответственность за время жизни `field_path`.
 
-Два объявления JSON в `tc_inspect.h`, `tc_value_from_json` и
-`tc_value_to_json`, сейчас отсутствуют среди экспортов установленного
-Linux SDK. Для C++ доступны `tc::json::parse` и `tc::json::dump` из
+В C API инспекции нет функций чтения и записи JSON.
+В C++ для этого доступны `tc::json::parse` и `tc::json::dump` из
 `<tcbase/tc_trent_json.hpp>`. У этого пути есть
 [ограничения точности чисел](https://mirmik.github.io/termin/core/values/).
 

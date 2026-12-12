@@ -184,7 +184,7 @@ namespace termin::physics_qopt {
     }
 
     Contact3DDiagnostic ContactSet3DContribution::set_contacts(std::vector<Contact3D> contacts,
-                                                               std::vector<std::uint64_t> live_groups) noexcept {
+                                                               const ContactGroupFilter3D& is_live) noexcept {
         try {
             const auto contact_less = [](const Contact3D& a, const Contact3D& b) {
                 return a.key < b.key;
@@ -193,8 +193,6 @@ namespace termin::physics_qopt {
                 return state.key < key;
             };
             std::sort(contacts.begin(), contacts.end(), contact_less);
-            std::sort(live_groups.begin(), live_groups.end());
-            live_groups.erase(std::unique(live_groups.begin(), live_groups.end()), live_groups.end());
             if (contacts.size() > maximum_cached_contacts_) {
                 diagnostic_ = Contact3DDiagnostic::CacheCapacityExceeded;
                 std::fprintf(stderr,
@@ -206,24 +204,31 @@ namespace termin::physics_qopt {
                 return diagnostic_;
             }
 
+            std::vector<ContactGroup3D> fresh_groups;
             std::vector<Contact3D> merged = contacts;
             for (const Contact3D& previous : contacts_) {
                 const bool key_present = std::binary_search(contacts.begin(), contacts.end(), previous, contact_less);
-                if (key_present || previous.group_key == 0 ||
-                    !std::binary_search(live_groups.begin(), live_groups.end(), previous.group_key)) {
-                    continue;
-                }
-                const bool group_has_fresh_contacts =
-                    std::any_of(contacts.begin(), contacts.end(), [&](const Contact3D& candidate) {
-                        return candidate.group_key == previous.group_key;
-                    });
-                if (group_has_fresh_contacts) {
+                if (key_present || !is_live || previous.group_key == ContactGroup3D{}) {
                     continue;
                 }
                 const auto cached =
                     std::lower_bound(state_cache_.begin(), state_cache_.end(), previous.key, state_less);
                 if (cached == state_cache_.end() || cached->key != previous.key || !cached->active ||
                     cached->normal_impulse <= kWarmImpulseTolerance) {
+                    continue;
+                }
+                // Only a missing, loaded row needs a group lookup. A fresh
+                // patch replaces the entire previous patch, even if its feature
+                // keys changed. Index only the pairs actually seen this step.
+                if (fresh_groups.empty() && !contacts.empty()) {
+                    fresh_groups.reserve(contacts.size());
+                    for (const Contact3D& contact : contacts) {
+                        fresh_groups.push_back(contact.group_key);
+                    }
+                    std::sort(fresh_groups.begin(), fresh_groups.end());
+                }
+                if (std::binary_search(fresh_groups.begin(), fresh_groups.end(), previous.group_key) ||
+                    !is_live(previous.group_key)) {
                     continue;
                 }
                 const PointMotion3DResult endpoint_a = previous.endpoint_a.point_motion();

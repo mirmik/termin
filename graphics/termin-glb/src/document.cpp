@@ -12,7 +12,10 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <limits>
+#include <memory>
+#include <mutex>
 #include <new>
 #include <stdexcept>
 #include <string>
@@ -322,6 +325,34 @@ namespace {
 #endif
     };
 
+    struct ExternalImage {
+        std::string path;
+        mutable std::unique_ptr<MappedFile> mapping;
+    };
+
+    // Resolve against the container at discovery time. Later payload requests
+    // must not depend on the caller's current working directory.
+    std::string local_image_path(const std::string& container, const char* uri) {
+        if (!uri || !*uri || std::strchr(uri, ':'))
+            return {};
+        std::string decoded = std::strchr(uri, '\\')
+                                  ? nos::json::parse(std::string("\"") + uri + '"').as_string()
+                                  : std::string(uri);
+        if (decoded.find_first_of("?#") != std::string::npos || decoded.find('\0') != std::string::npos)
+            return {};
+        decoded.resize(cgltf_decode_uri(decoded.data()));
+        if (decoded.empty() || decoded[0] == '/' || decoded.find_first_of(":\\") != std::string::npos ||
+            decoded.find('\0') != std::string::npos)
+            return {};
+        namespace fs = std::filesystem;
+        const auto as_path = [](const std::string& value) {
+            return fs::path(std::u8string(value.begin(), value.end()));
+        };
+        const auto path = fs::absolute(as_path(container)).parent_path() / as_path(decoded);
+        const auto utf8 = path.u8string();
+        return std::string(utf8.begin(), utf8.end());
+    }
+
     const cgltf_accessor* find_attribute(const cgltf_primitive& primitive, cgltf_attribute_type type, int index = 0) {
         for (cgltf_size i = 0; i < primitive.attributes_count; ++i) {
             const cgltf_attribute& attribute = primitive.attributes[i];
@@ -533,6 +564,8 @@ struct termin_glb_document {
     std::string path;
     std::vector<std::string> mesh_names;
     std::vector<std::string> fallback_image_names;
+    std::vector<ExternalImage> external_images;
+    mutable std::mutex image_mutex;
     std::vector<std::string> fallback_texture_names;
     std::vector<std::string> fallback_material_names;
     std::vector<std::string> fallback_node_names;
@@ -632,8 +665,13 @@ termin_glb_document* termin_glb_document_open(const char* path, termin_glb_error
                 throw std::runtime_error("mesh name contains a NUL character");
             document->mesh_names.push_back(std::move(decoded));
         }
-        for (cgltf_size i = 0; i < document->data->images_count; ++i)
+        document->external_images.resize(document->data->images_count);
+        for (cgltf_size i = 0; i < document->data->images_count; ++i) {
             document->fallback_image_names.emplace_back("Image_" + std::to_string(i));
+            const auto& image = document->data->images[i];
+            if (!image.buffer_view)
+                document->external_images[i].path = local_image_path(document->path, image.uri);
+        }
         for (cgltf_size i = 0; i < document->data->textures_count; ++i)
             document->fallback_texture_names.emplace_back("Texture_" + std::to_string(i));
         for (cgltf_size i = 0; i < document->data->materials_count; ++i)
@@ -649,7 +687,7 @@ termin_glb_document* termin_glb_document_open(const char* path, termin_glb_error
         delete document;
         return nullptr;
     } catch (const std::exception& exception) {
-        set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT, "%s: invalid GLB mesh name: %s", path, exception.what());
+        set_error(error, TERMIN_GLB_ERROR_INVALID_FORMAT, "%s: invalid GLB metadata: %s", path, exception.what());
         delete document;
         return nullptr;
     }
@@ -849,6 +887,13 @@ bool termin_glb_document_image_info(const termin_glb_document* document,
     return true;
 }
 
+const char* termin_glb_document_image_source_path(const termin_glb_document* document, size_t image_index) {
+    if (!document || image_index >= document->external_images.size())
+        return nullptr;
+    const auto& path = document->external_images[image_index].path;
+    return path.empty() ? nullptr : path.c_str();
+}
+
 bool termin_glb_document_image_payload(const termin_glb_document* document,
                                        size_t image_index,
                                        const unsigned char** data,
@@ -870,14 +915,38 @@ bool termin_glb_document_image_payload(const termin_glb_document* document,
     }
     const cgltf_image& image = document->data->images[image_index];
     if (!image.buffer_view) {
-        set_error(error,
-                  TERMIN_GLB_ERROR_UNSUPPORTED,
-                  "%s: image[%zu] '%s' uses URI '%s'; native GLB image payloads currently require an embedded bufferView",
-                  document->path.c_str(),
-                  image_index,
-                  image.name ? image.name : document->fallback_image_names[image_index].c_str(),
-                  image.uri ? image.uri : "");
-        return false;
+        const auto& external = document->external_images[image_index];
+        if (external.path.empty()) {
+            set_error(error, TERMIN_GLB_ERROR_UNSUPPORTED,
+                      "%s: image[%zu] requires a local relative URI or an embedded bufferView, got '%s'",
+                      document->path.c_str(), image_index, image.uri ? image.uri : "");
+            return false;
+        }
+        try {
+            // Open outside the lock: logging can invoke a user callback.
+            std::unique_lock lock(document->image_mutex);
+            if (!external.mapping) {
+                lock.unlock();
+                auto mapping = std::make_unique<MappedFile>();
+                const auto& path = external.path;
+                if (!std::filesystem::is_regular_file(std::filesystem::path(std::u8string(path.begin(), path.end()))) ||
+                    !mapping->open(path.c_str(), nullptr)) {
+                    set_error(error, TERMIN_GLB_ERROR_IO, "%s: image[%zu] URI '%s' cannot be read at '%s'",
+                              document->path.c_str(), image_index, image.uri, external.path.c_str());
+                    return false;
+                }
+                lock.lock();
+                if (!external.mapping)
+                    external.mapping = std::move(mapping);
+            }
+            *data = static_cast<const unsigned char*>(external.mapping->data());
+            *size = external.mapping->size();
+            return true;
+        } catch (const std::exception& exception) {
+            set_error(error, TERMIN_GLB_ERROR_IO, "%s: image[%zu] '%s': %s",
+                      document->path.c_str(), image_index, external.path.c_str(), exception.what());
+            return false;
+        }
     }
     const unsigned char* payload = buffer_view_data(image.buffer_view);
     if (!payload || image.buffer_view->size == 0 ||

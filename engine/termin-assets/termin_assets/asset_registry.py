@@ -9,6 +9,7 @@ from termin.base import log
 
 from termin_assets.asset import Asset
 from termin_assets.asset_store import AssetStore
+from termin_assets.data_asset import DataAsset
 
 AssetT = TypeVar("AssetT", bound=Asset)
 DataT = TypeVar("DataT")
@@ -26,6 +27,7 @@ class AssetRegistry(Generic[AssetT, DataT]):
     ):
         self._asset_uuids: dict[str, None] = {}
         self._uuids_by_name: dict[str, list[str]] = {}
+        self._embedded_uuids: dict[tuple[str, str], str] = {}
         self._asset_class_or_factory = asset_class
         self._asset_class_cached: type[AssetT] | None = None
         self._asset_store = asset_store
@@ -100,6 +102,19 @@ class AssetRegistry(Generic[AssetT, DataT]):
         parent: "Asset | None" = None,
         parent_key: str | None = None,
     ) -> AssetT:
+        if parent is not None and parent_key is not None:
+            # Display names are not unique, even within a single source file.
+            existing = self._embedded_uuids.get((parent.uuid, parent_key))
+            if uuid is None:
+                uuid = existing
+            elif uuid != existing and (existing is not None or self._asset_store.get(uuid) is not None):
+                message = (
+                    f"Conflicting embedded UUID '{uuid}' for '{parent.name}' "
+                    f"({parent.uuid}) key '{parent_key}', registered UUID: {existing}"
+                )
+                log.error(f"[AssetRegistry] {message}")
+                raise ValueError(message)
+
         if uuid is not None:
             asset = self.get_asset_by_uuid(uuid)
             if asset is not None:
@@ -107,7 +122,7 @@ class AssetRegistry(Generic[AssetT, DataT]):
                     self.rename(asset.uuid, name)
                 self._set_parent_if_applicable(asset, parent, parent_key)
                 return asset
-        else:
+        elif parent is None:
             matches = self.find_assets_by_name(name)
             if len(matches) == 1:
                 asset = matches[0]
@@ -132,8 +147,6 @@ class AssetRegistry(Generic[AssetT, DataT]):
     ) -> None:
         if parent is None or parent_key is None:
             return
-        from termin_assets.data_asset import DataAsset
-
         if isinstance(asset, DataAsset):
             asset.set_parent(parent, parent_key)
 
@@ -163,7 +176,13 @@ class AssetRegistry(Generic[AssetT, DataT]):
             )
             raise ValueError("Asset already belongs to another typed registry")
 
+        embedded_key = self._embedded_key(asset)
+        if embedded_key is not None and self._embedded_uuids.get(embedded_key, asset.uuid) != asset.uuid:
+            log.error(f"[AssetRegistry] Duplicate embedded key {embedded_key}")
+            raise ValueError(f"Duplicate embedded key {embedded_key}")
         self._asset_store.register(asset)
+        if embedded_key is not None:
+            self._embedded_uuids[embedded_key] = asset.uuid
         asset._registry_owner = self
         if asset.uuid in self._asset_uuids:
             if asset.name != name:
@@ -225,6 +244,12 @@ class AssetRegistry(Generic[AssetT, DataT]):
             return None
         return asset
 
+    @staticmethod
+    def _embedded_key(asset: AssetT) -> tuple[str, str] | None:
+        if isinstance(asset, DataAsset) and asset.embedded_parent is not None and asset.embedded_parent_key is not None:
+            return asset.embedded_parent.uuid, asset.embedded_parent_key
+        return None
+
     def unregister_by_uuid(self, uuid: str) -> AssetT | None:
         if uuid not in self._asset_uuids:
             return None
@@ -236,6 +261,9 @@ class AssetRegistry(Generic[AssetT, DataT]):
         if not bucket:
             del self._uuids_by_name[asset.name]
         del self._asset_uuids[uuid]
+        embedded_key = self._embedded_key(asset)
+        if embedded_key is not None:
+            del self._embedded_uuids[embedded_key]
         self._asset_store.unregister(uuid, expected=asset)
         asset._registry_owner = None
         return asset

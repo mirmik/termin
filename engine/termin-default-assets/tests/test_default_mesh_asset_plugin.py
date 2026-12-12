@@ -8,8 +8,11 @@ import pytest
 from termin_assets import (
     AssetContext,
     AssetTypeRegistry,
+    PluginPreLoader,
     PreLoadResult,
+    read_spec_file,
     set_resource_manager_factory,
+    write_spec_file,
 )
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.default_assets.mesh.asset import MeshAsset
@@ -50,11 +53,10 @@ class FakeLoadedMeshAsset:
     def should_reload_from_file(self) -> bool:
         return True
 
-    def parse_spec(self, spec_data) -> None:
+    def reload_with_spec(self, spec_data) -> bool:
         self.parsed_spec = spec_data
-
-    def reload(self) -> None:
         self.reload_count += 1
+        return True
 
 
 def test_mesh_asset_wraps_mesh3() -> None:
@@ -284,7 +286,7 @@ def test_mesh_runtime_reload_stays_in_asset_layer() -> None:
         spec_data={"scale": 2.0},
     )
 
-    create_runtime_plugin().reload(
+    assert create_runtime_plugin().reload(
         AssetContext(resource_manager=resource_manager, name="triangle", uuid="mesh-uuid"),
         result,
     )
@@ -292,6 +294,78 @@ def test_mesh_runtime_reload_stays_in_asset_layer() -> None:
     assert asset.parsed_spec == {"scale": 2.0}
     assert asset.reload_count == 1
     assert same_name_asset.reload_count == 0
+
+
+def test_mesh_file_reload_reports_failure_and_recovers(tmp_path: Path) -> None:
+    path = tmp_path / "Ship.obj"
+    triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+    path.write_text(triangle, encoding="utf-8")
+    manager = DefaultResourceManager()
+    events = []
+    notifications = []
+    subscription = manager.subscribe_asset_reloaded(events.append)
+    watcher = PluginPreLoader(create_import_plugin(), manager, lambda kind, name: notifications.append((kind, name)))
+    try:
+        assert watcher.on_file_added(str(path))
+        notifications.clear()
+        uuid = read_spec_file(str(path))["uuid"]
+        asset = manager.get_mesh_asset_by_uuid(uuid)
+        assert asset.ensure_loaded()
+        mesh = asset.mesh_data
+        vertices = mesh.vertices.copy()
+        version = asset.version
+
+        path.write_text("broken", encoding="utf-8")
+        assert write_spec_file(str(path), {"uuid": uuid, "scale": 2.0})
+        assert manager.reload_file(watcher.preload(str(path))) is False
+        assert watcher.on_file_changed(str(path)) is False
+        assert asset.is_loaded and asset.version == version
+        assert asset._scale == 1.0
+        np.testing.assert_array_equal(mesh.vertices, vertices)
+        assert not notifications and not events
+
+        path.write_text(triangle.replace("v 1", "v 3"), encoding="utf-8")
+        assert watcher.on_file_changed(str(path)) is True
+        assert asset.version == version + 1
+        assert np.abs(mesh.vertices).max() == pytest.approx(6)
+        assert [(event.uuid, event.version) for event in events] == [(uuid, asset.version)]
+        assert notifications == [("mesh", asset.name)]
+    finally:
+        subscription.close()
+        manager.clear_runtime_state()
+
+
+def test_mesh_watcher_skips_lazy_load_own_save_and_unchanged_version(tmp_path: Path) -> None:
+    path = tmp_path / "Ship.obj"
+    path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    manager = DefaultResourceManager()
+    events = []
+    notifications = []
+    subscription = manager.subscribe_asset_reloaded(events.append)
+    watcher = PluginPreLoader(create_import_plugin(), manager, lambda kind, name: notifications.append((kind, name)))
+    try:
+        assert watcher.on_file_added(str(path))
+        notifications.clear()
+        spec = read_spec_file(str(path))
+        asset = manager.get_mesh_asset_by_uuid(spec["uuid"])
+        assert write_spec_file(str(path), {**spec, "scale": 2.0})
+        assert watcher.on_file_changed(str(path)) is True
+        assert not asset.is_loaded
+        assert not notifications and not events
+        assert asset.ensure_loaded()
+        assert np.abs(asset.mesh_data.vertices).max() == pytest.approx(2)
+        version = asset.version
+        asset.mark_just_saved()
+        with patch.object(asset, "reload", return_value=True) as reload_asset:
+            assert watcher.on_file_changed(str(path)) is True
+            reload_asset.assert_not_called()
+            assert watcher.on_file_changed(str(path)) is True
+            reload_asset.assert_called_once_with()
+        assert asset.version == version
+        assert not notifications and not events
+    finally:
+        subscription.close()
+        manager.clear_runtime_state()
 
 
 def test_mesh_entry_point_factories() -> None:

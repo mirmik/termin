@@ -74,10 +74,27 @@ class MeshVoxelizer:
 
         return self.voxelize_triangles(vertices, triangles, voxel_type)
 
+    def _validate_mesh(self, vertices: np.ndarray, triangles: np.ndarray) -> None:
+        # This Python implementation indexes vertices itself, including negative
+        # indices unless the complete mesh is checked before the first write.
+        if vertices.ndim != 2 or vertices.shape[1] != 3:
+            raise ValueError("vertices must have shape (N, 3)")
+        if triangles.ndim != 2 or triangles.shape[1] != 3:
+            raise ValueError("triangles must have shape (M, 3)")
+        if not np.issubdtype(triangles.dtype, np.integer):
+            raise ValueError("triangles must contain integer indices")
+        if triangles.size and (triangles.min() < 0 or triangles.max() >= len(vertices)):
+            raise ValueError("triangle vertex index outside the vertex array")
+        if vertices.size:
+            epsilon = self._cell_size * 0.01
+            self._grid.world_to_voxel(vertices.min(axis=0) - epsilon)
+            self._grid.world_to_voxel(vertices.max(axis=0) + epsilon)
+
     def voxelize_triangles(
         self, vertices: np.ndarray, triangles: np.ndarray, voxel_type: int = VOXEL_SOLID,
     ) -> int:
         """Записать треугольники в координатах сетки. Вернуть число пересечений."""
+        self._validate_mesh(vertices, triangles)
         count = 0
         for tri in triangles:
             v0 = vertices[tri[0]]
@@ -168,12 +185,13 @@ class MeshVoxelizer:
         if vertices is None or triangles is None:
             return 0
 
-        if not surface_voxels:
-            return 0
-
         # Применяем трансформацию если есть
         if transform_matrix is not None:
             vertices = self._transform_vertices(vertices, transform_matrix)
+
+        self._validate_mesh(vertices, triangles)
+        if not surface_voxels:
+            return 0
 
         # Накапливаем нормали для каждого surface вокселя
         voxels_with_normals: set[tuple[int, int, int]] = set()

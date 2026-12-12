@@ -377,6 +377,15 @@ namespace {
         TEST_ASSERT(std::string(tc_component_get_display_name(unknown_tc)) == "Reloadable Label",
                     "display_name preserved on degrade");
 
+        const auto branch = entity.serialize_hierarchy();
+        const auto snapshot = scene.serialize();
+        for (const auto* record : {&branch, &snapshot["entities"].as_list().at(0)}) {
+            const auto& saved = (*record)["components"].as_list().at(0);
+            TEST_ASSERT(saved["type"].as_string() == "ReloadableComponent", "save original type during reload");
+            TEST_ASSERT(saved["source_id"].as_string() == source_id, "save original identity during reload");
+            TEST_ASSERT(saved["data"]["value"].as_numer() == 123, "save original data during reload");
+        }
+
         termin::UnknownComponentStats upgraded = termin::upgrade_unknown_components(scene);
         TEST_ASSERT(upgraded.upgraded == 1, "one component upgraded");
         TEST_ASSERT(entity.get_component_by_type_name("UnknownComponent") == nullptr, "unknown component removed");

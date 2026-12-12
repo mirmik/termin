@@ -284,6 +284,12 @@ namespace termin {
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
 
+            if (out_plan.vertex_transform_kind == VertexTransformKind::SkinnedMesh &&
+                !validate_render_item_skinning(mesh, *request.item)) {
+                out_detail = "mesh influences cannot be represented by the skinning palette";
+                return RenderItemTaskRejection::MeshVertexInputMismatch;
+            }
+
             auto reject_missing_semantic = [&](const char* contract_name, const char* semantic) {
                 // A malformed declaration can be planned every frame. Keep the
                 // diagnostic useful without turning it into a render-loop flood.

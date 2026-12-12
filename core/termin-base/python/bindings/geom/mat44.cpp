@@ -1,14 +1,9 @@
-#include "common.hpp"
-#include <nanobind/stl/pair.h>
+#include "indexing.hpp"
 
 namespace termin {
 
     void bind_mat44(nb::module_& m) {
-        nb::class_<Mat44>(m, "Mat44")
-            .def(nb::init<>())
-            .def("__call__", [](const Mat44& m, int col, int row) { return m(col, row); })
-            .def("__getitem__", [](const Mat44& m, std::pair<int, int> idx) { return m(idx.first, idx.second); })
-            .def("__setitem__", [](Mat44& m, std::pair<int, int> idx, double val) { m(idx.first, idx.second) = val; })
+        bind_matrix_access<4, Mat44>(m, "Mat44")
             .def(nb::self * nb::self)
             .def("__matmul__", [](const Mat44& a, const Mat44& b) { return a * b; })
             .def("__matmul__", [](const Mat44& m, const Vec3& v) { return m.transform_point(v); })
@@ -166,11 +161,7 @@ namespace termin {
             .def("to_float", &Mat44::to_float);
 
         // Mat44f (float version)
-        nb::class_<Mat44f>(m, "Mat44f")
-            .def(nb::init<>())
-            .def("__call__", [](const Mat44f& m, int col, int row) { return m(col, row); })
-            .def("__getitem__", [](const Mat44f& m, std::pair<int, int> idx) { return m(idx.first, idx.second); })
-            .def("__setitem__", [](Mat44f& m, std::pair<int, int> idx, float val) { m(idx.first, idx.second) = val; })
+        bind_matrix_access<4, Mat44f>(m, "Mat44f")
             .def(nb::self * nb::self)
             .def("__matmul__", [](const Mat44f& a, const Mat44f& b) { return a * b; })
             .def("__matmul__", [](const Mat44f& m, const Vec3f& v) { return m.transform_point(v); })

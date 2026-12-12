@@ -10,7 +10,7 @@ from termin_assets import project_file_watcher as watcher_module
 from termin_assets.plugin_preloader import PluginPreLoader
 from termin_assets.project_file_watcher import FilePreLoader
 from termin.project.settings import ProjectSettings, ProjectSettingsManager
-from termin_assets import AssetRegistration, PreLoadResult, read_spec_file
+from termin_assets import AssetRegistration, FileReloadStatus, PreLoadResult, read_spec_file
 from termin_modules import ModuleKind, ModuleState
 
 
@@ -543,9 +543,9 @@ class RecordingResourceManager:
             name=Path(result.path).stem,
         )
 
-    def reload_file(self, result: PreLoadResult, registration: AssetRegistration) -> bool:
+    def reload_file_status(self, result: PreLoadResult, registration: AssetRegistration) -> FileReloadStatus:
         self.reloaded.append(result)
-        return result.uuid == registration.uuid
+        return FileReloadStatus.RELOADED if result.uuid == registration.uuid else FileReloadStatus.FAILED
 
     def unregister_file(self, result: PreLoadResult, registration: AssetRegistration) -> bool:
         self.unregistered.append(result)

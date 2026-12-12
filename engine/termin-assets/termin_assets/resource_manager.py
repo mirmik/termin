@@ -20,7 +20,7 @@ if TYPE_CHECKING:
     from termin_assets.asset_registry import AssetRegistry
     from termin_assets.preload import PreLoadResult
 
-from termin_assets.preload import AssetRegistration
+from termin_assets.preload import AssetRegistration, FileReloadStatus
 
 
 @dataclass(frozen=True)
@@ -304,16 +304,24 @@ class AssetRuntimeManager:
         result: "PreLoadResult",
         registration: AssetRegistration | None = None,
     ) -> bool:
-        """Dispatch a preloaded file reload to the registered runtime asset plugin."""
+        """Return whether the change was handled, including intentional skips."""
+        return self.reload_file_status(result, registration) is not FileReloadStatus.FAILED
+
+    def reload_file_status(
+        self,
+        result: "PreLoadResult",
+        registration: AssetRegistration | None = None,
+    ) -> FileReloadStatus:
+        """Dispatch once and distinguish a successful skip from a new version."""
         target = self._resolve_file_target(result, registration, operation="reload")
         if target is None:
-            return False
+            return FileReloadStatus.FAILED
         plugin = self._asset_type_plugins.get_runtime(result.resource_type)
         if plugin is None:
             log.error(
                 f"[AssetRuntimeManager] No runtime asset plugin registered for reload type: {result.resource_type}"
             )
-            return False
+            return FileReloadStatus.FAILED
 
         asset_before = self._runtime_asset_by_uuid(target.type_id, target.uuid)
         version_before = asset_before.version if asset_before is not None else None
@@ -327,9 +335,10 @@ class AssetRuntimeManager:
                 f"[AssetRuntimeManager] Runtime asset reload failed for type: {result.resource_type}",
                 exc_info=True,
             )
-            return False
+            return FileReloadStatus.FAILED
         if reload_result is False:
-            return False
+            log.error(f"[AssetRuntimeManager] Reload failed for {target.type_id} '{target.uuid}' at {result.path}")
+            return FileReloadStatus.FAILED
 
         asset_after = self._runtime_asset_by_uuid(target.type_id, target.uuid)
         if asset_before is not None and asset_after is not asset_before:
@@ -337,8 +346,10 @@ class AssetRuntimeManager:
                 f"[AssetRuntimeManager] Reload replaced asset identity for "
                 f"{target.type_id} '{target.uuid}'"
             )
-            return False
-        if asset_after is not None and asset_after.version != version_before:
+            return FileReloadStatus.FAILED
+        if asset_after is not None:
+            if asset_after.version == version_before:
+                return FileReloadStatus.UNCHANGED
             self._publish_asset_reloaded(
                 AssetReloadEvent(
                     type_id=result.resource_type,
@@ -347,7 +358,8 @@ class AssetRuntimeManager:
                     version=asset_after.version,
                 )
             )
-        return True
+        # External registrations have no version. Their plugin reports the outcome.
+        return FileReloadStatus.RELOADED
 
     def subscribe_asset_reloaded(
         self,

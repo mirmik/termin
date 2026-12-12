@@ -42,8 +42,8 @@ the scene scheduler.
 ## Reduced articulation hierarchy
 
 The native path places `ArticulationComponent` and
-`FEMArticulationComponent` on the same root. `ArticulationComponent` owns the
-solver-neutral `Articulation3D`; the FEM marker borrows that exact model and
+`FEMArticulationComponent` on the same root. `ArticulationComponent` compiles the
+solver-neutral `Articulation3D`. The FEM marker shares that exact model and
 contributes dynamics and bounded motor channels:
 
 ```text
@@ -105,9 +105,15 @@ not clamp the authored transform after integration.
 
 `compile_fem_articulation_scene()` exposes this translation as a separate,
 testable pass. It produces public `ArticulationUnit3D` values and bindings.
-For transitional scenes `FEMArticulationComponent` retains the resulting
-model. On the shared native path it borrows the model owned by
-`ArticulationComponent`. The physics world inserts a borrowing
+For both scene layouts, `FEMArticulationComponent.articulation` retains the
+model in Python. Its state follows the FEM world while attached. After world
+rebuild or teardown, existing references and HQP controllers still operate on
+their original model. After changing the unit tree, rebuild the kinematic
+owner if present, restart the FEM world, and construct controllers from the
+current model. A failed world rebuild leaves the FEM property unavailable
+and reading it raises `RuntimeError`.
+
+The physics world inserts a borrowing
 `Articulation3DDynamicsContribution` into
 the generic system, copies solved SI coordinates back to the authored units,
 and writes a floating base pose back to the root entity. Floating generalized coordinates
@@ -124,9 +130,22 @@ channel to the inferred reduced DOF. A separate, co-located
 ```text
 effort = kp (target_position - position)
        + ki integral(target_position - position) dt
-       + kd (target_velocity - velocity)
+       + kd (target_velocity - predicted_midpoint_velocity)
        + feed_forward_effort
 ```
+
+The [velocity predictor](../../../physics/termin-robotics/README.md#bounded-servo-feedback)
+uses the coupled inertia of the complete articulation and the previous
+step's measured acceleration and applied motor effort. The measurement
+covers the backend step only, excluding velocity edits between updates.
+The first step uses free dynamics with gravity. Each fixed update produces
+one command per motor with the authored gains. Servo feedback is evaluated
+in FEM before the selected backend advances its state.
+
+In the [spider comparison](../../../benchmarks/physics-small/results/2026-12-13-spider-servo.md),
+the 5 ms step damps the free-flight perturbation and preserves six-foot
+support through the hip sweep. Use 1 ms for accurate impact and lift-off
+timing on that scene. Abrupt load changes affect the next prediction.
 
 The `position_control_enabled` switch controls the complete position loop:
 disabling it removes both the proportional and integral terms and resets the
@@ -137,9 +156,12 @@ against the physical motor limit to prevent further windup during saturation.
 Disable the position loop to operate as a pure velocity regulator with optional
 direct effort feed-forward.
 
-The servo writes the result to the motor's `commanded_effort` field.
-`ArticulationMotorContribution` adds that command, clamped by the motor's
-`maximum_effort`, to the articulation load vector. Targets use the kinematic
+The servo writes its pre-limit result to the motor's `commanded_effort`
+field. The predictor accounts for saturation across all coupled axes,
+including direct drives. If an integral increment would push a command
+further into saturation, FEM freezes that increment and repeats the coupled
+prediction. `ArticulationMotorContribution` adds the final command, clamped
+by the motor's `maximum_effort`, to the articulation load vector. Targets use the kinematic
 component's authored coordinate unit; gains and effort limits are physical SI
 quantities. Motors own no DOFs and are bound to the articulation block in the
 topology-binding pass after every contribution has registered its blocks. A
@@ -200,15 +222,34 @@ and scene teardown are therefore observed before a patch is converted to
 `ContactEndpoint3D` values, without retaining collider pointers in
 `termin-physics-qopt` across fixed steps.
 
-The adapter derives deterministic contact keys from the canonical collider
-pair and collision feature IDs. It supplies all currently live collider-pair
-group keys even when narrow phase returns no penetrating patch. This lets the
-solver-side `ContactSet3DContribution` retain only positive-impulse support
-points across the exact-surface query gap, while collider removal, disable, or
-filter changes still expire the group immediately. A fresh patch for a pair
-replaces its old feature set. Persistence distance, cached impulses, and
-active-set hints remain solver policy; collision owns only geometry and stable
-feature identity.
+The adapter derives deterministic contact keys from the ordered pair of
+collider entity runtime IDs and collision feature IDs. A fresh patch replaces
+the pair's previous feature set. When a loaded support point has no fresh
+patch, `ContactSet3DContribution` can query the pair synchronously during
+`set_contacts`. The first query builds a reverse index of the current
+endpoints. Each query applies the same filters as a fresh patch, so removal,
+disable, scope changes and layer masks take effect on the next step. QOpt
+checks the distance between cached material points before retaining a row.
+
+### Sparse-scene measurements
+
+A Release run on a Ryzen 9 9900X with GCC 13.3 measured the full
+`fixed_update(0.002F)` with zero gravity and four rigid bodies. Each entity
+had one unit box. The static boxes followed by the four bodies occupied a
+64-column grid at 4 m spacing. Each case had five warmup steps and 31 timed
+steps, all with zero contacts. Times are medians, in microseconds.
+
+| Static boxes | Before | After | Pair checks before | Group keys before | Key bytes before |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 1,000 | 591 | 302 | 503,506 | 4,006 | 32,048 |
+| 2,000 | 1,727 | 616 | 2,007,006 | 8,006 | 64,048 |
+| 4,000 | 5,088 | 1,266 | 8,014,006 | 16,006 | 128,048 |
+
+Separate instrumented runs counted candidate pairs and the group payload at
+the backend boundary, excluding vector capacity. In all three cases the new
+path made zero membership queries and sent zero group keys. A fresh contact
+now carries two 64-bit IDs instead of one 64-bit hash. The scene still visits
+each collider to resolve its endpoint.
 
 `contact_friction_coefficient` assigns one already-combined Coulomb coefficient
 to contacts generated by this FEM world. Its default is zero, preserving the

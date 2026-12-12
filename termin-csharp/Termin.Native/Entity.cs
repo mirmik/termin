@@ -237,6 +237,7 @@ public readonly struct Entity
     public void AddComponent(CameraComponent component)
     {
         AddComponent(component.tc_component_ptr());
+        GC.KeepAlive(component);
     }
 
     /// <summary>
@@ -245,6 +246,7 @@ public readonly struct Entity
     public void AddComponent(OrbitCameraController component)
     {
         AddComponent(component.tc_component_ptr());
+        GC.KeepAlive(component);
     }
 
     /// <summary>
@@ -253,6 +255,7 @@ public readonly struct Entity
     public void AddComponent(MeshRenderer component)
     {
         AddComponent(component.tc_component_ptr());
+        GC.KeepAlive(component);
     }
 
     /// <summary>
@@ -261,6 +264,7 @@ public readonly struct Entity
     public void AddComponent(ColliderComponent component)
     {
         AddComponent(component.tc_component_ptr());
+        GC.KeepAlive(component);
     }
 
     /// <summary>
@@ -269,6 +273,7 @@ public readonly struct Entity
     public void AddComponent(RotatorComponent component)
     {
         AddComponent(component.tc_component_ptr());
+        GC.KeepAlive(component);
     }
 
     /// <summary>
@@ -277,6 +282,7 @@ public readonly struct Entity
     public void AddComponent(ActuatorComponent component)
     {
         AddComponent(component.tc_component_ptr());
+        GC.KeepAlive(component);
     }
 
     /// <summary>

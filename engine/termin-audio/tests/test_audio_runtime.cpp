@@ -1,4 +1,7 @@
+#include <algorithm>
 #include <array>
+#include <cstring>
+#include <tcbase/tc_log.h>
 
 #include "guard_main.h"
 
@@ -73,6 +76,58 @@ TEST_CASE("audio voices reference canonical PCM clips and render without a devic
     REQUIRE(tc_audio_clip_unload(handle));
     REQUIRE(tc_audio_clip_release(clip));
     CHECK_FALSE(tc_audio_clip_is_valid(handle));
+    tc_audio_runtime_shutdown();
+}
+
+TEST_CASE("offline mixer keeps time across silence, pause and release of the final voice") {
+    tc_audio_runtime_init();
+    auto config = tc_audio_engine_config_default();
+    config.no_device = true;
+    REQUIRE(tc_audio_engine_init(&config));
+    constexpr size_t frames = 4800;
+    std::array<float, frames * 2> output{};
+    const auto render_silence = [&]() {
+        const auto start = tc_audio_engine_time_in_pcm_frames();
+        output.fill(1.0f);
+        REQUIRE(tc_audio_engine_render(output.data(), frames));
+        CHECK(std::all_of(output.begin(), output.end(), [](float sample) { return sample == 0.0f; }));
+        CHECK(tc_audio_engine_time_in_pcm_frames() == start + frames);
+    };
+    REQUIRE(tc_log_capture_start(32));
+    render_silence();
+    const auto clip = tc_audio_clip_create("audio-silence");
+    REQUIRE(tc_audio_clip_is_valid(clip));
+    tc_audio_clip_add_ref(tc_audio_clip_get(clip));
+    std::array<float, frames> samples{};
+    samples.fill(0.25f);
+    REQUIRE(tc_audio_clip_set_pcm(clip, samples.data(), samples.size(), 48000, 1, TC_AUDIO_SAMPLE_FORMAT_F32));
+    const auto first = tc_audio_voice_create(clip);
+    REQUIRE(tc_audio_voice_start(first));
+    REQUIRE(tc_audio_voice_pause(first));
+    render_silence();
+    REQUIRE(tc_audio_voice_destroy(first));
+    render_silence();
+
+    const auto next = tc_audio_voice_create(clip);
+    tc_audio_voice_set_spatialization(next, false);
+    REQUIRE(tc_audio_voice_start(next));
+    REQUIRE(tc_audio_engine_render(output.data(), frames));
+    CHECK(output[frames] > 0.0f);
+    CHECK(tc_audio_engine_time_in_pcm_frames() == 4 * frames);
+    REQUIRE(tc_audio_voice_destroy(next));
+    render_silence();
+    tc_log_record records[32];
+    const size_t count = tc_log_capture_drain(records, 32, nullptr);
+    for (size_t i = 0; i < count; ++i)
+        CHECK(records[i].level != TC_LOG_ERROR);
+    CHECK_FALSE(tc_audio_engine_render(nullptr, frames));
+    const size_t errors = tc_log_capture_drain(records, 32, nullptr);
+    tc_log_capture_stop();
+    REQUIRE(errors == 1);
+    CHECK(records[0].level == TC_LOG_ERROR);
+    CHECK(std::strstr(records[0].message, "tc_audio_engine_render") != nullptr);
+    CHECK(tc_audio_engine_time_in_pcm_frames() == 5 * frames);
+    REQUIRE(tc_audio_clip_release(tc_audio_clip_get(clip)));
     tc_audio_runtime_shutdown();
 }
 

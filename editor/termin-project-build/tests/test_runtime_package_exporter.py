@@ -1,6 +1,7 @@
 import hashlib
 import json
 import shutil
+import struct
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -92,6 +93,81 @@ def _write_counting_shader_compiler(tmp_path: Path) -> tuple[Path, Path]:
     )
     compiler.chmod(0o755)
     return compiler, calls
+
+
+def _write_textured_glb(path: Path, image_uri: str, mesh_uuid: str) -> None:
+    vertices = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+    normals = struct.pack("<9f", *([0, 0, 1] * 3))
+    uvs = struct.pack("<6f", 0, 0, 1, 0, 0, 1)
+    binary = vertices + normals + uvs
+    data = {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}], "nodes": [{"mesh": 0}],
+        "buffers": [{"byteLength": len(binary)}],
+        "bufferViews": [
+            {"buffer": 0, "byteOffset": offset, "byteLength": size}
+            for offset, size in ((0, 36), (36, 36), (72, 24))
+        ],
+        "accessors": [
+            {"bufferView": i, "count": 3, "componentType": 5126, "type": kind}
+            for i, kind in enumerate(("VEC3", "VEC3", "VEC2"))
+        ],
+        "meshes": [{"name": "Body", "primitives": [{
+            "attributes": {"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}, "material": 0,
+        }]}],
+        "images": [{"uri": image_uri}], "textures": [{"source": 0}],
+        "materials": [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}],
+    }
+    header = json.dumps(data).encode()
+    header += b" " * (-len(header) % 4)
+    path.write_bytes(
+        struct.pack("<4sIIII", b"glTF", 2, 28 + len(header) + len(binary), len(header), 0x4E4F534A)
+        + header + struct.pack("<II", len(binary), 0x004E4942) + binary
+    )
+    _write_json(Path(f"{path}.meta"), {"uuid": "ship-model", "resources": {"meshes": {"Body": mesh_uuid}}})
+
+
+def test_package_collects_glb_mesh_and_external_texture_without_editor(tmp_path: Path) -> None:
+    import numpy as np
+    from termin.image import encode_png_rgba8
+
+    project = tmp_path / "Game"
+    models = project / "Models"
+    models.mkdir(parents=True)
+    paint = project / "Paint 1.png"
+    paint.write_bytes(encode_png_rgba8(np.array([[[255, 0, 0, 255]]], dtype=np.uint8)))
+    uid = "package-glb-body"
+    _write_textured_glb(models / "Ship.glb", "../Paint%201.png", uid)
+    _write_json(project / "Main.scene", {"uuid": "ship-scene", "entities": [{
+        "uuid": "ship", "components": [{"type": "MeshComponent", "data": {
+            "mesh": {"type": "uuid", "kind": "tc_mesh", "uuid": uid, "name": "Ship_Body"},
+        }}],
+    }]})
+    result = export_runtime_package(project, "Main.scene", project / "dist", shader_compiler=_write_fake_shader_compiler(tmp_path))
+    assert not [d for d in result.diagnostics if d.level == "error"]
+    mesh = json.loads((result.package_dir / "meshes" / f"{uid}.tmesh.json").read_text())
+    assert mesh["vertex_count"] == 3 and mesh["uuid"] == uid
+    manifest = json.loads(result.manifest_path.read_text())
+    [texture] = [r for r in manifest["resources"] if r["type"] == "texture"]
+    spec = json.loads((result.package_dir / texture["path"]).read_text())
+    assert (result.package_dir / spec["source_path"]).read_bytes() == paint.read_bytes()
+    assert spec["import_settings"]["encoding"] == "srgb"
+    assert spec["import_settings"]["wrap"] == "repeat"
+    assert not Path(f"{paint}.meta").exists()
+
+
+def test_glb_dependency_diagnostics_do_not_use_a_live_mesh_to_mask_missing_files(tmp_path: Path) -> None:
+    from termin.project_build.runtime_package.glb import collect_glb_sources
+
+    project = tmp_path / "Game"
+    project.mkdir()
+    for uri, reason in (("Paint.png", "Paint.png"), ("../outside.png", "inside the project")):
+        _write_textured_glb(project / "Ship.glb", uri, "body")
+        diagnostics = []
+        sources = collect_glb_sources(project, {"body": "Body"}, diagnostics)
+        assert not sources.meshes and not sources.textures
+        assert len(diagnostics) == 1
+        assert diagnostics[0].level == "error" and diagnostics[0].path == "Ship.glb"
+        assert reason in diagnostics[0].message
 
 
 def test_sprite_asset_ref_and_texture_are_exported_together(tmp_path: Path) -> None:

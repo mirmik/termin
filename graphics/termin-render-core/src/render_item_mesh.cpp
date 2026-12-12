@@ -93,7 +93,7 @@ namespace termin {
             staging.fill(0);
             const uint32_t matrix_count =
                 std::min<uint32_t>(item.payload.mesh.skinning_matrix_count, RENDER_ITEM_BONE_BLOCK_MAX_BONES);
-            if (matrix_count > 0 && item.payload.mesh.skinning_matrices) {
+            if (matrix_count > 0) {
                 std::memcpy(staging.data(), item.payload.mesh.skinning_matrices, matrix_count * 16u * sizeof(float));
             }
             int32_t count = static_cast<int32_t>(matrix_count);
@@ -120,6 +120,18 @@ namespace termin {
 
     } // namespace
 
+    bool validate_render_item_skinning(tc_mesh* mesh, const tc_render_item& item) {
+        const auto& payload = item.payload.mesh;
+        if (payload.skinning_matrix_count && !payload.skinning_matrices) {
+            tc::Log::error("Missing skinning matrices for mesh '%s' (bones=%u, limit=%u)",
+                           mesh->header.name ? mesh->header.name : mesh->header.uuid,
+                           payload.skinning_matrix_count, RENDER_ITEM_BONE_BLOCK_MAX_BONES);
+            return false;
+        }
+        return tc_mesh_validate_submesh_skinning(
+            mesh, payload.submesh_index, payload.skinning_matrix_count, RENDER_ITEM_BONE_BLOCK_MAX_BONES);
+    }
+
     bool encode_mesh_render_item_draw(tgfx::RenderContext2& ctx,
                                       const tc_render_item& item,
                                       const MeshRenderItemEncodeRequest& request) {
@@ -138,7 +150,8 @@ namespace termin {
         }
 
         if (render_item_requires_bone_block(item)) {
-            if (!shader_accepts_render_item_bone_block(request.shader, pass_name, entity_name)) {
+            if (!validate_render_item_skinning(mesh_geometry.mesh, item) ||
+                !shader_accepts_render_item_bone_block(request.shader, pass_name, entity_name)) {
                 return false;
             }
             RenderItemBoneBlockStorage bone_block{};

@@ -20,6 +20,7 @@ add_library(termin_robotics SHARED
     src/tasks.cpp
     src/velocity_control.cpp
     src/inverse_dynamics_control.cpp
+    src/servo_control.cpp
 )
 add_library(termin_robotics::termin_robotics ALIAS termin_robotics)
 target_compile_features(termin_robotics PUBLIC cxx_std_20)
@@ -83,6 +84,10 @@ if(TERMIN_BUILD_TESTS)
     )
     add_test(NAME termin_robotics_inverse_dynamics_control_test
         COMMAND termin_robotics_inverse_dynamics_control_test)
+
+    add_executable(termin_robotics_servo_control_test tests/test_servo_control.cpp)
+    target_link_libraries(termin_robotics_servo_control_test PRIVATE termin_robotics)
+    add_test(NAME termin_robotics_servo_control_test COMMAND termin_robotics_servo_control_test)
 
     add_executable(termin_robotics_kinematic_point_control_example
         examples/kinematic_point_control.cpp)

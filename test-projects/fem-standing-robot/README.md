@@ -21,9 +21,10 @@ same entity as mass and inertia. Each effector origin is the center of its
 contact sphere; the collider has no local offset, and the visible sphere uses
 the same `0.24 m` diameter on all three axes.
 `FEMPhysicsWorldComponent` assigns the generated contacts a combined Coulomb
-coefficient of `0.8`. The tilted robot starts with its base at z ≈ 3.36 m. The lowest
-foot starts roughly 1.70 m above the plane. The feet land at different times.
-The HUD reports base pose/speed, energy, topology, aggregate motor work, contact reaction, friction
+coefficient of `0.8`. The tilted robot starts with its base at `z = 3.36 m`
+and its lowest foot roughly `1.70 m` above the plane. The feet land at
+different times and settle without a restitution impulse. The HUD reports
+base pose/speed, energy, topology, aggregate motor work, contact reaction, friction
 work, and a representative knee servo. It retains twelve seconds of normal
 reaction and knee-effort history.
 
@@ -37,7 +38,7 @@ reaction and knee-effort history.
 Enter Play mode and observe the first five seconds.
 
 - Topology is `9 bodies`, `1 articulation`, and `14 reduced DOF` (`6 + 8`).
-- The base descends from `z ≈ 3.36 m` and settles near `z ≈ 1.56 m`.
+- The base descends from `z = 3.36 m` and settles near `z = 1.56 m`.
 - Four foot contacts carry approximately `109.9 N`, the weight of the
   `11.2 kg` model.
 - Friction dissipates energy on landing. A foot can report small intermittent
@@ -50,8 +51,12 @@ legs collapse and the floating base loses at least `0.25 m` of height within
 three seconds. Check the box again to restore control. Restarting Play restores
 the authored initial state.
 
-`termin_components_physics_fem_component_test` uses two initial poses.
-The level fixture at z = 1.67 m covers five seconds of stance and the first
-0.25 m of servo-off collapse. A separate fifty-second test reproduces this
-scene's high, asymmetrically tilted drop with the servos on and verifies
-that contact solving keeps advancing. Both run under `task test`.
+`task test` runs three QOpt scenarios in
+`termin_components_physics_fem_component_test`. The symmetric fixture starts
+with the base at `z = 1.67 m`. After five seconds it checks that the base is
+between `1.37 m` and `1.67 m`, no contacts are sliding, and accumulated
+friction work is nonpositive within tolerance. It then disables the servos.
+The other two use the scene's tilted initial pose. One keeps the servos on for
+50 seconds. The other disables all eight after step 10190 (20.38 seconds),
+then checks another 5000 steps (10 seconds) for finite motion and energy,
+penetration of at most `1e-7 m`, and sustained contact after collapse.

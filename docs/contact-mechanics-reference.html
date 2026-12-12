@@ -281,18 +281,18 @@
 
     <h3>7.2. Runtime identity: group key и contact key</h3>
     <ul>
-      <li><code>group_key</code> строится из канонически упорядоченной пары адресов коллайдеров (<code>ContactPatch::pair_key()</code>).</li>
+      <li><code>group_key</code> хранит упорядоченную пару <code>runtime_id</code> сущностей с коллайдерами.</li>
       <li><code>feature_key = feature_a&lt;&lt;32 | feature_b</code>; если feature IDs отсутствуют, используется индекс точки.</li>
       <li><code>contact.key = hash(group_key, feature_key)</code>; локальные дубликаты разрешаются инкрементом ключа.</li>
     </ul>
-    <p>Ключ пары: <a href="https://github.com/mirmik/termin/blob/231e4f11ff759427790cea125532ed4dea39f683/termin-collision/src/termin/collision/contact_patch.cpp#L88-L105">contact_patch.cpp:88–105</a>. Создание Contact3D: <a href="https://github.com/mirmik/termin/blob/231e4f11ff759427790cea125532ed4dea39f683/termin-components/termin-components-physics-fem/src/collision_contacts.cpp#L392-L431">collision_contacts.cpp:392–431</a>.</p>
+    <p>Формирование ключей описано в <code>engine/termin-components/termin-components-physics-fem/src/collision_contacts.cpp</code>.</p>
 
     <h3>7.3. Persistence при временном geometric miss</h3>
-    <p>Adapter передаёт qopt не только найденные контакты, но и список всех ещё допустимых <code>live_groups</code>. Если narrow phase на текущем substep полностью не вернул patch для живой пары, прежний контакт может быть временно удержан, когда одновременно выполнены условия:</p>
+    <p>При вызове <code>set_contacts</code> QOpt может запросить у сцены проверку конкретной пары через <code>ContactGroupFilter</code>. Запрос нужен только для ранее нагруженных опор, которые пропустила узкая фаза. Контакт сохраняется при выполнении всех трёх условий.</p>
     <ul>
-      <li>его group всё ещё live и для группы нет свежих контактов;</li>
-      <li>предыдущий state был active и имел положительный normal impulse;</li>
-      <li>текущий gap материальных точек конечен и не превышает <code>persistence_distance = 10⁻⁴</code>.</li>
+      <li>Оба коллайдера по-прежнему принадлежат миру, пара проходит фильтры и для неё нет свежих контактов.</li>
+      <li>На предыдущем шаге контакт был активен и имел положительный нормальный импульс.</li>
+      <li>Текущий зазор между материальными точками конечен и не превышает <code>persistence_distance = 10⁻⁴</code>.</li>
     </ul>
     <div class="formula">g<sub>current</sub> = n · (x<sub>B,current</sub> − x<sub>A,current</sub>) ≤ 10⁻⁴</div>
     <p>Если свежий patch для этой группы появился, старый feature set не примешивается. Логика merge/persistence: <a href="https://github.com/mirmik/termin/blob/231e4f11ff759427790cea125532ed4dea39f683/termin-qopt/src/contact3d.cpp#L189-L290">contact3d.cpp:189–290</a>; значение по умолчанию: <a href="https://github.com/mirmik/termin/blob/231e4f11ff759427790cea125532ed4dea39f683/termin-qopt/include/termin/qopt/contact3d.hpp#L181-L191">contact3d.hpp:181–191</a>.</p>

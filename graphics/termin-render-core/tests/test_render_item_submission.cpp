@@ -6,6 +6,9 @@ GUARD_TEST_MAIN();
 #include <termin/render/render_task.hpp>
 #include <tgfx/resources/tc_mesh_registry.h>
 #include <tgfx/tgfx_material_handle.hpp>
+#include <tgfx2/pipeline_cache.hpp>
+#include <tgfx2/render_context.hpp>
+#include "render_execution_recording_device.hpp"
 
 #include <array>
 #include <cstdio>
@@ -16,8 +19,18 @@ namespace {
 
     size_t vertex_contract_diagnostic_count = 0;
     size_t stale_mesh_diagnostic_count = 0;
+    size_t palette_diagnostic_count = 0;
+    bool missing_uv_diagnostic = false;
 
     void capture_vertex_contract_diagnostic(tc_log_level level, const char* message) {
+        if (level == TC_LOG_ERROR && message && std::strstr(message, "NoTexCoords") &&
+            std::strstr(message, "requires vertex semantic 'uv'")) {
+            missing_uv_diagnostic = true;
+        }
+        if (level == TC_LOG_ERROR && message && std::strstr(message, "TestRig") &&
+            std::strstr(message, "bones=129, limit=128, required=129")) {
+            ++palette_diagnostic_count;
+        }
         if (level == TC_LOG_ERROR && message && std::strstr(message, "phase contract requires vertex semantic")) {
             ++vertex_contract_diagnostic_count;
         }
@@ -472,6 +485,108 @@ FragmentOutput fs_main() {
     tc_shader_shutdown();
 }
 
+TEST_CASE("Skinned planner checks active joints per indexed section and mesh version") {
+    tc_shader_init();
+    tc_mesh_init();
+    termin::TcShaderCreateInfo info{};
+    info.sources.fragment = R"(
+struct FragmentOutput { float4 color : SV_Target0; };
+[shader("fragment")]
+FragmentOutput fs_main() {
+    FragmentOutput output;
+    output.color = float4(1, 1, 1, 1);
+    return output;
+}
+)";
+    info.sources.name = "palette-test";
+    info.sources.fragment_entry = "fs_main";
+    info.uuid = "palette-test";
+    info.language = TC_SHADER_LANGUAGE_SLANG;
+    info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+    auto candidate = termin::TcShader::from_sources(info);
+    REQUIRE(candidate.is_valid());
+    termin::MaterialPipelinePassContract pass{};
+    pass.debug_name = "skinned_palette";
+    pass.vertex_output_adapter = termin::material_pipeline_standard_material_vertex_output_adapter();
+    pass.skinned_vertex_transform = termin::material_pipeline_make_skinned_mesh_vertex_transform_provider(
+        "skinned", termin::MeshVertexTransformProfile::Material, "draw_data.u_model");
+    pass.skinned_vertex_transform->resources.push_back(
+        termin::material_pipeline_draw_resource_decl("draw_data", TC_SHADER_STAGE_VERTEX, 64u));
+    termin::RenderItemTaskPlanningContract contract{};
+    contract.phase = TC_PHASE_OPAQUE;
+    contract.provided_input_mask = termin::render_item_task_input_bit(termin::RenderItemTaskInput::DrawContext);
+    contract.accepted_vertex_transform_kind_mask =
+        termin::render_item_vertex_transform_kind_bit(termin::VertexTransformKind::SkinnedMesh);
+    contract.shader_contract = &pass;
+    tc_render_item item{};
+    item.kind = TC_RENDER_ITEM_KIND_MESH;
+    item.flags = TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES;
+    auto& payload = item.payload.mesh;
+    payload.mesh_handle = tc_mesh_create("palette-test-mesh");
+    std::array<float, 129 * 16> matrices{};
+    payload.skinning_matrices = matrices.data();
+    payload.skinning_matrix_count = 129;
+    tc_mesh* mesh = tc_mesh_get(payload.mesh_handle);
+    REQUIRE(mesh);
+    const auto layout = tc_vertex_layout_skinned();
+    struct Vertex {
+        float geometry[12];
+        float joints[4];
+        float weights[4];
+    };
+    REQUIRE(sizeof(Vertex) == layout.stride);
+    Vertex vertices[4]{};
+    vertices[0].joints[0] = 127;
+    vertices[0].weights[0] = 1;
+    vertices[0].joints[1] = 128; // Zero weight, no palette entry needed.
+    vertices[3].joints[0] = 128;
+    vertices[3].weights[0] = 1;
+    const uint32_t indices[] = {0, 1, 2, 0, 1, 2};
+    REQUIRE(tc_mesh_set_data(mesh, vertices, 4, &layout, indices, 6, "TestRig"));
+    tc_submesh sections[2]{};
+    sections[0].index_count = sections[1].index_count = 3;
+    sections[1].first_index = 3;
+    sections[1].vertex_offset = 1;
+    REQUIRE(tc_mesh_set_submeshes(mesh, sections, 2));
+    termin::RenderItemTaskPlanningRequest request{};
+    request.item = &item;
+    request.candidate_shader = candidate.handle;
+    request.contract = &contract;
+    auto plan = [&]() {
+        termin::RenderTaskList tasks;
+        auto result = termin::plan_render_item_task(request, tasks);
+        CHECK(tasks.empty() == !result.accepted());
+        return result.rejection;
+    };
+    using Rejection = termin::RenderItemTaskRejection;
+    CHECK(plan() == Rejection::None);
+    payload.skinning_matrix_count = 127;
+    CHECK(plan() == Rejection::MeshVertexInputMismatch);
+    payload.skinning_matrix_count = 128;
+    CHECK(plan() == Rejection::None);
+    payload.skinning_matrix_count = 129;
+    payload.submesh_index = 1;
+    palette_diagnostic_count = 0;
+    tc_log_set_callback(capture_vertex_contract_diagnostic);
+    CHECK(plan() == Rejection::MeshVertexInputMismatch);
+    CHECK(plan() == Rejection::MeshVertexInputMismatch);
+    tc_log_set_callback(nullptr);
+    CHECK(palette_diagnostic_count == 1u);
+
+    vertices[3].joints[1] = 127;
+    vertices[3].weights[0] = vertices[3].weights[1] = 0.5f;
+    REQUIRE(tc_mesh_set_vertices(mesh, vertices, 4, &layout));
+    CHECK(plan() == Rejection::MeshVertexInputMismatch);
+    vertices[3].joints[0] = 0;
+    vertices[3].weights[0] = 1;
+    vertices[3].weights[1] = 0;
+    REQUIRE(tc_mesh_set_vertices(mesh, vertices, 4, &layout));
+    payload.skinning_matrix_count = 1;
+    CHECK(plan() == Rejection::None);
+    tc_mesh_shutdown();
+    tc_shader_shutdown();
+}
+
 TEST_CASE("RenderItem planner assembles surface consumers without fallback") {
     tc_shader_init();
     tc_mesh_init();
@@ -540,6 +655,90 @@ TEST_CASE("RenderItem planner assembles surface consumers without fallback") {
 
     tc_surface_contract_registry_clear();
     tc_mesh_shutdown();
+    tc_shader_shutdown();
+}
+
+TEST_CASE("Slang position and UV inputs read the mesh UV offset for whole and section draws") {
+    class LayoutDevice : public termin::test::ExecutionRecordingDevice {
+    public:
+        tgfx::VertexLayoutDesc layout{};
+        std::pair<tgfx::BufferHandle, tgfx::BufferHandle> ensure_tc_mesh(tc_mesh*) override {
+            return {tgfx::BufferHandle{1}, tgfx::BufferHandle{2}};
+        }
+        tgfx::PipelineHandle create_pipeline(const tgfx::PipelineDesc& desc) override {
+            if (desc.vertex_layouts.size() == 1) layout = desc.vertex_layouts.front();
+            return tgfx::PipelineHandle{1};
+        }
+    };
+
+    tc_shader_init();
+    tc_shader_contract_vertex_input inputs[3]{};
+    std::snprintf(inputs[0].semantic, sizeof(inputs[0].semantic), "position");
+    inputs[0].type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
+    std::snprintf(inputs[1].semantic, sizeof(inputs[1].semantic), "uv");
+    inputs[1].type = TC_SHADER_CONTRACT_VALUE_FLOAT2;
+    std::snprintf(inputs[2].semantic, sizeof(inputs[2].semantic), "normal");
+    inputs[2].type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
+    for (auto& input : inputs) input.required = 1;
+    tc_shader_contract_desc contract{};
+    contract.source_kind = TC_SHADER_CONTRACT_SOURCE_DECLARED;
+    contract.vertex_inputs = inputs;
+    contract.vertex_input_count = 2;
+    termin::TcShaderCreateInfo info{};
+    info.sources.vertex = R"(
+struct VertexInput { float3 position : POSITION; float2 uv : TEXCOORD0; };
+struct VertexOutput { float4 position : SV_Position; float2 uv : TEXCOORD0; };
+[shader("vertex")] VertexOutput vs_main(VertexInput v) {
+    VertexOutput o; o.position = float4(v.position, 1); o.uv = v.uv; return o;
+})";
+    info.sources.fragment = R"(
+[shader("fragment")] float4 fs_main(float2 uv : TEXCOORD0) : SV_Target0 { return float4(uv, 0, 1); }
+)";
+    info.sources.vertex_entry = "vs_main";
+    info.sources.fragment_entry = "fs_main";
+    info.sources.name = "position-uv-gradient";
+    info.language = TC_SHADER_LANGUAGE_SLANG;
+    info.declared_contract = &contract;
+    auto shader = termin::TcShader::from_sources(info);
+    REQUIRE(shader.is_valid());
+    const auto view = termin::material_mesh_vertex_input_for_shader(
+        shader.get(), termin::MaterialMeshVertexInput::FullMaterial);
+    tc_mesh mesh{};
+    mesh.layout = tc_vertex_layout_pos_normal_uv();
+    mesh.index_count = 3;
+    tc_submesh section{};
+    section.index_count = 3;
+    mesh.submeshes = &section;
+    mesh.submesh_count = 1;
+    for (bool indexed_section : {false, true}) {
+        LayoutDevice device;
+        tgfx::PipelineCache cache(device);
+        tgfx::RenderContext2 ctx(device, cache);
+        ctx.begin_frame();
+        tgfx::RenderPassDesc pass;
+        pass.colors.resize(1);
+        tgfx::TextureDesc target;
+        target.usage = tgfx::TextureUsage::ColorAttachment;
+        pass.colors[0].texture = device.create_texture(target);
+        REQUIRE(ctx.begin_pass(pass));
+        ctx.bind_shader(tgfx::ShaderHandle{1}, tgfx::ShaderHandle{2});
+        REQUIRE(indexed_section ? termin::draw_material_pipeline_submesh(ctx, &mesh, 0, view)
+                                : termin::draw_material_pipeline_mesh(ctx, &mesh, view));
+        ctx.end_pass();
+        ctx.end_frame();
+        const auto& layout = device.layout;
+        REQUIRE_EQ(layout.attribute_count, 2u);
+        CHECK_EQ(layout.stride, mesh.layout.stride);
+        CHECK_EQ(layout.attributes[0].offset, 0u);
+        CHECK_EQ(layout.attributes[1].offset, 6u * sizeof(float));
+        CHECK(layout.attributes[1].format == tgfx::VertexFormat::Float2);
+        CHECK_EQ(layout.attributes[1].location, 1u);
+        CHECK(layout.use_shader_input_locations);
+    }
+    contract.vertex_input_count = 3;
+    REQUIRE(tc_shader_set_contract(shader.get(), &contract));
+    CHECK(termin::material_mesh_vertex_input_for_shader(shader.get(), termin::MaterialMeshVertexInput::Position) ==
+          termin::MaterialMeshVertexInput::FullMaterial);
     tc_shader_shutdown();
 }
 
@@ -649,6 +848,27 @@ FragmentOutput fs_main() {
         termin::plan_render_item_task(request, multiview_tasks);
     CHECK(multiview_result.rejection == termin::RenderItemTaskRejection::MeshVertexInputMismatch);
     CHECK(multiview_tasks.empty());
+
+    contract.shader_contract = &shader_contract;
+    tc_shader_contract_vertex_input textured_inputs[2]{position, {}};
+    std::snprintf(textured_inputs[1].semantic, sizeof(textured_inputs[1].semantic), "uv");
+    textured_inputs[1].type = TC_SHADER_CONTRACT_VALUE_FLOAT2;
+    textured_inputs[1].required = 1;
+    shader_contract_desc.vertex_inputs = textured_inputs;
+    shader_contract_desc.vertex_input_count = 2;
+    REQUIRE(tc_shader_set_contract(candidate.get(), &shader_contract_desc));
+    const auto layout = tc_vertex_layout_pos_normal();
+    const float vertices[3][6]{};
+    const uint32_t indices[] = {0, 1, 2};
+    REQUIRE(tc_mesh_set_data(mesh, vertices, 3, &layout, indices, 3, "NoTexCoords"));
+    termin::RenderTaskList rejected;
+    missing_uv_diagnostic = false;
+    tc_log_set_callback(capture_vertex_contract_diagnostic);
+    auto missing_uv = termin::plan_render_item_task(request, rejected);
+    tc_log_set_callback(nullptr);
+    CHECK(missing_uv.rejection == termin::RenderItemTaskRejection::MeshVertexInputMismatch);
+    CHECK(rejected.empty());
+    CHECK(missing_uv_diagnostic);
 
     tc_mesh_shutdown();
     tc_material_shutdown();

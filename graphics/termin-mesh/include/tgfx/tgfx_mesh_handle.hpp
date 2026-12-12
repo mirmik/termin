@@ -74,8 +74,9 @@ namespace termin {
         // Construct from raw pointer (finds handle for it)
         explicit TcMesh(tc_mesh* m) {
             if (m) {
-                handle = tc_mesh_find(m->header.uuid);
-                tc_mesh_add_ref(m);
+                handle = tc_mesh_handle_for(m);
+                if (!tc_mesh_handle_is_invalid(handle))
+                    tc_mesh_add_ref(m);
             }
         }
 

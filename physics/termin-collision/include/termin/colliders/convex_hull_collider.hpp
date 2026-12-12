@@ -92,7 +92,9 @@ namespace termin {
             }
 
             RayHit closest_to_ray(const Ray3& ray) const override;
-            ColliderHit closest_to_collider(const Collider& other) const override;
+            ColliderHit closest_from_primitive(const ColliderPrimitive& first) const override {
+                return gjk_collide(first, *this);
+            }
 
             // All _impl through GJK
             ColliderHit closest_to_box_impl(const BoxCollider& box) const override;

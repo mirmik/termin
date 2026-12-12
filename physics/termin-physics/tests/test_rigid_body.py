@@ -2,7 +2,9 @@
 
 import math
 
-from termin.geombase._geom_native import Pose3, Vec3, Quat
+import pytest
+
+from termin.geombase import AABB, Pose3, Quat, Ray3, Vec3
 from termin.physics import RigidBody, PhysicsWorld
 
 
@@ -16,6 +18,66 @@ def add_static_floor(world: PhysicsWorld) -> int:
         Pose3(lin=Vec3(0.0, 0.0, -0.5)),
         is_static=True,
     )
+
+
+def _check_sphere_geometry(world, z):
+    geometry = world.collision_world()
+    hit = geometry.raycast_closest(Ray3(Vec3(0, 0, 8), Vec3(0, 0, -1)))
+    assert hit.hit
+    assert hit.point.z == pytest.approx(z + 0.5)
+    bounds = hit.collider.aabb()
+    assert bounds.min_point.z == pytest.approx(z - 0.5)
+    assert bounds.max_point.z == pytest.approx(z + 0.5)
+
+
+def test_step_publishes_falling_sphere_pose_and_bounds():
+    world = PhysicsWorld()
+    index = world.add_sphere(0.5, 2, Pose3(lin=Vec3(0, 0, 3)))
+    ball = world.get_body(index)
+    ball.linear_damping = 0
+    for z in (2.9019, 2.7057):
+        world.step(0.1)
+        assert ball.shape_pose().lin.z == pytest.approx(z)
+        _check_sphere_geometry(world, z)
+
+    # The new bottom lies beyond the previous padded BVH bounds.
+    bottom = AABB(Vec3(-0.01, -0.01, 2.20), Vec3(0.01, 0.01, 2.22))
+    assert len(world.collision_world().query_aabb(bottom)) == 1
+
+
+def test_collision_queries_include_the_final_penetration_correction():
+    world = PhysicsWorld()
+    world.gravity = Vec3(0, 0, 0)
+    add_static_floor(world)
+    index = world.add_sphere(0.5, 2, Pose3(lin=Vec3(0, 0, 0.48)))
+    ball = world.get_body(index)
+    world.step(0.06)
+    assert world.contact_count() == 1
+    z = ball.shape_pose().lin.z
+    assert z > 0.48 + ball.linear_velocity.z * 0.06
+    _check_sphere_geometry(world, z)
+
+
+def test_attached_shape_still_follows_its_entity_transform():
+    from termin.colliders import AttachedCollider, SphereCollider
+    from termin.collision import CollisionWorld
+    from termin.scene import GeneralTransform3
+
+    transform = GeneralTransform3()
+    transform.set_global_position(Vec3(0, 0, 3))
+    shape = AttachedCollider(SphereCollider(0.5), transform)
+    geometry = CollisionWorld()
+    geometry.add(shape)
+    world = PhysicsWorld()
+    world.set_collision_world(geometry)
+    index = world.add_body(RigidBody.create_sphere(0.5, 2, Pose3(lin=Vec3(0, 0, 3))))
+    world.register_collider(index, shape)
+    world.step(0.1)
+    assert world.get_body(index).shape_pose().lin.z < 3
+    _check_sphere_geometry(world, 3)
+    transform.set_global_position(Vec3(0, 0, 5))
+    world.step(0.1)
+    _check_sphere_geometry(world, 5)
 
 
 def test_drop_cube():

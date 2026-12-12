@@ -32,6 +32,7 @@ def write_textures(
     textures: dict[str, str],
     resources: list[dict[str, str]],
     diagnostics: list[RuntimePackageExportDiagnostic],
+    glb_sources: dict[str, tuple[Path, dict]] | None = None,
 ) -> None:
     if not textures:
         return
@@ -42,9 +43,17 @@ def write_textures(
 
     for uuid_value, name in sorted(textures.items()):
         source_path = texture_sources.get(uuid_value)
-        if source_path is None:
-            if uuid_value in rejected_uuids:
-                continue
+        dependency = glb_sources.get(uuid_value) if glb_sources else None
+        if uuid_value in rejected_uuids:
+            continue
+        if source_path is not None:
+            import_settings = read_texture_import_settings(project_root, source_path, diagnostics)
+        elif dependency is not None:
+            source_path, settings = dependency
+            import_settings = {
+                "flip_x": False, "flip_y": True, "transpose": False, "alpha_mode": "straight", **settings,
+            }
+        else:
             diagnostics.append(
                 RuntimePackageExportDiagnostic(
                     level="error",
@@ -57,7 +66,6 @@ def write_textures(
             )
             continue
 
-        import_settings = read_texture_import_settings(project_root, source_path, diagnostics)
         if import_settings is None:
             continue
 

@@ -130,6 +130,8 @@ namespace termin::robotics {
         [[nodiscard]] std::size_t dof_count() const noexcept;
         [[nodiscard]] const std::vector<ArticulationUnit3D>& units() const noexcept;
         [[nodiscard]] const Articulation3DState& state() const noexcept;
+        // Local floating-base twist in vw order followed by the unit rates.
+        [[nodiscard]] std::vector<double> generalized_velocity() const;
         [[nodiscard]] bool has_floating_base() const noexcept;
         [[nodiscard]] const std::optional<ArticulationFloatingBase3D>& floating_base() const noexcept;
         [[nodiscard]] const std::vector<termin::Pose3>& unit_poses_world() const noexcept;

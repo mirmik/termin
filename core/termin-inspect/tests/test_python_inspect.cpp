@@ -1,4 +1,5 @@
 #include "inspect/tc_inspect_python.hpp"
+#include "inspect/tc_kind.h"
 
 #include <Python.h>
 #include <nanobind/nanobind.h>
@@ -66,6 +67,26 @@ int main() {
 
     tc::init_python_lang_vtable();
     tc::init_python_inspect_vtable();
+    {
+        const auto count = tc_kind_list_all(nullptr, 0);
+        auto& kinds = tc::KindRegistryPython::instance();
+        kinds.register_kind("int", nb::none(), nb::none());
+        kinds.register_kind("PythonOnly", nb::none(), nb::none());
+        std::vector<const char*> names(count + 1);
+        if (!require_check(tc_kind_list_all(names.data(), names.size()) == count + 1,
+                           "merged Python and C++ kind count"))
+            return 1;
+        bool found_python = false;
+        for (const char* name : names) {
+            if (!require_check(name != nullptr, "non-null registered kind"))
+                return 1;
+            found_python |= std::string(name) == "PythonOnly";
+        }
+        if (!require_check(found_python, "Python kind visible through C dispatcher"))
+            return 1;
+        kinds.unregister_kind("int");
+        kinds.unregister_kind("PythonOnly");
+    }
     {
         auto& reg = tc::InspectRegistry::instance();
         tc_runtime_type_registry_unregister_type("PyBaseComponent");

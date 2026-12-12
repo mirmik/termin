@@ -55,7 +55,9 @@ namespace termin {
             }
 
             RayHit closest_to_ray(const Ray3& ray) const override;
-            ColliderHit closest_to_collider(const Collider& other) const override;
+            ColliderHit closest_from_primitive(const ColliderPrimitive& first) const override {
+                return first.closest_to_sphere_impl(*this);
+            }
 
             std::unique_ptr<ColliderPrimitive> clone_at(const GeneralPose3& pose) const override {
                 return std::make_unique<SphereCollider>(radius, pose);
@@ -153,8 +155,6 @@ namespace termin {
 
             return result;
         }
-
-        // closest_to_collider определён в colliders.hpp после всех типов
 
         inline ColliderHit SphereCollider::closest_to_sphere_impl(const SphereCollider& other) const {
             ColliderHit result;

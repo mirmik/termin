@@ -1,5 +1,6 @@
 #include "termin/voxels/voxel_grid.hpp"
 
+#include <tcbase/tc_log.h>
 #include <termin/geom/aabb.hpp>
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <climits>
 #include <cmath>
 #include <queue>
+#include <stdexcept>
 
 namespace termin::voxels {
 
@@ -18,6 +20,34 @@ namespace termin::voxels {
     }
 
     namespace detail {
+
+        [[noreturn]] void reject(const std::string& message) {
+            tc_log_error("[VoxelGrid] %s", message.c_str());
+            throw std::invalid_argument(message);
+        }
+
+        // Validate the entire input before either pass writes any cells or normals.
+        void validate_mesh(const VoxelGrid& grid,
+                           const std::vector<Vec3>& vertices,
+                           const std::vector<std::tuple<int, int, int>>& triangles) {
+            for (size_t i = 0; i < triangles.size(); ++i) {
+                const auto [a, b, c] = triangles[i];
+                for (int index : {a, b, c}) {
+                    if (index < 0 || static_cast<size_t>(index) >= vertices.size()) {
+                        reject("triangle " + std::to_string(i) + ": vertex index " + std::to_string(index) +
+                               " outside [0, " + std::to_string(vertices.size()) + ")");
+                    }
+                }
+            }
+
+            // The traversal below expands each triangle by 1% of a cell.
+            const double epsilon = grid.cell_size() * .01;
+            const Vec3 padding{epsilon, epsilon, epsilon};
+            for (const Vec3& vertex : vertices) {
+                grid.world_to_voxel(vertex - padding);
+                grid.world_to_voxel(vertex + padding);
+            }
+        }
 
         AABB triangle_bounds(const Vec3& a, const Vec3& b, const Vec3& c, double padding = 0.0) {
             AABB bounds(a, a);
@@ -88,7 +118,12 @@ namespace termin::voxels {
         : cell_size_(cell_size),
           origin_(origin),
           name_(name),
-          source_path_(source_path) {}
+          source_path_(source_path) {
+        if (!std::isfinite(cell_size) || cell_size <= 0.0)
+            detail::reject("cell_size must be finite and positive");
+        if (!origin.is_finite())
+            detail::reject("origin must contain finite coordinates");
+    }
     const std::string& VoxelGrid::name() const {
         return name_;
     }
@@ -102,7 +137,13 @@ namespace termin::voxels {
         source_path_ = path;
     }
     std::tuple<int, int, int> VoxelGrid::world_to_voxel(const Vec3& p) const {
-        Vec3 local = (p - origin_) / cell_size_;
+        const Vec3 local = (p - origin_) / cell_size_;
+        // Leave the outermost chunks free for the flood-fill border and neighbours.
+        for (double coordinate : {local.x, local.y, local.z}) {
+            if (!std::isfinite(coordinate) || coordinate < INT_MIN + CHUNK_SIZE ||
+                coordinate >= INT_MAX - CHUNK_SIZE + 1)
+                detail::reject("world position must map to finite coordinates in the voxel index range");
+        }
         return {static_cast<int>(std::floor(local.x)),
                 static_cast<int>(std::floor(local.y)),
                 static_cast<int>(std::floor(local.z))};
@@ -112,7 +153,7 @@ namespace termin::voxels {
     }
     std::pair<ChunkKey, std::tuple<int, int, int>> VoxelGrid::voxel_to_chunk(int x, int y, int z) const {
         auto d = [](int a, int b) {
-            return a >= 0 ? a / b : (a - b + 1) / b;
+            return a / b - (a % b < 0);
         };
         auto m = [](int a, int b) {
             return ((a % b) + b) % b;
@@ -126,6 +167,8 @@ namespace termin::voxels {
         return i == chunks_.end() ? VOXEL_EMPTY : i->second.get(std::get<0>(l), std::get<1>(l), std::get<2>(l));
     }
     void VoxelGrid::set(int x, int y, int z, uint8_t value) {
+        if (std::min({x, y, z}) < INT_MIN + CHUNK_SIZE || std::max({x, y, z}) > INT_MAX - CHUNK_SIZE)
+            detail::reject("voxel index outside the range with space for neighbouring cells");
         auto [k, l] = voxel_to_chunk(x, y, z);
         if (value == VOXEL_EMPTY) {
             auto i = chunks_.find(k);
@@ -170,6 +213,7 @@ namespace termin::voxels {
     int VoxelGrid::voxelize_mesh(const std::vector<Vec3>& vertices,
                                  const std::vector<std::tuple<int, int, int>>& triangles,
                                  uint8_t type) {
+        detail::validate_mesh(*this, vertices, triangles);
         double half = cell_size_ / 2, epsilon = cell_size_ * .01;
         Vec3 hs(half, half, half);
         int n = 0;
@@ -268,6 +312,7 @@ namespace termin::voxels {
 
     int VoxelGrid::compute_surface_normals(const std::vector<Vec3>& vertices,
                                            const std::vector<std::tuple<int, int, int>>& triangles) {
+        detail::validate_mesh(*this, vertices, triangles);
         std::unordered_map<VoxelKey, bool, ChunkKeyHash> s;
         for (auto [x, y, z, t] : iter_non_empty())
             if (t == VOXEL_SURFACE)

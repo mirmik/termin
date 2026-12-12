@@ -188,3 +188,32 @@ canonical executable reference and supports `--smoke`.
 
 Plot customization docs are source-of-truth here and are copied into consumer
 SDK drops by `VdegNexus/TerminSdk/update-sdk.ps1`.
+
+## SWIG component and pass lifetime in the Full profile
+
+A C# proxy created with `new` owns the native object. It can be disposed
+before attachment, including on an error path. Repeated `Dispose()` is safe.
+Keep the proxy in a field or a `using` scope if you want deterministic
+cleanup. Never change `swigCMemOwn` in a subclass.
+
+- Use the typed `Entity.AddComponent(component)` overload. The entity and any
+  temporary native lifecycle references keep the wrapper alive. Removing a
+  component ends the entity's hold. A live, undisposed wrapper can be added
+  again.
+- Use `pipeline.add_pass(pass.tc_pass_ptr())` or `insert_pass_before`.
+  Successful adoption retains the proxy until removal or pipeline teardown.
+  Call `pipeline.destroy()` to release the pipeline slots before disposing
+  the pipeline wrapper.
+- Disposing a proxy while held leaves the native object available to its
+  owner until the last release. Stop using the proxy and its pointers as soon
+  as you dispose it. Prefer to destroy the pipeline and scene first, then
+  dispose their wrappers and proxies before shutting down the runtime.
+- A raw `tc_component_ptr()` is borrowed. Keep the source proxy alive through
+  the native call with `GC.KeepAlive(proxy)` when bypassing typed overloads.
+  A `ComponentRef` from entity lookup is valid only while the same component
+  remains attached. Pointers from `get_pass` and `get_pass_at` are borrowed
+  until the next pipeline mutation or teardown. Reacquire them after changes.
+
+Perform attachment, removal and disposal on the owning scene or pipeline
+thread. Rebuild the managed assembly and native SWIG bridge together when
+upgrading this profile.

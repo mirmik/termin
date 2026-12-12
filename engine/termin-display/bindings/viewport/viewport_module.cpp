@@ -19,6 +19,17 @@ namespace nb = nanobind;
 
 namespace termin {
 
+    static tc_render_target_handle checked_target(const tc_render_target_handle* target, tc_scene_handle scene) {
+        if (!target)
+            return TC_RENDER_TARGET_HANDLE_INVALID;
+        if (!tc_render_target_alive(*target))
+            throw nb::value_error("Viewport requires a live render target");
+        const tc_scene_handle owner = tc_render_target_get_scene(*target);
+        if (tc_scene_handle_valid(scene) && tc_scene_handle_valid(owner) && !tc_scene_handle_eq(scene, owner))
+            throw nb::value_error("Viewport and render target belong to different scenes");
+        return *target;
+    }
+
     static nb::object camera_component_from_tc(tc_component* c) {
         if (!c) {
             return nb::none();
@@ -48,10 +59,9 @@ namespace termin {
                 [](TcViewport* self,
                    const std::string& name,
                    nb::object scene,
-                   nb::object camera,
+                   const tc_render_target_handle* render_target,
                    std::tuple<float, float, float, float> rect,
                    int depth,
-                   nb::object pipeline,
                    const std::string& input_mode,
                    bool block_input_in_editor,
                    const std::string& managed_by_scene_pipeline,
@@ -64,11 +74,14 @@ namespace termin {
                         tc_s = nb::cast<tc_scene_handle>(scene.attr("scene_handle")());
                     }
 
-                    (void)camera;
-                    (void)pipeline;
+                    const auto target = checked_target(render_target, tc_s);
+                    const auto entities = internal_entities.is_none() ? TC_ENTITY_HANDLE_INVALID
+                                                                      : nb::cast<termin::Entity>(internal_entities).handle();
 
                     // Create viewport via pool
                     tc_viewport_handle vh = tc_viewport_new(name.c_str(), tc_s);
+                    if (render_target)
+                        tc_viewport_set_render_target(vh, target);
 
                     // Set rect
                     tc_viewport_set_rect(
@@ -89,20 +102,18 @@ namespace termin {
                     }
 
                     // Internal entities
-                    if (!internal_entities.is_none()) {
-                        termin::Entity ent = nb::cast<termin::Entity>(internal_entities);
-                        tc_viewport_set_internal_entities(vh, ent.handle());
-                    }
+                    if (!internal_entities.is_none())
+                        tc_viewport_set_internal_entities(vh, entities);
 
                     // Construct TcViewport in-place with handle
                     new (self) TcViewport(vh);
                 },
                 nb::arg("name"),
                 nb::arg("scene"),
-                nb::arg("camera"),
+                nb::kw_only(),
+                nb::arg("render_target").none() = nb::none(),
                 nb::arg("rect") = std::make_tuple(0.0f, 0.0f, 1.0f, 1.0f),
                 nb::arg("depth") = 0,
-                nb::arg("pipeline") = nb::none(),
                 nb::arg("input_mode") = "simple",
                 nb::arg("block_input_in_editor") = false,
                 nb::arg("managed_by_scene_pipeline") = "",
@@ -188,25 +199,15 @@ namespace termin {
                 "render_target",
                 [](TcViewport& self) -> nb::object {
                     tc_render_target_handle rt = tc_viewport_get_render_target(self.handle_);
-                    if (!tc_render_target_handle_valid(rt))
+                    if (!tc_render_target_alive(rt))
                         return nb::none();
-                    nb::module_ rf = nb::module_::import_("termin.render_framework._render_framework_native");
-                    nb::object obj = rf.attr("RenderTargetHandle")();
-                    obj.attr("index") = rt.index;
-                    obj.attr("generation") = rt.generation;
-                    return obj;
+                    nb::module_::import_("termin.render_framework._render_framework_native");
+                    return nb::cast(rt);
                 },
-                [](TcViewport& self, nb::object rt_obj) {
+                [](TcViewport& self, const tc_render_target_handle* target) {
                     if (!self.is_valid())
                         return;
-                    if (rt_obj.is_none()) {
-                        tc_viewport_set_render_target(self.handle_, TC_RENDER_TARGET_HANDLE_INVALID);
-                    } else {
-                        tc_render_target_handle rt;
-                        rt.index = nb::cast<uint32_t>(rt_obj.attr("index"));
-                        rt.generation = nb::cast<uint32_t>(rt_obj.attr("generation"));
-                        tc_viewport_set_render_target(self.handle_, rt);
-                    }
+                    tc_viewport_set_render_target(self.handle_, checked_target(target, self.scene()));
                 },
                 nb::arg().none())
 

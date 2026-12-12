@@ -428,7 +428,7 @@ namespace {
             return true;
         }
         bool uses_scene_contacts() const noexcept override { return false; }
-        bool set_contacts(std::span<const Contact>, std::vector<std::uint64_t>) override { return true; }
+        bool set_contacts(std::span<const Contact>, const ContactGroupFilter&) override { return true; }
         ContactSummary contact_summary() const noexcept override { return {}; }
         bool step(double) override { return true; }
 
@@ -1053,18 +1053,66 @@ TEST_CASE("FEM servo can disable its position control loop") {
     servo->velocity_gain = 6.0;
     pendulum.joint_a->entity().add_component(servo);
 
+    pendulum.world->gravity = Vec3::zero();
     pendulum.world->start();
     REQUIRE(servo->initialized());
-    pendulum.world->fixed_update(0.001f);
+    std::vector<double> mass;
+    REQUIRE(pendulum.articulation->articulation()->mass_matrix(mass));
+    // The undriven second joint must remain free in the prediction.
+    const double inertia = mass[0] - mass[1] * mass[2] / mass[3];
+    constexpr double dt = 0.001F;
+    const double expected = 1.8 * inertia / (inertia + 0.5 * dt * servo->velocity_gain);
+    pendulum.world->fixed_update(dt);
 
-    CHECK(std::abs(servo->commanded_effort() - 1.8) < 1.0e-12);
+    CHECK(std::abs(servo->commanded_effort() - expected) < 1.0e-12);
     CHECK(std::abs(servo->position_effort()) < 1.0e-12);
-    CHECK(std::abs(servo->velocity_effort() - 1.8) < 1.0e-12);
+    CHECK(std::abs(servo->velocity_effort() - expected) < 1.0e-12);
     CHECK(std::abs(servo->integral_effort()) < 1.0e-12);
-    CHECK(std::abs(motor->applied_effort() - 1.8) < 1.0e-12);
+    CHECK(std::abs(motor->applied_effort() - expected) < 1.0e-12);
     CHECK(!motor->saturated());
 
     pendulum.scene.destroy();
+}
+
+TEST_CASE("FEM midpoint servo damps the stiff 5 ms velocity mode with the authored gains") {
+    using namespace termin;
+
+    register_test_component_types();
+    constexpr double inertia = 0.0168;
+    constexpr double dt = 0.005F;
+    constexpr double kp = 120.0;
+    constexpr double kd = 18.0;
+    for (double kick : {-1.0e-14, 1.0e-14}) {
+        auto fixture = make_servo_load_scene();
+        Entity load = fixture.scene.find_entity_by_name("Driven Load");
+        load.transform().set_local_position(Vec3::zero());
+        load.get_component<FEMRigidBodyComponent>()->inertia_diagonal = {inertia, inertia, inertia};
+        fixture.joint->set_coordinate_scale(1.0);
+        fixture.joint->set_coordinate(0.0);
+        fixture.servo->integral_control_enabled = false;
+        fixture.servo->position_gain = kp;
+        fixture.servo->velocity_gain = kd;
+        fixture.servo->target_coordinate = kick;
+        fixture.world->gravity = Vec3::zero();
+        fixture.world->start();
+        REQUIRE(fixture.world->telemetry().initialized);
+        fixture.world->fixed_update(dt);
+        const auto& state = fixture.articulation->articulation()->state();
+        const double first = state.velocities[0];
+        const double expected = dt * kp * kick / (inertia + 0.5 * dt * kd);
+        REQUIRE(std::abs(first / expected - 1.0) < 1.0e-10);
+        fixture.servo->target_coordinate = 0.0;
+        fixture.world->fixed_update(dt);
+        CHECK(state.velocities[0] * first < 0);
+        CHECK(std::abs(state.velocities[0]) < 0.5 * std::abs(first));
+        for (int step = 2; step < 20; ++step) {
+            fixture.world->fixed_update(dt);
+        }
+        CHECK(fixture.world->telemetry().successful_steps == 20U);
+        CHECK(std::abs(state.velocities[0]) < 0.02 * std::abs(first));
+        CHECK(!fixture.motor->saturated());
+        fixture.scene.destroy();
+    }
 }
 
 TEST_CASE("FEM servo without a physical motor is rejected") {
@@ -1552,6 +1600,56 @@ TEST_CASE("FEM contact policy excludes adjacent articulation units") {
     CHECK(telemetry.initialized);
     CHECK(telemetry.contact_count == 0U);
     fixture.scene.destroy();
+}
+
+TEST_CASE("FEM rechecks loaded support after a narrow-phase miss") {
+    using namespace termin;
+
+    register_test_component_types();
+    enum class Change { Disable, Remove, LayerMask, Scope };
+    for (const auto change : {Change::Disable, Change::Remove, Change::LayerMask, Change::Scope}) {
+        MaximalContactScene fixture = make_maximal_contact_scene(0.499999, {0.0, 0.0, -9.81}, 0.002);
+        fixture.body_collider->set_collider_type("Sphere");
+        Entity terrain = fixture.terrain_collider->entity();
+        Entity other_root = fixture.scene.create_entity("Other world");
+        auto* other_world = new FEMPhysicsWorldComponent();
+        other_world->scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+        other_root.add_component(other_world);
+        fixture.world->start();
+        fixture.world->fixed_update(0.002F);
+        REQUIRE(fixture.world->telemetry().normal_impulse_sum > 0.0);
+
+        // Separate the surfaces by less than the persistence distance. The
+        // next step has no fresh patch and must use the loaded material point.
+        terrain.transform().set_local_position({0.0, 0.0, -0.50002});
+        auto* collision_world = collision::CollisionWorld::from_scene(fixture.scene.handle());
+        REQUIRE(collision_world != nullptr);
+        collision_world->update_all();
+        REQUIRE(collision_world->detect_contacts().empty());
+        fixture.world->fixed_update(0.002F);
+        REQUIRE(fixture.world->telemetry().warm_started_contact_count == 1U);
+        REQUIRE(fixture.world->telemetry().normal_impulse_sum > 0.0);
+
+        switch (change) {
+        case Change::Disable:
+            fixture.terrain_collider->set_enabled(false);
+            break;
+        case Change::Remove:
+            terrain.remove_component(fixture.terrain_collider);
+            break;
+        case Change::LayerMask:
+            fixture.world->collision_layer_mask = 0;
+            break;
+        case Change::Scope:
+            terrain.set_parent(other_root);
+            break;
+        }
+        fixture.world->fixed_update(0.002F);
+        CHECK(fixture.world->telemetry().successful_steps == 3U);
+        CHECK(fixture.world->telemetry().contact_count == 0U);
+        CHECK(fixture.world->telemetry().cached_contact_count == 0U);
+        fixture.scene.destroy();
+    }
 }
 
 TEST_CASE("FEM contact mapping follows collider disable and removal lifecycle") {

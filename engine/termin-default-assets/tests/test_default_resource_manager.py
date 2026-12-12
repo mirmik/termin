@@ -1,8 +1,27 @@
+from unittest.mock import Mock
+
+from termin_assets import AssetContext, PreLoadResult
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.default_assets.handle_accessors import HandleAccessors
 from termin.materials import TcMaterial
 from termin.graphics import TcTexture
 import pytest
+
+
+@pytest.mark.parametrize("type_id", ["audio_clip", "navmesh", "voxel_grid", "material"])
+def test_runtime_plugin_propagates_failed_reload(type_id: str) -> None:
+    plugin = DefaultResourceManager().asset_type_plugins.get_runtime(type_id)
+    manager = Mock()
+    asset = manager.get_runtime_asset_by_uuid.return_value
+    asset.is_loaded = True
+    asset.should_reload_from_file.return_value = True
+    asset.reload.return_value = False
+    context = AssetContext(resource_manager=manager, name="Ship", uuid="ship-uuid")
+    result = PreLoadResult(resource_type=type_id, path="Ship", uuid=context.uuid)
+
+    assert plugin.reload(context, result) is False
+    asset.reload.assert_called_once_with()
+    manager.get_runtime_asset_by_uuid.assert_called_once_with(type_id, context.uuid)
 
 
 def test_default_resource_manager_owns_default_runtime_registries() -> None:

@@ -20,7 +20,7 @@ TGFX_API void tc_mesh_shutdown(void);
 
 TGFX_API tc_mesh_handle tc_mesh_create(const char* uuid);
 TGFX_API tc_mesh_handle tc_mesh_find(const char* uuid);
-// A historical UUID resolves to the same mesh handle until that mesh is destroyed.
+// Historical UUIDs resolve until the mesh is unpublished or destroyed.
 TGFX_API bool tc_mesh_register_uuid_alias(const char* uuid, tc_mesh_handle target);
 TGFX_API tc_mesh_handle tc_mesh_find_by_name(const char* name);
 TGFX_API tc_mesh_handle tc_mesh_get_or_create(const char* uuid);
@@ -32,6 +32,9 @@ TGFX_API bool tc_mesh_ensure_loaded(tc_mesh_handle h);
 TGFX_API tc_mesh* tc_mesh_get_loaded(tc_mesh_handle h);
 // Registry slot, including unloaded declarations (metadata and loader writes).
 TGFX_API tc_mesh* tc_mesh_get(tc_mesh_handle h);
+TGFX_API tc_mesh_handle tc_mesh_handle_for(const tc_mesh* mesh);
+// Remove lookup entries while existing owners retain their pool slot.
+TGFX_API bool tc_mesh_unpublish(tc_mesh_handle h);
 
 // Registry queries load through a stable handle and reacquire the mesh after
 // the loader returns. A destroyed/replaced handle fails without publishing a hit.

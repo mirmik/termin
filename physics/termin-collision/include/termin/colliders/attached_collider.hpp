@@ -91,30 +91,12 @@ namespace termin {
 
             ColliderHit closest_to_collider(const Collider& other) const override {
                 auto world = collider_->clone_at(world_transform());
-
-                // Если other тоже AttachedCollider, разворачиваем его
-                const AttachedCollider* other_attached = dynamic_cast<const AttachedCollider*>(&other);
-                if (other_attached != nullptr) {
-                    auto other_world = other_attached->collider_->clone_at(other_attached->world_transform());
-                    return world->closest_to_collider(*other_world);
-                }
-
                 return world->closest_to_collider(other);
             }
 
-            ColliderHit closest_to_box_impl(const BoxCollider& box) const override {
+            ColliderHit closest_from_primitive(const ColliderPrimitive& first) const override {
                 auto world = collider_->clone_at(world_transform());
-                return world->closest_to_box_impl(box);
-            }
-
-            ColliderHit closest_to_sphere_impl(const SphereCollider& sphere) const override {
-                auto world = collider_->clone_at(world_transform());
-                return world->closest_to_sphere_impl(sphere);
-            }
-
-            ColliderHit closest_to_capsule_impl(const CapsuleCollider& capsule) const override {
-                auto world = collider_->clone_at(world_transform());
-                return world->closest_to_capsule_impl(capsule);
+                return world->closest_from_primitive(first);
             }
 
             bool colliding(const Collider& other) const {

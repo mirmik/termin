@@ -1,5 +1,7 @@
 #include "json.h"
+#include <charconv>
 #include <fstream>
+#include <tcbase/tc_log.h>
 
 using namespace std::literals::string_literals;
 
@@ -202,7 +204,28 @@ nos::trent nos::json::parser::parse_numer() {
     if (std::isspace(static_cast<unsigned char>(onebuf)))
         onebuf = 0;
 
-    return strtod(buf.c_str(), nullptr);
+    if (buf.find_first_of(".eE") == std::string::npos) {
+        int64_t integer;
+        const char* end = buf.data() + buf.size();
+        const auto result = std::from_chars(buf.data(), end, integer);
+        if (result.ec == std::errc::result_out_of_range) {
+            const auto message = "json: integer outside int64 range"s + errloc();
+            tc_log_error("%s", message.c_str());
+            throw std::out_of_range(message);
+        }
+        if (result.ec == std::errc{} && result.ptr == end)
+            return integer;
+    } else {
+        char* end = nullptr;
+        double value = std::strtod(buf.c_str(), &end);
+        // Domain validators (e.g. prefab transforms) report overflow at the field path.
+        if (end == buf.data() + buf.size())
+            return value;
+    }
+
+    const auto message = "json: invalid number"s + errloc();
+    tc_log_error("%s", message.c_str());
+    throw std::runtime_error(message);
 }
 
 nos::trent nos::json::parser::parse_string() {
@@ -444,12 +467,11 @@ static void dump_impl(const nos::trent& t, std::string& out, int indent, int cur
         break;
 
     case nos::trent_type::numer: {
-        double val = static_cast<double>(t.as_numer());
-        if (val == static_cast<double>(static_cast<int64_t>(val))) {
-            out += std::to_string(static_cast<int64_t>(val));
+        if (t.is_integer()) {
+            out += std::to_string(t.as_integer());
         } else {
             char buf[32];
-            snprintf(buf, sizeof(buf), "%.17g", val);
+            snprintf(buf, sizeof(buf), "%.17g", static_cast<double>(t.as_numer()));
             out += buf;
         }
         break;

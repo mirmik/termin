@@ -95,6 +95,11 @@ TC_API void tc_scene_unregister_component(tc_scene_handle h, tc_component* c);
 // Update Loop
 // ============================================================================
 
+// Both modes require a finite, non-negative interval. Invalid frames are
+// logged and skipped without consuming pending starts or accumulated time.
+// Excess whole steps remain in the accumulator for subsequent updates.
+#define TC_SCENE_MAX_FIXED_STEPS_PER_UPDATE 1024
+
 // In PLAY, executes the full simulation update cycle:
 // 1. Process pending_start (call start() on enabled components)
 // 2. Fixed update loop (accumulator-based)
@@ -142,6 +147,7 @@ TC_API void tc_scene_notify_scene_active(tc_scene_handle h);
 // Fixed Timestep Configuration
 // ============================================================================
 
+// A positive, finite step must also fit in the float passed to components.
 TC_API double tc_scene_fixed_timestep(tc_scene_handle h);
 TC_API void tc_scene_set_fixed_timestep(tc_scene_handle h, double dt);
 

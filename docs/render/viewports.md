@@ -167,9 +167,15 @@ mount.add_viewport_config(desk)
 сцена. Камера из другой сцены будет отвергнута. Для служебной камеры
 редактора допускается сущность из отдельного пула без сцены.
 
-В Python конструктор `Viewport(name, scene, camera, ...)` пока принимает
-аргументы `camera` и `pipeline`, но пропускает их. Камера для построения
-луча определяется привязкой `view.render_target → target.camera`.
+В Python `Viewport(name, scene)` создаёт область без цели.
+Остальные аргументы передают по имени. Готовую цель можно указать
+через `render_target=target` или подключить позже присваиванием
+`view.render_target = target`. Область не создаёт и не освобождает цель.
+Освобождённую цель или цель другой сцены привязать нельзя.
+
+Камеру и конвейер задают на цели. Вызов `screen_point_to_ray` каждый
+раз обращается к текущей `target.camera`. Если цель или камера
+отключена, метод пишет причину в журнал и возвращает `None`.
 Ниже — весь срок жизни двух временных объектов. Этого хватает для
 пересчёта координат без вывода кадра. Здесь `camera` — сам компонент
 из [предыдущего примера](projection.md).
@@ -181,8 +187,7 @@ from termin.viewport import Viewport
 target = render_target_new("Signal")
 target.scene = scene
 target.camera = camera
-view = Viewport("Desk", scene, camera, pixel_rect=(100, 50, 800, 400))
-view.render_target = target
+view = Viewport("Desk", scene, render_target=target, pixel_rect=(100, 50, 800, 400))
 try:
     ray = view.screen_point_to_ray(580, 210)
     if ray is not None:

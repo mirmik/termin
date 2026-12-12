@@ -142,6 +142,8 @@ if(TERMIN_BUILD_TESTS)
     termin_render_core_add_test(render_item_snapshot test_render_item_snapshot.cpp)
     termin_render_core_add_test(render_item_culling test_render_item_culling.cpp)
     termin_render_core_add_test(render_item_submission test_render_item_submission.cpp)
+    target_include_directories(termin_render_core_render_item_submission_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../tests/support)
     termin_render_core_add_test(render_task test_render_task.cpp)
     termin_render_core_add_test(shader_abi test_shader_abi.cpp)
     termin_render_core_add_test(shader_contract test_shader_contract.cpp)

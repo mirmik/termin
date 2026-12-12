@@ -40,6 +40,17 @@ def test_settings_roundtrip_with_groups(tmp_path: Path):
     assert s2.contains("ui/theme")
 
 
+def test_settings_preserve_int64_before_and_after_json_roundtrip(tmp_path: Path):
+    path = str(tmp_path / "numbers.json")
+    values = [-(2**63), -(2**53 + 1), 2**53 + 1, 2**63 - 1, 0.125, 1e30]
+    settings = tcbase.Settings(path, True)
+    settings.set("numbers", values)
+    assert settings.get("numbers", None) == values
+    settings.save()
+    restored = tcbase.Settings(path, True)
+    assert restored.get("numbers", None) == values
+
+
 def test_intern_string_diagnostics_api():
     stats = tcbase.intern_string_get_stats()
     assert set(stats) == {

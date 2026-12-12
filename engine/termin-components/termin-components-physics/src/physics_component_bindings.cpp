@@ -37,7 +37,7 @@ NB_MODULE(_components_physics_native, m) {
         .def_prop_ro("initialized", &PhysicsWorldComponent::initialized)
         .def_prop_ro(
             "physics_world",
-            [](PhysicsWorldComponent& c) -> physics::PhysicsWorld& { return c.physics_world(); },
+            [](const PhysicsWorldComponent& c) -> const physics::PhysicsWorld& { return c.physics_world(); },
             nb::rv_policy::reference_internal);
 
     nb::class_<RigidBodyComponent, CxxComponent>(m, "RigidBodyComponent")
@@ -61,8 +61,12 @@ NB_MODULE(_components_physics_native, m) {
         .def_rw("friction", &RigidBodyComponent::friction)
         .def_prop_ro("initialized", &RigidBodyComponent::initialized)
         .def_prop_ro("body_index", &RigidBodyComponent::body_index)
-        .def_prop_ro(
-            "rigid_body", [](RigidBodyComponent& c) { return c.rigid_body(); }, nb::rv_policy::reference_internal)
+        .def_prop_ro("rigid_body",
+                     [](RigidBodyComponent& c) -> nb::object {
+                         if (!c.initialized())
+                             return nb::none();
+                         return nb::cast(c.body_handle());
+                     })
         .def("sync_to_physics", &RigidBodyComponent::sync_to_physics)
         .def("apply_impulse", &RigidBodyComponent::apply_impulse, nb::arg("impulse"))
         .def("apply_impulse_at_point",

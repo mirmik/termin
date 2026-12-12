@@ -1,11 +1,11 @@
-#include "common.hpp"
+#include "indexing.hpp"
 
 #include <optional>
 
 namespace termin {
 
     void bind_vec4(nb::module_& m) {
-        nb::class_<Vec4>(m, "Vec4")
+        bind_vector_access<4, Vec4>(m, "Vec4")
             .def(nb::init<>())
             .def(nb::init<double, double, double, double>())
             .def("__init__", [](Vec4* self, nb::object obj) { new (self) Vec4(sequence_to_vec4(obj)); })
@@ -13,9 +13,6 @@ namespace termin {
             .def_rw("y", &Vec4::y)
             .def_rw("z", &Vec4::z)
             .def_rw("w", &Vec4::w)
-            .def("__getitem__", [](const Vec4& v, int i) { return v[i]; })
-            .def("__setitem__", [](Vec4& v, int i, double val) { v[i] = val; })
-            .def("__len__", [](const Vec4&) { return 4; })
             .def("__iter__", [](const Vec4& v) { return nb::iter(nb::make_tuple(v.x, v.y, v.z, v.w)); })
             .def(nb::self + nb::self)
             .def(nb::self - nb::self)
@@ -62,7 +59,7 @@ namespace termin {
                        std::to_string(v.w) + ")";
             });
 
-        nb::class_<Vec4f>(m, "Vec4f")
+        bind_vector_access<4, Vec4f>(m, "Vec4f")
             .def(nb::init<>())
             .def(nb::init<float, float, float, float>())
             .def("__init__", [](Vec4f* self, nb::object obj) { new (self) Vec4f(sequence_to_vec4f(obj)); })
@@ -70,9 +67,6 @@ namespace termin {
             .def_rw("y", &Vec4f::y)
             .def_rw("z", &Vec4f::z)
             .def_rw("w", &Vec4f::w)
-            .def("__getitem__", [](const Vec4f& v, int i) { return v[i]; })
-            .def("__setitem__", [](Vec4f& v, int i, float value) { v[i] = value; })
-            .def("__len__", [](const Vec4f&) { return 4; })
             .def("__iter__", [](const Vec4f& v) { return nb::iter(nb::make_tuple(v.x, v.y, v.z, v.w)); })
             .def(nb::self + nb::self)
             .def(nb::self - nb::self)

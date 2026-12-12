@@ -1,14 +1,9 @@
-#include "common.hpp"
-#include <nanobind/stl/pair.h>
+#include "indexing.hpp"
 
 namespace termin {
 
     void bind_mat33(nb::module_& m) {
-        nb::class_<Mat33>(m, "Mat33")
-            .def(nb::init<>())
-            .def("__call__", [](const Mat33& m, int col, int row) { return m(col, row); })
-            .def("__getitem__", [](const Mat33& m, std::pair<int, int> idx) { return m(idx.first, idx.second); })
-            .def("__setitem__", [](Mat33& m, std::pair<int, int> idx, double val) { m(idx.first, idx.second) = val; })
+        bind_matrix_access<3, Mat33>(m, "Mat33")
             .def(nb::self * nb::self)
             .def("__matmul__", [](const Mat33& a, const Mat33& b) { return a * b; })
             .def("__matmul__", [](const Mat33& m, const Vec3& v) { return m.transform(v); })
@@ -77,11 +72,7 @@ namespace termin {
             .def("__repr__", [](const Mat33&) { return "<Mat33>"; })
             .def("to_float", &Mat33::to_float);
 
-        nb::class_<Mat33f>(m, "Mat33f")
-            .def(nb::init<>())
-            .def("__call__", [](const Mat33f& m, int col, int row) { return m(col, row); })
-            .def("__getitem__", [](const Mat33f& m, std::pair<int, int> idx) { return m(idx.first, idx.second); })
-            .def("__setitem__", [](Mat33f& m, std::pair<int, int> idx, float val) { m(idx.first, idx.second) = val; })
+        bind_matrix_access<3, Mat33f>(m, "Mat33f")
             .def(nb::self * nb::self)
             .def("__matmul__", [](const Mat33f& a, const Mat33f& b) { return a * b; })
             .def("__matmul__", [](const Mat33f& m, const Vec3f& v) { return m.transform(v); })

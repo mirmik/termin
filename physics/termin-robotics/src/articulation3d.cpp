@@ -220,6 +220,17 @@ namespace termin::robotics {
         return units_;
     }
 
+    std::vector<double> Articulation3D::generalized_velocity() const {
+        std::vector<double> result;
+        result.reserve(dof_count());
+        if (has_floating_base()) {
+            const auto& v = floating_base()->velocity_local;
+            result = {v.lin.x, v.lin.y, v.lin.z, v.ang.x, v.ang.y, v.ang.z};
+        }
+        result.insert(result.end(), state().velocities.begin(), state().velocities.end());
+        return result;
+    }
+
     const Articulation3DState& Articulation3D::state() const noexcept {
         return state_;
     }

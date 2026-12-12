@@ -35,6 +35,8 @@ TC_API tc_animation_handle tc_animation_declare(const char* uuid, const char* na
 
 // Get animation data by handle
 TC_API tc_animation* tc_animation_get(tc_animation_handle h);
+// Remove lookup entries while existing owners retain their pool slot.
+TC_API bool tc_animation_unpublish(tc_animation_handle h);
 
 // Check if handle is valid
 TC_API bool tc_animation_is_valid(tc_animation_handle h);

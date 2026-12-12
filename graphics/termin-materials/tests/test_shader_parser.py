@@ -576,18 +576,22 @@ def test_slang_shader_synthesizes_material_params_for_scalar_properties():
     assert "struct MaterialParams" not in phase.stages["vertex"].source
 
 
-def test_slang_material_layout_sets_shader_contract_before_sidecar_reflection():
+@pytest.mark.parametrize(("field", "semantic"), [
+    ("float3 normal : NORMAL;", "normal"),
+    ("float2 uv : TEXCOORD0;", "uv"),
+])
+def test_slang_material_layout_sets_shader_contract_before_sidecar_reflection(field, semantic):
     import termin.graphics  # noqa: F401  # Registers TcShader before TcMaterialPhase.shader casts it.
 
     shader_text = "\n".join([
-        "@program SlangWithRuntimeLayout",
+        f"@program SlangWithRuntimeLayout_{semantic}",
         "@language slang",
         "@property SrgbColor tint = SrgbColor(1, 1, 1, 1)",
         "@phase opaque",
         "@stage vertex",
         "struct VertexInput {",
         "    float3 position : POSITION;",
-        "    float3 normal : NORMAL;",
+        f"    {field}",
         "};",
         "struct VertexOutput { float4 position : SV_Position; };",
         "[shader(\"vertex\")] VertexOutput main(VertexInput input) {",
@@ -621,7 +625,7 @@ def test_slang_material_layout_sets_shader_contract_before_sidecar_reflection():
     assert {
         input_desc["semantic"]
         for input_desc in contract["vertex_inputs"]
-    } == {"position", "normal"}
+    } == {"position", semantic}
     assert "material" in {
         resource["name"]
         for resource in contract["resources"]

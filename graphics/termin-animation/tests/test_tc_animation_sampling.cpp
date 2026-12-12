@@ -620,7 +620,7 @@ TEST_CASE("TcAnimationClip set_tps validates input and recomputes active payload
 }
 
 namespace {
-    enum class LoadAction { Grow, Fail, Destroy, Replace, Rename, Restart };
+    enum class LoadAction { Grow, Fail, Destroy, Replace, Rename, Unpublish, Restart };
 
     struct AnimationLoaderProbe {
         tc_animation_handle original;
@@ -645,6 +645,9 @@ namespace {
                 probe.replacement = tc_animation_declare(uuid, "replacement");
         } else if (probe.action == LoadAction::Rename) {
             tc_resource_header_set_uuid(&tc_animation_get(probe.original)->header, "renamed", "test");
+        } else if (probe.action == LoadAction::Unpublish) {
+            (void)tc_animation_unpublish(probe.original);
+            probe.replacement = tc_animation_declare(uuid, "replacement");
         } else if (probe.action == LoadAction::Restart) {
             tc_animation_shutdown();
             tc_animation_init();
@@ -674,7 +677,7 @@ namespace {
 
 TEST_CASE("animation lazy loading reacquires the generation and identity after callbacks") {
     for (LoadAction action : {LoadAction::Grow, LoadAction::Fail, LoadAction::Destroy,
-                              LoadAction::Replace, LoadAction::Rename, LoadAction::Restart}) {
+                              LoadAction::Replace, LoadAction::Rename, LoadAction::Unpublish, LoadAction::Restart}) {
         AnimationRegistryScope registry;
         AnimationLoaderProbe probe{tc_animation_declare("animation-lazy-original", "lazy"),
                                    tc_animation_handle_invalid(), action};
@@ -696,6 +699,12 @@ TEST_CASE("animation lazy loading reacquires the generation and identity after c
                 CHECK_FALSE(tc_animation_is_loaded(probe.original));
             if (tc_animation_is_valid(probe.replacement))
                 CHECK_FALSE(tc_animation_is_loaded(probe.replacement));
+            if (action == LoadAction::Unpublish) {
+                CHECK(tc_animation_is_valid(probe.original));
+                CHECK(tc_animation_is_valid(probe.replacement));
+                CHECK_FALSE(tc_animation_ensure_loaded(probe.original));
+                CHECK(probe.calls == 1);
+            }
         }
     }
 }
