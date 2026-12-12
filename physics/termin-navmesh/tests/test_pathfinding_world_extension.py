@@ -192,6 +192,42 @@ def test_python_navigation_builds_on_query_and_refreshes_for_late_sources() -> N
         scene.destroy()
 
 
+def test_agent_follows_world_path_under_translated_and_scaled_parent() -> None:
+    from termin.navmesh.agent_component import NavMeshAgentComponent
+    from termin.navmesh.registry import NavMeshRegistry
+    from termin.navmesh.types import NavMesh, NavPolygon
+
+    scene = TcScene.create("parented-agent")
+    try:
+        floor = scene.create_entity("floor")
+        floor.transform.set_local_position(Vec3(10, 0, 0))
+        floor.transform.set_local_scale(2, 1, 1)
+        world = PathfindingWorldComponent()
+        floor.add_component(world)
+        actor = scene.create_entity("actor")
+        actor.set_parent(floor)
+        actor.transform.set_local_position(Vec3(0.5, 1, 0))
+        agent = NavMeshAgentComponent(speed=4.0)
+        actor.add_component(agent)
+        scene.set_mode(engine_scene.SceneMode.PLAY)
+        polygon = NavPolygon(
+            vertices=np.array([[0, 0, 0], [6, 0, 0], [0, 6, 0]], dtype=np.float32),
+            triangles=np.array([[0, 1, 2]], dtype=np.int32),
+            normal=np.array([0, 0, 1], dtype=np.float32),
+        )
+        NavMeshRegistry.for_scene(scene).register(world.agent_type_name, NavMesh(polygons=[polygon]), floor)
+        assert agent.set_destination(np.array([15, 1, 0], dtype=np.float32))
+        agent.update(0.0)  # Consume the starting waypoint.
+        agent.update(0.25)
+        assert tuple(actor.transform.global_position) == pytest.approx((12, 1, 0))
+        assert tuple(actor.transform.local_position()) == pytest.approx((1, 1, 0))
+        agent.update(1.0)
+        assert tuple(actor.transform.global_position) == pytest.approx((15, 1, 0))
+    finally:
+        NavMeshRegistry.clear_instance(scene.uuid)
+        scene.destroy()
+
+
 def test_screen_raycast_rejects_camera_projection_failure() -> None:
     class FailingCamera:
         def try_screen_point_to_ray(self, screen_point, viewport):

@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING, Optional, List
 import numpy as np
 
 from termin.base import log, MouseButton, Action
+from termin.geombase import Vec3
 from termin.input import InputComponent
 from termin.input import MouseButtonEvent
 from termin.inspect import InspectField
@@ -197,9 +198,7 @@ class NavMeshAgentComponent(InputComponent):
         move_distance = min(self.speed * dt, distance)
         new_pos = current_pos + direction * move_distance
 
-        # Обновляем позицию entity (локальные координаты)
-        from termin.geombase._geom_native import Vec3
-        self.entity.transform.set_local_position(Vec3(new_pos[0], new_pos[1], new_pos[2]))
+        self.entity.transform.set_global_position(Vec3(*new_pos))
 
     def get_path_points(self) -> List[np.ndarray]:
         """Получить все точки текущего пути для отладочной визуализации."""
