@@ -1,15 +1,26 @@
 # termin-components-voxels
 
-`termin-components-voxels` contains scene/render components for voxel grids:
+Пакет `termin_voxel_components` связывает данные
+[termin-voxels](../../../termin-voxels/docs/index.md) со сценой.
 
-- `termin_voxel_components.component.VoxelGridComponent`
-- `termin_voxel_components.display_component.VoxelDisplayComponent`
-- `termin_voxel_components.visualization.VoxelVisualizer`
-- `termin_voxel_components.voxelizer_component.VoxelizerComponent`
+* [VoxelizerComponent](../python/termin_voxel_components/voxelizer_component.py)
+  строит сетку из геометрии владельца и по выбору его потомков.
+  [Координаты и режимы](https://mirmik.github.io/termin/geometry/voxelize/) определяют содержимое
+  результата, [действия инспектора](../python/termin_voxel_components/voxelizer_actions.py)
+  отвечают за запись `.voxels` и построение полигонов по зарегистрированной
+  сетке с нормалями.
+* [VoxelDisplayComponent](https://mirmik.github.io/termin/geometry/voxel-display/) рисует ресурс
+  `TcVoxelGrid`. Уровень и ось сечения передаются во фрагментную
+  программу. Меш меняется с версией сетки.
+* [VoxelGridComponent](../python/termin_voxel_components/component.py)
+  хранит временную сетку и поручает перестроение её геометрии
+  `VoxelVisualizer`. Вывод ограничен отсутствием фазы материала у этого
+  помощника.
 
-The package depends on `termin-voxels` for voxel data and algorithms, on
-`termin-navmesh` for its explicit navmesh build/debug integration, and on
-scene/render/material packages for runtime component behavior. Shared contour
-ribbon geometry is consumed through the public
-`termin.navmesh.ribbon_geometry` module; component code must not import
-private helpers from navmesh display components.
+Направление зависимости зафиксировано в
+[тесте импорта](../tests/test_navmesh_integration_boundary.py).
+Построитель полигонов и геометрия контуров `termin.navmesh.ribbon_geometry`
+приходят из `termin-navmesh`. Общие параметры выбора меша, вершины
+кубиков и создание меша с цветом вершины принадлежат `termin-voxels`.
+[Сквозные тесты](../tests/test_voxelizer_geometry.py) проверяют готовые
+файлы, системы отсчёта и регистрацию навигационной сетки.

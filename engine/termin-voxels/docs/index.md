@@ -1,31 +1,25 @@
 # termin-voxels
 
-`termin-voxels` owns the voxel grid runtime API, serialization,
-voxelization helpers, mesh conversion helpers, shader helper and
-`termin.voxels._voxels_native`.
+Библиотека `termin_voxels` хранит [сетки и чанки](https://mirmik.github.io/termin/geometry/grid/),
+выполняет пересечение треугольников с ячейками, заливку и разметку
+поверхности. Ей же принадлежит нативный реестр ресурсов.
+`termin.voxels._voxels_native` открывает эти интерфейсы в Python.
 
-Native package ownership:
-- `termin_voxels` - C registry for `TcVoxelGrid` runtime resources.
-- `termin.voxels._voxels_native` - Python bindings for voxelization helpers,
-  native voxel data types, and `TcVoxelGrid`.
+* В [ячейках и блоках](https://mirmik.github.io/termin/geometry/grid/) описаны индексация,
+  границы и стоимость хранения `VoxelGrid`.
+* [Вокселизация](https://mirmik.github.io/termin/geometry/voxelize/) сопоставляет методы сетки
+  с функциями Python и режимами инспектора. На [срезах куба](https://mirmik.github.io/termin/geometry/slice/)
+  видно отличие касания треугольника от границы залитого тела.
+* [Файлы и ссылки](https://mirmik.github.io/termin/geometry/voxel-file/) описывают `VoxelPersistence`,
+  `TcVoxelGrid` и срок жизни данных при повторной публикации. Имя
+  `VoxelGridHandle` оставлено как синоним `TcVoxelGrid`.
 
-`TcVoxelGrid` is the canonical runtime identity for voxel-grid resources
-(`uuid`, `name`, `source_path`, `version`) and owns the native `VoxelGrid`
-payload through the core registry. `VoxelGridHandle` is only a compatibility
-alias for `TcVoxelGrid`, matching the `TcMeshHandle = TcMesh` pattern.
+Пакет устанавливает `termin.voxels`. Операции над готовыми массивами
+вершин не зависят от редактора. Обход сущностей через `voxelize_scene`
+дополнительно использует [поставщика треугольников](../../termin-components/termin-components-mesh/python/termin/mesh/components/triangle_source.py)
+из `termin-components-mesh` в полном SDK.
 
-Scene/render components are shipped by `termin-components-voxels` under the
-separate `termin_voxel_components` package. `termin.voxels` keeps lazy
-top-level re-exports for the component classes, but the component package does
-not install modules inside the core `termin.voxels` namespace.
-
-Voxel-grid asset adapters live in `termin-default-assets` under
-`termin.default_assets.voxels`.
-
-Compatibility status:
-- Domain compatibility re-exports `termin.voxels.asset` and
-  `termin.voxels.asset_plugin` were removed. Use
-  `termin.default_assets.voxels.*` directly.
-- App compatibility modules `termin.assets.voxel_grid_asset` and
-  `termin.assets.voxel_grid_plugin` were removed. Use
-  `termin.default_assets.voxels.*` directly.
+Адаптер формата и загрузка по UUID находятся в
+[termin.default_assets.voxels](../../termin-default-assets/python/termin/default_assets/voxels/asset_plugin.py).
+Классы компонентов принадлежат [termin-components-voxels](../../termin-components/termin-components-voxels/docs/index.md).
+Имена этих классов в `termin.voxels` разрешаются отложенно.

@@ -1,0 +1,89 @@
+#termin-slice {
+  --solid: #57b2aa;
+  --surface: #ffba78;
+  --line: #faf8d1;
+  background: #102b33;
+  color: #f0fff9;
+  border-radius: .6rem;
+  padding: .8rem 1rem .75rem;
+  margin: 1.2em 0;
+  font-variant-numeric: tabular-nums;
+}
+#termin-slice .slice-control, #termin-slice .slice-key {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: .35rem .7rem;
+  flex-wrap: wrap;
+  font-size: .73rem;
+}
+#termin-slice .slice-key {
+  margin: .55rem 0;
+  justify-content: center;
+  font-size: .64rem;
+}
+#termin-slice .slice-key span::before {
+  content: "";
+  display: inline-block;
+  margin-right: .25rem;
+  height: .6rem;
+  width: .6rem;
+  vertical-align: -.055rem;
+  border-radius: .1rem;
+  background: var(--solid);
+}
+#termin-slice .slice-key span:nth-child(2)::before {background: var(--surface)}
+#termin-slice .slice-key span:nth-child(3)::before {
+  background: none;
+  border: .09rem dashed var(--line);
+}
+#termin-slice select {
+  max-width: 100%;
+  border: 1px solid #478088;
+  background: #204652;
+  padding: .22rem .35rem;
+  border-radius: .26rem;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+#termin-slice :focus-visible {outline: .12rem solid #ffce90; outline-offset: .11rem}
+#termin-slice .slice-pair {
+  margin: .65rem auto 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  justify-content: center;
+  gap: .65rem;
+  max-width: 25.25rem;
+  text-align: center;
+  font-size: .75rem;
+}
+#termin-slice svg {
+  display: block;
+  background: #0c202a;
+  margin: .25rem auto;
+  width: 100%;
+  aspect-ratio: 1;
+}
+#termin-slice .slice-grid {stroke: #2e5058; stroke-width: .03}
+#termin-slice .slice-solid {fill: var(--solid)}
+#termin-slice .slice-surface {fill: var(--surface)}
+#termin-slice .slice-model {
+  fill: none;
+  stroke: var(--line);
+  stroke-width: .085;
+  stroke-dasharray: .3 .12;
+}
+#termin-slice output {color: var(--line); font-weight: 600; font-size: .7rem}
+#slice-index {display: inline-block; width: 1.1rem; text-align: right}
+#slice-z {flex: 1; min-width: 6rem; height: 1.55rem; margin: 0; accent-color: #ffba78}
+@media (max-width: 31rem) {
+  #termin-slice {padding: .6rem}
+  #termin-slice .slice-pair {gap: .42rem; font-size: .65rem}
+  #termin-slice output, #termin-slice .slice-key {font-size: .59rem}
+  #termin-slice select {width: 100%}
+}
+@media print {
+  #termin-slice {print-color-adjust: exact; break-inside: avoid}
+  #termin-slice input {visibility: hidden}
+}
