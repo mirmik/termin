@@ -1,5 +1,6 @@
 #include <cstring>
 #include <cmath>
+#include <utility>
 #include <tc_inspect_cpp.hpp>
 #include <tcbase/tc_log.hpp>
 #include <termin/animation/animation_player.hpp>
@@ -47,24 +48,30 @@ namespace termin {
         auto descriptor = ComponentTypeDescriptorBuilder::native<AnimationPlayer>(
             "AnimationPlayer", "termin-components-animation", "Component");
         descriptor.category("Animation");
-        tc::stage_inspect_field(descriptor.inspect(),
-                                &AnimationPlayer::clips,
-                                "AnimationPlayer",
-                                "clips",
-                                "Animation Clips",
-                                "list[tc_animation_clip]");
-        tc::stage_inspect_field(descriptor.inspect(),
-                                &AnimationPlayer::node_targets,
-                                "AnimationPlayer",
-                                "node_targets",
-                                "Node Targets",
-                                "list[entity]");
-        tc::stage_inspect_field(descriptor.inspect(),
-                                &AnimationPlayer::_current_clip_name,
-                                "AnimationPlayer",
-                                "_current_clip_name",
-                                "Current Clip",
-                                "clip_selector");
+        auto& inspect = descriptor.inspect();
+        inspect.add_with_callbacks<AnimationPlayer, std::vector<animation::TcAnimationClip>>(
+            "AnimationPlayer",
+            "clips",
+            "Animation Clips",
+            "list[tc_animation_clip]",
+            [](AnimationPlayer* self) -> const auto& { return self->clips; },
+            [](AnimationPlayer* self, std::vector<animation::TcAnimationClip> value) {
+                self->set_clips(std::move(value));
+            });
+        inspect.add_with_callbacks<AnimationPlayer, std::vector<Entity>>(
+            "AnimationPlayer",
+            "node_targets",
+            "Node Targets",
+            "list[entity]",
+            [](AnimationPlayer* self) -> const auto& { return self->node_targets; },
+            [](AnimationPlayer* self, std::vector<Entity> value) { self->set_node_targets(std::move(value)); });
+        inspect.add_with_callbacks<AnimationPlayer, std::string>(
+            "AnimationPlayer",
+            "_current_clip_name",
+            "Current Clip",
+            "clip_selector",
+            [](AnimationPlayer* self) -> const auto& { return self->_current_clip_name; },
+            [](AnimationPlayer* self, const std::string& value) { self->set_current(value); });
         tc::stage_inspect_field(
             descriptor.inspect(), &AnimationPlayer::playing, "AnimationPlayer", "playing", "Playing", "bool");
         (void)descriptor.commit();
@@ -75,25 +82,41 @@ namespace termin {
 
         _rebuild_clips_map();
         _acquire_skeleton();
+    }
 
-        // Restore current clip from name
-        if (!_current_clip_name.empty()) {
-            auto it = _clips_map.find(_current_clip_name);
-            if (it != _clips_map.end()) {
-                _current_index = (int)it->second;
-                _mapped_clip_version = 0;
-            }
+    void AnimationPlayer::add_clip(const animation::TcAnimationClip& clip) {
+        clips.push_back(clip);
+        _index_clip(clips.size() - 1);
+    }
+
+    void AnimationPlayer::set_clips(std::vector<animation::TcAnimationClip> value) {
+        clips = std::move(value);
+        _rebuild_clips_map();
+    }
+
+    void AnimationPlayer::set_node_targets(std::vector<Entity> value) {
+        node_targets = std::move(value);
+        _mapped_clip_version = 0;
+    }
+
+    void AnimationPlayer::_index_clip(size_t index) {
+        const char* name = clips[index].name();
+        if (!name || !name[0])
+            return;
+        _clips_map[name] = index;
+        // A later clip of the same name wins, including after reordering.
+        if (_current_clip_name == name) {
+            _current_index = static_cast<int>(index);
+            _mapped_clip_version = 0;
         }
     }
 
     void AnimationPlayer::_rebuild_clips_map() {
         _clips_map.clear();
-        for (size_t i = 0; i < clips.size(); i++) {
-            const char* name = clips[i].name();
-            if (name && name[0] != '\0') {
-                _clips_map[name] = i;
-            }
-        }
+        _current_index = -1;
+        _mapped_clip_version = 0;
+        for (size_t i = 0; i < clips.size(); ++i)
+            _index_clip(i);
     }
 
     void AnimationPlayer::_acquire_skeleton() {

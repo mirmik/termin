@@ -23,10 +23,10 @@ namespace termin {
     // Can be controlled externally (playing=false) via update_bones_at_time().
     class TERMIN_COMPONENTS_ANIMATION_API AnimationPlayer : public CxxComponent {
     public:
-        // Clip handles for serialization
+        // Serialized storage. Use the setters below for edits after binding.
         std::vector<animation::TcAnimationClip> clips;
 
-        // Non-bone entity targets imported from animation node hierarchies.
+        // Indexed by source node, including bones and unbound slots.
         std::vector<Entity> node_targets;
 
         // Current clip name (for serialization, underscore prefix for compatibility)
@@ -89,6 +89,11 @@ namespace termin {
             return _clips_map;
         }
 
+        // Keep the name index and the resolved node mappings in sync.
+        void add_clip(const animation::TcAnimationClip& clip);
+        void set_clips(std::vector<animation::TcAnimationClip> value);
+        void set_node_targets(std::vector<Entity> value);
+
         // Set current clip by name
         void set_current(const std::string& name);
 
@@ -119,6 +124,7 @@ namespace termin {
     private:
         // Rebuild clips map from handles
         void _rebuild_clips_map();
+        void _index_clip(size_t index);
 
         // Find SkeletonController on entity
         void _acquire_skeleton();

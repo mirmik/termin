@@ -21,6 +21,7 @@ def test_scene_roundtrip_defers_rig_and_clip_until_used():
         from termin.base import clear_resource_loader, set_resource_loader
         from termin.bootstrap import bootstrap_player
         from termin.geombase import Mat44, Quat, Vec3
+        from termin.inspect import InspectRegistry
         from termin.scene import TcScene
         from termin.skeleton import TcSkeleton
         from termin.skeleton._skeleton_native import tc_skeleton_declare
@@ -69,7 +70,12 @@ def test_scene_roundtrip_defers_rig_and_clip_until_used():
             character = scene.find_entity_by_name("Character")
             player = character.get_component(AnimationPlayer)
             player.node_targets = [character]
-            player.set_current("Walk")
+            assert player.current.uuid == "lazy/walk"
+            inspect = InspectRegistry.instance()
+            inspect.set(player, "_current_clip_name", "")
+            assert player.current is None
+            inspect.set(player, "_current_clip_name", "Walk")
+            assert player.current.uuid == "lazy/walk"
             controller = scene.find_entity_by_name("Rig").get_component(SkeletonController)
             controller.bone_entities = [character]
             assert requested == []
@@ -316,3 +322,51 @@ def test_animation_mapping_does_not_commit_a_payload_replaced_by_log_callback(bu
     assert tuple(replacement_target.transform.global_position) == pytest.approx((0.0, 0.0, 0.0))
     player.update_bones_at_time(0.0)
     assert tuple(replacement_target.transform.global_position) == pytest.approx((7.0, 8.0, 9.0))
+
+
+def test_playlist_edits_keep_selection_by_name_and_accept_new_clips():
+    player = AnimationPlayer()
+    first = TcAnimationClip.create("First", str(uuid.uuid4()))
+    second = TcAnimationClip.create("Second", str(uuid.uuid4()))
+    player.add_clip(first)
+    player.play("First")
+    player.add_clip(second)
+    player.play("Second")
+    assert player.current.uuid == second.uuid
+    assert player.clips_map == {"First": 0, "Second": 1}
+
+    selected = player.current
+    player.time = 0.75
+    player.clips = [second, first]
+    assert player.clips_map == {"Second": 0, "First": 1}
+    assert player.current.uuid == second.uuid
+    assert player.time == 0.75
+    player.clips = [first]
+    assert player.current is None
+    assert player.clips_map == {"First": 0}
+    assert selected.uuid == second.uuid
+
+
+def test_replacing_node_targets_rebinds_an_already_sampled_track():
+    first = Entity(name="Panel")
+    second = Entity(name="Panel")
+    clip = TcAnimationClip.publish_tracks("Slide", str(uuid.uuid4()), 1.0, False, [
+        {
+            "target_node_index": 1,
+            "path": "translation",
+            "interpolation": "linear",
+            "components": 3,
+            "times": [0.0, 1.0],
+            "values": [0.0, 0.0, 0.0, 4.0, 0.0, 0.0],
+        },
+    ])
+    player = AnimationPlayer()
+    player.node_targets = [None, first]
+    player.clips = [clip]
+    player.set_current("Slide")
+    player.update_bones_at_time(0.25)
+    player.node_targets = [None, second]
+    player.update_bones_at_time(1.0)
+
+    assert first.transform.local_position().x == pytest.approx(1.0)
+    assert second.transform.local_position().x == pytest.approx(4.0)
