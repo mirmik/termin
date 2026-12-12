@@ -59,8 +59,8 @@
 | `task smoke:relocated` | — | Повторное подключение библиотек [после переноса](../embedding/move.md) |
 | `task smoke:avalonia-positioner` | Linux и Windows | Проверка [сцены с кареткой](../embedding/positioner.md) во внешнем приложении Avalonia |
 | `task smoke:wpf-scene` | Windows | Сборка [SceneApp](../embedding/wpf.md), вывод тридцати кадров в WPF через `D3DImage` |
-| `task smoke:present-order` | Linux | [Показ нумерованных кадров](../smoke-checks.md#present). Порядок проверяют по внешней записи экрана |
-| `task smoke:editor-idle` | Linux | Измерение загрузки CPU у бездействующего редактора, отклика на MCP и завершения процесса |
+| `task smoke:present-order` | Linux | [Показ нумерованных кадров](../diagnostics/order.md). Порядок проверяют по внешней записи экрана |
+| `task smoke:editor-idle` | Linux | Измерение [загрузки CPU у бездействующего редактора](../editor-idle-smoke.md), отклика на MCP и завершения процесса |
 
 ## Проверки исходного кода
 

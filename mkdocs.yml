@@ -181,6 +181,7 @@ nav:
       - Спрайт в пространстве сцены: render/world2d.md
       - Карта из отдельных плиток: render/tiles.md
   - Диагностика кадра:
+      - Пока редактор ждёт: editor-idle-smoke.md
       - Сколько длился кадр: diagnostics/cadence.md
       - Куда пропали 26 миллисекунд: diagnostics/photo.md
       - Дерево секций: diagnostics/sections.md
@@ -192,6 +193,7 @@ nav:
       - Что видит отладчик графа: diagnostics/graph.md
       - Два разных синих по 255: diagnostics/pixels.md
       - От текстуры до PNG: diagnostics/screenshot.md
+      - После 255 снова ноль: diagnostics/order.md
       - Удалённый граф и цена снимка: diagnostics/graph-remote.md
   - Самостоятельная графика:
       - Устройство, контекст и команды GPU: render/devices.md

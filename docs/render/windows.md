@@ -122,7 +122,7 @@ count = adapter.consume_pending_events(manager, handle, interceptor=intercept)
 У скрытого или свёрнутого окна SDL оно тоже ложно. В GUI готовность
 к рисованию `adapter.render_ready` учитывает ещё и потребность в обновлении.
 Если документ изменился у свёрнутого окна, потребность сохраняется
-до восстановления.
+до [восстановления окна](../editor-idle-smoke.md#restored).
 
 `window.present(color_tex)` принимает изображение с линейными значениями
 цвета, уже подготовленное для дисплея. Физическое кодирование для
@@ -135,7 +135,7 @@ count = adapter.consume_pending_events(manager, handle, interceptor=intercept)
 У окна есть два свойства режима показа. `requested_presentation_mode`
 помнит, что просило приложение. `presentation_mode` сообщает, что
 получилось у платформы. Оба режима и наблюдаемый порядок кадров можно
-сопоставить на [окне со счётчиком](../smoke-checks.md#present).
+сопоставить на [записи окна со счётчиком](../diagnostics/order.md).
 
 [Сеанс](https://github.com/mirmik/termin/blob/master/graphics/termin-window/src/backend_window.cpp) ·
 [Коллекция окон](https://github.com/mirmik/termin/blob/master/graphics/termin-window/src/window_manager.cpp) ·
