@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from termin.base import Action, MouseButton
+from termin.colliders import AttachedCollider
 from termin.collision import CollisionWorld
 from termin.input import InputComponent, MouseButtonEvent
 
@@ -32,10 +33,12 @@ class TeleportComponent(InputComponent):
 
         scene = event.viewport.scene
         hit = CollisionWorld.from_scene(scene).raycast_closest(ray)
-        if not hit.valid:
+        if not hit.hit():
             return
 
-        if hit.entity is self.entity:
+        collider = hit.collider
+        transform = self.entity.transform
+        if isinstance(collider, AttachedCollider) and collider.transform() == transform:
             return
 
-        self.entity.transform.set_global_position(hit.collider_point)
+        transform.set_global_position(hit.point)

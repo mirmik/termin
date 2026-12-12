@@ -2,58 +2,49 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
+
 from termin.base import Action, MouseButton
-from termin.colliders import teleport_component
+from termin.colliders import AttachedCollider, BoxCollider, teleport_component
 from termin.colliders.teleport_component import TeleportComponent
-from termin.geombase import Vec3
+from termin.collision import CollisionWorld
+from termin.geombase import Ray3, Vec3
+from termin.scene import GeneralTransform3
 
 
-class _FakeTransform:
-    def __init__(self) -> None:
-        self.global_position = None
-
-    def set_global_position(self, position: Vec3) -> None:
-        self.global_position = position
-
-
-def test_teleport_component_uses_collision_world_from_scene(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("origin_x", "expected"),
+    [
+        (4, (1, 0, 2)),  # Miss
+        (1, (1, 0, 2)),  # The nearest hit belongs to the moving entity
+        (0, (0, 0, 0.5)),  # Top of the floor
+    ],
+)
+def test_teleport_component_uses_collision_world_from_scene(monkeypatch, origin_x, expected) -> None:
     scene = object()
-    ray = object()
-    target_entity = SimpleNamespace(transform=_FakeTransform())
-    hit = SimpleNamespace(
-        valid=True,
-        entity=object(),
-        collider_point=Vec3(1.0, 2.0, 3.0),
-    )
+    owner = GeneralTransform3()
+    owner.set_global_position(Vec3(1, 0, 2))
+    world = CollisionWorld()
+    world.add(AttachedCollider(BoxCollider(Vec3(3, 3, 0.5)), GeneralTransform3()))
+    world.add(AttachedCollider(BoxCollider(Vec3(0.25, 0.25, 0.25)), owner))
     calls = []
 
-    class FakeCollisionWorld:
-        def raycast_closest(self, actual_ray):
-            calls.append(("raycast_closest", actual_ray))
-            return hit
-
     def from_scene(actual_scene):
-        calls.append(("from_scene", actual_scene))
-        return FakeCollisionWorld()
+        calls.append(actual_scene)
+        return world
 
-    monkeypatch.setattr(
-        teleport_component,
-        "CollisionWorld",
-        SimpleNamespace(from_scene=from_scene),
-    )
-
+    monkeypatch.setattr(teleport_component, "CollisionWorld", SimpleNamespace(from_scene=from_scene))
+    ray = Ray3(Vec3(origin_x, 0, 5), Vec3(0, 0, -1))
     event = SimpleNamespace(
         button=MouseButton.LEFT,
         action=Action.PRESS,
         x=42,
         y=77,
-        viewport=SimpleNamespace(
-            scene=scene,
-            screen_point_to_ray=lambda x, y: ray,
-        ),
+        viewport=SimpleNamespace(scene=scene, screen_point_to_ray=lambda x, y: ray),
     )
+    component = SimpleNamespace(entity=SimpleNamespace(transform=owner))
+    TeleportComponent.on_mouse_button(component, event)
 
-    TeleportComponent.on_mouse_button(SimpleNamespace(entity=target_entity), event)
-
-    assert calls == [("from_scene", scene), ("raycast_closest", ray)]
-    assert target_entity.transform.global_position == hit.collider_point
+    assert calls == [scene]
+    position = owner.global_position
+    assert (position.x, position.y, position.z) == expected
