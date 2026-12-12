@@ -6,6 +6,7 @@ import json
 import shutil
 from pathlib import Path
 
+from termin.project_build.common import iter_project_resource_files
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import project_relative_path, write_json
 
@@ -13,7 +14,6 @@ from termin.project_build.runtime_package.package_files import project_relative_
 # Keep this contract aligned with termin-image, which decodes package texture
 # bytes in both the Python and native runtime loaders.
 SUPPORTED_TEXTURE_SUFFIXES = {".jpeg", ".jpg", ".png", ".webp"}
-_IGNORED_PATH_PARTS = {".git", "__pycache__", "build", "dist"}
 _IMPORT_SETTING_NAMES = (
     "flip_x",
     "flip_y",
@@ -226,11 +226,8 @@ def index_project_texture_sources(
 
 
 def iter_project_asset_paths(project_root: Path):
-    for path in sorted(project_root.rglob("*")):
-        relative_path = path.relative_to(project_root)
-        if any(part in _IGNORED_PATH_PARTS for part in relative_path.parts):
-            continue
-        if path.is_file() and path.suffix.lower() != ".meta":
+    for path in sorted(iter_project_resource_files(project_root)):
+        if path.suffix.lower() != ".meta":
             yield path
 
 

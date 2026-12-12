@@ -7,6 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
+from termin.project_build.common import iter_project_resource_files
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 
 
@@ -63,10 +64,7 @@ def index_descriptor_sources(
     asset_type: str,
 ) -> dict[str, Path]:
     result: dict[str, Path] = {}
-    ignored = {".git", "__pycache__", "build", "dist"}
-    for source in sorted(project_root.rglob(pattern)):
-        if any(part in ignored for part in source.relative_to(project_root).parts):
-            continue
+    for source in sorted(iter_project_resource_files(project_root, pattern)):
         meta_path = Path(f"{source}.meta")
         if not meta_path.is_file():
             continue

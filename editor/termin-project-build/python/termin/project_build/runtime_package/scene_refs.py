@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from termin.project_build.common import iter_project_resource_files
 from termin.project_build.runtime_package.models import (
     RuntimePackageExportDiagnostic,
     RuntimeRefs,
@@ -187,13 +188,7 @@ def collect_project_material_refs(
 
 
 def iter_project_material_paths(project_root: Path):
-    ignored_parts = {".git", "__pycache__", "build", "dist"}
-    for path in project_root.rglob("*.material"):
-        rel = path.relative_to(project_root)
-        if any(part in ignored_parts for part in rel.parts):
-            continue
-        if path.is_file():
-            yield path
+    yield from iter_project_resource_files(project_root, "*.material")
 
 
 def looks_like_mesh_ref(value: dict[str, Any], field_name: str) -> bool:

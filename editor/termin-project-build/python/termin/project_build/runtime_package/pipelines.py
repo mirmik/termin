@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from termin.project_build.common import iter_project_resource_files
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import (
     append_project_file_diagnostic,
@@ -286,9 +287,4 @@ def _iter_pipeline_sources(project_root: Path):
 
 
 def iter_project_pipeline_paths(project_root: Path):
-    ignored_parts = {".git", "__pycache__", "build", "dist"}
-    for path in project_root.rglob("*.pipeline"):
-        rel = path.relative_to(project_root)
-        if any(part in ignored_parts for part in rel.parts):
-            continue
-        yield path
+    yield from iter_project_resource_files(project_root, "*.pipeline")

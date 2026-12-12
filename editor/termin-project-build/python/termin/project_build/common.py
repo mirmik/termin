@@ -2,22 +2,44 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import os
-import gc
+from collections.abc import Iterator
 from pathlib import Path
+
+
+def iter_project_resource_files(project_root: Path, pattern: str = "*") -> Iterator[Path]:
+    """Visit visible project files, pruning generated trees before import and export."""
+    from termin.project.ignored_paths import is_path_ignored, project_ignored_roots
+    from termin.project.settings import load_project_settings
+
+    ignored = project_ignored_roots(project_root, load_project_settings(project_root))
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for folder, directories, files in os.walk(project_root, onerror=fail):
+        directory = Path(folder)
+        # Exclude build scratch trees even when the project places its own
+        # products elsewhere. Keep the same filters for every asset kind.
+        directories[:] = sorted(
+            name for name in directories
+            if not name.startswith((".", "__"))
+            and name not in {"build", "dist"}
+            and not is_path_ignored(directory / name, ignored)
+        )
+        for name in sorted(files):
+            if name.startswith("."):
+                continue
+            path = directory / name
+            if path.match(pattern) and not is_path_ignored(path, ignored) and path.is_file():
+                yield path
 
 
 def find_project_or_standard_shader(project_root: Path, shader_name: str) -> Path:
     """Resolve project-deployed stdlib overrides before the SDK fallback."""
-    matches = sorted(
-        path
-        for path in project_root.rglob(f"{shader_name}.shader")
-        if not any(
-            part in {".git", "__pycache__", "build", "dist"}
-            for part in path.relative_to(project_root).parts
-        )
-    )
+    matches = sorted(iter_project_resource_files(project_root, f"{shader_name}.shader"))
     if matches:
         return matches[0]
 
@@ -75,21 +97,10 @@ def preload_project_resources(project_root: Path, log_prefix: str) -> None:
             for extension in processor.extensions
         }
         pending: list[tuple[int, str]] = []
-        for root, dirs, files in os.walk(project_root):
-            dirs[:] = [
-                directory
-                for directory in dirs
-                if not directory.startswith((".", "__"))
-                and directory not in {"build", "dist"}
-            ]
-            for filename in files:
-                if filename.startswith("."):
-                    continue
-                path = Path(root) / filename
-                extension = path.suffix.lower()
-                processor = by_extension.get(extension)
-                if processor is not None:
-                    pending.append((processor.priority, str(path)))
+        for path in iter_project_resource_files(project_root):
+            processor = by_extension.get(path.suffix.lower())
+            if processor is not None:
+                pending.append((processor.priority, str(path)))
 
         _register_standard_shaders_for_project_materials(
             resource_manager,

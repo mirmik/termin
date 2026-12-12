@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from termin.project_build.common import iter_project_resource_files
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import (
     append_project_file_diagnostic,
@@ -199,13 +200,9 @@ def find_mesh_source(
 
 
 def iter_project_mesh_paths(project_root: Path):
-    ignored_parts = {".git", "__pycache__", "build", "dist"}
     supported_suffixes = {".obj", ".stl"}
-    for path in project_root.rglob("*"):
-        rel = path.relative_to(project_root)
-        if any(part in ignored_parts for part in rel.parts):
-            continue
-        if path.is_file() and path.suffix.lower() in supported_suffixes:
+    for path in iter_project_resource_files(project_root):
+        if path.suffix.lower() in supported_suffixes:
             yield path
 
 

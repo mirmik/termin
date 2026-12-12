@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from termin.project_build.common import iter_project_resource_files
 from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
 from termin.project_build.runtime_package.package_files import project_relative_path
 
@@ -124,10 +125,7 @@ def _index_ui_sources(
     diagnostics: list[RuntimePackageExportDiagnostic],
 ) -> dict[str, Path]:
     result: dict[str, Path] = {}
-    ignored = {".git", "__pycache__", "build", "dist"}
-    for source in project_root.rglob("*.uiscript"):
-        if any(part in ignored for part in source.relative_to(project_root).parts):
-            continue
+    for source in iter_project_resource_files(project_root, "*.uiscript"):
         meta_path = Path(f"{source}.meta")
         if not meta_path.is_file():
             continue

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+from termin.project_build.common import find_project_or_standard_shader, iter_project_resource_files
 from termin.project_build.runtime_package.models import (
     RuntimePackageExportDiagnostic,
     ShaderSpec,
@@ -18,7 +19,6 @@ from termin.project_build.runtime_package.textures import (
     collect_material_texture_refs,
     index_project_texture_sources,
 )
-from termin.project_build.common import find_project_or_standard_shader
 
 
 def prepare_project_material_resources(
@@ -37,10 +37,7 @@ def prepare_project_material_resources(
     material_paths: dict[str, Path] = {}
     material_documents: dict[str, dict[str, Any]] = {}
     texture_uuids: set[str] = set()
-    for path in project_root.rglob("*.material"):
-        rel = path.relative_to(project_root)
-        if any(part in {".git", "__pycache__", "build", "dist"} for part in rel.parts):
-            continue
+    for path in iter_project_resource_files(project_root, "*.material"):
         try:
             document = json.loads(path.read_text(encoding="utf-8"))
         except Exception:
