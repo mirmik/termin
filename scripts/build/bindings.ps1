@@ -9,11 +9,9 @@ $ScriptDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvoc
 . (Join-Path $ScriptDir "scripts\Invoke-CMakeBuild.ps1")
 Normalize-WindowsBuildEnvironment
 
-$SdkPrefix = if ($env:SDK_PREFIX) { $env:SDK_PREFIX } else { Join-Path $ScriptDir "sdk" }
-$BuildDirEnv = if ($env:BUILD_DIR) { $env:BUILD_DIR } else { $null }
-
 $BuildType = "Release"
 $Clean = $false
+$DryRun = $false
 $NoParallel = $false
 $VulkanMode = "auto"
 $SdlMode = "on"
@@ -31,6 +29,7 @@ function Show-Help {
     Write-Host "Options:"
     Write-Host "  --debug, -d       Debug build"
     Write-Host "  --clean, -c       Clean build directory first"
+    Write-Host "  --dry-run         Show product paths without configuring, cleaning or installing"
     Write-Host "  --no-parallel     Disable parallel compilation (equivalent to -j1)"
     Write-Host "  --ccache          Use ccache if available (default; ignored by MSVC root graph)"
     Write-Host "  --no-ccache       Disable ccache compiler launcher"
@@ -45,12 +44,12 @@ function Show-Help {
     Write-Host "  --sdl             Enable SDL2 support (default)"
     Write-Host "  --no-opengl       Disable OpenGL backend; keep Vulkan render/editor targets"
     Write-Host "  --opengl          Enable desktop OpenGL targets (default)"
-    Write-Host "  --profile=NAME    SDK graph profile: full (default) or graphics"
+    Write-Host "  --profile=NAME    SDK graph profile: full (default), graphics, or core"
     Write-Host "  --help, -h        Show this help"
     Write-Host ""
     Write-Host "Environment:"
-    Write-Host "  SDK_PREFIX        Install prefix (default: .\sdk)"
-    Write-Host "  BUILD_DIR         CMake build directory (default: .\build\<BUILD_TYPE>)"
+    Write-Host "  SDK_PREFIX        Install prefix (default from sdk-profiles.json)"
+    Write-Host "  BUILD_DIR         CMake build directory (default from profile and build type)"
     Write-Host "  BUILD_JOBS        Parallel build jobs (default: logical processor count)"
     Write-Host "  TERMIN_CMAKE_GENERATOR or CMAKE_GENERATOR_NAME"
     Write-Host "                    CMake generator for a new build dir (default: CMake default)"
@@ -74,6 +73,7 @@ foreach ($arg in $args) {
         "--debug"       { $BuildType = "Debug" }
         "-d"            { $BuildType = "Debug" }
         "--clean"       { $Clean = $true }
+        "--dry-run"     { $DryRun = $true }
         "-c"            { $Clean = $true }
         "--no-parallel" { $NoParallel = $true }
         "--ccache"      { $CcacheMode = "on" }
@@ -104,8 +104,26 @@ if ($NoParallel) {
     $BuildJobs = 1
 }
 
-$DefaultBuildName = if ($Profile -eq "full") { $BuildType } else { "$BuildType-$Profile" }
-$BuildDir = if ($BuildDirEnv) { $BuildDirEnv } else { Join-Path (Join-Path $ScriptDir "build") $DefaultBuildName }
+$SdkPrefix = $env:SDK_PREFIX
+$BuildDir = $env:BUILD_DIR
+if (-not $SdkPrefix -or -not $BuildDir) {
+    $pathsPython = if ($env:PYTHON_BIN) { $env:PYTHON_BIN } elseif ($env:PYTHON_EXECUTABLE) {
+        $env:PYTHON_EXECUTABLE
+    } else { "python" }
+    $defaults = @(& $pathsPython -I (Join-Path $ScriptDir "scripts/build/stage-paths.py") $Profile $BuildType)
+    if ($LASTEXITCODE -ne 0 -or $defaults.Count -ne 2) {
+        throw "Cannot resolve SDK and build directories for profile $Profile"
+    }
+    if (-not $SdkPrefix) { $SdkPrefix = Join-Path $ScriptDir $defaults[0] }
+    if (-not $BuildDir) { $BuildDir = Join-Path (Join-Path $ScriptDir "build") $defaults[1] }
+}
+
+if ($DryRun) {
+    Write-Host "SDK profile: $Profile"
+    Write-Host "Build dir:   $BuildDir"
+    Write-Host "SDK prefix:  $SdkPrefix"
+    exit 0
+}
 
 switch ($VulkanMode) {
     "on" {
@@ -170,7 +188,7 @@ $DoctorProfile = switch ($Profile) {
     "graphics" { "sdk-bindings-graphics" }
     default { "sdk-bindings" }
 }
-& $pythonExec -m termin_build.sdk --repo-root $ScriptDir doctor --profile $DoctorProfile --vulkan $TerminEnableVulkan --sdl $TerminEnableSdl --init-submodules
+& $pythonExec -m termin_build.sdk --repo-root $ScriptDir doctor --profile $DoctorProfile --sdk-prefix $SdkPrefix --vulkan $TerminEnableVulkan --sdl $TerminEnableSdl --init-submodules
 if ($LASTEXITCODE -ne 0) { throw "SDK bindings preflight failed" }
 
 Write-Host ""

@@ -160,8 +160,7 @@ def _build_dir(
 ) -> Path:
     profile = profile or _active_sdk_profile(repo_root)
     env_build_dir = os.environ.get("BUILD_DIR")
-    suffix = f"-{profile.build_directory_suffix}" if profile.build_directory_suffix else ""
-    default_name = f"{build_type}{suffix}"
+    default_name = profile.build_directory_name(build_type)
     return Path(env_build_dir) if env_build_dir else repo_root / "build" / default_name
 
 
@@ -191,6 +190,9 @@ def _run_sdk_build_impl(
     build_env["SDK_PREFIX"] = str(sdk_prefix)
     build_env["BUILD_DIR"] = str(build_dir)
     if dry_run:
+        print(f"SDK profile: {profile.name}")
+        print(f"Build dir:   {build_dir}")
+        print(f"SDK prefix:  {sdk_prefix}")
         print("+ ensure pinned free-threaded Python toolchain")
         build_python = Path(_python_executable())
     else:

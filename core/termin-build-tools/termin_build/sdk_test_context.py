@@ -103,7 +103,7 @@ def resolve_test_sdk_context(
         if identity != selected:
             raise TestSdkContextError(f"installed SDK profile {identity!r} conflicts with selected profile {selected!r}")
     suffix = f"-{recipe.build_directory_suffix}" if recipe.build_directory_suffix else ""
-    resolved_build = (build_dir or repo_root / "build" / f"{build_type}{suffix}").resolve()
+    resolved_build = (build_dir or repo_root / "build" / recipe.build_directory_name(build_type)).resolve()
     resolved_environment = (environment_root or repo_root / "build" / "python-envs" / f"test{suffix}").resolve()
     return {
         "profile": selected,

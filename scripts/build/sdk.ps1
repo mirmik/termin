@@ -45,7 +45,7 @@ if ($oldPythonPath) {
 if ($LASTEXITCODE -ne 0) {
     exit $LASTEXITCODE
 }
-if ($dryRun) {
+if ($dryRun -or $orchestratorArgs -contains "--help" -or $orchestratorArgs -contains "-h") {
     exit 0
 }
 

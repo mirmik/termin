@@ -6,12 +6,11 @@
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SDK_PREFIX="${SDK_PREFIX:-$SCRIPT_DIR/sdk}"
-BUILD_DIR="${BUILD_DIR:-}"
 INSTALL_STAGING_DIR="${TERMIN_SDK_INSTALL_STAGING_DIR:-}"
 
 BUILD_TYPE="Release"
 CLEAN=0
+DRY_RUN=0
 NO_PARALLEL=0
 VULKAN_MODE="on"
 SDL_MODE="on"
@@ -28,6 +27,7 @@ for arg in "$@"; do
         --profile=*)   SDK_PROFILE="${arg#--profile=}" ;;
         --debug|-d)    BUILD_TYPE="Debug" ;;
         --clean|-c)    CLEAN=1 ;;
+        --dry-run)     DRY_RUN=1 ;;
         --no-parallel) NO_PARALLEL=1 ;;
         --ccache)      CCACHE_MODE="on" ;;
         --no-ccache)   CCACHE_MODE="off" ;;
@@ -48,6 +48,7 @@ for arg in "$@"; do
             echo "Options:"
             echo "  --debug, -d       Debug build"
             echo "  --clean, -c       Clean build directory first"
+            echo "  --dry-run         Show product paths without configuring, cleaning or installing"
             echo "  --no-parallel     Disable parallel compilation (equivalent to -j1)"
             echo "  --ccache          Use ccache if available (default)"
             echo "  --no-ccache       Disable ccache compiler launcher"
@@ -66,8 +67,8 @@ for arg in "$@"; do
             echo "  --help, -h        Show this help"
             echo ""
             echo "Environment:"
-            echo "  SDK_PREFIX        Install prefix (default: ./sdk)"
-            echo "  BUILD_DIR         CMake build directory (default: ./build/<BUILD_TYPE>)"
+            echo "  SDK_PREFIX        Install prefix (default from sdk-profiles.json)"
+            echo "  BUILD_DIR         CMake build directory (default from profile and build type)"
             echo "  BUILD_JOBS        Parallel build jobs (default: nproc)"
             echo "  TERMIN_CMAKE_GENERATOR or CMAKE_GENERATOR_NAME"
             echo "                    CMake generator for a new build dir (default: CMake default)"
@@ -90,12 +91,23 @@ if [[ $NO_PARALLEL -eq 1 ]]; then
     BUILD_JOBS=1
 fi
 
-if [[ -z "$BUILD_DIR" ]]; then
-    if [[ "$SDK_PROFILE" == "full" ]]; then
-        BUILD_DIR="$SCRIPT_DIR/build/$BUILD_TYPE"
-    else
-        BUILD_DIR="$SCRIPT_DIR/build/$BUILD_TYPE-$SDK_PROFILE"
+if [[ -z "${SDK_PREFIX:-}" || -z "${BUILD_DIR:-}" ]]; then
+    paths_python="${PYTHON_BIN:-${PYTHON_EXECUTABLE:-python3}}"
+    defaults="$("$paths_python" -I "$SCRIPT_DIR/scripts/build/stage-paths.py" "$SDK_PROFILE" "$BUILD_TYPE")"
+    mapfile -t dirs <<< "$defaults"
+    if [[ ${#dirs[@]} != 2 ]]; then
+        echo "ERROR: expected SDK and build directories from $SDK_PROFILE" >&2
+        exit 1
     fi
+    SDK_PREFIX="${SDK_PREFIX:-$SCRIPT_DIR/${dirs[0]}}"
+    BUILD_DIR="${BUILD_DIR:-$SCRIPT_DIR/build/${dirs[1]}}"
+fi
+
+if [[ $DRY_RUN -eq 1 ]]; then
+    echo "SDK profile: $SDK_PROFILE"
+    echo "Build dir:   $BUILD_DIR"
+    echo "SDK prefix:  $SDK_PREFIX"
+    exit 0
 fi
 
 case "$VULKAN_MODE" in
@@ -195,6 +207,7 @@ fi
 PYTHONPATH="$SCRIPT_DIR/core/termin-build-tools${PYTHONPATH:+:$PYTHONPATH}" \
     "$PY_EXEC" -m termin_build.sdk --repo-root "$SCRIPT_DIR" doctor \
     --profile "$DOCTOR_PROFILE" \
+    --sdk-prefix "$SDK_PREFIX" \
     --vulkan "$TERMIN_ENABLE_VULKAN" \
     --init-submodules
 

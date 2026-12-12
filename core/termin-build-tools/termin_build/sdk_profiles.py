@@ -41,6 +41,10 @@ class SdkProfile:
     native_import_roots: tuple[str, ...]
     forbidden_artifacts_from_product: bool
 
+    def build_directory_name(self, build_type: str) -> str:
+        suffix = f"-{self.build_directory_suffix}" if self.build_directory_suffix else ""
+        return f"{build_type}{suffix}"
+
 
 @dataclass(frozen=True)
 class SdkProfileSet:
