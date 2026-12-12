@@ -1,5 +1,7 @@
 # Native scene UI component
 
+[Экранный слой](../../../../docs/interface/screen.md) · [Масштаб и раскладка](../../../../docs/interface/density.md) · [Панель в мире](../../../../docs/interface/world-panel.md)
+
 `termin-components-ui` owns the native `UIComponent` runtime type. The
 component contains only scene-facing CPU state:
 

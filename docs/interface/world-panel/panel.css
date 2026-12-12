@@ -1,0 +1,87 @@
+#termin-plane {
+  font-size: .73rem;
+  font-variant-numeric: tabular-nums;
+  margin: 1rem 0;
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: .55rem;
+}
+#termin-plane .projection {
+  position: relative;
+  background: #193744;
+  border-radius: .5rem;
+}
+#termin-plane.ready .projection {
+  background-image:
+    linear-gradient(#84b5c016 1px, transparent 1px),
+    linear-gradient(90deg, #84b5c016 1px, transparent 1px);
+  background-size: 4% 6%;
+  padding: 6.666667% 10%;
+  border-radius: .5rem .5rem 0 0;
+  cursor: crosshair;
+  touch-action: none;
+  user-select: none;
+}
+#termin-plane .projection p { margin: 0; }
+#termin-plane .projection img {
+  display: block;
+  width: 100%;
+  outline: 1px solid #6cabb4;
+}
+#termin-plane .pointer {
+  --ink: #67fff7;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 22px;
+  height: 22px;
+  border: 2px solid var(--ink);
+  box-shadow: 0 0 0 1px #112332, inset 0 0 0 1px #112332;
+  border-radius: 50%;
+  pointer-events: none;
+}
+#termin-plane.outside .pointer { --ink: #ffba68; }
+#termin-plane .pointer::after {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  background: var(--ink);
+  box-shadow: 0 0 0 1px #112332;
+  border-radius: 50%;
+}
+#termin-plane form { padding: .6rem; }
+#termin-plane .places, #termin-plane .coordinates, #termin-plane .readings {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .35rem .7rem;
+  align-items: center;
+  justify-content: space-between;
+}
+#termin-plane label { flex: 1 1 6rem; }
+#termin-plane label output { float: right; }
+#termin-plane input { display: block; width: 100%; margin: .25rem 0; }
+#termin-plane .readings {
+  padding: .45rem .55rem;
+  margin: .25rem 0 .55rem;
+  border-radius: .3rem;
+  background: #102d36;
+  color: #e1edee;
+}
+#termin-plane #panel-inside { color: #67fff7; }
+#termin-plane.outside #panel-inside { color: #ffba68; }
+#termin-plane .places { gap: .28rem; }
+#termin-plane button {
+  flex: 1 0 auto;
+  font: inherit;
+  color: inherit;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .26rem;
+  padding: .28rem .4rem;
+  cursor: pointer;
+}
+#termin-plane button:hover, #termin-plane :focus-visible {
+  outline: 2px solid var(--md-accent-fg-color);
+  outline-offset: 2px;
+}
+@media print {
+  #termin-plane form, #termin-plane .pointer { display: none; }
+  #termin-plane.ready .projection { padding: 0; }
+}

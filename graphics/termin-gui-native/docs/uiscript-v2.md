@@ -33,11 +33,16 @@ The initial cross-platform baseline contains:
 - `termin.gui.Label`;
 - `termin.gui.Button`;
 - `termin.gui.Checkbox`;
+- `termin.gui.TextInput`;
+- `termin.gui.TextArea`;
 - `termin.gui.WrapLayout`;
 - `termin.gui.IconButton`.
 
 `Button` accepts a UTF-8 `text` caption. Its `clicked()` signal is emitted on
 activation by pointer or keyboard.
+
+`TextInput` and `TextArea` accept `text` and `placeholder`. Named lookup in
+Python returns the corresponding typed text widget.
 
 `Checkbox` accepts a boolean `checked` property. The value initializes the
 native checked state and can subsequently be changed through ordinary pointer

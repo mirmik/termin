@@ -46,7 +46,7 @@ UiScript uses one common `layout` mapping:
 ```yaml
 layout:
   width: 50%
-  height: fill
+  height: auto
   min_width: 120
   max_width: 480
   margin: [8, 12, 8, 12]

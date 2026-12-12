@@ -128,8 +128,9 @@ Changing metrics or root policy:
 - clears the previously cached layout rect.
 
 Publishing an identical value is idempotent and does not advance the revision.
-The painter/input integration is responsible for cancelling pointer state when
-a changed physical/logical transform makes capture stale.
+Replacing existing metrics cancels the document pointer interaction. Input
+adapters also need to release their own contact identities after a revision
+change. See [`UIComponent`](../../../engine/termin-components/termin-components-ui/src/ui_component.cpp).
 
 One live document instance has one metrics configuration at a time. A UI asset
 shown simultaneously in presentations with different metrics must be

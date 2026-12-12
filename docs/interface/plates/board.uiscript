@@ -1,0 +1,47 @@
+uiscript: 2
+root:
+  type: termin.gui.OverlayLayout
+  name: board
+  safe_area: respect
+  children:
+    - type: termin.gui.Panel
+      anchor: bottom-left
+      offset: [16, -16]
+      layout: {width: 424, height: 72}
+      background_color: [0.05, 0.14, 0.18, 0.96]
+      variants:
+        - when: {width_class: compact}
+          set: {layout: {width: 192, height: 108}}
+    - type: termin.gui.BoxLayout
+      name: route
+      anchor: bottom-left
+      offset: [16, -16]
+      layout: {width: 424, height: 72}
+      padding: [16, 10, 16, 10]
+      spacing: 12
+      orientation: horizontal
+      align_items: center
+      variants:
+        - when: {width_class: compact}
+          set: {orientation: vertical, spacing: 4, padding: 8,
+                layout: {width: 192, height: 108}}
+      children:
+        - type: termin.gui.Label
+          name: station
+          text: Перегон 04
+          color: [0.57, 0.77, 0.79, 1]
+          font_size: 17
+        - type: termin.gui.Label
+          name: state
+          text: Путь свободен
+          color: [0.45, 0.94, 0.80, 1]
+          font_size: 21
+        - type: termin.gui.IconButton
+          name: stop
+          icon: СТОП
+          size: 44
+          layout: {min_width: 80}
+          font_size: 15
+          icon_color: [0.08, 0.13, 0.16, 1]
+          background_color: [1, 0.75, 0.37, 1]
+          border_radius: 4

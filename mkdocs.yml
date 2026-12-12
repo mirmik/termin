@@ -111,6 +111,12 @@ nav:
   - Ввод и интерфейс:
       - В какую область приходит ввод: interface/routing.md
       - Обработчики в сцене: interface/handlers.md
+      - Документ, виджеты и фокус: interface/document.md
+      - UiScript и экземпляр интерфейса: interface/uiscript.md
+      - Как виджеты делят место: interface/layout.md
+      - Два экрана одного размера: interface/density.md
+      - Экранный слой в сцене: interface/screen.md
+      - Кнопка в трёхмерном мире: interface/world-panel.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md
