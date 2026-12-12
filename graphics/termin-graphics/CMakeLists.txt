@@ -157,14 +157,12 @@ set(TGFX2_SOURCES
     src/tgfx2/font_atlas.cpp
     src/tgfx2/immediate_renderer.cpp
     src/tgfx2/line_renderer_common.cpp
-    src/tgfx2/line_mesh_builder.cpp
     src/tgfx2/output_transform.cpp
     src/tgfx2/opengl/gl_features.cpp
     src/tgfx2/opengl/gl_coordinates.cpp
     src/tgfx2/path2d.cpp
     src/tgfx2/point_cloud_renderer.cpp
     src/tgfx2/screen_space_line_renderer.cpp
-    src/tgfx2/standalone_shader_runtime.cpp
     src/tgfx2/world_space_line_renderer.cpp
     src/tgfx2/world_tube_line_renderer.cpp
     src/tgfx2/text2d_renderer.cpp
@@ -184,43 +182,12 @@ set(TGFX2_SOURCES
     src/tgfx2/vertex_layout.cpp
 )
 
-if(EMSCRIPTEN)
-    # The browser render profile needs the same backend-neutral scene/render
-    # bridge and retained 2D command executor as native hosts. Subprocess-based
-    # shader compilation and desktop-only renderer helpers stay outside this
-    # closure; Canvas2D consumes packaged WebGPU shader artifacts.
-    set(TGFX2_SOURCES
-        src/tgfx2/builtin_shader_sources.cpp
-        src/tgfx2/canvas2d_renderer.cpp
-        src/tgfx2/composition2d.cpp
-        src/tgfx2/device_factory.cpp
-        src/tgfx2/draw_list2d.cpp
-        src/tgfx2/engine_shader_catalog.cpp
-        src/tgfx2/font_atlas.cpp
-        src/tgfx2/immediate_renderer.cpp
-        src/tgfx2/line_renderer_common.cpp
-        src/tgfx2/output_transform.cpp
-        src/tgfx2/opengl/gl_features.cpp
-        src/tgfx2/opengl/gl_coordinates.cpp
-        src/tgfx2/path2d.cpp
-        src/tgfx2/point_cloud_renderer.cpp
-        src/tgfx2/screen_space_line_renderer.cpp
-        src/tgfx2/text2d_renderer.cpp
-        src/tgfx2/world_space_line_renderer.cpp
-        src/tgfx2/world_tube_line_renderer.cpp
-        src/tgfx2/webgpu/webgpu_binding_layout.cpp
-        src/tgfx2/pixel_format_utils.cpp
-        src/tgfx2/pipeline_cache.cpp
-        src/tgfx2/render_context.cpp
-        src/tgfx2/shader_artifact_resolver.cpp
-        src/tgfx2/graphics_host.cpp
-        src/tgfx2_interop.cpp
-        src/tgfx2/tc_mesh_bridge.cpp
-        src/tgfx2/tc_sampler_bridge.cpp
-        src/tgfx2/tc_shader_bridge.cpp
-        src/tgfx2/tc_texture_upload.cpp
-        src/tgfx2/texture_pool.cpp
-        src/tgfx2/vertex_layout.cpp
+# The scene, annotation and Canvas2D passes use the same renderers on the
+# web and on native hosts. Keep the platform exceptions in one place.
+if(NOT EMSCRIPTEN)
+    list(APPEND TGFX2_SOURCES
+        src/tgfx2/line_mesh_builder.cpp
+        src/tgfx2/standalone_shader_runtime.cpp
     )
 endif()
 
