@@ -1,5 +1,6 @@
 // tc_scene.cpp - TcSceneRef core implementation (no render dependencies)
 #include "core/tc_scene_extension.h"
+#include "entity/component_serialization.hpp"
 #include <cmath>
 #include <functional>
 #include <stdexcept>
@@ -369,30 +370,7 @@ namespace termin {
         nos::trent data = tc::tc_value_to_trent(base_val);
         tc_value_free(&base_val);
 
-        // Serialize components
-        nos::trent components;
-        components.init(nos::trent::type::list);
-        size_t comp_count = e.component_count();
-        for (size_t i = 0; i < comp_count; i++) {
-            tc_component* tc = e.component_at(i);
-            if (!tc)
-                continue;
-
-            const char* type_name = tc_component_type_name(tc);
-            if (!type_name)
-                continue;
-
-            nos::trent comp_data;
-            comp_data["source_id"] = tc_component_ensure_source_id(tc);
-            comp_data["type"] = type_name;
-            if (tc->kind == TC_CXX_COMPONENT || tc->body) {
-                tc_value v = serialize_component_data(tc);
-                comp_data["data"] = tc::tc_value_to_trent(v);
-                tc_value_free(&v);
-            }
-            components.push_back(std::move(comp_data));
-        }
-        data["components"] = std::move(components);
+        data["components"] = serialize_entity_components(e);
 
         // Serialize children
         std::vector<Entity> child_list = e.children();

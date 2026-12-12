@@ -1,3 +1,4 @@
+#include "component_serialization.hpp"
 #include "core/tc_scene.h"
 #include "inspect/tc_inspect.h"
 #include "inspect/tc_inspect_context.h"
@@ -199,38 +200,7 @@ namespace termin {
 
             nos::trent data = serialize_entity_base(entity, uuid, name);
 
-            nos::trent components;
-            components.init(nos::trent::type::list);
-            const size_t comp_count = entity.component_count();
-            for (size_t i = 0; i < comp_count; ++i) {
-                tc_component* tc = entity.component_at(i);
-                if (tc == nullptr) {
-                    continue;
-                }
-
-                const char* type_name = tc_component_type_name(tc);
-                if (type_name == nullptr || type_name[0] == '\0') {
-                    continue;
-                }
-
-                if (tc->kind != TC_CXX_COMPONENT && tc->body == nullptr) {
-                    continue;
-                }
-
-                nos::trent comp_data;
-                comp_data["source_id"] = tc_component_ensure_source_id(tc);
-                comp_data["type"] = type_name;
-                if (!tc_inspect_has_type(type_name)) {
-                    tc::Log::warn(
-                        "[Entity] Component '%s' has no inspect registration; serialized component data will be empty",
-                        type_name);
-                }
-                tc_value value = serialize_component_data(tc);
-                comp_data["data"] = tc::tc_value_to_trent(value);
-                tc_value_free(&value);
-                components.push_back(std::move(comp_data));
-            }
-            data["components"] = std::move(components);
+            data["components"] = serialize_entity_components(entity);
 
             nos::trent children;
             children.init(nos::trent::type::list);

@@ -1,4 +1,5 @@
 // tc_component_ref_bindings.cpp - TcComponentRef class binding
+#include "../entity/component_serialization.hpp"
 #include <termin/bindings/entity_helpers.hpp>
 #include <termin/bindings/tc_component_ref_bindings.hpp>
 
@@ -12,7 +13,6 @@
 #include "inspect/tc_inspect_context.h"
 #include "inspect/tc_inspect_python.hpp"
 #include "inspect/tc_kind_python.hpp"
-#include <cstring>
 #include <stdexcept>
 #include <tcbase/tc_log.hpp>
 #include <termin/entity/component.hpp>
@@ -119,29 +119,6 @@ namespace termin {
             if (!_c)
                 return nb::none();
 
-            // Special case for UnknownComponent
-            const char* tname = type_name();
-            if (tname && strcmp(tname, "UnknownComponent") == 0 && _c->kind == TC_CXX_COMPONENT) {
-                CxxComponent* cxx = CxxComponent::from_tc(_c);
-                if (cxx) {
-                    tc_value orig_type = tc_inspect_get(cxx, "UnknownComponent", "original_type");
-                    tc_value orig_data = tc_inspect_get(cxx, "UnknownComponent", "original_data");
-
-                    nb::dict result;
-                    result["source_id"] = source_id();
-                    if (orig_type.type == TC_VALUE_STRING && orig_type.data.s && orig_type.data.s[0]) {
-                        result["type"] = orig_type.data.s;
-                    } else {
-                        result["type"] = "UnknownComponent";
-                    }
-                    result["data"] = tc_value_to_py(&orig_data);
-
-                    tc_value_free(&orig_type);
-                    tc_value_free(&orig_data);
-                    return result;
-                }
-            }
-
             // For Python components, check if they have a custom serialize method
             if (_c->native_language == TC_LANGUAGE_PYTHON && _c->body) {
                 nb::object py_obj = nb::borrow<nb::object>(reinterpret_cast<PyObject*>(_c->body));
@@ -153,11 +130,8 @@ namespace termin {
                 }
             }
 
-            nb::dict result;
-            result["source_id"] = source_id();
-            result["type"] = type_name();
-            result["data"] = serialize_data();
-            return result;
+            const auto record = serialize_component_record(_c);
+            return tc_value_to_py(record.raw());
         }
 
         // Deserialize data into component with explicit scene context
