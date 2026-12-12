@@ -159,6 +159,10 @@ uint16_t tc_audio_engine_channels(void) {
     return g_audio_engine_initialized ? (uint16_t)ma_engine_get_channels(&g_audio_engine) : 0;
 }
 
+uint64_t tc_audio_engine_time_in_pcm_frames(void) {
+    return g_audio_engine_initialized ? ma_engine_get_time_in_pcm_frames(&g_audio_engine) : 0;
+}
+
 bool tc_audio_engine_render(float* output, uint64_t frame_count) {
     if (!g_audio_engine_initialized || !output || frame_count == 0) {
         tc_log_error("tc_audio_engine_render: engine, output, and frame count are required");
@@ -168,14 +172,24 @@ bool tc_audio_engine_render(float* output, uint64_t frame_count) {
         tc_log_error("tc_audio_engine_render: offline rendering requires a no-device engine");
         return false;
     }
+    const ma_uint64 start = ma_engine_get_time_in_pcm_frames(&g_audio_engine);
     ma_uint64 frames_read = 0;
     ma_result result = ma_engine_read_pcm_frames(&g_audio_engine, output, frame_count, &frames_read);
-    if (result != MA_SUCCESS || frames_read != frame_count) {
+    if (result != MA_SUCCESS) {
         tc_log_error("tc_audio_engine_render: requested %llu frames, got %llu: %s",
                      (unsigned long long)frame_count,
                      (unsigned long long)frames_read,
                      ma_result_description(result));
         return false;
+    }
+    // miniaudio zero-fills the unread tail, but its endpoint clock only
+    // advances for frames supplied by the graph. Include the silence once.
+    if (frames_read < frame_count) {
+        result = ma_engine_set_time_in_pcm_frames(&g_audio_engine, start + frame_count);
+        if (result != MA_SUCCESS) {
+            tc_log_error("tc_audio_engine_render: cannot advance mixer clock: %s", ma_result_description(result));
+            return false;
+        }
     }
     return true;
 }

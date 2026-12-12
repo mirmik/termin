@@ -27,6 +27,11 @@ TERMIN_AUDIO_API bool tc_audio_engine_is_initialized(void);
 TERMIN_AUDIO_API bool tc_audio_engine_has_device(void);
 TERMIN_AUDIO_API uint32_t tc_audio_engine_sample_rate(void);
 TERMIN_AUDIO_API uint16_t tc_audio_engine_channels(void);
+// Mixer clock in PCM frames, or zero when the engine is not initialized.
+TERMIN_AUDIO_API uint64_t tc_audio_engine_time_in_pcm_frames(void);
+// No-device engines only. On success writes frame_count interleaved float
+// frames and advances the clock by that count, including silence when no voice
+// supplies samples. Invalid requests and backend errors are logged and return false.
 TERMIN_AUDIO_API bool tc_audio_engine_render(float* output, uint64_t frame_count);
 TERMIN_AUDIO_API void tc_audio_engine_set_master_volume(float volume);
 TERMIN_AUDIO_API float tc_audio_engine_get_master_volume(void);
