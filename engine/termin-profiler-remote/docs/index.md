@@ -1,5 +1,9 @@
 # termin-profiler-remote
 
+[Профиль другого процесса](../../../docs/diagnostics/remote.md) ·
+[Мост ADB](../../../docs/diagnostics/quest.md) ·
+[Экспорт отчёта](../../../docs/diagnostics/report.md)
+
 `termin-profiler-remote` is the optional native remote-profiler protocol and
 target transport layer above `termin-base`.
 
@@ -60,28 +64,33 @@ can switch back to the still-live local source with **Use local**.
 
 ## Reciprocal desktop smoke
 
-Test builds provide a standalone target and client that exercise the complete
-handshake, capture controls, cadence frames and detailed section frames:
+The [standalone CMake example](../../../docs/diagnostics/remote/CMakeLists.txt)
+builds the paired test programs against an installed SDK. With a single-config
+CMake generator, run from the root of this checkout after `task build`.
 
 ```bash
-build/Release/bin/termin_profiler_remote_smoke_target 46123 smoke-token
-build/Release/bin/termin_profiler_remote_smoke_client 46123 smoke-token
+cmake -S docs/diagnostics/remote -B build/profiler-pair \
+    -DCMAKE_PREFIX_PATH="$PWD/sdk" -DTERMIN_SOURCE="$PWD"
+cmake --build build/profiler-pair
 ```
 
-Start the target first. The client starts and pauses a cadence capture, then
-repeats the sequence with section profiling enabled. Both programs exit with a
-non-zero status on timeout or protocol failure.
-
-The target deliberately listens only on loopback. To test two desktop machines,
-run the target on the machine being profiled and create a local SSH forward on
-the machine running the client:
+Use the same fresh, disposable test token in two terminals. The test tools
+take the token as a command-line argument, so keep it separate from other
+sessions. Start the target first and wait for `READY`.
 
 ```bash
-ssh -N -L 46124:127.0.0.1:46123 user@target-machine
-build/Release-tests/bin/termin_profiler_remote_smoke_client 46124 smoke-token
+build/profiler-pair/termin_profiler_remote_smoke_target 46123 "${TEST_TOKEN:?}"
 ```
 
-This smoke verifies the transport independently of an editor integration.
+In the second terminal, start the client before the 30 second timeout.
+
+```bash
+build/profiler-pair/termin_profiler_remote_smoke_client 46123 "${TEST_TOKEN:?}"
+```
+
+The client starts and pauses a cadence capture, then repeats the sequence
+with section profiling enabled. The target prints `COMPLETE` after the client
+disconnects. A timeout or protocol failure produces a non-zero exit status.
 
 ## Desktop editor and player target
 

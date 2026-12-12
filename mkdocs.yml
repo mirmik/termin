@@ -172,6 +172,9 @@ nav:
       - Дерево секций: diagnostics/sections.md
       - Кому принадлежит запись: diagnostics/capture.md
       - Сводка и история в редакторе: diagnostics/panels.md
+      - Профиль другого процесса: diagnostics/remote.md
+      - Запись с Quest: diagnostics/quest.md
+      - Семь кадров и одна длинная пауза: diagnostics/report.md
   - Самостоятельная графика:
       - Устройство, контекст и команды GPU: render/devices.md
       - Кадр из одного пикселя: render/one-pixel.md

@@ -1,5 +1,9 @@
 # Termin Profiler
 
+[Remote sessions](../../docs/diagnostics/remote.md) ·
+[Quest captures](../../docs/diagnostics/quest.md) ·
+[Annotated JSON example](../../docs/diagnostics/report.md)
+
 `termin_profiler` is the standalone native GUI for Termin's authenticated
 remote frame profiler. It does not start the editor and does not require a
 project to be open.
@@ -52,7 +56,7 @@ termin_profiler_cli devices --json
 
 termin_profiler_cli capture quest \
   --package org.termin.openxr \
-  --serial 1WMHH832EW1061 \
+  --serial "${SERIAL:?}" \
   --frames 300 \
   --warmup-frames 30 \
   --sections \
@@ -67,8 +71,9 @@ it without scraping human-oriented logs. Authentication tokens are generated
 per launch and are neither exported nor logged.
 
 The GUI and CLI resolve ADB consistently: explicit `--adb` (CLI), then `ADB`,
-then `Build/adb` in the shared Termin settings, then
-`<Build/androidHome>/platform-tools/adb`, and finally `adb` from `PATH`.
+then `Build/adb` in shared Termin settings. The bridge next checks
+`platform-tools` under `ANDROID_HOME` (or `ANDROID_SDK_ROOT` if empty),
+then under `Build/androidHome`, and finally uses `adb` from `PATH`.
 
 The capture document uses schema `termin.profiler.capture`, version 1. It
 contains request and target identity, final target status, aggregate cadence,
@@ -79,3 +84,4 @@ timestamp did not arrive; missing data is never reported as zero.
 Stable process exit codes are: `0` success, `2` invalid command line, `3` ADB or
 device failure, `4` connection/handshake failure, `5` capture/control timeout,
 and `6` output failure. Unexpected runtime failures use `1`.
+An interrupted wait returns `130`.

@@ -1,0 +1,219 @@
+{
+  "schema": "termin.profiler.capture",
+  "schema_version": 1,
+  "request": {
+    "transport": "quest-adb",
+    "device_serial": "DEMO-1",
+    "package": "org.example.book",
+    "activity": "android.app.NativeActivity",
+    "requested_frames": 7,
+    "warmup_frames": 3,
+    "sections_requested": true,
+    "gpu_tail_timeout_ms": 250
+  },
+  "target": {
+    "source_id": "remote:desktop-smoke:672196",
+    "session_id": "1",
+    "display_name": "desktop-smoke / host / test"
+  },
+  "status": {
+    "connected": true,
+    "capturing": false,
+    "profiling_sections": true,
+    "overwritten_frames": 0,
+    "dropped_frames": 0,
+    "detail": "capture paused"
+  },
+  "summary": {
+    "frame_count": 7,
+    "hitch_count": 1,
+    "gpu_resolved_count": 0,
+    "interval_ms": {
+      "p50": 16.129478998482227,
+      "p95": 58.31007950305934,
+      "p99": 72.76935110449789,
+      "max": 76.38416900485754
+    },
+    "active_ms": {
+      "p50": 1.057277999818325,
+      "p95": 1.0659999012947083,
+      "max": 1.0669170022010803
+    },
+    "gpu_duration_ms": {
+      "p50": null,
+      "p95": null,
+      "max": null
+    }
+  },
+  "frames": [
+    {
+      "frame_number": 4,
+      "start_time_ms": 35730111.723056,
+      "interval_ms": 76.38416900485754,
+      "active_ms": 1.06385999917984,
+      "target_interval_ms": 16.6666667,
+      "deadline_lateness_ms": 0,
+      "missed_intervals": 0,
+      "hitch": true,
+      "gap_before": false,
+      "sections_profiled": true,
+      "gpu_duration_ms": null,
+      "sections": [
+        {
+          "name": "Remote smoke workload",
+          "cpu_ms": 1.0634300038218498,
+          "children_ms": 0,
+          "call_count": 1,
+          "parent_index": -1,
+          "first_child": -1,
+          "next_sibling": -1
+        }
+      ]
+    },
+    {
+      "frame_number": 5,
+      "start_time_ms": 35730127.858808,
+      "interval_ms": 16.135751999914646,
+      "active_ms": 1.0669170022010803,
+      "target_interval_ms": 16.6666667,
+      "deadline_lateness_ms": 0,
+      "missed_intervals": 0,
+      "hitch": false,
+      "gap_before": false,
+      "sections_profiled": true,
+      "gpu_duration_ms": null,
+      "sections": [
+        {
+          "name": "Remote smoke workload",
+          "cpu_ms": 1.0659649968147278,
+          "children_ms": 0,
+          "call_count": 1,
+          "parent_index": -1,
+          "first_child": -1,
+          "next_sibling": -1
+        }
+      ]
+    },
+    {
+      "frame_number": 6,
+      "start_time_ms": 35730143.996012,
+      "interval_ms": 16.137203998863697,
+      "active_ms": 1.020076997578144,
+      "target_interval_ms": 16.6666667,
+      "deadline_lateness_ms": 0,
+      "missed_intervals": 0,
+      "hitch": false,
+      "gap_before": false,
+      "sections_profiled": true,
+      "gpu_duration_ms": null,
+      "sections": [
+        {
+          "name": "Remote smoke workload",
+          "cpu_ms": 1.019845999777317,
+          "children_ms": 0,
+          "call_count": 1,
+          "parent_index": -1,
+          "first_child": -1,
+          "next_sibling": -1
+        }
+      ]
+    },
+    {
+      "frame_number": 7,
+      "start_time_ms": 35730160.073902,
+      "interval_ms": 16.077890001237392,
+      "active_ms": 1.052938997745514,
+      "target_interval_ms": 16.6666667,
+      "deadline_lateness_ms": 0,
+      "missed_intervals": 0,
+      "hitch": false,
+      "gap_before": false,
+      "sections_profiled": true,
+      "gpu_duration_ms": null,
+      "sections": [
+        {
+          "name": "Remote smoke workload",
+          "cpu_ms": 1.052488997578621,
+          "children_ms": 0,
+          "call_count": 1,
+          "parent_index": -1,
+          "first_child": -1,
+          "next_sibling": -1
+        }
+      ]
+    },
+    {
+      "frame_number": 8,
+      "start_time_ms": 35730176.185066,
+      "interval_ms": 16.11116399616003,
+      "active_ms": 1.057277999818325,
+      "target_interval_ms": 16.6666667,
+      "deadline_lateness_ms": 0,
+      "missed_intervals": 0,
+      "hitch": false,
+      "gap_before": false,
+      "sections_profiled": true,
+      "gpu_duration_ms": null,
+      "sections": [
+        {
+          "name": "Remote smoke workload",
+          "cpu_ms": 1.0565170049667358,
+          "children_ms": 0,
+          "call_count": 1,
+          "parent_index": -1,
+          "first_child": -1,
+          "next_sibling": -1
+        }
+      ]
+    },
+    {
+      "frame_number": 9,
+      "start_time_ms": 35730192.307783,
+      "interval_ms": 16.12271700054407,
+      "active_ms": 1.063640996813774,
+      "target_interval_ms": 16.6666667,
+      "deadline_lateness_ms": 0,
+      "missed_intervals": 0,
+      "hitch": false,
+      "gap_before": false,
+      "sections_profiled": true,
+      "gpu_duration_ms": null,
+      "sections": [
+        {
+          "name": "Remote smoke workload",
+          "cpu_ms": 1.0621770024299622,
+          "children_ms": 0,
+          "call_count": 1,
+          "parent_index": -1,
+          "first_child": -1,
+          "next_sibling": -1
+        }
+      ]
+    },
+    {
+      "frame_number": 10,
+      "start_time_ms": 35730208.437262,
+      "interval_ms": 16.129478998482227,
+      "active_ms": 1.0542419999837875,
+      "target_interval_ms": 16.6666667,
+      "deadline_lateness_ms": 0,
+      "missed_intervals": 0,
+      "hitch": false,
+      "gap_before": false,
+      "sections_profiled": true,
+      "gpu_duration_ms": null,
+      "sections": [
+        {
+          "name": "Remote smoke workload",
+          "cpu_ms": 1.0536310002207756,
+          "children_ms": 0,
+          "call_count": 1,
+          "parent_index": -1,
+          "first_child": -1,
+          "next_sibling": -1
+        }
+      ]
+    }
+  ],
+  "gaps": []
+}
