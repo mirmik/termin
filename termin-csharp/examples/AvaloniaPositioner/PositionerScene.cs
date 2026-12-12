@@ -16,6 +16,7 @@ internal sealed partial class PositionerScene : IDisposable
     private RenderingManager? _renderer;
     private RenderEngine? _renderEngine;
     private RenderPipeline? _pipeline;
+    private ColorPass? _colorPass;
     private TransformGizmo? _gizmo;
     private AnnotationPass? _annotationPass;
     private VisualAnnotationScene? _annotations;
@@ -75,8 +76,10 @@ internal sealed partial class PositionerScene : IDisposable
             colorBuffer.set_format("render_target");
             colorBuffer.set_clear_linear_color(0.0f, 0.0f, 0.0f, 1.0f);
             _pipeline.add_spec(colorBuffer);
-            using var colorPass = new PositionerColorPass { clear_depth = true };
-            colorPass.AttachTo(_pipeline);
+            _colorPass = new ColorPass("empty", "color", "", "opaque", "ColorPass") { clear_depth = true };
+            _pipeline.add_pass(_colorPass.tc_pass_ptr());
+            if (_pipeline.pass_count() != 1)
+                throw new InvalidOperationException("Termin could not attach the positioner color pass.");
             _gizmo = new TransformGizmo(_pipeline, "color", "with_gizmo");
             _annotationPass = new AnnotationPass("with_gizmo", "annotated");
             _pipeline.add_pass(_annotationPass.tc_pass_ptr());
@@ -412,6 +415,9 @@ internal sealed partial class PositionerScene : IDisposable
         _gizmo?.Dispose();
         _pipeline?.destroy();
         _pipeline?.Dispose();
+        // The C# pass deleter releases the GCHandle in pipeline.destroy().
+        // The SWIG proxies still own the C++ objects.
+        _colorPass?.Dispose();
         _annotationPass?.Dispose();
         _annotations?.Dispose();
         _scene?.Dispose();
@@ -427,17 +433,4 @@ internal sealed partial class PositionerScene : IDisposable
     }
 
     private static float Radians(double degrees) => (float)(degrees * Math.PI / 180);
-
-    // add_pass transfers native ownership to the pipeline. In the generated
-    // binding the pass proxy must relinquish its independent ownership.
-    private sealed class PositionerColorPass() : ColorPass("empty", "color", "", "opaque", "ColorPass")
-    {
-        public void AttachTo(RenderPipeline pipeline)
-        {
-            pipeline.add_pass(tc_pass_ptr());
-            if (pipeline.pass_count() != 1)
-                throw new InvalidOperationException("Termin could not attach the positioner color pass.");
-            swigCMemOwn = false;
-        }
-    }
 }
