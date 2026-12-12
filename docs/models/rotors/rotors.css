@@ -1,0 +1,9 @@
+#termin-rotors .model-values div {
+  gap: .6em;
+  flex-wrap: wrap;
+  line-height: 1.65;
+}
+#termin-rotors .model-values strong { margin-left: auto; }
+#termin-rotors .dr-reset { margin-top: .8em; width: 100%; }
+#termin-rotors .model-controls { font-size: .92em; }
+#termin-rotors svg { max-height: 30rem; }

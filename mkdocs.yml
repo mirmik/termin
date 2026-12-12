@@ -140,6 +140,7 @@ nav:
       - Расчётный мир в сцене: models/world.md
       - Один маятник, две траектории: models/pendulum.md
       - Команда двигателя и обратная связь: models/motor.md
+      - Откуда взялся момент на втором валу: models/rotors.md
       - Что измеряет физическая панель: models/telemetry.md
       - Какая точка коснулась пола: models/patches.md
       - Мир MuJoCo: models/mujoco.md
