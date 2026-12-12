@@ -16,10 +16,15 @@ theme:
     - search.highlight
 markdown_extensions:
   - admonition
+  - md_in_html
   - pymdownx.highlight
   - pymdownx.superfences
   - toc:
       permalink: true
+extra_css:
+  - play/trace.css
+extra_javascript:
+  - play/trace.js
 nav:
   - Проект и редактор: index.md
   - Проект:
@@ -30,7 +35,13 @@ nav:
   - Редактор:
       - Запуск редактора: getting-started.md
       - Сеанс редактора: editor-architecture.md
-      - Расширения сцены: scene_extensions_architecture.md
+      - Инструменты и InitScript.py: init-script.md
+      - Открытие и сохранение сцены: document.md
+      - Дерево и история правок: history.md
+      - Play, пауза и остановка: play.md
+      - Три высоты одного куба: cube.md
+      - Службы открытой сцены: scene_extensions_architecture.md
+      - Инструмент компонента: component-tools.md
       - Камера редактора: editor-camera.md
       - Куб ориентации: orientation-cube.md
       - Карты тайлов: editor-tile-maps.md

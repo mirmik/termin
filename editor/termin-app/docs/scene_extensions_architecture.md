@@ -1,150 +1,84 @@
-# Scene Extensions Architecture
+# Какие службы есть у открытой сцены
 
-## Цель
+В окне **Debug → Scene Manager** у каждой сцены видны её ключ, роль,
+режим, дескриптор, корневые сущности и список `Extensions`.
+Это снимок живого экземпляра. У двух сцен, полученных из одного
+файла, списки служб могут различаться.
 
-Сделать `tc_scene` компактным ядром ECS/lifecycle без хардкод-зависимостей на подсистемы (рендер, коллизии, editor-only state), а subsystem-specific runtime state держать в extension-ах.
+![Scene Manager во время паузы. Выбрана сцена RUNTIME с тремя расширениями](play/manager.png)
 
-## Что считаем ядром сцены
+Внизу окна — `Scenes: 2 | Entities: 8 | Playing: 0`. Это [начальный
+проект](concepts.md) на паузе. У исходника и игровой копии по четыре
+сущности. Первый находится в режиме `INACTIVE`, вторая в `STOP`.
+Счётчик `Playing` считает экземпляры с режимом `PLAY`, поэтому
+показывает ноль. Между тем [игровой сеанс](play.md) продолжает
+существовать. У выбранной сцены по-прежнему есть `world_context`.
 
-Оставляем в `tc_scene`:
+## Три списка
 
-- entity pool + lifecycle компонентов;
-- mode/update/fixed timestep;
-- type lists/итераторы;
-- `name`, `uuid`, `metadata`;
-- `layer_names` / `flag_names`.
+В [консоли редактора](editor-mcp.md) состав служб можно рассмотреть
+сразу с трёх сторон.
 
-Все subsystem-specific данные (`collision_world`, `render_state`, и т.п.) живут в extension-ах.
+```python
+from termin.engine import default_scene_extensions, scene_ext_attached_names
 
-## Термины
-
-- `extension type` - зарегистрированный тип расширения (глобально).
-- `extension instance` - объект расширения, прикрепленный к конкретной сцене.
-- `type_id` - runtime идентификатор типа extension (`uint64_t`).
-- `persistence_key` - строковый ключ extension в сериализации (`extensions.<key>`).
-
-## Текущий C API (фактический)
-
-```c
-// tc_scene_extension.h
-
-typedef uint64_t tc_scene_ext_type_id;
-
-typedef struct tc_scene_ext_vtable {
-    void* (*create)(tc_scene_handle scene, void* type_userdata);
-    void (*destroy)(void* ext, void* type_userdata);
-
-    // Optional runtime/component registry hooks
-    void (*on_scene_update)(void* ext, double dt, void* type_userdata);
-    void (*on_component_registered)(void* ext, tc_component* component, void* type_userdata);
-    void (*on_component_unregistering)(void* ext, tc_component* component, void* type_userdata);
-
-    // Optional persistence hooks
-    bool (*serialize)(void* ext, tc_value* out_data, void* type_userdata);
-    bool (*deserialize)(void* ext, const tc_value* in_data, void* type_userdata);
-} tc_scene_ext_vtable;
-
-bool tc_scene_ext_register(
-    tc_scene_ext_type_id type_id,
-    const char* debug_name,
-    const char* persistence_key,
-    const tc_scene_ext_vtable* vtable,
-    void* type_userdata
-);
-
-bool tc_scene_ext_attach(tc_scene_handle scene, tc_scene_ext_type_id type_id);
-void tc_scene_ext_detach(tc_scene_handle scene, tc_scene_ext_type_id type_id);
-void* tc_scene_ext_get(tc_scene_handle scene, tc_scene_ext_type_id type_id);
-
-// Scene-level persistence entrypoints
-// Format: { "<persistence_key>": <payload-dict>, ... }
-tc_value tc_scene_ext_serialize_scene(tc_scene_handle scene);
-void tc_scene_ext_deserialize_scene(tc_scene_handle scene, const tc_value* extensions_dict);
-
-// Runtime/component registry dispatch
-void tc_scene_ext_on_scene_update(tc_scene_handle scene, double dt);
+print(default_scene_extensions())
+print(scene_ext_attached_names(scene))
+print(sorted(scene.serialize().get("extensions", {})))
 ```
 
-## Жизненный цикл
+Вот результаты для новой сцены проекта до и после входа в игру.
+На паузе показана копия. В эту сцену мы не добавляли ни коллайдеров,
+ни навигации.
 
-1. Инициализация процесса:
-   - `tc_init` создаёт единственный process-lifetime registry;
-   - bootstrap явно регистрирует все доступные extension types;
-   - регистрация/attach до `tc_init` отклоняются без lazy initialization.
-2. Создание сцены:
-   - код создания сцены attach-ит нужные extension type.
-3. Кадровый цикл:
-   - `tc_scene_update` / `tc_scene_editor_update` вызывают `tc_scene_ext_on_scene_update(...)`.
-4. При изменении набора компонентов scene уведомляет extensions после
-   регистрации и перед снятием индексов компонента.
-5. Уничтожение сцены:
-   - `tc_scene_ext_detach_all(...)` и освобождение instance через `destroy`.
-6. Завершение процесса:
-   - `tc_shutdown` сначала уничтожает все сцены и их extension instances;
-   - затем уничтожает таблицу типов. `EngineCore` не управляет этим lifecycle.
+| Источник | В начале работы | У игровой копии |
+| --- | --- | --- |
+| Список по умолчанию для создания | `0, 1, 2` | `0, 1, 2` |
+| Подключены к этому экземпляру | `render_mount`, `render_state`, `collision_world` | `render_mount`, `render_state`, `world_context` |
+| Попадают в документ | `render_mount`, `render_state` | `render_mount`, `render_state` |
 
-## Плюсы текущей модели
+`default_scene_extensions()` возвращает номера типов, которые движок
+предлагает подключить при создании обычной сцены с выводом. В список
+входят `render_mount` и `render_state`. Если в этом процессе
+зарегистрирован `collision_world`, в него входит и мир столкновений.
+Именно такой список редактор передаёт при [открытии файла](document.md).
 
-- Core scene не знает C++ конкретных типов подсистем.
-- Ownership extension instance централизован.
-- Persistence extension-ов типизирована и отдельна от `metadata`.
-- Поддерживаются selective attach и plug-in model на уровне сцен.
+Для первой сцены в Play применяется другой способ создания.
+`SceneManager.copy_scene` создаёт экземпляр с пустым перечнем
+расширений, а затем восстанавливает его из содержимого исходника.
+В сериализованных данных находятся [описание вывода](https://mirmik.github.io/termin/render/viewports/)
+и [параметры освещения](https://mirmik.github.io/termin/render/lighting/). Оба расширения
+восстанавливаются. Содержимого [мира столкновений](https://mirmik.github.io/termin/termin-collision/collision-world/)
+в этом документе нет. Действующий [контекст мира](https://mirmik.github.io/termin/engine/world/)
+появляется при подключении экземпляра к сеансу.
 
-## Сериализация
+Узнать, какие из служб действительно подключены сейчас, можно через
+`scene_ext_attached_names(scene)`. Подробности регистрации и правила
+записи каждого типа разобраны в [справочнике по сценам](https://mirmik.github.io/termin/termin-scene/extensions/).
 
-Рекомендуемый формат scene data:
+## Что меняют кнопки
 
-```json
-{
-  "extensions": {
-    "collision_world": {},
-    "render_state": {
-      "background_color": [0.05, 0.05, 0.08, 1.0],
-      "lighting": {
-        "ambient_color": [1.0, 1.0, 1.0],
-        "ambient_intensity": 0.1,
-        "shadow_settings": { "method": 1, "softness": 1.0, "bias": 0.005 }
-      },
-      "skybox": {
-        "type": 1,
-        "color": [0.5, 0.7, 0.9],
-        "top_color": [0.4, 0.6, 0.9],
-        "bottom_color": [0.6, 0.5, 0.4]
-      }
-    }
-  }
-}
-```
+Большинство действий в диалоге относятся к выбранной строке. Это особенно важно,
+когда в списке два одинаковых файловых пути. Метка `Editing: YES`
+показывает, к какому экземпляру привязан редактор. На снимке такую
+метку получил именно `RUNTIME`.
 
-`metadata` остаётся универсальным каналом для app-specific конфигов, но не заменяет extension state.
+| Команда | Граница действия |
+| --- | --- |
+| `Inactive`, `Stop`, `Play` | Изменяют режим одного экземпляра через `SceneManager.set_mode`. Сами по себе не создают новую игровую копию или сеанс работы мира |
+| `Duplicate` | Создаёт под новым именем копию с той же ролью. Имя должно быть свободно для данной роли. По умолчанию у копии нет файлового адреса |
+| `Render Attach`, `Render Detach` | Подключают или снимают вывод сцены |
+| `Editor Attach`, `Editor Detach` | Первая команда подключает инструменты к выбранной сцене. Вторая снимает текущую привязку независимо от выбора |
+| `Unload` | Снимает привязку редактора, если требуется, и запрашивает закрытие выбранной сцены |
+| `Refresh` | Снова читает состояние менеджера, включая режимы и число сущностей |
 
-## Статус миграции
+`SceneManagerController.refresh()` составляет снимок по всем записям
+менеджера. В `ManagedSceneSnapshot.handle` показаны индекс и поколение
+через двоеточие. Вторая сцена с таким же именем после повторной загрузки
+получит другой дескриптор. Если важно проверить, кому ещё принадлежит
+ссылка на объект, полезно сверить обе части.
 
-### Уже сделано
-
-- Этап 1: инфраструктура extension-ов (`register/attach/get/detach`).
-- Этап 2: `collision_world` перенесён в extension; старый scene API работает как shim.
-- Этап 3: `lighting/skybox/background` перенесены в `render_state` extension.
-- Этап 4: strong handles канонических `tc_pipeline_template` и `viewport_configs`
-  перенесены в `render_mount` extension; authored pipeline graph в scene runtime не хранится.
-- Scene serialization пишет extension state в `extensions.*`.
-- `TcSceneRef::serialize()` пишет `pipeline_templates` и `viewport_configs` только через `extensions.render_mount`.
-- `TcSceneRef::load_from_data()` больше не принимает legacy top-level `scene_pipelines`; старый viewport adapter пока остаётся.
-- Добавлены `on_scene_update` и component registration hooks. Render lifecycle
-  принадлежит capability из `termin-render` и диспетчеризуется `render_mount`.
-- Основные C/C++ потребители переведены на extension-first доступ к `collision_world`, `render_state`, `render_mount`.
-
-### Что осталось
-
-- Перевести потребителей на extension-first API и убрать legacy shim API из минимального `tc_scene`.
-- Дочистить внешние ABI-слои (например, C# P/Invoke), которые ещё ссылаются на legacy `tc_scene_get/set_collision_world`.
-- После полного перевода потребителей удалить fallback чтения legacy top-level полей (`render_state` и `render_mount`).
-
-## Минимальный итоговый инвариант
-
-`tc_scene` знает только:
-
-- core ECS/lifecycle/state;
-- generic extension registry + opaque pointers.
-
-Все subsystem-specific runtime объекты живут в extension-ах.
+[Получение расширений по умолчанию](https://github.com/mirmik/termin/blob/master/engine/termin-engine/src/tc_scene_render_ext.cpp) ·
+[Копирование](https://github.com/mirmik/termin/blob/master/engine/termin-engine/bindings/scene_manager_bindings.cpp) ·
+[Модель окна](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/scene_manager_model.py) ·
+[Команды](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/scene_manager_dialog.py)
