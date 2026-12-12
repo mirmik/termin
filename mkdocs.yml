@@ -221,6 +221,13 @@ nav:
       - Поверхность и срок жизни игры: platform/android.md
       - Касания на Android: platform/android-input.md
       - Один пиксель до поворота: platform/touch.md
+      - Приложение на Quest и сеанс OpenXR: platform/quest.md
+      - Пространство OpenXR: platform/xr-space.md
+      - Кадр для двух глаз: platform/xr-frame.md
+      - Сорок семь пикселей между глазами: platform/stereo.md
+      - Контроллеры и перемещение: platform/xr-input.md
+      - Один курок, два захвата: platform/xr-grab.md
+      - Куда пропала панель: platform/xr-blank.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

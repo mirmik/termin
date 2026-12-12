@@ -160,6 +160,10 @@ v = 0.5 − p.y / local_height
 При смене адресата важно послать `Leave` прежнему. `Up`, `Leave`
 и `Cancel` освобождают владельца.
 
+У этого же контроллера есть ещё один получатель нажатия.
+В [опыте с зелёным бруском](../platform/xr-grab.md) кнопка остаётся
+нажатой, пока правая рука поднимает предмет со стола.
+
 В [интерфейсе C](https://github.com/mirmik/termin/blob/master/engine/termin-input/include/termin/input/tc_world_pointer_surface.h)
 нет зависимости от XR. Геометрию задаёт
 [поверхность](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-ui/src/world_ui_surface_component.cpp),
