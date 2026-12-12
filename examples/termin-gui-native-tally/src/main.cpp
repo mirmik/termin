@@ -121,7 +121,7 @@ namespace {
 
             root.set_padding(ui::EdgeInsets{28.0f, 24.0f, 28.0f, 24.0f})
                 .set_spacing(12.0f)
-                .set_background(ui::Color{0.055f, 0.065f, 0.085f, 1.0f});
+                .set_background(termin::SrgbColor{0.055f, 0.065f, 0.085f, 1.0f});
             actions.set_spacing(12.0f);
             actions.add_flex_child(reset);
             actions.add_flex_child(increment);
