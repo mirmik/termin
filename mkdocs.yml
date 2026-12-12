@@ -83,6 +83,12 @@ nav:
       - Граф проходов: render/frame-graph.md
       - Конвейер и его результат: render/pipelines.md
       - Тень появляется раньше куба: render/deferred.md
+      - От компонента до команды рисования: render/items.md
+      - Границы видимости и объединение мешей: render/visibility.md
+      - Материал и его фазы: render/materials.md
+      - Один силуэт, два положения блика: render/normals.md
+      - Что описывает файл .shader: render/shaders.md
+      - Компиляция для устройства: render/artifacts.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

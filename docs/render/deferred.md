@@ -92,7 +92,7 @@
 
 ## Бирюзовый куб
 
-Материал `ForwardCyan` использует `BlinnPhong`. Он умеет выдать
+[Материал](materials.md) `ForwardCyan` использует `BlinnPhong`. Он умеет выдать
 окончательный цвет. Этому шейдеру нет нужды записывать промежуточное
 описание поверхности в стандартные текстуры.
 
@@ -138,6 +138,9 @@ finally:
 Это меняет [набор востребованных проходов](frame-graph.md).
 Для исследования одной стадии в работающем проекте есть также
 захват ресурса в отладчике графа.
+
+Эту же сцену можно узнать в статьях о [границах видимости](visibility.md),
+[вершинных нормалях](normals.md) и [файле шейдера](shaders.md).
 
 Порядок каналов виден в [коде G-buffer](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/standard_gbuffer_pass.cpp).
 Как из них собирается цвет, показывает [шейдер освещения](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin-engine-standard-deferred-lighting.frag.slang).
