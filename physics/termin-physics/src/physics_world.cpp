@@ -95,14 +95,20 @@ namespace termin::physics {
         for (auto& b : bodies_)
             b.integrate_positions(dt);
         solver_.solve_positions();
-        sync_collider_velocities();
+        sync_colliders_after_step();
     }
-    void PhysicsWorld::sync_collider_velocities() {
-        for (auto& [i, c] : body_to_collider_)
-            if (i < bodies_.size()) {
-                c->linear_velocity = bodies_[i].linear_velocity;
-                c->angular_velocity = bodies_[i].angular_velocity;
-            }
+    void PhysicsWorld::sync_colliders_after_step() {
+        for (auto& [i, collider] : body_to_collider_) {
+            if (i >= bodies_.size())
+                continue;
+            const auto& body = bodies_[i];
+            collider->linear_velocity = body.linear_velocity;
+            collider->angular_velocity = body.angular_velocity;
+            // Attached shapes read the entity transform, which the scene writes
+            // after step(). Only direct primitives moved with the solver.
+            if (!body.is_static && !dynamic_cast<colliders::AttachedCollider*>(collider))
+                sync_collider_pose(body, collider);
+        }
     }
     void PhysicsWorld::sync_collider_poses() {
         for (auto& [i, c] : body_to_collider_)
@@ -110,8 +116,7 @@ namespace termin::physics {
                 sync_collider_pose(bodies_[i], c);
     }
     void PhysicsWorld::sync_collider_pose(const RigidBody& body, Collider* collider) {
-        if (auto* primitive = dynamic_cast<colliders::ColliderPrimitive*>(collider);
-            primitive && dynamic_cast<colliders::AttachedCollider*>(collider) == nullptr) {
+        if (auto* primitive = dynamic_cast<colliders::ColliderPrimitive*>(collider)) {
             const Pose3 pose = body.shape_pose();
             primitive->transform = GeneralPose3(pose.ang, pose.lin, primitive->transform.scale);
         }

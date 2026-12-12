@@ -9,6 +9,7 @@
 // 3. solve_contacts - итеративно разрешить импульсами
 // 4. integrate_positions - обновить позиции по скоростям
 // 5. correct_positions - убрать остаточное проникновение
+// 6. Обновить скорости коллайдеров, позы и границы прямых примитивов
 //
 // Один вызов step(dt) исполняет ровно один шаг. Время накапливает вызывающий.
 
@@ -110,7 +111,7 @@ namespace termin {
             }
 
         private:
-            void sync_collider_velocities();
+            void sync_colliders_after_step();
             void sync_collider_poses();
             void sync_collider_pose(const RigidBody& body, Collider* collider);
 
