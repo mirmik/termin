@@ -156,3 +156,8 @@ Python, `save_graph_json(graph, path)` и `load_graph_json(path)` —
 [кодек](https://github.com/mirmik/termin/blob/master/graphics/termin-nodegraph/src/serialization.cpp) — целую схему.
 [Тесты вида](https://github.com/mirmik/termin/blob/master/graphics/termin-nodegraph/tests/test_cpp_view.py)
 показывают и порядок обратных вызовов, и время жизни вложенных виджетов.
+
+В приложении на C# за модель отвечает `NativeNodeGraph`.
+[Переключение языка у схемы](../embedding/recorder.md) показывает,
+какие части модели можно скопировать целиком и какие дескрипторы
+придётся получить заново.

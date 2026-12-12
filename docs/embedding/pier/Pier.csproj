@@ -1,0 +1,24 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <UseAppHost>false</UseAppHost>
+    <RuntimeRoot>$(TerminStage)/runtimes/linux-x64</RuntimeRoot>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="Termin.Native">
+      <HintPath>$(RuntimeRoot)/lib/net8.0/Termin.Native.dll</HintPath>
+    </Reference>
+    <None Include="$(RuntimeRoot)/native/*"
+          Link="%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(TerminStage)/share/termin/**/*"
+          Link="share/termin/%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+  <Target Name="CheckStage" BeforeTargets="PrepareForBuild">
+    <Error Condition="!Exists('$(RuntimeRoot)/native/termin.so')"
+           Text="Set TerminStage to the absolute path of the unpacked linux-x64 stage." />
+  </Target>
+</Project>

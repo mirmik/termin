@@ -1,0 +1,54 @@
+.md-typeset .pier-rail {
+  max-width: 32rem;
+  margin: 1.2rem auto;
+  font-size: .73rem;
+  line-height: 1.35;
+  font-variant-numeric: tabular-nums;
+}
+.pier-rail .rail-place, .rail-place [role=group], .rail-control, .rail-result {
+  display: flex;
+  align-items: center;
+  gap: .36rem;
+  flex-wrap: wrap;
+}
+.rail-place {justify-content: space-between}
+.rail-place [role=group] {gap: .24rem}
+.pier-rail button {
+  background: var(--md-code-bg-color);
+  color: var(--md-typeset-a-color);
+  cursor: pointer;
+  border-radius: .26rem;
+  font-size: .69rem;
+  padding: .38rem .48rem;
+}
+.pier-rail button[aria-pressed=true] {background: #186c70; color: white}
+.pier-rail button:disabled {opacity: .45; cursor: default}
+.pier-rail button:enabled:hover {box-shadow: inset 0 0 0 1px var(--md-accent-fg-color)}
+.pier-rail :is(input, button):focus-visible {outline: 2px solid var(--md-accent-fg-color); outline-offset: 3px}
+.md-typeset .pier-rail svg {width: 100%; margin: .55rem 0; display: block; user-select: none}
+#rail-touch {cursor: ew-resize; touch-action: pan-y}
+.rail-control button {width: 1.7rem; font-size: .88rem; line-height: 1}
+.rail-control label, .rail-control output {font-weight: 600}
+.rail-control output {min-width: 3.2rem; text-align: right; margin-right: .25rem}
+.rail-control input {flex: 1 1 5rem; width: 100%; min-width: 0; margin: 0; cursor: ew-resize; accent-color: #108784}
+.rail-result {margin-top: .55rem; gap: .45rem}
+.rail-result span {
+  flex: 1;
+  background: var(--md-code-bg-color);
+  border-left: .2rem solid #d88a21;
+  border-radius: .23rem;
+  padding: .46rem .58rem;
+  font-size: .66rem;
+}
+.rail-result span + span {border-color: #2ba79e}
+.rail-result b {display: block; margin-top: .16rem; font-size: .82rem}
+@media (max-width: 29rem) {
+  .rail-control label {flex: 1 0 60%}
+  .rail-control output {flex: 1 0 28%}
+  .rail-control input {flex-basis: 65%}
+  .rail-result {align-items: stretch}
+  .rail-result span {display: flex; flex-direction: column; justify-content: space-between; padding: .4rem}
+  .rail-result b {font-size: .76rem}
+  .rail-place [role=group] {gap: .17rem}
+  .rail-place button {font-size: .65rem; padding: .38rem .33rem}
+}

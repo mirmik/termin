@@ -162,3 +162,6 @@ marker = chart.create_data_marker(30, 4.8, "Верх", snap_line_index=line)
 [обновление проекции](https://github.com/mirmik/termin/blob/master/graphics/tcplot/src/plot_projection2d.cpp)
 и [привязка маркера](https://github.com/mirmik/termin/blob/master/graphics/tcplot-gui-native/src/plot2d.cpp)
 показывают три места, где библиотека переходит между данными и экраном.
+
+У [графика в WPF](../embedding/wpf-charts.md) маркером может быть
+обычная кнопка окна. У неё своя система координат в DIP.

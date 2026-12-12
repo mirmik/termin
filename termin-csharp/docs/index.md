@@ -7,6 +7,10 @@ Related documents:
 
 - [Examples README](../examples/README.md)
 - [Build system](../../docs/build-system.md)
+- [Profiles and NuGet](../../docs/embedding/nuget.md)
+- [Scenes](../../docs/embedding/csharp.md) and [managed components](../../docs/embedding/managed.md)
+- [Presentation in WPF](../../docs/embedding/wpf.md), [chart and document hosts](../../docs/embedding/wpf-charts.md)
+- [Node graph snapshots](../../docs/embedding/recorder.md)
 - [2D plot customization](tcplot-customization.md)
 - [3D plot customization](tcplot-3d-customization.md)
 - [Native nodegraph and document hosting](native-nodegraph.md)
@@ -119,27 +123,33 @@ suspension for composed 2D scenes. It renders continuously by default for
 backward compatibility. Consumers with explicitly scheduled scene mutations
 can set `ContinuousRendering = false` and call `RequestRender()` after each
 mutation; resize, DPI and visibility changes still invalidate automatically.
-`FrameRendered` reports native paint/freeze/CPU-submit, D3DImage present and
-portal-update durations without forcing GPU synchronization; submit duration
-is not presented as GPU wall time.
+`RetainedScene2DHost.FrameRendered` reports native paint, freeze and CPU
+submission timings, along with separate D3DImage presentation and portal
+updates. CPU submission time does not measure GPU execution. Presentation can
+wait for a DXGI event for up to 250 ms.
 The native host reuses draw-command storage across frames. Visual-scene order
 is cached independently from mutable item content, and retained plot series
 reuse their batch objects instead of allocating one during every paint.
 The WPF interaction adapters request a frame after navigation. The Alliance
 streaming example uses this mode for both coordinated scenes and 2x MSAA.
 
-The SDK build path is handled by `build-sdk-csharp.sh` / `build-sdk-csharp.ps1`. For WPF plot consumers such as Alliance, use the plot-only D3D11 profile:
+For WPF plot consumers such as Alliance, build the Graphics SDK on Windows.
+This selects the `plot-d3d11` C# profile.
 
 ```powershell
-task build:csharp -- --plot-d3d11 --no-sdl --no-vulkan --no-opengl
+task build:graphics -- --no-sdl --no-vulkan --no-opengl
 ```
 
-That profile generates only the tcplot C# bridge plus `Termin.Wpf`, copies the complete plot runtime closure (`termin.dll`, `tcplot.dll`, `termin_visual_scene.dll`, `termin_base.dll`, `termin_mesh.dll`, `termin_graphics*.dll`, `termin_graphics_binding_policy.dll`, `termin_inspect.dll`, `termin_materials.dll`, and `termin_render_core.dll`), and packages only D3D11 shader artifacts required by plots. The default `full` profile keeps the broader scene/render/component bindings for development.
+The resulting bindings include plots, native UI and node graphs. For the
+Windows NuGet distribution see [the package manifest](../../build-system/graphics-nuget-lock.json).
+The `full` profile also includes engine scenes and components.
 Generated bindings carry an explicit profile marker. Direct `dotnet build`
 uses that marker when no profile is specified and rejects an explicitly
 requested profile that does not match the generated SWIG files. Switch
-profiles through `build-sdk-csharp.*` (or reconfigure and build the native
-CMake target) before invoking managed-only builds.
+profiles by rebuilding the corresponding SDK first. To regenerate just the
+bindings against an installed SDK, set `SDK_PREFIX` and run
+`task build:csharp -- --profile=plot-d3d11` or
+`task build:csharp -- --profile=full --no-opengl` for a D3D11-only SDK.
 
 On Linux the generated bindings use the installed graphics library's ELF
 SONAME for direct graphics calls. This lets a project reference or published
@@ -157,12 +167,14 @@ To place native buttons, labels and a chart in one WPF document, use
 `NativeDocumentHost`. The [native chart document example](tcplot-customization.md#график-и-виджеты-в-одном-native-документе)
 shows how to share layout, input and rendering across the widgets.
 
-`Termin.Wpf` is Windows-only and multitargets `netcoreapp3.1` plus `net8.0-windows` through the WindowsDesktop SDK. The Windows SDK drop writes framework-specific managed assemblies under `sdk/csharp/lib/<tfm>/`; flat `sdk/csharp/lib/*.dll` copies are kept for legacy consumers and use the `netcoreapp3.1` WPF assembly. The Linux `build-sdk-csharp.sh` stage builds and packages `Termin.Native` plus Linux native `.so` runtime artifacts, but intentionally does not build `Termin.Wpf`.
+`Termin.Wpf` is Windows-only and multitargets `netcoreapp3.1` plus `net8.0-windows` through the WindowsDesktop SDK. The Windows SDK drop writes framework-specific managed assemblies under `sdk/csharp/lib/<tfm>/`; flat `sdk/csharp/lib/*.dll` copies are kept for legacy consumers and use the `netcoreapp3.1` WPF assembly. The Linux `task build:csharp` stage builds and packages `Termin.Native` plus Linux native `.so` runtime artifacts, but intentionally does not build `Termin.Wpf`.
 
 WPF scene hosts use the full D3D11-only SDK:
 
 ```powershell
-task build -- --no-sdl --no-vulkan --no-opengl
+task build:cpp -- --no-sdl --no-vulkan --no-opengl
+task build:csharp -- --profile=full --no-opengl
+task smoke:wpf-scene
 ```
 
 Create a `D3D11OffscreenDisplay` after acquiring `Tgfx2Host`, bind its

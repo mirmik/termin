@@ -248,6 +248,15 @@ nav:
       - Программа меняет адрес: embedding/move.md
       - Graphics в окружении Python: embedding/graphics.md
       - Двенадцать кадров, один PNG: embedding/gallery.md
+  - Приложения на C#:
+      - Сцена в приложении на C#: embedding/csharp.md
+      - Компонент на C#: embedding/managed.md
+      - Что везёт с собой программа .NET: embedding/nuget.md
+      - Куда пропали 250 миллиметров: embedding/rail.md
+      - Где на снимке каретка: embedding/positioner.md
+      - От текстуры D3D11 к окну WPF: embedding/wpf.md
+      - Графики и документы в WPF: embedding/wpf-charts.md
+      - Наносекунда в переводе: embedding/recorder.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

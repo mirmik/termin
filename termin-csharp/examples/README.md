@@ -42,7 +42,7 @@ Projects:
   texture and the shared D3D11-to-D3DImage presenter. It has no SDL, Vulkan,
   OpenGL, raw framebuffer, or raw display-pointer dependency.
 
-Build from the repository root:
+After [generating full bindings](../docs/index.md) build from the repository root on Windows.
 
 ```powershell
 dotnet build termin-csharp/Termin.CSharp.sln -m:1
@@ -125,12 +125,16 @@ Build the native/C# SDK for the supported WPF scene profile and run its
 deterministic presentation smoke:
 
 ```powershell
-task build -- --no-sdl --no-vulkan --no-opengl
-dotnet run --project termin-csharp/examples/SceneApp/SceneApp.csproj -- --smoke
+task build:cpp -- --no-sdl --no-vulkan --no-opengl
+task build:csharp -- --profile=full --no-opengl
+task smoke:wpf-scene
 ```
 
+The [scene check](../../docs/embedding/wpf.md) samples a cube, replaces
+the scene, verifies an empty frame and samples the replacement cube.
 `Tgfx2D3D11ImageHost.BindDisplay` borrows a generation handle. Dispose or
 unbind the host first, then dispose `D3D11OffscreenDisplay`, and only then release
-the `Tgfx2Host` lease. Mouse, wheel, keyboard, and text input are converted
-from WPF DIPs to top-left-origin display pixels and dispatched through the
-typed display API.
+the `Tgfx2Host` lease. Mouse and wheel positions are converted from WPF DIPs
+to top-left-origin display pixels. Key codes and text have their own typed
+display calls. A [native UI document](../../docs/embedding/wpf-charts.md)
+receives pointer positions in DIPs and gets its pixel density separately.
