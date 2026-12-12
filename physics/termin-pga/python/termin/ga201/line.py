@@ -1,5 +1,4 @@
-import termin.ga201.point as point
-import termin.ga201.join as join
+from termin.ga201.point import Point2
 
 
 class Line2:
@@ -20,13 +19,11 @@ class Line2:
 
     def parameter_point(self, t):
         n = self.bulk_norm()
-        dir_y = self.x / n
-        dir_x = -self.y / n
-        origin = point.origin()
-        c = join.projection_point_line(origin, self).unitized()
-        return point.Point2(
-            c.x + dir_x * t,
-            c.y + dir_y * t
+        # Start at the perpendicular foot from the origin, then follow the tangent.
+        scale = -self.z / (n * n)
+        return Point2(
+            self.x * scale - self.y * (t / n),
+            self.y * scale + self.x * (t / n),
         )
 
     def unitized(self):
