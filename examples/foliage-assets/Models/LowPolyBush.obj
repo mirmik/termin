@@ -1,5 +1,5 @@
 # Termin foliage test asset: low-poly opaque cross-card bush.
-# Units are engine/world units. Footprint is about 0.62 x 0.54, height is 0.60.
+# Z up. Both horizontal axes span -0.30 to 0.31. Leaf vertices start at 0.05 and reach 0.60.
 # Origin is bottom center. Faces are duplicated reversed so the asset works with culling enabled.
 o LowPolyBush
 v 0.0000 0.0000 0.3000

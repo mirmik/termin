@@ -1,5 +1,10 @@
 # Foliage placement and motion
 
+[Layer and instance data](https://mirmik.github.io/termin/geometry/foliage/) ·
+[Brush and file format](https://mirmik.github.io/termin/geometry/planting/) ·
+[Motion and bounds](https://mirmik.github.io/termin/geometry/wind/) ·
+[Example assets](../../../examples/foliage-assets/README.md)
+
 `FoliageLayerComponent` draws one indexed prototype mesh with instances from a
 `TcFoliageData` asset. Instance positions use the full entity transform; prototype
 offsets use entity rotation and each instance's uniform `scale`, yaw and surface
@@ -40,7 +45,9 @@ of time. The current render collector does **not** consume these bounds yet.
 `TcFoliageData.set_instances(instances)` validates and replaces the complete
 instance list transactionally, computes placement bounds and increments the data
 version once. It can initialize a newly declared, unsaved asset. `save()` uses
-the path provided to `declare`; ordinary `add_instance` requires loaded data.
+the path provided to `declare` and rejects an unloaded handle. Use
+`set_instances([])` to initialize an empty asset intentionally. Adding one
+instance through Python first requests the existing payload.
 
 ## Current scalability limits
 
