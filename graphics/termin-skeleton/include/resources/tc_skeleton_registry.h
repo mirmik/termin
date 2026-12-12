@@ -35,6 +35,8 @@ TC_API tc_skeleton_handle tc_skeleton_declare(const char* uuid, const char* name
 
 // Get skeleton data by handle
 TC_API tc_skeleton* tc_skeleton_get(tc_skeleton_handle h);
+// Remove lookup entries while existing owners retain their pool slot.
+TC_API bool tc_skeleton_unpublish(tc_skeleton_handle h);
 
 // Check if handle is valid
 TC_API bool tc_skeleton_is_valid(tc_skeleton_handle h);

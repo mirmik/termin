@@ -255,7 +255,7 @@ bool tc_mesh_register_uuid_alias(const char* uuid, tc_mesh_handle target) {
         tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: out of memory");
         return false;
     }
-    strcpy(alias->uuid, uuid);
+    tc_resource_copy_uuid(alias->uuid, sizeof(alias->uuid), uuid, "tc_mesh_register_uuid_alias");
     alias->target = target;
     alias->next = g_mesh_aliases;
     g_mesh_aliases = alias;
@@ -270,7 +270,8 @@ tc_mesh_handle tc_mesh_find_by_name(const char* name) {
     for (uint32_t i = 0; i < g_mesh_pool.capacity; i++) {
         if (g_mesh_pool.states[i] == TC_SLOT_OCCUPIED) {
             tc_mesh* mesh = (tc_mesh*)tc_pool_get_unchecked(&g_mesh_pool, i);
-            if (mesh->header.name && strcmp(mesh->header.name, name) == 0) {
+            if (mesh->header.name && strcmp(mesh->header.name, name) == 0 &&
+                tc_resource_map_get(g_uuid_to_index, mesh->header.uuid) == tc_pack_index(i)) {
                 tc_mesh_handle h;
                 h.index = i;
                 h.generation = g_mesh_pool.generations[i];
@@ -313,6 +314,10 @@ tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name) {
     tc_mesh_handle existing = tc_mesh_find(uuid);
     if (!tc_mesh_handle_is_invalid(existing)) {
         tc_mesh* mesh = tc_mesh_get(existing);
+        if (!mesh) {
+            tc_log(TC_LOG_ERROR, "tc_mesh_declare: stale mesh registration for '%s'", uuid);
+            return tc_mesh_handle_invalid();
+        }
         if (name && *name && strcmp(mesh->header.uuid, uuid) == 0)
             mesh->header.name = tc_intern_string(name);
         return existing;
@@ -370,6 +375,10 @@ tc_mesh* tc_mesh_get_loaded(tc_mesh_handle h) {
     // pointer nor a UUID pointer into its header may survive the callback.
     char uuid[TC_UUID_SIZE];
     memcpy(uuid, mesh->header.uuid, sizeof(uuid));
+    if (!tc_handle_eq(tc_mesh_find(uuid), h)) {
+        tc_log_error("tc_mesh_get_loaded: unpublished mesh '%s'", uuid);
+        return NULL;
+    }
     mesh->_loading = true;
     const bool loaded = tc_resource_request_load(uuid);
     mesh = tc_mesh_get(h);
@@ -378,7 +387,7 @@ tc_mesh* tc_mesh_get_loaded(tc_mesh_handle h) {
         return NULL;
     }
     mesh->_loading = false;
-    if (!loaded) {
+    if (!loaded || !tc_handle_eq(tc_mesh_find(uuid), h)) {
         tc_log(TC_LOG_ERROR, "tc_mesh_ensure_loaded: resource loader failed for '%s'", uuid);
         return NULL;
     }
@@ -423,6 +432,30 @@ bool tc_mesh_is_valid(tc_mesh_handle h) {
     return tc_pool_is_valid(&g_mesh_pool, h);
 }
 
+tc_mesh_handle tc_mesh_handle_for(const tc_mesh* mesh) {
+    if (!g_initialized || !mesh || mesh->header.pool_index >= g_mesh_pool.capacity)
+        return tc_mesh_handle_invalid();
+    const uint32_t i = mesh->header.pool_index;
+    tc_mesh_handle h = {i, g_mesh_pool.generations[i]};
+    return tc_pool_get(&g_mesh_pool, h) == mesh ? h : tc_mesh_handle_invalid();
+}
+
+bool tc_mesh_unpublish(tc_mesh_handle h) {
+    tc_mesh* mesh = tc_mesh_get(h);
+    if (!mesh || !tc_handle_eq(tc_mesh_find(mesh->header.uuid), h))
+        return false;
+    for (tc_mesh_uuid_alias** link = &g_mesh_aliases; *link;) {
+        tc_mesh_uuid_alias* alias = *link;
+        if (tc_handle_eq(alias->target, h)) {
+            *link = alias->next;
+            free(alias);
+        } else {
+            link = &alias->next;
+        }
+    }
+    return tc_resource_map_remove(g_uuid_to_index, mesh->header.uuid);
+}
+
 bool tc_mesh_destroy(tc_mesh_handle h) {
     if (!g_initialized)
         return false;
@@ -454,17 +487,8 @@ bool tc_mesh_destroy(tc_mesh_handle h) {
         return false;
     }
 
-    // Drop aliases before freeing the pool slot so a new generation cannot inherit them.
-    for (tc_mesh_uuid_alias** link = &g_mesh_aliases; *link;) {
-        tc_mesh_uuid_alias* alias = *link;
-        if (tc_handle_eq(alias->target, h)) {
-            *link = alias->next;
-            free(alias);
-        } else {
-            link = &alias->next;
-        }
-    }
-    tc_resource_map_remove(g_uuid_to_index, mesh->header.uuid);
+    // The UUID may already have been republished in another slot.
+    tc_mesh_unpublish(h);
 
     // Free mesh data
     mesh_free_data(mesh);

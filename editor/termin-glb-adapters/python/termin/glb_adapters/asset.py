@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import threading
 import time
+from uuid import uuid4
 from typing import TYPE_CHECKING, Dict, Iterator, Literal, Protocol, cast
 
 from termin.base import log
@@ -30,6 +31,9 @@ class GLBResourceManager(Protocol):
         ...
 
     def register_asset_uuid_alias(self, alias: str, asset: "Asset") -> None:
+        ...
+
+    def unregister_runtime_asset_by_uuid(self, type_id: str, uuid: str) -> "Asset | None":
         ...
 
 
@@ -160,7 +164,10 @@ class GLBAsset(DataAsset["GLBSceneData"]):
 
     def _parse_spec_fields(self, spec_data: dict) -> None:
         """Parse GLB-specific spec fields and create child assets."""
-        # Parse settings
+        self._parse_settings(spec_data)
+        self._declare_children(spec_data.get("resources", {}))
+
+    def _parse_settings(self, spec_data: dict) -> None:
         self._normalize_scale = spec_data.get("normalize_scale", False)
         self._convert_to_z_up = spec_data.get("convert_to_z_up", True)
         self._blender_z_up_fix = spec_data.get("blender_z_up_fix", False)
@@ -171,8 +178,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             )
         self._import_backend_override = import_backend
 
-        # Create child assets from resources section
-        resources = spec_data.get("resources", {})
+    def _declare_children(self, resources: dict) -> None:
         mesh_uuids = resources.get("meshes", {})
         self._mesh_aliases = dict(resources.get("mesh_aliases", {}))
         migrated_meshes = self._migrate_mesh_keys(mesh_uuids)
@@ -233,7 +239,7 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             registered = manager.get_asset_by_uuid(alias)
             if asset is None or (registered is not None and registered is not asset):
                 raise ValueError(f"Cannot bind GLB mesh alias {alias!r} to {canonical_uuid!r}")
-            if not tc_mesh_register_uuid_alias(alias, asset.declare_runtime_mesh()):
+            if not tc_mesh_register_uuid_alias(alias, asset.cached_data):
                 raise ValueError(f"Cannot register native GLB mesh alias {alias!r}")
             manager.register_asset_uuid_alias(alias, asset)
 
@@ -243,6 +249,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         Also declares meshes for process-wide UUID lazy loading.
         """
         for mesh_name, mesh_uuid in mesh_uuids.items():
+            if mesh_name in self._mesh_assets and self._mesh_assets[mesh_name].uuid == mesh_uuid:
+                continue
             full_name = f"{self._name}_{mesh_name}"
             asset = cast(
                 "MeshAsset",
@@ -263,6 +271,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         )
 
         for skeleton_key, skeleton_uuid in skeleton_uuids.items():
+            if skeleton_key in self._skeleton_assets and self._skeleton_assets[skeleton_key].uuid == skeleton_uuid:
+                continue
             # skeleton_key is "skeleton" or "skeleton_N"
             idx = 0 if skeleton_key == "skeleton" else int(skeleton_key.split("_")[1])
             skeleton_name = f"{self._name}_skeleton" if idx == 0 else f"{self._name}_skeleton_{idx}"
@@ -275,8 +285,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
 
             # Declare skeleton in tc_skeleton registry if not already loaded
             tc_skel = tc_skeleton_declare(skeleton_uuid, skeleton_name)
-            if tc_skel.is_valid and not tc_skeleton_is_loaded(tc_skel):
-                asset.set_runtime_data(tc_skel, loaded=False)
+            if tc_skel.is_valid:
+                asset.set_runtime_data(tc_skel, loaded=tc_skeleton_is_loaded(tc_skel))
 
     def _create_animation_assets(self, animation_uuids: Dict[str, str]) -> None:
         """Get or create child AnimationClipAssets with UUIDs from spec via ResourceManager.
@@ -289,6 +299,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         )
 
         for anim_name, anim_uuid in animation_uuids.items():
+            if anim_name in self._animation_assets and self._animation_assets[anim_name].uuid == anim_uuid:
+                continue
             asset_name = self._animation_asset_name(anim_name)
             asset = cast(
                 "AnimationClipAsset",
@@ -299,8 +311,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             # Keep the runtime clip name GLB-local. AnimationPlayer uses clip.name()
             # as the gameplay key, so callers can still play "Walk" on each player.
             tc_anim = tc_animation_declare(anim_uuid, anim_name)
-            if tc_anim.is_valid and not tc_animation_is_loaded(tc_anim):
-                asset.set_runtime_data(tc_anim, loaded=False)
+            if tc_anim.is_valid:
+                asset.set_runtime_data(tc_anim, loaded=tc_animation_is_loaded(tc_anim))
 
     def _build_spec_data(self) -> dict:
         """Build spec data with GLB settings and child UUIDs."""
@@ -390,180 +402,133 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             blender_z_up_fix=self._blender_z_up_fix,
         )
 
+    def _child_groups(self):
+        return {
+            "mesh": self._mesh_assets,
+            "skeleton": self._skeleton_assets,
+            "animation_clip": self._animation_assets,
+        }
+
+    def _child_keys(self) -> dict[str, set[str]]:
+        return {kind: set(group) for kind, group in self._child_groups().items()}
+
+    def _retire_except(self, keep: dict[str, set[str]]) -> None:
+        for kind, group in self._child_groups().items():
+            for key in group.keys() - keep.get(kind, set()):
+                child = group[key]
+                manager = self._child_resource_manager()
+                if manager.get_asset_by_uuid(child.uuid) is not child:
+                    raise RuntimeError(f"Stale {kind} registration for {child.uuid}")
+                handle = child.cached_data
+                if handle is not None and handle.is_valid:
+                    # An open scene keeps its last payload, but future lookups must miss.
+                    if not handle._unpublish():
+                        log.warn(f"[GLBAsset] Already unpublished {kind} '{child.uuid}'")
+                manager.unregister_runtime_asset_by_uuid(kind, child.uuid)
+                child.detach_from_parent()
+                del group[key]
+        live = {asset.uuid for asset in self._mesh_assets.values()}
+        self._mesh_aliases = {key: value for key, value in self._mesh_aliases.items() if value in live}
+
+    def unregister_children(self) -> None:
+        self._retire_except({})
+
+    def reload_with_spec(self, spec_data: dict | None) -> bool:
+        """Keep the previous declarations and import settings on a failed reload."""
+        previous = self._build_spec_data()
+        previous_keys = self._child_keys()
+        success = False
+        try:
+            spec_data = spec_data or {}
+            resources = spec_data.get("resources", {})
+            if resources.get("mesh_aliases", {}) != self._mesh_aliases:
+                raise ValueError(f"Cannot change published mesh aliases while reloading '{self.name}'")
+            self.parse_spec(spec_data)
+            if self._build_spec_data().get("resources", {}) != resources:
+                self._mesh_spec_changed = True
+            success = self.reload()
+            return success
+        finally:
+            if not success:
+                self._retire_except(previous_keys)
+                self._parse_settings(previous)
+                self._mesh_aliases = previous.get("resources", {}).get("mesh_aliases", {})
+
     def _on_loaded(self) -> None:
-        """After loading, create any missing child assets and populate all with data."""
-        if self._data is None:
-            return
-
-        spec_changed = False
-
-        with self._load_stage(
-            "discover-children",
-            meshes=len(self._data.meshes),
-            skins=len(self._data.skins),
-            animations=len(self._data.animations),
-        ):
-            # Create mesh assets for any meshes not in spec
-            for glb_mesh in self._data.meshes:
-                mesh_key = getattr(glb_mesh, "resource_key", glb_mesh.name)
-                if mesh_key not in self._mesh_assets:
-                    self._create_new_mesh_asset(mesh_key, glb_mesh.name)
-                    spec_changed = True
-
-            # Create skeleton assets for any skins not in spec
-            for i, _skin in enumerate(self._data.skins):
-                skeleton_key = "skeleton" if i == 0 else f"skeleton_{i}"
-                if skeleton_key not in self._skeleton_assets:
-                    self._create_new_skeleton_asset(skeleton_key, i)
-                    spec_changed = True
-
-            # Create animation assets for any animations not in spec
-            for glb_anim in self._data.animations:
-                animation_key = getattr(glb_anim, "resource_key", glb_anim.name)
-                if animation_key not in self._animation_assets:
-                    self._create_new_animation_asset(animation_key, glb_anim.name)
-                    spec_changed = True
-
-        # Populate all child assets with data
-        with self._load_stage("publish-children"):
-            self._populate_child_assets()
-
-        # Save spec if new child assets were created
-        if (spec_changed or self._mesh_spec_changed) and self._source_path:
-            with self._load_stage("save-spec"):
-                self._save_spec_after_load()
-
-    def _populate_child_assets(self) -> None:
-        """Fill all child assets with extracted data from loaded GLB."""
+        """Prepare the entire model before changing any existing scene payload."""
         from termin.glb.native import NativeGLBSceneData
 
-        if isinstance(self._data, NativeGLBSceneData):
-            self._populate_native_child_assets(self._data)
-            return
+        scene = self._data
+        native = isinstance(scene, NativeGLBSceneData)
+        previous = self._child_keys()
+        active = {kind: set() for kind in previous}
+        prepared = []
 
-        from termin.glb_adapters.instantiator import (
-            _glb_mesh_to_tc_mesh,
-            _populate_tc_mesh_from_glb,
-            _glb_skin_to_tc_skeleton,
-            _populate_tc_skeleton_from_glb,
-        )
-        from termin.mesh import tc_mesh_is_loaded
-        from termin.skeleton._skeleton_native import tc_skeleton_is_loaded
-        from termin.animation import clip_from_glb
-        from termin.animation._animation_native import tc_animation_is_loaded
+        def prepare(kind, key, asset, build, *args, **kwargs):
+            if key in active[kind]:
+                raise ValueError(f"Duplicate {kind} key '{key}' in '{self.name}'")
+            active[kind].add(key)
+            current = asset.cached_data
+            target = str(uuid4()) if current is not None else asset.uuid
+            with self._load_stage(f"prepare-{kind}", child=key):
+                handle = build(*args, target, **kwargs)
+                if handle is None or not handle.is_valid or handle.uuid != target:
+                    raise RuntimeError(f"Failed to build {kind} '{key}' in '{self.name}'")
+                prepared.append((asset, current, handle))
 
-        # Populate mesh assets
-        for mesh_name, asset in self._mesh_assets.items():
-            with self._load_stage("publish-mesh", child=mesh_name):
-                for glb_mesh in self._data.meshes:
-                    if glb_mesh.name == mesh_name:
-                        tc_mesh = asset.cached_data
-                        if tc_mesh is not None and tc_mesh.is_valid:
-                            # Mesh was declared, populate existing entry
-                            if not tc_mesh_is_loaded(tc_mesh):
-                                _populate_tc_mesh_from_glb(tc_mesh, glb_mesh)
-                        else:
-                            # Create new mesh entry with asset's UUID
-                            tc_mesh = _glb_mesh_to_tc_mesh(glb_mesh, asset.uuid)
-                        asset.set_runtime_data(tc_mesh, loaded=True)
-                        break
+        try:
+            if native:
+                document = scene.native_document
+                rig_options = dict(
+                    normalize_scale=self._normalize_scale,
+                    convert_to_z_up=self._convert_to_z_up,
+                    blender_z_up_fix=self._blender_z_up_fix,
+                )
+            else:
+                from termin.animation import clip_from_glb
+                from termin.glb_adapters.instantiator import _glb_mesh_to_tc_mesh, _glb_skin_to_tc_skeleton
 
-        # Populate skeleton assets
-        for skeleton_key, asset in self._skeleton_assets.items():
-            with self._load_stage("publish-skeleton", child=skeleton_key):
-                # Parse skeleton_key to get index
-                if skeleton_key == "skeleton":
-                    index = 0
+            for mesh in scene.meshes:
+                key = mesh.resource_key if native else mesh.name
+                asset = self._mesh_assets.get(key) or self._create_new_mesh_asset(key, mesh.name)
+                if native:
+                    prepare("mesh", key, asset, document.build_mesh, mesh.native_index,
+                            name=mesh.name, convert_to_z_up=self._convert_to_z_up)
                 else:
-                    index = int(skeleton_key.split("_")[-1])
+                    prepare("mesh", key, asset, _glb_mesh_to_tc_mesh, mesh)
 
-                if index < len(self._data.skins):
-                    tc_skel = asset.cached_data
-                    if tc_skel is not None and tc_skel.is_valid:
-                        # Skeleton was declared, populate existing entry
-                        if not tc_skeleton_is_loaded(tc_skel):
-                            _populate_tc_skeleton_from_glb(
-                                tc_skel,
-                                self._data.skins[index],
-                                self._data.nodes,
-                            )
-                    else:
-                        # Create new skeleton entry with asset's UUID
-                        tc_skel = _glb_skin_to_tc_skeleton(
-                            self._data.skins[index],
-                            self._data.nodes,
-                            asset.uuid,
-                        )
-                    asset.set_runtime_data(tc_skel, loaded=True)
+            for index, skin in enumerate(scene.skins):
+                key = "skeleton" if index == 0 else f"skeleton_{index}"
+                asset = self._skeleton_assets.get(key) or self._create_new_skeleton_asset(key, index)
+                if native:
+                    prepare("skeleton", key, asset, document.build_skeleton, index, name=skin.name, **rig_options)
+                else:
+                    prepare("skeleton", key, asset, _glb_skin_to_tc_skeleton, skin, scene.nodes)
 
-        # Populate animation assets
-        for anim_name, asset in self._animation_assets.items():
-            with self._load_stage("publish-animation", child=anim_name):
-                for glb_anim in self._data.animations:
-                    if glb_anim.name != anim_name:
-                        continue
-                    clip = asset.cached_data
-                    if clip is not None and clip.is_valid:
-                        if not tc_animation_is_loaded(clip):
-                            clip_from_glb(glb_anim, asset.uuid)
-                    else:
-                        clip = clip_from_glb(glb_anim, asset.uuid)
-                    asset.set_runtime_data(clip, loaded=True)
-                    break
+            for clip in scene.animations:
+                key = clip.resource_key if native else clip.name
+                asset = self._animation_assets.get(key) or self._create_new_animation_asset(key, clip.name)
+                if native:
+                    prepare("animation_clip", key, asset, document.build_animation_clip,
+                            clip.native_index, name=clip.name, **rig_options)
+                else:
+                    prepare("animation_clip", key, asset, clip_from_glb, clip)
+        except Exception:
+            self._retire_except(previous)
+            raise
 
-    def _populate_native_child_assets(self, scene_data) -> None:
-        """Publish compact cgltf data directly into declared child resources."""
-        document = scene_data.native_document
+        with self._load_stage("publish-children"):
+            for asset, current, handle in prepared:
+                if current is not None:
+                    current._exchange_payload(handle)
+                    handle = current
+                asset.set_runtime_data(handle, loaded=True)
+            self._retire_except(active)
 
-        for mesh in scene_data.meshes:
-            asset = self._mesh_assets.get(mesh.resource_key)
-            if asset is None:
-                raise RuntimeError(
-                    f"Native mesh child '{mesh.resource_key}' was not registered"
-                )
-            with self._load_stage("publish-mesh", child=mesh.resource_key):
-                tc_mesh = document.build_mesh(
-                    mesh.native_index,
-                    asset.uuid,
-                    name=mesh.name,
-                    convert_to_z_up=self._convert_to_z_up,
-                )
-                asset.set_runtime_data(tc_mesh, loaded=True)
-
-        for skin_index, skin in enumerate(scene_data.skins):
-            skeleton_key = "skeleton" if skin_index == 0 else f"skeleton_{skin_index}"
-            asset = self._skeleton_assets.get(skeleton_key)
-            if asset is None:
-                raise RuntimeError(
-                    f"Native skeleton child '{skeleton_key}' was not registered"
-                )
-            with self._load_stage("publish-skeleton", child=skeleton_key):
-                skeleton = document.build_skeleton(
-                    skin_index,
-                    asset.uuid,
-                    name=skin.name,
-                    normalize_scale=self._normalize_scale,
-                    convert_to_z_up=self._convert_to_z_up,
-                    blender_z_up_fix=self._blender_z_up_fix,
-                )
-                asset.set_runtime_data(skeleton, loaded=True)
-
-        for animation in scene_data.animations:
-            asset = self._animation_assets.get(animation.resource_key)
-            if asset is None:
-                raise RuntimeError(
-                    f"Native animation child '{animation.resource_key}' was not registered"
-                )
-            with self._load_stage("publish-animation", child=animation.resource_key):
-                clip = document.build_animation_clip(
-                    animation.native_index,
-                    asset.uuid,
-                    name=animation.name,
-                    normalize_scale=self._normalize_scale,
-                    convert_to_z_up=self._convert_to_z_up,
-                    blender_z_up_fix=self._blender_z_up_fix,
-                )
-                asset.set_runtime_data(clip, loaded=True)
+        if (previous != active or self._mesh_spec_changed) and self._source_path:
+            with self._load_stage("save-spec"):
+                self._save_spec_after_load()
+            self._mesh_spec_changed = False
 
     def _create_new_mesh_asset(
         self, mesh_key: str, mesh_name: str | None = None

@@ -136,6 +136,7 @@ tc_animation_handle tc_animation_create(const char* uuid) {
     tc_animation* animation = (tc_animation*)tc_pool_get(&g_animation_pool, h);
     memset(animation, 0, sizeof(tc_animation));
     tc_resource_header_set_uuid(&animation->header, final_uuid, "tc_animation_create");
+    animation->header.pool_index = h.index;
     animation->header.version = 1;
     animation->header.ref_count = 0;
     animation->header.is_loaded = 1;
@@ -184,7 +185,8 @@ tc_animation_handle tc_animation_find_by_name(const char* name) {
     for (uint32_t i = 0; i < g_animation_pool.capacity; i++) {
         if (g_animation_pool.states[i] == TC_SLOT_OCCUPIED) {
             tc_animation* animation = (tc_animation*)tc_pool_get_unchecked(&g_animation_pool, i);
-            if (animation->header.name && strcmp(animation->header.name, name) == 0) {
+            if (animation->header.name && strcmp(animation->header.name, name) == 0 &&
+                tc_resource_map_get(g_uuid_to_index, animation->header.uuid) == tc_pack_index(i)) {
                 tc_animation_handle h;
                 h.index = i;
                 h.generation = g_animation_pool.generations[i];
@@ -235,6 +237,7 @@ tc_animation_handle tc_animation_declare(const char* uuid, const char* name) {
     tc_animation* animation = (tc_animation*)tc_pool_get(&g_animation_pool, h);
     memset(animation, 0, sizeof(tc_animation));
     tc_resource_header_set_uuid(&animation->header, uuid, "tc_animation_declare");
+    animation->header.pool_index = h.index;
     animation->header.version = 0;
     animation->header.ref_count = 0;
     animation->header.is_loaded = 0;
@@ -260,6 +263,13 @@ tc_animation* tc_animation_get(tc_animation_handle h) {
     return (tc_animation*)tc_pool_get_checked(&g_animation_pool, h, "tc_animation");
 }
 
+bool tc_animation_unpublish(tc_animation_handle h) {
+    tc_animation* resource = tc_animation_get(h);
+    if (!resource || !tc_handle_eq(tc_animation_find(resource->header.uuid), h))
+        return false;
+    return tc_resource_map_remove(g_uuid_to_index, resource->header.uuid);
+}
+
 bool tc_animation_is_valid(tc_animation_handle h) {
     if (!g_initialized)
         return false;
@@ -274,7 +284,7 @@ bool tc_animation_destroy(tc_animation_handle h) {
     if (!animation)
         return false;
 
-    tc_resource_map_remove(g_uuid_to_index, animation->header.uuid);
+    tc_animation_unpublish(h);
     animation_free_data(animation);
     return tc_pool_free_slot(&g_animation_pool, h);
 }
@@ -307,12 +317,16 @@ bool tc_animation_ensure_loaded(tc_animation_handle h) {
         return true;
     char uuid[TC_UUID_SIZE];
     memcpy(uuid, animation->header.uuid, sizeof(uuid));
+    if (!tc_handle_eq(tc_animation_find(uuid), h)) {
+        tc_log_error("tc_animation_ensure_loaded: unpublished animation '%s'", uuid);
+        return false;
+    }
     if (!tc_resource_request_load(uuid)) {
         tc_log_error("tc_animation_ensure_loaded: resource loader failed for '%s'", uuid);
         return false;
     }
     animation = tc_animation_get(h);
-    if (!animation || strcmp(animation->header.uuid, uuid) != 0) {
+    if (!animation || strcmp(animation->header.uuid, uuid) != 0 || !tc_handle_eq(tc_animation_find(uuid), h)) {
         tc_log_error("tc_animation_ensure_loaded: resource '%s' disappeared or changed identity during loading", uuid);
         return false;
     }
@@ -332,11 +346,11 @@ bool tc_animation_release(tc_animation* animation) {
 
     animation->header.ref_count--;
     if (animation->header.ref_count == 0) {
-        tc_animation_handle h = tc_animation_find(animation->header.uuid);
-        if (!tc_animation_handle_is_invalid(h)) {
-            tc_animation_destroy(h);
-            return true;
-        }
+        const uint32_t i = animation->header.pool_index;
+        if (!g_initialized || i >= g_animation_pool.capacity)
+            return false;
+        tc_animation_handle h = {i, g_animation_pool.generations[i]};
+        return tc_pool_get(&g_animation_pool, h) == animation && tc_animation_destroy(h);
     }
     return false;
 }

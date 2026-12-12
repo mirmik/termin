@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <tcbase/tc_resource_payload.hpp>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
@@ -149,6 +150,10 @@ namespace {
                         throw std::runtime_error("skeleton replacement failed; previous payload was preserved");
                 },
                 nb::arg("bones"))
+            .def("_unpublish", [](const termin::TcSkeleton& self) { return tc_skeleton_unpublish(self.native_handle()); })
+            .def("_exchange_payload", [](const termin::TcSkeleton& self, const termin::TcSkeleton& prepared) {
+                tc::exchange_resource_payload(tc_skeleton_get(self.native_handle()), tc_skeleton_get(prepared.native_handle()));
+            })
             .def_static("from_uuid", &termin::TcSkeleton::from_uuid, nb::arg("uuid"))
             .def_static("get_or_create", &termin::TcSkeleton::get_or_create, nb::arg("uuid"))
             .def_static("create", &termin::TcSkeleton::create, nb::arg("name") = "", nb::arg("uuid_hint") = "")

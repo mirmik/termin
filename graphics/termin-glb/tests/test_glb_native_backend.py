@@ -1402,6 +1402,97 @@ def test_conflicting_glb_sidecar_cannot_take_another_models_mesh(tmp_path):
     assert _mesh_width(mesh) == 1.
 
 
+def test_glb_retired_children_leave_lookups_but_scene_handles_survive(tmp_path):
+    from termin_assets import read_spec_file, write_spec_file
+
+    manager, loader = _glb_project()
+    path = _write_production_native_glb(tmp_path / "Ship.glb", with_skin=True)
+    alias, canonical = str(uuid.uuid4()), str(uuid.uuid4())
+    assert write_spec_file(str(path), {
+        "uuid": str(uuid.uuid4()),
+        "resources": {"meshes": {"Body": canonical}, "mesh_aliases": {alias: canonical}},
+    })
+    asset = _register_model(manager, loader, path)
+    children = _model_children(asset)
+    held = [type(child.data).from_uuid(child.uuid) for child in children]
+    assert tc_mesh_get(alias).uuid == canonical
+    before = read_spec_file(str(path))
+    _write_indexed_triangle_glb(path, 5123)
+    assert manager.reload_file(loader.preload(str(path)))
+    assert list(asset.get_mesh_assets()) == ["StridedTriangle"]
+    assert not asset.get_skeleton_assets() and not asset.get_animation_assets()
+    replacement = asset.get_mesh_assets()["StridedTriangle"]
+    assert read_spec_file(str(path))["resources"] == {"meshes": {"StridedTriangle": replacement.uuid}}
+    assert manager.get_asset_by_uuid(alias) is None and tc_mesh_get(alias) is None
+    for child, handle in zip(children, held, strict=True):
+        assert manager.get_asset_by_uuid(child.uuid) is None
+        assert child.embedded_parent is None and child.data is None
+        assert handle.is_valid and not type(handle).from_uuid(child.uuid).is_valid
+    assert held[0].vertex_count == 3 and held[1].bone_count == 1
+    assert held[2].duration > 0
+
+    # Restore a prior export while the old scene still retains its handles.
+    assert manager.unregister_file(loader.preload(str(path)))
+    assert manager.get_asset_by_uuid(replacement.uuid) is None
+    assert write_spec_file(str(path), before)
+    _write_production_native_glb(path, width=7., with_skin=True)
+    new_children = _model_children(_register_model(manager, loader, path))
+    assert _mesh_width(new_children[0]) == 7.
+    assert np.asarray(held[0].mesh.get_vertices_buffer()).reshape(3, -1)[1, 0] == 1.
+    del handle, held
+    gc.collect()
+    for child in new_children:
+        assert type(child.data).from_uuid(child.uuid).is_valid
+    assert tc_mesh_get(alias).uuid == canonical
+
+
+def test_glb_file_removal_and_reopen_retains_sidecar_identity(tmp_path):
+    from termin_assets import read_spec_file
+
+    manager, loader = _glb_project()
+    path = _write_production_native_glb(tmp_path / "Model.glb", with_skin=True)
+    assert loader.on_file_added(str(path))
+    parent = manager.get_asset_by_uuid(read_spec_file(str(path))["uuid"])
+    assert parent.ensure_loaded()
+    children = _model_children(parent)
+    held = [child.data for child in children]
+    path.unlink()
+    loader.on_file_removed(str(path))
+    assert not parent.is_loaded and not parent.get_mesh_assets()
+    assert manager.get_asset_by_uuid(parent.uuid) is None
+    for child, handle in zip(children, held, strict=True):
+        assert manager.get_asset_by_uuid(child.uuid) is None
+        assert not type(handle).from_uuid(child.uuid).is_valid and handle.is_valid
+    _write_production_native_glb(path, with_skin=True)
+    reopened, reader = _glb_project()
+    restored = _model_children(_register_model(reopened, reader, path))
+    assert [child.uuid for child in children] == [child.uuid for child in restored]
+
+
+def test_failed_glb_reimport_keeps_previous_children_and_payloads(tmp_path, monkeypatch):
+    from termin.glb.native import NativeGLBDocument
+    from termin_assets import read_spec_file
+
+    manager, loader = _glb_project()
+    path = _write_production_native_glb(tmp_path / "Ship.glb", with_skin=True)
+    asset = _register_model(manager, loader, path)
+    children = _model_children(asset)
+    previous = _mesh_snapshot(children[0].data)
+    spec = read_spec_file(str(path))
+    _write_production_native_glb(path, width=7.)
+    with monkeypatch.context() as patch:
+        def fail_clip(*args, **kwargs):
+            raise ValueError("invalid animation after building the mesh")
+        patch.setattr(NativeGLBDocument, "build_animation_clip", fail_clip)
+        assert not manager.reload_file(loader.preload(str(path)))
+    assert _model_children(asset) == children
+    assert _mesh_snapshot(children[0].data) == previous
+    assert read_spec_file(str(path)) == spec
+    assert manager.reload_file(loader.preload(str(path)))
+    assert _mesh_width(children[0]) == 7.
+    assert manager.get_asset_by_uuid(children[1].uuid) is None
+
+
 def test_glb_asset_cgltf_backend_rejects_duplicate_animation_names(tmp_path):
     path = _write_production_native_glb(
         tmp_path / "duplicate-animation.glb", duplicate_animation_name=True

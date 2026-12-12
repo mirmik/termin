@@ -1,4 +1,5 @@
 #include <nanobind/nanobind.h>
+#include <tcbase/tc_resource_payload.hpp>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/unordered_map.h>
 #include <nanobind/stl/vector.h>
@@ -320,6 +321,10 @@ void bind_tc_animation_clip(nb::module_& m) {
 
     nb::class_<TcAnimationClip>(m, "TcAnimationClip")
         .def(nb::init<>())
+        .def("_unpublish", [](const TcAnimationClip& self) { return tc_animation_unpublish(self.handle); })
+        .def("_exchange_payload", [](const TcAnimationClip& self, const TcAnimationClip& prepared) {
+            tc::exchange_resource_payload(tc_animation_get(self.handle), tc_animation_get(prepared.handle));
+        })
         .def_static("from_uuid", &TcAnimationClip::from_uuid, nb::arg("uuid"))
         .def_static("get_or_create", &TcAnimationClip::get_or_create, nb::arg("uuid"))
         .def_static("create", &TcAnimationClip::create, nb::arg("name") = "", nb::arg("uuid_hint") = "")

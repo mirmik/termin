@@ -36,8 +36,7 @@ bool tc_mesh_release(tc_mesh* mesh) {
     mesh->header.ref_count--;
 
     if (mesh->header.ref_count == 0) {
-        tc_mesh_remove(mesh->header.uuid);
-        return true;
+        return tc_mesh_destroy(tc_mesh_handle_for(mesh));
     }
     return false;
 }

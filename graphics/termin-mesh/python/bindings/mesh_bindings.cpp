@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <nanobind/nanobind.h>
+#include <tcbase/tc_resource_payload.hpp>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
@@ -602,6 +603,10 @@ namespace tmesh_bindings {
                 nb::arg("name") = "",
                 nb::arg("uuid") = "",
                 nb::arg("draw_mode") = TC_DRAW_TRIANGLES)
+            .def("_unpublish", [](const TcMesh& self) { return tc_mesh_unpublish(self.handle); })
+            .def("_exchange_payload", [](const TcMesh& self, const TcMesh& prepared) {
+                tc::exchange_resource_payload(tc_mesh_get(self.handle), tc_mesh_get(prepared.handle));
+            })
             .def_static("from_uuid", &TcMesh::from_uuid, nb::arg("uuid"))
             .def_static("get_or_create", &TcMesh::get_or_create, nb::arg("uuid"))
             .def_static(

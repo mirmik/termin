@@ -177,7 +177,7 @@ class DataAsset(Asset, Generic[T]):
         """Load data from parent asset."""
         if self._parent_asset is None:
             return False
-        if not self._parent_asset.ensure_loaded():
+        if not self._parent_asset.ensure_loaded() or self._parent_asset is None:
             return False
         if self._loaded:
             return True
@@ -196,6 +196,15 @@ class DataAsset(Asset, Generic[T]):
         """Set parent asset for embedded assets."""
         self._parent_asset = parent
         self._parent_key = key
+
+    def detach_from_parent(self) -> None:
+        """Invalidate a removed child without treating its container as a standalone source."""
+        if self._registry_owner is not None:
+            raise RuntimeError("Unregister an embedded asset before detaching it")
+        self._parent_asset = None
+        self._parent_key = None
+        self.source_path = None
+        self.set_runtime_data(None)
 
     def _save_spec_after_load(self) -> None:
         if _implicit_metadata_writes.get():

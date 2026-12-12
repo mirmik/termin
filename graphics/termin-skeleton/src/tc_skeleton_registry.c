@@ -35,7 +35,7 @@ static void skeleton_free_data(tc_skeleton* skeleton) {
 static bool skeleton_destroy_unreferenced(tc_skeleton_handle h, tc_skeleton* skeleton) {
     if (!skeleton)
         return false;
-    tc_resource_map_remove(g_uuid_to_index, skeleton->header.uuid);
+    tc_skeleton_unpublish(h);
     skeleton_free_data(skeleton);
     return tc_pool_free_slot(&g_skeleton_pool, h);
 }
@@ -151,7 +151,8 @@ tc_skeleton_handle tc_skeleton_find_by_name(const char* name) {
     for (uint32_t i = 0; i < g_skeleton_pool.capacity; i++) {
         if (g_skeleton_pool.states[i] == TC_SLOT_OCCUPIED) {
             tc_skeleton* skeleton = (tc_skeleton*)tc_pool_get_unchecked(&g_skeleton_pool, i);
-            if (skeleton->header.name && strcmp(skeleton->header.name, name) == 0) {
+            if (skeleton->header.name && strcmp(skeleton->header.name, name) == 0 &&
+                tc_resource_map_get(g_uuid_to_index, skeleton->header.uuid) == tc_pack_index(i)) {
                 tc_skeleton_handle h;
                 h.index = i;
                 h.generation = g_skeleton_pool.generations[i];
@@ -226,6 +227,13 @@ tc_skeleton* tc_skeleton_get(tc_skeleton_handle h) {
     if (!g_initialized)
         return NULL;
     return (tc_skeleton*)tc_pool_get_checked(&g_skeleton_pool, h, "tc_skeleton");
+}
+
+bool tc_skeleton_unpublish(tc_skeleton_handle h) {
+    tc_skeleton* resource = tc_skeleton_get(h);
+    if (!resource || !tc_handle_eq(tc_skeleton_find(resource->header.uuid), h))
+        return false;
+    return tc_resource_map_remove(g_uuid_to_index, resource->header.uuid);
 }
 
 bool tc_skeleton_is_valid(tc_skeleton_handle h) {
@@ -312,13 +320,17 @@ bool tc_skeleton_ensure_loaded(tc_skeleton_handle h) {
     // again before committing load state.
     char uuid[TC_UUID_SIZE];
     tc_resource_copy_uuid(uuid, sizeof(uuid), skeleton->header.uuid, "tc_skeleton_ensure_loaded");
+    if (!tc_handle_eq(tc_skeleton_find(uuid), h)) {
+        tc_log_error("tc_skeleton_ensure_loaded: unpublished skeleton '%s'", uuid);
+        return false;
+    }
     if (!tc_resource_request_load(uuid)) {
         tc_log_error("tc_skeleton_ensure_loaded: resource loader failed for '%s'", uuid);
         return false;
     }
 
     skeleton = tc_skeleton_get(h);
-    if (!skeleton || strcmp(skeleton->header.uuid, uuid) != 0) {
+    if (!skeleton || strcmp(skeleton->header.uuid, uuid) != 0 || !tc_handle_eq(tc_skeleton_find(uuid), h)) {
         tc_log_error("tc_skeleton_ensure_loaded: resource '%s' disappeared or changed identity during loading", uuid);
         return false;
     }
