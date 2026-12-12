@@ -51,6 +51,7 @@ assert.equal(assertTerminWebEnvironment({
 
 assert.equal(inputModifiers({shiftKey: true, ctrlKey: true, altKey: false, metaKey: true}), 11);
 assert.equal(terminKeyCode({key: "w"}), 87);
+assert.equal(terminKeyCode({key: "ß"}), -1);
 assert.equal(terminKeyCode({key: "ArrowLeft"}), 263);
 assert.equal(terminScanCode("KeyA"), 4);
 assert.equal(terminMouseButton(1), 2);
@@ -153,6 +154,27 @@ fakeCanvas.rect = {left: 10, top: 20, width: 200, height: 100};
 assert.equal(inputAdapter.syncCanvasSize(), true);
 assert.deepEqual([fakeCanvas.width, fakeCanvas.height], [600, 300]);
 assert.equal(inputAdapter.syncCanvasSize(), false);
+// A printable character does not need a corresponding engine key code.
+// Key presses, text and completed IME compositions are separate events.
+inputCalls.length = 0;
+fakeCanvas.emit("keydown", {key: "w", code: "KeyW"});
+fakeCanvas.emit("keyup", {key: "w", code: "KeyW"});
+fakeCanvas.emit("keydown", {key: "ц", code: "KeyW"});
+fakeCanvas.emit("keyup", {key: "ц", code: "KeyW"});
+fakeCanvas.emit("keydown", {key: "!", code: "Digit1", shiftKey: true});
+fakeCanvas.emit("keydown", {key: "⚓", code: "Unidentified"});
+fakeCanvas.emit("keydown", {key: "🛟", code: "Unidentified"});
+fakeCanvas.emit("keydown", {key: "ю", code: "Period", ctrlKey: true});
+fakeCanvas.emit("keydown", {key: "я", code: "KeyZ", metaKey: true});
+fakeCanvas.emit("keydown", {key: "ж", code: "Semicolon", isComposing: true});
+fakeCanvas.emit("compositionend", {data: "жёлтый"});
+fakeCanvas.emit("keydown", {key: "Unidentified", code: "Unidentified"});
+assert.deepEqual(inputCalls, [
+    {name: "_termin_web_host_dispatch_key", args: [87, 26, 1, 0]},
+    {name: "termin_web_host_dispatch_text", args: ["w"]},
+    {name: "_termin_web_host_dispatch_key", args: [87, 26, 0, 0]},
+    ...["ц", "!", "⚓", "🛟", "жёлтый"].map(text => ({name: "termin_web_host_dispatch_text", args: [text]})),
+]);
 inputAdapter.setEnabled(false);
 assert.equal(inputCalls.at(-1).name, "_termin_web_host_dispatch_focus_lost");
 inputAdapter.detach();

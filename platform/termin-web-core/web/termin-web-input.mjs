@@ -48,13 +48,8 @@ export function terminKeyCode(event) {
     const special = SPECIAL_KEYS[event.key];
     if (special !== undefined) return special;
     if (event.key === " ") return 32;
-    if (typeof event.key === "string" && event.key.length === 1) {
-        const upper = event.key.toUpperCase();
-        const codepoint = upper.codePointAt(0);
-        if ((codepoint >= 48 && codepoint <= 57) ||
-                (codepoint >= 65 && codepoint <= 90)) {
-            return codepoint;
-        }
+    if (typeof event.key === "string" && /^[a-zA-Z0-9]$/.test(event.key)) {
+        return event.key.toUpperCase().charCodeAt(0);
     }
     return -1;
 }
@@ -301,19 +296,21 @@ export class TerminWebInputAdapter {
     onKey(event, released) {
         if (!this.enabled) return;
         const key = terminKeyCode(event);
-        if (key < 0) return;
+        const text = !released && !event.repeat && !event.isComposing &&
+            !event.ctrlKey && !event.metaKey &&
+            typeof event.key === "string" && /^.$/u.test(event.key);
+        if (key < 0 && !text) return;
         event.preventDefault?.();
-        this.invoke("_termin_web_host_dispatch_key", [
-            key,
-            terminScanCode(event.code ?? ""),
-            released ? TerminInputAction.Release :
-                (event.repeat ? TerminInputAction.Repeat : TerminInputAction.Press),
-            inputModifiers(event),
-        ]);
-        if (!released && !event.repeat && !event.isComposing &&
-                !event.ctrlKey && !event.metaKey && event.key?.length === 1) {
-            this.onText(event.key);
+        if (key >= 0) {
+            this.invoke("_termin_web_host_dispatch_key", [
+                key,
+                terminScanCode(event.code ?? ""),
+                released ? TerminInputAction.Release :
+                    (event.repeat ? TerminInputAction.Repeat : TerminInputAction.Press),
+                inputModifiers(event),
+            ]);
         }
+        if (text) this.onText(event.key);
     }
 
     onText(text) {
