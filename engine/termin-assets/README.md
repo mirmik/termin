@@ -2,6 +2,8 @@
 
 Shared asset-system contracts for Termin.
 
+[Ресурсы и ссылки](../../docs/assets/index.md) · [Обнаружение и повторный импорт](../../docs/assets/import.md)
+
 This package provides the neutral asset infrastructure shared by editor, player,
 build tooling, and domain asset plugins. Standard SDK asset adapters live in
 `termin-default-assets` or dedicated domain packages; `termin-app` should only

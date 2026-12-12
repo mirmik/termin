@@ -2,6 +2,9 @@
 
 Termin standard library resources and deployment helpers.
 
+[Синхронизация проекта и источники ресурсов](../../../docs/assets/import.md) ·
+[Интерфейс пакета](../python/termin/stdlib/__init__.py)
+
 This package owns the SDK stdlib resource tree distributed into projects under
 `<project>/stdlib`. The tree includes standard materials, shader descriptors,
 Slang modules, UI scripts, and render pipeline graphs.

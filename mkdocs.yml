@@ -61,6 +61,9 @@ nav:
       - Открытые сцены и файлы: engine/scene-manager.md
       - Мир между двумя комнатами: engine/world.md
       - Когда движок делает кадр: engine/loop.md
+  - Ресурсы и состав объектов:
+      - Ресурсы и ссылки: assets/index.md
+      - Обнаружение и повторный импорт: assets/import.md
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:
