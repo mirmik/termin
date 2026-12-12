@@ -255,6 +255,87 @@ static char* str_dup(const char* s) {
 // Pool lifecycle
 // ============================================================================
 
+// Lay out one column at a time without wrapping either padding or byte count.
+static bool plan_column(size_t* bytes, size_t count, size_t width, size_t alignment, size_t* offset) {
+    size_t remainder = *bytes % alignment;
+    size_t padding = remainder ? alignment - remainder : 0;
+    if (padding > SIZE_MAX - *bytes)
+        return false;
+    *offset = *bytes + padding;
+    if (count > (SIZE_MAX - *offset) / width)
+        return false;
+    *bytes = *offset + count * width;
+    return true;
+}
+
+// Called on creation and whenever a full pool needs more slots. Only the
+// columns move. Strings, child lists, components and archetypes keep their
+// existing allocations and ownership.
+static bool reserve_slots(tc_entity_pool* pool, size_t capacity) {
+    if (capacity <= pool->capacity || capacity > UINT32_MAX) {
+        tc_log_error("[tc_entity_pool] invalid slot capacity %zu", capacity);
+        return false;
+    }
+
+    size_t bytes = 0;
+#define PLAN_COLUMN(type, name)                                                                                        \
+    size_t name##_offset;                                                                                              \
+    if (!plan_column(&bytes, capacity, sizeof(type), _Alignof(type), &name##_offset)) {                                \
+        tc_log_error("[tc_entity_pool] slot storage size overflow at %zu entities", capacity);                         \
+        return false;                                                                                                  \
+    }
+    TC_ENTITY_SLOT_COLUMNS(PLAN_COLUMN)
+#undef PLAN_COLUMN
+
+    unsigned char* storage = pool->slot_calloc(1, bytes);
+    if (!storage) {
+        tc_log_error("[tc_entity_pool] failed to allocate %zu bytes for %zu entities", bytes, capacity);
+        return false;
+    }
+
+    tc_entity_pool next = *pool;
+    next.slot_storage = storage;
+#define MOVE_COLUMN(type, name)                                                                                        \
+    next.name = (type*)(storage + name##_offset);                                                                      \
+    if (pool->capacity)                                                                                                \
+        memcpy(next.name, pool->name, pool->capacity * sizeof(type));
+    TC_ENTITY_SLOT_COLUMNS(MOVE_COLUMN)
+#undef MOVE_COLUMN
+
+    for (size_t i = pool->capacity; i < capacity; ++i) {
+        next.free_stack[next.free_count++] = (uint32_t)(capacity - 1 - (i - pool->capacity));
+        next.parent_ids[i] = TC_ENTITY_ID_INVALID;
+        next.soa_archetype_ids[i] = UINT32_MAX;
+    }
+    next.capacity = capacity;
+    void* old_storage = pool->slot_storage;
+    *pool = next;
+    free(old_storage);
+    return true;
+}
+
+// The pool is either empty or its entities have already been torn down.
+static void free_pool_storage(tc_entity_pool* pool) {
+    if (!pool)
+        return;
+
+    free(pool->slot_storage);
+    entity_id_array_free(&pool->roots);
+
+    // Free hash maps
+    tc_str_map_free(pool->by_uuid);
+    tc_u32_map_free(pool->by_pick_id);
+
+    // Free SoA archetype storage
+    for (size_t i = 0; i < pool->archetype_count; i++) {
+        tc_archetype_destroy(pool->archetypes[i], tc_soa_global_registry());
+    }
+    free(pool->archetypes);
+    tc_u64_map_free(pool->archetype_by_mask);
+
+    free(pool);
+}
+
 tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
     if (initial_capacity == 0)
         initial_capacity = 64;
@@ -266,58 +347,15 @@ tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
         rand_seeded = true;
     }
 
-    if (initial_capacity > UINT32_MAX) {
-        tc_log_error("[tc_entity_pool] capacity %zu exceeds the entity index range", initial_capacity);
-        return NULL;
-    }
-
-    // Leave capacity zero until all storage is ready. Destruction can then
-    // release a partially constructed pool without visiting any entity slots.
     tc_entity_pool* pool = calloc(1, sizeof(*pool));
     if (!pool)
         goto allocation_failed;
 
-#define ALLOCATE_ARRAY(field)                                                                                          \
-    do {                                                                                                               \
-        pool->field = calloc(initial_capacity, sizeof(*pool->field));                                                  \
-        if (!pool->field)                                                                                              \
-            goto allocation_failed;                                                                                    \
-    } while (0)
-    ALLOCATE_ARRAY(free_stack);
-    ALLOCATE_ARRAY(generations);
-    ALLOCATE_ARRAY(alive);
-    ALLOCATE_ARRAY(visible);
-    ALLOCATE_ARRAY(enabled);
-    ALLOCATE_ARRAY(pickable);
-    ALLOCATE_ARRAY(selectable);
-    ALLOCATE_ARRAY(transform_dirty);
-    ALLOCATE_ARRAY(version_for_walking_to_proximal);
-    ALLOCATE_ARRAY(version_for_walking_to_distal);
-    ALLOCATE_ARRAY(version_only_my);
-    ALLOCATE_ARRAY(priorities);
-    ALLOCATE_ARRAY(layers);
-    ALLOCATE_ARRAY(entity_flags);
-    ALLOCATE_ARRAY(pick_ids);
-    ALLOCATE_ARRAY(local_positions);
-    ALLOCATE_ARRAY(local_rotations);
-    ALLOCATE_ARRAY(local_scales);
-    ALLOCATE_ARRAY(world_positions);
-    ALLOCATE_ARRAY(world_rotations);
-    ALLOCATE_ARRAY(world_scales);
-    ALLOCATE_ARRAY(world_transform_kinds);
-    ALLOCATE_ARRAY(world_basis_x);
-    ALLOCATE_ARRAY(world_basis_y);
-    ALLOCATE_ARRAY(world_basis_z);
-    ALLOCATE_ARRAY(names);
-    ALLOCATE_ARRAY(uuids);
-    ALLOCATE_ARRAY(runtime_ids);
-    ALLOCATE_ARRAY(parent_ids);
-    ALLOCATE_ARRAY(children);
-    ALLOCATE_ARRAY(components);
-    ALLOCATE_ARRAY(soa_archetype_ids);
-    ALLOCATE_ARRAY(soa_archetype_rows);
-    ALLOCATE_ARRAY(soa_type_masks);
-#undef ALLOCATE_ARRAY
+    pool->slot_calloc = calloc;
+    if (!reserve_slots(pool, initial_capacity)) {
+        free(pool);
+        return NULL;
+    }
 
     pool->by_uuid = tc_str_map_new(initial_capacity);
     if (!pool->by_uuid)
@@ -329,13 +367,6 @@ tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
     if (!pool->archetype_by_mask)
         goto allocation_failed;
 
-    for (size_t i = 0; i < initial_capacity; ++i) {
-        pool->free_stack[i] = (uint32_t)(initial_capacity - 1 - i);
-        pool->parent_ids[i] = TC_ENTITY_ID_INVALID;
-        pool->soa_archetype_ids[i] = UINT32_MAX;
-    }
-    pool->capacity = initial_capacity;
-    pool->free_count = initial_capacity;
     pool->next_runtime_id = 1;
     pool->next_pick_id = 1;
     pool->scene = TC_SCENE_HANDLE_INVALID;
@@ -343,7 +374,7 @@ tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
 
 allocation_failed:
     tc_log_error("[tc_entity_pool] failed to allocate storage for %zu entities", initial_capacity);
-    tc_entity_pool_destroy(pool);
+    free_pool_storage(pool);
     return NULL;
 }
 
@@ -399,150 +430,12 @@ void tc_entity_pool_destroy(tc_entity_pool* pool) {
         component_array_free(&pool->components[i]);
     }
 
-    free(pool->free_stack);
-    free(pool->generations);
-    free(pool->alive);
-    free(pool->visible);
-    free(pool->enabled);
-    free(pool->pickable);
-    free(pool->selectable);
-    free(pool->transform_dirty);
-    free(pool->version_for_walking_to_proximal);
-    free(pool->version_for_walking_to_distal);
-    free(pool->version_only_my);
-    free(pool->priorities);
-    free(pool->layers);
-    free(pool->entity_flags);
-    free(pool->pick_ids);
-    free(pool->local_positions);
-    free(pool->local_rotations);
-    free(pool->local_scales);
-    free(pool->world_positions);
-    free(pool->world_rotations);
-    free(pool->world_scales);
-    free(pool->world_transform_kinds);
-    free(pool->world_basis_x);
-    free(pool->world_basis_y);
-    free(pool->world_basis_z);
-    free(pool->names);
-    free(pool->uuids);
-    free(pool->runtime_ids);
-    free(pool->parent_ids);
-    entity_id_array_free(&pool->roots);
-    free(pool->children);
-    free(pool->components);
-
-    // Free hash maps
-    tc_str_map_free(pool->by_uuid);
-    tc_u32_map_free(pool->by_pick_id);
-
-    // Free SoA archetype storage
-    for (size_t i = 0; i < pool->archetype_count; i++) {
-        tc_archetype_destroy(pool->archetypes[i], tc_soa_global_registry());
-    }
-    free(pool->archetypes);
-    tc_u64_map_free(pool->archetype_by_mask);
-    free(pool->soa_archetype_ids);
-    free(pool->soa_archetype_rows);
-    free(pool->soa_type_masks);
-
-    free(pool);
+    free_pool_storage(pool);
 }
 
 // ============================================================================
 // Allocation
 // ============================================================================
-
-static void pool_grow(tc_entity_pool* pool) {
-    size_t old_cap = pool->capacity;
-    size_t new_cap = old_cap * 2;
-
-    tc_log_debug("[tc_entity_pool] Growing pool from %zu to %zu", old_cap, new_cap);
-
-    pool->free_stack = realloc(pool->free_stack, new_cap * sizeof(uint32_t));
-    for (size_t i = old_cap; i < new_cap; i++) {
-        pool->free_stack[pool->free_count++] = (uint32_t)(new_cap - 1 - (i - old_cap));
-    }
-
-    pool->generations = realloc(pool->generations, new_cap * sizeof(uint32_t));
-    pool->alive = realloc(pool->alive, new_cap * sizeof(bool));
-    memset(pool->generations + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->alive + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-
-    pool->visible = realloc(pool->visible, new_cap * sizeof(bool));
-    pool->enabled = realloc(pool->enabled, new_cap * sizeof(bool));
-    pool->pickable = realloc(pool->pickable, new_cap * sizeof(bool));
-    pool->selectable = realloc(pool->selectable, new_cap * sizeof(bool));
-    pool->transform_dirty = realloc(pool->transform_dirty, new_cap * sizeof(bool));
-    memset(pool->visible + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->enabled + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->pickable + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->selectable + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-    memset(pool->transform_dirty + old_cap, 0, (new_cap - old_cap) * sizeof(bool));
-
-    pool->version_for_walking_to_proximal = realloc(pool->version_for_walking_to_proximal, new_cap * sizeof(uint32_t));
-    pool->version_for_walking_to_distal = realloc(pool->version_for_walking_to_distal, new_cap * sizeof(uint32_t));
-    pool->version_only_my = realloc(pool->version_only_my, new_cap * sizeof(uint32_t));
-    memset(pool->version_for_walking_to_proximal + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->version_for_walking_to_distal + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->version_only_my + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    pool->priorities = realloc(pool->priorities, new_cap * sizeof(int));
-    pool->layers = realloc(pool->layers, new_cap * sizeof(uint64_t));
-    pool->entity_flags = realloc(pool->entity_flags, new_cap * sizeof(uint64_t));
-    pool->pick_ids = realloc(pool->pick_ids, new_cap * sizeof(uint32_t));
-    memset(pool->priorities + old_cap, 0, (new_cap - old_cap) * sizeof(int));
-    memset(pool->layers + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-    memset(pool->entity_flags + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-    memset(pool->pick_ids + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-
-    pool->local_positions = realloc(pool->local_positions, new_cap * sizeof(Vec3));
-    pool->local_rotations = realloc(pool->local_rotations, new_cap * sizeof(Quat));
-    pool->local_scales = realloc(pool->local_scales, new_cap * sizeof(Vec3));
-    pool->world_positions = realloc(pool->world_positions, new_cap * sizeof(Vec3));
-    pool->world_rotations = realloc(pool->world_rotations, new_cap * sizeof(Quat));
-    pool->world_scales = realloc(pool->world_scales, new_cap * sizeof(Vec3));
-    pool->world_transform_kinds = realloc(pool->world_transform_kinds, new_cap * sizeof(uint8_t));
-    pool->world_basis_x = realloc(pool->world_basis_x, new_cap * sizeof(Vec3));
-    pool->world_basis_y = realloc(pool->world_basis_y, new_cap * sizeof(Vec3));
-    pool->world_basis_z = realloc(pool->world_basis_z, new_cap * sizeof(Vec3));
-    memset(pool->local_positions + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->local_rotations + old_cap, 0, (new_cap - old_cap) * sizeof(Quat));
-    memset(pool->local_scales + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_positions + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_rotations + old_cap, 0, (new_cap - old_cap) * sizeof(Quat));
-    memset(pool->world_scales + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_transform_kinds + old_cap, 0, (new_cap - old_cap) * sizeof(uint8_t));
-    memset(pool->world_basis_x + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_basis_y + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-    memset(pool->world_basis_z + old_cap, 0, (new_cap - old_cap) * sizeof(Vec3));
-
-    pool->names = realloc(pool->names, new_cap * sizeof(char*));
-    pool->uuids = realloc(pool->uuids, new_cap * sizeof(char*));
-    pool->runtime_ids = realloc(pool->runtime_ids, new_cap * sizeof(uint64_t));
-    memset(pool->names + old_cap, 0, (new_cap - old_cap) * sizeof(char*));
-    memset(pool->uuids + old_cap, 0, (new_cap - old_cap) * sizeof(char*));
-    memset(pool->runtime_ids + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-
-    pool->parent_ids = realloc(pool->parent_ids, new_cap * sizeof(tc_entity_id));
-    for (size_t i = old_cap; i < new_cap; i++) {
-        pool->parent_ids[i] = TC_ENTITY_ID_INVALID;
-    }
-
-    pool->children = realloc(pool->children, new_cap * sizeof(EntityIdArray));
-    pool->components = realloc(pool->components, new_cap * sizeof(ComponentArray));
-    memset(pool->children + old_cap, 0, (new_cap - old_cap) * sizeof(EntityIdArray));
-    memset(pool->components + old_cap, 0, (new_cap - old_cap) * sizeof(ComponentArray));
-
-    // SoA per-entity arrays
-    pool->soa_archetype_ids = realloc(pool->soa_archetype_ids, new_cap * sizeof(uint32_t));
-    pool->soa_archetype_rows = realloc(pool->soa_archetype_rows, new_cap * sizeof(uint32_t));
-    pool->soa_type_masks = realloc(pool->soa_type_masks, new_cap * sizeof(uint64_t));
-    memset(pool->soa_archetype_ids + old_cap, 0xFF, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->soa_archetype_rows + old_cap, 0, (new_cap - old_cap) * sizeof(uint32_t));
-    memset(pool->soa_type_masks + old_cap, 0, (new_cap - old_cap) * sizeof(uint64_t));
-
-    pool->capacity = new_cap;
-}
 
 static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name, const char* uuid) {
     if (!pool) {
@@ -557,7 +450,10 @@ static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name,
         }
     }
     if (pool->free_count == 0) {
-        pool_grow(pool);
+        // UINT32_MAX is the invalid index, so it is also the largest count.
+        size_t capacity = pool->capacity > UINT32_MAX / 2 ? UINT32_MAX : 2 * pool->capacity;
+        if (!reserve_slots(pool, capacity))
+            return TC_ENTITY_ID_INVALID;
     }
 
     uint32_t idx = pool->free_stack[--pool->free_count];

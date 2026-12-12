@@ -1,4 +1,6 @@
 #include "guard_c.h"
+#include "../src/tc_entity_pool_internal.h"
+#include <stdlib.h>
 
 #include "core/tc_entity_pool_registry.h"
 #include "core/tc_scene.h"
@@ -204,6 +206,138 @@ GUARD_C_TEST(test_entity_pool_registry_failed_creation_preserves_free_slot) {
     return 0;
 }
 
+// Limit only this pool's slot block. All other allocations use the normal allocator.
+static size_t slot_budget;
+static size_t slot_request;
+
+static void* limited_slot_calloc(size_t count, size_t size) {
+    if (size && count > SIZE_MAX / size)
+        return NULL;
+    slot_request = count * size;
+    if (slot_request > slot_budget)
+        return NULL;
+    slot_budget -= slot_request;
+    return calloc(count, size);
+}
+
+GUARD_C_TEST(test_failed_slot_growth_preserves_entities_and_allows_retry) {
+    tc_entity_pool_handle handle = tc_entity_pool_registry_create(3);
+    tc_entity_pool* pool = tc_entity_pool_registry_get(handle);
+    GUARD_C_REQUIRE(pool != NULL);
+    tc_entity_id parent = tc_entity_pool_alloc(pool, "parent");
+    tc_entity_id stale = tc_entity_pool_alloc(pool, "old");
+    tc_entity_pool_free(pool, stale);
+    tc_entity_id child = tc_entity_pool_alloc_with_uuid(pool, "child", "stable-child");
+    tc_entity_id sibling = tc_entity_pool_alloc(pool, "sibling");
+    GUARD_C_REQUIRE(tc_entity_pool_set_parent_checked(pool, child, parent));
+    GUARD_C_REQUIRE(tc_entity_pool_set_parent_checked(pool, sibling, parent));
+    GUARD_C_REQUIRE(child.index == stale.index && child.generation != stale.generation);
+    const uint64_t runtime_id = tc_entity_pool_runtime_id(pool, child);
+    const uint32_t pick_id = tc_entity_pool_pick_id(pool, child);
+    tc_entity_pool_set_layer(pool, child, 37);
+    tc_entity_pool_set_local_position(pool, child, (double[]){1.0, 2.0, 3.0});
+    tc_component component;
+    tc_component_init(&component, NULL);
+    GUARD_C_REQUIRE(tc_entity_pool_add_component_checked(pool, child, &component));
+
+    // Two rows distinguish a preserved row index from a zero-initialized one.
+    const tc_soa_type_desc desc = {.name = "SlotGrowthValue", .element_size = sizeof(int)};
+    tc_soa_type_id type = tc_entity_pool_register_soa_type(pool, &desc);
+    GUARD_C_REQUIRE(type != TC_SOA_TYPE_INVALID);
+    tc_entity_pool_add_soa(pool, parent, type);
+    tc_entity_pool_add_soa(pool, child, type);
+    int* value = tc_entity_pool_get_soa(pool, child, type);
+    GUARD_C_REQUIRE(value != NULL);
+    *value = 73;
+
+    void* original = pool->slot_storage;
+    pool->slot_calloc = limited_slot_calloc;
+    slot_request = 0;
+    slot_budget = 0;
+    for (int attempt = 0; attempt < 3; ++attempt) {
+        if (attempt == 1)
+            slot_budget = slot_request - 1;
+        if (attempt == 2)
+            slot_budget = slot_request;
+        tc_entity_id added = tc_entity_pool_alloc_with_uuid(pool, "new", "retry");
+        GUARD_C_REQUIRE(slot_request > 0);
+        if (attempt < 2) {
+            GUARD_C_CHECK_FALSE(tc_entity_id_valid(added));
+            GUARD_C_CHECK_PTR_EQ(original, pool->slot_storage);
+            GUARD_C_CHECK_EQ_UINT(3, tc_entity_pool_capacity(pool));
+            GUARD_C_CHECK_EQ_UINT(3, tc_entity_pool_count(pool));
+            GUARD_C_CHECK_EQ_UINT(1, tc_entity_pool_root_count(pool));
+            GUARD_C_CHECK_FALSE(tc_entity_id_valid(tc_entity_pool_find_by_uuid(pool, "retry")));
+        } else {
+            GUARD_C_REQUIRE(tc_entity_pool_alive(pool, added));
+            GUARD_C_CHECK_EQ_UINT(3, added.index);
+            GUARD_C_CHECK_EQ_UINT(6, tc_entity_pool_capacity(pool));
+            GUARD_C_CHECK_EQ_UINT(4, tc_entity_pool_count(pool));
+            GUARD_C_CHECK_EQ_UINT(2, tc_entity_pool_root_count(pool));
+            GUARD_C_CHECK_EQ_UINT(0, tc_entity_pool_soa_mask(pool, added));
+            GUARD_C_CHECK_FALSE(tc_entity_id_valid(tc_entity_pool_parent(pool, added)));
+            GUARD_C_CHECK_EQ_UINT(0, slot_budget);
+        }
+#define CHECK_ALIGNMENT(column_type, field) GUARD_C_CHECK((uintptr_t)pool->field % _Alignof(column_type) == 0);
+        TC_ENTITY_SLOT_COLUMNS(CHECK_ALIGNMENT)
+#undef CHECK_ALIGNMENT
+        GUARD_C_CHECK_FALSE(tc_entity_pool_alive(pool, stale));
+        GUARD_C_CHECK(tc_entity_pool_alive(pool, child));
+        GUARD_C_CHECK_STREQ("child", tc_entity_pool_name(pool, child));
+        GUARD_C_CHECK(tc_entity_id_eq(child, tc_entity_pool_find_by_uuid(pool, "stable-child")));
+        GUARD_C_CHECK(tc_entity_id_eq(child, tc_entity_pool_find_by_pick_id(pool, pick_id)));
+        GUARD_C_CHECK_EQ_UINT(runtime_id, tc_entity_pool_runtime_id(pool, child));
+        GUARD_C_CHECK_EQ_UINT(37, tc_entity_pool_layer(pool, child));
+        GUARD_C_CHECK(tc_entity_id_eq(parent, tc_entity_pool_parent(pool, child)));
+        GUARD_C_CHECK(tc_entity_id_eq(child, tc_entity_pool_child_at(pool, parent, 0)));
+        GUARD_C_CHECK(tc_entity_id_eq(sibling, tc_entity_pool_child_at(pool, parent, 1)));
+        GUARD_C_CHECK_PTR_EQ(&component, tc_entity_pool_component_at(pool, child, 0));
+        GUARD_C_CHECK(tc_entity_pool_handle_eq(handle, component.owner.pool));
+        GUARD_C_CHECK(tc_entity_id_eq(child, component.owner.id));
+        double xyz[3];
+        tc_entity_pool_get_local_position(pool, child, xyz);
+        GUARD_C_CHECK(xyz[0] == 1.0 && xyz[1] == 2.0 && xyz[2] == 3.0);
+        GUARD_C_REQUIRE(tc_entity_pool_has_soa(pool, child, type));
+        GUARD_C_CHECK_PTR_EQ(value, tc_entity_pool_get_soa(pool, child, type));
+        GUARD_C_CHECK_EQ_INT(73, *value);
+    }
+    tc_entity_pool_remove_soa(pool, parent, type);
+    int* moved = tc_entity_pool_get_soa(pool, child, type);
+    GUARD_C_REQUIRE(moved != NULL);
+    GUARD_C_CHECK_EQ_INT(73, *moved);
+    tc_entity_pool_registry_destroy(handle);
+    tc_entity_pool_registry_shutdown();
+    return 0;
+}
+
+GUARD_C_TEST(test_migration_can_retry_when_destination_slot_growth_is_refused) {
+    tc_entity_pool* source = tc_entity_pool_create(1);
+    tc_entity_pool* destination = tc_entity_pool_create(1);
+    GUARD_C_REQUIRE(source && destination);
+    tc_entity_id original = tc_entity_pool_alloc_with_uuid(source, "source", "migrating");
+    tc_entity_id resident = tc_entity_pool_alloc(destination, "resident");
+    GUARD_C_REQUIRE(tc_entity_id_valid(original) && tc_entity_id_valid(resident));
+    destination->slot_calloc = limited_slot_calloc;
+    slot_budget = 0;
+    slot_request = 0;
+    GUARD_C_CHECK_FALSE(tc_entity_id_valid(tc_entity_pool_migrate(source, original, destination)));
+    GUARD_C_REQUIRE(slot_request > 0);
+    GUARD_C_CHECK(tc_entity_pool_alive(source, original));
+    GUARD_C_CHECK(tc_entity_id_eq(original, tc_entity_pool_find_by_uuid(source, "migrating")));
+    GUARD_C_CHECK(tc_entity_pool_alive(destination, resident));
+    GUARD_C_CHECK_EQ_UINT(1, tc_entity_pool_count(destination));
+
+    slot_budget = slot_request;
+    tc_entity_id migrated = tc_entity_pool_migrate(source, original, destination);
+    GUARD_C_REQUIRE(tc_entity_pool_alive(destination, migrated));
+    GUARD_C_CHECK_FALSE(tc_entity_pool_alive(source, original));
+    GUARD_C_CHECK(tc_entity_id_eq(migrated, tc_entity_pool_find_by_uuid(destination, "migrating")));
+    GUARD_C_CHECK(tc_entity_pool_alive(destination, resident));
+    tc_entity_pool_destroy(source);
+    tc_entity_pool_destroy(destination);
+    return 0;
+}
+
 GUARD_C_TEST(test_entity_layer_rejects_values_outside_mask_range) {
     tc_entity_pool* pool = tc_entity_pool_create(1);
     GUARD_C_REQUIRE(pool != NULL);
@@ -391,6 +525,8 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_scene_slot_reuse_resets_metadata_and_pool_generation);
     GUARD_C_RUN(test_entity_pool_registry_preserves_ownership_at_capacity);
     GUARD_C_RUN(test_entity_pool_registry_failed_creation_preserves_free_slot);
+    GUARD_C_RUN(test_failed_slot_growth_preserves_entities_and_allows_retry);
+    GUARD_C_RUN(test_migration_can_retry_when_destination_slot_growth_is_refused);
     GUARD_C_RUN(test_entity_layer_rejects_values_outside_mask_range);
     GUARD_C_RUN(test_scene_work_state_preserves_requests_and_tracks_editor_callbacks);
     GUARD_C_RUN(test_extension_demand_preserves_periodic_hooks_and_allows_synchronization_only_hooks);
