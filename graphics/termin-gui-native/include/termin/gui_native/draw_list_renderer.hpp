@@ -64,11 +64,13 @@ namespace termin::gui_native {
         void sync_color_picker_surfaces(tgfx::RenderContext2& context, ColorPicker& picker);
         // Release GPU data before the corresponding widget is destroyed.
         void release_color_picker_surfaces(ColorPicker& picker);
-        void render(tgfx::RenderContext2& context,
-                    const tc_ui_draw_list* draw_list,
-                    int width,
-                    int height,
-                    std::span<const UiDrawListBatch> batches);
+        // A rejected batch does not prevent subsequent batches from drawing.
+        // Return the number that reached successful Canvas2D execution.
+        std::size_t render(tgfx::RenderContext2& context,
+                           const tc_ui_draw_list* draw_list,
+                           int width,
+                           int height,
+                           std::span<const UiDrawListBatch> batches);
         void release_gpu();
 
     private:

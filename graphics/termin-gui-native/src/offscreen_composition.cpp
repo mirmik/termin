@@ -536,7 +536,12 @@ namespace termin::gui_native {
     bool OffscreenGuiComposition::render_frame() {
         impl_->require_open("render_frame");
         impl_->prepare_frame();
-        return impl_->renderer->render_frame();
+        if (!impl_->renderer->render_frame()) {
+            // The previous publication aliases the target we just cleared or partially drew.
+            impl_->sink->clear_published_texture();
+            return false;
+        }
+        return true;
     }
 
     bool OffscreenGuiComposition::tick() {

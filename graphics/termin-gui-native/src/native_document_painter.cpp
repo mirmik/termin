@@ -363,9 +363,8 @@ namespace termin::gui_native {
         }
         {
             const tc::ProfilerScope scope("UI DrawList Render");
-            impl_->renderer.render(context, impl_->draw_list.get(), width, height, batches);
+            return impl_->renderer.render(context, impl_->draw_list.get(), width, height, batches);
         }
-        return batches.size();
     }
 
     void NativeDocumentPainter::sync_color_picker_surfaces(tgfx::RenderContext2& context, ColorPicker& picker) {

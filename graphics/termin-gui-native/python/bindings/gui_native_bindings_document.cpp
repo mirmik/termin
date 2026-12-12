@@ -1260,11 +1260,11 @@ void bind_gui_native_rendering_and_document(nb::module_& m) {
                         static_cast<float>(height),
                     }),
                 };
-                self.render(context,
-                            draw_list.get(),
-                            width,
-                            height,
-                            std::span<const termin::gui_native::UiDrawListBatch>(&batch, 1));
+                return self.render(context,
+                                   draw_list.get(),
+                                   width,
+                                   height,
+                                   std::span<const termin::gui_native::UiDrawListBatch>(&batch, 1));
             },
             nb::arg("context"),
             nb::arg("draw_list"),

@@ -98,6 +98,37 @@ namespace {
                document.remove_root(*root);
     }
 
+    bool check_failed_submission(termin::gui_native::OffscreenGuiComposition& composition) {
+        class BadClip final : public termin::gui_native::NativeWidget {
+        public:
+            void paint(tc_ui_document_handle, tc_ui_paint_context* painter) override {
+                tc_ui_painter_pop_clip(painter);
+            }
+        };
+        const auto document = composition.document();
+        auto* bad = new BadClip();
+        document.adopt(bad);
+        if (!document.add_root(*bad)) {
+            std::fprintf(stderr, "failed to attach the invalid clip probe\n");
+            return false;
+        }
+        const auto generation = composition.frame_generation();
+        const auto frames = composition.renderer().rendered_frame_count();
+        if (composition.render_frame() || composition.frame_generation() != generation ||
+            composition.renderer().rendered_frame_count() != frames || composition.latest_frame_texture() ||
+            composition.latest_frame_size() != std::pair<int, int>{0, 0}) {
+            std::fprintf(stderr, "rejected UI commands were published as a frame\n");
+            return false;
+        }
+        if (!document.remove_root(*bad) || !composition.render_frame() ||
+            composition.frame_generation() != generation + 1 ||
+            composition.renderer().rendered_frame_count() != frames + 1 || !composition.latest_frame_texture()) {
+            std::fprintf(stderr, "the renderer did not recover from rejected UI commands\n");
+            return false;
+        }
+        return true;
+    }
+
     int find_section(const tc_frame_profile& frame, const char* name, int parent_index) {
         for (int index = 0; index < frame.section_count; ++index) {
             const tc_section_timing& section = frame.sections[index];
@@ -218,7 +249,7 @@ int main() {
             std::fprintf(stderr, "offscreen readback returned invalid pixels\n");
             return 1;
         }
-        if (!check_render_preparation_visibility(composition)) {
+        if (!check_render_preparation_visibility(composition) || !check_failed_submission(composition)) {
             return 1;
         }
 

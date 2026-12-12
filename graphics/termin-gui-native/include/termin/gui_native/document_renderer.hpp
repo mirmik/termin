@@ -90,6 +90,7 @@ namespace termin::gui_native {
         tc_ui_event_result dispatch_text(const std::string& utf8);
         std::pair<int, int> framebuffer_size() const;
         bool sync_presentation_metrics();
+        // A rejected draw list returns false without publishing or counting a frame.
         bool render_frame();
 
         void set_unhandled_key_handler(UnhandledKeyHandler handler);

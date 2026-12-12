@@ -521,16 +521,18 @@ namespace {
         device->destroy(sampling_image);
         device->destroy(target);
 
-        if (painted != std::size(submissions) - 1 || !read_ok || !image_ok || !nested_clip_inside_ok ||
+        // The invalid document and the malformed batch both fail. Later batches still draw.
+        if (painted != std::size(submissions) - 2 || !read_ok || !image_ok || !nested_clip_inside_ok ||
             !authored_gray_ok || !nested_clip_outside_ok || !rounded_center_ok || !rounded_corner_ok || !circle_ok ||
             !picker_texture_ok || !icon_center_ok || !icon_corner_ok || !text_ok || !scaled_geometry_ok ||
             !nested_transform_clip_inside_ok || !nested_transform_clip_outside_ok || !malformed_batch_recovery_ok) {
             std::fprintf(stderr,
-                         "UI renderer %s pixel smoke failed: read=%d image=%d authored_gray=%d clip_in=%d clip_out=%d "
+                         "UI renderer %s pixel smoke failed: painted=%zu read=%d image=%d authored_gray=%d clip_in=%d clip_out=%d "
                          "round_center=%d round_corner=%d circle=%d picker=%d icon_center=%d icon_corner=%d "
                          "picker_rgb=(%.3f,%.3f,%.3f) "
                          "text=%d scaled=%d nested_shared=(%d,%d) recovery=%d signal=%zu y=[%u,%u]\n",
                          tgfx::backend_name(backend),
+                         painted,
                          read_ok,
                          image_ok,
                          authored_gray_ok,

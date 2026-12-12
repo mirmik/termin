@@ -420,6 +420,7 @@ namespace termin::gui_native {
             impl_->painter.prepare_documents(
                 *impl_->context, width, height, std::span<const UiDocumentSubmission>(&submission, 1));
         }
+        std::size_t painted = 0;
         {
             ProfilerSection profile("UI Document Paint");
             impl_->context->begin_pass(
@@ -434,13 +435,18 @@ namespace termin::gui_native {
                 0,
                 presentation_metrics,
             };
-            impl_->painter.paint_documents(
+            painted = impl_->painter.paint_documents(
                 *impl_->context, width, height, std::span<const UiDocumentSubmission>(&submission, 1));
             impl_->context->end_pass();
         }
         {
             ProfilerSection profile("UI Submit");
             impl_->context->end_frame();
+        }
+        // Always close the pass and frame, including after a rejected batch.
+        if (painted != 1) {
+            tc_log_error("[gui-native-document-renderer] document paint failed, skipping presentation");
+            return false;
         }
         {
             ProfilerSection profile("UI Present");

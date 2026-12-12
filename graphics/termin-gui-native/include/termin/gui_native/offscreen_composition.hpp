@@ -74,6 +74,7 @@ namespace termin::gui_native {
         void push_key(tc_ui_key_event event);
         void push_text(std::string utf8);
         size_t pump_input();
+        // False leaves the generation unchanged and no texture available for readback.
         bool render_frame();
         bool tick();
 

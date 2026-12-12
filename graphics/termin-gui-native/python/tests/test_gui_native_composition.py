@@ -175,6 +175,25 @@ def test_public_surface_contains_compositions_but_no_ownership_hosts():
     assert "OffscreenGuiApplication" not in gui_native.__dict__
 
 
+def test_missing_canvas_shader_does_not_publish_a_frame(tmp_path):
+    (tmp_path / "shaders").mkdir()
+    with OffscreenGuiComposition(
+        width=48, height=32, continuous_rendering=False,
+        shader_artifact_root=str(tmp_path), enable_shader_dev_compile=False,
+    ) as application:
+        assert application.render_frame()  # An empty document only needs the clear.
+        assert application.frame_generation == 1
+        panel = application.document.create_panel()
+        panel.set_fill(SrgbColor(1, 0, 0, 1))
+        assert application.document.add_root(panel.handle)
+
+        assert not application.render_frame()
+        assert application.frame_generation == 1
+        assert tuple(application.latest_frame_size) == (0, 0)
+        with pytest.raises(RuntimeError, match="no published frame"):
+            application.read_frame_rgba_float()
+
+
 def test_device_reads_offscreen_texture_only_into_matching_output():
     with OffscreenGuiComposition(
         width=3, height=2, continuous_rendering=False, application_graphics_domain=True

@@ -361,18 +361,18 @@ namespace termin::gui_native {
         return true;
     }
 
-    void UiDrawListRenderer::render(tgfx::RenderContext2& context,
-                                    const tc_ui_draw_list* draw_list,
-                                    int width,
-                                    int height,
-                                    std::span<const UiDrawListBatch> batches) {
+    std::size_t UiDrawListRenderer::render(tgfx::RenderContext2& context,
+                                           const tc_ui_draw_list* draw_list,
+                                           int width,
+                                           int height,
+                                           std::span<const UiDrawListBatch> batches) {
         if (!draw_list) {
             tc_log_error("[termin-gui-native] cannot render null UI draw list");
-            return;
+            return 0;
         }
         if (width <= 0 || height <= 0) {
             tc_log_error("[termin-gui-native] cannot render UI draw list into invalid viewport %dx%d", width, height);
-            return;
+            return 0;
         }
 
         {
@@ -380,6 +380,7 @@ namespace termin::gui_native {
             canvas_.begin(context, width, height);
         }
         const size_t count = tc_ui_draw_list_command_count(draw_list);
+        std::size_t executed = 0;
         for (const UiDrawListBatch& batch : batches) {
             if (!tc_ui_presentation_metrics_is_valid(&batch.presentation_metrics) || batch.first_command > count ||
                 batch.command_count > count - batch.first_command) {
@@ -787,13 +788,16 @@ namespace termin::gui_native {
                 const tc::ProfilerScope scope("UI Canvas Execute");
                 if (!lowered || !canvas_.execute(*lowered, resources, batch.presentation_metrics.font_scale)) {
                     tc_log_error("[termin-gui-native] failed to execute lowered UI DrawList2D batch");
+                    continue;
                 }
+                ++executed;
             }
         }
         {
             const tc::ProfilerScope scope("UI Canvas End");
             canvas_.end();
         }
+        return executed;
     }
 
     void UiDrawListRenderer::release_gpu() {
