@@ -1,15 +1,22 @@
-# Foliage Test Assets
+# Куст для проверки слоя растительности
 
-Small source assets for testing Termin foliage painting.
+В [статье о слое](https://mirmik.github.io/termin/geometry/foliage/)
+этот куст показан при двух вариантах импорта. Файлы рассчитаны на
+проект, который использует стандартную библиотеку Termin.
 
-These files are project-style assets, not package assets. To try them in an
-editor project, copy or import `Models/LowPolyBush.obj`,
-`Models/LowPolyBush.obj.meta`, and `Materials/LowPolyBush.material` into that
-project.
+* [Модель](Models/LowPolyBush.obj) собрана из пересекающихся плоских
+  листьев. С обратной стороны каждого листа повторены треугольники
+  с другим обходом. Всего 60 треугольников.
+* [Настройки импорта](Models/LowPolyBush.obj.meta) задают UUID и
+  соответствие осей. В исходнике верх уже по Z. При переносе модели
+  в проект нужен и файл `.obj.meta`.
+* [Материал](Materials/LowPolyBush.material) использует
+  `CookTorrancePBR` и сплошную окраску без текстуры.
 
-`LowPolyBush.obj` is a deliberately cheap opaque cross-card mesh:
+Начало координат находится на земле под центром куста. Крайние
+координаты листьев по X и Y равны −0,30 и 0,31, по Z — 0,05 и 0,60.
+Для [сгибания ветром](https://mirmik.github.io/termin/geometry/wind/)
+в примере задано `prototype_height = 0.6`.
 
-- footprint: about 0.62 x 0.54 units;
-- height: 0.60 units;
-- origin: bottom center, with vertices starting at z=0.05;
-- triangles: 60, double-sided through duplicated reversed faces.
+Сам файл расстановки в пример не входит. В движке один комплект
+геометрии и материала можно использовать с разными наборами точек.
