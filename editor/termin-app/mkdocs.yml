@@ -60,6 +60,10 @@ nav:
       - Как нажать на огонь маяка: lamp.md
       - Запрос, ответ и плеер: mcp-transport.md
   - Сборка и запуск:
+      - Плеер исходного проекта: source-player.md
+      - Окно и выбор монитора: monitor.md
+      - Игра без изображения: https://mirmik.github.io/termin/engine/headless/
+      - Что успевает случиться за ноль кадров: https://mirmik.github.io/termin/engine/clock/
       - Профили сборки: build-profiles.md
       - Сборка приложения: project-build-manifest.md
   - Интерфейсы:
