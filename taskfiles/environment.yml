@@ -32,4 +32,4 @@ tasks:
   install:sdk:
     desc: Install or remove the SDK from the platform user/system location
     cmds:
-      - '{{if eq OS "windows"}}powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/install/localappdata.ps1 {{.CLI_ARGS}}{{else}}./scripts/install/opt.sh {{.CLI_ARGS}}{{end}}'
+      - '{{if eq OS "windows"}}powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/install/localappdata.ps1 {{.CLI_ARGS}}{{else}}python3 -I ./scripts/install/opt.py {{.CLI_ARGS}}{{end}}'
