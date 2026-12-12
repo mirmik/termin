@@ -14,6 +14,7 @@ IGNORED_DIRECTORIES = {
     ".git",
     ".pytest_cache",
     "__pycache__",
+    "_site",
     "build",
     "sdk",
     "sdk-core",
@@ -129,7 +130,7 @@ def test_embedded_entrypoint_requires_explicit_matching_registration(
     (graphics / "CMakeLists.txt").write_text(
         "nanobind_add_module(_extension NB_SHARED probe.cpp)\n", encoding="utf-8"
     )
-    for generated in ("sdk", "sdk-core", "sdk-graphics"):
+    for generated in ("sdk", "sdk-core", "sdk-graphics", "_site"):
         directory = tmp_path / generated
         directory.mkdir()
         (directory / "generated.cpp").write_text("NB_MODULE(_ignored, module) {}\n")

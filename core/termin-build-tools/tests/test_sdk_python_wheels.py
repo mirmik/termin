@@ -133,7 +133,12 @@ def test_force_package_cache_cleanup_removes_plain_build_lib_and_nested_egg_info
     assert not nested_egg_info.exists()
 
 
-def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch):
+@pytest.mark.parametrize("offline", (False, True))
+def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch, offline):
+    if offline:
+        monkeypatch.setenv("TERMIN_PYTHON_RUNTIME_OFFLINE", "1")
+    else:
+        monkeypatch.delenv("TERMIN_PYTHON_RUNTIME_OFFLINE", raising=False)
     repo_root = tmp_path / "repo"
     lock_path = repo_root / sdk_runtime_metadata.RUNTIME_LOCK_RELATIVE
     lock_path.parent.mkdir(parents=True)
@@ -153,10 +158,11 @@ def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch
         },
     )
     monkeypatch.setattr(sdk_wheel_pipeline, "supported_wheel_tags", lambda _python: {"py3-none-any"})
+    validated = []
     monkeypatch.setattr(
         sdk_wheel_pipeline,
         "validate_locked_wheelhouse",
-        lambda *_args, **_kwargs: None,
+        lambda directory, lock, **_kwargs: validated.append((directory, lock)),
     )
     monkeypatch.setattr(
         sdk_wheel_pipeline,
@@ -167,6 +173,11 @@ def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch
     result = sdk_wheel_pipeline._prepare_external_runtime_wheels(repo_root, wheel_dir, Path("python"))
 
     assert result == 0
+    expected = {"numpy": ("numpy", "2.2.6"), "watchdog": ("watchdog", "6.0.0")}
+    if offline:
+        assert commands == []
+        assert validated == [(wheel_dir, expected)]
+        return
     assert len(commands) == 1
     assert commands[0][:6] == [
         "python",
@@ -177,6 +188,7 @@ def test_external_runtime_wheels_are_built_from_exact_lock(tmp_path, monkeypatch
         "--no-deps",
     ]
     assert commands[0][6] == "--wheel-dir"
+    assert validated == [(Path(commands[0][7]), expected)]
     assert Path(commands[0][7]).parent.parent == wheel_dir.parent
     assert commands[0][8:] == ["-r", str(lock_path)]
 
