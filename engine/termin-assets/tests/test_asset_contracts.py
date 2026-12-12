@@ -145,21 +145,33 @@ def test_runtime_manager_get_or_create_embedded_asset_uses_runtime_registry() ->
     assert child.embedded_parent_key == "child"
     assert child.source_path == Path("/tmp/bundle.memory")
 
-    reloaded_parent = MemoryAsset(name="bundle-reloaded", uuid="bundle-reloaded-uuid")
+    reloaded_parent = MemoryAsset(name="bundle-reloaded", uuid=parent.uuid)
     same_child = manager.get_or_create_embedded_asset(
         EmbeddedAssetSpec(
             type_id="memory",
             name="bundle/child-renamed",
             parent=reloaded_parent,
-            parent_key="child-renamed",
+            parent_key="child",
             source_path="/tmp/bundle.memory",
-            uuid="child-uuid",
         )
     )
 
     assert same_child is child
     assert child.embedded_parent is reloaded_parent
-    assert child.embedded_parent_key == "child-renamed"
+    assert child.embedded_parent_key == "child"
+    with pytest.raises(ValueError, match=child.uuid):
+        manager.get_or_create_embedded_asset(
+            EmbeddedAssetSpec("memory", child.name, parent, "other-key", uuid=child.uuid)
+        )
+    sibling = manager.get_or_create_embedded_asset(
+        EmbeddedAssetSpec("memory", child.name, parent, "other-key")
+    )
+    assert sibling is not child
+    assert registry.unregister_by_uuid(child.uuid) is child
+    replacement = manager.get_or_create_embedded_asset(
+        EmbeddedAssetSpec("memory", child.name, parent, "child")
+    )
+    assert replacement.uuid != child.uuid
 
 
 def test_runtime_manager_can_list_and_find_runtime_asset_names() -> None:

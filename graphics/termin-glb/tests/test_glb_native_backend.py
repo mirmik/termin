@@ -110,10 +110,11 @@ def _write_column_major_skin_glb(path: Path) -> Path:
 
 
 def _write_production_native_glb(
-    path: Path, *, duplicate_animation_name: bool = False, mesh_name: str = "Body", ensure_ascii: bool = True
+    path: Path, *, duplicate_animation_name: bool = False, mesh_name: str = "Body", ensure_ascii: bool = True,
+    width: float = 1.0, with_skin: bool = False,
 ) -> Path:
     positions = struct.pack(
-        "<9f", 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0
+        "<9f", 0.0, 0.0, 0.0, width, 0.0, 0.0, 0.0, 1.0, 0.0
     )
     indices = struct.pack("<3H", 0, 1, 2)
     times = struct.pack("<2f", 0.0, 1.0)
@@ -195,6 +196,7 @@ def _write_production_native_glb(
                 {"name": "MeshResource", "mesh": 0},
             ],
             "animations": animations,
+            "skins": [{"name": "Skin", "joints": [1]}] if with_skin else [],
         },
         binary,
         ensure_ascii=ensure_ascii,
@@ -1327,6 +1329,77 @@ def test_native_glb_mesh_names_reuse_canonical_uuid_and_load_legacy_alias(tmp_pa
     assert reopened.ensure_loaded()
     assert manager.get_runtime_asset_by_uuid("mesh", old_uuid) is reopened.get_mesh_assets()[name]
     assert TcMesh.from_uuid(old_uuid).uuid == canonical_uuid
+
+
+def _glb_project():
+    from termin.glb_adapters.asset_plugin import GLBImportPlugin, GLBRuntimePlugin
+    from termin_assets import PluginPreLoader
+
+    manager = DefaultResourceManager()
+    manager.asset_type_plugins.register_runtime(GLBRuntimePlugin())
+    return manager, PluginPreLoader(GLBImportPlugin(), manager)
+
+
+def _register_model(manager, loader, path):
+    result = loader.preload(str(path))
+    registration = manager.register_file(result)
+    assert registration is not None
+    asset = manager.get_asset_by_uuid(registration.uuid)
+    assert asset.ensure_loaded()
+    return asset
+
+
+def _model_children(asset):
+    return (asset.get_mesh_assets()["Body"], asset.get_skeleton_assets()["skeleton"],
+            asset.get_animation_assets()["Move"])
+
+
+def _mesh_width(asset):
+    return np.asarray(asset.data.mesh.get_vertices_buffer()).reshape(3, -1)[1, 0]
+
+
+def test_same_named_models_keep_distinct_children_across_reload_and_reopen(tmp_path):
+    from termin_assets import read_spec_file
+
+    paths = [tmp_path / folder / "Model.glb" for folder in ("A", "B")]
+    for path, width in zip(paths, (1., 3.), strict=True):
+        path.parent.mkdir()
+        _write_production_native_glb(path, width=width, with_skin=True)
+    manager, loader = _glb_project()
+    first, second = [_register_model(manager, loader, p) for p in paths]
+    children = [_model_children(asset) for asset in (first, second)]
+    assert len({child.uuid for group in children for child in group}) == 6
+    for path, parent, group in zip(paths, (first, second), children, strict=True):
+        resources = read_spec_file(str(path))["resources"]
+        assert resources == {"meshes": {"Body": group[0].uuid}, "skeletons": {"skeleton": group[1].uuid},
+                             "animations": {"Move": group[2].uuid}}
+        for child in group:
+            assert child.embedded_parent is parent
+            assert manager.get_asset_by_uuid(child.uuid) is child
+            assert type(child.data).from_uuid(child.uuid).uuid == child.uuid
+    assert [_mesh_width(group[0]) for group in children] == [1., 3.]
+    _write_production_native_glb(paths[1], width=5., with_skin=True)
+    assert manager.reload_file(loader.preload(str(paths[1])))
+    assert [_mesh_width(group[0]) for group in children] == [1., 5.]
+    reopened, reader = _glb_project()
+    for path, group in zip(reversed(paths), reversed(children), strict=True):
+        restored = _model_children(_register_model(reopened, reader, path))
+        assert [c.uuid for c in restored] == [c.uuid for c in group]
+
+
+def test_conflicting_glb_sidecar_cannot_take_another_models_mesh(tmp_path):
+    from termin_assets import write_spec_file
+
+    manager, loader = _glb_project()
+    first = _register_model(manager, loader, _write_production_native_glb(tmp_path / "One.glb"))
+    mesh = first.get_mesh_assets()["Body"]
+    path = _write_production_native_glb(tmp_path / "Two.glb", width=5.)
+    assert write_spec_file(str(path), {"uuid": str(uuid.uuid4()), "resources": {"meshes": {"Body": mesh.uuid}}})
+    with pytest.raises(ValueError, match=mesh.uuid):
+        manager.register_file(loader.preload(str(path)))
+    assert mesh.embedded_parent is first
+    assert mesh.name == "One_Body"
+    assert _mesh_width(mesh) == 1.
 
 
 def test_glb_asset_cgltf_backend_rejects_duplicate_animation_names(tmp_path):
