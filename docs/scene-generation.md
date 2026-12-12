@@ -279,6 +279,8 @@ UUID и возвращает сущность в сцене. У компонен
 
 ## Загрузка сцены и размещение префаба
 
+[Как вычисляются UUID экземпляра](assets/prefabs.md) · [Что сохранится при обновлении](assets/overrides.md)
+
 Этот пример открывает сохранённый мост и добавляет вторую секцию в шести
 единицах от начала координат. У экземпляра свои UUID сущностей и ссылки на
 те же меш и материал. Ключ `placement_key="east"` сохраняет UUID экземпляра
@@ -539,7 +541,7 @@ sdk/bin/termin_python -m termin.scene_recipe sync recipe.json --session /path/to
 Через `--resolutions resolutions.json` можно выбрать значение `scene` или
 `recipe` для этого поля. Результат остаётся в открытой сцене, а команда
 редактора Save записывает его в `.scene`.
-[Формат рецепта и разрешение конфликтов](https://github.com/mirmik/termin/blob/master/editor/termin-scene-recipe/README.md)
+[Формат рецепта и разрешение конфликтов](assets/recipes.md)
 
 ## Что ещё можно генерировать
 

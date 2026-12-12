@@ -67,6 +67,9 @@ nav:
       - От файла GLB до сцены: assets/glb.md
       - Меш, поверхность и экземпляр: assets/meshes.md
       - Изображение и текстура: assets/textures.md
+      - Префаб и его экземпляры: assets/prefabs.md
+      - Переопределения и обновление: assets/overrides.md
+      - Рецепт и ручные правки: assets/recipes.md
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:

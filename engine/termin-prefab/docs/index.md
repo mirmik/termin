@@ -1,5 +1,9 @@
 # termin-prefab
 
+[Префаб и его экземпляры](../../../docs/assets/prefabs.md) ·
+[Переопределения и обновление](../../../docs/assets/overrides.md) ·
+[Рецепты сцены](../../../docs/assets/recipes.md)
+
 `termin-prefab` owns Termin's prefab runtime and `.prefab` asset integration.
 
 The package contains:
@@ -29,7 +33,8 @@ The package contains:
   source placements atomically with their live mutations. Undo/Redo restores
   both metadata and live state, including mapping rebind after refresh. The
   entity inspector reports prefab ownership, override counts and invalid state.
-- `termin.prefab.property_path.PropertyPath` for prefab override paths.
+- `termin.prefab.property_path.PropertyPath` for slash-separated live hierarchy paths.
+  Stored overrides use source identity and a field path such as `transform.position`.
 
 For scripted generation, pass `placement_key` to `PrefabAsset.instantiate` or
 set `PrefabInstantiateOptions::placement_key` when instantiating a
