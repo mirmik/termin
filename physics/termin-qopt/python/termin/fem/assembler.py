@@ -32,6 +32,7 @@ class Variable:
             size: Размерность
         """
         
+        self.name = name
         self.size = size
         self.global_indices = []  # будет заполнено при сборке
         self.tag = tag  # произвольный тег для пользователя
