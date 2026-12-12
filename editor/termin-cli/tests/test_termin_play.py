@@ -101,3 +101,47 @@ def test_play_omits_mcp_token_from_printed_command(tmp_path, args):
     assert "sample-value" not in result.stdout + result.stderr
     assert "--mcp-token" in result.stdout
     assert "--mcp-port 0" in result.stdout
+
+
+def test_run_project_uses_relative_identity_for_profile_and_explicit_scene(tmp_path):
+    root = tmp_path / "Harbor town"
+    (root / "Scenes").mkdir(parents=True)
+    (root / "Demo.terminproj").write_text("{}")
+    for path in ("Scenes/Port.scene", "Other.scene"):
+        (root / path).write_text(json.dumps({"scene": {"entities": []}}))
+
+    settings = root / "project_settings"
+    settings.mkdir()
+    (settings / "build_profiles.json").write_text(json.dumps({
+        "version": 2,
+        "profiles": {"coast": {
+            "target": {"kind": "desktop", "os": "linux", "arch": "x86_64"},
+            "configuration": "dev",
+            "content": {"entry_scene": "Scenes/Port.scene", "scenes": ["Scenes/Port.scene"]},
+            "runtime": {"backends": ["vulkan"]},
+        }},
+    }))
+
+    def launch(*options):
+        return subprocess.run(
+            [str(TERMIN), "run", "coast", "--mode", "project", "--headless", "--frames", "0",
+             "--no-stdlib-sync", "--no-modules", "--no-assets", *options],
+            cwd=root, capture_output=True, text=True, timeout=30,
+        )
+
+    for options, scene in [
+        ([], "Scenes/Port.scene"),
+        (["--scene", str(root / "Other.scene")], "Other.scene"),
+    ]:
+        result = launch(*options)
+        assert result.returncode == 0, (result.stdout, result.stderr)
+        assert f"Entry scene: {scene}\n" in result.stdout
+        assert f"--scene {scene} " in result.stdout
+        assert f"Scene loaded: {scene}" in result.stderr
+
+    outside = tmp_path / "Other.scene"
+    outside.write_text("{}")
+    rejected = launch("--dry-run", "--scene", str(outside))
+    assert rejected.returncode == 2
+    assert "outside project root" in rejected.stderr
+    assert not (root / "dist").exists()

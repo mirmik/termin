@@ -95,6 +95,8 @@ namespace {
             << "  --backend <name>          Set TERMIN_BACKEND for the player process.\n"
             << "  --scene <path>            Select source scene for play/project mode.\n"
             << "  --headless                Forward to termin.player source project headless mode.\n"
+            << "  --no-assets               Skip project asset scanning in headless mode.\n"
+            << "  --no-modules              Skip project module loading in headless mode.\n"
             << "  --no-stdlib-sync          Skip SDK stdlib synchronization for source project runs.\n"
             << "  --frames <count>          Limit termin.player --headless to a finite frame count.\n"
             << "  --dt <seconds>            Forward to termin.player --headless timestep.\n"
@@ -652,6 +654,14 @@ namespace {
         fs::path project_root = find_project_root(args.options.project_root);
         fs::path profiles_path = resolve_profiles_path(args.options, project_root);
         BuildProfile profile = resolve_profile_request(project_root, profiles_path, args.profile_name);
+        // The build request uses an absolute path. Source players identify a
+        // runtime scene by its canonical path relative to the project root.
+        std::string entry_scene = profile.entry_scene;
+        if (args.options.mode == "project") {
+            const auto& override_path = args.options.scene_override;
+            entry_scene = *resolve_scene_candidate(project_root, override_path.value_or(profile.entry_scene),
+                                                   override_path ? "--scene" : "profile entry", true);
+        }
         fs::path output_dir = resolve_output_dir(project_root, profile);
         fs::path app_manifest_path = output_dir / "app.json";
         fs::path package_manifest_path = output_dir / "package" / "manifest.json";
@@ -661,7 +671,7 @@ namespace {
                   << "Profiles: " << profiles_path << "\n"
                   << "Run mode: " << args.options.mode << "\n"
                   << "Target: " << profile.target << "\n"
-                  << "Entry scene: " << profile.entry_scene << "\n"
+                  << "Entry scene: " << entry_scene << "\n"
                   << "Output dir: " << profile.output_dir << "\n"
                   << std::flush;
 
@@ -702,7 +712,7 @@ namespace {
             }
         } else {
             command.emplace_back(project_root.string());
-            append_player_value(command, "--scene", args.options.scene_override.value_or(profile.entry_scene), true);
+            append_player_value(command, "--scene", entry_scene, true);
         }
 
         command.insert(command.end(), args.options.player_args.begin(), args.options.player_args.end());
