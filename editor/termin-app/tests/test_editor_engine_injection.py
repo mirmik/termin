@@ -28,6 +28,7 @@ def test_init_editor_passes_engine_to_native_frontend(monkeypatch):
     assert received_engine is engine
     assert kwargs["debug_resource"] == "albedo"
     assert kwargs["no_scene"] is True
+    assert kwargs["project_file"] is None
     assert kwargs["composition_config"].mode == "windowed"
     assert result is session
 

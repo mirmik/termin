@@ -327,3 +327,26 @@ def test_missing_slangc_shows_one_actionable_editor_warning(
     assert "Shader/slangCompiler" in warnings[0][1]
     assert len(log_messages) == 1
     assert render_calls == []
+
+def test_restore_project_uses_only_settings(tmp_path, monkeypatch, isolated_publication):
+    from termin.launcher import recent
+
+    calls, settings = isolated_publication
+    controller = _controller(monkeypatch, calls, [])
+    saved = _write_project(tmp_path / "Saved.terminproj")
+    other = _write_project(tmp_path / "Wrong.terminproj")
+    stale = tmp_path / "launch_project.json"
+    stale.write_text(json.dumps({"project": str(other)}), encoding="utf-8")
+    monkeypatch.setitem(vars(recent), "LAUNCH_PROJECT_FILE", str(stale))
+    opened = []
+
+    def initialize(path, *, on_complete):
+        opened.append((path, on_complete))
+        return True
+
+    monkeypatch.setattr(controller, "initialize_project", initialize)
+    assert controller.restore_project() is False
+    settings.last_project_file = saved
+    assert controller.restore_project(on_complete=bool)
+    assert opened == [(str(saved), bool)]
+    assert stale.exists()

@@ -20,17 +20,25 @@ task run -- /work/Port/Port.terminproj
 каталог, если непосредственно в нём есть ровно один `.terminproj`.
 Поиск по вложенным каталогам здесь не выполняется.
 
-На пути от окна выбора до редактора есть короткоживущая запись
-`launch_project.json`. В ней передаётся абсолютный путь к дескриптору.
-В Linux она лежит в `termin/` внутри `$XDG_CONFIG_HOME` или, когда
-переменная не задана, внутри `$HOME/.config`. Позиционный аргумент самого
-`termin_editor` проходит через ту же запись. После успешного чтения
-редактор пытается удалить её. Если записи нет, редактор без аргументов
-обращается к последнему проекту из пользовательских настроек.
+Программа запуска передаёт путь в командной строке `termin_editor`.
+Редактор находит абсолютный путь к дескриптору и передаёт его
+в сеанс проекта внутри своего процесса. Можно одновременно запускать
+два редактора под одной учётной записью, каждый со своим `.terminproj`.
+Устаревший файл `launch_project.json`, если он остался от прежней
+версии, больше не читается.
 
-Здесь кончается выбор проекта. Какой уровень появится в рабочем окне,
-решает уже [состояние этого проекта](scene-paths.md). У программы запуска
+Без аргументов `termin_editor` смотрит на значение
+`ProjectBrowser/lastProjectPath` в [настройках пользователя](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/settings.py).
+Восстановить можно только существующий файл с расширением
+`.terminproj`. Это общая для пользователя настройка. При нескольких
+открытых проектах явно заданный путь избавляет от зависимости
+от порядка их последнего открытия.
+
+Какой уровень появится в рабочем окне, решает уже
+[состояние этого проекта](scene-paths.md). У программы запуска
 есть отдельная история недавних проектов в `recent.json`.
+В Linux она лежит в `termin/` внутри `$XDG_CONFIG_HOME` или,
+когда переменная не задана, внутри `$HOME/.config`.
 
 ## Открытие без окна
 
@@ -74,6 +82,7 @@ task run -- /work/Port/Port.terminproj
 причину в поток ошибок и возвращает 2.
 
 [Аргументы редактора](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor/run_editor.py) ·
-[Передача пути](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/launcher/recent.py) ·
+[Команда запуска](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/launcher/app.py) ·
+[Выбор проекта](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/run_editor.py) ·
 [Внеэкранная композиция](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/editor_composition.py) ·
 [Команда init](https://github.com/mirmik/termin/blob/master/editor/termin-project/python/termin/project/init_cli.py)

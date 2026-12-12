@@ -14,7 +14,7 @@ CONFIG_DIR = os.path.join(
     "termin",
 )
 RECENT_FILE = os.path.join(CONFIG_DIR, "recent.json")
-LAUNCH_PROJECT_FILE = os.path.join(CONFIG_DIR, "launch_project.json")
+
 
 class RecentProjects:
     """Manages the list of recently opened projects."""
@@ -119,27 +119,3 @@ def resolve_project_path(path_str: str) -> str | None:
             print(f"Error: multiple .terminproj files in '{p}'", flush=True)
             return None
     return None
-
-
-def write_launch_project(project_path: str) -> None:
-    """Write a project path for the editor to pick up on startup."""
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(LAUNCH_PROJECT_FILE, "w", encoding="utf-8") as f:
-        json.dump({"project": os.path.abspath(project_path)}, f)
-
-
-def read_launch_project() -> str | None:
-    """Read and consume the launch project file. Returns path or None."""
-    if not os.path.exists(LAUNCH_PROJECT_FILE):
-        return None
-    try:
-        with open(LAUNCH_PROJECT_FILE, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except Exception as e:
-        log.error(f"Failed to read launch project file: {e}")
-        return None
-    try:
-        os.remove(LAUNCH_PROJECT_FILE)
-    except OSError as e:
-        log.warning(f"Failed to consume launch project file: {e}")
-    return data.get("project")

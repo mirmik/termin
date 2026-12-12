@@ -99,6 +99,8 @@ def _launch_instance(
     environment.update(
         {
             "HOME": str(home),
+            # Both editors must receive their own CLI project even with shared settings.
+            "XDG_CONFIG_HOME": str(root / "config"),
             "TERMIN_SDK": str(sdk_root),
             "TERMIN_EDITOR_MCP": "1",
             "TERMIN_EDITOR_MCP_PORT": "0",
@@ -635,6 +637,10 @@ def main() -> int:
             raise SmokeError(f"{label} is missing or not executable: {path}")
 
     temp_root = Path(tempfile.mkdtemp(prefix="termin-editor-mcp-offscreen-smoke-"))
+    stale_launch = temp_root / "config" / "termin" / "launch_project.json"
+    stale_launch.parent.mkdir(parents=True)
+    stale_bytes = json.dumps({"project": str(temp_root / "unused.terminproj")}).encode("utf-8")
+    stale_launch.write_bytes(stale_bytes)
     instances: list[EditorInstance] = []
     success = False
     try:
@@ -653,6 +659,8 @@ def main() -> int:
             _wait_for_mcp(helper, instance, args.timeout)
 
         descriptors = [_load_safe_session(instance) for instance in instances]
+        if not stale_launch.is_file() or stale_launch.read_bytes() != stale_bytes:
+            raise SmokeError("editor startup consumed or replaced a shared launch_project.json")
         instance_ids = {str(descriptor["instance_id"]) for descriptor in descriptors}
         endpoints = {str(descriptor["url"]) for descriptor in descriptors}
         if len(instance_ids) != len(instances):

@@ -53,25 +53,11 @@ class ProjectSessionController:
         self,
         on_complete: Callable[[bool], None] | None = None,
     ) -> bool:
-        """Restore project from launcher or last session."""
-        from termin.launcher.recent import read_launch_project
-
-        project_file: str | None = None
-
-        launch_path = read_launch_project()
-        if launch_path is not None:
-            p = Path(launch_path)
-            if p.exists() and p.is_file() and p.suffix == ".terminproj":
-                project_file = str(p)
-
-        if project_file is None:
-            last = EditorSettings.instance().get_last_project_file()
-            if last is not None:
-                project_file = str(last)
-
-        if project_file is not None:
-            return self.initialize_project(project_file, on_complete=on_complete)
-        return False
+        """Open the last project recorded by this user's editor settings."""
+        last = EditorSettings.instance().get_last_project_file()
+        if last is None:
+            return False
+        return self.initialize_project(str(last), on_complete=on_complete)
 
     def initialize_project(
         self,

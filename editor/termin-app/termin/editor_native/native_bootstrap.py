@@ -71,6 +71,7 @@ def init_editor_native(
     debug_resource: str | None = None,
     no_scene: bool = False,
     *,
+    project_file: str | None = None,
     composition_config: EditorCompositionConfig | None = None,
     failure_injector: Callable[[str], None] | None = None,
 ) -> EditorSession:
@@ -80,6 +81,7 @@ def init_editor_native(
         compose_editor(
             session,
             engine,
+            project_file=project_file,
             debug_resource=debug_resource,
             no_scene=no_scene,
             composition_config=composition_config,

@@ -177,6 +177,8 @@ def _compose_native_editor(
     debug_resource: str | None = None,
     no_scene: bool = False,
     composition_config: EditorCompositionConfig | None = None,
+    *,
+    project_file: str | None = None,
 ) -> None:
     """Build one native document as dependency-ordered owned stages."""
 
@@ -1295,9 +1297,9 @@ def _compose_native_editor(
     shell.project_host.add_stretch_child(project_browser.root)
 
     from termin.editor_core.settings import EditorSettings
-    from termin.launcher.recent import read_launch_project
 
-    project_file = read_launch_project()
+    # An explicit project belongs to this editor process, even if another
+    # instance starts concurrently under the same user account.
     if project_file is None:
         last_project = EditorSettings.instance().get_last_project_file()
         project_file = str(last_project) if last_project is not None else None
@@ -1970,12 +1972,14 @@ def init_editor_native(
     debug_resource: str | None = None,
     no_scene: bool = False,
     *,
+    project_file: str | None = None,
     composition_config: EditorCompositionConfig | None = None,
     _failure_injector: Callable[[str], None] | None = None,
 ) -> EditorSession:
     return native_bootstrap.init_editor_native(
         engine,
         _compose_native_editor,
+        project_file=project_file,
         debug_resource=debug_resource,
         no_scene=no_scene,
         composition_config=composition_config,

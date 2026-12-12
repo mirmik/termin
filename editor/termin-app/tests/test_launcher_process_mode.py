@@ -1,6 +1,11 @@
 import json
 import os
+import sys
+import types
 
+import pytest
+
+from termin.editor import run_editor
 from termin.launcher import app as launcher_app
 from termin.launcher import recent
 
@@ -71,15 +76,27 @@ def test_launch_editor_process_exec_mode(monkeypatch, tmp_path):
     assert str(tmp_path / "lib") in _library_env_value(env)
 
 
-def test_read_launch_project_returns_path_when_consumption_fails(monkeypatch, tmp_path):
-    launch_file = tmp_path / "launch_project.json"
-    project = str(tmp_path / "Project.terminproj")
-    launch_file.write_text(json.dumps({"project": project}), encoding="utf-8")
-    monkeypatch.setattr(recent, "LAUNCH_PROJECT_FILE", str(launch_file))
+@pytest.mark.parametrize("as_directory", [False, True])
+def test_explicit_project_goes_to_this_editor_without_a_shared_launch_file(
+    tmp_path, monkeypatch, as_directory
+):
+    explicit = tmp_path / "harbor" / "Port.terminproj"
+    explicit.parent.mkdir()
+    explicit.write_text("{}", encoding="utf-8")
+    stale = tmp_path / "launch_project.json"
+    previous = json.dumps({"project": str(tmp_path / "Other.terminproj")})
+    stale.write_text(previous, encoding="utf-8")
+    monkeypatch.setattr(recent, "CONFIG_DIR", str(tmp_path))
+    monkeypatch.setitem(vars(recent), "LAUNCH_PROJECT_FILE", str(stale))
+    argument = explicit.parent if as_directory else explicit
+    monkeypatch.setattr(sys, "argv", ["termin_editor", str(argument), "--headless"])
+    received = []
+    frontend = types.ModuleType("termin.editor_native.run_editor")
+    frontend.init_editor_native = lambda engine, **kwargs: received.append(kwargs)
+    monkeypatch.setitem(sys.modules, frontend.__name__, frontend)
 
-    def fail_remove(_path):
-        raise OSError("read-only config directory")
+    run_editor.init_editor(object())
 
-    monkeypatch.setattr(recent.os, "remove", fail_remove)
-
-    assert recent.read_launch_project() == project
+    assert stale.read_text(encoding="utf-8") == previous
+    assert received[0]["project_file"] == str(explicit)
+    assert received[0]["composition_config"].mode == "offscreen"

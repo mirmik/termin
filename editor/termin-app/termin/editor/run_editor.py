@@ -131,16 +131,13 @@ def init_editor(engine, debug_resource: str | None = None, no_scene: bool = Fals
         sys.exit(options.exit_code)
     if options.debug_resource is not None:
         debug_resource = options.debug_resource
-    if options.project is not None:
-        from termin.launcher.recent import write_launch_project
-
-        write_launch_project(options.project)
 
     from termin.editor_native.editor_composition import EditorCompositionConfig
     from termin.editor_native.run_editor import init_editor_native
 
     return init_editor_native(
         engine,
+        project_file=options.project,
         debug_resource=debug_resource,
         no_scene=no_scene,
         composition_config=EditorCompositionConfig(
