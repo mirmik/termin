@@ -23,6 +23,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include <tcbase/tc_log.h>
 #include <tgfx2/canvas2d_renderer.hpp>
 #include <tgfx2/descriptors.hpp>
 #include <tgfx2/device_factory.hpp>
@@ -484,10 +485,19 @@ namespace tgfx_bindings {
                 [](tgfx::IRenderDevice& self,
                    tgfx::TextureHandle tex,
                    nb::ndarray<float, nb::c_contig, nb::device::cpu> buf) {
+                    const auto desc = self.texture_desc(tex);
+                    const uint64_t pixels = uint64_t(desc.width) * desc.height;
+                    if (buf.size() % 4 != 0 || buf.size() / 4 != pixels) {
+                        tc_log_error("read_texture_rgba_float: %ux%u texture, received %zu floats",
+                                     desc.width, desc.height, buf.size());
+                        throw nb::value_error("read_texture_rgba_float: out must contain width * height * 4 floats");
+                    }
                     return self.read_texture_rgba_float(tex, buf.data());
                 },
                 nb::arg("texture"),
-                nb::arg("out"));
+                nb::arg("out").noconvert(),
+                "Read the whole texture into a writable, C-contiguous float32 CPU array "
+                "with exactly width * height * 4 elements. The first row is the top row.");
 
         nb::enum_<tgfx::ShaderStage>(m, "Tgfx2ShaderStage", nb::is_arithmetic())
             .value("Vertex", tgfx::ShaderStage::Vertex)

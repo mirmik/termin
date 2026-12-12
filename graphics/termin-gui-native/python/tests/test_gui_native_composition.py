@@ -3,9 +3,10 @@ from pathlib import Path
 import subprocess
 
 import numpy as np
+import pytest
 
 from termin.base._geom_native import LinearColor
-from termin.graphics import ShaderLanguage, TcTexture, TextureEncoding, TextureFilter
+from termin.graphics import ShaderLanguage, TcTexture, TextureEncoding, TextureFilter, Tgfx2Context
 from termin.gui_native import (
     CommandData,
     CommandModel,
@@ -172,6 +173,28 @@ def test_public_surface_contains_compositions_but_no_ownership_hosts():
     assert "GuiWindowHost" not in gui_native.__dict__
     assert "StandaloneGuiApplication" not in gui_native.__dict__
     assert "OffscreenGuiApplication" not in gui_native.__dict__
+
+
+def test_device_reads_offscreen_texture_only_into_matching_output():
+    with OffscreenGuiComposition(
+        width=3, height=2, continuous_rendering=False, application_graphics_domain=True
+    ) as application:
+        assert application.render_frame()
+        context = Tgfx2Context.from_runtime(application.graphics)
+        device = context.device
+        texture = application.latest_frame_texture
+        pixels = np.empty((2, 3, 4), dtype=np.float32)
+        assert device.read_texture_rgba_float(texture, pixels)
+        np.testing.assert_array_equal(pixels, application.read_frame_rgba_float())
+
+        for wrong_size in (pixels.ravel()[:-1], np.empty(28, dtype=np.float32)):
+            with pytest.raises(ValueError, match="width.*height"):
+                device.read_texture_rgba_float(texture, wrong_size)
+        with pytest.raises(TypeError):
+            device.read_texture_rgba_float(texture, np.empty_like(pixels, dtype=np.float64))
+        with pytest.raises(TypeError):
+            device.read_texture_rgba_float(texture, pixels.transpose(1, 0, 2))
+        del device, context
 
 
 def test_offscreen_composition_renders_and_accepts_synthetic_input():
