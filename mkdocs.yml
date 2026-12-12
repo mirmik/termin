@@ -236,6 +236,15 @@ nav:
       - Кому принадлежит пиксель на краю ленты: platform/band.md
       - График в отдельном холсте: platform/web-charts.md
       - Проверки и демонстрации Web: web-runtime-browser-gate.md
+  - SDK и встраивание:
+      - Состав SDK: embedding/profiles.md
+      - Как CMake находит Termin: embedding/cmake.md
+      - Пакеты и цели CMake: embedding/catalog.md
+      - Какой Python запускает SDK: embedding/python.md
+      - Кому принадлежит интерпретатор: embedding/python-host.md
+      - Один Vec3 для двух модулей: embedding/extension.md
+      - Где в воде отразится маяк: embedding/glint.md
+      - Программа меняет адрес: embedding/move.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

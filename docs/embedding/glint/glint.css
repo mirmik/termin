@@ -1,0 +1,56 @@
+.md-typeset .glint:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .75rem;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  margin: 1.2rem 0;
+  line-height: 1.4;
+}
+.md-typeset .glint svg {
+  display: block;
+  flex: 1.5 1 16rem;
+  width: 100%;
+  min-width: 0;
+  max-width: 24rem;
+  margin: auto;
+  border-radius: .45rem;
+  overflow: hidden;
+}
+.glint-side {
+  display: grid;
+  flex: 1 1 12.6rem;
+  font-size: .73rem;
+  gap: .6rem;
+  min-width: 0;
+}
+.glint-side label:first-child {display: flex; justify-content: space-between}
+.glint input {accent-color: var(--md-accent-fg-color)}
+.glint input[type=range] {width: 100%; margin: 0; cursor: ew-resize; min-height: 1.2rem}
+.glint-presets {display: flex; flex-wrap: wrap;gap: .28rem}
+.glint button {
+  padding: .37rem .49rem;
+  font-size: .68rem;
+  color: var(--md-typeset-a-color);
+  background: var(--md-code-bg-color);
+  cursor: pointer;
+  border-radius: .23rem;
+}
+.glint button:hover {box-shadow: inset 0 0 0 1px var(--md-accent-fg-color)}
+.glint button[aria-pressed=true] {color: #fff; background: #146d75}
+.glint :is(input, button):focus-visible {outline: 2px solid var(--md-accent-fg-color); outline-offset: 3px}
+.glint-toggle {display: flex; gap: .34rem; align-items: center; cursor: pointer; font-size: .69rem}
+.glint-data {
+  background: var(--md-code-bg-color);
+  border-radius: .35rem;
+  padding: .7rem;
+  display: grid;
+  gap: .15rem;
+}
+.glint-data span {font-size: .66rem; color: var(--md-default-fg-color--light)}
+.glint-data span:not(:first-child) {margin-top: .36rem}
+#glint-point {white-space: pre-wrap; font-size: .74rem; font-weight: 600; word-spacing: .07rem}
+@media (max-width: 33rem) {
+  .glint-data {gap: .14rem}
+  .glint-side {flex-basis: 100%}
+}
