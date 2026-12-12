@@ -183,7 +183,36 @@ static int test_rigid_rotation_composition_uses_parent_then_child(void) {
     return 0;
 }
 
+static int test_removed_parent_invalidates_subtree(bool warm) {
+    tc_entity_pool* pool = tc_entity_pool_create(3);
+    CHECK(pool != NULL);
+    tc_entity_id root = tc_entity_pool_alloc(pool, "root");
+    tc_entity_id child = tc_entity_pool_alloc(pool, "child");
+    tc_entity_id leaf = tc_entity_pool_alloc(pool, "leaf");
+    CHECK(tc_entity_pool_set_parent_checked(pool, child, root));
+    CHECK(tc_entity_pool_set_parent_checked(pool, leaf, child));
+    tc_entity_pool_set_local_position(pool, root, (double[]){3, 0, 0});
+    tc_entity_pool_set_local_position(pool, child, (double[]){1, 0, 0});
+    tc_entity_pool_set_local_position(pool, leaf, (double[]){2, 0, 0});
+    double xyz[3];
+    if (warm) {
+        tc_entity_pool_get_global_position(pool, leaf, xyz);
+        CHECK(near(xyz[0], 6));
+    }
+    uint32_t revision = tc_entity_pool_world_transform_revision(pool, leaf);
+    tc_entity_pool_free(pool, root);
+    CHECK(tc_entity_pool_world_transform_revision(pool, leaf) != revision);
+    tc_entity_pool_get_global_position(pool, child, xyz);
+    CHECK(near(xyz[0], 1));
+    tc_entity_pool_get_global_position(pool, leaf, xyz);
+    CHECK(near(xyz[0], 3));
+    tc_entity_pool_destroy(pool);
+    return 0;
+}
+
 int main(void) {
+    CHECK(test_removed_parent_invalidates_subtree(false) == 0);
+    CHECK(test_removed_parent_invalidates_subtree(true) == 0);
     CHECK(test_classification_and_exact_shear() == 0);
     CHECK(test_promotion_demotion_and_affine_descendant() == 0);
     CHECK(test_zero_negative_growth_and_reuse() == 0);

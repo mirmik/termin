@@ -709,12 +709,13 @@ void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
         entity_id_array_remove(&pool->roots, id);
     }
 
-    // Orphan children (or could recursively delete)
+    // Keep local poses and invalidate each subtree in its new coordinate frame.
     for (size_t i = 0; i < pool->children[idx].count; i++) {
         tc_entity_id child = pool->children[idx].items[i];
         if (tc_entity_pool_alive(pool, child)) {
             pool->parent_ids[child.index] = TC_ENTITY_ID_INVALID;
             entity_id_array_push(&pool->roots, child);
+            tc_entity_pool_mark_dirty(pool, child);
         }
     }
     // Clear children array so reused slot doesn't inherit stale children

@@ -40,3 +40,35 @@ def test_only_the_owning_scene_can_remove_a_live_entity():
         termin.bootstrap.shutdown_player()
         """
     )
+
+
+def test_removing_parent_updates_world_positions_with_and_without_cached_transforms():
+    _run_python(
+        """
+        import termin.bootstrap
+        from termin.geombase import Vec3
+        from termin.scene import TcScene
+
+        termin.bootstrap.bootstrap_player()
+        for warm in (False, True):
+            scene = TcScene.create("orphaned-children")
+            root = scene.create_entity("root")
+            child = root.create_child("child")
+            leaf = child.create_child("leaf")
+            sibling = root.create_child("sibling")
+            for entity, x in ((root, 3), (child, 1), (leaf, 2), (sibling, 5)):
+                entity.transform.set_local_position(Vec3(x, 0, 0))
+            if warm:
+                assert child.transform.global_position.x == 4
+                assert leaf.transform.global_position.x == 6
+                assert sibling.transform.global_position.x == 8
+            scene.remove(root)
+            assert scene.root_entities == [child, sibling]
+            assert child.parent is None and leaf.parent == child
+            assert leaf.transform.global_position.x == 3
+            assert child.transform.global_position.x == 1
+            assert sibling.transform.global_position.x == 5
+            scene.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
