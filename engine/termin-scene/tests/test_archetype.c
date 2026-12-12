@@ -697,6 +697,61 @@ static int test_move_ownership(void) {
     return 0;
 }
 
+static int tracked_value(tc_entity_pool* pool, tc_entity_id entity, tc_soa_type_id type) {
+    const int* ptr = tc_entity_pool_get_soa(pool, entity, type);
+    return ptr ? *ptr : -1;
+}
+
+static int test_cross_pool_soa_ownership(bool source_first) {
+    initialized_values = 0;
+    memset(destroyed_values, 0, sizeof(destroyed_values));
+    tc_entity_pool* src = tc_entity_pool_create(4);
+    tc_entity_pool* dst = tc_entity_pool_create(4);
+    tc_soa_type_desc desc = {.name = "MigratingValue",
+                             .element_size = sizeof(int),
+                             .init = init_tracked_value,
+                             .destroy = destroy_tracked_value};
+    tc_soa_type_id type = tc_entity_pool_register_soa_type(src, &desc);
+    tc_entity_id root = tc_entity_pool_alloc_with_uuid(src, "root", "root-id");
+    tc_entity_id child = tc_entity_pool_alloc_with_uuid(src, "child", "child-id");
+    tc_entity_id neighbor = tc_entity_pool_alloc(src, "neighbor");
+    TEST_ASSERT(tc_entity_pool_set_parent_checked(src, child, root), "create source branch");
+    tc_entity_pool_add_soa(src, root, type);
+    tc_entity_pool_add_soa(src, child, type);
+    tc_entity_pool_add_soa(src, neighbor, type);
+    tc_entity_id existing = tc_entity_pool_alloc(dst, "existing");
+    tc_entity_pool_add_soa(dst, existing, type);
+    tc_entity_id conflict = tc_entity_pool_alloc_with_uuid(dst, "conflict", "child-id");
+    TEST_ASSERT(!tc_entity_id_valid(tc_entity_pool_migrate(src, root, dst)), "reject conflicting descendant");
+    TEST_ASSERT(tracked_value(src, root, type) == 1 && tracked_value(src, child, type) == 2,
+                "rejection leaves both source rows intact");
+    TEST_ASSERT(tracked_value(dst, existing, type) == 4, "rejection leaves destination intact");
+    tc_entity_pool_free(dst, conflict);
+
+    tc_entity_id moved = tc_entity_pool_migrate(src, root, dst);
+    tc_entity_id moved_child = tc_entity_pool_find_by_uuid(dst, "child-id");
+    TEST_ASSERT(tc_entity_id_eq(tc_entity_pool_parent(dst, moved_child), moved), "child follows parent");
+    TEST_ASSERT(!tc_entity_pool_alive(src, root) && !tc_entity_pool_alive(src, child), "old handles retired");
+    TEST_ASSERT(tc_entity_pool_soa_mask(dst, moved) == (1ULL << type), "preserve destination mask");
+    TEST_ASSERT(tracked_value(dst, moved, type) == 1 && tracked_value(dst, moved_child, type) == 2,
+                "new handles resolve original values");
+    TEST_ASSERT(tracked_value(src, neighbor, type) == 3, "source neighbor follows swap");
+    TEST_ASSERT(tracked_value(dst, existing, type) == 4, "destination neighbor stays put");
+    TEST_ASSERT(initialized_values == 4, "transfer must not initialize values again");
+    // Removing the first destination row swaps the moved child into its slot.
+    tc_entity_pool_free(dst, existing);
+    TEST_ASSERT(tracked_value(dst, moved_child, type) == 2, "destination row stores the new entity ID");
+    TEST_ASSERT(destroyed_values[4] == 1, "only the destination neighbor was removed");
+    tc_entity_pool_destroy(source_first ? src : dst);
+    TEST_ASSERT(destroyed_values[1] == !source_first && destroyed_values[2] == !source_first,
+                "only the destination owns the moved values");
+    TEST_ASSERT(destroyed_values[3] == source_first, "only the source owns its neighbor");
+    tc_entity_pool_destroy(source_first ? dst : src);
+    for (int i = 1; i <= 4; ++i)
+        TEST_ASSERT(destroyed_values[i] == 1, "destroy every value exactly once across both pools");
+    return 0;
+}
+
 static int test_destroy_tracking(void) {
     printf("Testing Destroy Tracking...\n");
 
@@ -881,6 +936,8 @@ int main(void) {
     result |= test_query_api();
     result |= test_destroy_tracking();
     result |= test_move_ownership();
+    result |= test_cross_pool_soa_ownership(true);
+    result |= test_cross_pool_soa_ownership(false);
     result |= test_heavy_migration();
     result |= test_swap_remove_correctness();
 

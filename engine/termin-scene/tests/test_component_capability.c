@@ -1,5 +1,6 @@
 #include "guard_c.h"
 
+#include "core/tc_archetype.h"
 #include "core/tc_component.h"
 #include "core/tc_component_capability.h"
 #include "core/tc_entity_pool.h"
@@ -49,11 +50,14 @@ typedef struct {
     bool remove_on_activation;
     int references;
     int references_after_removal;
+    uint64_t active_soa_mask;
 } lifecycle_probe_component;
 
 static void lifecycle_probe_active(tc_component* component) {
     lifecycle_probe_component* probe = (lifecycle_probe_component*)component;
     probe->active_count++;
+    probe->active_soa_mask =
+        tc_entity_pool_soa_mask(tc_entity_pool_registry_get(component->owner.pool), component->owner.id);
     if (probe->remove_on_activation) {
         tc_entity_handle owner = component->owner;
         tc_entity_pool_remove_component(tc_entity_pool_registry_get(owner.pool), owner.id, component);
@@ -450,6 +454,29 @@ GUARD_C_TEST(test_component_activity_on_replacement_and_scene_migration) {
     tc_scene_free(first);
     tc_scene_free(second);
     GUARD_C_CHECK_EQ_INT(2, replacement.inactive_count);
+    return 0;
+}
+
+GUARD_C_TEST(test_migration_activates_components_after_soa_transfer) {
+    tc_scene_handle first = tc_scene_new_named("source");
+    tc_scene_handle second = tc_scene_new_named("destination");
+    tc_scene_set_mode(second, TC_SCENE_MODE_PLAY);
+    tc_entity_pool* source = tc_scene_entity_pool(first);
+    tc_entity_id entity = tc_entity_pool_alloc(source, "moving");
+    tc_soa_type_id type = tc_entity_pool_register_soa_type(
+        source, &(tc_soa_type_desc){.name = "ActivationValue", .element_size = sizeof(int)});
+    GUARD_C_REQUIRE(type != TC_SOA_TYPE_INVALID);
+    tc_entity_pool_add_soa(source, entity, type);
+    lifecycle_probe_component probe;
+    lifecycle_probe_init(&probe);
+    tc_entity_pool_add_component(source, entity, &probe.component);
+    GUARD_C_CHECK_EQ_INT(0, probe.active_count);
+    tc_entity_id moved = tc_entity_pool_migrate(source, entity, tc_scene_entity_pool(second));
+    GUARD_C_REQUIRE(tc_entity_id_valid(moved));
+    GUARD_C_CHECK_EQ_INT(1, probe.active_count);
+    GUARD_C_CHECK(probe.active_soa_mask == (1ULL << type));
+    tc_scene_free(first);
+    tc_scene_free(second);
     return 0;
 }
 
@@ -895,6 +922,7 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_scene_capability_priority_iteration);
     GUARD_C_RUN(test_component_removal_lifecycle_runs_once_in_order);
     GUARD_C_RUN(test_component_activity_on_replacement_and_scene_migration);
+    GUARD_C_RUN(test_migration_activates_components_after_soa_transfer);
     GUARD_C_RUN(test_activation_keeps_self_removing_component_alive_through_its_callback);
     GUARD_C_RUN(test_attached_lifecycle_capabilities_reindex_scene_scheduler);
     GUARD_C_RUN(test_runtime_time_scale_controls_simulation_progress);

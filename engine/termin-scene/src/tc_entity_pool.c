@@ -536,7 +536,7 @@ static void pool_grow(tc_entity_pool* pool) {
     pool->capacity = new_cap;
 }
 
-tc_entity_id tc_entity_pool_alloc_with_uuid(tc_entity_pool* pool, const char* name, const char* uuid) {
+static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name, const char* uuid) {
     if (!pool) {
         tc_log_error("[tc_entity_pool_alloc_with_uuid] pool is null");
         return TC_ENTITY_ID_INVALID;
@@ -642,8 +642,13 @@ tc_entity_id tc_entity_pool_alloc_with_uuid(tc_entity_pool* pool, const char* na
     tc_str_map_set(pool->by_uuid, pool->uuids[idx], pack_entity_id(result));
     tc_u32_map_set(pool->by_pick_id, pool->pick_ids[idx], pack_entity_id(result));
 
-    publish_structure_changed(pool, TC_SCENE_STRUCTURE_ENTITY_CREATED, result, TC_ENTITY_ID_INVALID, NULL);
+    return result;
+}
 
+tc_entity_id tc_entity_pool_alloc_with_uuid(tc_entity_pool* pool, const char* name, const char* uuid) {
+    tc_entity_id result = allocate_entity_slot(pool, name, uuid);
+    if (tc_entity_id_valid(result))
+        publish_structure_changed(pool, TC_SCENE_STRUCTURE_ENTITY_CREATED, result, TC_ENTITY_ID_INVALID, NULL);
     return result;
 }
 
@@ -1773,10 +1778,16 @@ static bool migration_uuids_available(const tc_entity_pool* src, tc_entity_id id
 
 static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
     uint32_t src_idx = src_id.index;
+    uint64_t mask = src_pool->soa_type_masks[src_idx];
+    tc_archetype* target = mask ? tc_entity_pool_ensure_archetype(dst_pool, mask) : NULL;
+    if (mask && !target) {
+        tc_log_error("[tc_entity_pool_migrate] cannot prepare destination archetype for %s", src_pool->uuids[src_idx]);
+        return TC_ENTITY_ID_INVALID;
+    }
 
     // Allocation still checks for conflicts introduced by lifecycle callbacks.
     const char* src_uuid = src_pool->uuids[src_idx];
-    tc_entity_id dst_id = tc_entity_pool_alloc_with_uuid(dst_pool, src_pool->names[src_idx], src_uuid);
+    tc_entity_id dst_id = allocate_entity_slot(dst_pool, src_pool->names[src_idx], src_uuid);
     if (!tc_entity_id_valid(dst_id)) {
         return TC_ENTITY_ID_INVALID;
     }
@@ -1798,10 +1809,18 @@ static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_i
     dst_pool->local_scales[dst_idx] = src_pool->local_scales[src_idx];
     dst_pool->transform_dirty[dst_idx] = true;
 
-    // Move components (transfer ownership, don't copy)
-    // Components keep their wrapper references
+    // Publish only after the new handle owns its row, before any attachment hooks run.
     const tc_entity_handle src_owner = tc_entity_handle_make(tc_entity_pool_registry_find(src_pool), src_id);
     const tc_entity_handle dst_owner = tc_entity_handle_make(tc_entity_pool_registry_find(dst_pool), dst_id);
+    if (target)
+        tc_entity_pool_move_soa(src_pool, src_id, dst_pool, dst_id, target);
+    publish_structure_changed(dst_pool, TC_SCENE_STRUCTURE_ENTITY_CREATED, dst_id, TC_ENTITY_ID_INVALID, NULL);
+    if (!entity_survived_callback(dst_pool, dst_owner))
+        return TC_ENTITY_ID_INVALID;
+    if (!entity_survived_callback(src_pool, src_owner))
+        return dst_id;
+
+    // Move components (transfer ownership, don't copy).
     tc_scene_handle src_scene = tc_entity_pool_get_scene(src_pool);
     tc_scene_handle dst_scene = tc_entity_pool_get_scene(dst_pool);
 
@@ -1856,6 +1875,10 @@ static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_i
             entity_id_array_remove(src_children, child_src_id);
         }
     }
+
+    // A hook may have attached fresh values to the departing source after its row moved.
+    if (src_pool->soa_type_masks[src_idx])
+        tc_entity_pool_move_soa(src_pool, src_id, src_pool, src_id, NULL);
 
     // Remove source entity from source hash maps
     tc_entity_id src_parent = src_pool->parent_ids[src_idx];

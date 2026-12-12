@@ -253,7 +253,7 @@ tc_entity_pool_set_component_index(tc_entity_pool* pool, tc_entity_id id, tc_com
 
 // Migrate entity from src_pool to dst_pool.
 // An existing destination UUID anywhere in the subtree rejects the entire move before mutation.
-// Copies transform and flags, transfers ownership of object components.
+// Copies transform and flags, transfers ownership of object components and SoA values.
 // Old entity in src_pool is freed (invalidated by generation bump).
 // Returns new entity_id in dst_pool, or TC_ENTITY_ID_INVALID on failure.
 // Note: parent links are NOT migrated (entity becomes root in dst_pool).
