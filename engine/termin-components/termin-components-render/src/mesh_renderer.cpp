@@ -263,7 +263,7 @@ namespace termin {
             return get_material();
         }
 
-        tc::Log::warn("[MeshRenderer] Missing material slot %zu for renderer on entity '%s'; using slot 0",
+        tc::Log::warn("[MeshRenderer] Missing material slot %zu for renderer on entity '%s'; using renderer material",
                       slot,
                       entity().valid() && entity().name() ? entity().name() : "<no-entity>");
         return get_material();
@@ -281,7 +281,7 @@ namespace termin {
         }
         const tc_submesh* submesh = tc_mesh_get_submesh(mesh, submesh_index);
         if (!submesh) {
-            tc::Log::warn("[MeshRenderer] Missing submesh %zu for mesh '%s'; using slot 0 material",
+            tc::Log::warn("[MeshRenderer] Missing submesh %zu for mesh '%s'; using renderer material",
                           submesh_index,
                           mesh->header.name ? mesh->header.name : mesh->header.uuid);
             return get_material();

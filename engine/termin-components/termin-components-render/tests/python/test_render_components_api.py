@@ -597,6 +597,22 @@ def test_python_draw_call_and_render_item_own_their_phase():
     assert not TcMaterial.from_uuid(uuid).is_valid
 
 
+def test_mesh_renderer_missing_slot_uses_effective_material_even_with_explicit_slot_zero():
+    base = create_unique_test_material("MeshRendererBase")
+    first = create_unique_test_material("MeshRendererFirst")
+    renderer = MeshRenderer(material=base)
+    renderer.set_material_slot(0, first)
+
+    assert renderer.get_material_for_slot(0).uuid == first.uuid
+    assert renderer.get_material_for_slot(1).uuid == base.uuid
+
+    renderer.override_material = True
+    local = renderer.get_material()
+    assert local.is_valid and local.uuid != base.uuid
+    assert renderer.get_material_for_slot(0).uuid == first.uuid
+    assert renderer.get_material_for_slot(1).uuid == local.uuid
+
+
 def test_mesh_renderer_material_slots_serialize_data_roundtrip():
     legacy_material = create_unique_test_material("MeshRendererSlotLegacy")
     slot0_material = create_unique_test_material("MeshRendererSlot0")
