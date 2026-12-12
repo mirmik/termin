@@ -78,6 +78,8 @@ nav:
       - Проигрыватель и адресация узлов: animation/player.md
       - Куда делся последний ключ: animation/sampling.md
       - Скелет, поза и матрицы: animation/skeleton.md
+      - Плавные переходы: animation/tween.md
+      - Покадровая анимация: animation/sprites.md
   - Камера и изображение:
       - Камера в сцене: render/camera.md
       - Точка на экране и луч в сцене: render/projection.md
@@ -98,6 +100,8 @@ nav:
       - Компиляция для устройства: render/artifacts.md
       - Свет в сцене и в точке: render/lighting.md
       - Карты теней и каскады: render/shadows.md
+      - Спрайт в пространстве сцены: render/world2d.md
+      - Карта из отдельных плиток: render/tiles.md
   - Самостоятельная графика:
       - Устройство, контекст и команды GPU: render/devices.md
       - Кадр из одного пикселя: render/one-pixel.md

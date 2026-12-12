@@ -122,7 +122,7 @@
 | `Skybox` | Фон в `skybox`, исходный буфер называется `empty` |
 | `Color` | Фаза `opaque` поверх фона, результат `color_opaque` |
 | `Transparent` | Фаза `transparent` от дальних поверхностей к ближним, результат `color` |
-| `World2D` | Двумерные объекты мира в `color_world2d` |
+| `World2D` | [Двумерные объекты мира](world2d.md) в `color_world2d` |
 | `Resolve` | Из четырёх выборок MSAA на пиксель получается один цвет в `color_resolved` |
 | `Bloom` | Из ярких частей изображения формируется свечение. Сумма с исходным цветом остаётся в `color_bloom` |
 | `Tonemap` | Экспозиция и тональная кривая дают `color_tonemapped` |
