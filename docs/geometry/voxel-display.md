@@ -126,13 +126,20 @@ pair = tc_shader_ensure_tgfx2(ctx, shader)
 через `mark_dirty()`. Автоматического сохранения всех ячеек в сцену
 у компонента нет.
 
-Его помощник [VoxelVisualizer](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-voxels/python/termin_voxel_components/visualization.py)
-строит временный меш при обновлении редактора. Материал использует
+При обновлении редактора компонент строит временный меш `preview_mesh`
+и сам передаёт его на отрисовку. Материал использует
 фазу `editor` и встроенную программу `termin-engine-line-default`.
 Она читает позицию вершины и единый цвет `u_color`. Метод
 `set_color(SrgbColor(...))` меняет цвет без перестроения геометрии.
 
-Помощник создаёт собственные `MeshComponent` и `MeshRenderer`. Если
-на сущности уже есть один из них, для просмотра создаётся отдельный
-потомок. При очистке удаляются компоненты помощника и его пустой
-потомок. Для изображений выше использован `VoxelDisplayComponent`.
+Сцену можно сохранить при включённом просмотре. В файл попадёт
+сам компонент без временной геометрии и ячеек. При деактивации
+сцены компонент освобождает меш и материал.
+
+Для явного добавления геометрии из кода есть отдельный
+[`VoxelVisualizer(grid, entity)`](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-voxels/python/termin_voxel_components/visualization.py).
+Его `rebuild()` создаёт собственные `MeshComponent` и `MeshRenderer`.
+Если на сущности уже есть один из них, помощник создаёт отдельного
+потомка. Перед сохранением вызовите `cleanup()`, чтобы убрать эти
+компоненты и пустого потомка. Для изображений выше использован
+`VoxelDisplayComponent`.

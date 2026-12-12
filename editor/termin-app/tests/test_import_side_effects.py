@@ -10,6 +10,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 AUDIT_TOOL = REPO_ROOT / "tools" / "import_side_effects_audit.py"
+EXPECTED_BUILTIN_COMPONENT_COUNT = 43
 
 
 def _subprocess_env() -> dict[str, str]:
@@ -145,7 +146,7 @@ print(json.dumps({
 
     state = json.loads(result.stdout)
     assert state == {
-        "component_specs": 42,
+        "component_specs": EXPECTED_BUILTIN_COMPONENT_COUNT,
         "frame_pass_specs": 27,
         "profiler_instance": False,
         "resource_manager_factory_active": False,
@@ -422,6 +423,7 @@ runtime_packages = [
     "termin.tween",
     "termin.ui_components",
     "termin.voxels",
+    "termin_voxel_components.component",
 ]
 
 print(json.dumps({
@@ -442,7 +444,7 @@ print(json.dumps({
 
     state = json.loads(result.stdout)
     assert state == {
-        "component_specs": 42,
+        "component_specs": EXPECTED_BUILTIN_COMPONENT_COUNT,
         "frame_pass_specs": 27,
         "loaded_runtime_packages": [],
     }

@@ -13,6 +13,7 @@ from termin.inspect import InspectRegistry
 from termin.mesh import CubeMesh, TcMesh
 from termin.mesh.components import MeshComponent
 from termin.render import RENDER_PHASE_EDITOR
+from termin.render.drawable import RenderItemCollectContext
 from termin.render_components import MeshRenderer
 from termin.scene import TcScene
 from termin.voxels import VoxelPersistence, voxelize_scene
@@ -156,6 +157,35 @@ def test_polygon_builder_from_subtree_registers_and_saves(assembly, tmp_path):
         set_artifact_store(previous)
 
 
+@pytest.mark.parametrize("with_mesh", [False, True])
+def test_temporary_voxel_preview_is_not_saved(assembly, with_mesh):
+    from termin.voxels import VoxelGridComponent
+
+    scene, root, child = assembly
+    owner = child if with_mesh else root
+    if with_mesh:
+        owner.add_component(MeshRenderer())
+    component = VoxelGridComponent()
+    owner.add_component(component)
+    component.grid.set(0, 0, 0, 1)
+    before = scene.serialize()
+    scene.set_mode(SceneMode.STOP)
+    restored = TcScene.create("Loaded voxel preview")
+    try:
+        scene.editor_update(0.01)
+        payload = scene.serialize()
+        assert payload["entities"] == before["entities"]
+        assert restored.load_from_data(payload) == 2
+        loaded = restored.find_entity_by_name(owner.name)
+        assert loaded.get_component(VoxelGridComponent) is not None
+        assert loaded.has_component_type("MeshComponent") == with_mesh
+        assert loaded.has_component_type("MeshRenderer") == with_mesh
+        assert [e.name for e in loaded.children()] == [e.name for e in owner.children()]
+    finally:
+        restored.destroy()
+        scene.set_mode(SceneMode.INACTIVE)
+
+
 def test_temporary_voxel_display_follows_replaced_grid(assembly):
     from termin.voxels import VoxelGrid, VoxelGridComponent
 
@@ -166,25 +196,54 @@ def test_temporary_voxel_display_follows_replaced_grid(assembly):
     try:
         component.grid.set(0, 0, 0, 1)
         scene.editor_update(0.01)
-        assert root.get_component(MeshComponent).mesh.triangle_count == 12
-        renderer = root.get_component(MeshRenderer)
-        assert renderer.phase_mask & RENDER_PHASE_EDITOR
-        phase, = renderer.get_phases_for_mark("editor")
+        assert component.preview_mesh.triangle_count == 12
+        assert component.phase_mask == RENDER_PHASE_EDITOR
+        context = RenderItemCollectContext(phase=RENDER_PHASE_EDITOR)
+        assert len(component.collect_render_items(context)) == 1
+        assert len(component.collect_render_items(RenderItemCollectContext())) == 1
+        assert component.collect_render_items(RenderItemCollectContext(phase=1)) == []
+        material, = component.collect_materials(context)
+        phase, = material.phases
         assert phase.shader.is_valid
         assert phase.phase == RENDER_PHASE_EDITOR
         assert phase.get_uniform_srgb_color("u_color").g == pytest.approx(0.6)
+        component.set_color(SrgbColor(1.0, 0.25, 0.75, 0.8))
+        assert phase.get_uniform_srgb_color("u_color").g == pytest.approx(0.25)
         component.grid = VoxelGrid()
         scene.editor_update(0.01)
-        assert root.get_component(MeshComponent) is None
-        assert root.get_component(MeshRenderer) is None
+        assert component.preview_mesh is None
+        assert component.collect_render_items(context) == []
         component.grid.set(0, 0, 0, 1)
         component.mark_dirty()
         scene.editor_update(0.01)
-        assert root.get_component(MeshRenderer).phase_mask & RENDER_PHASE_EDITOR
+        assert len(component.collect_render_items(context)) == 1
     finally:
         scene.set_mode(SceneMode.INACTIVE)
     assert root.get_component(MeshComponent) is None
     assert root.get_component(MeshRenderer) is None
+    assert component.preview_mesh is None
+    assert component.collect_materials(context) == []
+
+
+def test_standalone_visualizer_attaches_an_editor_mesh_to_an_empty_owner(assembly):
+    from termin.voxels import VoxelGrid, VoxelVisualizer
+
+    _, owner, _ = assembly
+    grid = VoxelGrid()
+    grid.set(0, 0, 0, 1)
+    visualizer = VoxelVisualizer(grid, owner)
+    try:
+        visualizer.rebuild()
+        assert owner.get_component(MeshComponent).mesh.triangle_count == 12
+        renderer = owner.get_component(MeshRenderer)
+        assert renderer.phase_mask & RENDER_PHASE_EDITOR
+        phase, = renderer.get_phases_for_mark("editor")
+        assert phase.shader.is_valid
+        assert phase.phase == RENDER_PHASE_EDITOR
+    finally:
+        visualizer.cleanup()
+    assert owner.get_component(MeshComponent) is None
+    assert owner.get_component(MeshRenderer) is None
 
 
 def test_voxel_visualizer_color_and_cleanup_leave_existing_geometry_alone(assembly):

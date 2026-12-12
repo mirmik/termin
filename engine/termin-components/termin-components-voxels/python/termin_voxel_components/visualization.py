@@ -4,7 +4,7 @@ VoxelVisualizer — визуализация воксельной сетки в 
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional
+from typing import TYPE_CHECKING
 import numpy as np
 
 from termin.mesh import TcMesh
@@ -22,6 +22,74 @@ from termin.base import log
 if TYPE_CHECKING:
     from termin.scene import Entity
     from termin.voxels.grid import VoxelGrid
+
+
+def create_preview_material(color: SrgbColor) -> Material:
+    # This built-in only requires POSITION and reads the material's u_color.
+    shader = TcShader.from_builtin_catalog("termin-engine-line-default")
+    if not shader.is_valid:
+        log.error("VoxelVisualizer: cannot load termin-engine-line-default")
+        raise RuntimeError("VoxelVisualizer requires the built-in uniform color shader")
+    return Material(
+        name="VoxelVisualizerMaterial",
+        shader=shader,
+        color=color,
+        phase_mark="editor",
+        render_state=RenderState(depth_test=True, depth_write=True, blend=True, cull=True),
+    )
+
+
+def build_preview_mesh(grid: VoxelGrid) -> TcMesh | None:
+    voxel_count = grid.voxel_count
+    if voxel_count == 0:
+        return None
+
+    # Ограничение для производительности
+    max_voxels = 100_000
+    if voxel_count > max_voxels:
+        log.warning(f"VoxelVisualizer: too many voxels ({voxel_count}), showing first {max_voxels}")
+        voxel_count = max_voxels
+
+    # Выделяем массивы
+    vertices = np.zeros((voxel_count * VERTS_PER_CUBE, 3), dtype=np.float32)
+    triangles = np.zeros((voxel_count * TRIS_PER_CUBE, 3), dtype=np.int32)
+    normals = np.zeros((voxel_count * VERTS_PER_CUBE, 3), dtype=np.float32)
+
+    cell_size = grid.cell_size
+    idx = 0
+
+    for vx, vy, vz, _vtype in grid.iter_non_empty():
+        if idx >= max_voxels:
+            break
+
+        # Мировая позиция центра вокселя
+        center = grid.voxel_to_world(vx, vy, vz)
+
+        # Смещаем и масштабируем вершины куба
+        v_start = idx * VERTS_PER_CUBE
+        v_end = v_start + VERTS_PER_CUBE
+        vertices[v_start:v_end] = CUBE_VERTICES * (cell_size * CUBE_SCALE) + center
+        normals[v_start:v_end] = CUBE_NORMALS
+
+        # Смещаем индексы треугольников
+        t_start = idx * TRIS_PER_CUBE
+        t_end = t_start + TRIS_PER_CUBE
+        triangles[t_start:t_end] = CUBE_TRIANGLES + v_start
+
+        idx += 1
+
+    # Обрезаем если меньше max_voxels
+    if idx < voxel_count:
+        vertices = vertices[:idx * VERTS_PER_CUBE]
+        triangles = triangles[:idx * TRIS_PER_CUBE]
+        normals = normals[:idx * VERTS_PER_CUBE]
+
+    return create_voxel_mesh(
+        vertices=vertices,
+        triangles=triangles,
+        vertex_normals=normals,
+        name="voxel_grid_vis",
+    )
 
 
 class VoxelVisualizer:
@@ -44,21 +112,10 @@ class VoxelVisualizer:
         self._grid = grid
         self._parent = parent_entity
         self._preview_child: Entity | None = None
-        self._mesh: Optional[TcMesh] = None
-        self._mesh_component: Optional[MeshComponent] = None
-        self._renderer: Optional[MeshRenderer] = None
-        # This built-in only requires POSITION and reads the material's u_color.
-        shader = TcShader.from_builtin_catalog("termin-engine-line-default")
-        if not shader.is_valid:
-            log.error("VoxelVisualizer: cannot load termin-engine-line-default")
-            raise RuntimeError("VoxelVisualizer requires the built-in uniform color shader")
-        self._material = Material(
-            name="VoxelVisualizerMaterial",
-            shader=shader,
-            color=SrgbColor(0.2, 0.6, 1.0, 0.7),
-            phase_mark="editor",
-            render_state=RenderState(depth_test=True, depth_write=True, blend=True, cull=True),
-        )
+        self._mesh: TcMesh | None = None
+        self._mesh_component: MeshComponent | None = None
+        self._renderer: MeshRenderer | None = None
+        self._material = create_preview_material(self.TYPE_COLORS[1])
 
     def set_grid(self, grid: "VoxelGrid") -> None:
         self._grid = grid
@@ -67,56 +124,10 @@ class VoxelVisualizer:
         """Перестроить меш визуализации."""
         self._cleanup_renderer()
 
-        voxel_count = self._grid.voxel_count
-        if voxel_count == 0:
+        self._mesh = build_preview_mesh(self._grid)
+        if self._mesh is None:
             return
 
-        # Ограничение для производительности
-        max_voxels = 100_000
-        if voxel_count > max_voxels:
-            log.warning(f"VoxelVisualizer: too many voxels ({voxel_count}), showing first {max_voxels}")
-            voxel_count = max_voxels
-
-        # Выделяем массивы
-        vertices = np.zeros((voxel_count * VERTS_PER_CUBE, 3), dtype=np.float32)
-        triangles = np.zeros((voxel_count * TRIS_PER_CUBE, 3), dtype=np.int32)
-        normals = np.zeros((voxel_count * VERTS_PER_CUBE, 3), dtype=np.float32)
-
-        cell_size = self._grid.cell_size
-        idx = 0
-
-        for vx, vy, vz, _vtype in self._grid.iter_non_empty():
-            if idx >= max_voxels:
-                break
-
-            # Мировая позиция центра вокселя
-            center = self._grid.voxel_to_world(vx, vy, vz)
-
-            # Смещаем и масштабируем вершины куба
-            v_start = idx * VERTS_PER_CUBE
-            v_end = v_start + VERTS_PER_CUBE
-            vertices[v_start:v_end] = CUBE_VERTICES * (cell_size * CUBE_SCALE) + center
-            normals[v_start:v_end] = CUBE_NORMALS
-
-            # Смещаем индексы треугольников
-            t_start = idx * TRIS_PER_CUBE
-            t_end = t_start + TRIS_PER_CUBE
-            triangles[t_start:t_end] = CUBE_TRIANGLES + v_start
-
-            idx += 1
-
-        # Обрезаем если меньше max_voxels
-        if idx < max_voxels:
-            vertices = vertices[:idx * VERTS_PER_CUBE]
-            triangles = triangles[:idx * TRIS_PER_CUBE]
-            normals = normals[:idx * VERTS_PER_CUBE]
-
-        self._mesh = create_voxel_mesh(
-            vertices=vertices,
-            triangles=triangles,
-            vertex_normals=normals,
-            name="voxel_grid_vis",
-        )
         # MeshRenderer binds the first MeshComponent on its entity.
         owner = self._parent
         if owner.get_component(MeshComponent) is not None or owner.get_component(MeshRenderer) is not None:
