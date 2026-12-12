@@ -46,6 +46,12 @@ tasks:
     cmds:
       - ./scripts/test/web.sh --browser {{.CLI_ARGS}}
 
+  test:web:viewer:
+    desc: Check a packaged Termin Web Viewer offline on WebGPU and WebGL2
+    platforms: [linux]
+    cmds:
+      - xvfb-run -a python3 platform/termin-web-core/tests/viewer_browser_smoke.py {{.CLI_ARGS}}
+
   test:web:sprite-flipbook:
     desc: Check a packaged SpriteFlipbook HTML offline on WebGPU and WebGL2
     platforms: [linux]
