@@ -22,11 +22,15 @@ def test_entity_clone_preserves_python_component_data_and_parent():
         class ProbeClonePythonComponent(PythonComponent):
             inspect_fields = {
                 "value": InspectField(path="value", label="Value", kind="int"),
+                "offset": InspectField(path="offset", kind="double"),
+                "samples": InspectField(path="samples", kind="list[double]"),
             }
 
             def __init__(self):
                 super().__init__()
                 self.value = 0
+                self.offset = 0.0
+                self.samples = []
 
         publish_python_component(ProbeClonePythonComponent, owner="termin-scene-test")
 
@@ -37,8 +41,15 @@ def test_entity_clone_preserves_python_component_data_and_parent():
 
         component = ProbeClonePythonComponent()
         component.value = 37
+        component.offset = 1.0000000000000002
+        component.samples = [1.125, 7.625]
         root.add_component(component)
         assert component.source_id
+
+        # The Python inspection path must preserve doubles, including nested values.
+        fields = component.serialize_data()
+        assert fields["offset"] == component.offset, fields
+        assert fields["samples"] == component.samples, fields
 
         source_data = root.serialize_hierarchy()
         assert source_data["uuid"] == root.uuid
@@ -46,6 +57,8 @@ def test_entity_clone_preserves_python_component_data_and_parent():
         assert source_data["components"][0]["type"] == "ProbeClonePythonComponent"
         assert source_data["components"][0]["source_id"] == component.source_id
         assert source_data["components"][0]["data"]["value"] == 37
+        assert source_data["components"][0]["data"]["offset"] == component.offset
+        assert source_data["components"][0]["data"]["samples"] == component.samples
 
         clone_data, uuid_remap = Entity.make_clone_payload(source_data, "_copy")
         assert clone_data["name"] == "root_copy"
@@ -62,6 +75,8 @@ def test_entity_clone_preserves_python_component_data_and_parent():
         cloned_from_data_component = clone_from_data.get_python_component("ProbeClonePythonComponent")
         assert cloned_from_data_component is not None
         assert cloned_from_data_component.value == 37
+        assert cloned_from_data_component.offset == component.offset
+        assert cloned_from_data_component.samples == component.samples
         assert cloned_from_data_component.source_id == component.source_id
 
         clone = root.clone("_copy")

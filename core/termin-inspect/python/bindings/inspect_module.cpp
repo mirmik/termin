@@ -160,47 +160,6 @@ static bool ensure_list_handler_impl(const std::string& kind) {
 }
 
 // ============================================================================
-// tc_value helpers (inlined for the module)
-// ============================================================================
-
-static nb::object tc_value_to_py(const tc_value* v) {
-    if (!v)
-        return nb::none();
-    switch (v->type) {
-    case TC_VALUE_NIL:
-        return nb::none();
-    case TC_VALUE_INT:
-        return nb::int_(v->data.i);
-    case TC_VALUE_FLOAT:
-        return nb::float_(v->data.f);
-    case TC_VALUE_BOOL:
-        return nb::bool_(v->data.b);
-    case TC_VALUE_STRING:
-        return v->data.s ? nb::str(v->data.s) : nb::none();
-    case TC_VALUE_DICT: {
-        nb::dict d;
-        for (size_t i = 0; i < v->data.dict.count; i++) {
-            const char* key = nullptr;
-            tc_value* val = tc_value_dict_get_at(const_cast<tc_value*>(v), i, &key);
-            if (key && val) {
-                d[key] = tc_value_to_py(val);
-            }
-        }
-        return d;
-    }
-    case TC_VALUE_LIST: {
-        nb::list l;
-        for (size_t i = 0; i < v->data.list.count; i++) {
-            l.append(tc_value_to_py(&v->data.list.items[i]));
-        }
-        return l;
-    }
-    default:
-        return nb::none();
-    }
-}
-
-// ============================================================================
 // Module
 // ============================================================================
 
@@ -391,7 +350,7 @@ NB_MODULE(_inspect_native, m) {
                 std::string type_name = get_short_type_name(full_type_name);
                 void* ptr = get_raw_pointer(obj);
                 tc_value v = self.serialize_all(ptr, type_name);
-                nb::object result = tc_value_to_py(&v);
+                nb::object result = tc::tc_value_to_nb(&v);
                 tc_value_free(&v);
                 return result;
             },
