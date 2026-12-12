@@ -868,6 +868,62 @@ TEST_CASE("Graph compiler allows external XR target where a multiview FBO is req
     delete pipeline;
 }
 
+TEST_CASE("A layered headset output keeps the entire render chain in both graph representations") {
+    const auto source = nos::json::parse(R"JSON({
+        "name": "headset_schedule",
+        "execution_model": "xr_multiview",
+        "nodes": [
+            {
+                "type": "Multiview FBO", "name": "stereo", "node_type": "resource",
+                "params": {"resource_type": "multiview_fbo", "format": "render_target",
+                           "samples": 4, "array_layers": 2, "has_color": true, "has_depth": true}
+            },
+            {"type": "MultiviewColorPass", "name": "Opaque"},
+            {"type": "MultiviewColorPass", "name": "Transparent", "params": {"phase_mark": "transparent"}},
+            {"type": "MultiviewResolvePass", "name": "Resolve"},
+            {"type": "XR Multiview Target", "node_type": "external_xr_multiview_fbo",
+             "name": "Swapchain", "params": {"slot": "HeadsetColor"}}
+        ],
+        "connections": [
+            {"from_node": 0, "from_socket": "fbo", "to_node": 1, "to_socket": "input_res"},
+            {"from_node": 1, "from_socket": "output_res", "to_node": 2, "to_socket": "input_res"},
+            {"from_node": 2, "from_socket": "output_res", "to_node": 3, "to_socket": "input_res"},
+            {"from_node": 4, "from_socket": "fbo", "to_node": 3, "to_socket": "output_res_target"}
+        ]
+    })JSON");
+    auto graph = tc::GraphData::from_trent(source);
+    auto check = [](RenderPipeline& pipeline) {
+        auto* fg = tc_pipeline_get_frame_graph(pipeline.handle());
+        REQUIRE(fg != nullptr);
+        const auto schedule = termin::select_frame_graph_schedule(pipeline, fg);
+        REQUIRE(schedule.valid);
+        CHECK(schedule.count == 4u);
+        CHECK(schedule.resources.contains("HeadsetColor"));
+        bool resolved = false;
+        for (auto index : schedule.indices()) {
+            const auto* pass = tc_frame_graph_schedule_at(fg, index);
+            if (std::string_view(pass->pass_name) == "Resolve") {
+                resolved = true;
+                CHECK(schedule.reasons[index] == termin::FrameGraphPassReason::ExternalOutput);
+            }
+        }
+        CHECK(resolved);
+        const auto& output = pipeline.cache().attachment_sources.at("HeadsetColor");
+        CHECK(output.color.storage == termin::AttachmentStorage::ViewportOutput);
+        CHECK(output.depth.name.empty());
+    };
+    TcPipelineTemplate published = make_empty_pipeline_template("headset-schedule");
+    auto* compiled = tc::compile_graph(graph, published);
+    REQUIRE(compiled != nullptr);
+    check(*compiled);
+    compiled->destroy();
+    delete compiled;
+
+    RenderPipeline loaded(published);
+    check(loaded);
+    loaded.destroy();
+}
+
 TEST_CASE("Graph compiler publishes PipelineOutput as metadata without an OUTPUT pass") {
     const char* json = R"JSON(
 {

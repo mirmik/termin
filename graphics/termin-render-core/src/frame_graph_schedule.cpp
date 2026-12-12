@@ -28,21 +28,21 @@ namespace termin {
                 unsigned pending = 0;
             };
             std::unordered_map<std::string, Node> nodes;
-            std::unordered_map<std::string, std::string> viewport_slots;
+            std::unordered_map<std::string, AttachmentSource> viewport_slots;
             std::unordered_map<std::string_view, const char*> inplace_inputs;
-            const auto add_slot = [&](const char* name) {
-                nodes.try_emplace(name);
-                viewport_slots[tc_frame_graph_canonical_resource(graph, name)] = name;
+            const auto add_slot = [&](const AttachmentSource& slot) {
+                nodes.try_emplace(slot.name);
+                viewport_slots[tc_frame_graph_canonical_resource(graph, slot.name.c_str())] = slot;
             };
             for (const auto& slot : cache.external_texture_slots)
-                add_slot(slot.c_str());
+                add_slot(slot);
             for (const auto& spec : cache.specs) {
                 nodes.try_emplace(spec.resource);
                 if (spec.resource_type.starts_with("external"))
-                    add_slot(spec.resource.c_str());
+                    add_slot(PipelineRenderCache::texture_slot(spec.resource, spec.resource_type));
             }
             for (const char* slot : {"RT_COLOR", "DISPLAY", "OUTPUT", "RT_DEPTH"})
-                add_slot(slot);
+                add_slot({slot, AttachmentStorage::ViewportOutput});
             for (const auto& output : cache.color_exports)
                 nodes.try_emplace(output.resource);
             for (const auto& [name, view] : cache.resource_views) {
@@ -99,14 +99,14 @@ namespace termin {
                     // skip a split and turn a depth view back into an FBO.
                     node.color_input = node.depth_input = input(alias->second);
                 } else if (auto slot = viewport_slots.find(canonical); slot != viewport_slots.end()) {
-                    const std::string& external = slot->second;
-                    const AttachmentSource source{external, is_external_output_resource(external.c_str())
-                        ? AttachmentStorage::ViewportOutput : AttachmentStorage::ViewportSlot};
-                    if (!is_external_depth_output(external.c_str()))
+                    const auto& source = slot->second;
+                    if (!is_external_depth_output(source.name.c_str()))
                         node.sources.color = source;
-                    // A named slot can carry a color or a depth texture;
-                    // the current viewport supplies its format with the handle.
-                    node.sources.depth = source;
+                    // A named input may be color or depth. A named swapchain
+                    // output is color-only and has no external depth image.
+                    if (source.storage == AttachmentStorage::ViewportSlot ||
+                        is_external_output_resource(source.name.c_str()))
+                        node.sources.depth = source;
                 } else {
                     node.sources.color = node.sources.depth = AttachmentSource{name};
                 }

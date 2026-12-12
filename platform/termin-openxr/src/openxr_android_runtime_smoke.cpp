@@ -779,14 +779,13 @@ namespace termin::openxr {
                 target.render_rect =
                     termin::Rect2i{0, 0, static_cast<int>(frame.width), static_cast<int>(frame.height)};
                 target.output_color.texture = frame.color_texture;
-                target.external_textures["XR_MULTIVIEW_TARGET"] = frame.color_texture;
                 target.output_depth_format = tgfx::PixelFormat::D32F;
                 target.clear_color_enabled = tc_render_target_get_clear_color_enabled(render_target);
                 tc_linear_color clear_color{};
                 tc_render_target_get_clear_linear_color(render_target, &clear_color);
                 target.clear_linear_color = {clear_color.r, clear_color.g, clear_color.b, clear_color.a};
-                target.clear_depth_enabled = tc_render_target_get_clear_depth_enabled(render_target);
-                target.clear_depth = tc_render_target_get_clear_depth_value(render_target);
+                // The swapchain supplies color only. The graph owns and clears
+                // its multisampled depth attachment.
                 const termin::GeneralTransform3 origin_transform = xr_origin->entity().transform();
                 termin::Pose3 origin_pose3(origin_transform.global_rotation(), origin_transform.global_position());
                 // XrOriginComponent uses engine authoring axes: +X right, +Y forward,

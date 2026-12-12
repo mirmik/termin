@@ -89,7 +89,8 @@ namespace termin {
                 const tc_pipeline_template_resource_desc& desc = definition->resources[i];
                 const std::string resource_type = desc.resource_type;
                 if (resource_type.starts_with("external")) {
-                    render_cache.external_texture_slots.emplace_back(desc.name);
+                    render_cache.external_texture_slots.push_back(
+                        PipelineRenderCache::texture_slot(desc.name, resource_type));
                     continue;
                 }
                 ResourceSpec spec;

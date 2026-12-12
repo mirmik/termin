@@ -4,6 +4,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -50,7 +51,12 @@ namespace termin {
         // Separate from graph-named textures so user resource names cannot collide.
         PipelineTexturePool color_export_scratch;
         // Template-declared external resources are slots, not allocation specs.
-        std::vector<std::string> external_texture_slots;
+        std::vector<AttachmentSource> external_texture_slots;
+        static AttachmentSource texture_slot(const std::string& name, std::string_view type) {
+            // A swapchain is the caller's color destination, even when the graph names the slot.
+            return {name, type == "external_xr_multiview_fbo" ? AttachmentStorage::ViewportOutput
+                                                              : AttachmentStorage::ViewportSlot};
+        }
         std::unordered_map<std::string, AttachmentSources> attachment_sources;
         uint64_t attachment_sources_revision = 0;
     };
