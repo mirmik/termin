@@ -4,17 +4,24 @@
 
 namespace termin::physics {
     void PhysicsWorld::set_collision_world(CollisionWorld* cw) {
-        collision_world_ = cw;
+        if (geometry_->current == cw)
+            return;
+        geometry_->detach();
+        geometry_->current = cw;
+        if (cw)
+            for (const auto& shape : geometry_->shapes)
+                cw->add(shape.get());
     }
     CollisionWorld* PhysicsWorld::collision_world() const {
-        return collision_world_;
+        return geometry_->current;
     }
     CollisionWorld* PhysicsWorld::ensure_collision_world() {
-        if (!collision_world_) {
-            owned_collision_world_ = std::make_unique<CollisionWorld>();
-            collision_world_ = owned_collision_world_.get();
+        if (!geometry_->current) {
+            if (!geometry_->local)
+                geometry_->local = std::make_unique<CollisionWorld>();
+            set_collision_world(geometry_->local.get());
         }
-        return collision_world_;
+        return geometry_->current;
     }
     size_t PhysicsWorld::add_body(const RigidBody& body) {
         bodies_.push_back(body);
@@ -51,7 +58,8 @@ namespace termin::physics {
     }
     void PhysicsWorld::clear() {
         bodies_.clear();
-        owned_colliders_.clear();
+        geometry_->detach();
+        geometry_->shapes.clear();
         collider_to_body_.clear();
         body_to_collider_.clear();
         contacts_.clear();
@@ -59,19 +67,19 @@ namespace termin::physics {
     size_t PhysicsWorld::add_box(const Vec3& size, double mass, const Pose3& p, bool stat) {
         size_t i = add_body(RigidBody::create_box(size, mass, p, stat));
         auto c = std::make_shared<BoxCollider>(size * 0.5, GeneralPose3(p.ang, p.lin));
-        owned_colliders_.push_back(c);
-        Collider* raw = c.get();
-        ensure_collision_world()->add(raw);
-        register_collider(i, raw);
+        auto* world = ensure_collision_world();
+        geometry_->shapes.push_back(c);
+        world->add(c.get());
+        register_collider(i, c.get());
         return i;
     }
     size_t PhysicsWorld::add_sphere(double r, double mass, const Pose3& p, bool stat) {
         size_t i = add_body(RigidBody::create_sphere(r, mass, p, stat));
         auto c = std::make_shared<SphereCollider>(r, GeneralPose3(p.ang, p.lin));
-        owned_colliders_.push_back(c);
-        Collider* raw = c.get();
-        ensure_collision_world()->add(raw);
-        register_collider(i, raw);
+        auto* world = ensure_collision_world();
+        geometry_->shapes.push_back(c);
+        world->add(c.get());
+        register_collider(i, c.get());
         return i;
     }
     void PhysicsWorld::step(double dt) {
@@ -107,8 +115,8 @@ namespace termin::physics {
             const Pose3 pose = body.shape_pose();
             primitive->transform = GeneralPose3(pose.ang, pose.lin, primitive->transform.scale);
         }
-        if (collision_world_)
-            collision_world_->update_pose(collider);
+        if (geometry_->current)
+            geometry_->current->update_pose(collider);
     }
     RigidBody* PhysicsWorld::find_body(Collider* c) {
         auto it = collider_to_body_.find(c);
@@ -116,8 +124,8 @@ namespace termin::physics {
     }
     void PhysicsWorld::detect_collisions() {
         contacts_.clear();
-        if (collision_world_)
-            for (const auto& patch : collision_world_->detect_contacts()) {
+        if (geometry_->current)
+            for (const auto& patch : geometry_->current->detect_contacts()) {
                 RigidBody* a = find_body(patch.collider_a);
                 RigidBody* b = find_body(patch.collider_b);
                 if (!a && !b)

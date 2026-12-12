@@ -17,7 +17,7 @@ NB_MODULE(_physics_native, m) {
     m.doc() = "Native C++ physics module for termin";
 
     nb::module_::import_("termin.base._geom_native");
-    nb::module_::import_("termin.colliders._colliders_native");
+    nb::module_::import_("termin.collision._collision_native");
 
     m.def(
         "compute_mass_properties",
@@ -109,10 +109,13 @@ NB_MODULE(_physics_native, m) {
              &PhysicsWorld::set_collision_world,
              nb::arg("collision_world"),
              nb::keep_alive<1, 2>())
-        .def("collision_world", &PhysicsWorld::collision_world, nb::rv_policy::reference)
+        .def("collision_world", &PhysicsWorld::collision_world, nb::rv_policy::reference_internal)
         .def("add_body", &PhysicsWorld::add_body)
         .def("register_collider", &PhysicsWorld::register_collider, nb::arg("body_idx"), nb::arg("collider"))
-        .def("get_body", nb::overload_cast<size_t>(&PhysicsWorld::get_body), nb::rv_policy::reference)
+        .def(
+            "get_body",
+            [](PhysicsWorld& world, size_t index) -> RigidBody& { return world.bodies().at(index); },
+            nb::rv_policy::reference_internal)
         .def("body_count", &PhysicsWorld::body_count)
         .def("clear", &PhysicsWorld::clear)
         .def("add_box",

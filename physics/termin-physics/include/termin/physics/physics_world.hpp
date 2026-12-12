@@ -10,7 +10,7 @@
 // 4. integrate_positions - обновить позиции по скоростям
 // 5. correct_positions - убрать остаточное проникновение
 //
-// Поддерживает fixed timestep с накоплением времени.
+// Один вызов step(dt) исполняет ровно один шаг. Время накапливает вызывающий.
 
 #include <memory>
 #include <termin/collision/collision_world.hpp>
@@ -41,15 +41,32 @@ namespace termin {
 
         private:
             std::vector<RigidBody> bodies_;
-            std::vector<colliders::ColliderPtr> owned_colliders_;
             std::unordered_map<Collider*, size_t> collider_to_body_;
             std::unordered_map<size_t, Collider*> body_to_collider_;
-            std::unique_ptr<CollisionWorld> owned_collision_world_;
-            CollisionWorld* collision_world_ = nullptr;
+            // Keep the index and its registrations together across moves. Only
+            // shapes created by add_box/add_sphere belong to this world.
+            struct Geometry {
+                std::unique_ptr<CollisionWorld> local;
+                CollisionWorld* current = nullptr;
+                std::vector<colliders::ColliderPtr> shapes;
+
+                void detach() {
+                    if (current)
+                        for (const auto& shape : shapes)
+                            current->remove(shape.get());
+                }
+
+                ~Geometry() {
+                    detach();
+                }
+            };
+            std::unique_ptr<Geometry> geometry_ = std::make_unique<Geometry>();
             std::vector<Contact> contacts_;
             ContactSolver solver_;
 
         public:
+            // A borrowed world must remain alive while attached. Switching
+            // worlds transfers owned shapes, not third-party registrations.
             void set_collision_world(CollisionWorld* cw);
 
             CollisionWorld* collision_world() const;
