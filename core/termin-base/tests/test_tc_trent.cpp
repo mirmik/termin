@@ -161,4 +161,25 @@ TEST_CASE("tc trent yaml facade parses and prints tree data") {
     CHECK(dumped.find("root") != std::string::npos);
 }
 
+TEST_CASE("yaml keeps flow collections intact at the start of a block or sequence item") {
+    const auto root = tc::yaml::parse("{name: top, values: [1, 2]}\n");
+    CHECK(root["name"].as_string() == "top");
+    CHECK(root["values"][1].as_integer() == 2);
+
+    const auto data = tc::yaml::parse("items:\n"
+                                      "  - {name: first, options: {count: 2}}\n"
+                                      "  - [{name: second},\n"
+                                      "     {name: third}]\n"
+                                      "  - name: last\n"
+                                      "    options: {count: 4}\n");
+    const auto items = data["items"];
+    REQUIRE(items.size() == 3);
+    CHECK(items[0]["name"].as_string() == "first");
+    CHECK(items[0]["options"]["count"].as_integer() == 2);
+    REQUIRE(items[1].is_list());
+    CHECK(items[1][1]["name"].as_string() == "third");
+    CHECK(items[2]["name"].as_string() == "last");
+    CHECK(items[2]["options"]["count"].as_integer() == 4);
+}
+
 GUARD_TEST_MAIN();

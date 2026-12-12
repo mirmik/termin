@@ -434,7 +434,7 @@ namespace nos {
                     if (!in_block_scalar) {
                         size_t value_pos = std::string::npos;
 
-                        size_t colon = find_unescaped_colon(no_comment);
+                        size_t colon = find_block_mapping_colon(no_comment);
                         if (colon != std::string::npos) {
                             value_pos = no_comment.find_first_not_of(" \t", colon + 1);
                         } else if (non_ws != std::string::npos && no_comment[non_ws] == '-') {
@@ -453,7 +453,13 @@ namespace nos {
                     }
                 }
 
-                static size_t find_unescaped_colon(const std::string& text) {
+                static size_t find_block_mapping_colon(const std::string& text) {
+                    // A leading flow collection is one value. Its colons belong
+                    // to the flow parser, even in a block sequence item.
+                    const size_t start = text.find_first_not_of(" \t");
+                    if (start == std::string::npos || text[start] == '{' || text[start] == '[')
+                        return std::string::npos;
+
                     bool in_single = false;
                     bool in_double = false;
                     for (size_t i = 0; i < text.size(); ++i) {
@@ -502,7 +508,7 @@ namespace nos {
                     const auto& ln = lines[idx];
                     if (ln.indent != indent)
                         return false;
-                    return find_unescaped_colon(ln.no_comment) != std::string::npos;
+                    return find_block_mapping_colon(ln.no_comment) != std::string::npos;
                 }
 
                 void skip_empty_lines() {
@@ -983,7 +989,7 @@ namespace nos {
                         bool element_initialized = false;
 
                         if (!rest.empty()) {
-                            size_t colon = find_unescaped_colon(rest);
+                            size_t colon = find_block_mapping_colon(rest);
                             if (colon != std::string::npos) {
                                 element.init(nos::trent::type::dict);
                                 std::string key = trim(rest.substr(0, colon));
@@ -1055,7 +1061,7 @@ namespace nos {
                         if (ln.indent != indent || !is_mapping_line(index, indent))
                             break;
 
-                        size_t colon = find_unescaped_colon(ln.no_comment);
+                        size_t colon = find_block_mapping_colon(ln.no_comment);
                         std::string key = trim(ln.no_comment.substr(0, colon));
                         size_t value_pos = ln.no_comment.find_first_not_of(" \t", colon + 1);
                         std::string value_text =
