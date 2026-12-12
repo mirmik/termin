@@ -102,6 +102,12 @@ tasks:
     cmds:
       - '{{if eq OS "windows"}}python{{else}}python3{{end}} ./scripts/smoke-avalonia-positioner.py {{.CLI_ARGS}}'
 
+  smoke:wpf-scene:
+    desc: Build SceneApp and present 30 frames through the WPF D3DImage bridge
+    platforms: [windows]
+    cmds:
+      - python ./scripts/smoke-windows-d3d11-wpf-scene.py
+
   smoke:present-order:
     desc: Show immutable frame serials for external presentation-order capture
     platforms: [linux]

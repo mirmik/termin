@@ -23,7 +23,7 @@ def main() -> int:
             str(project),
             "--configuration",
             "Release",
-            "--no-restore",
+            "-m:1",
         ],
         cwd=root,
         text=True,
@@ -38,9 +38,16 @@ def main() -> int:
     executable = (
         project.parent / "bin" / "Release" / "net8.0-windows" / "SceneApp.exe"
     )
-    if not executable.is_file():
-        print(f"WPF scene executable was not produced: {executable}", file=sys.stderr)
-        return 1
+    for relative in (
+        executable.name,
+        "termin.dll",
+        "termin_graphics2.dll",
+        "share/termin/builtin_shaders/engine-shader-catalog.json",
+    ):
+        output = executable.parent / relative
+        if not output.is_file():
+            print(f"WPF scene output is incomplete: missing {output}", file=sys.stderr)
+            return 1
 
     env = os.environ.copy()
     env["TERMIN_D3D11_DEBUG"] = "1"
