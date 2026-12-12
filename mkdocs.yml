@@ -100,6 +100,7 @@ nav:
       - Компиляция для устройства: render/artifacts.md
       - Свет в сцене и в точке: render/lighting.md
       - Карты теней и каскады: render/shadows.md
+      - Линии и надписи в мире: render/annotations.md
       - Спрайт в пространстве сцены: render/world2d.md
       - Карта из отдельных плиток: render/tiles.md
   - Самостоятельная графика:
