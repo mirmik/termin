@@ -34,6 +34,7 @@ if("window" IN_LIST termin_display_FIND_COMPONENTS)
         find_dependency(SDL2 REQUIRED)
     endif()
     include("${CMAKE_CURRENT_LIST_DIR}/termin_displayWindowTargets.cmake")
+    set(termin_display_window_FOUND TRUE)
 endif()
 
 check_required_components(termin_display)
