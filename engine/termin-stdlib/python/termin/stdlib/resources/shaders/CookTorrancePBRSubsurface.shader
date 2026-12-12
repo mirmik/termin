@@ -127,8 +127,8 @@ float3 subsurface_color(float3 albedo) {
     return albedo * float3(1.0, 0.4, 0.25);
 }
 
-float3 get_normal_from_map(FragmentInput input) {
-    float3 normal_sample = u_normal_texture.Sample(input.uv).rgb;
+float3 get_normal_from_map(FragmentInput input, float2 uv_dx, float2 uv_dy) {
+    float3 normal_sample = u_normal_texture.SampleGrad(input.uv, uv_dx, uv_dy).rgb;
     float3 tangent_normal = normal_sample * 2.0 - 1.0;
     tangent_normal.xy *= material.u_normal_strength;
     tangent_normal = normalize(tangent_normal);
@@ -143,9 +143,12 @@ float3 get_normal_from_map(FragmentInput input) {
 FragmentOutput main(FragmentInput input) {
     FragmentOutput output;
 
+    // Compute derivatives before branching on the per-fragment tangent frame.
+    float2 uv_dx = ddx(input.uv);
+    float2 uv_dy = ddy(input.uv);
     float3 N;
     if (input.tbn_valid > 0.001 && material.u_normal_strength > 0.0) {
-        N = get_normal_from_map(input);
+        N = get_normal_from_map(input, uv_dx, uv_dy);
     } else {
         N = normalize(input.normal_world);
     }
