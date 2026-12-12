@@ -1,4 +1,7 @@
-# Coordinate systems in termin-env
+# Системы координат Termin
+
+Для пересчёта между пикселями и сценой см. [проекцию и луч](render/projection.md).
+О расположении области на экране см. [цели и области вывода](render/viewports.md).
 
 Единая схема осей и единиц в движке. Все слои (C++ и Python) следуют
 ей; любой backend (OpenGL / Vulkan / Direct3D 11) **обязан** выдать этому API такое же
@@ -196,7 +199,8 @@ Net effect: Vulkan, Direct3D 11 и constrained GL используют прям�
 
 ## 5. Projection matrices (scene cameras)
 
-Для камер (perspective / orthographic, `termin-base/geom/mat44.hpp`):
+Матрицы [камеры](render/camera.md) определены в
+[`mat44.hpp`](https://github.com/mirmik/termin/blob/master/core/termin-base/include/termin/geom/mat44.hpp).
 
 - Конвенция координат наблюдателя (view-space): camera-up = `+Z`,
   camera-forward = `+Y`, camera-right = `+X`. **Это не меняется.**

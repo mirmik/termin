@@ -70,6 +70,12 @@ nav:
       - Префаб и его экземпляры: assets/prefabs.md
       - Переопределения и обновление: assets/overrides.md
       - Рецепт и ручные правки: assets/recipes.md
+  - Камера и изображение:
+      - Камера в сцене: render/camera.md
+      - Точка на экране и луч в сцене: render/projection.md
+      - Поле зрения в числах: render/field-of-view.md
+      - От камеры до экрана: render/viewports.md
+      - Рабочий вид и превью: render/editor-camera.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md
