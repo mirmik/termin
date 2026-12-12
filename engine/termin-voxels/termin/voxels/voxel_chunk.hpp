@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstdint>
+#include <stdexcept>
+#include <tcbase/tc_log.h>
 #include <tuple>
 #include <vector>
 
@@ -29,6 +31,10 @@ namespace termin {
             }
 
             inline int index(int x, int y, int z) const {
+                if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_SIZE || z < 0 || z >= CHUNK_SIZE) {
+                    tc_log_error("[VoxelChunk] invalid local index (%d, %d, %d)", x, y, z);
+                    throw std::out_of_range("VoxelChunk local coordinates must be in [0, CHUNK_SIZE)");
+                }
                 return x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
             }
 

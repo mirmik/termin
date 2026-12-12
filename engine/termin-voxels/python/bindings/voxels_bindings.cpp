@@ -1,3 +1,7 @@
+#include <charconv>
+#include <climits>
+#include <stdexcept>
+
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -16,35 +20,66 @@ namespace nb = nanobind;
 using namespace termin::voxels;
 using namespace termin;
 
-// Helper: numpy array to vector of Vec3
-std::vector<Vec3> numpy_to_vec3_vector(nb::ndarray<double, nb::c_contig, nb::device::cpu> arr) {
-    size_t n = arr.shape(0);
-    double* ptr = arr.data();
-    size_t stride = arr.shape(1);
-    if (stride != 3) {
-        throw std::runtime_error("Expected Nx3 array for vertices");
+using FloatArray = nb::ndarray<const double, nb::c_contig, nb::device::cpu>;
+using IndexArray = nb::ndarray<nb::numpy, nb::ro, nb::device::cpu>;
+
+[[noreturn]] void reject_input(const std::string& message) {
+    tc::Log::error("[voxels] %s", message.c_str());
+    throw std::invalid_argument(message);
+}
+
+Vec3 array_vec3(const FloatArray& arr) {
+    if (arr.ndim() != 1 || arr.shape(0) != 3)
+        reject_input("expected a vector with shape (3,)");
+    const auto* ptr = arr.data();
+    return {ptr[0], ptr[1], ptr[2]};
+}
+
+Vec3 read_vec3(nb::handle value) {
+    if (nb::isinstance<Vec3>(value))
+        return nb::cast<Vec3>(value);
+    if (nb::isinstance<nb::tuple>(value) || nb::isinstance<nb::list>(value)) {
+        const auto seq = nb::cast<nb::sequence>(value);
+        if (nb::len(seq) != 3)
+            reject_input("expected a sequence of three coordinates");
+        return {nb::cast<double>(seq[0]), nb::cast<double>(seq[1]), nb::cast<double>(seq[2])};
     }
+    FloatArray arr;
+    if (!nb::try_cast(value, arr))
+        reject_input("expected a vector with shape (3,)");
+    return array_vec3(arr);
+}
+
+std::vector<Vec3> numpy_to_vec3_vector(const FloatArray& arr) {
+    if (arr.ndim() != 2 || arr.shape(1) != 3)
+        reject_input("vertices must have shape (N, 3)");
     std::vector<Vec3> result;
-    result.reserve(n);
-    for (size_t i = 0; i < n; i++) {
-        result.emplace_back(ptr[i * stride + 0], ptr[i * stride + 1], ptr[i * stride + 2]);
-    }
+    result.reserve(arr.shape(0));
+    const auto* ptr = arr.data();
+    for (size_t i = 0; i < arr.shape(0); ++i)
+        result.emplace_back(ptr[i * 3], ptr[i * 3 + 1], ptr[i * 3 + 2]);
     return result;
 }
 
-// Helper: numpy array to vector of triangles
-std::vector<std::tuple<int, int, int>> numpy_to_triangles(nb::ndarray<int, nb::c_contig, nb::device::cpu> arr) {
-    size_t n = arr.shape(0);
-    int* ptr = arr.data();
-    size_t stride = arr.shape(1);
-    if (stride != 3) {
-        throw std::runtime_error("Expected Mx3 array for triangles");
-    }
+std::vector<std::tuple<int, int, int>> numpy_to_triangles(IndexArray arr) {
+    if (arr.ndim() != 2 || arr.shape(1) != 3)
+        reject_input("triangles must have shape (M, 3)");
+    const auto code = static_cast<nb::dlpack::dtype_code>(arr.dtype().code);
+    if (code != nb::dlpack::dtype_code::Int && code != nb::dlpack::dtype_code::UInt)
+        reject_input("triangles must contain integer indices");
+
+    // Do not let an implicit conversion to int32 turn e.g. 2**32 into vertex zero.
+    const auto indices = nb::cast<nb::ndarray<const int64_t, nb::c_contig, nb::device::cpu>>(arr.cast());
+    const auto* ptr = indices.data();
+    const auto index_at = [&](size_t i) {
+        if (ptr[i] < 0 || ptr[i] > INT_MAX)
+            reject_input("triangle " + std::to_string(i / 3) + ": vertex index outside the non-negative int range");
+        return static_cast<int>(ptr[i]);
+    };
     std::vector<std::tuple<int, int, int>> result;
-    result.reserve(n);
-    for (size_t i = 0; i < n; i++) {
-        result.emplace_back(ptr[i * stride + 0], ptr[i * stride + 1], ptr[i * stride + 2]);
-    }
+    result.reserve(arr.shape(0));
+    for (size_t i = 0; i < arr.shape(0); ++i)
+        result.emplace_back(index_at(i * 3), index_at(i * 3 + 1), index_at(i * 3 + 2));
     return result;
 }
 
@@ -85,9 +120,34 @@ void serialize_surface_normals(nb::dict& result, const VoxelGrid& grid) {
     result["surface_normals"] = normals_dict;
 }
 
-Vec3 vec3_from_sequence(nb::handle value) {
-    nb::sequence seq = nb::cast<nb::sequence>(value);
-    return Vec3(nb::cast<double>(seq[0]), nb::cast<double>(seq[1]), nb::cast<double>(seq[2]));
+VoxelKey parse_key(const std::string& key) {
+    int coordinates[3]{};
+    const char* cursor = key.data();
+    const char* end = cursor + key.size();
+    for (int i = 0; i < 3; ++i) {
+        const auto [next, error] = std::from_chars(cursor, end, coordinates[i]);
+        if (error != std::errc{} || (i < 2 ? next == end || *next != ',' : next != end))
+            reject_input("expected three comma-separated voxel indices, got " + key);
+        cursor = i < 2 ? next + 1 : next;
+    }
+    return {coordinates[0], coordinates[1], coordinates[2]};
+}
+
+VoxelChunk deserialize_chunk(const nb::dict& data) {
+    const auto base64 = nb::module_::import_("base64");
+    const auto gzip = nb::module_::import_("gzip");
+    const auto compressed = base64.attr("b64decode")(data["data"]);
+    const auto raw = nb::cast<nb::bytes>(gzip.attr("decompress")(compressed));
+    if (raw.size() != CHUNK_VOLUME)
+        reject_input("chunk payload must contain exactly " + std::to_string(CHUNK_VOLUME) + " bytes");
+
+    const auto* bytes = reinterpret_cast<const uint8_t*>(raw.c_str());
+    VoxelChunk chunk;
+    for (int z = 0; z < CHUNK_SIZE; ++z)
+        for (int y = 0; y < CHUNK_SIZE; ++y)
+            for (int x = 0; x < CHUNK_SIZE; ++x)
+                chunk.set(x, y, z, bytes[chunk.index(x, y, z)]);
+    return chunk;
 }
 
 void deserialize_surface_normals(VoxelGrid& grid, const nb::dict& data) {
@@ -96,23 +156,14 @@ void deserialize_surface_normals(VoxelGrid& grid, const nb::dict& data) {
     }
     nb::dict normals_dict = nb::cast<nb::dict>(data["surface_normals"]);
     for (auto item : normals_dict) {
-        std::string key_str = nb::cast<std::string>(item.first);
-        size_t pos1 = key_str.find(',');
-        size_t pos2 = key_str.find(',', pos1 + 1);
-        if (pos1 == std::string::npos || pos2 == std::string::npos) {
-            continue;
-        }
-        int vx = std::stoi(key_str.substr(0, pos1));
-        int vy = std::stoi(key_str.substr(pos1 + 1, pos2 - pos1 - 1));
-        int vz = std::stoi(key_str.substr(pos2 + 1));
-
+        const auto [vx, vy, vz] = parse_key(nb::cast<std::string>(item.first));
         nb::sequence normal_data = nb::cast<nb::sequence>(item.second);
         std::vector<Vec3> normals;
         if (nb::len(normal_data) == 3 && !nb::isinstance<nb::sequence>(normal_data[0])) {
-            normals.push_back(vec3_from_sequence(item.second));
+            normals.push_back(read_vec3(item.second));
         } else {
             for (nb::handle normal : normal_data) {
-                normals.push_back(vec3_from_sequence(normal));
+                normals.push_back(read_vec3(normal));
             }
         }
         grid.set_surface_normals(vx, vy, vz, normals);
@@ -122,7 +173,7 @@ void deserialize_surface_normals(VoxelGrid& grid, const nb::dict& data) {
 VoxelGrid voxel_grid_from_dict(const nb::dict& data) {
     Vec3 origin = Vec3::zero();
     if (data.contains("origin")) {
-        origin = vec3_from_sequence(data["origin"]);
+        origin = read_vec3(data["origin"]);
     }
     double cell_size = data.contains("cell_size") ? nb::cast<double>(data["cell_size"]) : 0.25;
     std::string name = data.contains("name") ? nb::cast<std::string>(data["name"]) : "";
@@ -132,47 +183,15 @@ VoxelGrid voxel_grid_from_dict(const nb::dict& data) {
 
     if (data.contains("chunks")) {
         nb::dict chunks_dict = nb::cast<nb::dict>(data["chunks"]);
-        nb::module_ gzip = nb::module_::import_("gzip");
-        nb::module_ base64 = nb::module_::import_("base64");
-
         for (auto item : chunks_dict) {
-            std::string key_str = nb::cast<std::string>(item.first);
-            nb::dict chunk_data = nb::cast<nb::dict>(item.second);
-
-            size_t pos1 = key_str.find(',');
-            size_t pos2 = key_str.find(',', pos1 + 1);
-            if (pos1 == std::string::npos || pos2 == std::string::npos) {
-                continue;
+            const auto [cx, cy, cz] = parse_key(nb::cast<std::string>(item.first));
+            for (int coordinate : {cx, cy, cz}) {
+                if (coordinate < INT_MIN / CHUNK_SIZE || coordinate > INT_MAX / CHUNK_SIZE)
+                    reject_input("chunk index outside the voxel index range");
             }
-            int cx = std::stoi(key_str.substr(0, pos1));
-            int cy = std::stoi(key_str.substr(pos1 + 1, pos2 - pos1 - 1));
-            int cz = std::stoi(key_str.substr(pos2 + 1));
-
-            nb::bytes compressed = nb::cast<nb::bytes>(base64.attr("b64decode")(chunk_data["data"]));
-            nb::bytes raw = nb::cast<nb::bytes>(gzip.attr("decompress")(compressed));
-            char* raw_data = nullptr;
-            Py_ssize_t raw_size = 0;
-            if (PyBytes_AsStringAndSize(raw.ptr(), &raw_data, &raw_size) != 0 || raw_data == nullptr) {
-                throw std::runtime_error("VoxelGrid.deserialize: expected bytes chunk payload");
-            }
-            if (raw_size < CHUNK_VOLUME) {
-                throw std::runtime_error("VoxelGrid.deserialize: chunk payload is shorter than CHUNK_VOLUME");
-            }
-
-            for (int z = 0; z < CHUNK_SIZE; z++) {
-                for (int y = 0; y < CHUNK_SIZE; y++) {
-                    for (int x = 0; x < CHUNK_SIZE; x++) {
-                        int idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
-                        uint8_t val = static_cast<uint8_t>(raw_data[idx]);
-                        if (val != VOXEL_EMPTY) {
-                            int vx = cx * CHUNK_SIZE + x;
-                            int vy = cy * CHUNK_SIZE + y;
-                            int vz = cz * CHUNK_SIZE + z;
-                            grid.set(vx, vy, vz, val);
-                        }
-                    }
-                }
-            }
+            const auto chunk = deserialize_chunk(nb::cast<nb::dict>(item.second));
+            for (const auto& [x, y, z, value] : chunk.iter_non_empty())
+                grid.set(cx * CHUNK_SIZE + x, cy * CHUNK_SIZE + y, cz * CHUNK_SIZE + z, value);
         }
     }
 
@@ -254,31 +273,7 @@ NB_MODULE(_voxels_native, m) {
                  result["count"] = c.non_empty_count();
                  return result;
              })
-        .def_static("deserialize",
-                    [](const nb::dict& data) {
-                        nb::module_ gzip = nb::module_::import_("gzip");
-                        nb::module_ base64 = nb::module_::import_("base64");
-
-                        nb::bytes compressed = nb::cast<nb::bytes>(base64.attr("b64decode")(data["data"]));
-                        nb::bytes raw = nb::cast<nb::bytes>(gzip.attr("decompress")(compressed));
-
-                        std::string raw_str = nb::cast<std::string>(raw);
-
-                        VoxelChunk chunk;
-                        // Set data directly
-                        for (int z = 0; z < CHUNK_SIZE; z++) {
-                            for (int y = 0; y < CHUNK_SIZE; y++) {
-                                for (int x = 0; x < CHUNK_SIZE; x++) {
-                                    int idx = x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE;
-                                    uint8_t val = static_cast<uint8_t>(raw_str[idx]);
-                                    if (val != VOXEL_EMPTY) {
-                                        chunk.set(x, y, z, val);
-                                    }
-                                }
-                            }
-                        }
-                        return chunk;
-                    })
+        .def_static("deserialize", &deserialize_chunk)
         .def("recalculate_count", [](VoxelChunk& c) {
             // Recalculate count by iterating all data
             // For C++ VoxelChunk, count is always accurate, but we provide this for compatibility
@@ -289,23 +284,7 @@ NB_MODULE(_voxels_native, m) {
         .def(
             "__init__",
             [](VoxelGrid* self, double cell_size, nb::object origin, std::string name, std::string source_path) {
-                Vec3 o = Vec3::zero();
-                if (!origin.is_none()) {
-                    if (nb::isinstance<Vec3>(origin)) {
-                        o = nb::cast<Vec3>(origin);
-                    } else if (nb::isinstance<nb::tuple>(origin)) {
-                        nb::tuple t = nb::cast<nb::tuple>(origin);
-                        o = Vec3(nb::cast<double>(t[0]), nb::cast<double>(t[1]), nb::cast<double>(t[2]));
-                    } else if (nb::isinstance<nb::list>(origin)) {
-                        nb::list l = nb::cast<nb::list>(origin);
-                        o = Vec3(nb::cast<double>(l[0]), nb::cast<double>(l[1]), nb::cast<double>(l[2]));
-                    } else {
-                        // Try numpy array
-                        auto arr = nb::cast<nb::ndarray<double, nb::c_contig, nb::device::cpu>>(origin);
-                        double* ptr = arr.data();
-                        o = Vec3(ptr[0], ptr[1], ptr[2]);
-                    }
-                }
+                const Vec3 o = origin.is_none() ? Vec3::zero() : read_vec3(origin);
                 new (self) VoxelGrid(cell_size, o, name, source_path);
             },
             nb::arg("cell_size") = 0.25,
@@ -344,22 +323,12 @@ NB_MODULE(_voxels_native, m) {
         .def("set", &VoxelGrid::set)
         .def("clear", &VoxelGrid::clear)
 
-        .def("get_at_world",
-             [](const VoxelGrid& grid, nb::ndarray<double, nb::c_contig, nb::device::cpu> pos) {
-                 double* ptr = pos.data();
-                 return grid.get_at_world(Vec3(ptr[0], ptr[1], ptr[2]));
-             })
+        .def("get_at_world", [](const VoxelGrid& grid, FloatArray pos) { return grid.get_at_world(array_vec3(pos)); })
         .def("set_at_world",
-             [](VoxelGrid& grid, nb::ndarray<double, nb::c_contig, nb::device::cpu> pos, uint8_t value) {
-                 double* ptr = pos.data();
-                 grid.set_at_world(Vec3(ptr[0], ptr[1], ptr[2]), value);
-             })
+             [](VoxelGrid& grid, FloatArray pos, uint8_t value) { grid.set_at_world(array_vec3(pos), value); })
 
         .def("world_to_voxel",
-             [](const VoxelGrid& grid, nb::ndarray<double, nb::c_contig, nb::device::cpu> pos) {
-                 double* ptr = pos.data();
-                 return grid.world_to_voxel(Vec3(ptr[0], ptr[1], ptr[2]));
-             })
+             [](const VoxelGrid& grid, FloatArray pos) { return grid.world_to_voxel(array_vec3(pos)); })
 
         .def("voxel_to_world",
              [](const VoxelGrid& grid, int vx, int vy, int vz) {
@@ -426,10 +395,7 @@ NB_MODULE(_voxels_native, m) {
         // Voxelization
         .def(
             "voxelize_mesh",
-            [](VoxelGrid& grid,
-               nb::ndarray<double, nb::c_contig, nb::device::cpu> vertices,
-               nb::ndarray<int, nb::c_contig, nb::device::cpu> triangles,
-               uint8_t voxel_type) {
+            [](VoxelGrid& grid, FloatArray vertices, IndexArray triangles, uint8_t voxel_type) {
                 auto verts = numpy_to_vec3_vector(vertices);
                 auto tris = numpy_to_triangles(triangles);
                 return grid.voxelize_mesh(verts, tris, voxel_type);
@@ -448,9 +414,7 @@ NB_MODULE(_voxels_native, m) {
 
         // Surface normals
         .def("compute_surface_normals",
-             [](VoxelGrid& grid,
-                nb::ndarray<double, nb::c_contig, nb::device::cpu> vertices,
-                nb::ndarray<int, nb::c_contig, nb::device::cpu> triangles) {
+             [](VoxelGrid& grid, FloatArray vertices, IndexArray triangles) {
                  auto verts = numpy_to_vec3_vector(vertices);
                  auto tris = numpy_to_triangles(triangles);
                  return grid.compute_surface_normals(verts, tris);
@@ -484,19 +448,15 @@ NB_MODULE(_voxels_native, m) {
         .def("has_surface_normal", &VoxelGrid::has_surface_normal)
 
         .def("add_surface_normal",
-             [](VoxelGrid& grid, int vx, int vy, int vz, nb::ndarray<double, nb::c_contig, nb::device::cpu> normal) {
-                 double* ptr = normal.data();
-                 grid.add_surface_normal(vx, vy, vz, Vec3(ptr[0], ptr[1], ptr[2]));
+             [](VoxelGrid& grid, int vx, int vy, int vz, FloatArray normal) {
+                 grid.add_surface_normal(vx, vy, vz, array_vec3(normal));
              })
 
         .def("set_surface_normals",
              [](VoxelGrid& grid, int vx, int vy, int vz, nb::list normals) {
                  std::vector<Vec3> vec_normals;
-                 for (auto item : normals) {
-                     auto arr = nb::cast<nb::ndarray<double, nb::c_contig, nb::device::cpu>>(item);
-                     double* ptr = arr.data();
-                     vec_normals.emplace_back(ptr[0], ptr[1], ptr[2]);
-                 }
+                 for (auto item : normals)
+                     vec_normals.push_back(read_vec3(item));
                  grid.set_surface_normals(vx, vy, vz, vec_normals);
              })
 
@@ -693,21 +653,8 @@ NB_MODULE(_voxels_native, m) {
 
     // Standalone function for testing
     m.def("triangle_aabb_intersect",
-          [](nb::ndarray<double, nb::c_contig, nb::device::cpu> v0,
-             nb::ndarray<double, nb::c_contig, nb::device::cpu> v1,
-             nb::ndarray<double, nb::c_contig, nb::device::cpu> v2,
-             nb::ndarray<double, nb::c_contig, nb::device::cpu> center,
-             nb::ndarray<double, nb::c_contig, nb::device::cpu> half_size) {
-              double* b0 = v0.data();
-              double* b1 = v1.data();
-              double* b2 = v2.data();
-              double* bc = center.data();
-              double* bh = half_size.data();
-
-              return triangle_aabb_intersect(Vec3(b0[0], b0[1], b0[2]),
-                                             Vec3(b1[0], b1[1], b1[2]),
-                                             Vec3(b2[0], b2[1], b2[2]),
-                                             Vec3(bc[0], bc[1], bc[2]),
-                                             Vec3(bh[0], bh[1], bh[2]));
+          [](FloatArray v0, FloatArray v1, FloatArray v2, FloatArray center, FloatArray half_size) {
+              return triangle_aabb_intersect(
+                  array_vec3(v0), array_vec3(v1), array_vec3(v2), array_vec3(center), array_vec3(half_size));
           });
 }
