@@ -2,6 +2,7 @@
 #pragma once
 
 #include <cstring>
+#include <initializer_list>
 #include <nanobind/nanobind.h>
 #include <stdexcept>
 
@@ -16,6 +17,15 @@
 namespace nb = nanobind;
 
 namespace termin {
+
+    // The slot and both generations survive pool destruction. Looking up the
+    // pool pointer here would change the hash of a key already in a Python dict.
+    inline size_t python_entity_handle_hash(tc_entity_handle handle) {
+        size_t hash = 0;
+        for (const uint32_t part : {handle.pool.index, handle.pool.generation, handle.id.index, handle.id.generation})
+            hash ^= static_cast<size_t>(part) + 0x9e3779b9 + (hash << 6) + (hash >> 2);
+        return hash;
+    }
 
     // ============================================================================
     // Python ref_vtable for CxxComponents created from Python

@@ -2,13 +2,13 @@
 Tween module - smooth parameter animation system.
 
 Usage:
-    from termin.tween import TweenManagerComponent, Ease
+    from termin.tween import Ease
+    from termin.tween_components import TweenManagerComponent
 
-    # Add to scene
-    tween_entity = Entity(name="TweenManager")
+    # Add to an existing scene in the full SDK
+    tween_entity = scene.create_entity("TweenManager")
     tweens = TweenManagerComponent()
     tween_entity.add_component(tweens)
-    scene.add(tween_entity)
 
     # Create tweens
     tweens.move(entity.transform, target_pos, 1.0, ease=Ease.OUT_QUAD)

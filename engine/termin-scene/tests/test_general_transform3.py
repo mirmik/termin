@@ -119,3 +119,35 @@ def test_exact_and_logical_transform_apis() -> None:
         ],
         check=True,
     )
+
+
+def test_handle_identity_survives_pool_destruction() -> None:
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            textwrap.dedent(
+                """
+                from termin.bootstrap import bootstrap_player
+                from termin.scene import TcScene
+
+                bootstrap_player()
+                first = TcScene.create("First")
+                second = TcScene.create("Second")
+                a = first.create_entity("Gate")
+                b = second.create_entity("Gate")
+                x, y = a.transform, b.transform
+                values = {a: 1, b: 2, x: 3, y: 4}
+                assert a != b and x != y
+                assert values[a.transform] == 3 and values[b.transform] == 4
+                assert x != a
+                first.destroy()
+                second.destroy()
+                assert not a and not b and not x and not y
+                assert a != b and x != y
+                assert [values[k] for k in (a, b, x, y)] == [1, 2, 3, 4]
+                """
+            ),
+        ],
+        check=True,
+    )

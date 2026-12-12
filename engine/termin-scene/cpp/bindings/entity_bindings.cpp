@@ -217,18 +217,8 @@ namespace termin {
                                  return nb::str(u);
                              return nb::none();
                          })
-            .def("__eq__",
-                 [](const Entity& a, const Entity& b) {
-                     return a.pool() == b.pool() && a.id().index == b.id().index &&
-                            a.id().generation == b.id().generation;
-                 })
-            .def("__hash__",
-                 [](const Entity& e) {
-                     size_t h = std::hash<void*>()(e.pool());
-                     h ^= std::hash<uint32_t>()(e.id().index) + 0x9e3779b9 + (h << 6) + (h >> 2);
-                     h ^= std::hash<uint32_t>()(e.id().generation) + 0x9e3779b9 + (h << 6) + (h >> 2);
-                     return h;
-                 })
+            .def("__eq__", &Entity::operator==, nb::is_operator())
+            .def("__hash__", [](const Entity& e) { return python_entity_handle_hash(e.handle()); })
             .def_prop_rw(
                 "name",
                 [](const Entity& e) -> nb::object {

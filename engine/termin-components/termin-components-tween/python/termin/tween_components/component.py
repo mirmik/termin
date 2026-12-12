@@ -17,8 +17,7 @@ from termin.tween.tween import (
 )
 
 if TYPE_CHECKING:
-    from termin.scene import Entity
-    from termin.kinematic.general_transform import GeneralTransform3
+    from termin.scene import Entity, GeneralTransform3
 
 
 class TweenManagerComponent(PythonComponent):
@@ -27,14 +26,13 @@ class TweenManagerComponent(PythonComponent):
 
     Add this component to any entity in the scene. It will automatically:
     - Update all tweens each frame
-    - Kill tweens when their target entity is removed from scene
+    - Cancel transform tweens on the next update if their target has been removed
 
     Usage:
         # Setup
-        tween_entity = Entity(name="TweenManager")
+        tween_entity = scene.create_entity("TweenManager")
         tween_comp = TweenManagerComponent()
         tween_entity.add_component(tween_comp)
-        scene.add(tween_entity)
 
         # Create tweens
         tween_comp.move(some_entity.transform, target_pos, 1.0, ease=Ease.OUT_QUAD)
@@ -115,7 +113,7 @@ class TweenManagerComponent(PythonComponent):
 
     @property
     def count(self) -> int:
-        """Number of active tweens."""
+        """Entries retained by the manager until the next update."""
         return self._manager.count
 
     def clear(self) -> None:

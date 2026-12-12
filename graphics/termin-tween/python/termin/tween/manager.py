@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import TYPE_CHECKING
 
 from termin.tween.ease import Ease
@@ -11,12 +12,15 @@ from termin.tween.tween import (
     RotateTween,
     ScaleTween,
     Tween,
+    TweenState,
     Vec3Value,
 )
 
 if TYPE_CHECKING:
-    from termin.kinematic.general_transform import GeneralTransform3
-    from termin.scene import Entity
+    from termin.scene import Entity, GeneralTransform3
+
+
+_TRANSFORM_TWEENS = (MoveTween, RotateTween, ScaleTween)
 
 
 class TweenManager:
@@ -39,12 +43,16 @@ class TweenManager:
         self._tweens: list[Tween] = []
 
     def update(self, dt: float) -> None:
-        """Update all active tweens. Removes completed/killed tweens."""
-        alive = []
-        for tween in self._tweens:
-            if tween.update(dt):
-                alive.append(tween)
-        self._tweens = alive
+        """Advance the initial batch once. Chained tweens start on the next tick."""
+        try:
+            for tween in tuple(self._tweens):
+                if isinstance(tween, _TRANSFORM_TWEENS) and not tween.transform:
+                    tween.kill()
+                else:
+                    tween.update(dt)
+        finally:
+            # Callbacks can append, kill or clear, including earlier entries.
+            self._tweens = [tween for tween in self._tweens if tween.is_alive]
 
     def add(self, tween: Tween) -> Tween:
         """Add a custom tween to the manager."""
@@ -90,72 +98,50 @@ class TweenManager:
         self._tweens.append(tween)
         return tween
 
-    def kill_all(self, transform: "GeneralTransform3 | None" = None) -> int:
-        """
-        Kill all tweens, optionally filtered by transform.
-
-        Args:
-            transform: If provided, only kill tweens targeting this transform.
-
-        Returns:
-            Number of killed tweens.
-        """
-        killed = 0
+    def _matching(self, transform: GeneralTransform3 | None) -> Iterator[Tween]:
         for tween in self._tweens:
-            if transform is None:
+            if transform is None or (
+                isinstance(tween, _TRANSFORM_TWEENS) and tween.transform == transform
+            ):
+                yield tween
+
+    def kill_all(self, transform: GeneralTransform3 | None = None) -> int:
+        """Kill running or paused tweens and return the number cancelled."""
+        killed = 0
+        for tween in self._matching(transform):
+            if tween.is_alive:
                 tween.kill()
                 killed += 1
-            elif isinstance(tween, (MoveTween, RotateTween, ScaleTween)):
-                if tween.transform is transform:
-                    tween.kill()
-                    killed += 1
         return killed
 
-    def kill_entity(self, entity: "Entity") -> int:
-        """
-        Kill all tweens targeting the entity's transform.
-
-        Args:
-            entity: Entity whose tweens should be killed.
-
-        Returns:
-            Number of killed tweens.
-        """
+    def kill_entity(self, entity: Entity) -> int:
+        """Kill all tweens targeting this entity's transform."""
         return self.kill_all(entity.transform)
 
-    def pause_all(self, transform: "GeneralTransform3 | None" = None) -> int:
-        """Pause all tweens, optionally filtered by transform."""
+    def pause_all(self, transform: GeneralTransform3 | None = None) -> int:
+        """Pause running tweens and return the number paused."""
         paused = 0
-        for tween in self._tweens:
-            if transform is None:
+        for tween in self._matching(transform):
+            if tween.state == TweenState.RUNNING:
                 tween.pause()
                 paused += 1
-            elif isinstance(tween, (MoveTween, RotateTween, ScaleTween)):
-                if tween.transform is transform:
-                    tween.pause()
-                    paused += 1
         return paused
 
-    def resume_all(self, transform: "GeneralTransform3 | None" = None) -> int:
-        """Resume all paused tweens, optionally filtered by transform."""
+    def resume_all(self, transform: GeneralTransform3 | None = None) -> int:
+        """Resume paused tweens and return the number resumed."""
         resumed = 0
-        for tween in self._tweens:
-            if transform is None:
+        for tween in self._matching(transform):
+            if tween.state == TweenState.PAUSED:
                 tween.resume()
                 resumed += 1
-            elif isinstance(tween, (MoveTween, RotateTween, ScaleTween)):
-                if tween.transform is transform:
-                    tween.resume()
-                    resumed += 1
         return resumed
 
     @property
     def count(self) -> int:
-        """Number of active tweens."""
+        """Entries retained until the next update, including paused tweens."""
         return len(self._tweens)
 
     def clear(self) -> None:
         """Remove all tweens without calling callbacks."""
-        for tween in self._tweens:
-            tween.kill()
+        self.kill_all()
         self._tweens.clear()

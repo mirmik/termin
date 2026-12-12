@@ -213,3 +213,36 @@ def test_manager_factories_accept_canonical_math_values() -> None:
     assert isinstance(move.target, Vec3)
     assert isinstance(rotate.target, Quat)
     assert isinstance(scale.target, Vec3)
+
+
+def test_completion_chain_starts_on_the_next_update() -> None:
+    target = _Transform()
+    manager = TweenManager()
+    manager.move(target, (4, 0, 0), 1.0).on_complete(
+        lambda: manager.move(target, (8, 0, 0), 1.0)
+    )
+
+    manager.update(1.0)
+    _assert_vec3(target.local_pose().lin, (4, 0, 0))
+    assert manager.count == 1
+    manager.update(0.5)
+    _assert_vec3(target.local_pose().lin, (6, 0, 0))
+
+
+def test_clear_in_callback_does_not_restore_already_updated_tweens() -> None:
+    manager = TweenManager()
+    earlier = manager.move(_Transform(), (4, 0, 0), 2.0)
+    manager.scale(_Transform(), 2.0, 1.0).on_complete(manager.clear)
+    manager.update(1.0)
+    assert earlier.state == TweenState.KILLED
+    assert manager.count == 0
+
+
+def test_killing_on_last_update_prevents_completion() -> None:
+    tween = ScaleTween(_Transform(), 2.0, 1.0)
+    completed = []
+    tween.on_update(lambda t: tween.kill())
+    tween.on_complete(lambda: completed.append(True))
+    assert not tween.update(1.0)
+    assert tween.state == TweenState.KILLED
+    assert completed == []

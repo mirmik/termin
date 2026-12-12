@@ -12,7 +12,7 @@ from termin.geombase import Quat, Vec3
 from termin.tween.ease import Ease, evaluate as ease_evaluate
 
 if TYPE_CHECKING:
-    from termin.kinematic.general_transform import GeneralTransform3
+    from termin.scene import GeneralTransform3
 
 
 Vec3Value = Vec3 | Sequence[float]
@@ -51,7 +51,7 @@ class Tween(ABC):
     Base class for all tweens.
 
     Subclasses must implement:
-    - _apply(t: float): Apply interpolated value at normalized time t (0..1)
+    - _apply(t: float): Apply interpolated value at eased progress t
     """
 
     def __init__(
@@ -136,7 +136,10 @@ class Tween(ABC):
         if self._on_update is not None:
             self._on_update(eased_t)
 
-        # Check completion
+        # An update callback can cancel even on the final tick.
+        if self._state == TweenState.KILLED:
+            return False
+
         if raw_t >= 1.0:
             self._state = TweenState.COMPLETED
             if self._on_complete is not None:
@@ -147,7 +150,7 @@ class Tween(ABC):
 
     @abstractmethod
     def _apply(self, t: float) -> None:
-        """Apply interpolated value at normalized time t (0..1)."""
+        """Apply interpolated value at eased progress t."""
         pass
 
 

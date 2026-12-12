@@ -41,6 +41,12 @@ namespace termin {
                 nb::arg("pose"))
             .def("valid", &GeneralTransform3::valid)
             .def("__bool__", &GeneralTransform3::valid)
+            .def("__eq__",
+                 [](const GeneralTransform3& a, const GeneralTransform3& b) {
+                     return tc_entity_handle_eq(a.handle(), b.handle());
+                 },
+                 nb::is_operator())
+            .def("__hash__", [](const GeneralTransform3& t) { return python_entity_handle_hash(t.handle()); })
             .def_prop_ro("name",
                          [](const GeneralTransform3& self) -> nb::object {
                              const char* n = self.name();
