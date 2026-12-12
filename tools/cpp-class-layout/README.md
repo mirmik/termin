@@ -33,7 +33,7 @@ task check:cpp-layout
 Limit diagnostics to selected repository paths:
 
 ```bash
-task check:cpp-layout -- --path termin-render --path termin-graphics
+task check:cpp-layout -- --path engine/termin-render --path graphics/termin-graphics
 ```
 
 `--path` filters declarations in the report, not translation units in the
@@ -44,7 +44,7 @@ not missed.
 Generate a JSONL migration inventory without failing on violations:
 
 ```bash
-task check:cpp-layout -- --format jsonl --no-fail
+task check:cpp-layout -- --format jsonl --no-fail > build/cpp-class-layout-normal.jsonl
 ```
 
 Check the separate Python/nanobind compilation profile with:

@@ -109,6 +109,15 @@ jobs:
           task check:cpp-layout -- --format jsonl --no-fail > build/cpp-class-layout-normal.jsonl
           task lint:cpp -- --python-bindings --configure-only
           task check:cpp-layout -- --python-bindings --format jsonl --no-fail > build/cpp-class-layout-python.jsonl
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          for profile in ("normal", "python"):
+              inventory = Path(f"build/cpp-class-layout-{profile}.jsonl")
+              classes = [json.loads(line)["class"] for line in inventory.read_text(encoding="utf-8").splitlines()]
+              print(f"{profile}: {len(classes)} classes with misplaced fields")
+          PY
 
       - name: Upload C++ class member-order inventories
         uses: actions/upload-artifact@v5

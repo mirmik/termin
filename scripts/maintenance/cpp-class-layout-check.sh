@@ -33,11 +33,12 @@ if [[ ! -f "$CLANG_CMAKE_DIR/ClangConfig.cmake" ]]; then
     exit 2
 fi
 
+# CI redirects stdout to a JSONL inventory. Reserve it for the checker.
 cmake -S "$TOOL_SOURCE_DIR" -B "$TOOL_BUILD_DIR" \
     -DBUILD_TESTING=ON \
     -DLLVM_DIR="$LLVM_CMAKE_DIR" \
-    -DClang_DIR="$CLANG_CMAKE_DIR"
-cmake --build "$TOOL_BUILD_DIR" --parallel "$BUILD_JOBS"
+    -DClang_DIR="$CLANG_CMAKE_DIR" >&2
+cmake --build "$TOOL_BUILD_DIR" --parallel "$BUILD_JOBS" >&2
 
 CHECKER="$TOOL_BUILD_DIR/termin-cpp-class-layout"
 
