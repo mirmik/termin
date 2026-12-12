@@ -39,7 +39,7 @@
 Внешнее описание знает про исполняемый файл, библиотеки, окно,
 Python и [модули проекта](desktop-package.md). Внутреннее нужно
 и тем приложениям, которые уже имеют своё окно и способ запуска.
-[Загрузчику на C++](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/include/termin/runtime/runtime_package.hpp) достаточно самого пакета
+[Загрузчику на C++](https://mirmik.github.io/termin/engine/package/) достаточно самого пакета
 и подготовленных принимающей стороной типов.
 
 В `app.json` набор сцен продублирован для описания поставки.

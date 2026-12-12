@@ -71,6 +71,9 @@ nav:
       - Откуда на пристани ещё пятнадцать ресурсов: inventory.md
       - Настольная поставка: desktop-package.md
       - Запуск готового приложения: app-run.md
+      - Загрузка пакета из C++: https://mirmik.github.io/termin/engine/package/
+      - Где в пакете лежит сцена: https://mirmik.github.io/termin/engine/reader/
+      - Открытка из первого кадра: https://mirmik.github.io/termin/engine/postcard/
   - Интерфейсы:
       - Интерфейсы редактора и движка: api/index.md
       - Интерфейс C: api/c-api.md

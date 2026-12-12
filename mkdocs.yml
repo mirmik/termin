@@ -73,6 +73,9 @@ nav:
       - Две описи пристани: https://mirmik.github.io/termin/termin-app/inventory/
       - Настольная поставка: https://mirmik.github.io/termin/termin-app/desktop-package/
       - Запуск готового приложения: https://mirmik.github.io/termin/termin-app/app-run/
+      - Загрузка пакета из C++: engine/package.md
+      - Где в пакете лежит сцена: engine/reader.md
+      - Открытка из первого кадра: engine/postcard.md
   - Ресурсы и состав объектов:
       - Ресурсы и ссылки: assets/index.md
       - Обнаружение и повторный импорт: assets/import.md

@@ -1,0 +1,90 @@
+#package-atlas {
+  margin: 1.2em 0;
+  background: #172737;
+  color: #e7eef6;
+  padding: clamp(.55rem, 3vw, 1rem);
+  border-radius: .55rem;
+  font-size: .75rem;
+  line-height: 1.45;
+  font-variant-numeric: tabular-nums;
+}
+#package-atlas[hidden] { display: none; }
+#pkg-map {
+  cursor: crosshair;
+  display: block;
+  width: 100%;
+  margin: .35rem auto;
+}
+#package-atlas :is(button,input,select) {
+  border-radius: .25rem;
+  background-color: #243d52;
+  border: 1px solid #7691a6;
+  color: inherit;
+  font: inherit;
+  min-width: 0;
+  padding: .3rem .44rem;
+  margin: 0;
+  cursor: pointer;
+}
+#package-atlas input[type="number"] { cursor: text; width: 6rem; }
+#package-atlas :is(input,button,select):focus-visible {
+  outline: 2px solid #8febd2;
+  outline-offset: 2px;
+}
+#package-atlas button:hover { border-color: #8febd2; }
+#package-atlas select { width: 100%; text-overflow: ellipsis; }
+#package-atlas input[type="range"] {
+  flex: 1 1 6rem;
+  padding: 0;
+  border: none;
+  accent-color: #86e5cd;
+}
+#package-atlas .map-row {
+  display: flex;
+  gap: .36rem;
+  align-items: center;
+  flex-wrap: wrap;
+  margin: .55rem 0;
+}
+#package-atlas .map-key {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .15rem .65rem;
+  font-size: .68rem;
+}
+#package-atlas .map-key span::before {
+  content: "";
+  background-color: var(--color);
+  display: inline-block;
+  width: .56rem;
+  height: .56rem;
+  border-radius: .1rem;
+  margin-right: .25rem;
+}
+#package-atlas .map-values {
+  display: grid;
+  grid-template-columns: 1.23fr repeat(3,1fr);
+  color: #b6ccde;
+  gap: .35rem .7rem;
+}
+#package-atlas strong { display: block; color: #fff; font-size: .86rem; }
+#pkg-path, #pkg-hash {
+  display: block;
+  overflow-wrap: anywhere;
+  font-family: var(--md-code-font-family,monospace);
+  line-height: 1.4;
+}
+#pkg-path { margin: .7rem 0; color: #80e3c2; }
+#pkg-hash { font-size: .64rem; color: #cedeea; }
+#package-atlas .map-check { margin-top: .55rem; font-size: .65rem; }
+@media (max-width: 53em) {
+  #package-atlas .map-values { grid-template-columns: repeat(2, minmax(0,1fr)); }
+  #package-atlas strong { font-size: .79rem; }
+}
+@media (max-width: 21em) {
+  #package-atlas .map-values { grid-template-columns: 1fr; }
+}
+@media print {
+  #package-atlas { print-color-adjust: exact; break-inside: avoid; }
+  #package-atlas .map-row, #pkg-file { display: none; }
+}
