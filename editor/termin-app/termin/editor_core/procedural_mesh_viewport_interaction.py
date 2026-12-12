@@ -19,7 +19,7 @@ from termin.csg.sketch_point_interaction import (
     pick_selected_sketch_point,
     pick_selected_wall_height_point,
 )
-from termin.csg.solid_render import PointTransform, SolidRenderStyle, draw_solid
+from termin.csg.solid_render import SolidRenderStyle, draw_solid
 
 
 if TYPE_CHECKING:
@@ -387,19 +387,16 @@ class ProceduralMeshViewportInteraction:
         controller = self._model.controller
         document = controller.document
         evaluated_solids = evaluate_document(document)
+
+        def to_world(point):
+            world = entity_transform.transform_point(Vec3(*point))
+            return (world.x, world.y, world.z)
+
         for operation in document.operations:
             style = self._solid_style(controller.selection == ("operation", operation.id))
             for evaluated in evaluated_solids:
                 if evaluated.operation_id == operation.id:
-                    draw_solid(
-                        renderer,
-                        evaluated.solid,
-                        style,
-                        self._compose_point_transform(
-                            entity_transform,
-                            evaluated.point_transform,
-                        ),
-                    )
+                    draw_solid(renderer, evaluated, style, to_world)
 
         visual_model = build_document_visual_model(
             document,
@@ -423,18 +420,6 @@ class ProceduralMeshViewportInteraction:
                 8,
                 point.depth_test,
             )
-
-    def _compose_point_transform(
-        self,
-        entity_transform,
-        document_transform: PointTransform,
-    ) -> PointTransform:
-        def transform(point: tuple[float, float, float]) -> tuple[float, float, float]:
-            local_point = document_transform(point)
-            world_point = entity_transform.transform_point(Vec3(*local_point))
-            return (float(world_point.x), float(world_point.y), float(world_point.z))
-
-        return transform
 
     @staticmethod
     def _srgb_color(color: tuple[float, float, float, float]) -> SrgbColor:

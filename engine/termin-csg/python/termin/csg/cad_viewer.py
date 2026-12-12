@@ -22,7 +22,6 @@ from termin.graphics import (
 from termin.geombase import SrgbColor
 from termin.mesh import TcAttribType, TcDrawMode, TcMesh, TcVertexLayout
 
-from termin.csg import to_mesh3
 from termin.csg.document_eval import evaluate_document
 from termin.csg.document_visual_model import build_document_visual_model
 from termin.csg.procedural_document import ProceduralMeshDocument
@@ -272,16 +271,10 @@ def build_document_solid_meshes(document: ProceduralMeshDocument) -> list[TcMesh
         if evaluated.solid.is_empty:
             continue
         try:
-            mesh = to_mesh3(evaluated.solid, f"cad-solid-{index}", "", True)
-            vertices = _mesh_vertices_array(mesh, f"cad-solid-{index}")
-            if vertices is None:
-                continue
-            transformed = np.array(
-                [evaluated.point_transform((float(v[0]), float(v[1]), float(v[2]))) for v in vertices],
-                dtype=np.float32,
-            )
-            triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1)
-            solid_meshes.append(_build_triangle_mesh(transformed, triangles, f"cad-solid-{index}"))
+            name = f"cad-solid-{index}"
+            points, triangles = evaluated.document_geometry(name)
+            if points:
+                solid_meshes.append(_build_triangle_mesh(np.asarray(points, dtype=np.float32), triangles.ravel(), name))
         except Exception as e:
             log.error(f"[CsgCad] failed to build solid preview mesh: {e}")
     return solid_meshes
@@ -306,13 +299,8 @@ def build_document_immediate_geometry(
             else:
                 edge_color = (0.0, 0.95, 0.95, 0.85)
             try:
-                mesh = to_mesh3(evaluated.solid, "cad-solid-wire", "", True)
-                vertices = _mesh_vertices_array(mesh, "cad-solid-wire")
-                if vertices is None:
-                    continue
-                transformed = [evaluated.point_transform((float(v[0]), float(v[1]), float(v[2]))) for v in vertices]
-                triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1)
-                for start, end in _edge_segments_from_triangles(transformed, triangles):
+                vertices, triangles = evaluated.document_geometry("cad-solid-wire")
+                for start, end in _edge_segments_from_triangles(vertices, triangles.ravel()):
                     lines.append(ImmediateLineSegment(start, end, edge_color, False))
             except Exception as e:
                 log.error(f"[CsgCad] failed to build solid edge immediate preview: {e}")
@@ -369,16 +357,10 @@ def _build_evaluated_solid_edge_mesh(evaluated, name: str) -> TcMesh | None:
     if evaluated.solid.is_empty:
         return None
     try:
-        mesh = to_mesh3(evaluated.solid, name, "", True)
-        vertices = _mesh_vertices_array(mesh, name)
-        if vertices is None:
+        points, triangles = evaluated.document_geometry(name)
+        if not points:
             return None
-        transformed = np.array(
-            [evaluated.point_transform((float(v[0]), float(v[1]), float(v[2]))) for v in vertices],
-            dtype=np.float32,
-        )
-        triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1)
-        return _build_edge_mesh(transformed, triangles, name)
+        return _build_edge_mesh(np.asarray(points, dtype=np.float32), triangles.ravel(), name)
     except Exception as e:
         log.error(f"[CsgCad] failed to build solid edge preview mesh: {e}")
     return None

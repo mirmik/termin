@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import numpy as np
 
 from termin.base import log
 
-from termin.csg import to_mesh3
 from termin.csg.document_eval import evaluate_document
 from termin.csg.procedural_document import ProceduralMeshDocument, ProceduralPlane
 from termin.geombase import Ray3, Vec3
@@ -40,9 +38,7 @@ def raycast_document(
     best_hit: CsgRaycastHit | None = None
     for evaluated in evaluate_document(document):
         try:
-            mesh = to_mesh3(evaluated.solid, "csg-raycast-solid", "", True)
-            vertices = np.asarray(mesh.vertices, dtype=np.float32).reshape(-1, 3)
-            triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1)
+            points, triangles = evaluated.document_geometry("csg-raycast-solid")
         except Exception as e:
             log.error(
                 "[CsgRaycast] failed to build raycast mesh "
@@ -50,20 +46,15 @@ def raycast_document(
             )
             continue
 
-        transformed = [
-            Vec3(evaluated.point_transform((float(v[0]), float(v[1]), float(v[2]))))
-            for v in vertices
-        ]
+        transformed = [Vec3(point) for point in points]
         if any(not vertex.is_finite() for vertex in transformed):
             log.error(
                 "[CsgRaycast] rejected non-finite transformed geometry "
                 f"operation='{evaluated.operation_id}' contour='{evaluated.contour_id}'"
             )
             continue
-        for index in range(0, len(triangles), 3):
-            a = transformed[int(triangles[index])]
-            b = transformed[int(triangles[index + 1])]
-            c = transformed[int(triangles[index + 2])]
+        for index, (i, j, k) in enumerate(triangles):
+            a, b, c = transformed[i], transformed[j], transformed[k]
             triangle_hit = checked_ray.try_intersect_triangle(
                 a,
                 b,
@@ -82,7 +73,7 @@ def raycast_document(
             best_hit = CsgRaycastHit(
                 operation_id=evaluated.operation_id,
                 contour_id=evaluated.contour_id,
-                triangle_index=index // 3,
+                triangle_index=index,
                 point=point,
                 normal=_vec3_data(normal),
                 distance=distance,

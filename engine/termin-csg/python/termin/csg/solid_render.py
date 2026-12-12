@@ -11,6 +11,7 @@ from termin.base._geom_native import Vec3
 from termin.geombase import SrgbColor
 
 from termin.csg import Solid, to_mesh3
+from termin.csg.document_eval import EvaluatedSolid
 
 Vec3Data = tuple[float, float, float]
 PointTransform = Callable[[Vec3Data], Vec3Data]
@@ -25,25 +26,24 @@ class SolidRenderStyle:
 
 def draw_solid(
     renderer,
-    solid: Solid,
+    solid: Solid | EvaluatedSolid,
     style: SolidRenderStyle,
     point_transform: PointTransform | None = None,
 ) -> None:
     """Draw a CSG solid as filled triangles plus triangle wireframe.
 
-    The solid is converted to Mesh3 through termin-csg. `point_transform` is an
-    optional local-to-world transform for callers that keep their CSG document
-    in a sketch-local coordinate system.
+    For evaluated solids the optional local-to-world transform is applied
+    after the sketch has been mapped into document space.
     """
 
-    mesh = to_mesh3(solid, "csg-debug-solid", "", True)
-    mesh_vertices = np.asarray(mesh.vertices, dtype=np.float32).reshape(-1, 3)
+    if isinstance(solid, EvaluatedSolid):
+        mesh_vertices, triangles = solid.document_geometry("csg-debug-solid")
+    else:
+        mesh = to_mesh3(solid, "csg-debug-solid", "", True)
+        mesh_vertices = np.asarray(mesh.vertices, dtype=np.float32).reshape(-1, 3)
+        triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1, 3)
     vertices = [_transform_vertex(vertex, point_transform) for vertex in mesh_vertices]
-    triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1)
-    for i in range(0, len(triangles), 3):
-        a = int(triangles[i])
-        b = int(triangles[i + 1])
-        c = int(triangles[i + 2])
+    for a, b, c in triangles:
         renderer.triangle(
             _vec3(vertices[a]),
             _vec3(vertices[b]),

@@ -44,6 +44,17 @@ class EvaluatedSolid:
     contour_id: str
     solid: Solid
     point_transform: PointTransform
+    reverse_winding: bool = False
+
+    def document_geometry(self, name: str, *, flat_shading: bool = True) -> tuple[list[Vec3Data], np.ndarray]:
+        """Return document-space points and outward-facing triangles for this solid."""
+        mesh = to_mesh3(self.solid, name, "", flat_shading)
+        vertices = np.asarray(mesh.vertices, dtype=np.float32).reshape(-1, 3)
+        points = [self.point_transform((float(x), float(y), float(z))) for x, y, z in vertices]
+        triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1, 3)
+        if self.reverse_winding:
+            triangles = triangles[:, [0, 2, 1]]
+        return points, np.ascontiguousarray(triangles)
 
 
 def evaluate_document(document: ProceduralMeshDocument) -> list[EvaluatedSolid]:
@@ -197,6 +208,9 @@ def _evaluate_extrude(document: ProceduralMeshDocument, operation) -> list[Evalu
         return []
 
     extrusion_length = _norm(extrusion_vector)
+    # The sketch basis changes handedness exactly when local +Z maps
+    # through the back of the plane. Subsequent rigid transforms preserve it.
+    reverse_winding = bool(np.dot(sketch.plane.normal, extrusion_vector) < 0.0)
     point_transform = _compose_operation_point_transform(
         sketch_extrude_point_transform(sketch, extrusion_vector, extrusion_length),
         operation,
@@ -228,6 +242,7 @@ def _evaluate_extrude(document: ProceduralMeshDocument, operation) -> list[Evalu
                 contour_id=contour.id,
                 solid=solid,
                 point_transform=point_transform,
+                reverse_winding=reverse_winding,
             )
         )
     return results
@@ -395,20 +410,12 @@ def _combine_evaluated_solids(
 
 def _evaluated_solid_in_document_space(evaluated: EvaluatedSolid) -> Solid | None:
     try:
-        mesh = to_mesh3(evaluated.solid, "csg-document-space", "", False)
-        vertices = np.asarray(mesh.vertices, dtype=np.float32).reshape(-1, 3)
-        transformed = np.array(
-            [evaluated.point_transform((float(v[0]), float(v[1]), float(v[2]))) for v in vertices],
-            dtype=np.float32,
-        )
-        triangles = np.asarray(mesh.triangles, dtype=np.uint32).reshape(-1, 3)
-        if _mesh_signed_volume(transformed, triangles) < 0.0:
-            triangles = np.ascontiguousarray(triangles[:, [0, 2, 1]], dtype=np.uint32)
+        transformed, triangles = evaluated.document_geometry("csg-document-space", flat_shading=False)
         return from_mesh3(
             Mesh3(
                 name="csg-document-space",
                 vertices=np.ascontiguousarray(transformed, dtype=np.float32),
-                triangles=np.ascontiguousarray(triangles, dtype=np.uint32),
+                triangles=triangles,
             )
         )
     except Exception as e:

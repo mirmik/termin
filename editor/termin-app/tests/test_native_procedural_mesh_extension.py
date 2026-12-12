@@ -252,6 +252,24 @@ def test_procedural_viewport_overlay_styles_are_authored_srgb_colors():
     assert unselected.edge_color.a == pytest.approx(0.85)
 
 
+def test_procedural_viewport_overlay_preserves_downward_extrusion_winding():
+    component = _Component()
+    document = component.document
+    contour = document.add_contour_from_points([(0, 0, 1), (2, 0, 1), (2, 1, 1), (0, 1, 1)])
+    sketch = document.find_sketch_id_for_contour(contour.id)
+    assert document.add_extrude_operation_for_sketch(sketch, vector=(0, 0, -0.5)) is not None
+    controller = SimpleNamespace(document=document, selection=None, draft=SimpleNamespace(points=[]))
+    interaction = ProceduralMeshViewportInteraction(SimpleNamespace(component=component, controller=controller))
+    triangles = []
+    renderer = SimpleNamespace(
+        triangle=lambda a, b, c, *_: triangles.append((a, b, c)),
+        line=lambda *_: None,
+        sphere_wireframe=lambda *_: None,
+    )
+    interaction._draw_document_debug(renderer, _EntityTransform())
+    assert sum(a.dot(b.cross(c)) for a, b, c in triangles) / 6 == pytest.approx(1.0)
+
+
 def test_procedural_viewport_ray_roundtrips_oriented_nonuniform_entity_transform():
     affine = Affine3d(
         Basis3d(
