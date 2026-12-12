@@ -290,7 +290,7 @@ def compose_product_wheel(
             "Requires-Python: >=3.14\n"
             "License-Expression: Apache-2.0\n"
             "Description-Content-Type: text/markdown\n"
-            "Project-URL: Source, https://github.com/termin-dev/termin\n"
+            "Project-URL: Source, https://github.com/mirmik/termin\n"
             f"{license_fields}"
             f"{requirement_fields}\n"
             "# Termin Graphics\n\n"
