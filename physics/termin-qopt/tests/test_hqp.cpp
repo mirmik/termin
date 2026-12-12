@@ -62,6 +62,31 @@ int main() {
         }
     }
 
+    // QpTolerance has an absolute floor. In particular, roundoff at a
+    // right-angle joint cannot reserve the only DOF for an unreachable axis.
+    for (const NullspaceMethod method : {NullspaceMethod::RankRevealingQr, NullspaceMethod::Svd}) {
+        for (const double coefficient : {0.0, 2.2e-16, 1e-8, 1.0, 1e13}) {
+            double basis = -77.0;
+            const auto nullspace = write_nullspace_basis(
+                ConstDenseMatrixView::row_major(&coefficient, 1, 1),
+                DenseMatrixView::row_major(&basis, 1, 1),
+                {.method = method, .tolerance = {}});
+            TERMIN_QOPT_CHECK(nullspace.status == QpStatus::Optimal);
+            const std::size_t rank = coefficient < 1e-12 ? 0 : 1;
+            TERMIN_QOPT_CHECK(nullspace.rank == rank);
+            TERMIN_QOPT_CHECK(nullspace.nullity == 1 - rank);
+            TERMIN_QOPT_CHECK(std::abs(basis) == static_cast<double>(nullspace.nullity));
+        }
+        // The relative tolerance must not multiply by the matrix scale twice.
+        const double diagonal[] = {1e8, 0.0, 0.0, 1.0};
+        double basis[4] = {};
+        const auto scaled = write_nullspace_basis(ConstDenseMatrixView::row_major(diagonal, 2, 2),
+                                                   DenseMatrixView::row_major(basis, 2, 2),
+                                                   {.method = method, .tolerance = {}});
+        TERMIN_QOPT_CHECK(scaled.status == QpStatus::Optimal);
+        TERMIN_QOPT_CHECK(scaled.rank == 2);
+    }
+
     const std::vector<double> projector_matrix{
         1.0,
         0.0,
@@ -188,6 +213,28 @@ int main() {
     TERMIN_QOPT_CHECK(weighted_result.status == QpStatus::Optimal);
     TERMIN_QOPT_CHECK(std::abs(weighted_primal[0] - 1.0) < 1e-10);
     TERMIN_QOPT_CHECK(std::abs(weighted_primal[1] - 3.0) < 1e-10);
+
+    HierarchicalQpSolver right_angle(1);
+    const auto along = right_angle.add_level(0);
+    const auto across = right_angle.add_level(1);
+    const double almost_zero = 2.2e-16;
+    const double tangent = -1.0;
+    const double goal = 1.0;
+    TERMIN_QOPT_CHECK(along.ok() && across.ok());
+    TERMIN_QOPT_CHECK(right_angle.add_task(along.handle,
+                                           {ConstDenseMatrixView::row_major(&almost_zero, 1, 1),
+                                            {&goal, 1, 1},
+                                            {}}) == HqpDiagnostic::None);
+    TERMIN_QOPT_CHECK(right_angle.add_task(across.handle,
+                                           {ConstDenseMatrixView::row_major(&tangent, 1, 1),
+                                            {&goal, 1, 1},
+                                            {}}) == HqpDiagnostic::None);
+    double rate = 0.0;
+    double errors[2] = {};
+    const auto tracking = right_angle.solve({{&rate, 1, 1}, {errors, 2, 1}});
+    TERMIN_QOPT_CHECK(tracking.status == QpStatus::Optimal);
+    TERMIN_QOPT_CHECK(std::abs(rate + 1.0) < 1e-10);
+    TERMIN_QOPT_CHECK(std::abs(errors[0] - 1.0) < 1e-10 && errors[1] < 1e-10);
 
     return 0;
 }

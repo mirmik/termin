@@ -38,7 +38,11 @@ namespace termin::qopt {
                 output.result.nullity = static_cast<std::size_t>(variables);
             } else if (options.method == NullspaceMethod::RankRevealingQr) {
                 Eigen::ColPivHouseholderQR<Matrix> qr(matrix.transpose());
-                qr.setThreshold(scaled_tolerance(options.tolerance, matrix_linf(matrix)));
+                // Eigen compares pivots with maxPivot() * threshold(). Our
+                // tolerance already includes both absolute and relative terms.
+                const double cutoff = scaled_tolerance(options.tolerance, matrix_linf(matrix));
+                const double pivot = qr.maxPivot();
+                qr.setThreshold(pivot > cutoff ? cutoff / pivot : 1.0);
                 const Eigen::Index rank = qr.rank();
                 const Matrix orthogonal = qr.householderQ() * Matrix::Identity(variables, variables);
                 output.basis = orthogonal.rightCols(variables - rank);
