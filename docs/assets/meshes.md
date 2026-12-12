@@ -132,10 +132,12 @@
 
 ### Геометрия из документа и скрипта
 
-`ProceduralMeshComponent` хранит документ эскизов и операций.
+`ProceduralMeshComponent` хранит [документ эскизов и операций](../geometry/procedural.md).
 `add_contour_from_points` добавляет контур, `add_extrude_operation`
-описывает выдавливание. Правки неактивного документа могут
-дождаться входа в сцену. При `regenerate()` компонент по возможности
+описывает [выдавливание](../geometry/document.md) для одного эскиза.
+При нескольких эскизах с внешними контурами нужен явный выбор через
+`add_extrude_operation_for_sketch`. У [генератора](../geometry/generators.md)
+построение может подождать активации сцены. При `regenerate()` компонент по возможности
 обновляет существующий `TcMesh` и уведомляет потребителей.
 
 `ScriptMeshComponent.generate()` исполняет выражение Python либо

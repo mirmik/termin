@@ -72,6 +72,13 @@ nav:
       - Префаб и его экземпляры: assets/prefabs.md
       - Переопределения и обновление: assets/overrides.md
       - Рецепт и ручные правки: assets/recipes.md
+  - Процедурная геометрия:
+      - Тела и булевы операции: geometry/solids.md
+      - Когда вычитание добавляет материал: geometry/cut.md
+      - Эскиз и выдавливание: geometry/document.md
+      - Стена вдоль пути: geometry/walls.md
+      - Операции документа: geometry/procedural.md
+      - Генератор меша в сцене: geometry/generators.md
   - Анимация:
       - Клип, дорожка и время: animation/clip.md
       - Файл анимации .tanim: animation/file.md

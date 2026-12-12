@@ -1,0 +1,42 @@
+#termin-cut {
+  background: #102b33;
+  color: #f0fff9;
+  border-radius: .6rem;
+  padding: .8rem 1rem .75rem;
+  margin: 1.2em 0;
+  font-variant-numeric: tabular-nums;
+}
+#termin-cut .cut-choice, #termin-cut .cut-head {
+  display: flex;
+  align-items: baseline;
+  gap: .45rem;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  line-height: 1.35;
+}
+#termin-cut .cut-choice label {font-size: .79rem}
+#termin-cut output {font-weight: 650; color: #ffce90}
+#termin-cut button {
+  background: #24505a;
+  border-radius: .35rem;
+  color: inherit;
+  font-size: .67rem;
+  min-height: 1.65rem;
+  padding: .23rem .44rem;
+  cursor: pointer;
+}
+#termin-cut button:hover {background: #326771}
+#termin-cut :focus-visible {outline: .12rem solid #ffce90; outline-offset: .11rem}
+#cut-x {width: 100%; margin: .25rem 0 .45rem; height: 1.5rem; accent-color: #ffbe8b}
+#termin-cut .cut-projections {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(13.45rem, 100%), 1fr));
+  gap: .85rem;
+}
+#termin-cut .cut-head {font-size: .68rem; margin-bottom: .3rem}
+#termin-cut svg {width: 100%; display: block; background: #0c2129; cursor: ew-resize; touch-action: pan-y; border-radius: .2rem}
+#termin-cut .cut-status {font-size: .72rem; color: #c0e0df; margin: .65rem 0 0; min-height: 2.8em; line-height: 1.4}
+@media print {
+  #termin-cut {print-color-adjust: exact; break-inside: avoid}
+  #termin-cut button, #cut-x {display: none}
+}

@@ -14,7 +14,8 @@
 
 Импорт в Python — `from termin.mesh.components import MeshComponent`.
 Процедурный и программный поставщики называются `ProceduralMeshComponent`
-и `ScriptMeshComponent`.
+и `ScriptMeshComponent`. Для них описаны [структура документа](../../../../docs/geometry/procedural.md),
+[выбор эскиза](../../../../docs/geometry/document.md) и [генерация при активации](../../../../docs/geometry/generators.md).
 
 ## Mesh publication contract
 
