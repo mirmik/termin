@@ -1,0 +1,84 @@
+.md-typeset .graphics-tour {
+  --tour-edge: var(--md-default-fg-color--lightest);
+  margin: 1.1rem 0;
+  line-height: 1.42;
+  font-variant-numeric: tabular-nums;
+}
+.graphics-tour .tour-menu {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .22rem;
+  margin-bottom: .45rem;
+}
+.md-typeset .graphics-tour .tour-menu a {
+  display: flex;
+  align-items: baseline;
+  padding: .36rem .42rem;
+  gap: .31rem;
+  color: var(--md-default-fg-color);
+  background: var(--md-code-bg-color);
+  border: 1px solid var(--tour-edge);
+  border-radius: .26rem;
+  font-size: .68rem;
+  cursor: pointer;
+}
+.graphics-tour .tour-menu a span {
+  color: var(--md-default-fg-color--light);
+  font-size: .61rem;
+}
+.md-typeset .graphics-tour .tour-menu a[aria-current="true"] {
+  background: #175365;
+  border-color: #175365;
+  color: white;
+}
+.graphics-tour .tour-menu a[aria-current="true"] span {color: #a6ece1}
+.md-typeset .graphics-tour .tour-menu a:hover {border-color: var(--md-accent-fg-color)}
+.graphics-tour a:focus-visible, .graphics-tour button:focus-visible {
+  outline: 2px solid var(--md-accent-fg-color);
+  outline-offset: 1px;
+  z-index: 1;
+}
+.graphics-tour .tour-link, .graphics-tour .tour-link img {
+  display: block;
+  width: 100%;
+  border-radius: .32rem;
+  aspect-ratio: 1280 / 820;
+  cursor: zoom-in;
+}
+.graphics-tour .tour-link {background: #15181f}
+.graphics-tour .tour-bar:not([hidden]) {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .3rem .6rem;
+  margin: .44rem 0;
+  font-size: .66rem;
+}
+.graphics-tour .tour-bar button {
+  padding: .27rem .54rem;
+  border: 1px solid var(--tour-edge);
+  border-radius: .23rem;
+  cursor: pointer;
+}
+.graphics-tour .tour-bar button[aria-pressed=true] {
+  border-color: currentColor;
+  color: var(--md-typeset-a-color);
+  font-weight: 600;
+}
+.graphics-tour .tour-bar button:hover {border-color: var(--md-accent-fg-color)}
+.graphics-tour .tour-caption {
+  font-size: .74rem;
+  border-left: .13rem solid #279c92;
+  padding-left: .55rem;
+  min-height: 2.85em;
+}
+.graphics-tour .tour-label {overflow-wrap: anywhere}
+.graphics-tour .tour-coverage {color: var(--md-default-fg-color--light)}
+@media (max-width: 44rem) {
+  .graphics-tour .tour-menu {grid-template-columns: repeat(3, minmax(0, 1fr))}
+}
+@media (max-width: 32rem) {
+  .graphics-tour .tour-menu {grid-template-columns: 1fr 1fr}
+  .md-typeset .graphics-tour .tour-menu a {font-size: .71rem; padding: .32rem}
+}

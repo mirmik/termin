@@ -1,0 +1,80 @@
+.md-typeset .surface-budget {
+  --fill: #14877f;
+  --wire: #e48f24;
+  font-size: .73rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.4;
+  margin: 1rem 0 1.45rem;
+}
+.md-typeset .surface-budget .surface-image,
+.md-typeset .surface-budget img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 7/4;
+  border-radius: .4rem;
+  cursor: zoom-in;
+}
+.surface-budget .surface-controls:not([hidden]) {
+  display: grid;
+  gap: .26rem;
+  margin-bottom: .48rem;
+}
+.surface-budget .surface-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: .25rem;
+}
+.surface-budget button {
+  padding: .38rem .25rem;
+  border-radius: .25rem;
+  background: var(--md-code-bg-color);
+  color: var(--md-default-fg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
+  font-size: .71rem;
+  cursor: pointer;
+}
+.surface-budget button:hover {border-color: var(--md-accent-fg-color)}
+.surface-budget button:focus-visible {outline: .12rem solid var(--md-accent-fg-color)}
+.surface-budget button[aria-pressed=true] {
+  background: #175365;
+  border-color: #175365;
+  color: white;
+}
+.surface-budget .surface-summary, .surface-budget .surface-caption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .15rem 1rem;
+  justify-content: space-between;
+  align-items: baseline;
+  margin-top: .5rem;
+}
+.surface-budget .surface-summary span::before {
+  content: "";
+  display: inline-block;
+  margin-right: .25rem;
+  width: .56rem;
+  height: .56rem;
+  border-radius: .1rem;
+  background: var(--fill);
+}
+.surface-budget .surface-summary span + span::before {background: var(--wire)}
+.surface-budget .surface-rail {
+  display: flex;
+  border-radius: .14rem;
+  height: .65rem;
+  overflow: hidden;
+  background: var(--md-default-fg-color--lightest);
+  margin: .25rem 0;
+}
+.surface-budget .surface-fill {background: var(--fill)}
+.surface-budget .surface-wire {background: var(--wire)}
+.surface-budget .surface-rest {font-weight: 600}
+.surface-budget .surface-spill:not([hidden]) {display: flex; flex-wrap: wrap; align-items: center; gap: .35rem}
+.surface-budget .surface-spill i {height: .65rem; border-radius: .14rem}
+.surface-budget .surface-details {min-height: 8.6rem}
+.surface-budget .surface-explain {margin: .5rem 0 .1rem}
+@media (max-width: 35rem) {
+  .surface-budget .surface-row:first-child {grid-template-columns: repeat(2, 1fr)}
+  .surface-budget button {min-height: 1.9rem}
+  .surface-budget .surface-details {min-height: 11rem}
+}

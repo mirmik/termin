@@ -4,8 +4,8 @@
 
 ## Точка продолжения
 
-Готовы 01–18, интерфейсы 20 и первая часть **19 · SDK и встраивание**.
-Далее Graphics как внешняя зависимость, C#, WPF, инфраструктура 20
+Готовы 01–18, интерфейсы 20 и установка **19 · Graphics для Python**.
+Следующий раздел — C#, нативные биндинги и WPF. Затем инфраструктура 20
 и общая сверка районов и навигации.
 
 ## Формулировка для запуска
@@ -51,7 +51,67 @@
 
 ## Записи
 
-### 2026-12-12 · 19 · Поставка и внешняя программа
+### 2026-12-12 · 19 · Graphics в окружении Python и двенадцать кадров
+
+* [Graphics в окружении Python](../embedding/graphics.md).
+  [Профиль](../../build-system/sdk-profiles.json),
+  [состав колеса](../../core/termin-build-tools/termin_build/graphics_python_product.py)
+  и [выбор режима компиляции](../../graphics/termin-graphics/python/termin/graphics/shader_runtime.py)
+  сверены с двумя запусками `task package:graphics:python` на Linux x86-64.
+  Сборки для CPython 3.14.6 с GIL и без него прошли встроенные проверки,
+  затем снова установлены в раздельные пустые окружения с `--no-index`.
+  Пустой `PATH`, убраны `PYTHONPATH`, `LD_LIBRARY_PATH` и переменные
+  SDK. В обоих случаях 18 расширений, только NumPy и PyYAML во внешних
+  зависимостях. Проверены пример статьи, активация в новом процессе с
+  внешним `slangc` и без него. Выставленный после активации флаг виден
+  через [запрос C++](../../graphics/termin-graphics/src/tgfx2/shader_artifact_resolver.cpp),
+  хотя каталог кэша остаётся пустым. В `89c6c30d5` исправлен адрес
+  исходников в `METADATA`. Один тест сначала упал, затем 25 прошли,
+  оба новых колеса проверены из ZIP. Сборка manylinux и отправка в
+  реестр сюда не входят.
+* [Двенадцать кадров, один PNG](../embedding/gallery.md).
+  [Реестр](../../examples/graphics-showcase/graphics_showcase/sections.py),
+  [программа](../../examples/graphics-showcase/graphics_showcase/runner.py),
+  [отдельная запись](../embedding/gallery/frames.py). На Linux x86-64 с
+  llvmpipe PNG последней страницы совпал с файлом `task smoke:installed:graphics`,
+  а все 24 файла, статистика до квантования и сведения о содержимом —
+  с результатами обоих колёс. В браузере проверены 24 комбинации и
+  управление с клавиатуры, вёрстка шириной 390 и 1310 пикселей.
+* В `40f8ba101` сдвинуты обрезанные треугольник и две схемы. Сначала
+  упали [три проверки снимков](../../examples/graphics-showcase/tests/test_contract.py).
+  Прежняя копия проверок в Core объединена с более полным набором
+  самого примера. [Выбор набора](../../build-system/test-suites.json)
+  с `--profile=graphics` раньше отклонялся. Теперь 13 тестов примера
+  и 95 тестов интерфейса прошли в Full и Graphics, 68 проверок набора
+  команд прошли также в Core.
+* В `80dd88294` [интерфейс](../interface/host.md) перестал засчитывать
+  и публиковать кадры с отвергнутыми командами. Два теста C++ сначала
+  упали. [Негативный тест](../../graphics/termin-gui-native/python/tests/test_gui_native_composition.py)
+  проверяет отсутствие шейдера и запрет чтения неполной текстуры.
+  Linux, `task build:graphics -- --sdl`, Xvfb, Mesa llvmpipe OpenGL 4.5.
+  При `--windowed --frames 3` счётчик равен трём. В копии без стадии
+  фрагментов `tcplot-3d` или `canvas2d-solid` с запретом компиляции
+  код выхода 1. Для заливки до правки был 0. Закрыта №1572.
+* [Почему сетка тяжелее поверхности](../render/surface.md).
+  [Построение рёбер](../../graphics/tcplot/src/plot_scene3d_render_item_encoder.cpp),
+  [линии в шейдере](../../graphics/termin-graphics/resources/builtin_shaders/termin-engine-tcplot-3d.slang)
+  и [буфер кадра](../../graphics/termin-graphics/src/tgfx2/vulkan/vulkan_render_device.cpp).
+  [Записаны](../render/surface/record.py) 16 текстур, проверены выдержки
+  Python, оба размера по разные стороны границы 8 МиБ и все 16 состояний
+  рисунка в браузере. На 79 × 79 свободно 65 696 байт, на 80 × 80
+  второй массив в 5 691 792 байта попадает в отдельный буфер. Валидация
+  Vulkan без ошибок. `111e084c0` исправляет смещение в кольце после
+  такого отказа. [Тест следующей записи](../../graphics/termin-graphics/tests/test_tgfx2_vulkan_smoke.cpp)
+  и `task smoke:installed:graphics` сначала упали, затем прошли. PNG
+  страницы `tcplot_surface` не изменился. Закрыта №1576.
+* Штатные сборки Full и Graphics. В `task test:cpp -- --no-window-tests`
+  один запуск прерван сигналом в середине, повторный — 277/277.
+  Строгая сборка пяти сайтов, 450 страниц, проверено 101 434 URL,
+  в том числе 1 132 ссылки на дерево проекта. Ошибок не найдено.
+  Xvfb проверяет программный OpenGL без аппаратного дисплея.
+  Окна Windows и D3D11 здесь не проверялись. Далее C# и WPF.
+
+### 2026-12-12 · 19 · Поставка и внешняя программа · `a59c3902e`
 
 * [Состав SDK](../embedding/profiles.md). Сверены
   [три профиля](../../build-system/sdk-profiles.json),

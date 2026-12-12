@@ -1,0 +1,438 @@
+{
+  "abi": "cpython-314t-x86_64-linux-gnu",
+  "gil": false,
+  "imports": {
+    "forbidden_modules_loaded": [],
+    "imported": {
+      "termin-animation": "termin.animation",
+      "termin-base": "termin.base",
+      "termin-dispatch": "termin.dispatch",
+      "termin-glb": "termin.glb",
+      "termin-graphics": "termin.graphics",
+      "termin-gui-native": "termin.gui_native",
+      "termin-gui-native-window": "termin.gui_native.window",
+      "termin-image": "termin.image",
+      "termin-inspect": "termin.inspect",
+      "termin-mesh": "termin.mesh",
+      "termin-nanobind-sdk": "termin_nanobind",
+      "termin-nodegraph": "termin.nodegraph",
+      "termin-plot": "termin.plot",
+      "termin-plot-gui-native": "termin.plot.gui_native",
+      "termin-shader-runtime": "termin.shader_runtime",
+      "termin-skeleton": "termin.skeleton",
+      "termin-tween": "termin.tween",
+      "termin-visual-scene": "termin.visual_scene",
+      "termin-window": "termin.window"
+    },
+    "window_host": "termin.window"
+  },
+  "sections": [
+    {
+      "facts": {
+        "model_count": 7,
+        "root": "python-showcase.root",
+        "widget_groups": [
+          "frame_graph",
+          "list",
+          "status",
+          "table",
+          "text_area",
+          "text_input",
+          "toolbar",
+          "tree"
+        ]
+      },
+      "image": "native_ui.png",
+      "measurements": {
+        "changed_fraction": 0.452081,
+        "changed_pixels": 474504,
+        "rgb_max": [
+          0.868652,
+          0.911133,
+          0.955078
+        ],
+        "rgb_min": [
+          0.007191,
+          0.008537,
+          0.011642
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "native_ui",
+      "preview": "native_ui.srgb.png",
+      "preview_sha256": "730ace045e73cc6adf4a8552314e049c5b0f554465d1dac26a3201abf4848cc3",
+      "sha256": "d3b50b8c87d7c208418a6512014b055a7b2dc945bf236975b940e153235b2c36"
+    },
+    {
+      "facts": {
+        "line_series": 3,
+        "samples": 1500,
+        "scenario": "trigonometric-functions"
+      },
+      "image": "tcplot_sine.png",
+      "measurements": {
+        "changed_fraction": 0.763903,
+        "changed_pixels": 801793,
+        "rgb_max": [
+          1.0,
+          0.827148,
+          0.911133
+        ],
+        "rgb_min": [
+          0.010017,
+          0.010017,
+          0.003933
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "tcplot_sine",
+      "preview": "tcplot_sine.srgb.png",
+      "preview_sha256": "9a8832f7bdb5e65f6d6fb082b8df41fe6b9e65dd63d95f0f8ea5e128692072b6",
+      "sha256": "e54a091316419ac0626f3fcf172bb934f7a71c2ea89be2e08f7fe4eccf38d865"
+    },
+    {
+      "facts": {
+        "line_series": 1,
+        "points": 300,
+        "scatter_series": 3
+      },
+      "image": "tcplot_scatter.png",
+      "measurements": {
+        "changed_fraction": 0.764664,
+        "changed_pixels": 802591,
+        "rgb_max": [
+          1.0,
+          0.827148,
+          0.911133
+        ],
+        "rgb_min": [
+          0.010017,
+          0.010017,
+          0.003933
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "tcplot_scatter",
+      "preview": "tcplot_scatter.srgb.png",
+      "preview_sha256": "e6d4da3fd109096781bcaa971c8064803531f8e6e34fcbfe5d73e927db755b0a",
+      "sha256": "50d9976407c332a98cbff7e42aa3f8b6a8a36b65247320b3b014486bc7668aa1"
+    },
+    {
+      "facts": {
+        "layout": "side-by-side",
+        "line_series": 7,
+        "plots": 2
+      },
+      "image": "tcplot_multi.png",
+      "measurements": {
+        "changed_fraction": 0.827823,
+        "changed_pixels": 868883,
+        "rgb_max": [
+          1.0,
+          0.827148,
+          0.911133
+        ],
+        "rgb_min": [
+          0.010017,
+          0.010017,
+          0.003933
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "tcplot_multi",
+      "preview": "tcplot_multi.srgb.png",
+      "preview_sha256": "cc7b4c1aacec2019fc2fe8a833d4084003e5f74c9b9b75501f148419eb8a6c80",
+      "sha256": "a33886b2fec6887e4195298c080d566356f5c123bbbfd99bcb91ae82041c32ca"
+    },
+    {
+      "facts": {
+        "annotation": "draggable-data-marker",
+        "line_series": 1,
+        "snap": "nearest-sample"
+      },
+      "image": "tcplot_marker.png",
+      "measurements": {
+        "changed_fraction": 0.760279,
+        "changed_pixels": 797989,
+        "rgb_max": [
+          0.911133,
+          0.933105,
+          1.0
+        ],
+        "rgb_min": [
+          0.010017,
+          0.010017,
+          0.010017
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "tcplot_marker",
+      "preview": "tcplot_marker.srgb.png",
+      "preview_sha256": "4dfec095bf0eee7135a4a3ce0e18cedfb63998721d52357ba5935f6e9ad92912",
+      "sha256": "0902fdacd542e3d8b5647111f2e87cde4e01f36e4d7b92f0aa1b5544454716d2"
+    },
+    {
+      "facts": {
+        "line_series": 2,
+        "scatter_series": 1,
+        "scenario": "double-helix"
+      },
+      "image": "tcplot_helix.png",
+      "measurements": {
+        "changed_fraction": 0.771514,
+        "changed_pixels": 809781,
+        "rgb_max": [
+          1.0,
+          0.827148,
+          0.911133
+        ],
+        "rgb_min": [
+          0.007843,
+          0.007843,
+          0.003922
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "tcplot_helix",
+      "preview": "tcplot_helix.srgb.png",
+      "preview_sha256": "9b2578f034e4b48eafc885a9d1de830faa39c86a450d5861078a0e643624e8d9",
+      "sha256": "d5f7e5478f307d51858630a15ba596d213dfe9c45c4fd6e62f1f679f85747fc5"
+    },
+    {
+      "facts": {
+        "colorbar": true,
+        "colormap": "Viridis",
+        "surfaces": 2,
+        "wireframe": true,
+        "z_scale": 5.0
+      },
+      "image": "tcplot_surface.png",
+      "measurements": {
+        "changed_fraction": 0.767464,
+        "changed_pixels": 805530,
+        "rgb_max": [
+          0.787109,
+          0.827148,
+          0.911133
+        ],
+        "rgb_min": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "tcplot_surface",
+      "preview": "tcplot_surface.srgb.png",
+      "preview_sha256": "9b824dd794bc98f71b59494d9ad2d16721130c3224811f50ff2d7f0daa492ee2",
+      "sha256": "f2a22f3b31c960de7ac4b7b23f6a55321eddb27469463417b80c2be9b4c8cadd"
+    },
+    {
+      "facts": {
+        "hierarchy": 3,
+        "hit_region": "termin.visual.HitRegion2D",
+        "items": 23,
+        "retained_types": [
+          "termin.visual.Ellipse2D",
+          "termin.visual.Group2D",
+          "termin.visual.HitRegion2D",
+          "termin.visual.Polyline2D",
+          "termin.visual.Rect2D",
+          "termin.visual.RoundedRect2D",
+          "termin.visual.Text2D"
+        ]
+      },
+      "image": "visual_scene_gallery.png",
+      "measurements": {
+        "changed_fraction": 0.921908,
+        "changed_pixels": 967635,
+        "rgb_max": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "rgb_min": [
+          0.002708,
+          0.0035,
+          0.005421
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "visual_scene_gallery",
+      "preview": "visual_scene_gallery.srgb.png",
+      "preview_sha256": "fd925eee48e87f737b10feafc00f521bfed26a1e6c1752e505057cca0c9f731b",
+      "sha256": "2863359b6104ca15310e1681089f1d31ec4d78fe4df2d6551b8465ef9a8016f3"
+    },
+    {
+      "facts": {
+        "animations": 1,
+        "bones": 2,
+        "clip_duration": 1.0,
+        "meshes": 1,
+        "sample_time": 0.5,
+        "sampled_tip_translation_x": 0.17499999701976776,
+        "skinned": true,
+        "skins": 1,
+        "source": "generated GLB 2.0 binary"
+      },
+      "image": "animated_skinned_glb.png",
+      "measurements": {
+        "changed_fraction": 0.953135,
+        "changed_pixels": 1000411,
+        "rgb_max": [
+          1.0,
+          0.911133,
+          1.0
+        ],
+        "rgb_min": [
+          0.001934,
+          0.002708,
+          0.004398
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "animated_skinned_glb",
+      "preview": "animated_skinned_glb.srgb.png",
+      "preview_sha256": "6475349e3b92b9db15e22df603f75520c53f4c050ba6d597507e5974c57bfc27",
+      "sha256": "0eeddd0767ac0d14c877138e0437af5b09aedb6ecfa58f4b154d5708433fc78a"
+    },
+    {
+      "facts": {
+        "edges": 1,
+        "nodes": 2,
+        "visual_scene": true
+      },
+      "image": "visual_scene_nodegraph.png",
+      "measurements": {
+        "changed_fraction": 0.444092,
+        "changed_pixels": 466119,
+        "rgb_max": [
+          0.824219,
+          0.865234,
+          0.951172
+        ],
+        "rgb_min": [
+          0.008537,
+          0.010017,
+          0.013405
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "visual_scene_nodegraph",
+      "preview": "visual_scene_nodegraph.srgb.png",
+      "preview_sha256": "555a74d7bb6616c74aee88f9e18c2784c58c7c83c0e467040a33abf09b026645",
+      "sha256": "1a44389e1f38f6da40c41ac2909e545b3f9bcf4d9171cb62e236c35d43676696"
+    },
+    {
+      "facts": {
+        "camera": "provider+fallback-orbit",
+        "cube_parts": 6,
+        "interaction": "cube-face-action",
+        "render_protocols": [
+          "primitive",
+          "point-cloud"
+        ],
+        "retained_items": 3
+      },
+      "image": "visual_scene3d_widget.png",
+      "measurements": {
+        "changed_fraction": 0.109369,
+        "changed_pixels": 114794,
+        "rgb_max": [
+          0.999512,
+          0.746094,
+          1.0
+        ],
+        "rgb_min": [
+          0.007191,
+          0.01532,
+          0.039642
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "visual_scene3d_widget",
+      "preview": "visual_scene3d_widget.srgb.png",
+      "preview_sha256": "3b4c9d0a1a4b5abc0fce98f715e849d513f42c8cdf66e8c80bbf78ae4bfdef02",
+      "sha256": "6162d6a20b3ae73981af0a7632ff0930fa9522b3e94f471c218de7fbaf533504"
+    },
+    {
+      "facts": {
+        "edges": 1,
+        "embedded_plots": 2,
+        "nodes": 2,
+        "plot_types": [
+          "Plot2D",
+          "Plot3D"
+        ]
+      },
+      "image": "plot_nodegraph_composition.png",
+      "measurements": {
+        "changed_fraction": 0.699493,
+        "changed_pixels": 734188,
+        "rgb_max": [
+          1.0,
+          0.865234,
+          0.951172
+        ],
+        "rgb_min": [
+          0.007843,
+          0.007843,
+          0.003922
+        ],
+        "shape": [
+          820,
+          1280,
+          4
+        ]
+      },
+      "name": "plot_nodegraph_composition",
+      "preview": "plot_nodegraph_composition.srgb.png",
+      "preview_sha256": "d047ecfefea9e1653ef0d5f2ddea2f20cfdcfd70e0bd3a1bb9a9305dd04316bf",
+      "sha256": "2533095d830c55f94d1fda944101fac55ca51e76d222914c53e1d4efd360b7ce"
+    }
+  ]
+}

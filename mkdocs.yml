@@ -195,6 +195,7 @@ nav:
   - Самостоятельная графика:
       - Устройство, контекст и команды GPU: render/devices.md
       - Кадр из одного пикселя: render/one-pixel.md
+      - Почему сетка тяжелее поверхности: render/surface.md
       - Окно и показ изображения: render/windows.md
       - Визуальные сцены и выбор объекта: render/visual-scene.md
   - Ввод и интерфейс:
@@ -245,6 +246,8 @@ nav:
       - Один Vec3 для двух модулей: embedding/extension.md
       - Где в воде отразится маяк: embedding/glint.md
       - Программа меняет адрес: embedding/move.md
+      - Graphics в окружении Python: embedding/graphics.md
+      - Двенадцать кадров, один PNG: embedding/gallery.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md
