@@ -275,3 +275,58 @@ body {
     font-size: 1rem;
   }
 }
+
+/* Stages of a process, with complete figures in print and without JavaScript. */
+.md-typeset .termin-plates {
+  margin: 1.2rem 0;
+}
+.md-typeset .termin-plates figure {
+  display: block;
+  margin: .55rem 0 0;
+  width: 100%;
+}
+.md-typeset .termin-plates figure[hidden] { display: none; }
+.md-typeset .termin-plates figure p { margin: 0; }
+.md-typeset .termin-plates img {
+  display: block;
+  width: 100%;
+  border-radius: .26rem;
+}
+.md-typeset .termin-plates figcaption {
+  margin: .55rem auto 0;
+  max-width: 39rem;
+  font-size: .73rem;
+  line-height: 1.5;
+}
+.termin-plates-controls {
+  display: flex;
+  gap: .3rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.termin-plates-controls button {
+  color: var(--md-default-fg-color);
+  flex: 1 1 auto;
+  font: inherit;
+  font-size: .74rem;
+  font-weight: 580;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .25rem;
+  padding: .3rem .6rem;
+  cursor: pointer;
+}
+.termin-plates-controls button:hover,
+.termin-plates-controls button:focus-visible {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 1px;
+}
+.termin-plates-controls button[aria-pressed="true"] {
+  border-color: var(--md-typeset-a-color);
+  background: var(--md-typeset-a-color);
+  color: var(--md-default-bg-color);
+}
+@media print {
+  .md-typeset .termin-plates .termin-plates-controls { display: none; }
+  .md-typeset .termin-plates figure[hidden] { display: block; }
+  .md-typeset .termin-plates figure { break-inside: avoid; }
+}

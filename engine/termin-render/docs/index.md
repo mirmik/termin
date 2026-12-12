@@ -1,12 +1,13 @@
 # termin-render
 
-Модуль публикует два слоя rendering framework: scene-neutral
-`termin_render_core` и зависящий от него scene adapter `termin_render`.
+Код `termin_render` связывает сцену и её компоненты с независимым от сцены
+[исполнителем графа](../../../graphics/termin-render-core/docs/index.md).
+Библиотека `termin_render_core` собирается в районе Graphics.
 
-Связанные документы:
-
-- [Module Map](../../docs/modules.md#termin-render)
-- [termin-graphics](../../termin-graphics/docs/index.md)
+- [Камеры, цели и экраны](../../../docs/render/viewports.md)
+- [Порядок построения изображений](../../../docs/render/frame.md)
+- [Шаблоны и экземпляры](architecture/pipeline-template.md)
+- [termin-graphics](../../../graphics/termin-graphics/docs/index.md)
 
 ## Основные области
 
@@ -123,10 +124,11 @@ dependency order. It records `ResourceView` and `FboComposition` metadata
 and emits marker passes that declare dependencies and perform no drawing. Each
 viewport supplies its current textures to the pass, export, and debug capture.
 
-## Связь с termin-graphics
+## Границы библиотек
 
-Объединение статических scene items описано в
-[Static mesh batching](static-mesh-batching.md): opt-in, ownership кэша,
-инвалидация и сохранение отдельных ID для picking.
-
-`termin-render` использует backend-neutral primitives из `termin-graphics`. Generic GPU utilities без знания frame graph обычно должны жить в `termin-graphics`; frame graph, render pipeline и debugger logic остаются здесь.
+Объединение статических объектов описано в
+[Static mesh batching](static-mesh-batching.md). Устройства и работу с памятью
+GPU предоставляет [termin-graphics](../../../graphics/termin-graphics/docs/index.md),
+[граф кадра](../../../docs/render/frame-graph.md) и конвейер исполняет
+`termin-render-core`. [Отладчик](../../termin-engine/src/frame_graph_debugger.cpp)
+привязывает захват к конкретной цели движка.

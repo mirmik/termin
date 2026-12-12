@@ -1,5 +1,9 @@
 # termin-render-passes
 
+В справочнике движка — [граф проходов](../../../docs/render/frame-graph.md),
+[цвет на выходе конвейера](../../../docs/render/pipelines.md)
+и [промежуточные кадры DeferredPrototype](../../../docs/render/deferred.md).
+
 Concrete render pass implementations built on top of `termin-render`.
 
 This module owns reusable pass classes such as presentation, fullscreen effects,
@@ -45,10 +49,10 @@ target. That operation applies the IEC sRGB transfer required by the physical
 target and stable spatial dithering immediately before quantization. Scene-linear
 exports are not implicitly tonemapped into SDR targets.
 
-Output processing is not an authored framegraph pass and `OUTPUT` is not a
-pipeline resource. Pipelines terminate in `PipelineColorExport`; the executor
-derives the physical operation from the export semantic and the caller-owned
-target. `PresentToScreenPass` remains only as an explicitly authored fullscreen
+The default pipeline ends in a `PipelineColorExport`. The executor derives
+the physical operation from the export semantic and the caller-owned
+target. It has no separate output-transform pass. Explicit graphs can also
+write a caller-owned attachment such as `OUTPUT`. `PresentToScreenPass` remains only as an explicitly authored fullscreen
 copy for pipelines that need such an internal operation.
 
 Scene UI is composited before the pipeline export so scene and UI receive

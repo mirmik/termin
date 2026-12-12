@@ -45,6 +45,8 @@ markdown_extensions:
   - pymdownx.superfences
 extra_css:
   - stylesheets/extra.css
+extra_javascript:
+  - javascripts/plates.js
 nav:
   - Главная: index.md
   - Первые шаги: getting-started.md
@@ -76,6 +78,11 @@ nav:
       - Поле зрения в числах: render/field-of-view.md
       - От камеры до экрана: render/viewports.md
       - Рабочий вид и превью: render/editor-camera.md
+  - Рендеринг:
+      - Из чего складывается кадр: render/frame.md
+      - Граф проходов: render/frame-graph.md
+      - Конвейер и его результат: render/pipelines.md
+      - Тень появляется раньше куба: render/deferred.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md
