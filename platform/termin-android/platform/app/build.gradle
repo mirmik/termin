@@ -2,9 +2,9 @@ plugins {
     id "com.android.application"
 }
 
-apply from: new File(rootProject.projectDir.parentFile.parentFile, "build-system/android-release-signing.gradle")
+def terminRoot = rootProject.ext.terminRoot
+apply from: new File(terminRoot, "build-system/android-release-signing.gradle")
 
-def terminRoot = rootProject.projectDir.parentFile.parentFile
 def terminAndroidSdkRoot = providers.gradleProperty("terminAndroidSdkRoot")
         .orElse(providers.environmentVariable("TERMIN_ANDROID_SDK_ROOT"))
         .orElse(new File(terminRoot, "sdk/android").absolutePath)
@@ -20,7 +20,7 @@ def terminAndroidNdkVersion = providers.gradleProperty("terminAndroidNdkVersion"
 def terminAndroidNdkRoot = providers.gradleProperty("terminAndroidNdkRoot")
 def terminAndroidAssetsDir = providers.gradleProperty("terminAndroidAssetsDir")
         .orElse(providers.environmentVariable("TERMIN_ANDROID_ASSETS_DIR"))
-        .orElse(new File(terminRoot, "termin-android/assets").absolutePath)
+        .orElse(new File(terminRoot, "platform/termin-android/assets").absolutePath)
 def terminAndroidApplicationId = providers.gradleProperty("terminAndroidApplicationId")
         .orElse(providers.environmentVariable("TERMIN_ANDROID_APPLICATION_ID"))
         .orElse("org.termin.android")

@@ -2,7 +2,8 @@ plugins {
     id "com.android.application" version "8.7.3" apply false
 }
 
-def terminGradleBuildRoot = new File(rootProject.projectDir.parentFile.parentFile, "build/android-gradle-openxr")
+ext.terminRoot = rootProject.file("../../..")
+def terminGradleBuildRoot = new File(terminRoot, "build/android-gradle-openxr")
 
 allprojects {
     def projectBuildName = path == ":" ? "root" : path.substring(1).replace(":", "/")
