@@ -191,6 +191,13 @@ TGFX_API bool tc_mesh_get_position3f(const tc_mesh* mesh, uint32_t vertex_index,
 // synchronization when the mesh is shared between threads.
 TGFX_API bool tc_mesh_get_submesh_bounds(tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds);
 
+// Check positively weighted joints referenced by this indexed section only.
+// Shares the versioned geometry scan and synchronization rules with bounds.
+TGFX_API bool tc_mesh_validate_submesh_skinning(tc_mesh* mesh,
+                                               size_t submesh_index,
+                                               uint32_t bone_count,
+                                               uint32_t palette_limit);
+
 // Release query storage. Registry destruction does this automatically; callers
 // owning standalone meshes must call it before freeing the mesh themselves.
 TGFX_API void tc_mesh_clear_bounds_cache(tc_mesh* mesh);

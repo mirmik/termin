@@ -75,6 +75,9 @@ void tc_mesh_compute_uuid(
 
 typedef struct tc_mesh_bounds_cache_entry {
     tc_aabb bounds;
+    uint32_t required_bones;
+    bool valid_influences;
+    bool reported_skinning_error;
     bool available;
 } tc_mesh_bounds_cache_entry;
 
@@ -88,14 +91,52 @@ void tc_mesh_clear_bounds_cache(tc_mesh* mesh) {
     mesh->_bounds_cache_initialized = false;
 }
 
+static const tc_vertex_attrib* find_attribute(const tc_vertex_layout* layout, const char* name) {
+    for (size_t i = 0; i < layout->attrib_count; ++i) {
+        if (strncmp(layout->attribs[i].name, name, sizeof(layout->attribs[i].name)) == 0)
+            return &layout->attribs[i];
+    }
+    return NULL;
+}
+
+static bool fits_float4(const tc_vertex_layout* layout, const tc_vertex_attrib* attribute) {
+    return attribute && attribute->type == TC_ATTRIB_FLOAT32 && attribute->size == 4 &&
+           (size_t)attribute->offset + 4 * sizeof(float) <= layout->stride;
+}
+
+static bool include_vertex_influences(const uint8_t* vertex,
+                                      const tc_vertex_attrib* joints,
+                                      const tc_vertex_attrib* weights,
+                                      uint32_t* required_bones) {
+    float indices[4], values[4];
+    memcpy(indices, vertex + joints->offset, sizeof(indices));
+    memcpy(values, vertex + weights->offset, sizeof(values));
+    for (size_t i = 0; i < 4; ++i) {
+        if (!isfinite(values[i]))
+            return false;
+        if (values[i] <= 0.0f)
+            continue;
+        const float index = indices[i];
+        if (!isfinite(index) || index < 0 || index >= (float)INT32_MAX || index != truncf(index))
+            return false;
+        const uint32_t count = (uint32_t)index + 1;
+        if (count > *required_bones)
+            *required_bones = count;
+    }
+    return true;
+}
+
 static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
                                            const tc_submesh* section,
                                            const tc_vertex_attrib* position,
-                                           tc_aabb* out_bounds) {
+                                           tc_mesh_bounds_cache_entry* entry) {
     if ((size_t)section->first_index > mesh->index_count ||
         (size_t)section->index_count > mesh->index_count - section->first_index) {
         return false;
     }
+    const tc_vertex_attrib* joints = find_attribute(&mesh->layout, "joints");
+    const tc_vertex_attrib* weights = find_attribute(&mesh->layout, "weights");
+    entry->valid_influences = fits_float4(&mesh->layout, joints) && fits_float4(&mesh->layout, weights);
     tc_aabb bounds = tc_aabb_zero();
     for (size_t i = 0; i < section->index_count; ++i) {
         const int64_t vertex_index = (int64_t)mesh->indices[(size_t)section->first_index + i] +
@@ -103,10 +144,11 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
         if (vertex_index < 0 || (uint64_t)vertex_index >= mesh->vertex_count) {
             return false;
         }
+        const uint8_t* vertex = (const uint8_t*)mesh->vertices + (size_t)vertex_index * mesh->layout.stride;
+        if (entry->valid_influences)
+            entry->valid_influences = include_vertex_influences(vertex, joints, weights, &entry->required_bones);
         float coordinates[3];
-        memcpy(coordinates,
-               (const uint8_t*)mesh->vertices + (size_t)vertex_index * mesh->layout.stride + position->offset,
-               sizeof(coordinates));
+        memcpy(coordinates, vertex + position->offset, sizeof(coordinates));
         const tc_vec3 point = TC_VEC3(coordinates[0], coordinates[1], coordinates[2]);
         if (!tc_vec3_is_finite(point)) {
             return false;
@@ -117,7 +159,7 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
             tc_aabb_extend(&bounds, point);
         }
     }
-    *out_bounds = bounds;
+    entry->bounds = bounds;
     return true;
 }
 
@@ -135,12 +177,7 @@ static const char* tc_mesh_refresh_bounds_cache(tc_mesh* mesh) {
         invalid_reason = "vertex attribute count exceeds layout capacity";
         goto invalid;
     }
-    for (size_t i = 0; i < mesh->layout.attrib_count; ++i) {
-        if (memcmp(mesh->layout.attribs[i].name, "position", sizeof("position")) == 0) {
-            position = &mesh->layout.attribs[i];
-            break;
-        }
-    }
+    position = find_attribute(&mesh->layout, "position");
     if (!position || position->type != TC_ATTRIB_FLOAT32 || position->size != 3) {
         return NULL; // A supported layout is a prerequisite, not a geometry error.
     }
@@ -170,13 +207,44 @@ static const char* tc_mesh_refresh_bounds_cache(tc_mesh* mesh) {
             continue;
         }
         tc_mesh_bounds_cache_entry* entry = &mesh->_bounds_cache[i];
-        entry->available = tc_mesh_compute_section_bounds(mesh, &mesh->submeshes[i], position, &entry->bounds);
+        entry->available = tc_mesh_compute_section_bounds(mesh, &mesh->submeshes[i], position, entry);
         if (!entry->available && !invalid_reason) {
             invalid_reason = "submesh index range, referenced vertex or position is invalid";
         }
     }
 invalid:
     return invalid_reason;
+}
+
+bool tc_mesh_validate_submesh_skinning(tc_mesh* mesh,
+                                       size_t submesh_index,
+                                       uint32_t bone_count,
+                                       uint32_t palette_limit) {
+    if (!mesh || !mesh->header.is_loaded || submesh_index >= mesh->submesh_count) {
+        tc_log_error("tc_mesh_validate_submesh_skinning: unavailable submesh %zu", submesh_index);
+        return false;
+    }
+    const char* reason = NULL;
+    if (!mesh->_bounds_cache_initialized || mesh->_bounds_cache_version != mesh->header.version)
+        reason = tc_mesh_refresh_bounds_cache(mesh);
+    const char* name = mesh->header.name ? mesh->header.name : mesh->header.uuid;
+    if (submesh_index >= mesh->_bounds_cache_count) {
+        tc_log_error("Cannot validate skinning for mesh '%s': %s (bones=%u, limit=%u)",
+                     name, reason ? reason : "invalid geometry", bone_count, palette_limit);
+        return false;
+    }
+    tc_mesh_bounds_cache_entry* entry = &mesh->_bounds_cache[submesh_index];
+    const bool valid = entry->available && entry->valid_influences;
+    if (valid && entry->required_bones <= bone_count && entry->required_bones <= palette_limit)
+        return true;
+    if (!entry->reported_skinning_error) {
+        entry->reported_skinning_error = true;
+        tc_log_error("Cannot skin mesh '%s' (%s) submesh %zu: %s (bones=%u, limit=%u, required=%u)",
+                     name, mesh->header.uuid, submesh_index,
+                     valid ? "weighted joint outside palette" : "invalid geometry or joint attributes",
+                     bone_count, palette_limit, entry->required_bones);
+    }
+    return false;
 }
 
 bool tc_mesh_get_submesh_bounds(tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds) {
