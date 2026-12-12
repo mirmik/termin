@@ -77,9 +77,19 @@ tasks:
       - smoke:relocated
 
   smoke:installed:
-    desc: Verify consumers through installed SDK artifacts
+    desc: Build Core consumers against the installed SDK (SDK_PREFIX or sdk)
+    vars:
+      SDK_DIR: '{{.SDK_PREFIX | default "sdk"}}'
     cmds:
-      - '{{if eq OS "windows"}}./sdk/bin/termin_python.exe -I scripts/smoke-installed-core-consumers --sdk-root sdk{{else}}./sdk/bin/termin_python -I scripts/smoke-installed-core-consumers --sdk-root sdk{{end}}'
+      - '"{{.SDK_DIR}}/bin/termin_python{{if eq OS "windows"}}.exe{{end}}" -I scripts/smoke-installed-core-consumers --sdk-root "{{.SDK_DIR}}" {{.CLI_ARGS}}'
+
+  smoke:installed:graphics:
+    desc: Build Graphics consumers and render the showcase (SDK_PREFIX or sdk-graphics)
+    platforms: [linux]
+    vars:
+      SDK_DIR: '{{.SDK_PREFIX | default "sdk-graphics"}}'
+    cmds:
+      - '"{{.SDK_DIR}}/bin/termin_python" -I scripts/smoke-installed-graphics-consumers --sdk-root "{{.SDK_DIR}}" {{.CLI_ARGS}}'
 
   smoke:relocated:
     desc: Verify SDK consumption after relocation

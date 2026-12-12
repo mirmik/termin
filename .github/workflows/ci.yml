@@ -41,10 +41,10 @@ jobs:
         run: task build -- --profile "${{ matrix.profile }}"
       - name: Verify installed Core consumers
         if: matrix.profile == 'core'
-        run: sdk-core/bin/termin_python -I scripts/smoke-installed-core-consumers --sdk-root sdk-core
+        run: SDK_PREFIX=sdk-core task smoke:installed
       - name: Verify installed Graphics consumers
         if: matrix.profile == 'graphics'
-        run: scripts/smoke-installed-graphics-consumers --sdk-root sdk-graphics --slangc "$TERMIN_SLANGC"
+        run: task smoke:installed:graphics
 
   # ── 0. Python lint ─────────────────────────────────────────────
   lint-python:

@@ -13,5 +13,5 @@ from termin_build.relocated_sdk_smoke import main  # noqa: E402
 
 
 if __name__ == "__main__":
-    sdk_root = Path(os.environ.get("SDK_PREFIX", REPO_ROOT / "sdk"))
-    raise SystemExit(main(["--sdk-root", str(sdk_root)]))
+    sdk_root = os.environ.get("SDK_PREFIX") or str(REPO_ROOT / "sdk")
+    raise SystemExit(main(["--sdk-root", sdk_root, *sys.argv[1:]]))
