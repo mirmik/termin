@@ -108,7 +108,7 @@ namespace {
             << "  --set-monitor <index|name> Save a user default for future play commands (no project required).\n"
             << "  --show-monitor            Show the saved default screen.\n"
             << "  --clear-monitor           Restore automatic screen selection.\n"
-            << "  --mcp                     Enable player MCP diagnostics endpoint.\n"
+            << "  --mcp                     Enable player MCP diagnostics in windowed or fullscreen runs.\n"
             << "  --mcp-host <host>         Forward player MCP bind host.\n"
             << "  --mcp-port <port>         Forward player MCP bind port.\n"
             << "  --mcp-token <token>       Forward player MCP bearer token.\n"
@@ -598,7 +598,13 @@ namespace {
             if (i != 0) {
                 std::cout << ' ';
             }
-            std::cout << command[i];
+            if (i > 0 && command[i - 1] == "--mcp-token") {
+                std::cout << "[redacted]";
+            } else if (command[i].starts_with("--mcp-token=")) {
+                std::cout << "--mcp-token=[redacted]";
+            } else {
+                std::cout << command[i];
+            }
         }
         std::cout << "\n";
     }

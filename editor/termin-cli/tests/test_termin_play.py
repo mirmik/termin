@@ -83,3 +83,21 @@ def test_play_monitor_preference_is_persistent_without_a_project(tmp_path):
     assert "Saved play monitor: 2" in play("--show-monitor")
     play("--clear-monitor")
     assert "automatic" in play("--show-monitor")
+
+
+@pytest.mark.parametrize("args", [
+    ["--mcp-token", "sample-value"],
+    ["--mcp-token=-sample-value"],
+    ["--", "--mcp-token=sample-value"],
+    ["--", "--mcp-token", "sample-value"],
+])
+def test_play_omits_mcp_token_from_printed_command(tmp_path, args):
+    (tmp_path / "Demo.terminproj").write_text("{}")
+    (tmp_path / "main.scene").write_text("{}")
+    result = subprocess.run(
+        [str(TERMIN), "play", "--dry-run", "--mcp", *args, "--mcp-port", "0"],
+        cwd=tmp_path, check=True, capture_output=True, text=True,
+    )
+    assert "sample-value" not in result.stdout + result.stderr
+    assert "--mcp-token" in result.stdout
+    assert "--mcp-port 0" in result.stdout

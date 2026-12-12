@@ -216,6 +216,21 @@ def _run_headless_player_cli(
     player_main.main()
 
 
+@pytest.mark.parametrize("options", [
+    ["--mcp"], ["--mcp-host", "127.0.0.1"], ["--mcp-port", "0"],
+    ["--mcp-token", "example"], ["--mcp-session-file", "session.json"],
+])
+def test_python_player_rejects_mcp_in_headless_mode_before_sync(
+    monkeypatch, tmp_path: Path, capsys, options,
+) -> None:
+    with pytest.raises(SystemExit) as failure:
+        _run_headless_player_cli(monkeypatch, tmp_path, *options)
+
+    assert failure.value.code == 2
+    assert "MCP" in capsys.readouterr().err
+    assert not (tmp_path / "stdlib").exists()
+
+
 def test_python_player_cli_syncs_stdlib_before_source_run(monkeypatch, tmp_path: Path) -> None:
     _run_headless_player_cli(monkeypatch, tmp_path)
 

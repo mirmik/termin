@@ -139,7 +139,7 @@ def main():
     parser.add_argument(
         "--mcp",
         action="store_true",
-        help="Enable the player MCP diagnostics endpoint",
+        help="Enable player MCP diagnostics (requires a window)",
     )
     parser.add_argument(
         "--mcp-host",
@@ -198,6 +198,8 @@ def main():
                 parser.error(str(error))
             print(f"Warning: {error}. Using automatic monitor selection.", file=sys.stderr)
     mcp_options = _mcp_options_from_args(args)
+    if args.headless and (args.mcp or mcp_options):
+        parser.error("Player MCP options require a window and cannot be used with --headless")
 
     if args.frames is not None and args.frames < 0:
         parser.error("--frames must be non-negative")
