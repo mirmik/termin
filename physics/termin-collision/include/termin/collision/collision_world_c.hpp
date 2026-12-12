@@ -22,7 +22,8 @@ TERMIN_COLLISION_API void tc_collision_world_update_all(void* cw);
 
 // Detect contacts and return manifolds
 // Returns the number of manifolds detected
-// out_manifolds receives a pointer to internal storage (valid until next call)
+// out_manifolds borrows this world's C snapshot. Detection through the
+// scene C API on the same world, rebinding or destruction also invalidates it.
 TERMIN_COLLISION_API size_t tc_collision_world_detect_contacts(void* cw, tc_contact_manifold** out_manifolds);
 
 #ifdef __cplusplus

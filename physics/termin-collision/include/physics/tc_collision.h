@@ -48,7 +48,7 @@ TERMIN_COLLISION_API void tc_scene_collision_set_broad_phase_mode(tc_scene_handl
 TERMIN_COLLISION_API int tc_scene_collision_get_broad_phase_mode(tc_scene_handle scene);
 
 /**
- * Check if there are any collisions in the scene.
+ * Detect collisions and replace the scene's C contact snapshot, even if empty.
  *
  * @param scene Scene handle
  * @return Non-zero if there are collisions, 0 otherwise
@@ -56,7 +56,8 @@ TERMIN_COLLISION_API int tc_scene_collision_get_broad_phase_mode(tc_scene_handle
 TERMIN_COLLISION_API int tc_scene_has_collisions(tc_scene_handle scene);
 
 /**
- * Get the number of collision pairs detected.
+ * Read the last C snapshot for this scene without performing detection.
+ * Returns zero before the first detection and for an invalid scene.
  *
  * @param scene Scene handle
  * @return Number of collision pairs (ContactManifolds)
@@ -88,7 +89,10 @@ typedef struct tc_contact_manifold {
 
 /**
  * Detect all collisions and get manifolds.
- * The returned array is valid until the next call to this function.
+ * The scene's collision world owns the result. It remains valid until
+ * detection through the C API on that same world (including
+ * tc_scene_has_collisions), rebinding or destruction of the world.
+ * Copy the data before then. Treat the array as read-only.
  *
  * @param scene Scene handle
  * @param out_count Output: number of manifolds
@@ -97,7 +101,8 @@ typedef struct tc_contact_manifold {
 TERMIN_COLLISION_API tc_contact_manifold* tc_scene_detect_collisions(tc_scene_handle scene, size_t* out_count);
 
 /**
- * Get collision manifold at index.
+ * Read the last C snapshot at index, with the same lifetime as the array
+ * returned by tc_scene_detect_collisions. Does not perform detection.
  *
  * @param scene Scene handle
  * @param index Manifold index (0 to count-1)

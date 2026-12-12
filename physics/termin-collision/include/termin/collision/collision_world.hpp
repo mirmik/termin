@@ -4,11 +4,13 @@
 #include "contact_patch.hpp"
 #include "core/tc_entity_pool.h"
 #include "core/tc_scene.h"
+#include "physics/tc_collision.h"
 #include "physics/tc_collision_world.h"
 #include "termin/colliders/attached_collider.hpp"
 #include "termin/colliders/colliders.hpp"
 #include "termin_collision/termin_collision.h"
 #include <array>
+#include <span>
 #include <vector>
 
 namespace termin {
@@ -43,6 +45,7 @@ namespace termin {
             tc_scene_handle scene_ = TC_SCENE_HANDLE_INVALID;
             std::vector<Collider*> colliders_;
             std::vector<CollisionDiagnostic> diagnostics_;
+            std::vector<tc_contact_manifold> c_contacts_;
 
         public:
             CollisionWorld() = default;
@@ -58,6 +61,13 @@ namespace termin {
             void set_broad_phase_mode(BroadPhaseMode mode);
             BroadPhaseMode broad_phase_mode() const;
             std::vector<ContactPatch> detect_contacts();
+
+            // C queries share a per-world snapshot. Native geometric queries
+            // do not touch it, and reading the snapshot never runs detection.
+            std::span<tc_contact_manifold> detect_contacts_c();
+            std::span<tc_contact_manifold> last_contacts_c() {
+                return c_contacts_;
+            }
             const std::vector<CollisionDiagnostic>& diagnostics() const;
 
         private:

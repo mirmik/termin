@@ -8,9 +8,6 @@
 
 using termin::collision::CollisionWorld;
 
-// Static storage for collision results (valid until next detect_contacts call)
-static std::vector<tc_contact_manifold> s_manifold_storage;
-
 // Local allocator functions registered with the scene component registry.
 static tc_collision_world* collision_world_alloc() {
     return new CollisionWorld();
@@ -29,6 +26,44 @@ namespace {
     };
     static CollisionWorldAllocatorRegistrar s_registrar;
 } // namespace
+
+std::span<tc_contact_manifold> CollisionWorld::detect_contacts_c() {
+    auto cpp_manifolds = detect_contacts();
+    c_contacts_.clear();
+    c_contacts_.reserve(cpp_manifolds.size());
+
+    for (const auto& cpp_m : cpp_manifolds) {
+        tc_contact_manifold c_manifold = {};
+
+        c_manifold.entity_a = TC_ENTITY_ID_INVALID;
+        c_manifold.entity_b = TC_ENTITY_ID_INVALID;
+        if (auto* attached_a = dynamic_cast<termin::colliders::AttachedCollider*>(cpp_m.collider_a)) {
+            c_manifold.entity_a = attached_a->owner_entity_id();
+        }
+        if (auto* attached_b = dynamic_cast<termin::colliders::AttachedCollider*>(cpp_m.collider_b)) {
+            c_manifold.entity_b = attached_b->owner_entity_id();
+        }
+
+        // Copy normal
+        c_manifold.normal[0] = cpp_m.normal_world.x;
+        c_manifold.normal[1] = cpp_m.normal_world.y;
+        c_manifold.normal[2] = cpp_m.normal_world.z;
+
+        // Copy contact points
+        c_manifold.point_count = static_cast<int>(std::min<std::size_t>(cpp_m.points.size(), 4));
+        for (int i = 0; i < c_manifold.point_count; ++i) {
+            const auto& cpp_pt = cpp_m.points[i];
+            const termin::Vec3 position = cpp_pt.representative_point_world();
+            c_manifold.points[i].position[0] = position.x;
+            c_manifold.points[i].position[1] = position.y;
+            c_manifold.points[i].position[2] = position.z;
+            c_manifold.points[i].penetration = cpp_pt.signed_gap;
+        }
+
+        c_contacts_.push_back(c_manifold);
+    }
+    return c_contacts_;
+}
 
 extern "C" {
 
@@ -65,46 +100,9 @@ TERMIN_COLLISION_API size_t tc_collision_world_detect_contacts(void* cw, tc_cont
         return 0;
 
     auto* world = static_cast<CollisionWorld*>(cw);
-    auto cpp_manifolds = world->detect_contacts();
-
-    // Clear and populate C manifold storage
-    s_manifold_storage.clear();
-    s_manifold_storage.reserve(cpp_manifolds.size());
-
-    for (const auto& cpp_m : cpp_manifolds) {
-        tc_contact_manifold c_manifold = {};
-
-        // Get entity IDs from attached colliders
-        if (auto* attached_a = dynamic_cast<termin::colliders::AttachedCollider*>(cpp_m.collider_a)) {
-            c_manifold.entity_a = attached_a->owner_entity_id();
-        }
-        if (auto* attached_b = dynamic_cast<termin::colliders::AttachedCollider*>(cpp_m.collider_b)) {
-            c_manifold.entity_b = attached_b->owner_entity_id();
-        }
-
-        // Copy normal
-        c_manifold.normal[0] = cpp_m.normal_world.x;
-        c_manifold.normal[1] = cpp_m.normal_world.y;
-        c_manifold.normal[2] = cpp_m.normal_world.z;
-
-        // Copy contact points
-        c_manifold.point_count = static_cast<int>(std::min<std::size_t>(cpp_m.points.size(), 4));
-        for (int i = 0; i < c_manifold.point_count; ++i) {
-            const auto& cpp_pt = cpp_m.points[i];
-            const termin::Vec3 position = cpp_pt.representative_point_world();
-            c_manifold.points[i].position[0] = position.x;
-            c_manifold.points[i].position[1] = position.y;
-            c_manifold.points[i].position[2] = position.z;
-            c_manifold.points[i].penetration = cpp_pt.signed_gap;
-        }
-
-        s_manifold_storage.push_back(c_manifold);
-    }
-
-    if (out_manifolds && !s_manifold_storage.empty()) {
-        *out_manifolds = s_manifold_storage.data();
-    }
-
-    return s_manifold_storage.size();
+    auto snapshot = world->detect_contacts_c();
+    if (out_manifolds && !snapshot.empty())
+        *out_manifolds = snapshot.data();
+    return snapshot.size();
 }
 }

@@ -11,6 +11,8 @@ namespace termin::collision {
     }
 
     void CollisionWorld::set_scene(tc_scene_handle scene) {
+        if (!tc_scene_handle_eq(scene_, scene))
+            c_contacts_.clear();
         scene_ = scene;
     }
 

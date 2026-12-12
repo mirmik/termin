@@ -1,4 +1,10 @@
 #include "guard_main.h"
+#include <physics/tc_collision.h>
+#include <physics/tc_collision_world.h>
+#include <termin/collision/collision_world.hpp>
+#include <termin/collision/collision_world_c.hpp>
+#include <termin_collision/termin_collision.h>
+#include <termin_scene/internal/tc_scene_extension_registry.h>
 #include "termin/collision/collision.hpp"
 #include "termin/entity/entity.hpp"
 #include "termin/geom/general_transform3.hpp"
@@ -660,4 +666,63 @@ TEST_CASE("CapsuleCollider aabb") {
     CHECK_EQ(aabb.max_point.x, Approx(0.5).epsilon(1e-12));
     CHECK_EQ(aabb.max_point.y, Approx(0.5).epsilon(1e-12));
     CHECK_EQ(aabb.max_point.z, Approx(1.5).epsilon(1e-12));
+}
+
+TEST_CASE("C contact snapshots belong to one world and expire with its scene") {
+    tc_scene_ext_registry_init();
+    termin_collision_runtime_init();
+    auto first = tc_scene_new_named("First");
+    auto second = tc_scene_new_named("Second");
+    auto* a = CollisionWorld::from_scene(first);
+    auto* b = CollisionWorld::from_scene(second);
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    SphereCollider left(1.0);
+    SphereCollider right(1.0, GeneralPose3(Quat::identity(), Vec3(1.5, 0, 0)));
+    a->add(&left);
+    a->add(&right);
+    b->add(&left);
+
+    size_t count = 0;
+    auto* pair = tc_scene_detect_collisions(first, &count);
+    REQUIRE(pair != nullptr);
+    CHECK_EQ(count, 1u);
+    CHECK_EQ(tc_scene_collision_count(second), 0u);
+    CHECK(tc_scene_get_collision(second, 0) == nullptr);
+    CHECK_EQ(tc_scene_has_collisions(second), 0);
+    CHECK_EQ(tc_scene_collision_count(first), 1u);
+    REQUIRE(tc_scene_get_collision(first, 0) == pair);
+    CHECK(tc_scene_get_collision(first, count) == nullptr);
+    CHECK_EQ(pair[0].point_count, 1);
+    CHECK_EQ(pair[0].points[0].penetration, Approx(-0.5));
+    CHECK_EQ(pair[0].points[0].position[0], Approx(0.75));
+    CHECK(!tc_entity_id_valid(pair[0].entity_a));
+
+    b->add(&right);
+    tc_contact_manifold* other = nullptr;
+    CHECK_EQ(tc_collision_world_detect_contacts(b, &other), 1u);
+    REQUIRE(other != nullptr);
+    CHECK(other != pair);
+    CHECK(tc_scene_get_collision(second, 0) == other);
+    CHECK(!tc_entity_id_valid(other[0].entity_b));
+
+    tc_scene_free(first);
+    auto replacement = tc_scene_new_named("Replacement");
+    CHECK_EQ(replacement.index, first.index);
+    CHECK(!tc_scene_handle_eq(first, replacement));
+    CHECK_EQ(tc_scene_collision_count(first), 0u);
+    CHECK(tc_scene_get_collision(first, 0) == nullptr);
+    CHECK_EQ(tc_scene_collision_count(replacement), 0u);
+    CHECK_EQ(tc_scene_has_collisions(replacement), 0);
+    CHECK(tc_scene_get_collision(second, 0) == other);
+    CHECK_EQ(tc_scene_collision_count(second), 1u);
+
+    b->remove(&right);
+    CHECK_EQ(tc_scene_collision_count(second), 1u);
+    CHECK_EQ(tc_scene_has_collisions(second), 0);
+    CHECK_EQ(tc_scene_collision_count(second), 0u);
+    tc_scene_free(replacement);
+    tc_scene_free(second);
+    termin_collision_runtime_shutdown();
+    tc_scene_ext_registry_shutdown();
 }
