@@ -30,7 +30,7 @@ root:
           color: [0.42, 0.93, 0.75, 1]
           basis: preferred
         - type: termin.gui.Label
-          text: Starts 5 cm above the plane; feet settle through Coulomb friction.
+          text: Base starts tilted at z = 3.36 m. Feet settle with friction.
           font_size: 9
           color: [0.62, 0.70, 0.79, 1]
           basis: preferred

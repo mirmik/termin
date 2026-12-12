@@ -99,12 +99,17 @@ namespace termin::qopt {
                     }
                     if (eigenvalue > factor.curvature_tolerance) {
                         spectral_solution[index] = -spectral_gradient[index] / eigenvalue;
-                    } else if (std::abs(spectral_gradient[index]) > gradient_tolerance) {
-                        QpSolveResult result = failure(QpStatus::Unbounded, QpDiagnostic::LinearDescentInNullspace);
-                        result.constraint_rank = factor.constraint_rank;
-                        result.reduced_hessian_rank = factor.reduced_rank;
-                        return result;
                     }
+                }
+
+                // Eigen returns ascending eigenvalues. The zero-curvature basis is
+                // arbitrary, so measure the full projected gradient before dropping it.
+                const Eigen::Index nullity = reduced_variables - static_cast<Eigen::Index>(factor.reduced_rank);
+                if (nullity > 0 && spectral_gradient.head(nullity).norm() > gradient_tolerance) {
+                    QpSolveResult result = failure(QpStatus::Unbounded, QpDiagnostic::LinearDescentInNullspace);
+                    result.constraint_rank = factor.constraint_rank;
+                    result.reduced_hessian_rank = factor.reduced_rank;
+                    return result;
                 }
 
                 if (unconstrained)

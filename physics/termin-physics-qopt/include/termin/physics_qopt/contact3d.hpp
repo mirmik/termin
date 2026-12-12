@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <functional>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -70,12 +72,16 @@ namespace termin::physics_qopt {
         termin::Vec3 point_ = termin::Vec3::zero();
     };
 
+    // Caller-defined pair identity. The empty pair disables persistence.
+    using ContactGroup3D = std::array<std::uint64_t, 2>;
+    using ContactGroupFilter3D = std::function<bool(const ContactGroup3D&)>;
+
     struct TERMIN_PHYSICS_QOPT_API Contact3D {
         std::uint64_t key = 0;
         // Optional caller-owned pair/manifold identity. Contacts from a live
         // group may survive a complete geometric query miss while their
         // material points remain within the persistence distance.
-        std::uint64_t group_key = 0;
+        ContactGroup3D group_key{};
         ContactEndpoint3D endpoint_a;
         ContactEndpoint3D endpoint_b;
         // Unit vector from endpoint A toward endpoint B. Positive signed_gap
@@ -111,7 +117,7 @@ namespace termin::physics_qopt {
 
         [[nodiscard]] Contact3DDiagnostic set_contacts(std::vector<Contact3D> contacts) noexcept;
         [[nodiscard]] Contact3DDiagnostic set_contacts(std::vector<Contact3D> contacts,
-                                                       std::vector<std::uint64_t> live_groups) noexcept;
+                                                       const ContactGroupFilter3D& is_live) noexcept;
         [[nodiscard]] const std::vector<Contact3D>& contacts() const noexcept;
         [[nodiscard]] const std::vector<ContactState3D>& states() const noexcept;
         [[nodiscard]] Contact3DDiagnostic diagnostic() const noexcept;

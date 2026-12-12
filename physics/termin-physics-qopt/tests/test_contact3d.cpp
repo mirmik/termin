@@ -53,7 +53,7 @@ namespace {
     ground_contact(std::uint64_t key, RigidBody3DContribution& body, double gap, std::uint64_t group_key = 0) {
         return {
             .key = key,
-            .group_key = group_key,
+            .group_key = {group_key, 0},
             .endpoint_a = ContactEndpoint3D::static_world(Vec3::zero()),
             .endpoint_b = ContactEndpoint3D::rigid_body(body, Vec3::zero()),
             .normal_from_a_to_b_world = Vec3::unit_y(),
@@ -409,7 +409,7 @@ namespace {
         ContactSet3DContribution* contact_set = contacts.get();
         Contact3D contact = ground_contact(41, *body, 0.0, 81);
         contact.friction_coefficient = friction_coefficient;
-        TERMIN_QOPT_CHECK(contacts->set_contacts({contact}, {81}) == Contact3DDiagnostic::None);
+        TERMIN_QOPT_CHECK(contacts->set_contacts({contact}) == Contact3DDiagnostic::None);
         add(system, std::move(contacts));
         TERMIN_QOPT_CHECK(system.finalize() == DynamicsSystemDiagnostic::None);
 
@@ -462,7 +462,12 @@ namespace {
                 std::make_unique<RigidBody3DContribution>(unit_inertia(), RigidBody3DState{}, Vec3{0.0, -9.81, 0.0}));
         auto contacts = std::make_unique<ContactSet3DContribution>("persistent");
         ContactSet3DContribution* contact_set = contacts.get();
-        TERMIN_QOPT_CHECK(contacts->set_contacts({ground_contact(9, *body, 0.0, 77)}, {77}) ==
+        int queries = 0;
+        const auto is_live = [&queries](const ContactGroup3D& group) {
+            ++queries;
+            return group == ContactGroup3D{77, 0};
+        };
+        TERMIN_QOPT_CHECK(contacts->set_contacts({ground_contact(9, *body, 0.0, 77)}, is_live) ==
                           Contact3DDiagnostic::None);
         add(system, std::move(contacts));
         TERMIN_QOPT_CHECK(system.finalize() == DynamicsSystemDiagnostic::None);
@@ -474,7 +479,9 @@ namespace {
 
         // The geometric query missed the exactly touching pair, but the pair
         // itself remains live. The cached material points keep the row alive.
-        TERMIN_QOPT_CHECK(contact_set->set_contacts({}, {77}) == Contact3DDiagnostic::None);
+        TERMIN_QOPT_CHECK(queries == 0);
+        TERMIN_QOPT_CHECK(contact_set->set_contacts({}, is_live) == Contact3DDiagnostic::None);
+        TERMIN_QOPT_CHECK(queries == 1);
         TERMIN_QOPT_CHECK(contact_set->contacts().size() == 1);
         const DynamicsSystemStepResult second = system.step(step_options());
         TERMIN_QOPT_CHECK(second.ok());
@@ -484,9 +491,10 @@ namespace {
 
         // A fresh feature in the same live group replaces, rather than
         // accumulating with, the old feature.
-        TERMIN_QOPT_CHECK(contact_set->set_contacts({ground_contact(10, *body, 0.0, 77)}, {77}) ==
+        TERMIN_QOPT_CHECK(contact_set->set_contacts({ground_contact(10, *body, 0.0, 77)}, is_live) ==
                           Contact3DDiagnostic::None);
         TERMIN_QOPT_CHECK(contact_set->contacts().size() == 1);
+        TERMIN_QOPT_CHECK(queries == 1);
         TERMIN_QOPT_CHECK(contact_set->contacts()[0].key == 10);
         TERMIN_QOPT_CHECK(contact_set->cached_contact_count() == 0);
 
@@ -519,7 +527,7 @@ namespace {
                 std::make_unique<RigidBody3DContribution>(unit_inertia(), RigidBody3DState{}, Vec3{0.0, -9.81, 0.0}));
         auto contacts = std::make_unique<ContactSet3DContribution>("rollback-cache");
         ContactSet3DContribution* contact_set = contacts.get();
-        TERMIN_QOPT_CHECK(contacts->set_contacts({ground_contact(1, *dynamic_body, 0.0, 99)}, {99}) ==
+        TERMIN_QOPT_CHECK(contacts->set_contacts({ground_contact(1, *dynamic_body, 0.0, 99)}) ==
                           Contact3DDiagnostic::None);
         add(system, std::move(contacts));
         TERMIN_QOPT_CHECK(system.finalize() == DynamicsSystemDiagnostic::None);
@@ -528,7 +536,7 @@ namespace {
 
         Contact3D invalid = ground_contact(1, *dynamic_body, 0.0, 99);
         invalid.normal_from_a_to_b_world = {0.0, 2.0, 0.0};
-        TERMIN_QOPT_CHECK(contact_set->set_contacts({invalid}, {99}) == Contact3DDiagnostic::InvalidNormal);
+        TERMIN_QOPT_CHECK(contact_set->set_contacts({invalid}) == Contact3DDiagnostic::InvalidNormal);
         TERMIN_QOPT_CHECK(!system.step(step_options()).ok());
         TERMIN_QOPT_CHECK(contact_set->cached_contact_count() == 0);
     }

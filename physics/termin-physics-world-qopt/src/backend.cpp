@@ -39,7 +39,7 @@ namespace termin::physics_world_qopt {
                                       std::optional<double> limit) noexcept override;
 
             bool uses_scene_contacts() const noexcept override { return true; }
-            bool set_contacts(std::span<const Contact> contacts, std::vector<std::uint64_t> live_groups) override;
+            bool set_contacts(std::span<const Contact> contacts, const ContactGroupFilter& is_live) override;
             ContactSummary contact_summary() const noexcept override;
             bool step(double dt) override;
 
@@ -277,7 +277,7 @@ namespace termin::physics_world_qopt {
             return ContactEndpoint3D::static_world(point.position_world);
         }
 
-        bool QOptWorld::set_contacts(std::span<const Contact> contacts, std::vector<std::uint64_t> live_groups) {
+        bool QOptWorld::set_contacts(std::span<const Contact> contacts, const ContactGroupFilter& is_live) {
             std::vector<Contact3D> rows;
             rows.reserve(contacts.size());
             for (const auto& contact : contacts) {
@@ -291,7 +291,7 @@ namespace termin::physics_world_qopt {
                     .friction_coefficient = contact.friction_coefficient,
                 });
             }
-            const auto result = contacts_->set_contacts(std::move(rows), std::move(live_groups));
+            const auto result = contacts_->set_contacts(std::move(rows), is_live);
             if (result != Contact3DDiagnostic::None) {
                 tc::Log::error("[QOptWorld] scene contact conversion failed: %s",
                                contact3d_diagnostic_name(result).data());

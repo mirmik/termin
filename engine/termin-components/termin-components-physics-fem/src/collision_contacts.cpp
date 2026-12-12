@@ -69,25 +69,19 @@ namespace termin {
                    !are_connected_maximal_bodies(a, b);
         }
 
-        void collect_live_groups() {
-            std::vector<const EndpointOwner*> live_endpoints;
-            live_endpoints.reserve(endpoint_owners.size());
-            for (const auto& [collider, endpoint] : endpoint_owners) {
-                (void)collider;
-                live_endpoints.push_back(&endpoint);
-            }
-            std::sort(live_endpoints.begin(), live_endpoints.end(), [](const EndpointOwner* a, const EndpointOwner* b) {
-                return a->stable_id < b->stable_id;
-            });
-
-            for (std::size_t first = 0; first < live_endpoints.size(); ++first) {
-                for (std::size_t second = first + 1; second < live_endpoints.size(); ++second) {
-                    if (!accepts_pair(*live_endpoints[first], *live_endpoints[second])) {
-                        continue;
-                    }
-                    live_groups.push_back(group_key(*live_endpoints[first], *live_endpoints[second]));
+        [[nodiscard]] bool is_live(const physics_world::ContactGroup& group) {
+            // Build the reverse index only on a cache miss for a loaded pair.
+            // Endpoint ownership is complete and immutable during set_contacts.
+            if (endpoints_by_id.empty()) {
+                endpoints_by_id.reserve(endpoint_owners.size());
+                for (const auto& [collider, owner] : endpoint_owners) {
+                    endpoints_by_id.emplace(owner.stable_id, &owner);
                 }
             }
+            const auto first = endpoints_by_id.find(group[0]);
+            const auto second = endpoints_by_id.find(group[1]);
+            return first != endpoints_by_id.end() && second != endpoints_by_id.end() &&
+                   accepts_pair(*first->second, *second->second);
         }
 
         void append_contacts(const collision::ContactPatch& patch, const EndpointOwner& a, const EndpointOwner& b) {
@@ -95,12 +89,14 @@ namespace termin {
                 return;
             }
 
-            const std::uint64_t patch_group_key = group_key(a, b);
+            const physics_world::ContactGroup group{std::min(a.stable_id, b.stable_id),
+                                                    std::max(a.stable_id, b.stable_id)};
+            const std::uint64_t patch_group_key = combine_key(nonzero_key(group[0]), group[1]);
             for (std::size_t point_index = 0; point_index < patch.points.size(); ++point_index) {
                 const collision::ContactCandidate& point = patch.points[point_index];
                 contacts.push_back({
                     .key = contact_key(a, b, point.features, point_index, patch_group_key),
-                    .group_key = patch_group_key,
+                    .group_key = group,
                     .point_a = make_point(a, point.point_on_a_world),
                     .point_b = make_point(b, point.point_on_b_world),
                     .normal_from_a_to_b_world = patch.normal_world,
@@ -115,7 +111,6 @@ namespace termin {
         EndpointMap endpoint_owners;
         std::vector<std::pair<physics_world::BodyId, physics_world::BodyId>> connected_maximal_body_pairs;
         std::vector<physics_world::Contact> contacts;
-        std::vector<std::uint64_t> live_groups;
 
     private:
         [[nodiscard]] static bool is_same_dynamic_endpoint(const EndpointOwner& a, const EndpointOwner& b) {
@@ -179,12 +174,6 @@ namespace termin {
             };
         }
 
-        [[nodiscard]] static std::uint64_t group_key(const EndpointOwner& a, const EndpointOwner& b) {
-            const std::uint64_t first = std::min(a.stable_id, b.stable_id);
-            const std::uint64_t second = std::max(a.stable_id, b.stable_id);
-            return combine_key(nonzero_key(first), second);
-        }
-
         [[nodiscard]] std::uint64_t contact_key(const EndpointOwner& a,
                                                 const EndpointOwner& b,
                                                 collision::ContactFeaturePair features,
@@ -209,6 +198,7 @@ namespace termin {
 
         bool allow_adjacent_unit_collision = false;
         double friction_coefficient = 0.0;
+        std::unordered_map<std::uint64_t, const EndpointOwner*> endpoints_by_id;
         std::unordered_set<std::uint64_t> contact_keys;
     };
 
@@ -416,7 +406,6 @@ namespace termin {
 
         collision_world->update_all();
         const std::vector<collision::ContactPatch> patches = collision_world->detect_contacts();
-        state.collect_live_groups();
 
         for (const collision::ContactPatch& patch : patches) {
             const auto owner_a = state.endpoint_owners.find(patch.collider_a);
@@ -430,7 +419,9 @@ namespace termin {
             state.append_contacts(patch, owner_a->second, owner_b->second);
         }
 
-        return backend_->set_contacts(state.contacts, std::move(state.live_groups));
+        return backend_->set_contacts(state.contacts, [&state](const physics_world::ContactGroup& group) {
+            return state.is_live(group);
+        });
     }
 
 } // namespace termin

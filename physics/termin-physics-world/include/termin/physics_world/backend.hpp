@@ -1,5 +1,7 @@
 #pragma once
 
+#include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -58,9 +60,13 @@ namespace termin::physics_world {
         Vec3 position_world;
     };
 
+    // Caller-defined pair identity. The empty pair disables persistence.
+    using ContactGroup = std::array<std::uint64_t, 2>;
+    using ContactGroupFilter = std::function<bool(const ContactGroup&)>;
+
     struct Contact {
         std::uint64_t key;
-        std::uint64_t group_key;
+        ContactGroup group_key{};
         ContactPoint point_a;
         ContactPoint point_b;
         Vec3 normal_from_a_to_b_world;
@@ -93,7 +99,7 @@ namespace termin::physics_world {
     // valid for that run, and the scene retains the mapping to its entities.
     // Backends log a diagnostic when rejecting input or failing a step.
     // Version the plugin factory signature when the compiled model layout changes.
-    inline namespace abi_v2 {
+    inline namespace abi_v3 {
     class WorldBackend {
     public:
         virtual ~WorldBackend() = default;
@@ -124,12 +130,14 @@ namespace termin::physics_world {
                                          std::optional<double> effort_limit = std::nullopt) noexcept = 0;
 
         [[nodiscard]] virtual bool uses_scene_contacts() const noexcept = 0;
-        virtual bool set_contacts(std::span<const Contact> contacts, std::vector<std::uint64_t> live_groups) = 0;
+        // Queries are synchronous. Never store the filter past this call.
+        // An empty filter drops all groups absent from the fresh contacts.
+        virtual bool set_contacts(std::span<const Contact> contacts, const ContactGroupFilter& is_live) = 0;
         [[nodiscard]] virtual ContactSummary contact_summary() const noexcept = 0;
         virtual bool step(double dt) = 0;
     };
 
-    } // namespace abi_v2
+    } // namespace abi_v3
 
     using WorldBackendFactory = std::unique_ptr<WorldBackend> (*)();
 

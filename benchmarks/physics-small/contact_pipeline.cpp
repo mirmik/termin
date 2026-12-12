@@ -81,7 +81,7 @@ namespace {
                 const Vec3 static_point = floor_first ? point.point_on_a_world : point.point_on_b_world;
                 const Vec3 dynamic_point = floor_first ? point.point_on_b_world : point.point_on_a_world;
                 rows.push_back({.key = 1,
-                                .group_key = 1,
+                                .group_key = {1, 2},
                                 .endpoint_a = ContactEndpoint3D::static_world(static_point),
                                 .endpoint_b = ContactEndpoint3D::articulation_unit(
                                     *dynamics, 1, model.unit_poses_world()[1].inverse_transform_point(dynamic_point)),
@@ -91,7 +91,8 @@ namespace {
             }
             // CollisionWorld emits penetrating pairs only. The live pair keeps
             // a supported contact at exact touching through the solver's cache.
-            require(contacts->set_contacts(std::move(rows), {1}) == Contact3DDiagnostic::None,
+            const auto is_live = [](const ContactGroup3D& group) { return group == ContactGroup3D{1, 2}; };
+            require(contacts->set_contacts(std::move(rows), is_live) == Contact3DDiagnostic::None,
                     "collision-to-contact update failed");
         }
 

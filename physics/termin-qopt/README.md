@@ -10,7 +10,10 @@ factorization cache can use Cholesky. A subsequent hinted active-set solve
 or a batch of equality solves can reuse that factor when its symmetric
 coefficients match exactly. The numerical rank certificate depends on the
 requested tolerance. Each solve checks its own residuals, and the spectral
-path handles singular and indefinite systems.
+path handles singular and indefinite systems. For a singular reduced Hessian,
+the solver compares the Euclidean norm of the gradient projected onto the
+entire zero-curvature subspace with the gradient tolerance. This keeps the
+descent test independent of the chosen eigenbasis within that subspace.
 
 The native library exports:
 

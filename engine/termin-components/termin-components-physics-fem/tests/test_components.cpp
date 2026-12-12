@@ -428,7 +428,7 @@ namespace {
             return true;
         }
         bool uses_scene_contacts() const noexcept override { return false; }
-        bool set_contacts(std::span<const Contact>, std::vector<std::uint64_t>) override { return true; }
+        bool set_contacts(std::span<const Contact>, const ContactGroupFilter&) override { return true; }
         ContactSummary contact_summary() const noexcept override { return {}; }
         bool step(double) override { return true; }
 
@@ -1552,6 +1552,56 @@ TEST_CASE("FEM contact policy excludes adjacent articulation units") {
     CHECK(telemetry.initialized);
     CHECK(telemetry.contact_count == 0U);
     fixture.scene.destroy();
+}
+
+TEST_CASE("FEM rechecks loaded support after a narrow-phase miss") {
+    using namespace termin;
+
+    register_test_component_types();
+    enum class Change { Disable, Remove, LayerMask, Scope };
+    for (const auto change : {Change::Disable, Change::Remove, Change::LayerMask, Change::Scope}) {
+        MaximalContactScene fixture = make_maximal_contact_scene(0.499999, {0.0, 0.0, -9.81}, 0.002);
+        fixture.body_collider->set_collider_type("Sphere");
+        Entity terrain = fixture.terrain_collider->entity();
+        Entity other_root = fixture.scene.create_entity("Other world");
+        auto* other_world = new FEMPhysicsWorldComponent();
+        other_world->scope = static_cast<int>(FEMPhysicsWorldScope::Subtree);
+        other_root.add_component(other_world);
+        fixture.world->start();
+        fixture.world->fixed_update(0.002F);
+        REQUIRE(fixture.world->telemetry().normal_impulse_sum > 0.0);
+
+        // Separate the surfaces by less than the persistence distance. The
+        // next step has no fresh patch and must use the loaded material point.
+        terrain.transform().set_local_position({0.0, 0.0, -0.50002});
+        auto* collision_world = collision::CollisionWorld::from_scene(fixture.scene.handle());
+        REQUIRE(collision_world != nullptr);
+        collision_world->update_all();
+        REQUIRE(collision_world->detect_contacts().empty());
+        fixture.world->fixed_update(0.002F);
+        REQUIRE(fixture.world->telemetry().warm_started_contact_count == 1U);
+        REQUIRE(fixture.world->telemetry().normal_impulse_sum > 0.0);
+
+        switch (change) {
+        case Change::Disable:
+            fixture.terrain_collider->set_enabled(false);
+            break;
+        case Change::Remove:
+            terrain.remove_component(fixture.terrain_collider);
+            break;
+        case Change::LayerMask:
+            fixture.world->collision_layer_mask = 0;
+            break;
+        case Change::Scope:
+            terrain.set_parent(other_root);
+            break;
+        }
+        fixture.world->fixed_update(0.002F);
+        CHECK(fixture.world->telemetry().successful_steps == 3U);
+        CHECK(fixture.world->telemetry().contact_count == 0U);
+        CHECK(fixture.world->telemetry().cached_contact_count == 0U);
+        fixture.scene.destroy();
+    }
 }
 
 TEST_CASE("FEM contact mapping follows collider disable and removal lifecycle") {

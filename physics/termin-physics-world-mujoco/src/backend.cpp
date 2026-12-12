@@ -195,7 +195,7 @@ namespace termin::physics_world_mujoco {
                                       std::optional<double> limit) noexcept override;
 
             bool uses_scene_contacts() const noexcept override { return false; }
-            bool set_contacts(std::span<const Contact>, std::vector<std::uint64_t>) override {
+            bool set_contacts(std::span<const Contact>, const ContactGroupFilter&) override {
                 return error("MuJoCo computes its own contacts");
             }
             ContactSummary contact_summary() const noexcept override { return contacts_; }
@@ -303,6 +303,10 @@ namespace termin::physics_world_mujoco {
                 mjsEquality* pin = mjs_addEquality(&spec, nullptr);
                 pin->type = mjEQ_CONNECT;
                 pin->objtype = mjOBJ_SITE;
+                // Before MuJoCo 3.7, connect omits Jdot*v. Correct the resulting
+                // drift on fast swings with a critically damped 10 ms response.
+                pin->solref[0] = 0.01;
+                pin->solref[1] = 1.0;
                 mjs_setString(pin->name1, a.c_str());
                 mjs_setString(pin->name2, b.c_str());
             }
