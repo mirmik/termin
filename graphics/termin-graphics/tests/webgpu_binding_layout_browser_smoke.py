@@ -62,6 +62,8 @@ def main() -> int:
                 [
                     browser_path,
                     "--no-first-run",
+                    # Screenshot probes and pointer coordinates share one pixel grid.
+                    "--force-device-scale-factor=1",
                     "--disable-default-apps",
                     "--enable-unsafe-webgpu",
                     "--use-webgpu-adapter=swiftshader",

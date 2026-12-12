@@ -1420,6 +1420,9 @@ def main() -> int:
                     "--disable-backgrounding-occluded-windows",
                     "--disable-renderer-backgrounding",
                     "--no-first-run",
+                    # Screenshot probes and pointer coordinates share one pixel grid.
+                    "--force-device-scale-factor=1",
+                    "--window-size=1280,900",
                     "--disable-default-apps",
                     "--enable-unsafe-webgpu",
                     "--enable-unsafe-swiftshader",
