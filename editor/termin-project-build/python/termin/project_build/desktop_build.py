@@ -285,10 +285,14 @@ class _DesktopModuleClosurePreparation:
             selected_modules=self._selected_modules,
         )
         self._result = module_result
-        module_owners = frozenset(module.name for module in module_result.modules)
+        # load_module() expects its dependencies to be live. Reuse the
+        # dependency-first order resolved for the package, including indirect
+        # dependencies, without loading unrelated modules from the project.
+        closure = tuple(module.name for module in module_result.modules)
+        module_owners = frozenset(closure)
         preparer = _DesktopRuntimeTypePreparer(
             project_root=self._context.project_root,
-            selected_modules=self._selected_modules,
+            selected_modules=closure,
             world_controller=self._context.world_controller,
         )
         diagnostics: list[DiagnosticLike] = [*module_result.diagnostics]

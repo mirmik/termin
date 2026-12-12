@@ -509,6 +509,39 @@ def test_build_desktop_project_accepts_selected_python_component_factory(tmp_pat
 
 
 @full_runtime_package_exporter
+def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_path: Path) -> None:
+    project = _write_python_component_project(tmp_path)
+    descriptor = project / "gameplay.pymodule"
+    data = json.loads(descriptor.read_text(encoding="utf-8"))
+    data["dependencies"] = ["signals"]
+    _write_json(descriptor, data)
+    _write_json(project / "signals.pymodule", {
+        "name": "signals", "root": ".", "packages": ["coast_signals"],
+    })
+    (project / "coast_signals.py").write_text("LIGHT = 5\n", encoding="utf-8")
+    _write_json(project / "unused.pymodule", {
+        "name": "unused", "root": ".", "packages": ["unused_coast"],
+    })
+    (project / "unused_coast.py").write_text(
+        "raise RuntimeError('unselected module was imported')\n", encoding="utf-8",
+    )
+
+    result = build_desktop_project(
+        project_root=project,
+        entry_scene="Main.scene",
+        output_dir=project / "dist" / "linux-dev",
+        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        sdk_root=_write_fake_desktop_sdk(tmp_path),
+        target_os="linux",
+        target_arch="x86_64",
+        modules=("gameplay",),
+    )
+
+    assert result.module_result.roots == ("gameplay",)
+    assert [module.name for module in result.module_result.modules] == ["signals", "gameplay"]
+
+
+@full_runtime_package_exporter
 def test_build_desktop_project_rejects_unselected_python_component_factory(
     tmp_path: Path,
 ) -> None:
