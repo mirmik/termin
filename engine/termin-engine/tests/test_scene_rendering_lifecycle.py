@@ -139,6 +139,39 @@ def test_missing_components_survive_scene_save_reopen_and_upgrade(tmp_path):
         manager.close_all_scenes()
 
 
+def test_scene_archive_keeps_signed_integers_in_metadata_and_component_data(tmp_path):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    values = [-(2**63), 2**53 + 1, 2**63 - 1, 0, 0.125, True]
+    data = {"samples": values}
+    component = {"type": "MissingRecorder", "source_id": "recorder", "data": data}
+    entity = {"name": "Tower", "uuid": "tower", "components": [component]}
+
+    def check(samples):
+        assert samples == values
+        assert [type(x) for x in samples] == [int, int, int, int, float, bool]
+
+    def check_scene(archive):
+        check(archive["metadata"]["samples"])
+        check(archive["entities"][0]["components"][0]["data"]["samples"])
+
+    manager = SceneManager()
+    key = SceneKey("recorder", SceneRole.AUTHORING)
+    path = tmp_path / "recorder.scene"
+    try:
+        scene = manager.create_scene(key)
+        assert scene.load_from_data({"entities": [entity], "metadata": data}) == 1
+        check(scene.get_metadata()["samples"])
+        check(scene.get_metadata_value("samples"))
+        check_scene(scene.serialize())
+        assert manager.save_scene(key, str(path))
+        check_scene(json.loads(path.read_text(encoding="utf-8"))["scene"])
+        manager.close_scene(key)
+        check_scene(manager.load_scene(key, str(path)).serialize())
+    finally:
+        manager.close_all_scenes()
+
+
 def test_file_load_defers_editor_start_until_authoring_activation(tmp_path):
     from termin.engine import SceneKey, SceneManager, SceneRole
     from termin.scene import PythonComponent, SceneMode, publish_python_component

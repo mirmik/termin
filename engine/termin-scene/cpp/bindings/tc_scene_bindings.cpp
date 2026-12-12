@@ -35,6 +35,9 @@ namespace termin {
         case nos::trent_type::boolean:
             return nb::bool_(t.as_bool());
         case nos::trent_type::numer:
+            if (t.is_integer()) {
+                return nb::int_(t.as_integer());
+            }
             return nb::float_(static_cast<double>(t.as_numer()));
         case nos::trent_type::string:
             return nb::str(t.as_string().c_str());
