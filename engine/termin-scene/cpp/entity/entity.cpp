@@ -824,7 +824,7 @@ namespace termin {
                 return false;
             }
 
-            if (tc->kind != TC_CXX_COMPONENT && tc->kind != TC_PYTHON_COMPONENT) {
+            if (tc->kind != TC_CXX_COMPONENT && tc->kind != TC_PYTHON_COMPONENT && tc->kind != TC_CSHARP_COMPONENT) {
                 fprintf(stderr,
                         "[validate_components] Entity '%s' component %zu has invalid kind: %d\n",
                         name(),

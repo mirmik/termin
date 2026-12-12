@@ -166,6 +166,7 @@ finally
     TerminCore.Shutdown();
 }
 
+ManagedComponentTests.Run();
 Console.WriteLine("\nAll tests passed!");
 
 sealed class ManagedRenderSurfaceProbe : IDisposable

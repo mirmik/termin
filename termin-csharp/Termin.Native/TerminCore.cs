@@ -299,6 +299,9 @@ public static class TerminCore
     [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_component_at")]
     public static extern IntPtr EntityPoolComponentAt(IntPtr pool, TcEntityId id, nuint index);
 
+    [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_component_index")]
+    internal static extern nuint EntityPoolComponentIndex(IntPtr pool, TcEntityId id, IntPtr component);
+
     [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_remove_component")]
     public static extern void EntityPoolRemoveComponent(IntPtr pool, TcEntityId id, IntPtr component);
 
@@ -1234,12 +1237,23 @@ public static class TerminCore
     [return: MarshalAs(UnmanagedType.I1)]
     public static extern bool RuntimeTypeRegistryCommitDescriptor(IntPtr descriptor);
 
+    /// <summary>
+    /// tc_runtime_owned_factory. The native descriptor consumes and zeroes
+    /// this structure on success and failure alike.
+    /// </summary>
+    [StructLayout(LayoutKind.Sequential)]
+    public struct RuntimeOwnedFactory
+    {
+        public IntPtr Create;
+        public IntPtr Context;
+        public IntPtr DestroyContext;
+    }
+
     [DllImport(SCENE_DLL, EntryPoint = "tc_component_type_descriptor_add_facet")]
     [return: MarshalAs(UnmanagedType.I1)]
     public static extern bool ComponentTypeDescriptorAddFacet(
         IntPtr descriptor,
-        IntPtr factory,
-        IntPtr factoryUserdata,
+        ref RuntimeOwnedFactory factory,
         int kind,
         [MarshalAs(UnmanagedType.I1)] bool isAbstract,
         string? displayName,

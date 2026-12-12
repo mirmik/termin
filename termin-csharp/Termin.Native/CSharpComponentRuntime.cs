@@ -6,37 +6,44 @@ using System.Runtime.InteropServices;
 namespace Termin.Native;
 
 /// <summary>
-/// Static runtime that dispatches native component lifecycle callbacks
-/// to CSharpComponent instances.  Call Initialize() once at startup,
-/// then RegisterType&lt;T&gt;() for each component type.
+/// Registers component types in the current native runtime. Register each type
+/// after InitFull and before loading scenes that use it, on the scene thread.
 /// </summary>
 public static class CSharpComponentRuntime
 {
-    // GCHandle IntPtr -> CSharpComponent instance
-    private static readonly Dictionary<IntPtr, CSharpComponent> _instances = new();
+    // One root per registration, owned by tc_runtime_owned_factory. Each
+    // instance also holds its registration for as long as it needs the fields.
+    private sealed class Registration
+    {
+        internal readonly string Name;
+        internal readonly Func<CSharpComponent> Create;
+        internal readonly Dictionary<string, PropertyInfo> Fields = new();
 
-    // Type name -> factory
-    private static readonly Dictionary<string, Func<CSharpComponent>> _factories = new();
+        internal Registration(string name, Func<CSharpComponent> create)
+        {
+            Name = name;
+            Create = create;
+        }
+    }
 
-    // Native factory userdata must remain valid for the lifetime of a
-    // committed runtime type descriptor.
-    private static readonly Dictionary<string, IntPtr> _factoryUserdata = new();
+    private sealed class Instance
+    {
+        internal readonly Registration Type;
+        internal readonly CSharpComponent Component;
 
-    // Type name -> inspectable PropertyInfo[]
-    private static readonly Dictionary<string, PropertyInfo[]> _inspectProperties = new();
+        internal Instance(Registration type)
+        {
+            Type = type;
+            Component = type.Create();
+        }
+    }
 
-    private static bool _initialized;
-
-    // Prevent delegates from being collected by GC
+    // Only the bridge functions live across runtime shutdown. No type or
+    // component instance is rooted here.
     private static readonly List<Delegate> _pinnedDelegates = new();
-
-    // Shared factory callback (one for all types)
-    private static FactoryDelegate? _factoryDelegate;
+    private static bool _initialized;
     private static IntPtr _factoryPtr;
-
-    // ====================================================================
-    // Delegate types matching C callback signatures
-    // ====================================================================
+    private static IntPtr _destroyFactoryPtr;
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void VoidCb(IntPtr csSelf);
@@ -48,304 +55,158 @@ public static class CSharpComponentRuntime
     private delegate void ContextCb(IntPtr csSelf, IntPtr context);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate IntPtr FactoryDelegate(IntPtr userdata);
+    [return: MarshalAs(UnmanagedType.I1)]
+    private delegate bool FactoryDelegate(IntPtr context, IntPtr request, out IntPtr component);
 
-    // Inspect callbacks
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate TcValue InspectGetCb(IntPtr obj, IntPtr typeName, IntPtr path);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate void InspectSetCb(IntPtr obj, IntPtr typeName, IntPtr path, TcValue value, TcSceneHandle scene);
+    private delegate void InspectSetCb(IntPtr obj, IntPtr typeName, IntPtr path, TcValue value, IntPtr context);
 
-    // ====================================================================
-    // Public API
-    // ====================================================================
-
-    /// <summary>
-    /// Initialize the C# component runtime. Must be called once before
-    /// any C# components are created (typically at app startup).
-    /// </summary>
+    /// <summary>Install the process-wide callbacks used by native C# components.</summary>
     public static void Initialize()
     {
         if (_initialized) return;
-        _initialized = true;
-
-        // Lifecycle callbacks
         var callbacks = new TerminCore.CSharpCallbacks
         {
-            Start              = Pin<VoidCb>(OnStart),
-            Update             = Pin<FloatCb>(OnUpdate),
-            FixedUpdate        = Pin<FloatCb>(OnFixedUpdate),
-            LateUpdate         = Pin<FloatCb>(OnLateUpdate),
-            OnDestroy          = Pin<VoidCb>(OnDestroyCallback),
-            OnAddedToEntity    = Pin<VoidCb>(OnAddedToEntity),
-            OnRemovedFromEntity = Pin<VoidCb>(OnRemovedFromEntity),
-            OnAdded            = Pin<VoidCb>(OnAddedCallback),
-            OnRemoved          = Pin<VoidCb>(OnRemovedCallback),
-            OnSceneInactive    = Pin<VoidCb>(OnSceneInactive),
-            OnSceneActive      = Pin<VoidCb>(OnSceneActive),
-            RefAdd             = Pin<VoidCb>(OnRefAdd),
-            RefRelease         = Pin<VoidCb>(OnRefRelease),
+            Start = Bind(c => c.DispatchStart()),
+            Update = BindFloat((c, dt) => c.DispatchUpdate(dt)),
+            FixedUpdate = BindFloat((c, dt) => c.DispatchFixedUpdate(dt)),
+            LateUpdate = BindFloat((c, dt) => c.DispatchLateUpdate(dt)),
+            OnDestroy = Bind(c => c.DispatchOnDestroy()),
+            OnAddedToEntity = Bind(c => c.DispatchOnAddedToEntity()),
+            OnRemovedFromEntity = Bind(c => c.DispatchOnRemovedFromEntity()),
+            OnAdded = Bind(c => c.DispatchOnAdded()),
+            OnRemoved = Bind(c => c.DispatchOnRemoved()),
+            OnSceneInactive = Bind(c => c.DispatchOnSceneInactive()),
+            OnSceneActive = Bind(c => c.DispatchOnSceneActive()),
+            RefRelease = Pin<VoidCb>(OnRefRelease),
         };
         TerminCore.ComponentSetCSharpCallbacks(ref callbacks);
 
         var renderCallbacks = new TerminCore.CSharpRenderLifecycleCallbacks
         {
-            OnRenderAttach = Pin<ContextCb>(OnRenderAttach),
-            PrepareRender = Pin<ContextCb>(OnPrepareRender),
-            OnRenderDetach = Pin<ContextCb>(OnRenderDetach),
+            OnRenderAttach = BindContext((c, ctx) => c.DispatchRenderAttach(ctx)),
+            PrepareRender = BindContext((c, ctx) => c.DispatchPrepareRender(ctx)),
+            OnRenderDetach = BindContext((c, ctx) => c.DispatchRenderDetach(ctx)),
         };
         TerminCore.ComponentSetCSharpRenderLifecycleCallbacks(ref renderCallbacks);
-
-        // Inspect callbacks
-        var getPtr = Pin<InspectGetCb>(InspectGetHandler);
-        var setPtr = Pin<InspectSetCb>(InspectSetHandler);
-        TerminCore.InspectSetCSharpCallbacks(getPtr, setPtr);
-
-        // Factory
-        _factoryDelegate = CSharpFactory;
-        _pinnedDelegates.Add(_factoryDelegate);
-        _factoryPtr = Marshal.GetFunctionPointerForDelegate(_factoryDelegate);
+        TerminCore.InspectSetCSharpCallbacks(
+            Pin<InspectGetCb>(InspectGetHandler), Pin<InspectSetCb>(InspectSetHandler));
+        _factoryPtr = Pin<FactoryDelegate>(CSharpFactory);
+        _destroyFactoryPtr = Pin<VoidCb>(context => GCHandle.FromIntPtr(context).Free());
+        _initialized = true;
     }
 
-    /// <summary>
-    /// Register a C# component type so it can be created from the native
-    /// component registry (e.g. from the inspector "Add Component" menu).
-    /// </summary>
+    /// <summary>Register a native component factory and its inspectable properties together.</summary>
     public static void RegisterType<T>(string typeName) where T : CSharpComponent, new()
     {
+        if (string.IsNullOrEmpty(typeName))
+            throw new ArgumentException("A component type needs a name.", nameof(typeName));
         Initialize();
+        if (TerminCore.ComponentRegistryHas(typeName))
+            throw new InvalidOperationException($"Component type '{typeName}' is already registered.");
 
-        if (_factories.ContainsKey(typeName))
-            throw new InvalidOperationException($"C# component type '{typeName}' is already registered");
+        var registration = new Registration(typeName, () => new T());
+        var descriptor = TerminCore.RuntimeTypeDescriptorCreate(typeName, "termin-csharp", "Component");
+        if (descriptor == IntPtr.Zero)
+            throw new InvalidOperationException($"Could not create runtime descriptor for '{typeName}'.");
 
-        _factories[typeName] = () => new T();
-
-        IntPtr inspectDescriptor;
-        PropertyInfo[] inspectProperties;
+        IntPtr inspect = IntPtr.Zero;
+        var factory = new TerminCore.RuntimeOwnedFactory();
         try
         {
-            inspectDescriptor = BuildInspectDescriptor(
-                typeName, typeof(T), out inspectProperties);
-        }
-        catch
-        {
-            _factories.Remove(typeName);
-            throw;
-        }
+            inspect = TerminCore.CSharpInspectDescriptorCreate(typeName);
+            if (inspect == IntPtr.Zero)
+                throw new InvalidOperationException($"Could not create inspect descriptor for '{typeName}'.");
 
-        // Publish the complete native component type atomically. The C#
-        // inspect backend remains language-owned, while the runtime registry
-        // receives the component facet and hierarchy in this single commit.
-        var typeNamePtr = Marshal.StringToHGlobalAnsi(typeName);
-        var descriptor = TerminCore.RuntimeTypeDescriptorCreate(
-            typeName, "termin-csharp", "Component");
-        if (descriptor == IntPtr.Zero)
-        {
-            TerminCore.CSharpInspectDescriptorDestroy(inspectDescriptor);
-            Marshal.FreeHGlobal(typeNamePtr);
-            _factories.Remove(typeName);
-            throw new InvalidOperationException($"Could not create runtime descriptor for '{typeName}'");
-        }
-        if (!TerminCore.ComponentTypeDescriptorAddFacet(
-                descriptor,
-                _factoryPtr,
-                typeNamePtr,
-                (int)ComponentKind.CSharp,
-                false,
-                null,
-                null,
-                IntPtr.Zero,
-                0,
-                IntPtr.Zero,
-                0))
-        {
-            TerminCore.CSharpInspectDescriptorDestroy(inspectDescriptor);
-            TerminCore.RuntimeTypeDescriptorDestroy(descriptor);
-            Marshal.FreeHGlobal(typeNamePtr);
-            _factories.Remove(typeName);
-            throw new InvalidOperationException($"Could not stage component facet for '{typeName}'");
-        }
-        if (!TerminCore.CSharpInspectDescriptorAttach(inspectDescriptor, descriptor))
-        {
-            TerminCore.CSharpInspectDescriptorDestroy(inspectDescriptor);
-            TerminCore.RuntimeTypeDescriptorDestroy(descriptor);
-            Marshal.FreeHGlobal(typeNamePtr);
-            _factories.Remove(typeName);
-            throw new InvalidOperationException($"Could not stage inspect facet for '{typeName}'");
-        }
-        if (!TerminCore.RuntimeTypeRegistryCommitDescriptor(descriptor))
-        {
-            Marshal.FreeHGlobal(typeNamePtr);
-            _factories.Remove(typeName);
-            throw new InvalidOperationException($"Could not commit runtime descriptor for '{typeName}'");
-        }
-        _factoryUserdata[typeName] = typeNamePtr;
-        _inspectProperties[typeName] = inspectProperties;
-    }
-
-    // ====================================================================
-    // Factory — called from native tc_component_registry_create()
-    // ====================================================================
-
-    private static IntPtr CSharpFactory(IntPtr userdata)
-    {
-        var typeName = Marshal.PtrToStringAnsi(userdata);
-        if (typeName == null || !_factories.TryGetValue(typeName, out var factory))
-            return IntPtr.Zero;
-
-        var component = factory();
-        var gcHandle = GCHandle.Alloc(component);
-        var gcPtr = GCHandle.ToIntPtr(gcHandle);
-        component.GcHandle = gcHandle;
-
-        var nativePtr = TerminCore.ComponentNewCSharp(gcPtr, typeName);
-        component.NativePtr = nativePtr;
-        if (nativePtr == IntPtr.Zero ||
-            (component is CSharpRenderLifecycleComponent &&
-            !TerminCore.ComponentInstallCSharpRenderLifecycle(nativePtr))
-        )
-        {
-            if (nativePtr != IntPtr.Zero)
-                TerminCore.ComponentFreeCSharp(nativePtr);
-            gcHandle.Free();
-            component.NativePtr = IntPtr.Zero;
-            component.GcHandle = default;
-            throw new InvalidOperationException(
-                $"Could not create native component state for '{typeName}'");
-        }
-
-        _instances[gcPtr] = component;
-        return nativePtr;
-    }
-
-    // ====================================================================
-    // Inspect field registration (via reflection)
-    // ====================================================================
-
-    private static IntPtr BuildInspectDescriptor(
-        string typeName,
-        Type type,
-        out PropertyInfo[] inspectProperties)
-    {
-        var descriptor = TerminCore.CSharpInspectDescriptorCreate(typeName);
-        if (descriptor == IntPtr.Zero)
-            throw new InvalidOperationException($"Could not create C# inspect descriptor for '{typeName}'");
-
-        var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
-        var inspectList = new List<PropertyInfo>();
-
-        foreach (var prop in props)
-        {
-            var attr = prop.GetCustomAttribute<InspectFieldAttribute>();
-            if (attr == null) continue;
-
-            inspectList.Add(prop);
-
-            if (!TerminCore.CSharpInspectDescriptorAddField(
-                    descriptor,
-                    attr.Path,
-                    attr.Label ?? attr.Path,
-                    attr.Kind,
-                    attr.Min,
-                    attr.Max,
-                    attr.Step))
+            foreach (var prop in typeof(T).GetProperties(BindingFlags.Public | BindingFlags.Instance))
             {
-                TerminCore.CSharpInspectDescriptorDestroy(descriptor);
-                throw new InvalidOperationException(
-                    $"Could not stage inspect field '{typeName}.{attr.Path}'");
+                var field = prop.GetCustomAttribute<InspectFieldAttribute>();
+                if (field == null) continue;
+                if (!TerminCore.CSharpInspectDescriptorAddField(inspect, field.Path, field.Label ?? field.Path,
+                        field.Kind, field.Min, field.Max, field.Step))
+                    throw new InvalidOperationException($"Could not stage inspect field '{typeName}.{field.Path}'.");
+                registration.Fields.Add(field.Path, prop);
             }
+
+            factory.Create = _factoryPtr;
+            factory.DestroyContext = _destroyFactoryPtr;
+            factory.Context = GCHandle.ToIntPtr(GCHandle.Alloc(registration));
+            if (!TerminCore.ComponentTypeDescriptorAddFacet(
+                    descriptor, ref factory, (int)ComponentKind.CSharp, false, null, null,
+                    IntPtr.Zero, 0, IntPtr.Zero, 0))
+                throw new InvalidOperationException($"Could not stage component facet for '{typeName}'.");
+
+            // Both native calls consume their payload even on rejection.
+            bool attached = TerminCore.CSharpInspectDescriptorAttach(inspect, descriptor);
+            inspect = IntPtr.Zero;
+            if (!attached)
+                throw new InvalidOperationException($"Could not stage inspect facet for '{typeName}'.");
+            bool committed = TerminCore.RuntimeTypeRegistryCommitDescriptor(descriptor);
+            descriptor = IntPtr.Zero;
+            if (!committed)
+                throw new InvalidOperationException($"Could not commit runtime descriptor for '{typeName}'.");
         }
-
-        inspectProperties = inspectList.ToArray();
-        return descriptor;
-    }
-
-    // ====================================================================
-    // Lifecycle callbacks (called from native via function pointers)
-    // ====================================================================
-
-    private static void OnStart(IntPtr s)              => Get(s)?.DispatchStart();
-    private static void OnUpdate(IntPtr s, float dt)   => Get(s)?.DispatchUpdate(dt);
-    private static void OnFixedUpdate(IntPtr s, float dt) => Get(s)?.DispatchFixedUpdate(dt);
-    private static void OnLateUpdate(IntPtr s, float dt) => Get(s)?.DispatchLateUpdate(dt);
-    private static void OnPrepareRender(IntPtr s, IntPtr context) =>
-        Get(s)?.DispatchPrepareRender(context);
-    private static void OnRenderAttach(IntPtr s, IntPtr context) =>
-        Get(s)?.DispatchRenderAttach(context);
-    private static void OnRenderDetach(IntPtr s, IntPtr context) =>
-        Get(s)?.DispatchRenderDetach(context);
-    private static void OnDestroyCallback(IntPtr s)    => Get(s)?.DispatchOnDestroy();
-    private static void OnAddedToEntity(IntPtr s)      => Get(s)?.DispatchOnAddedToEntity();
-    private static void OnRemovedFromEntity(IntPtr s)  => Get(s)?.DispatchOnRemovedFromEntity();
-    private static void OnAddedCallback(IntPtr s)      => Get(s)?.DispatchOnAdded();
-    private static void OnRemovedCallback(IntPtr s)    => Get(s)?.DispatchOnRemoved();
-    private static void OnSceneInactive(IntPtr s)      => Get(s)?.DispatchOnSceneInactive();
-    private static void OnSceneActive(IntPtr s)        => Get(s)?.DispatchOnSceneActive();
-
-    // Ref counting
-    private static void OnRefAdd(IntPtr csSelf)
-    {
-        // GCHandle already prevents collection — nothing extra needed
-    }
-
-    private static void OnRefRelease(IntPtr csSelf)
-    {
-        if (_instances.TryGetValue(csSelf, out var comp))
+        finally
         {
-            _instances.Remove(csSelf);
-            if (comp.GcHandle.IsAllocated)
-                comp.GcHandle.Free();
+            if (factory.Context != IntPtr.Zero) GCHandle.FromIntPtr(factory.Context).Free();
+            if (inspect != IntPtr.Zero) TerminCore.CSharpInspectDescriptorDestroy(inspect);
+            if (descriptor != IntPtr.Zero) TerminCore.RuntimeTypeDescriptorDestroy(descriptor);
         }
     }
 
-    // ====================================================================
-    // Inspect getter / setter callbacks
-    // ====================================================================
-
-    private static TcValue InspectGetHandler(IntPtr obj, IntPtr typeNamePtr, IntPtr pathPtr)
+    private static bool CSharpFactory(IntPtr context, IntPtr request, out IntPtr result)
     {
-        var comp = Get(obj);
-        if (comp == null) return TerminCore.ValueNil();
-
-        var typeName = Marshal.PtrToStringAnsi(typeNamePtr);
-        var path = Marshal.PtrToStringAnsi(pathPtr);
-        if (typeName == null || path == null) return TerminCore.ValueNil();
-
-        var prop = FindProperty(typeName, path);
-        if (prop == null) return TerminCore.ValueNil();
-
-        var value = prop.GetValue(comp);
-        return ToTcValue(value);
+        result = IntPtr.Zero;
+        GCHandle handle = default;
+        IntPtr native = IntPtr.Zero;
+        try
+        {
+            var type = (Registration)GCHandle.FromIntPtr(context).Target!;
+            var instance = new Instance(type);
+            handle = GCHandle.Alloc(instance);
+            native = TerminCore.ComponentNewCSharp(GCHandle.ToIntPtr(handle), type.Name);
+            if (native == IntPtr.Zero || (instance.Component is CSharpRenderLifecycleComponent &&
+                    !TerminCore.ComponentInstallCSharpRenderLifecycle(native)))
+                throw new InvalidOperationException($"Could not create native state for '{type.Name}'.");
+            instance.Component.NativePtr = native;
+            result = native;
+            return true;
+        }
+        catch (Exception error)
+        {
+            if (native != IntPtr.Zero) TerminCore.ComponentFreeCSharp(native);
+            if (handle.IsAllocated) handle.Free();
+            Console.Error.WriteLine($"[Termin.Native] Component factory failed: {error}");
+            return false;
+        }
     }
 
-    private static void InspectSetHandler(IntPtr obj, IntPtr typeNamePtr, IntPtr pathPtr,
-                                           TcValue value, TcSceneHandle scene)
+    private static Instance Get(IntPtr handle) => (Instance)GCHandle.FromIntPtr(handle).Target!;
+
+    private static void OnRefRelease(IntPtr handle)
     {
-        var comp = Get(obj);
-        if (comp == null) return;
-
-        var typeName = Marshal.PtrToStringAnsi(typeNamePtr);
-        var path = Marshal.PtrToStringAnsi(pathPtr);
-        if (typeName == null || path == null) return;
-
-        var prop = FindProperty(typeName, path);
-        if (prop == null || !prop.CanWrite) return;
-
-        var converted = FromTcValue(value, prop.PropertyType);
-        if (converted != null)
-            prop.SetValue(comp, converted);
+        Get(handle).Component.NativePtr = IntPtr.Zero;
+        GCHandle.FromIntPtr(handle).Free();
     }
 
-    // ====================================================================
-    // Helpers
-    // ====================================================================
+    // A managed exception must never unwind through the native scene loop.
+    // Bind once, without allocating a closure on every update.
+    private static IntPtr Bind(Action<CSharpComponent> invoke) =>
+        Pin<VoidCb>(handle => Dispatch(handle, invoke, (component, call) => call(component)));
 
-    private static CSharpComponent? Get(IntPtr csSelf)
+    private static IntPtr BindFloat(Action<CSharpComponent, float> invoke) =>
+        Pin<FloatCb>((handle, dt) => Dispatch(handle, dt, invoke));
+
+    private static IntPtr BindContext(Action<CSharpComponent, IntPtr> invoke) =>
+        Pin<ContextCb>((handle, context) => Dispatch(handle, context, invoke));
+
+    private static void Dispatch<T>(IntPtr handle, T argument, Action<CSharpComponent, T> invoke)
     {
-        if (csSelf == IntPtr.Zero) return null;
-        _instances.TryGetValue(csSelf, out var comp);
-        return comp;
+        try { invoke(Get(handle).Component, argument); }
+        catch (Exception error) { Console.Error.WriteLine($"[Termin.Native] Component callback failed: {error}"); }
     }
 
     private static IntPtr Pin<T>(T callback) where T : Delegate
@@ -354,18 +215,30 @@ public static class CSharpComponentRuntime
         return Marshal.GetFunctionPointerForDelegate(callback);
     }
 
-    private static PropertyInfo? FindProperty(string typeName, string path)
+    private static TcValue InspectGetHandler(IntPtr obj, IntPtr typeName, IntPtr path)
     {
-        if (!_inspectProperties.TryGetValue(typeName, out var props))
-            return null;
-
-        foreach (var p in props)
+        try
         {
-            var attr = p.GetCustomAttribute<InspectFieldAttribute>();
-            if (attr?.Path == path)
-                return p;
+            var instance = Get(obj);
+            if (instance.Type.Fields.TryGetValue(Marshal.PtrToStringAnsi(path)!, out var property))
+                return ToTcValue(property.GetValue(instance.Component));
         }
-        return null;
+        catch (Exception error) { Console.Error.WriteLine($"[Termin.Native] Inspect getter failed: {error}"); }
+        return TerminCore.ValueNil();
+    }
+
+    private static void InspectSetHandler(IntPtr obj, IntPtr typeName, IntPtr path, TcValue value, IntPtr context)
+    {
+        try
+        {
+            var instance = Get(obj);
+            if (!instance.Type.Fields.TryGetValue(Marshal.PtrToStringAnsi(path)!, out var property) ||
+                !property.CanWrite) return;
+            var converted = FromTcValue(value, property.PropertyType);
+            if (converted != null)
+                property.SetValue(instance.Component, converted);
+        }
+        catch (Exception error) { Console.Error.WriteLine($"[Termin.Native] Inspect setter failed: {error}"); }
     }
 
     private static TcValue ToTcValue(object? value)

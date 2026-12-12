@@ -31,7 +31,8 @@ typedef void (*tc_cs_on_removed_fn)(void* cs_self);
 typedef void (*tc_cs_on_scene_inactive_fn)(void* cs_self);
 typedef void (*tc_cs_on_scene_active_fn)(void* cs_self);
 
-// Reference counting: prevent GC from collecting the C# object
+// One GC root for the whole native lifetime. ref_add runs at first retain,
+// ref_release at last release or drop of an unattached factory result.
 typedef void (*tc_cs_ref_add_fn)(void* cs_self);
 typedef void (*tc_cs_ref_release_fn)(void* cs_self);
 
@@ -74,8 +75,8 @@ TC_API bool tc_component_install_csharp_render_lifecycle(tc_component* component
 // The caller must ensure cs_self stays alive for the component's lifetime.
 TC_API tc_component* tc_component_new_csharp(void* cs_self, const char* type_name);
 
-// Free a C# component.
-// Does NOT release the GCHandle — caller is responsible for C# object lifetime.
+// Free unattached native storage, e.g. if the managed factory failed.
+// Does NOT release the GCHandle. Attached components use the ref vtable.
 TC_API void tc_component_free_csharp(tc_component* c);
 
 #ifdef __cplusplus

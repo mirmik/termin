@@ -2,6 +2,7 @@
 // Analogous to tc_component_python.cpp
 #include <stdlib.h>
 #include <string.h>
+#include <tcbase/tc_log.h>
 #include <termin_csharp/tc_component_csharp.h>
 
 // Global C# callbacks (set once at initialization)
@@ -95,20 +96,39 @@ static void cs_vtable_on_scene_active(tc_component* c) {
 // C# ref_vtable — prevent GC collection
 // ============================================================================
 
+// The scene takes temporary references while running lifecycle hooks. Keep
+// the GC root and the native component until the final reference is gone.
+struct CSharpComponentState {
+    tc_component component;
+    size_t refs;
+};
+
 static void cs_ref_retain(tc_component* c) {
-    if (g_cs_callbacks.ref_add && c->body)
+    auto* state = reinterpret_cast<CSharpComponentState*>(c);
+    if (++state->refs == 1 && g_cs_callbacks.ref_add && c->body)
         g_cs_callbacks.ref_add(c->body);
 }
 
-static void cs_ref_release(tc_component* c) {
+static void cs_ref_drop(tc_component* c) {
     if (g_cs_callbacks.ref_release && c->body)
         g_cs_callbacks.ref_release(c->body);
+    tc_component_free_csharp(c);
+}
+
+static void cs_ref_release(tc_component* c) {
+    auto* state = reinterpret_cast<CSharpComponentState*>(c);
+    if (state->refs == 0) {
+        tc_log(TC_LOG_ERROR, "[CSharpComponent] release without retain");
+        return;
+    }
+    if (--state->refs == 0)
+        cs_ref_drop(c);
 }
 
 static const tc_component_ref_vtable g_cs_ref_vtable = {
     cs_ref_retain,
     cs_ref_release,
-    NULL, // drop: C# GC owns the object
+    cs_ref_drop,
 };
 
 // ============================================================================
@@ -154,10 +174,11 @@ bool tc_component_install_csharp_render_lifecycle(tc_component* component) {
 }
 
 tc_component* tc_component_new_csharp(void* cs_self, const char* type_name) {
-    tc_component* c = (tc_component*)calloc(1, sizeof(tc_component));
-    if (!c)
+    auto* state = (CSharpComponentState*)calloc(1, sizeof(CSharpComponentState));
+    if (!state)
         return NULL;
 
+    tc_component* c = &state->component;
     tc_component_init(c, &g_csharp_vtable);
     c->ref_vtable = &g_cs_ref_vtable;
 
@@ -178,6 +199,6 @@ void tc_component_free_csharp(tc_component* c) {
     if (c) {
         tc_component_clear_capabilities(c);
         tc_component_unlink_from_registry(c);
-        free(c);
+        free(reinterpret_cast<CSharpComponentState*>(c));
     }
 }

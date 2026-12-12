@@ -281,27 +281,23 @@ public readonly struct Entity
 
     /// <summary>
     /// Add a component by type name. Creates the component from registry.
-    /// Returns a ComponentRef to the created component.
+    /// Returns an empty reference if creation failed or an attachment hook
+    /// removed the component before this call returned.
     /// </summary>
     public ComponentRef AddComponentByName(string typeName)
     {
-        if (_pool == null) return default;
-
-        // Check if type is registered
-        if (!TerminCore.ComponentRegistryHas(typeName))
-        {
+        if (!IsValid || !TerminCore.ComponentRegistryHas(typeName))
             return default;
-        }
 
-        // Create component from registry
         var componentPtr = TerminCore.ComponentRegistryCreate(typeName);
         if (componentPtr == IntPtr.Zero)
-        {
             return default;
-        }
 
-        // Add to entity
         TerminCore.EntityPoolAddComponent(_pool.Handle, _id, componentPtr);
+        // Compare pointer identities in the entity's list. The component
+        // itself may already have been freed by OnAddedToEntity/OnAdded.
+        if (TerminCore.EntityPoolComponentIndex(_pool.Handle, _id, componentPtr) == unchecked((nuint)(-1)))
+            return default;
         return new ComponentRef(componentPtr);
     }
 

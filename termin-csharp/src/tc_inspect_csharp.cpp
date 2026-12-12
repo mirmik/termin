@@ -36,7 +36,6 @@ static void destroy_cs_facet(void* payload) {
 // Global C# inspect callbacks
 static tc_cs_inspect_get_fn g_cs_inspect_get = nullptr;
 static tc_cs_inspect_set_fn g_cs_inspect_set = nullptr;
-static bool g_cs_vtable_initialized = false;
 
 // ============================================================================
 // tc_inspect_lang_vtable implementation for C#
@@ -138,9 +137,9 @@ static void cs_action(void* obj, const char* type_name, const char* path, void* 
 // ============================================================================
 
 void tc_inspect_csharp_init(void) {
-    if (g_cs_vtable_initialized)
+    // tc_inspect_cleanup clears language vtables at runtime shutdown.
+    if (tc_inspect_get_lang_vtable(TC_INSPECT_LANG_CSHARP))
         return;
-    g_cs_vtable_initialized = true;
 
     static tc_inspect_lang_vtable cs_vtable = {
         cs_has_type,
@@ -151,7 +150,8 @@ void tc_inspect_csharp_init(void) {
         cs_get,
         cs_set,
         cs_action,
-        nullptr // ctx
+        nullptr, // type metadata
+        nullptr  // ctx
     };
 
     tc_inspect_set_lang_vtable(TC_INSPECT_LANG_CSHARP, &cs_vtable);

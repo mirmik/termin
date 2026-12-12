@@ -1,5 +1,4 @@
 using System;
-using System.Runtime.InteropServices;
 
 namespace Termin.Native;
 
@@ -15,12 +14,6 @@ public abstract class CSharpComponent
     /// Pointer to the native tc_component allocated by tc_component_new_csharp.
     /// </summary>
     internal IntPtr NativePtr;
-
-    /// <summary>
-    /// GCHandle preventing this object from being garbage-collected
-    /// while native code holds a reference.
-    /// </summary>
-    internal GCHandle GcHandle;
 
     // ====================================================================
     // Lifecycle — override in subclasses

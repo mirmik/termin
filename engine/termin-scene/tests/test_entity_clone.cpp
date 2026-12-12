@@ -103,6 +103,19 @@ int main() {
     TEST_ASSERT(migration_scene.get_entity(standalone_uuid) == migrated,
                 "destination UUID map should resolve the migrated entity");
 
+    {
+        tc_component_vtable callbacks{};
+        tc_component managed;
+        tc_component_init(&managed, &callbacks);
+        managed.kind = TC_CSHARP_COMPONENT;
+        managed.native_language = TC_LANGUAGE_CSHARP;
+        managed.body = &managed;
+        tc_component_set_declared_type_name(&managed, "ManagedProbe");
+        TEST_ASSERT(migrated.add_component_ptr_checked(&managed), "C# component should attach");
+        TEST_ASSERT(migrated.validate_components(), "validation should accept an attached C# component");
+        migrated.remove_component_ptr(&managed);
+    }
+
     termin::Entity collision_source = termin::Entity::create_with_uuid(
         termin::Entity::standalone_pool(), "CollisionSource", "entity-migration-collision-uuid");
     termin::Entity collision_destination = termin::Entity::create_with_uuid(
