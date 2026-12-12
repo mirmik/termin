@@ -60,8 +60,9 @@ task run -- /work/Port/Port.terminproj
 `stdlib`, обрабатывает [старые имена слоёв](classification.md),
 подключает модули и может исполнить `InitScript.py`. Если нужно только
 узнать, какой файл выберет плеер, достаточно `termin play --dry-run`.
-Для получения изображения с игровой камеры служит
-[команда `termin preview`](termin-cli.md).
+У [`termin preview`](termin-cli.md) есть [своя камера](https://mirmik.github.io/termin/render/editor-camera/).
+Для снимка глазами игровой камеры можно выбрать игровой экран
+и [снять его в редакторе](editor-input.md).
 
 ## Создание в текущем каталоге
 

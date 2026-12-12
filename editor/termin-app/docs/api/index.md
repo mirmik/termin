@@ -12,6 +12,7 @@
 В консоли работающего редактора есть имена `scene`, `scene_manager`,
 `selected_entity`, `scene_edit`, `undo_stack` и `native_viewport`.
 Их предоставляет [сеанс редактора](../editor-architecture.md).
+Часть [имён](../editor-python.md) обновляется перед каждым вызовом.
 В обычном процессе Python такого окружения нет.
 
 | Задача | К чему обратиться | Где описаны условия |
@@ -22,6 +23,7 @@
 | Проверить, какие команды доступны | `undo_stack.can_undo`, `undo_stack.can_redo` | [Правка во время игры](../cube.md) |
 | Получить камеру вида редактора | `native_viewport.camera` | [Рабочая плоскость](../editor-camera.md) |
 | Обработать жест инструментом компонента | `add_viewport_pointer_handler` у контекста расширения | [Инструмент компонента](../component-tools.md) |
+| Передать игре точку со снимка | `viewport_input` с `space: "screenshot"` | [Системы координат](../editor-input.md) |
 | Получить кадр или выполнить код из другого процесса | `capture_editor_screenshot`, `execute_python_script` | [MCP редактора](../editor-mcp.md) |
 
 После переключения на другую сцену сохранённая в переменной ссылка

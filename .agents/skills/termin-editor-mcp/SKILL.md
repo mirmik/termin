@@ -43,8 +43,17 @@ mechanism before deciding that native tools are unavailable.
 
 The server currently exposes:
 
-- `execute_python_script`: run Python inside the live editor namespace;
-- `capture_editor_screenshot`: capture the editor UI or viewport;
+- `get_editor_state` reports the project, active scene, mode and `play_ready`.
+- `set_game_mode` requests Play or Stop. `set_pause` controls the current game.
+- `list_viewports` gives the editor instance, displays and viewport IDs.
+- `select_display` selects a display tab for the next screenshot.
+- `viewport_input` sends a mouse or key event to a specific runtime viewport
+  while `mode` is `play` and `play_ready` is true.
+- `execute_python_script` runs Python inside the live editor namespace.
+- `capture_editor_screenshot` captures the main editor UI, including its
+  displayed viewports. Screenshot coordinates require the latest `capture_id`.
+  [Input reference](../../../editor/termin-app/docs/editor-input.md) and
+  [a complete click in a harbor](../../../editor/termin-app/docs/lamp.md).
 - `inspect_framegraph`: list targets, passes, resources, schedules, duplicate
   pass names, internal symbols, and optional serialized pass data;
 - `capture_framegraph_resource`: export a selected framegraph resource as PNG;
@@ -65,11 +74,13 @@ the registry location and `scripts/termin-editor-mcp sessions` to list safe
 metadata without bearer tokens. The MCP client and its stdio broker may start
 before the editor; tool discovery does not require a registered instance.
 
-The broker selects the editor whose canonical `project_path` contains its
-project selector (the current working directory by default). If only one user
-editor is registered, it is an unambiguous fallback. If multiple live editors
-match the same project, never guess: inspect `sessions` and use
-`--instance INSTANCE_ID`, or use an explicit agent session file.
+The default project selector is the current working directory. In ordinary
+discovery a parent or child directory can match, and a single available
+editor can be selected even for another project. The broker supports
+`--project /path/to/project --strict-project` for an exact directory match.
+If multiple live editors match the same project, never guess: inspect
+`sessions` and use `--instance INSTANCE_ID`, or use an explicit agent session
+file. [Session selection](../../../editor/termin-app/docs/editor-mcp.md).
 
 Never publish an agent-owned editor into the user registry. Give every
 agent-owned editor a unique temporary directory, port `0`, and an explicit
@@ -143,7 +154,8 @@ copy this trust policy to unrelated or remote MCP servers.
 
 Useful names include:
 
-- `editor`, `scene`, `scene_manager`, `selected` / `selected_entity`;
+- `editor`, `scene`, `scene_manager`, `selected_entity` (selection at script entry).
+  [Live Python namespace](../../../editor/termin-app/docs/editor-python.md).
 - `scene_edit`: undo-aware local transform editing; prefer it over direct
   transform mutation;
 - `framegraph_debugger`, `project_path`, `rm` / `resource_manager`;

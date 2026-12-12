@@ -55,6 +55,10 @@ nav:
       - Проверка исходной сцены: validation.md
       - Помощник агента: agent.md
       - MCP редактора: editor-mcp.md
+      - Python в редакторе: editor-python.md
+      - Игровой ввод через MCP: editor-input.md
+      - Как нажать на огонь маяка: lamp.md
+      - Запрос, ответ и плеер: mcp-transport.md
   - Сборка и запуск:
       - Профили сборки: build-profiles.md
       - Сборка приложения: project-build-manifest.md

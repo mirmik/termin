@@ -413,7 +413,9 @@ paths = render_frames(
 дисплея запусти отдельный редактор с `--headless --offscreen-size 1280x720` и
 явным файлом MCP-сессии. Укажи `--frames 1000000`, чтобы редактор оставался
 доступен для запросов после первого кадра. Для завершения вызови
-`request_editor_close()`. [Запуск и подключение к редактору](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/editor-mcp.md)
+`request_editor_close()`. [Выбор сеанса](https://mirmik.github.io/termin/termin-app/editor-mcp/)
+и [окружение Python](https://mirmik.github.io/termin/termin-app/editor-python/)
+описаны в справочнике редактора.
 
 Следующий скрипт для `execute_python_script` ставит камеру редактора у моста.
 `eye` и `target` заданы в мировых координатах, `up` определяет ориентацию кадра.
@@ -449,6 +451,9 @@ request_render_update()
 Для проверки отображаемых цветов используй `capture_editor_screenshot`,
 который захватывает интерфейс целиком. У обоих инструментов
 `include_image=true` возвращает изображение прямо в MCP-ответе.
+Подробности — в [разборе ресурсов кадра](diagnostics/graph.md).
+Если нужно проверить ввод, выбери игровой экран и используй координаты
+из его [снимка](https://mirmik.github.io/termin/termin-app/editor-input/).
 
 ### Отладочная геометрия
 
