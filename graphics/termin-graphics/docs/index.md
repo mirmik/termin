@@ -1,33 +1,32 @@
 # termin-graphics
 
-`termin-graphics` содержит tgfx/tgfx2: backend-neutral GPU API, render-device abstraction, context/runtime helpers и reusable rendering utilities.
+[Текстуры, буферы и команды](../../../docs/render/devices.md) доступны через
+общий интерфейс `tgfx`. Они позволяют использовать Vulkan, OpenGL и другие
+[графические API](../../../docs/render/artifacts.md) без участия мира Termin.
 
-Связанные документы:
+* [Кадр из одного пикселя на C++](../../../docs/render/one-pixel.md)
+* [Системы координат](../../../docs/coord_system.md)
+* [Окно и показ изображения](../../../docs/render/windows.md)
+* [Устройство библиотеки](architecture/index.md)
+* [Отрисовка облаков точек](point-cloud-rendering.md)
+* [Загрузка программ шейдеров](shader-artifact-runtime.md)
+* [Аудит графики от 6 сентября 2026](../../../docs/analysis/2026-09-06-termin-graphics-production-audit.md)
+* [План отрисовки линий](line-rendering-plan.md)
+* [План интерфейсов рендереров](../../../docs/plans/2026-05-12-tgfx-renderer-facades.md)
 
-- [Module Map](../../../docs/modules.md#termin-graphics--tgfx)
-- [Architecture notes](architecture/index.md)
-- [Аудит готовности графического стека к production, 2026-09-06](../../../docs/analysis/2026-09-06-termin-graphics-production-audit.md)
-- [Line rendering plan](line-rendering-plan.md)
-- [Point-cloud rendering](point-cloud-rendering.md)
-- [Shader artifact runtime](shader-artifact-runtime.md)
-- [Renderer facades plan](../../../docs/plans/2026-05-12-tgfx-renderer-facades.md)
+## Примеры
 
-## Examples
+[Демонстрация Graphics SDK](../../../examples/graphics-showcase/README.md)
+проверяет совместную работу GUI, визуальной сцены, узлового графа
+и графиков. Её можно запустить без окна.
 
-The cross-package acceptance point for the installed `graphics` SDK is the
-[graphics profile showcase](../../../examples/graphics-showcase/README.md). It
-provides the required headless native UI, visual-scene/nodegraph and 2D/3D plot
-coverage. The focused examples below remain as interactive low-level line
-renderer tutorials and use the optional `termin-window` host.
-
-- `examples/demo_lines_gpu.py` - visual стенд для GPU-expanded
-  screen-space линий через `ScreenSpaceLineRenderer`.
-- `examples/demo_lines_billboard.py` - visual стенд для GPU-expanded
-  billboard линий с шириной в world units через `WorldSpaceLineRenderer`.
-
-Set `TERMIN_GRAPHICS_EXAMPLE_SECONDS` to a positive value for a bounded window
-smoke. These tutorials require an SDL-enabled `graphics` or `full` SDK; they do
-not use PySDL2 or the engine-level `termin-display` package.
+Два примера линий используют `termin-window` из Graphics или полного SDK
+со включённой SDL. В [demo_lines_gpu.py](../examples/demo_lines_gpu.py)
+`ScreenSpaceLineRenderer` задаёт толщину в экранных единицах.
+В [demo_lines_billboard.py](../examples/demo_lines_billboard.py)
+`WorldSpaceLineRenderer` задаёт её в единицах мира. Положительное
+значение `TERMIN_GRAPHICS_EXAMPLE_SECONDS` ограничивает время показа
+в секундах.
 
 ## Экранный текст
 
@@ -57,25 +56,20 @@ renderer.draw(label, {.x = left, .y = top, .size = size}, unit);
 
 ## Границы
 
-В этот модуль должны попадать GPU abstractions и utilities, которые не знают о frame graph, editor UI или конкретной application domain.
-
-Если код знает про frame graph/debugger/render pipeline, он обычно относится к
-[termin-render-core](../../termin-render-core/docs/index.md). Если код знает про widget
-tree, layout или events, он относится к
-[termin-gui-native](../../termin-gui-native/README.md).
+[Исполнитель графа](../../termin-render-core/docs/index.md) работает
+поверх устройства. Дерево виджетов, раскладка и события принадлежат
+[интерфейсу](../../termin-gui-native/README.md).
 
 ## Application Graphics Host
 
-`tgfx::GraphicsHost` — единственный канонический владелец application graphics
-domain: `IRenderDevice`, `PipelineCache`, `RenderContext2`, shader resolver и
-interop claim. Он не имеет borrowed-конструкторов. Consumers получают ссылку
-на существующий host; standalone/headless tools используют явно именованные
-application или isolated factories.
+`tgfx::GraphicsHost` владеет `IRenderDevice`, `PipelineCache`
+и `RenderContext2`, отвечает за поиск шейдерных артефактов и регистрацию
+устройства в общем интерфейсе C. Получить эти объекты можно по ссылке
+из хоста. Конструктора с заимствованным устройством у него нет.
 
-Оконные, WPF, Android и OpenXR adapters могут по-разному подготовить platform
-device, но передают его во владение `GraphicsHost`. Они не должны создавать
-собственные параллельные device/cache/context bundles. Полный windowed contract
-описан в [Graphics Host and Window Session](../../../docs/architecture/2026-07-21-graphics-host-and-window-session.md).
+Оконная система, WPF, Android и OpenXR могут по-разному готовить
+устройство. Владение переходит хосту. См. также
+[описание сеанса](../../../docs/architecture/2026-07-21-graphics-host-and-window-session.md).
 
 ## Texture CPU Sync
 

@@ -1,51 +1,55 @@
 # termin-render-core
 
-`termin-render-core` is the scene-neutral render orchestration layer of the
-Graphics SDK. It owns framegraph execution, render pipelines, immutable render
-item snapshots, render-task planning, material-pipeline contracts and shader
-ABI validation.
+Исполнитель графа получает уже подготовленный вид, снимки объектов
+и цели рисования. Этого хватает, чтобы разместить ресурсы, выбрать
+нужные проходы и исполнить их. Списка сущностей или понятия «проект»
+в этом интерфейсе нет. Связь со сценой Termin устанавливает
+[адаптер движка](../../../engine/termin-render/docs/index.md).
 
-The module accepts render targets, render items and explicitly provided
-capabilities. It does not traverse an engine scene, own entities or components,
-load projects, or define lighting and application policy. Those concerns must
-be supplied by adapters in upper repositories.
+Пакет CMake `termin_render_core` экспортирует цель
+`termin_render_core::termin_render_core`. [Заголовки](../include/)
+доступны в Graphics SDK. Отдельных биндингов Python у библиотеки нет.
 
-## Public surface
+## От источника данных к исполнению
 
-- CMake package and target: `termin_render_core::termin_render_core`;
-- C and C++ headers under `include/`;
-- process-level execution tuning through `tc_render_core_settings.h`;
-- no Python package and no scene adapter.
+[RenderItemSource](../include/termin/render/render_item_source.hpp)
+принимает `RenderItemSourceRequest`. Ссылки на вид и отладочное имя
+нужны только на время `publish()`. Слои и категории задаются двумя
+масками. Реализация источника заполняет `RenderItemCollection`, базовый
+класс публикует результат целиком либо отклоняет неудавшуюся сборку.
 
-## Execution boundary
+В `RenderEngine::execute_pipeline(RenderExecution)` передаются готовые
+снимки, цели вызывающего и дополнительные службы через
+`RenderExecutionCapabilities`. Приложение обеспечивает их срок жизни.
+[Настройка синхронизации](../include/tc_render_core_settings.h) действует
+на весь процесс. Интерфейс C различает режимы `TC_RENDER_SYNC_NONE`,
+`TC_RENDER_SYNC_FLUSH` и `TC_RENDER_SYNC_FINISH`.
 
-`RenderItemSource::publish()` creates an immutable snapshot from neutral
-view/mask inputs. `RenderEngine::execute_pipeline(RenderExecution)` consumes
-those snapshots together with caller-owned targets and type-safe execution
-capabilities. Concrete scene traversal and capability lifetime remain the
-adapter's responsibility.
+## Граф и ресурсы
 
-Framegraph resources are described by `FrameGraphResourceTypeDescriptor`.
-Unknown resource kinds and invalid contracts are logged validation errors;
-they do not silently become framebuffer resources.
+Отправные точки [расписания](../../../docs/render/frame-graph.md) —
+выходы цвета, запись во внешние вложения `OUTPUT`, `DISPLAY`, `RT_COLOR`,
+`RT_DEPTH` и проходы с `tc_pass::side_effect`. Приложение может потребовать
+другие результаты через `RenderExecution::required_resources`.
+Расписание определяет и работу проходов, и выделение с очисткой памяти.
 
-## Framegraph execution
+При записи на месте нескольким логическим версиям соответствует одна
+область хранения. Если в расписание попали и читатель старой версии,
+и запись поверх неё, читатель должен успеть первым. Захват отладчика
+добавляет корнем выбранную версию ресурса или проход с внутренним символом.
+Поэтому в захваченном кадре иногда видны проходы, до которых в обычном
+исполнении очередь не доходит.
 
-Each execution follows dependencies from color exports, writes to caller-owned
-attachments (`OUTPUT`, `DISPLAY`, `RT_COLOR`, `RT_DEPTH`), and passes that set
-`tc_pass::side_effect`. Hosts can include other outputs in
-`RenderExecution::required_resources`. The resulting schedule determines which
-passes run and which graph resources receive allocations or clears.
+Расширение набора ресурсов устроено через `FrameGraphResourceTypeDescriptor`.
+В нём регистрируются фабрика и, при необходимости, способ получить текстуру
+цвета или глубины. Объектами `FrameGraphResource` владеет `PipelineRenderCache`.
+Проход видит только объявленные чтения и записи через
+`ExecuteContext::frame_graph_resources`. Неизвестный тип отклоняется
+при проверке с записью в журнал.
 
-In-place aliases share storage and keep logical versions. Reads select the
-producer of their version. A reader and an in-place write are ordered when
-both are scheduled. A debugger capture adds the selected resource version or
-internal-symbol pass as a root for the captured execution. Framegraph Debugger
-lists all passes with their schedule position and the reason for inclusion or
-omission.
+## Соседние интерфейсы
 
-## Related contracts
-
-- [Pipeline template identity](architecture/pipeline-template.md)
-- [Render-item task planning](render-item-task-planning.md)
-- [Unknown pass lifecycle](unknown-pass.md)
+* [Шаблон и экземпляр конвейера](architecture/pipeline-template.md)
+* [Подготовка заданий рисования](render-item-task-planning.md)
+* [Неизвестный тип прохода](unknown-pass.md)
+* [Устройство и запись команд](../../../docs/render/devices.md)

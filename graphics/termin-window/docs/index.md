@@ -1,5 +1,8 @@
 # termin-window
 
+[Окно и показ изображения](../../../docs/render/windows.md) ·
+[Устройство и команды GPU](../../../docs/render/devices.md)
+
 `termin-window` is the lightweight installed SDK boundary for native windows
 and platform presentation. `tgfx::GraphicsHost` in `termin-graphics` is the
 only owner of the application `IRenderDevice`, `PipelineCache` and
@@ -43,7 +46,9 @@ global quit request reaches every registered window.
 `WindowManager.wait_events(timeout=None)` waits on the video/owner thread until
 an event, a wake notification, or a relative timeout in seconds. It never
 dispatches application callbacks: the first event returned by SDL's wait is
-routed and retained for `pump_events()` / `take_events()`. Already queued
+routed and retained for `pump_events()` / `take_events()` in C++. In Python a `GuiWindowAdapter`
+drains its window's events through `consume_pending_events(manager, handle)`.
+Already queued
 portable events prevent sleeping. Native callers can use the same operation
 on `WindowedGraphicsSession` before or without creating a manager.
 
@@ -80,7 +85,7 @@ sessions retain SDL's normal driver selection. Startup logs report the actual
 SDL video driver. `SDL_VIDEODRIVER=x11` remains available for explicit XWayland
 diagnostics.
 
-The target framework-neutral `WindowManager` owns a collection of
+The framework-neutral `WindowManager` owns a collection of
 `BackendWindow` objects created on one borrowed `WindowedGraphicsSession`. It
 publishes stable generational handles, ordered per-window event batches and
 deterministic close order. Application code owns the mapping from those

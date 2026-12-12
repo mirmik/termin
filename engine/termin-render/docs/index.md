@@ -1,134 +1,83 @@
 # termin-render
 
-Код `termin_render` связывает сцену и её компоненты с независимым от сцены
-[исполнителем графа](../../../graphics/termin-render-core/docs/index.md).
-Библиотека `termin_render_core` собирается в районе Graphics.
+Адаптер между [сценой движка](../../termin-scene/docs/index.md) и
+[исполнителем графа](../../../graphics/termin-render-core/docs/index.md)
+собирает данные для одного вида. Здесь же находятся типы, которыми
+сцена описывает свои [камеры, цели и экраны](../../../docs/render/viewports.md).
 
-- [Камеры, цели и экраны](../../../docs/render/viewports.md)
-- [Порядок построения изображений](../../../docs/render/frame.md)
-- [Шаблоны и экземпляры](architecture/pipeline-template.md)
-- [termin-graphics](../../../graphics/termin-graphics/docs/index.md)
+В CMake пакет `termin_render` экспортирует цель `termin_render::termin_render`.
+Интерфейсы C и C++ находятся в [include](../include/). В Python пакет
+поставляет [termin.render](../python/termin/render/) и
+[termin.render_framework](../python/termin/render_framework/).
+В первом определены `ViewportConfig`, `RenderTargetConfig` и их преобразование
+в словари. Здесь же доступен общий `ImmediateRenderer` для отладочных
+фигур и манипуляторов. Его реализация относится к
+[termin-graphics](../../../graphics/termin-graphics/docs/index.md).
 
-## Основные области
+## Сведения о сцене
 
-- C++ public headers в `include/`.
-- Render framework implementation в `src/`.
-- Scene render mount config C/C++ wrappers: `tc_viewport_config`,
-  `tc_render_target_config`, `ViewportConfig`, `RenderTargetConfig`.
-- C++ scene render extension helpers: render-state accessors, render
-  mount config/template accessors, and legacy render mount/state migration
-  adapter.
-- Python package/bindings в `python/termin/render*`.
-- Tests в `tests/`.
+В `ExecuteContext` уже есть ресурсы GPU, вложения, область вывода,
+`RenderViewState`, снимок записей для рисования и средства диагностики.
+Проход, которому дополнительно нужны `TcSceneRef`, источники света,
+внутренние сущности или маски сцены, запрашивает
+[SceneRenderServices](../include/termin/render/scene_render_services.hpp).
+За обнаружение используемых в сцене шейдеров отвечает
+[SceneShaderUsageProvider](../include/termin/render/scene_shader_usage_provider.hpp).
 
-## Execution boundary
+`TcSceneRenderItemSource` реализует публикацию
+[снимка](../../../docs/render/items.md) для движка. Зависимые от адаптера
+данные можно удержать как `shared_ptr<const Payload>` в `RenderItemCollection`.
+Тогда `tc_render_item::source.adapter_data` указывает на значение с тем же
+сроком жизни, что и у снимка. Указатель на изменяемый слот источника
+такой гарантии не даёт. При сбросе снимка контейнер освобождает объекты,
+сохраняя выделенную под записи память для следующей публикации.
 
-`ExecuteContext` — scene-neutral контракт исполнения pass: GPU resources,
-attachments, viewport, `RenderViewState`, immutable render-item snapshot и
-diagnostics. Game-scene данные не являются его обязательной частью.
+Для отдельного изображения
+[render_scene_pipeline_offscreen()](../include/termin/render/scene_render_execution.hpp)
+собирает службы и снимки до передачи управления в
+`RenderEngine::execute_pipeline`. Выбор проходов и распределение ресурсов
+остаются общими с Graphics SDK.
 
-Pass, которому нужны `TcSceneRef`, lights, internal entities или scene masks,
-явно запрашивает `SceneRenderServices`. Scene-specific shader discovery так же
-объявляется отдельным `SceneShaderUsageProvider`, а не методом generic
-`CxxFramePass`.
+## Два перечисления материалов
 
-`RenderEngine::execute_pipeline(RenderExecution)` принимает только нейтральные
-targets, заранее опубликованные immutable snapshots и type-safe
-`RenderExecutionCapabilities`. `render_scene_pipeline_offscreen()` находится в
-отдельном scene adapter header, собирает snapshots/services до execution и не
-дублирует scheduler/resource implementation.
+Прежде чем рисовать, `RenderingManager` [выясняет, чьи изображения
+нужны материалам](../../../docs/render/frame.md). Поэтому у рисуемого
+компонента есть отдельный [collect_materials](../include/core/tc_drawable_protocol.h).
+В C и C++ здесь передают `tc_material_handle` в `tc_material_sink`, в Python
+возвращают из `collect_materials(context)` итерируемую коллекцию `TcMaterial`.
+Пустой результат допустим. Отсутствие обработчика, исключение и негодный
+дескриптор дают ошибку. Автоматического вызова `collect_render_items`
+на этом пути нет.
 
-`RenderItemSource::publish()` задаёт общий lifecycle публикации snapshot:
-source получает нейтральные view/mask inputs и наполняет только mutable
-`RenderItemCollection`, после чего базовый contract атомарно публикует snapshot
-либо инвалидирует частичный результат с диагностикой. `TcSceneRenderItemSource`
-является scene adapter implementation; executor и generic source header не
-знают о `tc_scene`, entities, components или lights. Они собираются в
-отдельный `termin_render_core`, тогда как scene traversal/services остаются в
-`termin_render`.
+Выбор частей с непустой геометрией, материалов и вариантов фаз должен
+совпадать с выбором при последующей подготовке команд. Если известна
+только фаза, нужен `material_phase->owner_material`. Перечисление всех
+теоретически доступных материалов «на всякий случай» способно добавить
+лишнюю зависимость между целями и даже создать ложный цикл. Нулевая
+маска слоёв даёт пустой результат.
 
-Планировщик зависимостей материалов использует обязательный лёгкий
-`tc_drawable_vtable::collect_materials` / `Drawable::collect_materials`.
-Producer отправляет выбранные `tc_material_handle` в `tc_material_sink`;
-Python producer возвращает iterable `TcMaterial` из `collect_materials(context)`.
-Успешный пустой результат означает отсутствие материалов. Отсутствующий
-callback, исключение и невалидный material handle дают диагностируемую ошибку;
-fallback к `collect_render_items` отсутствует.
+Подготовка сцены идёт один раз до обхода зависимостей. Представления целей
+и контексты поставщиков сохраняются на исполнение в этом кадре. Привязка
+текстур происходит после получения соответствующих изображений. Самому
+перечислению материалы нужны без матриц, данных скелета и геометрии.
+При поиске в глубину планировщик сначала сохраняет рёбра, затем обращается
+к узлам по индексам, устойчивым при расширении хранилища. На следующий
+кадр перечисление выполняется вновь.
 
-Enumeration и сбор RenderItems используют общую логику выбора материалов,
-phase variants, непустой геометрии и фильтров. Для phase-only item producer
-перечисляет `material_phase->owner_material`. Материалы не перечисляются
-произвольным superset: лишняя render-target ссылка способна создать ложный
-цикл. Enumeration не строит матрицы, skin/uniform или geometry payloads.
-Оба пути получают одинаковые target view, scene и layer/category masks.
-Нулевая layer mask выбирает пустой набор.
+## Имена на графе
 
-В `RenderingManager` scene render preparation выполняется один раз на сцену
-до определения её material dependencies. Target views и provider contexts
-создаются перед enumeration и используются исполнением в том же кадре;
-GPU texture bindings заполняются после исполнения зависимых producers.
-DFS сначала сохраняет список рёбер узла, затем рекурсирует по индексам,
-которые сохраняются при расширении storage. Межкадрового cache материалов нет.
+Узлы [графа](../../../docs/render/frame-graph.md) различают целый
+`fbo` и ссылки на его вложения `color_texture` и `depth_texture`.
+Выход `RenderTargetInput` подписан **FBO**, но его ключ в файле — `color`.
+Подключение к `FboSplit.fbo` даёт отдельные выходы цвета и глубины.
 
-Для adapter-specific CPU data `RenderItemCollection` предоставляет
-type-erased ownership: source сохраняет `shared_ptr<const Payload>`, а
-`tc_render_item::source.adapter_data` указывает на удерживаемое snapshot
-значение. Core не знает concrete payload type; invalidation уничтожает payload
-ownership, но сохраняет capacity контейнера для следующей публикации. Borrowed
-pointers на mutable source slots в immutable snapshot недопустимы.
+Компилятор разбирает `FboSplit`, `FboJoin` и цели проходов в порядке
+зависимостей, сохраняет `ResourceView` и `FboComposition`. Служебные
+проходы объявляют зависимости без команд рисования. Конкретные текстуры
+подставляются для текущего вида. Тип `shadow_map_array` регистрирует
+`termin-render-passes` через общий интерфейс ресурса. Захват к конкретной
+цели привязывает [отладчик движка](../../termin-engine/src/frame_graph_debugger.cpp).
 
-Non-texture framegraph resources расширяют executor через
-`FrameGraphResourceTypeDescriptor`. Registry хранит cold-path factory и
-необязательный sampled-texture callback с явным `Color`/`Depth` attachment
-kind; `PipelineRenderCache` владеет
-созданными `FrameGraphResource`, а каждый pass получает только объявленные
-reads/writes через `ExecuteContext::frame_graph_resources`. Неизвестный kind
-является logged validation error и не превращается неявно в FBO.
-
-## Публичный API
-
-Python package: `termin.render` / `termin.render_framework` через пакет `termin-render`.
-
-C++ API публикуется через headers из `include/`. Scene-neutral consumers
-используют CMake package/target
-`termin_render_core::termin_render_core`; engine scene consumers —
-`termin_render::termin_render`.
-
-`termin.render.ViewportConfig` and `termin.render.RenderTargetConfig` are the
-canonical Python bindings for scene render mount configuration, with matching
-dict serialization helpers exported from `termin.render`.
-
-`termin.render.ImmediateRenderer` is the Python singleton wrapper around
-`tgfx.ImmediateRenderer`. The native immediate renderer remains in
-`termin-graphics`; `termin-render` owns the shared debug/gizmo instance used by
-frame graph passes and tools.
-
-## Render Graph Resources
-
-Render graph sockets/resources distinguish complete framebuffers from sampled
-attachments:
-
-- `fbo` — tuple resource with color and optional depth attachments.
-- `color_texture` — sampled/view reference to an FBO color attachment.
-- `depth_texture` — sampled/view reference to an FBO depth attachment.
-- `shadow_map_array` — зарегистрированный `termin-render-passes` ресурс;
-  generic executor знает только его `FrameGraphResource` contract и sampled
-  preview.
-
-`RenderTargetInput` exposes the viewport FBO through the socket labeled **FBO**.
-Its serialized socket key is `color`. Connect it to `FboSplit.fbo` to read
-the viewport color and depth separately.
-
-The compiler resolves `FboSplit`, `FboJoin`, and pass target sockets in
-dependency order. It records `ResourceView` and `FboComposition` metadata
-and emits marker passes that declare dependencies and perform no drawing. Each
-viewport supplies its current textures to the pass, export, and debug capture.
-
-## Границы библиотек
-
-Объединение статических объектов описано в
-[Static mesh batching](static-mesh-batching.md). Устройства и работу с памятью
-GPU предоставляет [termin-graphics](../../../graphics/termin-graphics/docs/index.md),
-[граф кадра](../../../docs/render/frame-graph.md) и конвейер исполняет
-`termin-render-core`. [Отладчик](../../termin-engine/src/frame_graph_debugger.cpp)
-привязывает захват к конкретной цели движка.
+[Шаблоны и экземпляры](architecture/pipeline-template.md) ·
+[Объединение статических мешей](static-mesh-batching.md) ·
+[Тесты адаптера](../tests/)

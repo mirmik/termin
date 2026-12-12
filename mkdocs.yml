@@ -76,6 +76,7 @@ nav:
       - Камера в сцене: render/camera.md
       - Точка на экране и луч в сцене: render/projection.md
       - Поле зрения в числах: render/field-of-view.md
+      - Системы координат: coord_system.md
       - От камеры до экрана: render/viewports.md
       - Рабочий вид и превью: render/editor-camera.md
   - Рендеринг:
@@ -91,6 +92,11 @@ nav:
       - Компиляция для устройства: render/artifacts.md
       - Свет в сцене и в точке: render/lighting.md
       - Карты теней и каскады: render/shadows.md
+  - Самостоятельная графика:
+      - Устройство, контекст и команды GPU: render/devices.md
+      - Кадр из одного пикселя: render/one-pixel.md
+      - Окно и показ изображения: render/windows.md
+      - Визуальные сцены и выбор объекта: render/visual-scene.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

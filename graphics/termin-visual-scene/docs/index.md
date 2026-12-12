@@ -1,5 +1,8 @@
 # Termin Visual Scene
 
+[Визуальные сцены и выбор объекта](../../../docs/render/visual-scene.md) •
+[Кубик ориентации](../../../editor/termin-app/termin/editor_native/orientation_cube.py)
+
 `termin-visual-scene` provides small retained visual object trees. The mature
 2D path owns graphic items, composes their affine transforms, paints them into
 the canonical `tgfx::DrawList2DBuilder`, performs geometric hit testing and
@@ -12,7 +15,7 @@ not an ECS or a replacement for `tc_scene`.
 VisualScene3D is intended for a handful of heterogeneous visual items such as
 plot parts, reconstruction meshes, point clouds, editor handles and an
 orientation cube. Concrete items own their paint and ray-hit behavior. The
-scene performs a linear traversal, asks every eligible item for a candidate
+scene visits items in stable order, asks every eligible item for a candidate
 when interaction needs one and chooses the nearest valid candidate. It does
 not maintain a BVH, require item AABBs as a broad phase, use a GPU ID pass or
 know about gizmos and other concrete item types.
@@ -33,8 +36,14 @@ Singular but finite transforms remain valid placement state: they can still be
 painted and inspected, while later hit-testing skips items whose world affine
 cannot map a ray into local space and records that diagnostic.
 
+Stable iteration currently has a cost independent of geometry.
+In [tc_visual_scene3d.c](../src/tc_visual_scene3d.c), both painting and
+hit testing rescan the slot pool to find each successive item. Allow for
+O(item count × pool capacity) slot visits when sizing an embedded tool.
+A single primitive can carry a distinct part token per triangle.
+
 Hit testing is item-owned. A host constructs a world ray from its camera and
-viewport, then the scene linearly visits every effectively visible and enabled
+viewport, then the scene visits every effectively visible and enabled
 item that implements `hit_test`. The scene normalizes the world direction and
 maps the ray through the exact inverse world affine. It does not renormalize
 the resulting local direction, so an item-local ray parameter remains a world
