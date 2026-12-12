@@ -138,6 +138,7 @@ class HQPSolver:
         return H_z, g_z, A_eq_z, b_eq_z, C_z, d_z
 
     def solve(self, x0: Optional[np.ndarray] = None) -> np.ndarray:
+        """При QPIterationLimitError прерывает всю иерархию и передаёт исключение вызывающему коду."""
         n = self.n_vars
         x = np.zeros(n) if x0 is None else x0.copy()
         N = np.eye(n)  # Базис допустимых направлений после предыдущих уровней (изначально всё пространство)

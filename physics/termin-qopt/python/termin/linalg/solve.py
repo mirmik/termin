@@ -6,6 +6,10 @@ import numpy as np
 _logger = logging.getLogger(__name__)
 
 
+class QPIterationLimitError(RuntimeError):
+    """The active set changed on the last permitted solve."""
+
+
 def _solve_cholesky(lower_factor: np.ndarray, rhs: np.ndarray) -> np.ndarray:
     intermediate = np.linalg.solve(lower_factor, rhs)
     return np.linalg.solve(lower_factor.conj().T, intermediate)
@@ -121,14 +125,15 @@ def solve_qp_active_set(
         lam_ineq    – множители активных неравенств.    | (k,)
         active_set  – индексы активных ограничений.     | (k,)
         iters       – количество итераций.              | int
-    """
-    n = H.shape[0]
-    m_ineq = C.shape[0]
 
-    # ------------------------------------------------------------
-    # Инициализация x
-    # ------------------------------------------------------------
-    x = np.zeros(n) if x0 is None else x0.copy()
+    Исключения:
+        ValueError – max_iter не является положительным целым числом.
+        QPIterationLimitError – активное множество не стабилизировалось.
+    """
+    if isinstance(max_iter, bool) or not isinstance(max_iter, (int, np.integer)) or max_iter <= 0:
+        _logger.error("Invalid active-set iteration limit: %r", max_iter)
+        raise ValueError("max_iter must be a positive integer")
+    m_ineq = C.shape[0]
 
     # ------------------------------------------------------------
     # Инициализация active-set
@@ -155,10 +160,7 @@ def solve_qp_active_set(
     # ------------------------------------------------------------
     # Основной цикл коррекции active-set
     # ------------------------------------------------------------
-    iters = 0
-
     for it in range(max_iter):
-        iters = it + 1
 
         # --- 1. Формируем матрицу активных равенств ---
         if active:
@@ -204,12 +206,8 @@ def solve_qp_active_set(
             continue  # повторяем итерацию
 
         # --- 6. ККТ выполнены, нарушений нет, λ >= 0 — готово ---
-        break
+        return x, lam_eq, lam_ineq, np.array(active, dtype=int), it + 1
 
-    # ------------------------------------------------------------
-    # Финал: отдаём только λ для активных ограничений в корректном порядке
-    # ------------------------------------------------------------
-    lam_ineq_final = lam_ineq if (m_ineq > 0 and active) else np.zeros(0)
-    active_arr = np.array(active, dtype=int)
-
-    return x, lam_eq, lam_ineq_final, active_arr, iters
+    message = f"Active-set QP did not converge within max_iter={max_iter}"
+    _logger.error(message)
+    raise QPIterationLimitError(message)

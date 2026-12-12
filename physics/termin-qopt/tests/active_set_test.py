@@ -1,5 +1,34 @@
 import numpy as np
-from termin.linalg.solve import solve_qp_active_set
+import pytest
+
+from termin.linalg.solve import QPIterationLimitError, solve_qp_active_set
+
+
+@pytest.mark.parametrize("limit", [0, -1, 1.5, True])
+def test_invalid_iteration_budget(limit):
+    with pytest.raises(ValueError, match="max_iter"):
+        solve_qp_active_set(
+            np.eye(1), np.zeros(1), np.empty((0, 1)), np.empty(0),
+            np.eye(1), np.ones(1), max_iter=limit,
+        )
+
+
+@pytest.mark.parametrize("target, initial, expected_x, expected_active, expected_dual", [
+    (3., [], 1., [0], [2.]),
+    (0., [0], 0., [], []),
+])
+def test_last_iteration_must_solve_the_final_active_set(
+    target, initial, expected_x, expected_active, expected_dual,
+):
+    args = (np.eye(1), np.array([-target]), np.empty((0, 1)), np.empty(0), np.eye(1), np.ones(1))
+    with pytest.raises(QPIterationLimitError, match="max_iter=1"):
+        solve_qp_active_set(*args, active0=np.array(initial), max_iter=1)
+
+    x, _, dual, active, iters = solve_qp_active_set(*args, active0=np.array(initial), max_iter=2)
+    assert iters == 2
+    np.testing.assert_allclose(x, [expected_x])
+    np.testing.assert_array_equal(active, expected_active)
+    np.testing.assert_allclose(dual, expected_dual)
 
 
 def solve_eq(H, g, A_eq, b_eq):

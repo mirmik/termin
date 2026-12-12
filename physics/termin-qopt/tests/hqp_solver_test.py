@@ -1,4 +1,7 @@
 import numpy as np
+import pytest
+
+from termin.linalg.solve import QPIterationLimitError
 
 from termin.robot.hqsolver import (
     HQPSolver,
@@ -9,6 +12,17 @@ from termin.robot.hqsolver import (
 )
 
 from termin.linalg.subspaces import nullspace_basis
+
+
+def test_hqp_propagates_unfinished_level():
+    # Each iteration adds one upper bound. The 50th still needs a re-solve.
+    solver = HQPSolver(n_vars=50)
+    level = Level(0)
+    level.add_task(QuadraticTask(np.eye(50), np.ones(50)))
+    level.add_inequality(InequalityConstraint(np.eye(50), np.zeros(50)))
+    solver.add_level(level)
+    with pytest.raises(QPIterationLimitError):
+        solver.solve()
 
 # -------------------------------------------------------------
 # ТЕСТ 1: ПРОСТАЯ QP (ОДИН УРОВЕНЬ)
