@@ -142,7 +142,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --ndk-root DIR        Explicit Android NDK root"
             echo "  --android-home DIR    Google Android SDK root"
             echo "  --java-home DIR       Java/JDK root used by Gradle"
-            echo "  --assets-dir DIR      APK assets directory (default: ./termin-android/assets)"
+            echo "  --assets-dir DIR      APK assets directory (default: ./platform/termin-android/assets)"
             echo "  --application-id ID   Android applicationId (default: org.termin.android)"
             echo "  --app-label LABEL     Android launcher label (default: Termin Android)"
             echo "  --version-code CODE   Positive Android version code (default: 1)"

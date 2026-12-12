@@ -165,3 +165,56 @@ def test_android_apk_wrapper_uses_shared_toolchain_settings(tmp_path: Path) -> N
     assert f"Android SDK:      {environment_android_home}" in environment_result.stdout
     assert f"Android NDK:      {environment_ndk}" in environment_result.stdout
     assert f"Java home:        {environment_java}" in environment_result.stdout
+
+
+def test_quest_wrapper_requires_explicit_runtime_package(tmp_path: Path) -> None:
+    root = tmp_path / "termin"
+    for path in ("scripts/build/quest-openxr-apk.sh", "build-system/read-termin-user-setting.py"):
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(REPO_ROOT / path, root / path)
+    (root / "platform/termin-openxr/platform").mkdir(parents=True)
+    (root / "platform/termin-android/assets").mkdir(parents=True)
+    config = root / "sdk/android/arm64-v8a/lib/cmake/termin_openxr/termin_openxrConfig.cmake"
+    config.parent.mkdir(parents=True)
+    config.touch()
+    (tmp_path / "android/platforms").mkdir(parents=True)
+    package = tmp_path / "export with spaces"
+    package.mkdir()
+    (package / "manifest.json").write_text("{}\n", encoding="utf-8")
+    gradle = _executable(
+        tmp_path / "gradle",
+        "#!/bin/sh\n"
+        "if [ \"$1\" = \"--version\" ]; then echo 'Gradle 8.10.2'; exit 0; fi\n"
+        "printf '%s\\n' \"$@\" > \"$FAKE_GRADLE_LOG\"\n",
+    )
+    log = tmp_path / "args.txt"
+    env = {
+        "PATH": os.environ["PATH"],
+        "XDG_CONFIG_HOME": str(tmp_path / "config"),
+        "ANDROID_HOME": str(tmp_path / "android"),
+        "TERMIN_HOST_PYTHON": sys.executable,
+        "GRADLE_BIN": str(gradle),
+        "FAKE_GRADLE_LOG": str(log),
+    }
+
+    def build(*arguments: str) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(
+            [str(root / "scripts/build/quest-openxr-apk.sh"),
+             "--application-id", "org.example.quest", *arguments],
+            env=env, cwd=tmp_path, text=True, capture_output=True, check=False,
+        )
+
+    missing = build()
+    assert missing.returncode != 0
+    assert "--assets-dir" in missing.stderr
+    incomplete = build("--assets-dir", "termin/platform/termin-android/assets")
+    assert incomplete.returncode != 0
+    assert "manifest.json" in incomplete.stderr
+    assert not log.exists()
+
+    result = build("--assets-dir", package.name)
+    assert result.returncode == 0, result.stderr
+    assert f"-PterminOpenXRAssetsDir={package}" in log.read_text().splitlines()
+    env["TERMIN_OPENXR_ASSETS_DIR"] = package.name
+    assert build().returncode == 0
+    assert f"-PterminOpenXRAssetsDir={package}" in log.read_text().splitlines()

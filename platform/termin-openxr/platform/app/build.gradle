@@ -20,7 +20,10 @@ def terminAndroidNdkVersion = providers.gradleProperty("terminAndroidNdkVersion"
 def terminAndroidNdkRoot = providers.gradleProperty("terminAndroidNdkRoot")
 def terminOpenXRAssetsDir = providers.gradleProperty("terminOpenXRAssetsDir")
         .orElse(providers.environmentVariable("TERMIN_OPENXR_ASSETS_DIR"))
-        .orElse(new File(terminRoot, "platform/termin-android/assets").absolutePath)
+if (!terminOpenXRAssetsDir.isPresent() || terminOpenXRAssetsDir.get().trim().isEmpty()) {
+    throw new GradleException(
+            "Quest/OpenXR requires -PterminOpenXRAssetsDir or TERMIN_OPENXR_ASSETS_DIR.")
+}
 def terminAndroidApplicationId = providers.gradleProperty("terminAndroidApplicationId")
         .orElse(providers.environmentVariable("TERMIN_ANDROID_APPLICATION_ID"))
 if (!terminAndroidApplicationId.isPresent()) {
@@ -96,6 +99,42 @@ android {
     }
 }
 
+// The runtime selects the first enabled stereo target, then resolves
+// xr_origin_uuid as an entity UUID in the entry scene (including children).
+static void validateOpenXREntryScene(File assetsDir) {
+    def parser = new groovy.json.JsonSlurper()
+    def manifest = parser.parse(new File(assetsDir, "manifest.json"), "UTF-8")
+    def entry = manifest.scenes?.find { it.identity == manifest.entry_scene }
+    if (manifest.version != 4 || !manifest.entry_scene || !entry?.path) {
+        throw new GradleException("Expected a version 4 Quest runtime package with an entry_scene")
+    }
+
+    def sceneFile = new File(assetsDir, entry.path).canonicalFile
+    if (!sceneFile.toPath().startsWith(assetsDir.canonicalFile.toPath()) || !sceneFile.isFile()) {
+        throw new GradleException("Quest entry scene not found in package: ${entry.path}")
+    }
+    def scene = parser.parse(sceneFile, "UTF-8")
+    def targets = scene.extensions?.render_mount?.render_target_configs
+    def target = targets?.find { it.kind == "xr_stereo" && it.enabled != false }
+    if (!target?.xr_origin_uuid) {
+        throw new GradleException(
+                "Quest entry scene ${entry.path} requires an enabled xr_stereo target with xr_origin_uuid")
+    }
+
+    def pending = new ArrayDeque(scene.entities ?: [])
+    while (!pending.isEmpty()) {
+        def entity = pending.removeFirst()
+        if (entity.uuid == target.xr_origin_uuid &&
+                entity.components?.any { it.type == "XrOriginComponent" }) {
+            return
+        }
+        pending.addAll(entity.children ?: [])
+    }
+    throw new GradleException(
+            "Quest entry scene ${entry.path}: xr_origin_uuid '${target.xr_origin_uuid}' " +
+            "does not resolve to an entity with XrOriginComponent")
+}
+
 tasks.register("generateTerminOpenXRAssetIndex") {
     def assetsDir = file(terminOpenXRAssetsDir.get())
     def runtimeAssetsDir = layout.buildDirectory.dir("generated/terminRuntimeAssets")
@@ -110,6 +149,7 @@ tasks.register("generateTerminOpenXRAssetIndex") {
         if (!assetsDir.isDirectory()) {
             throw new GradleException("Termin OpenXR assets dir not found: ${assetsDir}")
         }
+        validateOpenXREntryScene(assetsDir)
         def assetRoots = [assetsDir, runtimeAssetsDir.get().asFile]
         def files = assetRoots.collectMany { root ->
             fileTree(root).matching {

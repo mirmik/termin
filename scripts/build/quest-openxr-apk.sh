@@ -14,7 +14,7 @@ SYSTEM_ANDROID_SDK_ROOT_VALUE="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 ANDROID_NDK_ROOT_VALUE="${ANDROID_NDK_HOME:-${ANDROID_NDK_ROOT:-}}"
 JAVA_HOME_VALUE="${JAVA_HOME:-}"
 ANDROID_NDK_VERSION_VALUE="${TERMIN_ANDROID_NDK_VERSION:-27.2.12479018}"
-OPENXR_ASSETS_DIR_VALUE="${TERMIN_OPENXR_ASSETS_DIR:-$SCRIPT_DIR/platform/termin-android/assets}"
+OPENXR_ASSETS_DIR_VALUE="${TERMIN_OPENXR_ASSETS_DIR:-}"
 ANDROID_APPLICATION_ID_VALUE="${TERMIN_ANDROID_APPLICATION_ID:-}"
 ANDROID_APP_LABEL_VALUE="${TERMIN_ANDROID_APP_LABEL:-Termin OpenXR}"
 ANDROID_VERSION_CODE_VALUE="${TERMIN_ANDROID_VERSION_CODE:-1}"
@@ -150,7 +150,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --ndk-root DIR        Explicit Android NDK root"
             echo "  --android-home DIR    Google Android SDK root"
             echo "  --java-home DIR       Java/JDK root used by Gradle"
-            echo "  --assets-dir DIR      Runtime package assets dir (default: termin-android/assets)"
+            echo "  --assets-dir DIR      Quest runtime package (required or set TERMIN_OPENXR_ASSETS_DIR)"
             echo "  --application-id ID   Android applicationId (required)"
             echo "  --app-label LABEL     Android launcher label (default: Termin OpenXR)"
             echo "  --version-code CODE   Positive Android version code (default: 1)"
@@ -233,6 +233,16 @@ if [[ -z "$ANDROID_APPLICATION_ID_VALUE" ]]; then
     echo "  Pass --application-id ID or set TERMIN_ANDROID_APPLICATION_ID." >&2
     exit 1
 fi
+
+if [[ -z "$OPENXR_ASSETS_DIR_VALUE" ]]; then
+    echo "ERROR: Quest/OpenXR requires --assets-dir DIR or TERMIN_OPENXR_ASSETS_DIR." >&2
+    exit 1
+fi
+if [[ ! -f "$OPENXR_ASSETS_DIR_VALUE/manifest.json" ]]; then
+    echo "ERROR: Quest/OpenXR package manifest.json not found in $OPENXR_ASSETS_DIR_VALUE" >&2
+    exit 1
+fi
+OPENXR_ASSETS_DIR_VALUE="$(cd -- "$OPENXR_ASSETS_DIR_VALUE" && pwd -P)"
 
 if ! command -v "$GRADLE_BIN_VALUE" >/dev/null 2>&1; then
     echo "ERROR: Gradle executable not found: $GRADLE_BIN_VALUE" >&2

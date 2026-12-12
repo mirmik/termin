@@ -42,11 +42,7 @@ $NdkVersion = if ($env:TERMIN_ANDROID_NDK_VERSION) {
     "27.2.12479018"
 }
 $AssetsDir = if ($IsQuest) {
-    if ($env:TERMIN_OPENXR_ASSETS_DIR) {
-        $env:TERMIN_OPENXR_ASSETS_DIR
-    } else {
-        Join-Path $TerminRoot "platform\termin-android\assets"
-    }
+    $env:TERMIN_OPENXR_ASSETS_DIR
 } elseif ($env:TERMIN_ANDROID_ASSETS_DIR) {
     $env:TERMIN_ANDROID_ASSETS_DIR
 } else {
@@ -284,7 +280,7 @@ if ($ShowHelp) {
     Write-Output "  --ndk-root DIR"
     Write-Output "  --android-home DIR"
     Write-Output "  --java-home DIR"
-    Write-Output "  --assets-dir DIR"
+    Write-Output "  --assets-dir DIR      Required for Quest/OpenXR unless TERMIN_OPENXR_ASSETS_DIR is set"
     Write-Output "  --application-id ID"
     Write-Output "  --app-label LABEL"
     Write-Output "  --version-code CODE"
@@ -367,6 +363,16 @@ $GradleTask = switch ($Variant) {
 
 if ($IsQuest -and [string]::IsNullOrWhiteSpace($ApplicationId)) {
     throw "Quest/OpenXR application ID is required. Pass --application-id or set TERMIN_ANDROID_APPLICATION_ID."
+}
+
+if ($IsQuest) {
+    if ([string]::IsNullOrWhiteSpace($AssetsDir)) {
+        throw "Quest/OpenXR requires --assets-dir DIR or TERMIN_OPENXR_ASSETS_DIR."
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $AssetsDir "manifest.json") -PathType Leaf)) {
+        throw "Quest/OpenXR package manifest.json not found in $AssetsDir"
+    }
+    $AssetsDir = (Resolve-Path -LiteralPath $AssetsDir).ProviderPath
 }
 
 if ($Variant -eq "release") {

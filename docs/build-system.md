@@ -882,30 +882,31 @@ Quest/OpenXR и host-platform mismatch. Build останавливается д�
 если report не buildable, а команды `profile`, `resolve` и `build --dry-run`
 по-прежнему позволяют инспектировать корректный foreign-platform profile.
 
-Android и Quest/OpenXR остаются разными продуктами со своими Gradle-проектами,
-manifest-ами и entry point-ами, но используют общий APK pipeline. Конфигурации
-`dev` и `debug` запускают Gradle variant `debug`, а `release` — variant
-`release`. Готовый artifact определяется по Gradle `output-metadata.json`,
-включая проверку `applicationId`; фиксированное имя `app-debug.apk` не является
-частью контракта.
+Для Android и Quest/OpenXR предусмотрены разные проекты Gradle, манифесты
+и точки входа. Общая часть сборки определяет вариант Gradle
+(`dev` и `debug` дают `debug`, `release` даёт `release`), находит APK по
+`output-metadata.json`, проверяет `applicationId` и копирует результат
+в каталог профиля. Имя файла в каталоге Gradle может отличаться от
+`app-debug.apk`.
 
-Публичные wrapper-ы APK platform-specific: `build-android-apk.sh` и
-`build-quest-openxr-apk.sh` на Linux, соответствующие `.ps1` на Windows.
-`ToolchainContext` выбирает suffix текущего host-а, а общий APK pipeline
-запускает PowerShell wrapper через `pwsh -NoProfile -File`. Обе Windows-команды
-поддерживают тот же набор `--assets-dir`, `--sdk-root`, `--abi`, `--platform`,
-`--gradle`, `--variant` и application/version аргументов; Quest wrapper
-дополнительно поддерживает `--adb`, `--install` и `--launch`.
+Команды `task build:android:apk` и `task build:quest` запускают оболочки
+для текущей системы. Обе принимают `--assets-dir`, `--sdk-root`, `--abi`,
+`--platform`, `--gradle`, `--variant` и параметры приложения. Для Quest
+нужны идентификатор приложения и готовый пакет с XR-сценой. В рабочем
+проекте эти данные передаёт сборщик профиля. Для отдельной упаковки пакет
+задают через `--assets-dir` или `TERMIN_OPENXR_ASSETS_DIR`. Относительный
+путь отсчитывается от рабочего каталога команды. Перед созданием индекса
+ресурсов Gradle находит в начальной сцене первую включённую цель
+`xr_stereo` и проверяет, что её `xr_origin_uuid` указывает на сущность с
+`XrOriginComponent`. Установка и запуск на устройстве требуют отдельных
+параметров `--install` и `--launch`. Последний включает установку.
 
-Оба Android-family target-а читают один `application` из канонического
-`project_settings/project.json`: base application ID, launcher label,
-целочисленный Android version code и отображаемый version name. Новому проекту
-эти поля записываются сразу; для старого проекта без блока `application`
-детерминированный ID и label выводятся из имени проекта. Android и Quest одного
-проекта намеренно используют одинаковую base identity; profile suffix пока не
-добавляется, поскольку контракт одновременной установки вариантов не заявлен.
-Явно заданные некорректные identity/version values отклоняются, а не
-подменяются молча.
+Обе сборки используют блок `application` из `project_settings/project.json`.
+Там хранятся идентификатор, подпись под значком, целочисленная версия
+Android и её отображаемое имя. Старый проект без этого блока получает
+идентификатор и подпись из имени проекта. Ошибка в явном значении
+останавливает сборку. Два профиля одного проекта наследуют один
+идентификатор, поэтому на устройстве могут заменять друг друга.
 
 Release APK всегда должен быть подписан. Для обоих продуктов используются
 одинаковые обязательные переменные окружения:

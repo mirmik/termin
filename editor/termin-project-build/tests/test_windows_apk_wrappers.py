@@ -13,9 +13,10 @@ pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows PowerShell wrap
 
 
 def _copy_wrappers(tmp_path: Path) -> Path:
-    repository_root = Path(__file__).resolve().parents[2]
+    repository_root = Path(__file__).resolve().parents[3]
     termin_root = tmp_path / "termin"
     (termin_root / "scripts/build").mkdir(parents=True)
+    (termin_root / "build-system").mkdir()
     for name in ("android-apk.ps1", "quest-openxr-apk.ps1"):
         shutil.copy2(repository_root / "scripts/build" / name, termin_root / "scripts/build" / name)
     shutil.copy2(
@@ -109,7 +110,7 @@ def test_checked_in_windows_wrapper_reaches_gradle(
             "-File",
             str(termin_root / "scripts/build" / wrapper_name.replace("build-", "")),
             "--assets-dir",
-            str(assets_dir),
+            os.path.relpath(assets_dir, termin_root),
             "--sdk-root",
             str(sdk_root),
             "--abi",
