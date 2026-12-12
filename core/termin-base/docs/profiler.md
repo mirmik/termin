@@ -1,6 +1,10 @@
 # Native section storage
 
-The profiler aggregates sections by name under their parent. Repeated calls
+See the [section tree](../../../docs/diagnostics/sections.md),
+[capture API and late GPU samples](../../../docs/diagnostics/capture.md)
+and [worked timing example](../../../docs/diagnostics/photo.md) for user-facing documentation.
+
+The profiler aggregates in-budget section names under their parent. Repeated calls
 contribute to the same node's timing and call_count; the same name under another
 parent has its own node. There is no configured limit on nodes per frame.
 
@@ -25,7 +29,10 @@ does not turn a memory allocation failure into a fabricated complete tree.
 The separate maximum nesting depth is TC_PROFILER_MAX_DEPTH (16); sections
 beyond it stay balanced and preserve their valid ancestors. Section names
 retain TC_PROFILER_MAX_NAME_LEN storage (64 bytes including the terminator).
-The short history retains 120 frames; independent captures choose their own
+Valid UTF-8 names are shortened at a code point boundary. An overlong name
+can produce distinct nodes with the same stored spelling. Use short stable names
+for both call aggregation and Python dictionary access.
+The short history retains 120 frames. Independent captures choose their own
 frame capacity. These are separate contracts from the removed 256-node ceiling.
 
 Remote transport retains its packet byte budget and negotiated receiver limits,

@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(rings LANGUAGES C)
+find_package(termin_base CONFIG REQUIRED)
+add_executable(rings main.c)
+target_compile_features(rings PRIVATE c_std_11)
+target_link_libraries(rings PRIVATE tcbase::termin_base)

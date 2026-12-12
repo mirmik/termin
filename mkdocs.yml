@@ -166,6 +166,12 @@ nav:
       - Линии и надписи в мире: render/annotations.md
       - Спрайт в пространстве сцены: render/world2d.md
       - Карта из отдельных плиток: render/tiles.md
+  - Диагностика кадра:
+      - Сколько длился кадр: diagnostics/cadence.md
+      - Куда пропали 26 миллисекунд: diagnostics/photo.md
+      - Дерево секций: diagnostics/sections.md
+      - Кому принадлежит запись: diagnostics/capture.md
+      - Сводка и история в редакторе: diagnostics/panels.md
   - Самостоятельная графика:
       - Устройство, контекст и команды GPU: render/devices.md
       - Кадр из одного пикселя: render/one-pixel.md

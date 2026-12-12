@@ -1,0 +1,7 @@
+cmake_minimum_required(VERSION 3.20)
+project(cadence LANGUAGES CXX)
+find_package(termin_base CONFIG REQUIRED)
+find_package(termin_engine CONFIG REQUIRED)
+add_executable(cadence main.cpp)
+target_compile_features(cadence PRIVATE cxx_std_20)
+target_link_libraries(cadence PRIVATE termin_engine::termin_engine tcbase::termin_base)

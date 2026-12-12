@@ -141,6 +141,8 @@ finally:
 
 Эту же сцену можно узнать в статьях о [границах видимости](visibility.md),
 [вершинных нормалях](normals.md) и [файле шейдера](shaders.md).
+В [записи профайлера](../diagnostics/photo.md) видна цена сохранения
+готового изображения.
 
 Порядок каналов виден в [коде G-buffer](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/standard_gbuffer_pass.cpp).
 Как из них собирается цвет, показывает [шейдер освещения](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin-engine-standard-deferred-lighting.frag.slang).
