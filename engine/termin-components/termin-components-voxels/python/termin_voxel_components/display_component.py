@@ -13,6 +13,7 @@ from typing import Optional, Tuple
 
 import numpy as np
 
+from termin.geombase import SrgbColor, srgb_to_linear
 from termin.render import DrawableComponent
 from termin.materials import TcMaterial as Material
 from termin.render.drawable import RenderItem, RenderItemCollectContext
@@ -80,8 +81,6 @@ class VoxelDisplayComponent(DrawableComponent):
 
     @staticmethod
     def _authored_color_to_linear(value: Tuple[float, float, float, float]) -> Tuple[float, float, float, float]:
-        from termin.geombase import SrgbColor, srgb_to_linear
-
         linear = srgb_to_linear(SrgbColor(*value))
         return linear.r, linear.g, linear.b, linear.a
 
@@ -151,7 +150,7 @@ class VoxelDisplayComponent(DrawableComponent):
             self._material = Material(
                 name="VoxelDisplayMaterial",
                 shader=shader,
-                color=self._authored_color_to_linear(self.color_below),
+                color=SrgbColor(*self.color_below),
                 phase_mark="transparent",
                 render_state=RenderState(
                     depth_test=True,

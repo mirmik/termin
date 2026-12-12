@@ -41,6 +41,7 @@ def test_voxel_display_roundtrip_requests_grid_only_on_activation() -> None:
             restored.load_from_data(payload)
             display = restored.find_entity_by_name("Grid").get_component(VoxelDisplayComponent)
             assert display.voxel_grid.uuid == grid.uuid
+            assert display.phase_mask != 0
             assert not grid.is_loaded and reads == []
             restored.set_mode(SceneMode.STOP)
             assert grid.is_loaded and reads == [grid.uuid]
