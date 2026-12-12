@@ -69,7 +69,7 @@ def test_duplication_audit_defaults_cover_district_manifest() -> None:
         (REPO_ROOT / "build-system" / "districts.json").read_text(encoding="utf-8")
     )
     expected = {
-        str(Path(district["root"]) / package)
+        (Path(district["root"]) / package).as_posix()
         for district in manifest["districts"]
         for package in district["packages"]
     }
@@ -86,5 +86,6 @@ def test_duplication_audit_defaults_cover_district_manifest() -> None:
     actual = set(result.stdout.splitlines())
 
     assert expected <= actual
+    assert "editor/termin-model-viewer" in actual
     assert "termin-csharp" in actual
     assert all((REPO_ROOT / target).is_dir() for target in actual)

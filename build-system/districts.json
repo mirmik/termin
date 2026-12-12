@@ -104,6 +104,7 @@
         "termin-app",
         "termin-cli",
         "termin-glb-adapters",
+        "termin-model-viewer",
         "termin-player",
         "termin-project",
         "termin-project-build",
