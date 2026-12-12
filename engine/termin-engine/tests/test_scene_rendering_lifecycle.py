@@ -55,6 +55,24 @@ def test_engine_deserialize_scene_registers_defaults_and_migrates_legacy_render_
         scene.destroy()
 
 
+def test_assigning_shadow_settings_initializes_render_state_on_a_new_scene():
+    from termin.lighting import ShadowSettings
+    from termin.scene import TcScene
+
+    scene = TcScene.create("shadow-settings")
+    try:
+        state = scene_render_state(scene)
+        state.shadow_settings = ShadowSettings(ShadowSettings.METHOD_POISSON, 1.5, 0.02)
+
+        assert "render_state" in scene_ext_attached_names(scene)
+        settings = state.shadow_settings
+        assert settings.method == ShadowSettings.METHOD_POISSON
+        assert settings.softness == pytest.approx(1.5)
+        assert settings.bias == pytest.approx(0.02)
+    finally:
+        scene.destroy()
+
+
 def test_scene_local_render_request_is_consumed_by_scene_manager_tick():
     from termin.engine import SceneManager, scene as engine_scene
 

@@ -273,12 +273,10 @@ namespace termin {
                     return cls(lighting->shadow_method, lighting->shadow_softness, lighting->shadow_bias);
                 },
                 [](SceneRenderState& self, nb::object value) {
-                    tc_scene_lighting* lighting = scene_lighting(TcSceneRef(self.handle()));
-                    if (!lighting)
-                        return;
-                    lighting->shadow_method = nb::cast<int>(value.attr("method"));
-                    lighting->shadow_softness = static_cast<float>(nb::cast<double>(value.attr("softness")));
-                    lighting->shadow_bias = static_cast<float>(nb::cast<double>(value.attr("bias")));
+                    tc_scene_set_shadow_settings(self.handle(),
+                                                 nb::cast<int>(value.attr("method")),
+                                                 nb::cast<float>(value.attr("softness")),
+                                                 nb::cast<float>(value.attr("bias")));
                 });
 
         nb::class_<SceneRenderMount>(m, "SceneRenderMount")

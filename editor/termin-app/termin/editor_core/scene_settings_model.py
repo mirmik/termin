@@ -9,6 +9,7 @@ from typing import Callable
 from termin.editor_core.debug_geometry import DebugGeometrySettingSnapshot, debug_geometry_settings
 from termin.editor_core.editor_commands import ScenePropertyEditCommand, SkyboxTypeEditCommand
 from termin.geombase import SrgbColor
+from termin.lighting import ShadowSettings
 from termin.project.settings import ProjectSettingsManager
 from termin.render import scene_render_mount, scene_render_state
 
@@ -33,7 +34,7 @@ def _srgb_color(value, *, alpha: bool) -> SrgbColor:
 def _render_state(scene):
     state = scene_render_state(scene)
     if state.shadow_settings is None:
-        state.ambient_intensity = state.ambient_intensity
+        state.shadow_settings = ShadowSettings()
     return state
 
 
