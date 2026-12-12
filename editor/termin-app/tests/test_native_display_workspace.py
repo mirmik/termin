@@ -160,6 +160,80 @@ class _RenderingManager:
         self.unregistered_viewports.append(viewport)
 
 
+@pytest.mark.parametrize("offscreen", [True, False])
+def test_capture_resolves_display_resized_during_tab_layout(monkeypatch, offscreen):
+    from termin.editor_native.editor_composition import OffscreenEditorContent
+    from termin.editor_native.ui_host import NativeWidgetContent
+
+    calls = []
+    document = tc_ui_document_create()
+    try:
+        document.presentation_metrics = PresentationMetrics(1.0, 1.0, Size(480, 300))
+        widget = document.create_viewport3d()
+        display = _Display("device", 800, 600, name="Game")
+        widget.set_surface_host(display)
+        page = SimpleNamespace(bounds_in_document=Rect(0, 0, 480, 300))
+        published = [display.size]
+        manager = _RenderingManager()
+
+        def render_pending():
+            calls.append(("publish", display.size))
+            published[0] = display.size
+
+        manager.render_pending = render_pending
+        manager.has_cached_presentation = lambda current: published[0] == current.size
+        workspace = SimpleNamespace(
+            rendering_manager=manager,
+            selected_display_presentation=lambda: (display, widget, page),
+        )
+        target = SimpleNamespace(
+            wait_idle=lambda: calls.append("wait"),
+            latest_frame_texture="ui", latest_frame_size=(480, 300),
+            color_target="ui", framebuffer_size=(480, 300),
+        )
+        if offscreen:
+            host = OffscreenEditorContent.__new__(OffscreenEditorContent)
+            host.composition = target
+        else:
+            host = NativeWidgetContent.__new__(NativeWidgetContent)
+            host.adapter = target
+        host.document = document
+        host.device = object()
+
+        def render():
+            widget.widget.layout(Rect(40, 20, 400, 260))
+            calls.append(("compose", display.size, published[0]))
+            return True
+
+        def read(*_args, **_kwargs):
+            calls.append("read")
+            return {"width": 480, "height": 300}
+
+        host.render = render
+        monkeypatch.setattr("termin.graphics.mcp.capture_texture_screenshot", read)
+        runtime = EditorRuntimeAutomation(None, lambda: None, None, workspace, host,
+                                          "offscreen" if offscreen else "windowed")
+        capture = runtime.capture_screenshot(output_path=None, include_image=False)
+        assert capture["display"]["screenshot_rect"] == [40, 20, 400, 260]
+        assert calls == [
+            ("compose", (400, 260), (800, 600)),
+            ("publish", (400, 260)),
+            ("compose", (400, 260), (400, 260)),
+            "wait", "read",
+        ]
+        calls.clear()
+        runtime.capture_screenshot(output_path=None, include_image=False)
+        assert calls == [("compose", (400, 260), (400, 260)), "wait", "read"]
+
+        calls.clear()
+        manager.has_cached_presentation = lambda _display: False
+        with pytest.raises(RuntimeError, match="Display"):
+            runtime.capture_screenshot(output_path=None, include_image=False)
+        assert "read" not in calls
+    finally:
+        tc_ui_document_destroy(document)
+
+
 def test_screenshot_coordinates_use_fractional_ui_scale_and_capture_geometry():
     document = tc_ui_document_create()
     try:

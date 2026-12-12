@@ -585,6 +585,16 @@ namespace termin {
                  nb::arg("present") = true,
                  "Render all viewports (offscreen + present)")
 
+            .def("render_pending", &RenderingManager::render_pending, nb::arg("force") = false,
+                 "Render pending outputs and composite enabled displays without ticking the scenes")
+
+            .def("has_cached_presentation",
+                 [](const RenderingManager& self, TcDisplay& display) {
+                     return self.has_cached_presentation(display.handle());
+                 },
+                 nb::arg("display"),
+                 "True if the surface, viewport layout and outputs match the cached composition")
+
             .def("render_all_offscreen",
                  &RenderingManager::render_all_offscreen,
                  "Phase 1: Render all viewports to their output FBOs")

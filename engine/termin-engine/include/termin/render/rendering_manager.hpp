@@ -298,6 +298,10 @@ namespace termin {
         // Engine-loop entry: update invalid outputs and reuse valid textures.
         void render_pending(bool force);
 
+        // Does the last cached composition match the current surface, viewport
+        // layout and output revisions? This does not wait for GPU completion.
+        bool has_cached_presentation(tc_display_handle display) const;
+
         // Phase 1: Render all viewports to their output_fbos
         // All viewports (from all displays) rendered in single pass.
         void render_all_offscreen();

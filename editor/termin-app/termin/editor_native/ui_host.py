@@ -332,6 +332,7 @@ class NativeWidgetContent:
         *,
         output_path: str | None = None,
         include_image: bool = False,
+        before_readback: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         """Capture the composed native editor UI."""
 
@@ -340,6 +341,8 @@ class NativeWidgetContent:
         # so readback can never observe the previous target contents.
         if not self.render():
             raise RuntimeError("native UI cannot compose a frame for screenshot capture")
+        if before_readback is not None:
+            before_readback()
         self.adapter.wait_idle()
         color_target = self.adapter.color_target
         if not color_target:

@@ -151,6 +151,8 @@ namespace {
                     "all three jobs must share one command list and submit");
         ok &= check(device.state.texture_copies.size() == 1, "consumer must record a copy from its producer");
         ok &= check(device.submitted_blits == 2, "first submit must include both display compositions");
+        ok &= check(manager.has_cached_presentation(first.first) && manager.has_cached_presentation(second.first),
+                    "both submitted surfaces must match");
         executed.clear();
         manager.render_pending(false);
         ok &= check(executed.empty() && device.state.command_lists == 1 && device.state.submits == 1,
@@ -172,6 +174,8 @@ namespace {
             ok &= check(false, "submit failure must reach the caller");
         } catch (const std::runtime_error&) {
             ok &= check(!context->in_frame(), "failed submit must release the command list");
+            ok &= check(!manager.has_cached_presentation(first.first),
+                        "failed submit must not report a cached composition");
         }
         executed.clear();
         const auto blits_before_retry = device.recorded_blits;
@@ -197,6 +201,12 @@ namespace {
         const auto prior_lists = device.state.command_lists;
         manager.render_pending(false);
         ok &= check(device.state.command_lists == prior_lists, "an unchanged display must reuse the composition");
+        ok &= check(tc_display_resize(first.first, 24, 20) && !manager.has_cached_presentation(first.first) &&
+                        manager.has_cached_presentation(second.first),
+                    "resizing a display must invalidate only that surface");
+        ok &= check_presented([&] { manager.render_pending(false); }, 1,
+                              "resized display must present to its new surface");
+        ok &= check(manager.has_cached_presentation(first.first), "new surface must be ready for capture");
         ok &= check_presented([&] { manager.present_all(); }, 2,
                               "standalone presentation must batch both displays");
         ok &= check_presented([&] { manager.render_display(first.first); }, 1,

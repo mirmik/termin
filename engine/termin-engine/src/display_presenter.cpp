@@ -194,23 +194,17 @@ namespace termin::rendering_manager_detail {
             visit(display);
     }
 
-    void DisplayPresentationCache::present_pending(RenderingManager& manager,
-                                                   const OffscreenRenderPlanner& planner,
-                                                   tc_display_handle display,
-                                                   tgfx::RenderContextFrameScope& frame) {
-        if (!tc_display_alive(display) || !tc_display_get_enabled(display)) {
-            invalidate(display);
-            return;
-        }
+    bool DisplayPresentationCache::describe(const OffscreenRenderPlanner& planner, tc_display_handle display,
+                                            DisplayState& out) {
+        if (!tc_display_alive(display) || !tc_display_get_enabled(display))
+            return false;
         tc_render_surface* surface = tc_display_get_surface(display);
-        if (!surface) {
-            invalidate(display);
-            return;
-        }
-        current_.surface = surface;
-        current_.texture = tc_render_surface_get_color_texture_id(surface);
-        tc_render_surface_get_size(surface, &current_.width, &current_.height);
-        current_.viewports.clear();
+        if (!surface)
+            return false;
+        out.surface = surface;
+        out.texture = tc_render_surface_get_color_texture_id(surface);
+        tc_render_surface_get_size(surface, &out.width, &out.height);
+        out.viewports.clear();
         for (auto viewport = tc_display_get_first_viewport(display); tc_viewport_handle_valid(viewport);
              viewport = tc_viewport_get_display_next(viewport)) {
             const auto target = tc_viewport_get_render_target(viewport);
@@ -219,14 +213,31 @@ namespace termin::rendering_manager_detail {
             ViewportState state{handle_key(viewport), handle_key(target), planner.output_revision(target), {},
                                 tc_viewport_get_depth(viewport)};
             tc_viewport_get_pixel_rect(viewport, &state.rect[0], &state.rect[1], &state.rect[2], &state.rect[3]);
-            current_.viewports.push_back(state);
+            out.viewports.push_back(state);
+        }
+        return true;
+    }
+
+    bool DisplayPresentationCache::matches(const OffscreenRenderPlanner& planner, tc_display_handle display) const {
+        const auto previous = presentations_.find(handle_key(display));
+        DisplayState state;
+        return previous != presentations_.end() && describe(planner, display, state) && previous->second == state;
+    }
+
+    void DisplayPresentationCache::present_pending(RenderingManager& manager,
+                                                   const OffscreenRenderPlanner& planner,
+                                                   tc_display_handle display,
+                                                   tgfx::RenderContextFrameScope& frame) {
+        if (!describe(planner, display, current_)) {
+            invalidate(display);
+            return;
         }
         const auto key = handle_key(display);
         auto previous = presentations_.find(key);
         if (previous != presentations_.end() && previous->second == current_)
             return;
         if (compose(manager, display, frame)) {
-            current_.texture = tc_render_surface_get_color_texture_id(surface);
+            current_.texture = tc_render_surface_get_color_texture_id(tc_display_get_surface(display));
             std::swap(presentations_[key], current_);
         } else {
             invalidate(display);

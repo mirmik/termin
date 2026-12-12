@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from termin.editor_core.project_context import current_project_path
 from termin.engine import SceneRole
 
 
+_logger = logging.getLogger(__name__)
 _ACTIONS = {"press": TC_INPUT_PRESS, "release": TC_INPUT_RELEASE, "repeat": TC_INPUT_REPEAT}
 _BUTTONS = {"left": TC_MOUSE_BUTTON_LEFT, "right": TC_MOUSE_BUTTON_RIGHT, "middle": TC_MOUSE_BUTTON_MIDDLE}
 
@@ -175,8 +177,35 @@ class EditorRuntimeAutomation:
                 break
         return {"changed": False, "error": "Display is unavailable; call list_viewports again"}
 
+    def _ensure_display_composed(self) -> None:
+        # Layout may just have replaced the selected tab's surface. Waiting for
+        # the GUI would then finish a frame that sampled an unwritten texture.
+        workspace = self._workspace
+        if workspace is None:
+            return
+        presentation = workspace.selected_display_presentation()
+        if presentation is None:
+            return
+        display, _, _ = presentation
+        manager = workspace.rendering_manager
+        if not display.enabled or manager.has_cached_presentation(display):
+            return
+
+        # Resolve the new surface without advancing the simulation, then paint
+        # it into the UI once. Never send or write a stale image on failure.
+        manager.render_pending()
+        if manager.has_cached_presentation(display) and self._host.render():
+            current = workspace.selected_display_presentation()
+            if (current is not None and current[0].handle == display.handle
+                    and manager.has_cached_presentation(display)):
+                return
+        _logger.error("Selected Display changed or could not be composed for screenshot capture")
+        raise RuntimeError("Display is not ready for capture; capture the editor again")
+
     def capture_screenshot(self, *, output_path: str | None, include_image: bool) -> dict:
-        image = self._host.capture_screenshot(output_path=output_path, include_image=include_image)
+        image = self._host.capture_screenshot(
+            output_path=output_path, include_image=include_image, before_readback=self._ensure_display_composed,
+        )
         window = self._describe_window((image["width"], image["height"]))
         snapshot = {
             "capture_id": uuid4().hex,

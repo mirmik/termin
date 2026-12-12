@@ -970,6 +970,10 @@ namespace termin {
         render_planned_outputs(TC_DISPLAY_HANDLE_INVALID, true, TC_RENDER_TARGET_HANDLE_INVALID, &cache);
     }
 
+    bool RenderingManager::has_cached_presentation(tc_display_handle display) const {
+        return presentation_cache_->matches(*offscreen_planner_, display);
+    }
+
     void RenderingManager::render_all_offscreen() {
         render_all(false);
     }

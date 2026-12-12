@@ -234,9 +234,12 @@ class OffscreenEditorContent:
         *,
         output_path: str | None = None,
         include_image: bool = False,
+        before_readback: Callable[[], None] | None = None,
     ) -> dict[str, object]:
         if not self.render():
             raise RuntimeError("offscreen editor cannot compose a screenshot frame")
+        if before_readback is not None:
+            before_readback()
         self.composition.wait_idle()
         texture = self.composition.latest_frame_texture
         if not texture:
