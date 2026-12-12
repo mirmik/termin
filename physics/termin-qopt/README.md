@@ -46,3 +46,7 @@ physics does not import them.
 
 The migration history and numerical contracts are documented in
 [CPP_MIGRATION.md](CPP_MIGRATION.md).
+
+[Сборка матриц и кэш разложения](../../docs/models/assembly.md) ·
+[Квадратичная задача и диагностика](../../docs/models/qp.md) ·
+[Иерархия целей](../../docs/models/hierarchy.md)

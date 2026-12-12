@@ -100,3 +100,7 @@ stepping. With native tests enabled it is built and run as
 The multibody oracle and native regression corpus live under `tests/`. The
 separate scene-component module compiles authored entities into these physical
 contributions.
+
+[Сборка уравнений и шаг](../../docs/models/dynamics.md) ·
+[Контакт и импульс](../../docs/models/friction.md) ·
+[Сравнение двух схем](../../docs/models/drift.md)

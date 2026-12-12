@@ -6,8 +6,8 @@
 неподвижным. Если попросить сначала выполнить первую, конец движется
 вправо и **вниз**. В обоих случаях расчёт успешен.
 
-<link rel="stylesheet" href="priority.css">
-<div id="termin-priority" hidden>
+<link rel="stylesheet" href="../model.css">
+<div id="termin-priority" class="termin-model" hidden>
 <svg viewBox="0 0 434 414" role="img" aria-label="Шарнир на плоскости XY, запрошенная и достижимая скорости точки на конце рычага">
 <defs>
 <pattern id="joint-grid" width="32.5" height="32.5" x="166" y="220" patternUnits="userSpaceOnUse">
@@ -43,10 +43,10 @@
 <path d="M145 375H159" stroke="#7cf2cf" stroke-width="4"/>
 <path d="M259 375H273" stroke="#6689a0" stroke-width="7" stroke-linecap="round"/>
 </svg>
-<div class="joint-controls">
+<div class="model-controls">
 <label for="joint-angle">Угол <strong id="joint-degrees"></strong></label>
 <input id="joint-angle" type="range" min="0" max="90" value="45">
-<div class="joint-row" aria-label="Угол рычага" role="group">
+<div class="model-row" aria-label="Угол рычага" role="group">
 <button type="button" data-degree="0">0°</button>
 <button type="button" data-degree="45">45°</button>
 <button type="button" data-degree="90">90°</button>
@@ -59,13 +59,13 @@
 <option value="firstY">Сначала Y, затем X</option>
 </select>
 <div>Предел скорости, рад/с</div>
-<div class="joint-row" role="group" aria-label="Максимальная угловая скорость в радианах в секунду">
+<div class="model-row" role="group" aria-label="Максимальная угловая скорость в радианах в секунду">
 <button type="button" data-cap="0.6">0,6</button>
 <button type="button" data-cap="1">1</button>
 <button type="button" data-cap="1.5">1,5</button>
 <button type="button" data-cap="2" aria-pressed="true">2</button>
 </div>
-<div class="joint-values" aria-live="polite">
+<div class="model-values" aria-live="polite">
 <div>Поворот <strong id="joint-speed"></strong></div>
 <div>По X <strong id="joint-x"></strong></div>
 <div>По Y <strong id="joint-y"></strong></div>

@@ -148,5 +148,5 @@ print(result.generalized_acceleration, result.actuator_effort)
 [Уравнения задач](https://github.com/mirmik/termin/blob/master/physics/termin-robotics/src/tasks.cpp) ·
 [Контроллер скорости](https://github.com/mirmik/termin/blob/master/physics/termin-robotics/src/velocity_control.cpp) ·
 [Обратная динамика](https://github.com/mirmik/termin/blob/master/physics/termin-robotics/src/inverse_dynamics_control.cpp) ·
-[Уровни HQP](https://github.com/mirmik/termin/blob/master/physics/termin-qopt/src/hqp.cpp) ·
+[Уровни HQP](hierarchy.md) ·
 [Интерфейс Python](https://github.com/mirmik/termin/blob/master/physics/termin-robotics/python/robotics_bindings.cpp)

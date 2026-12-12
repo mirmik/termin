@@ -116,6 +116,14 @@ nav:
       - Задачи и ограничения: models/tasks.md
       - Два желания одного шарнира: models/priority.md
       - Кто двигает руку манипулятора: models/tracking.md
+  - Расчётные модели:
+      - Квадратичная задача: models/qp.md
+      - Блоки матрицы и повторные расчёты: models/assembly.md
+      - Иерархия целей: models/hierarchy.md
+      - Шаг динамики: models/dynamics.md
+      - Контакт, импульс и трение: models/friction.md
+      - Наискосок по тому же полу: models/disk.md
+      - Пять миллиметров при нулевой скорости: models/drift.md
   - Анимация:
       - Клип, дорожка и время: animation/clip.md
       - Файл анимации .tanim: animation/file.md

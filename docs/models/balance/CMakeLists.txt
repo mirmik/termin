@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.20)
+project(balance LANGUAGES CXX)
+find_package(termin_qopt CONFIG REQUIRED)
+add_executable(balance main.cpp)
+target_compile_features(balance PRIVATE cxx_std_20)
+target_link_libraries(balance PRIVATE termin_qopt::termin_qopt)
