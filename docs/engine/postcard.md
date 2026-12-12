@@ -9,7 +9,7 @@
 
 [Исходный текст](postcard/postcard.cpp) ·
 [Проект CMake](postcard/CMakeLists.txt) ·
-[Готовый пакет, 368 277 байт](postcard/port.trpkg) ·
+[Готовый пакет, 368 556 байт](postcard/port.trpkg) ·
 [PNG в исходном размере](postcard/port.png)
 
 ## Чего в пакете нет

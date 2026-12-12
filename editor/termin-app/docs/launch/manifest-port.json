@@ -330,7 +330,7 @@
           "uuid": "shader-phase-5c957f7a65f3a4b4",
           "name": "CookTorrancePBRSubsurface/opaque",
           "path": "shaders/shader-phase-5c957f7a65f3a4b4.shader.json",
-          "source_identity": "sha256:4e74403f37578da66752fd3c54fb5a8e9fbcbec7dd94675e8b505e96e7a3724e"
+          "source_identity": "sha256:b5bda7370a41beb3ad81db1ddf862e82c0b24a615bfaff9dec112ae32aac1fcf"
         },
         {
           "uuid": "shv_031d3b9bc8e83058",
