@@ -1,0 +1,4741 @@
+{
+  "version": "1.0",
+  "scene": {
+    "uuid": "d9548f56-44f9-526c-8f93-ded8657ed7d6",
+    "entities": [
+      {
+        "uuid": "0d3870e3-f989-597d-8e72-adb15a8b6dfe",
+        "name": "Light",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            0.83,
+            4.48,
+            4.57
+          ],
+          "rotation": [
+            -0.1098,
+            -0.4342,
+            0.854,
+            0.2647
+          ]
+        },
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "components": [
+          {
+            "type": "LightComponent",
+            "data": {
+              "light_type": "directional",
+              "color": [
+                1.0,
+                1.0,
+                1.0
+              ],
+              "intensity": 1.2,
+              "shadows_enabled": true,
+              "shadows_map_resolution": 1024,
+              "cascade_count": 3,
+              "max_distance": 100.0,
+              "split_lambda": 0.5,
+              "cascade_blend": true
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "ef8f634c-3ed4-458c-b6d4-4ad7382bf514",
+        "name": "Camera",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -3.46,
+            6.5,
+            5.13
+          ],
+          "rotation": [
+            0.0735,
+            -0.2864,
+            0.9253,
+            -0.2376
+          ]
+        },
+        "scale": [
+          1.0,
+          1.0,
+          1.0
+        ],
+        "components": [
+          {
+            "type": "CameraComponent",
+            "data": {
+              "enabled": true,
+              "near_clip": 0.1,
+              "far_clip": 100.0,
+              "fov_x_degrees": 64.0,
+              "fov_y_degrees": 45.0,
+              "fov_mode": "FixHorizontal",
+              "layer_mask": "0xffffffffffffffff",
+              "render_category_mask": "0xffffffffffffffff"
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "3c817b25-4367-5997-a05a-42bae134fd18",
+        "name": "Post-1_0",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            0.7350000000000001,
+            -1.37,
+            -0.68
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.15,
+          0.16,
+          0.99
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "ac557c62-2d0b-52eb-b1b4-1ead22dc28c6",
+        "name": "Post-1_1",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            0.7350000000000001,
+            0.0,
+            -0.68
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.15,
+          0.16,
+          0.99
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "19491a15-f9de-57e6-a458-91beebfe4a60",
+        "name": "Post-1_2",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            0.7350000000000001,
+            1.37,
+            -0.68
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.15,
+          0.16,
+          0.99
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "4fdf40c2-46ee-582e-9e73-75fb5be41545",
+        "name": "Post1_0",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.365,
+            -1.37,
+            -0.68
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.15,
+          0.16,
+          0.99
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "01a0d7b0-69f7-580c-b780-d05a0cbea463",
+        "name": "Post1_1",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.365,
+            0.0,
+            -0.68
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.15,
+          0.16,
+          0.99
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "faaeea44-4e09-56b1-ae60-e5f3a1b2dddb",
+        "name": "Post1_2",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.365,
+            1.37,
+            -0.68
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.15,
+          0.16,
+          0.99
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "d03421c1-3c19-58c9-863b-b924dd9f60d4",
+        "name": "Pier",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0,
+            -0.3
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.94,
+          3.25,
+          0.25
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.52,
+                      0.245,
+                      0.07,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.52,
+                      0.245,
+                      0.07,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.52,
+                      0.245,
+                      0.07,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "3bf06149-e9d3-5194-bab1-b1b76412b610",
+        "name": "Deck0",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -1.5,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "7d27da62-2d6c-54c0-89ff-9a467a979b66",
+        "name": "Deck1",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -1.25,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "97144ecf-5aa6-59f8-9b5d-74dac9d9351a",
+        "name": "Deck2",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -1.0,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "bf67d470-6051-526b-95fc-ca7c8666276e",
+        "name": "Deck3",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -0.75,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "5f5dd468-5c76-5497-b9ee-28fc0a3f5dcf",
+        "name": "Deck4",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -0.5,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "d246d0fa-9d12-5f1a-a33f-2e4f6c5734a3",
+        "name": "Deck5",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -0.25,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "87f7cfca-d0c7-5da7-89a3-5a2f50d12cfc",
+        "name": "Deck6",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.0,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "06b456b6-b187-54e2-9024-1c1ab00815a4",
+        "name": "Deck7",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.25,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "930ede17-9cab-57db-96aa-7f537239fe39",
+        "name": "Deck8",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.5,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "64ac3a61-cd83-5025-a461-bdbb5573fdc0",
+        "name": "Deck9",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.75,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "d500d981-67a8-5b55-a426-bdd2268a17f6",
+        "name": "Deck10",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            1.0,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "8199daa9-840d-5187-b43d-3b9c1375ac87",
+        "name": "Deck11",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            1.25,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "eeeff5dd-acf0-50f7-913b-9bf3e49378cd",
+        "name": "Deck12",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            1.5,
+            -0.145
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.0,
+          0.235,
+          0.085
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "6efcb43e-dacd-5c17-8661-e7ae3830fc2c",
+        "name": "Beacon0",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            0.0
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.78,
+          0.78,
+          0.2
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "b9434791-e10c-56f8-b58f-6a9e7db9befc",
+        "name": "Beacon1",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            0.31
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.6,
+          0.6,
+          0.42
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "a2518b54-8588-51c1-a080-78260f2d820b",
+        "name": "Beacon2",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            0.69
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.6,
+          0.6,
+          0.34
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "c1c2d66e-2124-5af9-9908-6dfcd75a9eda",
+        "name": "Beacon3",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            1.02
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.6,
+          0.6,
+          0.32
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "67ec13d2-fd4a-52e9-b22d-7c5300feb37f",
+        "name": "Beacon4",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            1.23
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.78,
+          0.78,
+          0.125
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "e8bb9e47-fc28-586e-b3b0-3976e3d3f690",
+        "name": "Beacon5",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            1.45
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.42,
+          0.42,
+          0.33
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      1,
+                      0.72,
+                      0.055,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      1,
+                      0.72,
+                      0.055,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      1,
+                      0.72,
+                      0.055,
+                      1
+                    ],
+                    "u_emission_intensity": 1.65,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "2d053e2d-a917-568b-ab9a-e8614b7d7105",
+        "name": "Beacon6",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            1.69
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.67,
+          0.67,
+          0.15
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.99,
+                      0.105,
+                      0.03,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "18f9a965-3aea-5c43-bd71-316447012579",
+        "name": "Beacon7",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            0.95,
+            1.85
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.125,
+          0.125,
+          0.195
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "cffffd9a-6403-5dfd-96cd-d2fe4e595896",
+        "name": "Crate",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -1.05,
+            0.165
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.45,
+          0.46,
+          0.54
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      1,
+                      0.62,
+                      0.045,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      1,
+                      0.62,
+                      0.045,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      1,
+                      0.62,
+                      0.045,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "f261395a-d49d-5721-85c5-3c503e450249",
+        "name": "Band",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            1.05,
+            -1.05,
+            0.167
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.14,
+          0.47,
+          0.548
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "0b5ce9a0-4d88-51e6-9615-c5a7c2b4445f",
+        "name": "Ferry0",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.29,
+            -0.48
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.11,
+          2.24,
+          0.49
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "3bb78f63-87eb-5eeb-9a2b-e79f53e35fa4",
+        "name": "Ferry1",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.29,
+            -0.148
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          1.17,
+          2.32,
+          0.25
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "d6000ce9-99eb-51ee-9549-e2c6178b4071",
+        "name": "Ferry2",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            0.995,
+            -0.2
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.83,
+          0.33,
+          0.31
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "d160ea69-34ad-58c2-8961-b4fb8528a262",
+        "name": "Ferry3",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            1.27,
+            -0.195
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.48,
+          0.23,
+          0.3
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.02,
+                      0.58,
+                      0.51,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "b13896b0-6bff-51ad-9bbe-8f99e608c7ea",
+        "name": "Ferry4",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.4,
+            0.11
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.8,
+          1.14,
+          0.28
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "7a7a8845-3c12-5333-9a8d-acfb4fe3d46a",
+        "name": "Ferry5",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.4,
+            0.41
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.76,
+          1.1,
+          0.32
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.09,
+                      0.32,
+                      0.475,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.09,
+                      0.32,
+                      0.475,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.09,
+                      0.32,
+                      0.475,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "0dcd8a3d-0574-5900-9b59-f5308ff1df4e",
+        "name": "Ferry6",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.4,
+            0.62
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.92,
+          1.21,
+          0.12
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.95,
+                      0.96,
+                      0.91,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "b4aa70bf-f859-5547-bd36-6f3d7c188a53",
+        "name": "Ferry7",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.75,
+            0.79
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.38,
+          0.35,
+          0.32
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "1ee4e485-dd07-5eef-89da-899ef3476876",
+        "name": "Ferry8",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.75,
+            0.99
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.38,
+          0.35,
+          0.11
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      1,
+                      0.62,
+                      0.045,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      1,
+                      0.62,
+                      0.045,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      1,
+                      0.62,
+                      0.045,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "7be30989-4496-5f25-b547-f78fba47bdb5",
+        "name": "Ferry9",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            -0.025,
+            0.94
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.062,
+          0.07,
+          0.63
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.075,
+                      0.127,
+                      0.2,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "900468bd-a605-54d3-8fee-6e0fc4d123e7",
+        "name": "Ferry10",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.63,
+            -0.025,
+            1.16
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.33,
+          0.06,
+          0.17
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      1,
+                      0.13,
+                      0.025,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      1,
+                      0.13,
+                      0.025,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      1,
+                      0.13,
+                      0.025,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "b7d6a7f2-dcb8-551a-b626-871c466943e6",
+        "name": "Ferry11",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            0.56,
+            0.05
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.195,
+          0.16,
+          0.18
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      },
+      {
+        "uuid": "5906c70e-8397-5d53-8529-231115bccf23",
+        "name": "Ferry12",
+        "priority": 0,
+        "visible": true,
+        "enabled": true,
+        "pickable": true,
+        "selectable": true,
+        "layer": 0,
+        "flags": 0,
+        "pose": {
+          "position": [
+            -0.79,
+            0.56,
+            0.19
+          ],
+          "rotation": [
+            0.0,
+            0.0,
+            0.0,
+            1.0
+          ]
+        },
+        "scale": [
+          0.4,
+          0.16,
+          0.11
+        ],
+        "components": [
+          {
+            "type": "MeshComponent",
+            "data": {
+              "mesh": {
+                "uuid": "00000000-0000-0000-0003-000000000001",
+                "name": "Cube",
+                "type": "uuid",
+                "kind": "tc_mesh"
+              }
+            }
+          },
+          {
+            "type": "MeshRenderer",
+            "data": {
+              "enabled": true,
+              "material": {
+                "uuid": "00000000-0001-0000-0001-000000000003",
+                "name": "NormalizedPBR",
+                "type": "uuid",
+                "kind": "tc_material"
+              },
+              "cast_shadow": true,
+              "_override_material": true,
+              "_overridden_material_data": {
+                "phases_uniforms": [
+                  {
+                    "u_diffuse_mul": 3.14,
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ]
+                  },
+                  {
+                    "u_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_metallic": 0.0,
+                    "u_roughness": 0.5,
+                    "u_subsurface": 0.0,
+                    "u_diffuse_mul": 3.14,
+                    "u_emission_color": [
+                      0.92,
+                      0.8,
+                      0.58,
+                      1
+                    ],
+                    "u_emission_intensity": 0.08,
+                    "u_normal_strength": 1.0
+                  }
+                ],
+                "phases_textures": [
+                  {},
+                  {
+                    "u_albedo_texture": {
+                      "uuid": "__white_1x1__",
+                      "name": "__white_1x1__",
+                      "type": "path",
+                      "path": "__white_1x1__"
+                    },
+                    "u_normal_texture": {
+                      "uuid": "__normal_1x1__",
+                      "name": "__normal_1x1__",
+                      "type": "path",
+                      "path": "__normal_1x1__"
+                    }
+                  }
+                ]
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "extensions": {
+      "render_mount": {
+        "viewport_configs": [
+          {
+            "name": "MainViewport",
+            "display_name": "Main",
+            "region": [
+              0.0,
+              0.0,
+              1.0,
+              1.0
+            ],
+            "depth": 0,
+            "input_mode": "simple",
+            "block_input_in_editor": false,
+            "render_target": {
+              "name": "MainTarget"
+            },
+            "enabled": true
+          }
+        ],
+        "render_target_configs": [
+          {
+            "name": "MainTarget",
+            "kind": "texture_2d",
+            "camera_uuid": "ef8f634c-3ed4-458c-b6d4-4ad7382bf514",
+            "dynamic_resolution": true,
+            "color_format": "rgba16f",
+            "depth_format": "depth32f",
+            "clear_color": [
+              0.05,
+              0.05,
+              0.08,
+              1.0
+            ],
+            "clear_depth": 1.0,
+            "pipeline_name": "Default",
+            "enabled": true
+          }
+        ],
+        "pipeline_templates": []
+      },
+      "render_state": {
+        "background_color": [
+          0.05,
+          0.05,
+          0.08,
+          1.0
+        ],
+        "lighting": {
+          "ambient_color": [
+            1.0,
+            1.0,
+            1.0
+          ],
+          "ambient_intensity": 0.15,
+          "shadow_settings": {
+            "method": 1,
+            "softness": 1.0,
+            "bias": 0.0
+          }
+        },
+        "skybox": {
+          "type": 1,
+          "color": [
+            0.5,
+            0.7,
+            0.9
+          ],
+          "top_color": [
+            0.4,
+            0.6,
+            0.9
+          ],
+          "bottom_color": [
+            0.6,
+            0.5,
+            0.4
+          ]
+        }
+      }
+    }
+  }
+}

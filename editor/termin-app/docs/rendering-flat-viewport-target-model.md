@@ -1,166 +1,118 @@
-# Плоская модель Viewport / RenderTarget
+# Экраны, области вывода и цели
 
-## Цель
+Вкладка **Rendering** показывает две связанные части сцены. Под
+каждым экраном перечислены его области вывода. Отдельно стоят цели
+рендеринга. Если перенести область на другой экран, камера и её
+конвейер останутся у той же цели. Изменится место показа, а иногда
+и размер изображения.
 
-Вернуть владение render-ресурсами к плоской модели:
+## Три инспектора
 
-- `RenderTarget` — рендеримая единица: сцена, камера, пайплайн, layer mask,
-  флаг enabled, текстуры и политика разрешения.
-- `Viewport` ссылается на `RenderTarget`, но не владеет им.
-- `Viewport` определяет, где и как результат `RenderTarget` презентуется на
-  display.
-- `RenderingManager` умеет независимо attach/detach render target-ы и
-  viewport-ы.
+В новом проекте на экране `Main` есть одна область `MainViewport`.
+В скобках рядом с ней стоит имя `MainTarget`. Этого достаточно, чтобы
+найти все три объекта в дереве.
 
-Модель должна одинаково работать для editor displays и scene displays, без
-дублирования lifecycle-логики.
+| Выбранный объект | Что у него задаётся | Какой вопрос решается |
+| --- | --- | --- |
+| `Display` | Имя экрана. Инспектор показывает размер поверхности, число областей и идентификатор | На какой вкладке появится изображение |
+| `Viewport` | Экран, сцена, прямоугольник, глубина, режим ввода, блокировка ввода в редакторе и ссылка на цель | Где разместить картинку и куда пойдут события |
+| `RenderTarget` | Сцена, источник вида, конвейер и его параметры, маска слоёв, очистка, форматы и разрешение | Что нарисовать и в какой буфер |
 
-## Основные Контракты
+**Add Display** создаёт экран со своей поверхностью и сразу
+открывает его вкладку. **Add Viewport** добавляет область на
+выбранный экран. Пока рядом с ней написано `No Render Target`,
+показывать ей нечего. В новом проекте после добавления второй
+области на `Main` в её инспекторе доступны `(None)` и `MainTarget`.
+Для второго независимого ракурса нужна ещё одна цель.
 
-### RenderTarget
+**Add Render Target** и **Add XR Stereo Target** находятся у группы
+целей. В обычном случае источником вида служит компонент камеры,
+в стереоскопическом — `XR Origin`. Параметры текстурных входов
+зависят от выбранного [конвейера](https://mirmik.github.io/termin/render/pipelines/).
+Видимость объекта определяется, в частности, пересечением масок
+[камеры](https://mirmik.github.io/termin/render/camera/) и цели.
 
-`RenderTarget` владеет входами рендера и выходными render-ресурсами:
+## Половина экрана
 
-- scene
-- camera
-- pipeline
-- layer mask
-- enabled flag
-- color/depth textures
-- width/height
-- dynamic resolution flag
+В одном сеансе мы добавили экран `Port`, выбрали его в инспекторе
+`MainViewport` и оставили области среднюю половину ширины.
+Внутри редактора поверхность `Port` занимала 692 × 441 пиксель.
+В [сведениях о виде](editor-mcp.md) получились два представления
+одного прямоугольника.
 
-Если включен dynamic resolution, `width` и `height` являются runtime-значениями,
-которые задаются pixel rect-ом viewport-а, презентующего этот target. Эти
-значения не должны записываться обратно в постоянное состояние сцены при
-сериализации.
+```json
+{
+  "region": [0.25, 0, 0.5, 1],
+  "pixel_rect": [173, 0, 346, 441]
+}
+```
 
-Если dynamic resolution выключен, `width` и `height` являются авторскими
-значениями и сериализуются через `RenderTargetConfig`.
+После переноса экран `Main` остался без областей. У самой области
+сохранилась ссылка на `MainTarget`. Переехал и маршрут ввода.
+При ошибке подключения редактор пытается вернуть область и её ввод
+на старый экран. Об ошибках переноса и восстановления он сообщает
+отдельно.
 
-### Viewport
+Что при этом произойдёт с текстурой, решает **Use view size**
+в инспекторе цели.
 
-`Viewport` владеет состоянием презентации:
+| Выбор | Размер `MainTarget` в памяти | Что оказалось в сохранённой цели |
+| --- | --- | --- |
+| Включён | 346 × 441 | `"dynamic_resolution": true`, без ширины и высоты |
+| Выключен, задано 320 × 180 | 320 × 180 | `"width": 320`, `"height": 180`, без флага динамического разрешения |
 
-- display region
-- pixel rect
-- depth
-- input mode
-- enabled flag
-- editor input blocking flag
-- handle связанного render target-а
-- optional internal editor entities
-- optional scene-pipeline management marker
+Во втором случае после повторного открытия цель осталась размером
+320 × 180. Область по-прежнему занимала половину экрана.
+[Правила показа](https://mirmik.github.io/termin/render/viewports/) определяют, как согласуются
+два прямоугольника. В частности, несколько областей на одну цель
+не дают нескольких независимых разрешений.
 
-`Viewport` не выделяет и не освобождает связанный `RenderTarget`. Удаление
-viewport-а удаляет только презентацию. Связанный render target остается живым,
-пока владелец render target-а или `RenderingManager` явно не detach/free его.
+## Что запоминает документ
 
-### RenderingManager
+В `scene.extensions.render_mount` редактор сохраняет два массива.
+У элемента `viewport_configs` есть `display_name`, `region`, `depth`
+и ссылка `render_target` по имени. Ещё здесь хранятся параметры ввода
+и признак `enabled`. У элемента `render_target_configs` есть собственное
+имя и ссылка на источник по `camera_uuid` либо `xr_origin_uuid`.
+Пока сцена открыта, редактор различает объекты по дескрипторам.
+После открытия файла снова понадобятся имена. Разным целям одной
+сцены стоит давать разные имена.
 
-`RenderingManager` отслеживает live render-ресурсы сцены:
+Удаление области освобождает её от экрана и маршрута ввода. Цель
+может по-прежнему поставлять текстуру материалу или другой области.
+**Remove Render Target** действует с другой стороны. Редактор снимает
+ссылки на удаляемую цель со всех областей, убирает конфигурацию
+с таким именем у текущей сцены и освобождает саму цель.
 
-- registered displays
-- registered render targets
-- registered viewports
-- compiled scene pipelines
-- runtime render states
+Вкладка **Editor** находится под управлением редактора. Её основной
+вид нельзя удалить или перенести на соседнюю вкладку. При переходе
+в [Play](play.md) служебная цель продолжает жить, а сцена,
+[рабочая камера](editor-camera.md) и конвейер привязываются заново.
+В конфигурации игровых видов служебной области нет.
 
-Attach сцены должен быть разбит на явные фазы:
+У флажка **Editor only** в инспекторе экрана есть ограничение.
+Он меняет поле уже созданного экрана в памяти. Список экранов,
+по которому редактор собирает конфигурацию сцены, определяется
+регистрацией в `RenderingManager`. Если поставить этот флажок
+у `Main` нового проекта и сохранить сцену, `MainViewport` всё равно
+попадёт в файл. В новом процессе у `Main` флажок снова снят.
 
-1. attach render targets из `render_target_configs`
-2. attach viewports из `viewport_configs`
-3. bind viewport references к render targets
-4. compile scene pipelines
-5. mark pipeline-managed viewports
+## Номера на разных панелях
 
-Detach сцены должен быть зеркальным:
+В обычном режиме `render_only_active_display` включён. Соседняя
+вкладка может иметь `enabled = false` при включённой области.
+При выборе вкладки состояние экрана изменится. Это ещё одна причина
+сверять экран, область и цель по отдельности.
 
-1. detach viewports этой сцены
-2. detach render targets этой сцены
-3. clear render states
-4. clear scene pipelines
-5. auto-remove empty scene displays, если display так сконфигурирован
+В том же сеансе до переноса `list_viewports` показывал сначала
+`Editor`, затем `Main`. В ответе `inspect_framegraph` индекс 0
+принадлежал `Main / MainViewport / MainTarget`, а индекс 1 —
+`Editor / (Editor) / (Editor)`. Для [снимка прохода](https://mirmik.github.io/termin/diagnostics/graph/)
+нужно найти нужную строку в `targets` по `label` и взять её `index`.
+`tab_index`, идентификатор вида и индекс цели в отладчике относятся
+к разным спискам.
 
-Editor displays используют те же primitives, но регистрируются в editor scope и
-пропускаются при scene detach.
-
-## Сериализация
-
-Постоянное render-состояние сцены:
-
-- `RenderTargetConfig`: авторские настройки render target-а.
-- `ViewportConfig`: display/region/input/presentation settings плюс ссылка на
-  render target.
-
-`ViewportConfig` должен ссылаться на render target по стабильной идентичности,
-предпочтительно по name или UUID. После переноса владения в `RenderTargetConfig`
-он не должен дублировать camera/pipeline settings.
-
-Для совместимости миграции старые inline-поля `ViewportConfig.render_target`
-можно продолжать читать и преобразовывать в неявный render target config. Новые
-сохранения должны писать плоскую модель.
-
-Render target с dynamic resolution должен сериализовать policy flag, а не
-текущий runtime size. Fixed-size render target сериализует `width` и `height`.
-
-## Editor И Scene Scopes
-
-Сейчас код разошелся на две параллельные ветки:
-
-- editor display / editor viewport / editor render target
-- scene display / scene viewport / scene render target
-
-Повторяющуюся реализацию нужно схлопнуть в общий helper для attach/detach.
-
-Предлагаемое разбиение:
-
-- `RenderDisplayScope`: определяет, к какому scope относятся ресурсы —
-  `editor` или `scene`, и отвечает за регистрацию в `RenderingManager`.
-- `RenderAttachment`: attach/detach группы render targets и viewports для одной
-  сцены и одного scope.
-- `EditorSceneAttachment`: хранит editor-specific camera/tools/state, но
-  делегирует attach/detach viewport/render-target ресурсов в `RenderAttachment`.
-- `RenderingModel`: остается UI-agnostic и делегирует native resource lifecycle
-  в `RenderingManager`/`RenderAttachment`.
-
-Так editor-specific поведение остается в editor-коде, но lifecycle
-display/viewport/render-target перестает существовать во второй копии.
-
-## Headless Инварианты
-
-После открытия editor scene:
-
-- существует один editor display
-- существует один editor viewport
-- существует один editor render target
-- editor render target ссылается на editor scene, editor camera и editor pipeline
-- scene display не существует, если его не требуют scene configs
-
-После входа в game mode:
-
-- editor scene mode равен inactive
-- game scene mode равен play
-- editor display все еще содержит ровно один editor viewport
-- editor render target теперь ссылается на game scene и editor camera
-- scene displays содержат только viewports game scene
-- scene render targets принадлежат game scene
-- render targets/viewports editor scene detach-нуты
-- compiled pipelines существуют только для attached render scenes
-
-После выхода из game mode:
-
-- game scene закрыта
-- editor scene mode равен stop
-- editor display все еще содержит ровно один editor viewport
-- editor render target ссылается на editor scene и editor camera
-- game-scene viewports/render targets/pipelines удалены
-- editor scene viewports/render targets/pipelines восстановлены из configs
-- глобальные counts viewport/render-target/pipeline вернулись к baseline до Play
-
-## Проверки
-
-Плоская модель покрывается headless-проверками native manager counts и
-Python-проверками game-mode orchestration. При изменениях lifecycle
-viewport/render-target ресурсов нужно сохранять инварианты из этого документа и
-проверять симметрию attach/detach для editor и scene scopes.
+[Дерево Rendering](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/viewport_list_model.py) ·
+[Инспекторы](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/rendering_inspector_models.py) ·
+[Вкладки и перенос](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/display_workspace.py) ·
+[Связь с файлом сцены](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/rendering_model.py)

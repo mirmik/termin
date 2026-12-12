@@ -1,5 +1,5 @@
 // The linked table is both the record of the experiment and the print version.
-for (const trace of document.querySelectorAll(".cube-trace")) {
+for (const trace of document.querySelectorAll(".shot-trace")) {
   const img = trace.querySelector("img");
   const link = img?.closest("a");
   const table = trace.querySelector("table");
@@ -10,8 +10,8 @@ for (const trace of document.querySelectorAll(".cube-trace")) {
     return anchor && {
       url: anchor.href,
       name: anchor.textContent,
-      values: [...row.cells].slice(1, 4).map(cell => cell.textContent),
-      text: row.cells[4].textContent,
+      values: [...row.cells].slice(1, -1).map(cell => cell.textContent),
+      text: row.cells[row.cells.length - 1].textContent,
     };
   });
   const start = steps.findIndex(step => step?.url === link.href);
@@ -24,18 +24,18 @@ for (const trace of document.querySelectorAll(".cube-trace")) {
     return node;
   };
   const top = document.createElement("div");
-  const controls = make("div", top, "cube-steps");
+  const controls = make("div", top, "shot-steps");
   controls.setAttribute("role", "group");
-  controls.setAttribute("aria-label", "Этап опыта");
-  const status = make("div", top, "cube-values");
+  controls.setAttribute("aria-label", trace.dataset.label || "Этап опыта");
+  const status = make("div", top, "shot-values");
   status.setAttribute("aria-live", "polite");
   status.setAttribute("aria-atomic", "true");
-  const fields = [...table.querySelectorAll("thead th")].slice(1, 4).map(th => {
+  const fields = [...table.querySelectorAll("thead th")].slice(1, -1).map(th => {
     const field = make("span", status);
-    field.textContent = th.textContent + " · Z";
+    field.textContent = th.textContent + (trace.dataset.suffix || "");
     return make("b", field);
   });
-  const caption = make("div", status, "cube-caption");
+  const caption = make("div", status, "shot-caption");
   const buttons = steps.map((step, index) => {
     const button = make("button", controls);
     button.type = "button";
@@ -70,8 +70,8 @@ for (const trace of document.querySelectorAll(".cube-trace")) {
   });
   trace.prepend(top);
   select(start);
-  top.className = "cube-toolbar";
+  top.className = "shot-toolbar";
   trace.classList.add("is-interactive");
   // MkDocs Material wraps tables on page load. Hide the table even before wrapping.
-  table.classList.add("cube-log");
+  table.classList.add("shot-log");
 }

@@ -23,8 +23,10 @@ markdown_extensions:
       permalink: true
 extra_css:
   - play/trace.css
+  - compass/compass.css
 extra_javascript:
   - play/trace.js
+  - compass/compass.js
 nav:
   - Проект и редактор: index.md
   - Проект:
@@ -45,12 +47,13 @@ nav:
       - Камера редактора: editor-camera.md
       - Куб ориентации: orientation-cube.md
       - Карты тайлов: editor-tile-maps.md
-      - Область вывода и цель: rendering-flat-viewport-target-model.md
+      - Экраны, области и цели: rendering-flat-viewport-target-model.md
+      - Просмотр моделей: models.md
   - Инструменты:
       - Команды termin: termin-cli.md
       - MCP редактора: editor-mcp.md
       - Сборка приложения: project-build-manifest.md
   - Интерфейсы:
-      - Обзор: api/index.md
+      - Интерфейсы редактора и движка: api/index.md
       - Интерфейс C: api/c-api.md
   - К документации Termin: https://mirmik.github.io/termin/

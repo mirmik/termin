@@ -1,0 +1,83 @@
+.harbor-compass.is-ready {
+  --harbor-ink: #1c3650;
+  --harbor-active: #2257a2;
+  background: #f0f4f8;
+  color: var(--harbor-ink);
+  border-radius: .55rem;
+  overflow: hidden;
+  container-type: inline-size;
+}
+.md-typeset .harbor-compass .harbor-photo {
+  margin: 0;
+  position: relative;
+}
+.harbor-photo a, .harbor-photo img { display: block; width: 100%; }
+.harbor-photo img { aspect-ratio: 832 / 544; }
+.harbor-photo svg {
+  position: absolute;
+  top: 1%;
+  right: 1%;
+  width: 19%;
+  height: auto;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 3px #14244133);
+}
+.harbor-values {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: .48rem .7rem;
+  gap: .1rem .5rem;
+  flex-wrap: wrap;
+  background: #203851;
+  color: white;
+  font-size: .66rem;
+  font-variant-numeric: tabular-nums;
+}
+.harbor-values strong { letter-spacing: .03em; color: #a4e7eb; }
+.harbor-levels {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 3%;
+  padding: .46rem 3% .75rem;
+  text-align: center;
+  font-size: .67rem;
+}
+.harbor-level { font-weight: 600; }
+.harbor-pad {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .17rem;
+  margin-top: .32rem;
+  font-size: .63rem;
+}
+.harbor-pad button, .harbor-pad span {
+  min-height: 1.8rem;
+  display: grid;
+  place-content: center;
+  border-radius: .22rem;
+}
+.harbor-pad button {
+  background: white;
+  color: var(--harbor-ink);
+  box-shadow: inset 0 0 0 1px #cad8e5;
+  cursor: pointer;
+}
+.harbor-pad button:hover { background: #d7e6f4; }
+.harbor-pad button[aria-pressed="true"] { background: var(--harbor-active); color: white; }
+.harbor-pad button:focus-visible { outline: 3px solid #e89536; z-index: 1; }
+.harbor-pad span { font-size: 1rem; }
+@container (max-width: 485px) {
+  .harbor-levels { font-size: clamp(.49rem, 3cqw, .63rem); gap: 2%; padding-inline: 1.6%; }
+  .harbor-pad { gap: .1rem; font-size: clamp(.45rem, 3cqw, .6rem); }
+  .harbor-values { font-size: .61rem; padding: .4rem; }
+  .harbor-values span:last-child { flex-basis: 100%; }
+}
+@media screen {
+  .harbor-compass.is-ready .md-typeset__scrollwrap,
+  .harbor-compass.is-ready table { display: none; }
+}
+@media print {
+  .harbor-levels, .harbor-values, .harbor-photo svg { display: none; }
+  .harbor-compass table { font-size: 7pt !important; }
+}

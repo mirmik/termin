@@ -1,13 +1,91 @@
-# Painting tile maps
+# Рисование на карте тайлов
 
-1. Import `.sprite` assets for the tiles you want to paint. In the Project browser, create a **Tile Set**, then create a **Tile Map** and choose that tile set.
-2. Select the XZ, XY or custom work plane and drag the `.tilemap` file from the project into the viewport. The map uses that pose when placed. You can also add `TileMapRenderer2D` to an entity and choose an existing map in its **Tile Map** field.
-3. Select the entity and its `TileMapRenderer2D` component. In the tile controls, choose a **Sprite** and click **Add Tile**. Repeat for each reusable tile.
-4. Choose a layer, tile and **Brush**. Click or drag in the viewport. Use **Erase** to remove cells and **Picker** to copy a cell's tile and orientation. **Fill** replaces a connected region of equal cells. Empty fills stay within allocated chunks, or fill just the clicked chunk when it has no cells. Escape returns to ordinary viewport selection.
-5. Use **+** beside the layer selector to add another layer. **Sort Layer**, **Draw Order** and **Visible** control its presentation. **Flip X**, **Flip Y** and **Rotation** apply to the cells you paint next.
+Кисть меняет файл `.tilemap`. Сцена хранит положение карты и ссылку
+на неё. Если две платформы вымощены по одной карте, полоса краски
+появится сразу на обеих. Закрытие сцены без сохранения оставит
+законченную полосу на месте.
 
-Completed strokes save the shared `.tilemap` asset immediately. Save the scene to retain the entity, its transform and its reference to the map. All instances sharing the asset display the edits. Change the cell size or supply collision metadata in the map and set descriptors respectively. Runtime packaging follows the map, set, sprite and texture references automatically.
+## Какую карту видит кисть
 
-## Smoke test
+В панели проекта **Tile Set** создаёт палитру, **Tile Map** — карту
+со ссылкой на эту палитру. Перенос `.tilemap` в рабочий вид даёт
+сущность с `TileMapRenderer2D`. Тот же ресурс можно назначить
+в поле **Tile Map** существующего компонента.
 
-Paint two layers with distinct tiles and draw orders. Drag over a chunk boundary at a multiple of 16 cells, erase a cell, fill a region, pick a rotated cell, and confirm the next stroke uses its orientation. Save and reopen the scene. Move or rotate the tile map entity and confirm new strokes land on the rendered grid. Package the scene and compare both layers in the player.
+[Инструмент компонента](component-tools.md) появляется при выборе
+`TileMapRenderer2D` в инспекторе. Он обращается к карте по
+`tilemap_uuid`. Для редактирования нужен загруженный ресурс с путём
+на диске. По `tileset_uuid` карты инспектор получает загруженную
+палитру. Поле **Sprite** предлагает уже известные проекту спрайты.
+**Add Tile** записывает в `.tileset` новую ссылку на выбранный
+спрайт и выбирает плитку. Если имя `stone` занято, следующая плитка
+получит имя `stone 2`.
+
+Палитра определяет, **что** рисовать. Размер клетки задан в самой
+карте. Команда **+** рядом со списком слоёв добавляет слой карты.
+**Sort Layer**, **Draw Order** и **Visible** относятся ко всему
+выбранному слою. **Flip X**, **Flip Y** и **Rotation** задают вид
+следующей плитки. Углы от 0° до 270° в файле записаны числами
+от 0 до 3.
+
+## Где проходит мазок
+
+Для положения кисти важна собственная плоскость карты. Карту
+удобно поставить по [рабочей плоскости](editor-camera.md),
+а затем её можно повернуть или растянуть вместе с родителем.
+
+Редактор переводит начало и направление луча под курсором в локальные
+координаты карты. В расчёт входит полное аффинное преобразование
+сущности. В точке пересечения с местной плоскостью `y = 0` координату
+X делят на ширину клетки, Z — на высоту. Обе величины округляются
+вниз. Если размер клетки `(0.5, 0.75)`, точка `(−0.2, 0, 1.2)`
+попадёт в клетку `(−1, 1)`. Отрицательная координата нужна уже
+в первой клетке слева от начала карты.
+
+По этому ряду кисть прошла слева направо. Хватило трёх событий,
+чтобы отметить шесть клеток.
+
+| Событие | Локальная X | Клетки с краской в памяти | Файл карты |
+| --- | ---: | --- | --- |
+| Нажатие | −1,40 | −3 | Прежний |
+| Движение | 0,55 | От −3 до 1 | Прежний |
+| Отпускание | 1,05 | От −3 до 2 | Записан |
+
+Промежутки между отсчётами кисть заполняет по целочисленной линии.
+Если луч прошёл параллельно карте, оказался направлен от неё
+или преобразование нельзя обратить, связи со старой клеткой больше
+нет. При скачке более чем на 4096 клеток хотя бы по одной оси
+инструмент отметит только конец отрезка. Иначе при взгляде почти
+вдоль плоскости можно было бы провести полосу через весь уровень.
+
+## Когда происходит запись
+
+| Инструмент | Действие левой кнопки |
+| --- | --- |
+| **Brush** | Рисует выбранной плиткой, включая отражения и угол. При отпускании записывает изменившуюся карту один раз за мазок |
+| **Erase** | Удаляет плитки по тому же правилу |
+| **Picker** | Копирует плитку занятой клетки вместе с отражениями и углом. Возвращает кисть в режим **Brush**. На пустой клетке остаётся пипеткой |
+| **Fill** | Уже при нажатии заменяет связную область клеток одинакового значения и записывает результат |
+
+Заливка сравнивает ориентацию вместе с именем плитки. Границу
+пустого пространства определяют выделенные участки по 16 × 16 клеток.
+В примере с полосой после одного мазка таких участков два. Клетки
+с X от −3 до −1 попали в участок −1 на места 13, 14, 15.
+Следующие три оказались в участке 0 на местах 0, 1, 2.
+У [заливки на новой карте](https://mirmik.github.io/termin/render/tiles/) границей станет один
+участок.
+
+**Escape** выключает инструмент и возвращает обычный выбор в рабочем
+виде. Пока кнопка удерживается, отмена жеста, смена слоя, плитки,
+ориентации или режима возвращает карту к состоянию перед мазком.
+Завершённые мазки в [историю команд сцены](history.md) не попадают.
+
+Редактор записывает новый текст во временный файл рядом с исходным
+и заменяет исходный файл. При ошибке ввода-вывода он восстанавливает
+копию данных до операции, пишет причину в журнал и показывает
+`Save failed`. Положение самой платформы и её ссылку на карту
+закрепляет [сохранение сцены](document.md).
+
+[Инструмент](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/tile_map_editor_extension.py) ·
+[Панель](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/tile_map_extension.py) ·
+[Запись и повторный импорт](https://github.com/mirmik/termin/blob/master/engine/termin-default-assets/python/termin/default_assets/render/tile_map_plugin.py)

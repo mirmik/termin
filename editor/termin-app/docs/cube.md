@@ -10,7 +10,7 @@
 на единицу и запустили игру без сохранения. На паузе подвинули игровой
 экземпляр ближе к земле.
 
-<div class="cube-trace" markdown="1">
+<div class="shot-trace" data-suffix=" · Z" markdown="1">
 
 [![Куб приподнят над землёй в игровой копии, редактор на паузе](play/lower.png)](play/lower.png)
 

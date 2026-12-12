@@ -1,80 +1,118 @@
-# Editor camera and navigation cube
+# Рабочая камера и плоскость
 
-The editor viewport owns an `EditorCameraComponent`, derived from the runtime
-`CameraComponent`. It lives in the standalone editor-entity hierarchy, outside
-the edited scene. Its owner supplies `request_render_callback`; the callback
-requests the existing global engine render and host UI composition. Detaching
-the camera clears the callback.
+Вид сверху и рабочая плоскость **XY** могут дать одинаковую картинку.
+Разница обнаружится при первом движении мышью. После щелчка по **TOP**
+можно наклониться и посмотреть под настил. В режиме **XY** ориентация
+зафиксирована, и тот же жест сдвинет план под курсором.
 
-`NativeEditorEventLoop` advances the viewport camera after input processing,
-before UI composition, using monotonic elapsed time. This update is independent
-of pending render requests and honors the component's enabled/editor-update
-flags. The standalone `internal_entities` hierarchy does not have a general
-scene update traversal; this is an explicit update of the viewport-owned camera.
+## Что движется вместе с камерой
 
-## Navigation
+Камера вкладки **Editor** находится на служебной сущности `camera`.
+Её положение, поворот и центр орбиты независимы от камеры,
+назначенной [игровой цели](rendering-flat-viewport-target-model.md).
+Даже после входа в [Play](play.md) рабочим видом можно пользоваться
+для осмотра сцены.
 
-- **XZ** and **XY** switch to an orthographic work plane. The camera pans and
-  zooms across that plane. **3D** returns to free navigation.
-- The grid and transform gizmo follow the work plane. Dragging a translation
-  handle or pressing **T** to snap to the grid preserves the entity's depth.
-  Drop a `.sprite` from the project browser onto the viewport to place a
-  sprite aligned with the plane.
-- The work plane is saved with the editor view. Tools can set a custom plane
-  through `EditorCameraUIController.set_work_plane(Pose3)`, where local X
-  and Z are screen right and up, and the origin positions the grid.
-- Clicking a cube face aligns the camera with that axis and starts a temporary
-  orthographic projection transition (0.2 seconds by default).
-- The next change of camera orientation returns to the preceding free-view
-  projection. Mouse orbit, touch rotation and SpaceMouse rotation therefore use
-  the same behavior. Pan and zoom keep the axis view.
-- Clicking an edge or corner selects that direction and returns to free-view
-  projection. Repeated face clicks retain the original free-view settings.
-- A camera explicitly configured as orthographic remains orthographic when
-  rotated. Explicit projection selection cancels a temporary transition.
-- A reverse transition can start before the forward transition finishes.
-  Every changing update requests a frame, including the final update; an idle
-  camera stops requesting frames.
+| Жест в рабочем виде | Свободная камера, **3D** | Рабочая плоскость |
+| --- | --- | --- |
+| Средняя кнопка с движением | Вращение вокруг центра орбиты | Сдвиг вдоль плоскости |
+| Правая кнопка с движением | Панорамирование | Сдвиг вдоль плоскости |
+| Колесо | В перспективе меняет радиус орбиты, в ортографии — масштаб | Масштаб |
+| Один контакт на сенсорном экране | Вращение | Сдвиг |
+| Два контакта | Перенос и масштаб | Перенос и масштаб |
 
-Zoom in a settled axis view transfers to orbit distance when perspective
-resumes, preserving the target and camera rotation. If zoom is applied during
-the entry animation and that animation is immediately reversed, its scale
-instead eases back to perspective at the existing distance.
+В таблице приведены исходные назначения `OrbitCameraController`.
+При панорамировании точка на плоскости фокуса, за которую
+ухватились в начале жеста, остаётся под указателем. Вместе с камерой
+сдвигается центр орбиты. Поэтому и следующее вращение произойдёт
+уже вокруг другого места.
 
-## Debug geometry
+В режиме **3D** кнопка **O** задаёт, какой проекцией пользоваться
+при свободном вращении. [Грань куба](orientation-cube.md) тоже даёт
+ортографию, но лишь до поворота камеры. Выбор **O** во время такого
+перехода отменяет временное состояние. Переключатель **L** / **G**
+ориентирует ручки преобразования по локальным либо мировым осям.
+При работе на плоскости оба переключателя заблокированы.
 
-Open **Debug Geometry** at the top left of the viewport to show colliders,
-NavMesh or other visualizations registered by the project. The same checkboxes
-are available in **Scene Properties**. Their values are saved with the
-scene's editor state.
+## Какая из плоскостей XZ
 
-## Projection contract
+В сцене бесконечно много плоскостей, параллельных XZ. Кнопка **XZ**
+выбирает ту, что проходит через начало мира. Камера смотрит вдоль
++Y, вправо на экране идёт +X, вверх — +Z. У кнопки **XY**
+направления другие. Взгляд обращён вдоль −Z, вправо идёт +X,
+вверх — +Y. Обе кнопки задают ортографию сразу, без анимации.
 
-Let `P` be the perspective matrix and `d` the distance to the orbit target.
-Construct an orthographic matrix `O` with the same horizontal and vertical
-scale as `P` on the camera-facing plane at distance `d`. Blend the homogeneous
-matrices as `(1-t) P/d + t O`, using a smoothstep time weight. On that plane both
-matrices have homogeneous `w = 1`, so screen X/Y remain fixed throughout the
-transition. Near and far clipping retain the engine's zero-to-one depth
-convention. Both FOV axes are matched, including independent-axis FOV mode.
+Точное положение рабочей плоскости определяет `Pose3`. В её
+собственных координатах поверхность всегда имеет уравнение `y = 0`.
+Локальные X и Z задают направления сетки, локальная Y направлена
+от наблюдателя вглубь. В [консоли редактора](editor-mcp.md)
+можно получить, например, плоскость фасада `y = 3`.
 
-The camera capability, rendering and screen-ray/picking helpers all obtain the
-matrix through virtual `compute_projection_matrix`. No separate picking
-projection is maintained. The ground grid uses view-space depth for fading,
-which also works with intermediate projections.
+```python
+from termin.editor_core.editor_camera_ui_controller import EditorCameraUIController
+from termin.geombase import Pose3, Quat, Vec3
 
-The editor's saved camera state retains the free-view projection parameters
-and the temporary axis view separately. Restoring an axis view settles at its
-orthographic endpoint. Old editor metadata containing a `CameraComponent`
-envelope is applied to the new `EditorCameraComponent` without discarding its
-camera fields.
+camera = native_viewport.camera
+controls = camera.entity.get_component(EditorCameraUIController)
+plane = Pose3(Quat.identity(), Vec3(0, 3, 0))
+if not controls.set_work_plane(plane):
+    raise RuntimeError("Не удалось задать рабочую плоскость")
+```
 
-## 2D game camera
+`controls.view_mode` по-прежнему вернёт `"XZ"`. Название определяется
+поворотом. Для произвольно наклонённой плоскости ответом будет `"2D"`.
+Фактическое начало даёт `camera.work_plane.lin`. Важно обращаться
+к контроллеру, поскольку вместе с камерой он перенастраивает сетку,
+манипулятор и видимость куба.
 
-Set **Projection** to **Orthographic** on a scene camera. **Ortho Size** is
-half the visible height in world units. Enable **Pixel Perfect** to use
-**Logical Width**, **Logical Height**, and **Pixels per Unit** instead.
-The logical frame is centered in its viewport at the largest fitting integer
-scale. Viewports smaller than the logical frame show it at a fractional fit.
-The camera aligns the world pixel grid with the logical frame. Use nearest
-sampling on pixel-art sprite assets.
+Центр орбиты проецируется на новую плоскость. Из точки `(2, 8, 5)`
+получится `(2, 3, 5)`. Камера занимает место на прежнем расстоянии
+от нового центра. Вызов `controls.set_view_mode("3D")` освобождает
+вращение и возвращает свободную проекцию. После работы над фасадом
+центр останется на фасаде.
+
+Для установки нужны камера редактора с контроллером орбиты,
+положительный конечный радиус, конечное начало и кватернион,
+который можно нормировать. Метод `set_work_plane` возвращает `False`
+и пишет причину отказа в журнал. `set_work_plane(None)` снимает
+привязку. Текущая плоскость вместе с видом попадает в
+[состояние рабочего места](document.md).
+
+## Сетка и глубина
+
+Шаг сетки зависит от масштаба. Большую из двух видимых сторон делят
+на 16 и берут ближайшее снизу число из ряда
+`… 0.1, 0.2, 0.5, 1, 2, 5, 10 …`. При ширине 60 и высоте 40
+получается шаг 2. Стоит увеличить видимую ширину до 80,
+и шаг станет равен 5. Начало сетки остаётся в начале рабочей позы.
+
+Клавиша **T** у активного манипулятора ставит объект в ближайший
+к указателю узел. Луч пересекает рабочую плоскость. У точки
+пересечения две координаты округляются к ближайшему кратному
+шагу. Манипулятор восстанавливает прежнее расстояние объекта
+от плоскости с учётом стороны. Если сетка стоит на `y = 3`,
+а вывеска висела на `y = 2.9`, она и после привязки будет выступать
+перед фасадом на 0,1. Перетаскивание ручкой переноса тоже сохраняет
+эту глубину.
+
+Для **нового** объекта глубины ещё нет. При переносе `.sprite`
+или [`.tilemap`](editor-tile-maps.md) из панели проекта редактор
+использует саму точку пересечения и поворот плоскости. Если точку
+определить не удалось, объект попадает в начало плоскости.
+В свободном виде редактор ищет поверхность под курсором. При промахе
+он откладывает пять единиц по направлению взгляда от камеры.
+Поворот спрайта или карты в этом случае единичный.
+
+## Что попадает в изображение
+
+Кнопка **W** переключает каркасное отображение в проходах `Color`
+и `Transparent` рабочего конвейера. Меню **Debug Geometry** управляет
+зарегистрированной в сцене диагностической геометрией, например
+формами столкновений. Набор пунктов зависит от загруженных служб.
+После смены сцены панель получает от неё новый набор переключателей.
+
+[Переход между проекциями и построение луча](https://mirmik.github.io/termin/render/editor-camera/) ·
+[Камера для пиксельной графики](https://mirmik.github.io/termin/render/world2d/) ·
+[Управление видом](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/editor_camera_ui_controller.py) ·
+[Сетка и привязка](https://github.com/mirmik/termin/blob/master/editor/termin-app/cpp/termin/editor/editor_interaction_system.cpp) ·
+[Размещение из панели проекта](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_core/viewport_geometry_controller.py)
