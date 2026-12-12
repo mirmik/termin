@@ -1,12 +1,12 @@
 # tcplot
 
-`tcplot` — lightweight plotting library поверх `termin-graphics` и
-scene-neutral `termin_render_core`. Retained plot annotations используют
-`termin-visual-scene` как внутреннюю транзитивную зависимость; приложение
-по-прежнему линкует только `tcplot::tcplot`.
+`tcplot` строит плоские и пространственные графики. Для данных,
+проекций и камеры достаточно самого пакета. Для встраивания графика
+в документ есть отдельный [пакет виджетов](../../tcplot-gui-native/README.md).
 
-Связанные документы:
-
+- [График, его данные и область просмотра](../../../docs/interface/plots.md)
+- [Пространственные графики](../../../docs/interface/plots3d.md)
+- [Куда приехала кабина](../../../docs/interface/cabins.md) — один ряд измерений на двух графиках в узлах схемы
 - [Module Map](../../../docs/modules.md#tcplot)
 - [C# Retained Chart Composition](../../../docs/architecture/2026-07-30-csharp-retained-chart-composition.md)
 - [RetainedChart2D в браузере: пример и JavaScript API](../../../docs/web-runtime-browser-gate.md#интерактивный-график-данных)
@@ -191,9 +191,12 @@ import termin.plot
 [graphics profile showcase](../../../examples/graphics-showcase/README.md) и
 покрывает line/scatter/surface, colormap и композицию графиков внутри nodegraph.
 
-`Plot2D.create_data_marker()` возвращает value-only `PlotAnnotationHandle`.
-Виджет управляет проекцией, перетаскиванием, snapping к линии и закрытием
-подписи. `annotation_anchor_pixel()` возвращает текущую позицию маркера.
+`Plot2D.create_data_marker()` возвращает кортеж
+`(layer_id, index, generation)`. Виджет управляет проекцией,
+перетаскиванием и закрытием подписи. При удалении исходной линии
+маркер сохраняется и теряет привязку к отсчётам.
+[Проверка привязки](../../tcplot-gui-native/tests/python/test_plot2d_widget.py)
+воспроизводит повторное использование номера линии.
 
 ## Python examples
 

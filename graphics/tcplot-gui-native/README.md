@@ -6,7 +6,7 @@ clean: neither the UI core knows about plotting nor `termin-plot` knows about
 widgets.
 
 The runnable installed-SDK example is the
-[`graphics` profile showcase](../examples/graphics-showcase/README.md). It
+[`graphics` profile showcase](../../examples/graphics-showcase/README.md). It
 contains the six restored plotting scenarios, renders both widgets
 independently, and embeds them into nodegraph bodies; this README keeps the
 smaller API snippets close to the bridge itself.
@@ -15,7 +15,7 @@ Python consumers import `Plot2D` and `Plot3D` from `termin.plot.gui_native`.
 `termin.plot` provides retained chart primitives, data types and camera math.
 
 The widget runtime type is `termin.gui.Plot2D`. It owns a `TcVisualScene`, a
-plot projection, grid and retained line-series items, then appends that retained
+plot projection, grid, line and scatter series and annotations, then appends that retained
 scene directly to the UI draw list. No intermediate render texture or
 `SceneView` is involved.
 
@@ -33,9 +33,12 @@ scene directly to the UI draw list. No intermediate render texture or
 
 UiScript describes placement and presentation. Runtime code resolves the named
 widget, adds line series and supplies their data through the C++ `Plot2D` API.
-The initial widget is deliberately read-only: it provides automatic fitting,
-an explicit view, grid, ticks, labels and line series, but no pan, zoom, legend
-or editor for series definitions.
+The widget provides automatic fitting, an explicit view, grid, ticks, labels,
+lines and scatter points. Dragging a data marker can snap it to the nearest
+sample of the original line in data coordinates. After that line is removed,
+the marker moves freely, even if a new line reuses the same index.
+
+[График и его данные](../../docs/interface/plots.md) · [Пространственные графики](../../docs/interface/plots3d.md) · [Пример с двумя кабинами](../../docs/interface/cabins.md)
 
 ## C++
 

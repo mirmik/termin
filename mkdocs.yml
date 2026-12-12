@@ -117,6 +117,11 @@ nav:
       - Два экрана одного размера: interface/density.md
       - Экранный слой в сцене: interface/screen.md
       - Кнопка в трёхмерном мире: interface/world-panel.md
+      - Интерфейс без сцены: interface/host.md
+      - Граф узлов и его представление: interface/nodes.md
+      - График и его данные: interface/plots.md
+      - Пространственные графики: interface/plots3d.md
+      - Куда приехала кабина: interface/cabins.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

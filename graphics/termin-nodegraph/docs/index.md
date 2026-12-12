@@ -1,40 +1,36 @@
 # termin-nodegraph
 
-`termin-nodegraph` содержит toolkit-neutral graph engine и native UI projection.
+В схеме есть узлы, группы, разъёмы и связи. Их можно создать, проверить
+и записать в файл, не открывая окно. Интерактивный вид той же схемы
+занимает место в документе и добавляет выделение, перетаскивание и
+редакторы параметров.
 
-Связанные документы:
+- [Модель графа и её представление](../../../docs/interface/nodes.md) разбирает, когда меняются связи и как обновляется вид.
+- [Две кабины](../../../docs/interface/cabins.md) показывают, как вложить виджеты в узлы и кто вычисляет данные по проводам.
+- [Интерфейсы и примеры](../README.md) охватывают C, C++, Python и CMake.
 
-- [Module Map](../../../docs/modules.md#termin-nodegraph)
-- [README](../README.md)
-- [termin-gui-native](../../termin-gui-native/README.md)
+## Границы библиотеки
 
-## Основные области
+| Часть | Назначение |
+| --- | --- |
+| [Graph](../include/termin/nodegraph/graph.hpp) | Владеет данными. Для C++ достаточно цели `termin_nodegraph::core` |
+| [Интерфейс C](../include/termin/nodegraph/c_api.h) | Дескрипторы с проверкой поколения, копирование и замена графа |
+| [Кодек](../src/serialization.cpp) | Перенос в `tc_value` и JSON. Перед заменой проверяет граф целиком |
+| [Вид](../include/termin/nodegraph/view_c_api.h) | Проекция в документ, обратные вызовы и корневой виджет. В CMake нужен компонент `ui` |
+| [Проверки Python](../tests/test_cpp_view.py) | Обновление вида, время жизни виджетов и параметры узлов |
 
-- Headless C++ core в `include/termin/nodegraph` и `src`.
-- Стабильный C ABI в `include/termin/nodegraph/c_api.h`.
-- Нативные Python-биндинги, снимки графа и адаптер `CppNodeGraphView`.
-- Runnable native example в `examples/native_nodegraph_demo.py`.
-- Tests в `tests/`.
+В Python `termin.nodegraph.Graph` владеет нативным графом. Значения
+в `nodes`, `edges` и `groups` представляют собой снимки. Новые узлы,
+связи и параметры принимает `GraphController`. Для замены общих
+метаданных есть присваивание `graph.data`.
 
-## Публичный API
+[Пример редактора схемы](../examples/native_nodegraph_demo.py)
+из корня репозитория может вывести изображение в файл.
 
-CMake target: `termin_nodegraph::core`. C++ API объявлен в
-`termin/nodegraph/graph.hpp`, C ABI — в `termin/nodegraph/c_api.h`.
-Сериализация использует глубоко владеемые `tc_value`-деревья либо JSON.
-Десериализация транзакционна; невалидные ID, endpoints, socket types и
-cardinality отклоняются без частичной замены графа.
+```bash
+sdk/bin/termin_python graphics/termin-nodegraph/examples/native_nodegraph_demo.py \
+    --offscreen --output nodegraph-example.png
+```
 
-Python package: `termin.nodegraph` через distribution `termin-nodegraph`.
-`Graph` владеет C++ core, а Python-объекты узлов, рёбер и групп являются
-отсоединёнными снимками. Все изменения проходят через `GraphController` и
-повторно проверяются native core; прямое изменение снимка граф не меняет.
-Редактор и примеры используют `CppNodeGraphView`, который связывает тот же C++
-граф с нативным документом. Базовый импорт `termin.nodegraph` доступен без GUI.
-
-После сборки SDK пример запускается командой
-`./sdk/bin/termin_python graphics/termin-nodegraph/examples/native_nodegraph_demo.py`.
-Параметры `--frames` и `--seconds` ограничивают время жизни окна для
-автоматизированного smoke. Оконный host принадлежит тонкому пакету
-`termin-window` и доступен в SDL-enabled профилях `graphics` и `full`.
-Параметр `--offscreen` создаёт PNG без оконного backend; путь задаётся через
-`--output`.
+Для оконного варианта без `--offscreen` нужна поставка с SDL.
+Параметры `--frames` и `--seconds` ограничивают время работы.

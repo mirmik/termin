@@ -2,6 +2,8 @@
 
 Abstract node graph library for Termin ecosystem.
 
+[Модель, связи и представление](../../docs/interface/nodes.md) · [Два графика в одной схеме](../../docs/interface/cabins.md)
+
 ## Layers
 
 1. Native graph/controller and serialization: `termin_nodegraph_core`
@@ -11,8 +13,8 @@ Abstract node graph library for Termin ecosystem.
 
 The C++ core depends only on `termin-base` and does not require a UI runtime.
 `termin.nodegraph.Graph` owns the C++ graph. Its `nodes`, `edges`, `groups`, and
-`data` properties return disconnected Python snapshots; mutations must go
-through `GraphController`, so Python cannot bypass native invariants.
+`data` properties return disconnected Python snapshots. Use `GraphController`
+to change graph elements. Assigning `graph.data` replaces the graph metadata through the native API.
 
 The C ABI uses generation-checked graph/entity handles, descriptor `struct_size`
 fields, copied `tc_value` snapshots and size-query/copy strings. Inputs are
@@ -199,9 +201,10 @@ allowing content to overflow the node.
 ## Core invariants and serialization
 
 Connections always run from an existing output socket to an existing input
-socket on a different node. Socket types must match unless either type is
-`"any"`. A socket with `multi=False` has at most one connection; making a new
-connection through `GraphController` atomically replaces the previous edge at
+socket on a different node. The default validator accepts equal socket types or
+`"any"` on either side. An application can supply its own validator.
+A socket with `multi=False` has at most one connection. Making a new connection
+through `GraphController` atomically replaces the previous edge at
 each affected single-connection endpoint. A serialized graph that already
 violates either endpoint's cardinality is rejected instead of being repaired.
 

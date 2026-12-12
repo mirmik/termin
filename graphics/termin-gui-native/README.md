@@ -2,8 +2,10 @@
 
 Canonical native retained UI document and widget toolkit for Termin.
 
+[Документ и ввод](../../docs/interface/document.md) · [Самостоятельный интерфейс](../../docs/interface/host.md) · [UiScript](../../docs/interface/uiscript.md)
+
 The maintained cross-package executable example is the
-[`graphics` profile showcase](../examples/graphics-showcase/README.md). It runs
+[`graphics` profile showcase](../../examples/graphics-showcase/README.md). It runs
 the Python-built control tree, Plot2D/Plot3D and nodegraph composition through
 the installed SDK without an engine-level display dependency. Package-local
 window examples remain focused tutorials for SDL-enabled builds.

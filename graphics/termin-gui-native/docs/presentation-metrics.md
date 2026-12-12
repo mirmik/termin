@@ -85,11 +85,11 @@ logical coordinates and the camera is installed as their subtree transform.
 Thus labels, controls, clips, stroke widths and pointer coordinates zoom as one
 coherent subtree.
 
-Portal placement is deliberately axis-aligned: it uses the retained item's
-world-space AABB. Rotation, shear and non-uniform widget transforms are not
-inferred from item ancestry; an application that needs rotated interactive
-content must keep that content in the retained scene rather than attach a
-native widget portal.
+The [projection bridge](../src/widget_scene_projection_bridge.cpp) combines
+source-local bounds with the item's transform and the view camera. Placement
+must reduce to translation and a positive uniform scale. Rotation, shear and
+non-uniform scale are rejected. Keep content that needs those transforms in
+the retained scene.
 
 ## Desktop window source
 
