@@ -73,10 +73,16 @@ def main() -> int:
     if run.returncode != 0:
         sys.stderr.write(output)
         return run.returncode
-    if "SCENEAPP_D3D11_SMOKE_OK" not in output:
-        sys.stderr.write(output)
-        print("WPF scene did not report successful D3D11 presentation", file=sys.stderr)
-        return 1
+    for marker in (
+        "SCENEAPP_D3D11_SAMPLE frame=10 ",
+        "SCENEAPP_D3D11_SAMPLE frame=20 ",
+        "SCENEAPP_D3D11_SAMPLE frame=30 ",
+        "SCENEAPP_D3D11_SMOKE_OK frames=30 ",
+    ):
+        if marker not in output:
+            sys.stderr.write(output)
+            print(f"WPF scene did not report {marker!r}", file=sys.stderr)
+            return 1
 
     rejected = (
         "D3D11 ERROR:",
@@ -94,6 +100,9 @@ def main() -> int:
         )
         return 1
 
+    for line in output.splitlines():
+        if line.startswith("SCENEAPP_D3D11_SAMPLE "):
+            print(line)
     print("WPF D3D11 scene smoke passed")
     return 0
 

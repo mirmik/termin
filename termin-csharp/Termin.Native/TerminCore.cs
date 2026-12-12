@@ -558,6 +558,11 @@ public static class TerminCore
     [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_create", CharSet = CharSet.Ansi)]
     public static extern TcMaterialHandle MaterialCreate(string? uuid, string name);
 
+    /// <summary>Checks the material registry and generation without dereferencing a stale handle.</summary>
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_is_valid", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MaterialIsValid(TcMaterialHandle handle);
+
     [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_get")]
     public static extern IntPtr MaterialGet(TcMaterialHandle handle);
 

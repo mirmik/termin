@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Windows;
+using Termin.Native;
 
 namespace SceneApp;
 
@@ -19,6 +20,13 @@ public partial class App : Application
         if (!SetDefaultDllDirectories(LoadLibrarySearchDefaultDirs))
             throw new Win32Exception(Marshal.GetLastWin32Error(),
                 "Failed to enable safe Windows DLL search directories.");
+        TerminCore.InitFull();
         base.OnStartup(e);
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        TerminCore.Shutdown();
+        base.OnExit(e);
     }
 }

@@ -157,6 +157,22 @@ try
     if (empty.IsDrawable || empty.IsInputHandler)
         throw new InvalidOperationException("An empty component reference has capabilities.");
 
+    var material = TerminCore.MaterialCreate(null, "Generation test");
+    if (!TerminCore.MaterialIsValid(material))
+        throw new InvalidOperationException("A fresh material handle must be live.");
+    using (var preview = new Scene())
+    {
+        var first = preview.Entities.CreateEntity("First");
+        var second = preview.Entities.CreateEntity("Second");
+        first.AddComponentByName("MeshRenderer").SetField("material", material);
+        second.AddComponentByName("MeshRenderer").SetField("material", material);
+        first.Destroy();
+        if (!TerminCore.MaterialIsValid(material))
+            throw new InvalidOperationException("The second renderer must keep the material alive.");
+    }
+    if (TerminCore.MaterialIsValid(material))
+        throw new InvalidOperationException("A raw material handle must not outlive the last renderer.");
+
     var world = scene.CollisionWorldPtr;
     if (world == IntPtr.Zero || scene.CollisionWorldSize != 0 ||
         TerminCore.CollisionWorldGetScene(scene.Handle) != world || scene.CollisionWorldPtr != world)

@@ -23,7 +23,10 @@ public partial class SceneViewerControl : UserControl, IDisposable
     private TcRenderTargetHandle _renderTargetHandle = TcRenderTargetHandle.Invalid;
     private RenderPipeline? _pipeline;
     private ColorPass? _colorPass;
-    private PresentToScreenPass? _presentPass;
+    private tc_display_handle? _registeredDisplay;
+
+    internal TcDisplayHandle DisplayHandle =>
+        _display?.Handle ?? throw new InvalidOperationException("The viewer has no display.");
 
     // Scene
     private Scene? _scene;
@@ -72,7 +75,7 @@ public partial class SceneViewerControl : UserControl, IDisposable
 
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
-        if (_initialized) return;
+        if (_initialized || _disposed) return;
 
         Console.WriteLine(
             $"[SceneViewer] OnLoaded, framebuffer={RenderHost.FramebufferWidth}x{RenderHost.FramebufferHeight}");
@@ -91,10 +94,6 @@ public partial class SceneViewerControl : UserControl, IDisposable
     private void InitializeTermin()
     {
         Console.WriteLine("[SceneViewer] InitializeTermin starting...");
-
-        // Initialize core library (scene pool, viewport pool, etc.)
-        TerminCore.InitFull();
-        Console.WriteLine("[SceneViewer] tc_init OK");
 
         string fontPath = FindSystemFont()
             ?? throw new InvalidOperationException("No Windows system TTF font was found.");
@@ -117,10 +116,6 @@ public partial class SceneViewerControl : UserControl, IDisposable
             "SceneViewer");
         RenderHost.BindDisplay(_display.Handle);
 
-        // Add display to rendering manager
-        var displayWrapper = SwigHelpers.ToSwigDisplayHandle(_display.Handle);
-        _renderingManager.add_display(displayWrapper);
-
         // Create internal entities (camera)
         CreateInternalEntities();
 
@@ -140,7 +135,6 @@ public partial class SceneViewerControl : UserControl, IDisposable
 
         var cameraEntity = _internalPool.CreateEntity("Camera");
         cameraEntity.SetParent(root);
-        cameraEntity.Position = new System.Numerics.Vector3(3, 3, 2);
 
         // Add CameraComponent
         _camera = new CameraComponent();
@@ -156,19 +150,22 @@ public partial class SceneViewerControl : UserControl, IDisposable
             max_radius: 100.0,
             prevent_moving: false
         );
-        _orbitController.center_on(new Vec3(0, 0, 0));
+        // center_on updates the transform of an attached entity.
         cameraEntity.AddComponent(_orbitController);
+        using var origin = new Vec3(0, 0, 0);
+        _orbitController.center_on(origin);
     }
 
     private void CreatePipeline()
     {
         _pipeline = new RenderPipeline("SceneViewerPipeline");
 
-        var colorSpec = new ResourceSpec();
+        using var colorSpec = new ResourceSpec();
         colorSpec.resource = "empty";
         colorSpec.resource_type = "fbo";
         colorSpec.scale = 1.0f;
         colorSpec.samples = 4;
+        colorSpec.set_format("render_target");
         colorSpec.set_clear_linear_color(0.0f, 0.0f, 0.0f, 1.0f);
         _pipeline.add_spec(colorSpec);
 
@@ -180,10 +177,9 @@ public partial class SceneViewerControl : UserControl, IDisposable
             pass_name: "ColorPass"
         ) { clear_depth = true };
         _pipeline.add_pass(_colorPass.tc_pass_ptr());
-
-        // PresentToScreenPass - copies to screen
-        _presentPass = new PresentToScreenPass("color", "OUTPUT");
-        _pipeline.add_pass(_presentPass.tc_pass_ptr());
+        if (_pipeline.pass_count() != 1)
+            throw new InvalidOperationException("Failed to attach the scene color pass.");
+        _pipeline.set_color_export("color", ColorContent.DisplayLinear);
     }
 
     private void CreateViewport()
@@ -210,8 +206,8 @@ public partial class SceneViewerControl : UserControl, IDisposable
         {
             throw new InvalidOperationException("Failed to create render target");
         }
-        TerminCore.RenderTargetSetScene(_renderTargetHandle, _scene?.Handle ?? TcSceneHandle.Invalid);
-        TerminCore.RenderTargetSetPipeline(_renderTargetHandle, _pipeline.handle());
+        using var pipeline = _pipeline.handle();
+        TerminCore.RenderTargetSetPipeline(_renderTargetHandle, pipeline);
         TerminCore.RenderTargetSetDynamicResolution(_renderTargetHandle, true);
         TerminCore.RenderTargetSetEnabled(_renderTargetHandle, true);
         TerminCore.ViewportSetRenderTarget(_viewportHandle, _renderTargetHandle);
@@ -239,33 +235,27 @@ public partial class SceneViewerControl : UserControl, IDisposable
 
     private void UpdateViewportScene()
     {
-        if (!_viewportHandle.IsValid) return;
+        if (!_viewportHandle.IsValid || _display == null || _renderingManager == null)
+            return;
 
-        if (_scene != null)
+        // add_display records the current viewport/scene attachments. Remove
+        // the old registration before changing their scene, including on New.
+        if (_registeredDisplay != null)
         {
-            _scene.Mode = SceneMode.Play;
-            TerminCore.ViewportSetScene(_viewportHandle, _scene.Handle);
-            if (_renderTargetHandle.IsValid)
-            {
-                TerminCore.RenderTargetSetScene(_renderTargetHandle, _scene.Handle);
-                if (_camera != null)
-                {
-                    TerminCore.RenderTargetSetCamera(
-                        _renderTargetHandle,
-                        _camera.tc_component_ptr());
-                }
-            }
-            Console.WriteLine($"[SceneViewer] Scene set: {_scene.Handle}");
+            _renderingManager.remove_display(_registeredDisplay);
+            _registeredDisplay.Dispose();
+            _registeredDisplay = null;
         }
-        else
-        {
-            TerminCore.ViewportSetScene(_viewportHandle, TcSceneHandle.Invalid);
-            if (_renderTargetHandle.IsValid)
-            {
-                TerminCore.RenderTargetSetScene(_renderTargetHandle, TcSceneHandle.Invalid);
-            }
-            Console.WriteLine("[SceneViewer] Scene cleared");
-        }
+        // ViewportSetScene also updates the attached render target.
+        TerminCore.ViewportSetScene(_viewportHandle, _scene?.Handle ?? TcSceneHandle.Invalid);
+        if (_scene == null)
+            return;
+
+        // Changing a target's scene invalidates its previous camera binding.
+        TerminCore.RenderTargetSetCamera(_renderTargetHandle, _camera!.tc_component_ptr());
+        _scene.Mode = SceneMode.Play;
+        _registeredDisplay = SwigHelpers.ToSwigDisplayHandle(_display.Handle);
+        _renderingManager.add_display(_registeredDisplay);
     }
 
     private static int _frameCount = 0;
@@ -274,7 +264,7 @@ public partial class SceneViewerControl : UserControl, IDisposable
 
     private void OnRender(object? sender, EventArgs e)
     {
-        if (!_initialized || _renderingManager == null || _display == null)
+        if (!_initialized || _renderingManager == null || _registeredDisplay == null)
         {
             return;
         }
@@ -302,8 +292,7 @@ public partial class SceneViewerControl : UserControl, IDisposable
         _scene?.Update(deltaSeconds);
 
         // Render this display
-        var display = SwigHelpers.ToSwigDisplayHandle(_display.Handle);
-        _renderingManager.render_display(display);
+        _renderingManager.render_display(_registeredDisplay);
         if (RenderHost.PresentDisplay())
         {
             RenderFrame?.Invoke(this, EventArgs.Empty);
@@ -329,20 +318,15 @@ public partial class SceneViewerControl : UserControl, IDisposable
 
     public void ResetCamera()
     {
-        _orbitController?.center_on(new Vec3(0, 0, 0));
-        if (_orbitController != null)
-        {
-            _orbitController.radius = 5.0;
-        }
+        FocusOn(0, 0, 0);
     }
 
     public void FocusOn(double x, double y, double z, double distance = 5.0)
     {
-        _orbitController?.center_on(new Vec3(x, y, z));
-        if (_orbitController != null)
-        {
-            _orbitController.radius = distance;
-        }
+        if (_orbitController == null) return;
+        _orbitController.radius = distance;
+        using var target = new Vec3(x, y, z);
+        _orbitController.center_on(target);
     }
 
     public void Dispose()
@@ -378,6 +362,13 @@ public partial class SceneViewerControl : UserControl, IDisposable
 
         _internalPool?.Dispose();
         _internalPool = null;
+        _orbitController?.Dispose();
+        _camera?.Dispose();
+        _pipeline?.destroy();
+        _pipeline?.Dispose();
+        _colorPass?.Dispose();
+        _renderingManager?.set_render_engine(null);
+        _renderingManager?.Dispose();
         _renderingManager = null;
         _renderEngine?.Dispose();
         _renderEngine = null;

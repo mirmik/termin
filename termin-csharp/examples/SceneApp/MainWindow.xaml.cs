@@ -11,9 +11,8 @@ public partial class MainWindow : Window
     private Scene? _scene;
     private TcEntityId _selectedEntityId;
 
-    // Shared resources
-    private TcMaterialHandle _defaultMaterial;
-    private bool _resourcesCreated;
+    // Renderers own the material. The last deletion or a new scene can retire it.
+    private TcMaterialHandle _defaultMaterial = new() { Index = uint.MaxValue };
     private readonly bool _smokeMode =
         Array.Exists(Environment.GetCommandLineArgs(), arg => arg == "--smoke");
     private DispatcherTimer? _smokeTimeout;
@@ -35,7 +34,7 @@ public partial class MainWindow : Window
             Top = -20000;
             ShowInTaskbar = false;
             SceneViewer.RenderFrame += OnSmokeRenderFrame;
-            AddCube_Click(this, new RoutedEventArgs());
+            AddCube(Vector3.Zero);
             _smokeTimeout = new DispatcherTimer
             {
                 Interval = TimeSpan.FromSeconds(15),
@@ -58,14 +57,62 @@ public partial class MainWindow : Window
 
     private void OnSmokeRenderFrame(object? sender, EventArgs e)
     {
-        if (++_smokeFrames < 30)
-        {
+        if (++_smokeFrames % 10 != 0)
             return;
+
+        try
+        {
+            // Presentation alone also succeeds for an unregistered viewport.
+            // Replace the scene to check that the new attachment is actually drawn.
+            int pixels = CountCubePixels(SceneViewer.DisplayHandle);
+            Console.WriteLine($"SCENEAPP_D3D11_SAMPLE frame={_smokeFrames} cube_pixels={pixels}");
+            if (_smokeFrames == 20 ? pixels != 0 : pixels < 30)
+                throw new InvalidOperationException(
+                    $"Unexpected cube coverage at frame {_smokeFrames}: {pixels} pixels.");
+
+            if (_smokeFrames == 10)
+            {
+                CreateNewScene();
+                return;
+            }
+            if (_smokeFrames == 20)
+            {
+                AddCube(Vector3.Zero);
+                return;
+            }
+            Console.WriteLine(
+                $"SCENEAPP_D3D11_SMOKE_OK frames={_smokeFrames} " +
+                $"control_dips={SceneViewer.ActualWidth}x{SceneViewer.ActualHeight}");
         }
-        Console.WriteLine(
-            $"SCENEAPP_D3D11_SMOKE_OK frames={_smokeFrames} " +
-            $"control_dips={SceneViewer.ActualWidth}x{SceneViewer.ActualHeight}");
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"SCENEAPP_D3D11_SMOKE_FAILED {error}");
+            Environment.ExitCode = 1;
+        }
         Close();
+    }
+
+    private static unsafe int CountCubePixels(TcDisplayHandle display)
+    {
+        TerminCore.DisplayGetSize(display, out int width, out int height);
+        int stride = checked(width * 4);
+        var bgra = new byte[checked(stride * height)];
+        fixed (byte* address = bgra)
+        {
+            if (!TerminCore.DisplayReadOffscreenBgraCurrent(display, width, height,
+                    (IntPtr)address, (nuint)stride, (nuint)bgra.Length))
+                throw new InvalidOperationException("Failed to read the offscreen display. See the native log.");
+        }
+
+        // The cube has a warm solid color. Both the scene and display clears are neutral.
+        int count = 0;
+        for (int i = 0; i < bgra.Length; i += 4)
+        {
+            int b = bgra[i], g = bgra[i + 1], r = bgra[i + 2];
+            if (r > 120 && r > g + 8 && g > b + 8)
+                ++count;
+        }
+        return count;
     }
 
     private void OnSmokeTimeout(object? sender, EventArgs e)
@@ -78,6 +125,9 @@ public partial class MainWindow : Window
 
     private void CreateNewScene()
     {
+        SceneViewer.Scene = null;
+        InspectorPanel.SetEntity(null, default);
+        _selectedEntityId = TcEntityId.Invalid;
         _scene?.Dispose();
 
         _scene = new Scene();
@@ -94,7 +144,7 @@ public partial class MainWindow : Window
 
     private void CreateResources()
     {
-        if (_resourcesCreated) return;
+        if (TerminCore.MaterialIsValid(_defaultMaterial)) return;
 
         // This position-only shader reads u_color from the material for both primitives.
         var shader = TerminCore.Tgfx2RegisterBuiltinShader("termin-engine-line-default");
@@ -109,7 +159,6 @@ public partial class MainWindow : Window
             throw new InvalidOperationException("SceneApp could not set the material color.");
 
         _defaultMaterial = material;
-        _resourcesCreated = true;
     }
 
     private void NewScene_Click(object sender, RoutedEventArgs e)
@@ -117,15 +166,16 @@ public partial class MainWindow : Window
         CreateNewScene();
     }
 
-    private void AddCube_Click(object sender, RoutedEventArgs e)
+    private void AddCube_Click(object sender, RoutedEventArgs e) => AddCube(GetRandomPosition());
+
+    private void AddCube(Vector3 position)
     {
         if (_scene == null) return;
 
-        // Create resources on first use (after GL is initialized)
         CreateResources();
 
         var entity = _scene.Entities.CreateEntity($"Cube_{_scene.Entities.Count}");
-        entity.Position = GetRandomPosition();
+        entity.Position = position;
 
         // Add MeshComponent with cube and MeshRenderer with material
         var meshComponent = entity.AddComponentByName("MeshComponent");
@@ -156,7 +206,6 @@ public partial class MainWindow : Window
     {
         if (_scene == null) return;
 
-        // Create resources on first use (after GL is initialized)
         CreateResources();
 
         var entity = _scene.Entities.CreateEntity($"Sphere_{_scene.Entities.Count}");
