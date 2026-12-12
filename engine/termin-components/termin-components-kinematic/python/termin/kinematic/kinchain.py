@@ -1,11 +1,14 @@
 from .kinematic import KinematicTransform3
-from termin.base._geom_native import Pose3, Screw3
+from termin.geombase import Pose3, Screw3
 from .transform import Transform3
 import numpy
+
 
 class KinematicChain3:
     """A class for kinematic chains in 3D space."""
     def __init__(self, distal: Transform3, proximal: Transform3 = None):
+        if distal is None:
+            raise ValueError("distal must be a transform")
         self.distal = distal
         self.proximal = proximal
         self._chain = self.build_chain()
@@ -14,7 +17,8 @@ class KinematicChain3:
             self.proximal = self._chain[-1]
 
         self._kinematics = [t for t in self._chain if isinstance(t, KinematicTransform3)]
-        self._kinematics[0].update_kinematic_parent_recursively()
+        if self._kinematics:
+            self._kinematics[0].update_kinematic_parent_recursively()
 
     def __getitem__(self, key):
         return self._kinematics[key]
@@ -31,7 +35,9 @@ class KinematicChain3:
         """Build the kinematic chain from the distal to the proximal."""
         current = self.distal
         chain = []
-        while current != self.proximal:
+        while current is not self.proximal:
+            if current is None:
+                raise ValueError("proximal must be distal or one of its ancestors")
             chain.append(current)
             current = current.parent
 
@@ -49,70 +55,43 @@ class KinematicChain3:
             current_coord = kinunit.get_coord()
             kinunit.set_coord(current_coord + delta)
 
-    def sensitivity_twists(self, topbody:Transform3=None, local_pose:Pose3=None, basis:Pose3=None) -> [Screw3]:
-        """Return the sensitivity twists for all kinematic transforms in the chain.
-        
-        Если basis не задан, то используется локальная система отсчета topbody*local_pose.
-        Базис должен совпадать с системой, в которой формируется управление.
+    def sensitivity_twists(
+        self, topbody: Transform3 = None, local_pose: Pose3 = None, basis: Pose3 = None
+    ) -> list[Screw3]:
+        """Зависимость скорости точки от координат цепи, от конца к основанию.
+
+        Точка задана началом local_pose в topbody (по умолчанию distal).
+        Компоненты скорости выражены в мировых осях или в осях basis.
+        Положение начала basis на выбор точки не влияет.
         """
-
-        if local_pose is None:
-            local_pose = Pose3.identity()
-
-        if topbody == None:
+        if topbody is None:
             topbody = self.distal
+        target = topbody.global_pose()
+        if local_pose is not None:
+            target = target * local_pose
 
-        top_kinunit = KinematicTransform3.found_first_kinematic_unit_in_parent_tree(topbody, ignore_self=True)
-        if top_kinunit is None:
-            raise ValueError("No kinematic unit found in body parent tree")
+        # A joint can carry the target even when it lies on a different branch
+        # of this chain. Only descendants of the moving output follow the joint.
+        frames = set()
+        current = topbody
+        while current is not None:
+            frames.add(current)
+            current = current.parent
 
         senses = []
-        outtrans = topbody.global_pose() * local_pose
-
-        top_unit_founded = False
         for link in self._kinematics:
-            if link is top_kinunit:
-                top_unit_founded = True
-
-            # Получаем собственные чувствительности текущего звена в его собственной системе координат
-            lsenses = link.senses()
-            #print(lsenses)
-
-            if top_unit_founded == False:
-                for _ in lsenses:
-                    senses.append(Screw3())
+            twists = link.senses()
+            if link.output not in frames:
+                senses.extend(Screw3() for _ in twists)
                 continue
- 
-            # Получаем трансформацию выхода текущей пары
-            linktrans = link.output.global_pose()
-            
-            # Получаем трансформацию цели в системе текущего звена
-            trsf = linktrans.inverse() * outtrans
-            
-            # Получаем радиус-вектор в системе текущего звена
-            radius = trsf.lin
-            
-            for sens in lsenses:
-                # Получаем линейную и угловую составляющие чувствительности
-                # в системе текущего звена
-                scr = sens.velocity_at_offset(radius)
 
-                # Трансформируем их в систему цели и добавляем в список
-                senses.append((
-                    scr.inverse_rotated_by(trsf.ang)
-                ))
-                #senses.append(sens.transform_as_twist_by(trsf))
-            
-        # Перегоняем в систему basis, если она задана
-        if basis is not None:
-            btrsf = basis
-            trsf = btrsf.inverse() * outtrans
-            senses = [s.rotated_by(trsf.ang) for s in senses]
-        else:
-            # переносим в глобальный фрейм
-            trsf = outtrans
-            senses = [s.rotated_by(trsf.ang) for s in senses]
-
+            output = link.output.global_pose()
+            radius = output.inverse_transform_point(target.lin)
+            for twist in twists:
+                velocity = twist.velocity_at_offset(radius).rotated_by(output.ang)
+                if basis is not None:
+                    velocity = velocity.inverse_rotated_by(basis.ang)
+                senses.append(velocity)
         return senses
 
     def sensitivity_jacobian(self, body=None, local=None, basis=None):

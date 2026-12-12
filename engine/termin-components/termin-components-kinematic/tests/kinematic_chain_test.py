@@ -82,3 +82,59 @@ class TestKinematicChain3(unittest.TestCase):
         numpy.testing.assert_array_almost_equal(twists[0].ang, numpy.array([0, 0, 0]))
         numpy.testing.assert_array_almost_equal(twists[1].lin, numpy.array([0, 0, 0]))
         numpy.testing.assert_array_almost_equal(twists[1].ang, numpy.array([0, 0, 1]))
+
+    def test_sibling_tip_only_responds_to_shared_output_frames(self):
+        _, turn, slide, _, chain = _build_rotator_actuator_chain(Pose3.rotateX(0.3))
+        turn.set_coord(0.45)
+        slide.set_coord(0.8)
+        other = Rotator3(axis=Vec3(0, 1, 0), parent=turn)
+        other.set_coord(-0.2)
+        sensor = Transform3(Pose3.translation(0.7, 0.1, 0), parent=other.output)
+        offset = Pose3.translation(0.2, 0, 0.4) * Pose3.rotateZ(0.8)
+
+        def position():
+            return numpy.array(tuple((sensor.global_pose() * offset).lin))
+
+        jac = chain.translation_sensitivity_jacobian(sensor, offset)
+        for i, unit in enumerate(chain.kinunits()):
+            q = unit.get_coord()
+            h = 1e-6
+            unit.set_coord(q + h)
+            high = position()
+            unit.set_coord(q - h)
+            low = position()
+            unit.set_coord(q)
+            numpy.testing.assert_allclose(jac[:, i], (high - low) / (2 * h), atol=1e-8)
+        numpy.testing.assert_allclose(jac[:, 0], 0)
+        self.assertGreater(numpy.linalg.norm(jac[:, 1]), 0.1)
+        numpy.testing.assert_allclose(chain.sensitivity_jacobian(sensor, offset)[3:], jac)
+        numpy.testing.assert_allclose(
+            chain.sensitivity_jacobian(sensor, offset, Pose3.identity()),
+            chain.sensitivity_jacobian(sensor, offset),
+        )
+
+    def test_input_frame_and_fixed_base_do_not_follow_their_own_joint(self):
+        base, turn, slide, _, chain = _build_rotator_actuator_chain()
+        numpy.testing.assert_allclose(chain.sensitivity_jacobian(base), numpy.zeros((6, 2)))
+        numpy.testing.assert_allclose(chain.sensitivity_jacobian(turn), numpy.zeros((6, 2)))
+        numpy.testing.assert_allclose(chain.sensitivity_jacobian(slide)[:, 0], 0)
+        numpy.testing.assert_allclose(chain.sensitivity_jacobian(slide.output)[3:, 0], [1, 0, 0])
+        # A child fixed to the input bypasses the moving output frame.
+        mount = Transform3(Pose3.translation(0, 1, 0), parent=slide)
+        numpy.testing.assert_allclose(chain.sensitivity_jacobian(mount)[:, 0], 0)
+        numpy.testing.assert_allclose(chain.sensitivity_jacobian(mount)[:, 1], [0, 0, 1, -1, 0, 0])
+
+    def test_rigid_chain_has_no_columns(self):
+        base = Transform3()
+        tip = Transform3(parent=base)
+        chain = KinematicChain3(distal=tip)
+        self.assertIs(chain.proximal, base)
+        self.assertEqual(chain.sensitivity_twists(), [])
+        self.assertEqual(chain.sensitivity_jacobian().shape, (6, 0))
+        self.assertEqual(chain.translation_sensitivity_jacobian().shape, (3, 0))
+        chain.apply_coordinate_changes([])
+
+    def test_invalid_proximal_is_reported_at_construction(self):
+        base, _, _, tip, _ = _build_rotator_actuator_chain()
+        with self.assertRaisesRegex(ValueError, "proximal"):
+            KinematicChain3(distal=tip, proximal=Transform3(parent=base))
