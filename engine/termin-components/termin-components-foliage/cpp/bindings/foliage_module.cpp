@@ -4,6 +4,7 @@
 #include <nanobind/stl/array.h>
 #include <nanobind/stl/optional.h>
 
+#include <tcbase/tc_log.h>
 #include <termin/bindings/entity_helpers.hpp>
 #include <termin/foliage/foliage_data.hpp>
 #include <termin/foliage/foliage_data_registry.hpp>
@@ -16,10 +17,14 @@ namespace {
 
     bool save_handle(TcFoliageData& handle) {
         FoliageData* data = handle.get();
-        if (!data) {
+        // A declared but unread file and a deliberately empty layer both
+        // have zero instances. Only the latter is safe to write.
+        if (!data || !data->loaded) {
+            tc_log_error("[FoliageData] cannot save before loading or setting instances uuid=%s", handle.uuid());
             return false;
         }
         if (data->source_path.empty()) {
+            tc_log_error("[FoliageData] cannot save without a source path uuid=%s", handle.uuid());
             return false;
         }
         return data->save_to_file(data->source_path);

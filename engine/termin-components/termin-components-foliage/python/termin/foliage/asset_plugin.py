@@ -76,10 +76,13 @@ class FoliageDataRuntimePlugin:
     type_id = FOLIAGE_DATA_TYPE_ID
 
     def register(self, context, result: PreLoadResult) -> None:
+        self._declare(context, result)
+
+    def _declare(self, context, result: PreLoadResult):
         handle = _declare_native_foliage_data(context.uuid, context.name, result.path)
         if not handle.is_valid:
             log.error(f"[FoliageDataRuntimePlugin] failed to declare native foliage asset: {context.uuid}")
-            return
+            return handle
         context.resource_manager.external_assets.upsert(
             AssetRecord(
                 type_id=self.type_id,
@@ -90,8 +93,13 @@ class FoliageDataRuntimePlugin:
             )
         )
 
-    def reload(self, context, result: PreLoadResult) -> None:
-        self.register(context, result)
+        return handle
+
+    def reload(self, context, result: PreLoadResult) -> bool:
+        handle = self._declare(context, result)
+        if not handle.is_valid:
+            return False
+        return handle.reload() if handle.is_loaded else True
 
     def unregister(self, context, result: PreLoadResult) -> None:
         context.resource_manager.external_assets.remove(self.type_id, context.uuid)
