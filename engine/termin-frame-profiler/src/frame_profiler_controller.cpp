@@ -160,7 +160,9 @@ namespace termin {
     }
 
     void FrameProfilerController::start_capture() {
-        if (capturing() || !source_->start_capture())
+        // Remote acknowledgements can arrive between throttled UI snapshots.
+        // Control decisions use the latest source state, even in a headless client.
+        if (source_->snapshot()->status.capturing || !source_->start_capture())
             return;
         snapshot_ = source_->snapshot();
         update_capture_command();
@@ -168,7 +170,7 @@ namespace termin {
     }
 
     void FrameProfilerController::pause() {
-        if (!capturing() || !source_->pause_capture())
+        if (!source_->snapshot()->status.capturing || !source_->pause_capture())
             return;
         snapshot_ = source_->snapshot();
         update_capture_command();
@@ -176,7 +178,7 @@ namespace termin {
     }
 
     void FrameProfilerController::set_profiling(bool enabled) {
-        if (profiling() == enabled || !source_->set_section_profiling(enabled))
+        if (source_->snapshot()->status.profiling_sections == enabled || !source_->set_section_profiling(enabled))
             return;
         snapshot_ = source_->snapshot();
         update_profiling_command();
