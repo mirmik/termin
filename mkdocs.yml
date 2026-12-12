@@ -87,6 +87,12 @@ nav:
       - Слой растительности: geometry/foliage.md
       - Кисть и файл расстановки: geometry/planting.md
       - Ветер и прикосновение: geometry/wind.md
+  - Столкновения и динамика:
+      - Форма, мир и сцена: https://mirmik.github.io/termin/termin-collision/
+      - Размеры коллайдеров: https://mirmik.github.io/termin/termin-collision/colliders/
+      - Откуда начинается луч: https://mirmik.github.io/termin/termin-collision/rays/
+      - Пространственный поиск: https://mirmik.github.io/termin/termin-collision/collision-world/
+      - Зазор и контакт: https://mirmik.github.io/termin/termin-collision/contacts/
   - Анимация:
       - Клип, дорожка и время: animation/clip.md
       - Файл анимации .tanim: animation/file.md

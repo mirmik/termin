@@ -1,5 +1,5 @@
 site_name: termin-collision
-site_description: Collision detection library documentation
+site_description: Геометрия, пространственные запросы и контакты в Termin. Интерфейсы C, C++ и Python.
 site_url: https://mirmik.github.io/termin/termin-collision/
 repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
@@ -10,18 +10,27 @@ theme:
   features:
     - navigation.sections
     - navigation.top
+    - navigation.footer
+    - content.code.copy
     - search.suggest
     - search.highlight
 markdown_extensions:
   - admonition
-  - codehilite
+  - pymdownx.highlight
+  - pymdownx.superfences
   - toc:
       permalink: true
 nav:
-  - Главная: index.md
-  - Архитектура: architecture.md
-  - Коллайдеры: colliders.md
-  - Алгоритмы: algorithms.md
-  - CollisionWorld: collision-world.md
-  - C API: c-api.md
-  - Python API: python-api.md
+  - Столкновения в Termin: index.md
+  - Формы и запросы:
+      - Форма, мир и сцена: architecture.md
+      - Размеры и привязка: colliders.md
+      - Откуда начинается луч: rays.md
+      - Пространственный поиск: collision-world.md
+      - Зазор между формами: algorithms.md
+      - Как устроен контакт: contacts.md
+  - Справочник:
+      - Python: python-api.md
+      - C++: cpp-api.md
+      - Снимок контактов в C: c-api.md
+  - К документации Termin: https://mirmik.github.io/termin/

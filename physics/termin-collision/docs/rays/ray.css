@@ -1,0 +1,71 @@
+#termin-ray-study {
+  margin: 1.4em 0;
+  padding: .85em;
+  border-radius: .6em;
+  color: #e9f4f4;
+  background: #112833;
+  font-variant-numeric: tabular-nums;
+}
+#termin-ray-study form { margin: 0; }
+#termin-ray-study .ray-selection,
+#termin-ray-study .ray-controls,
+#termin-ray-study .ray-reading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .45em;
+}
+#termin-ray-study .ray-selection,
+#termin-ray-study .ray-reading { justify-content: space-between; }
+#termin-ray-study .ray-controls button {
+  padding: .28em .68em;
+  border-radius: .35em;
+  background: #234452;
+  color: inherit;
+  font: inherit;
+  font-size: .86em;
+  cursor: pointer;
+}
+#termin-ray-study .ray-controls button:hover,
+#termin-ray-study .ray-controls button[aria-pressed="true"] { color: #112833; background: #ffc078; }
+#termin-ray-study :focus-visible { outline: 2px solid #ffc078; outline-offset: 3px; }
+#termin-ray-study input {
+  display: block;
+  width: 100%;
+  margin: .9em 0;
+  padding: .2em 0;
+  accent-color: #ffc078;
+  cursor: ew-resize;
+}
+#termin-ray-study .ray-figures {
+  display: grid;
+  gap: .7em;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+}
+#termin-ray-study .ray-unit {
+  padding: .65em .85em;
+  border: 1px solid #42616d;
+  border-radius: .4em;
+}
+#termin-ray-study svg { display: block; width: 100%; }
+#termin-ray-study .ray-reading {
+  font-size: .91em;
+  border-top: 1px solid #34525d;
+  padding: .18em 0;
+}
+#termin-ray-study .ray-reading output { color: #fff; font-weight: bold; }
+#termin-ray-study .ray-title { color: #83e3d3; font-weight: bold; }
+#termin-ray-study .ray-reading.ray-title { border: none; font-size: 1em; }
+#termin-ray-study .ray-title output { color: #ffc078; }
+#termin-ray-study .ray-legend {
+  margin-top: .75em;
+  font-size: .87em;
+  text-align: center;
+  color: #c9dde2;
+}
+#termin-ray-study .ray-gold { color: #ffc078; }
+#termin-ray-study .ray-mint { color: #83e3d3; }
+@media print {
+  #termin-ray-study { print-color-adjust: exact; -webkit-print-color-adjust: exact; break-inside: avoid; }
+  #termin-ray-study .ray-controls, #termin-ray-study input { display: none; }
+}
