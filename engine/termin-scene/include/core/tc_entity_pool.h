@@ -84,6 +84,7 @@ typedef struct {
 // Pool lifecycle
 // ============================================================================
 
+// Returns NULL if the requested capacity is invalid or storage cannot be allocated.
 TC_POOL_API tc_entity_pool* tc_entity_pool_create(size_t initial_capacity);
 TC_POOL_API void tc_entity_pool_destroy(tc_entity_pool* pool);
 

@@ -41,7 +41,8 @@ static inline bool tc_entity_pool_handle_eq(tc_entity_pool_handle a, tc_entity_p
 // ============================================================================
 
 // Initialize the global pool registry (called automatically on first use)
-TC_API void tc_entity_pool_registry_init(void);
+// Returns false on allocation failure. A later call can retry.
+TC_API bool tc_entity_pool_registry_init(void);
 
 // Shutdown the registry and free all pools
 TC_API void tc_entity_pool_registry_shutdown(void);
@@ -50,7 +51,7 @@ TC_API void tc_entity_pool_registry_shutdown(void);
 // Pool allocation via registry
 // ============================================================================
 
-// Create a new pool and return its handle
+// Returns INVALID if allocation fails or all 64 slots are in use.
 TC_API tc_entity_pool_handle tc_entity_pool_registry_create(size_t initial_capacity);
 
 // Destroy pool by handle (invalidates handle via generation bump)
@@ -67,7 +68,7 @@ TC_API struct tc_entity_pool* tc_entity_pool_registry_get(tc_entity_pool_handle 
 TC_API tc_entity_pool_handle tc_entity_pool_registry_find(struct tc_entity_pool* pool);
 
 // Register an existing pool in the registry (takes ownership - pool will be destroyed on handle destroy)
-// Returns handle to the pool, or INVALID if registration failed
+// Registration is idempotent. On failure the caller retains ownership and receives INVALID.
 TC_API tc_entity_pool_handle tc_entity_pool_registry_register(struct tc_entity_pool* pool);
 
 // ============================================================================

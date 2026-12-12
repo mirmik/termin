@@ -132,6 +132,78 @@ GUARD_C_TEST(test_scene_slot_reuse_resets_metadata_and_pool_generation) {
     return 0;
 }
 
+GUARD_C_TEST(test_entity_pool_registry_preserves_ownership_at_capacity) {
+    enum { capacity = 64 };
+    tc_entity_pool_handle handles[capacity];
+    tc_entity_pool* pools[capacity];
+    tc_entity_pool_registry_shutdown();
+    GUARD_C_REQUIRE(tc_entity_pool_registry_init());
+    for (size_t i = 0; i < capacity; ++i) {
+        handles[i] = tc_entity_pool_registry_create(1);
+        pools[i] = tc_entity_pool_registry_get(handles[i]);
+        GUARD_C_REQUIRE(pools[i] != NULL);
+    }
+
+    tc_entity_pool* external = tc_entity_pool_create(1);
+    GUARD_C_REQUIRE(external != NULL);
+    GUARD_C_CHECK_FALSE(tc_entity_pool_handle_valid(tc_entity_pool_registry_create(1)));
+    GUARD_C_CHECK_FALSE(tc_entity_pool_handle_valid(tc_entity_pool_registry_register(external)));
+    GUARD_C_CHECK_FALSE(tc_entity_pool_handle_valid(tc_entity_pool_registry_find(external)));
+    GUARD_C_CHECK(tc_entity_pool_handle_eq(handles[0], tc_entity_pool_registry_register(pools[0])));
+    GUARD_C_CHECK_FALSE(tc_entity_pool_handle_valid(tc_entity_pool_standalone_handle()));
+    GUARD_C_CHECK(tc_entity_pool_registry_init());
+    for (size_t i = 0; i < capacity; ++i) {
+        GUARD_C_CHECK_PTR_EQ(pools[i], tc_entity_pool_registry_get(handles[i]));
+        GUARD_C_CHECK(tc_entity_pool_handle_eq(handles[i], tc_entity_pool_registry_find(pools[i])));
+    }
+
+    // A failed registration leaves ownership with the caller. The same pool
+    // and its entities can be registered after releasing a slot.
+    tc_entity_id entity = tc_entity_pool_alloc(external, "external");
+    GUARD_C_REQUIRE(tc_entity_id_valid(entity));
+    tc_entity_pool_handle old = handles[13];
+    tc_entity_pool_registry_destroy(old);
+    tc_entity_pool_handle replacement = tc_entity_pool_registry_register(external);
+    GUARD_C_REQUIRE(tc_entity_pool_registry_alive(replacement));
+    GUARD_C_CHECK_EQ_UINT(old.index, replacement.index);
+    GUARD_C_CHECK_EQ_UINT(old.generation + 1, replacement.generation);
+    GUARD_C_CHECK_PTR_EQ(NULL, tc_entity_pool_registry_get(old));
+    tc_entity_pool_registry_destroy(old);
+    GUARD_C_CHECK_PTR_EQ(external, tc_entity_pool_registry_get(replacement));
+    GUARD_C_CHECK(tc_entity_pool_alive(external, entity));
+
+    tc_entity_pool_registry_destroy(replacement);
+    tc_entity_pool_handle standalone = tc_entity_pool_standalone_handle();
+    GUARD_C_REQUIRE(tc_entity_pool_registry_alive(standalone));
+    GUARD_C_CHECK_EQ_UINT(replacement.index, standalone.index);
+    GUARD_C_CHECK_EQ_UINT(replacement.generation + 1, standalone.generation);
+    tc_entity_pool_registry_destroy(standalone);
+    GUARD_C_CHECK(tc_entity_pool_registry_alive(tc_entity_pool_standalone_handle()));
+    tc_entity_pool_registry_shutdown();
+    return 0;
+}
+
+GUARD_C_TEST(test_entity_pool_registry_failed_creation_preserves_free_slot) {
+    tc_entity_pool_handle first = tc_entity_pool_registry_create(1);
+    tc_entity_pool* pool = tc_entity_pool_registry_get(first);
+    GUARD_C_REQUIRE(pool != NULL);
+    tc_entity_id entity = tc_entity_pool_alloc(pool, "survivor");
+    GUARD_C_REQUIRE(tc_entity_id_valid(entity));
+    tc_entity_pool_handle released = tc_entity_pool_registry_create(1);
+    GUARD_C_REQUIRE(tc_entity_pool_registry_alive(released));
+    tc_entity_pool_registry_destroy(released);
+
+    GUARD_C_CHECK_FALSE(tc_entity_pool_handle_valid(tc_entity_pool_registry_create(SIZE_MAX)));
+    tc_entity_pool_handle next = tc_entity_pool_registry_create(1);
+    GUARD_C_REQUIRE(tc_entity_pool_registry_alive(next));
+    GUARD_C_CHECK_EQ_UINT(released.index, next.index);
+    GUARD_C_CHECK_EQ_UINT(released.generation + 1, next.generation);
+    GUARD_C_CHECK_PTR_EQ(pool, tc_entity_pool_registry_get(first));
+    GUARD_C_CHECK(tc_entity_pool_alive(pool, entity));
+    tc_entity_pool_registry_shutdown();
+    return 0;
+}
+
 GUARD_C_TEST(test_entity_layer_rejects_values_outside_mask_range) {
     tc_entity_pool* pool = tc_entity_pool_create(1);
     GUARD_C_REQUIRE(pool != NULL);
@@ -317,6 +389,8 @@ GUARD_C_TEST(test_replacing_scene_in_callback_stops_original_frame) {
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_scene_slot_reuse_resets_metadata_and_pool_generation);
+    GUARD_C_RUN(test_entity_pool_registry_preserves_ownership_at_capacity);
+    GUARD_C_RUN(test_entity_pool_registry_failed_creation_preserves_free_slot);
     GUARD_C_RUN(test_entity_layer_rejects_values_outside_mask_range);
     GUARD_C_RUN(test_scene_work_state_preserves_requests_and_tracks_editor_callbacks);
     GUARD_C_RUN(test_extension_demand_preserves_periodic_hooks_and_allows_synchronization_only_hooks);

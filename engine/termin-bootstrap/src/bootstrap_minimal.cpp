@@ -111,7 +111,6 @@ void tc_init(void) {
     if (g_runtime_initialized) {
         return;
     }
-    tc_entity_pool_registry_init();
     tc_scene_pool_init();
     tc_scene_ext_registry_init();
     g_runtime_initialized = true;
