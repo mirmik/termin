@@ -298,12 +298,13 @@ nav:
       - Что проверил task test: building/tests.md
       - Дважды по сто процентов: building/reports.md
       - Smoke-проверки: smoke-checks.md
+      - Что видит статический анализ: linting.md
+      - Проверка Python: python-linting.md
+      - Поля и методы класса: cpp-style.md
+      - Как читать отчёт о повторах: code-duplication.md
       - Карта модулей: modules.md
       - Система документации: documentation-system.md
       - Как писать о Termin: writing-guide.md
-      - Linting: linting.md
-      - Python linting: python-linting.md
-      - C++ style: cpp-style.md
   - Архитектура:
       - Обзор: architecture/index.md
       - Планы и миграции: plans/index.md

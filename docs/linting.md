@@ -1,157 +1,137 @@
-# Linting And Static Analysis
+# Что видит статический анализ
 
-This document tracks the intended linting direction for the repository. The
-goal is to add checks in stages that catch real defects first, then broaden
-coverage once the baseline is stable.
+Одну строку в заголовке компилятор может прочитать десятки раз.
+В одной сборке её видит код сцены, в другой ещё и обёртка Python.
+Если попросить `clang-tidy` проверить этот заголовок по имени,
+в Termin можно получить сообщение, что подходящих файлов вообще нет.
+Такой результат объясняется тем, **что именно выбирает проверка**.
 
-## Current State
+| Вопрос | Команда | Что проходит через инструмент |
+| --- | --- | --- |
+| Откуда в Python взялось это имя | [`task lint:python`](python-linting.md) | Файлы Python в выбранных каталогах |
+| На каком пути к вызову возможна ошибка | `task lint:cpp` | Единицы трансляции из базы команд компилятора |
+| Где в классе поле оказалось ниже метода | [`task check:cpp-layout`](cpp-style.md) | Объявления из деревьев разбора Clang |
+| Где ещё встречается такой фрагмент | [`task check:duplication`](code-duplication.md) | Последовательности лексем в исходных файлах |
 
-- Python uses Ruff through `task lint:python --`; the default
-  `task test:python --` and central `task test --` flows run it before
-  pytest.
-- The Python baseline is defect-oriented and documented in
-  `docs/python-linting.md`; full Bugbear `B` and full Pyflakes `F` are enabled.
-- CI runs Python lint as a separate job before the heavier build jobs.
-- C/C++ uses clang-tidy through `task lint:cpp --`; the default baseline runs
-  in PR CI.
+## Как попасть в заголовок
 
-## Python Next Steps
-
-Prefer adding rules in small batches with a clean baseline for each batch.
-
-Recommended near-term Ruff additions:
-
-- Done: the full Bugbear `B` baseline is enabled.
-- Done: the full Pyflakes `F` baseline is enabled after auditing package
-  facades and intentional re-exports.
-
-Defer until the defect-oriented baseline is clean:
-
-- Ruff formatter and import sorting. Treat this as a separate mechanical
-  change, not mixed with semantic fixes.
-- `pyupgrade` style modernization.
-- Type checking with mypy or pyright. This needs package-boundary cleanup and a
-  clear policy for native modules, generated bindings, and editor-only imports.
-
-## C/C++ Linting
-
-Run the current opt-in baseline with:
+Допустим, изменилась структура `ServoChannel3D`. Она объявлена в
+[`servo_control.hpp`](https://github.com/mirmik/termin/blob/master/physics/termin-robotics/include/termin/robotics/servo_control.hpp).
+В базе CMake есть команда для файла, который реализует прогноз
+усилий. Именно в контексте этого файла компилятор разбирает заголовок.
+Там уже известны версия C++, пути поиска зависимостей и определения
+макросов. Другую точку входа даёт компонент мира, который передаёт
+данные регулятора в решатель.
 
 ```bash
-task lint:cpp --
+task lint:cpp -- physics/termin-robotics/src/servo_control.cpp
+task lint:cpp -- --no-configure engine/termin-components/termin-components-physics-fem/src/components.cpp
 ```
 
-Focused checks can pass repository-relative path filters:
+Аргумент пути отбирает исходные файлы по полному совпадению или
+по принадлежности каталогу. Путь считается от корня репозитория.
+`physics/termin-robotics` захватывает весь пакет, `termin-robotics`
+сам по себе такого каталога в корне не обозначает. Несколько путей
+расширяют выбор. При пустой выборке в журнале будет
+`No C/C++ translation units matched lint filters.` Команда при этом
+**завершается успешно**. Так вышло и при передаче одного
+`servo_control.hpp`, и при передаче короткого имени пакета.
+С полным путём к каталогу в том же запуске нашлось пять исходников.
 
-```bash
-task lint:cpp -- termin-render termin-graphics
-```
+Есть и второй фильтр, `CLANG_TIDY_HEADER_FILTER`. Он отвечает за то,
+из каких заголовков выводить диагностику. По умолчанию в регулярное
+выражение попадают шесть районов монорепозитория и несколько служебных
+каталогов. Попадание заголовка в этот список ещё не делает его
+самостоятельной единицей трансляции.
 
-Python/nanobind binding translation units are opt-in because they require the
-Python binding build graph:
+## Какая сборка описана в базе
 
-```bash
-task lint:cpp -- --python-bindings
-task lint:cpp -- --python-bindings termin-render/python
-```
-
-The script:
-
-- configures a dedicated build directory, `build/Release-lint` by default;
-- uses `build/Release-lint-python` by default for `--python-bindings`;
-- passes `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`;
-- keeps lint builds separate from normal SDK/test builds to avoid changing build
-  semantics.
-- disables unity build and PCH, because clang-tidy
-  diagnostics are easier to interpret on real translation units.
-- excludes `termin-thirdparty`, generated SDK outputs, bundled Python, and build
-  directories.
-- starts with `clang-diagnostic-*` and a narrow non-`optin`
-  `clang-analyzer-*` baseline;
-- enables `readability-function-size` only as a function-parameter-count gate:
-  repository-owned C/C++ functions must have at most 7 parameters. The other
-  `readability-function-size` thresholds stay disabled.
-- treats matched clang-tidy warnings as errors;
-- excludes the noisy C11 `*_s` replacement warning for ordinary
-  `memcpy` / `memset` calls and `clang-analyzer-deadcode.*` until local and
-  third-party header noise is audited.
-- keeps clang's `nan-infinity-disabled` diagnostic enabled. Engine math,
-  collision, lighting, plotting, and ray queries may rely on IEEE NaN/Inf
-  semantics for sentinel values, so repository-owned runtime targets must not
-  enable global fast-math flags. If a leaf numeric kernel needs fast-math, scope
-  it to that target/source and add tests showing it does not observe or produce
-  NaN/Inf sentinels.
-- in `--python-bindings` mode only, excludes
-  `clang-analyzer-core.NullDereference` from the default checks because the
-  analyzer repeatedly reports false positives inside nanobind's list caster;
-  explicit `--checks` overrides keep full control.
-
-### C++ class member order
-
-The repository style guide requires class and struct data members to appear
-before member functions. The AST checker uses the same compilation database as
-clang-tidy. After the district reorganization, CI publishes complete normal and
-Python/nanobind inventories in advisory mode while the 189-class regression is
-tracked by Kanboard #1641. The gate must return to fail-on-violation mode when
-that migration reaches zero:
+За один запуск [сценарий](https://github.com/mirmik/termin/blob/master/scripts/test/lint-cpp.sh) может
+подготовить базу и провести анализ. Операции можно и разделить.
 
 ```bash
 task lint:cpp -- --configure-only
-task check:cpp-layout -- --format jsonl --no-fail
+task lint:cpp -- --no-configure --jobs 6
+task lint:cpp -- --python-bindings --jobs 6
 ```
 
-For migration inventory and focused checks:
+По умолчанию CMake получает Release, включённые Vulkan, SDL и OpenGL,
+отдельные команды компиляции, отключённые предкомпилированные заголовки
+и сборку без объединения исходных файлов. Сборка тестов отключена. На этапе подготовки вызывается
+[проверка окружения](build-system.md), в том числе с инициализацией
+подмодулей. Для работы нужна программа `clang-tidy`, путь можно передать
+через `--clang-tidy` или `CLANG_TIDY_BIN`.
 
-```bash
-task check:cpp-layout -- --format jsonl --no-fail
-task check:cpp-layout -- --path termin-render
-task check:cpp-layout -- --python-bindings --no-fail
-task check:cpp-layout -- --self-test
-```
+| База в каталоге `build/` | Что в ней | Проверено файлов в одном запуске |
+| --- | --- | ---: |
+| `Release-lint/compile_commands.json` | Сборка без Python | 590 |
+| `Release-lint-python/compile_commands.json` | Сборка с Python, включая код на nanobind | 740 |
 
-The isolated checker build requires Clang LibTooling development headers. On
-Ubuntu with LLVM 18, install `libclang-18-dev` and `llvm-18-dev`. See
-`tools/cpp-class-layout/README.md` for details.
+Второе число включает и обычные исходники. Числа относятся к одному
+состоянию репозитория на Linux. На них влияют новые файлы, выбранные
+возможности и условия в CMake. По строке `clang-tidy translation units`
+в журнале видно, сколько уникальных путей прошло отбор. Проверяются
+расширения `.c`, `.cc`, `.cpp`, `.cxx`, `.m`, `.mm`. Деревья с
+компонентом пути `build`, `sdk`, `termin-thirdparty`, `NavMeshes`
+или `.git` пропускаются. Для `clang-tidy` рядом создаётся рабочая
+копия базы с нормализованными путями поиска заголовков.
 
-Useful options:
+`--no-configure` использует уже записанные команды. После изменения
+`CMakeLists.txt`, выбора другого набора бэкендов или переключения
+на `--debug` имеет смысл начать с конфигурации. `BUILD_DIR` заменяет
+выбранный по режиму каталог. Не указывайте один и тот же каталог для
+двух режимов. Ключ `--clean` удаляет **весь** выбранный каталог.
+К рабочей сборке SDK его применять не стоит.
 
-- `task lint:cpp -- --configure-only` to generate `compile_commands.json`
-  without running clang-tidy.
-- `task lint:cpp -- --checks 'CHECKS'` to test broader local rule sets.
-- `task lint:cpp -- --warnings-as-errors ''` to run an exploratory audit
-  without failing on warnings.
-- `CLANG_TIDY_CONFIG='{...}' task lint:cpp --` to override clang-tidy check
-  options, including the default parameter-count threshold.
-- `CLANG_TIDY_BIN=/path/to/clang-tidy task lint:cpp --` when multiple LLVM
-  versions are installed.
+## Из-за чего проверка может остановить сборку
 
-Recommended next `clang-tidy` additions after the baseline is understood:
+В основном наборе включены диагностика Clang и статический анализатор
+с несколькими исключениями. Из него убраны группы `deadcode`, `optin`
+и проверка `DeprecatedOrUnsafeBufferHandling`. В режиме с биндингами
+также исключена `clang-analyzer-core.NullDereference`.
+В исходниках сценария указана причина — ложные срабатывания при
+преобразовании списков в nanobind. Исключение действует на **весь**
+запуск с биндингами. Поэтому у двух баз есть смысл даже для тех
+пакетов, чьи файлы попали в обе.
 
-- a narrow subset of `bugprone-*`, `performance-*`, and `modernize-*`;
-- selected `clang-analyzer-optin.*` checks after flags-style enum noise is
-  handled;
-- `clang-analyzer-deadcode.*` after third-party header diagnostics are filtered
-  or otherwise isolated;
-- no broad `readability-*` family beyond the parameter-count gate until the
-  signal/noise level is known.
+В строке `Checks` печатается действующий список. Явный `--checks`
+заменяет его, включая решение о `NullDereference`. Если переопределить только переменную
+`CLANG_TIDY_CHECKS`, в режиме с биндингами сценарий ещё добавит
+исключение `NullDereference`. Строка `Werror`
+указывает, какие предупреждения повышаются до ошибок. В штатной
+конфигурации послабление одно. `readability-function-size` сообщает
+о функциях с количеством параметров больше семи. Ограничения на
+число строк, ветвей, операторов, переменных и глубину вложенности
+в этом правиле отключены. Поэтому длинный исходник может пройти
+без единого замечания, а у короткого конструктора появится предупреждение.
 
-Possible later additions:
+В [рабочем процессе CI](https://github.com/mirmik/termin/blob/master/.github/workflows/ci.yml) шаг `Run C/C++ lint`
+запускает обычную проверку. В следующем шаге `--python-bindings`
+идёт вместе с `--configure-only`. Вторая база нужна
+[проверке порядка членов класса](cpp-style.md). Для анализа самих
+биндингов через `clang-tidy` нужна третья команда из блока выше.
 
-- `clang-format` as a separate formatting baseline.
-- `cppcheck` if it finds issues that clang-tidy misses in this codebase.
-- Include-what-you-use only after include boundaries are stable enough to make
-  its output actionable.
+## Параметры, строки и особые значения
 
-## CI Policy
+В функциях проекта принят предел в семь параметров. Изменить порог
+для эксперимента можно через `CLANG_TIDY_CONFIG`. Для превращения
+предупреждений в ошибки есть `--warnings-as-errors`. Например,
+проверка с `--warnings-as-errors '*'` остановится на функции
+[`try_unproject_screen_point`](https://github.com/mirmik/termin/blob/master/core/termin-base/src/screen_ray.cpp).
+У неё восемь параметров.
 
-Keep each lint stage separately callable and separately gated:
+У файла есть отдельное ограничение, действующее даже во время
+[сборки документации](documentation-system.md). В
+[правилах репозитория](https://github.com/mirmik/termin/blob/master/build-system/repository-policies.json)
+`source_size.threshold` равен 2000. Для исходников Python, C, C++
+и C# из перечисленных там расширений строка номер **2000** уже лишняя.
+Комментарии и пустые строки тоже попадают [в подсчёт](https://github.com/mirmik/termin/blob/master/core/termin-build-tools/termin_build/source_size_policy.py).
+Список индивидуальных исключений `baselines` сейчас пуст.
 
-- Python lint is already cheap enough for every PR.
-- C/C++ lint runs in PR CI through the default `task lint:cpp --` baseline.
-- Source file length policy is declared in
-  `build-system/repository-policies.json` and enforced by
-  `python3 -m termin_build.repository_control --repo-root . check`. The legacy
-  `scripts/find-long-files.py` entry point consumes the same manifest.
-- Keep `--python-bindings` as an opt-in/manual C++ lint mode until its runtime
-  cost and nanobind analyzer noise are understood in CI.
-- Expensive static analysis can remain scheduled or opt-in.
+Для численного кода особенно важны флаги, с которыми будет собрана
+сама программа. В [приводе](models/motor.md) ещё не полученное усилие
+помечено `NaN`, в [оптимизаторе](models/qp.md) бесконечность снимает
+одну из границ. Поэтому в проекте сохраняют диагностику
+`nan-infinity-disabled` и не включают `fast-math` для движка целиком.
+Если специальное ядро расчёта допускает такие оптимизации, их
+ограничивают этим участком и проверяют его входы и выходы отдельно.

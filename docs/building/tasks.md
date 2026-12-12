@@ -69,7 +69,7 @@
 | `task lint:cpp` | Linux | [clang-tidy](../linting.md) с отдельной базой команд компиляции |
 | `task lint:python` | Linux | [Ruff](../python-linting.md) для дерева или указанных путей |
 | `task check:cpp-layout` | Linux | Проверка [порядка полей и методов](../cpp-style.md) в объявлениях классов |
-| `task check:duplication` | Linux | Поиск [повторов](../linting.md) в коде с учётом порогов |
+| `task check:duplication` | Linux | Поиск [повторов](../code-duplication.md) в коде с учётом порогов |
 | `task check:webgpu-shaders` | Linux | Проверка перевода шейдеров в [WGSL](../platform/web-frame.md) |
 
 ## Физика
