@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -123,8 +124,8 @@ class HeadlessRuntime:
             raise
 
     def step(self, dt: float) -> None:
-        if dt < 0.0:
-            raise ValueError("dt must be non-negative")
+        if not math.isfinite(dt) or dt < 0.0:
+            raise ValueError("dt must be finite and non-negative")
         if not self.initialized:
             self.initialize()
         if self.scene is None:
@@ -195,8 +196,8 @@ class HeadlessRuntime:
         dt: float,
         realtime: bool,
     ) -> HeadlessRunStats:
-        if dt < 0.0:
-            raise ValueError("dt must be non-negative")
+        if not math.isfinite(dt) or dt < 0.0:
+            raise ValueError("dt must be finite and non-negative")
         if not self.initialized:
             self.initialize()
 

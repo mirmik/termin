@@ -1039,3 +1039,26 @@ def test_player_cli_runs_headless_empty_scene(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.parametrize("dt", [float("nan"), float("inf"), -0.5])
+def test_headless_rejects_invalid_timestep_before_project_setup(tmp_path, dt):
+    runtime = HeadlessRuntime(tmp_path / "absent", "Main.scene")
+    with pytest.raises(ValueError, match="dt must"):
+        runtime.run_frames(0, dt=dt)
+    with pytest.raises(ValueError, match="dt must"):
+        runtime.step(dt)
+    assert not runtime.initialized
+
+
+@pytest.mark.parametrize("dt", ["inf", "nan", "-0.5"])
+def test_headless_cli_rejects_invalid_timestep_before_project_setup(tmp_path, dt, monkeypatch, capsys):
+    from termin.player.__main__ import main
+
+    monkeypatch.setattr(sys, "argv", [
+        "termin.player", str(tmp_path / "absent"), "--headless", "--frames", "0", "--dt", dt,
+    ])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert "--dt must" in capsys.readouterr().err

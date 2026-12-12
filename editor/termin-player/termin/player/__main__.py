@@ -7,6 +7,7 @@ Usage:
 """
 
 import argparse
+import math
 import sys
 from pathlib import Path
 
@@ -203,8 +204,8 @@ def main():
 
     if args.frames is not None and args.frames < 0:
         parser.error("--frames must be non-negative")
-    if args.dt < 0.0:
-        parser.error("--dt must be non-negative")
+    if not math.isfinite(args.dt) or args.dt < 0.0:
+        parser.error("--dt must be finite and non-negative")
 
     if args.project is None:
         parser.error("project is required")
@@ -253,7 +254,7 @@ def main():
 
     from termin.player import run_project
 
-    run_project(
+    exit_code = run_project(
         project_path=project_path,
         scene_name=scene_name,
         width=args.width,
@@ -264,6 +265,8 @@ def main():
         mcp_enabled=args.mcp,
         mcp_options=mcp_options,
     )
+    if exit_code:
+        sys.exit(exit_code)
 
 
 def _sync_project_stdlib(project_path: Path) -> None:

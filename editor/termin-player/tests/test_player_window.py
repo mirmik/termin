@@ -102,3 +102,45 @@ def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, 
     play("--use-saved-monitor", "--headless", "--frames", "1")
     assert len(headless_calls) == 1
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("quit_code", [0, 7])
+def test_windowed_player_propagates_exit_code_to_cli(tmp_path, monkeypatch, quit_code):
+    from termin.player import PlayerRuntime, request_quit
+    from termin.player.__main__ import main
+
+    def initialize(runtime):
+        runtime.window = SimpleNamespace(
+            should_close=lambda: False,
+            set_should_close=lambda value: None,
+        )
+        return True
+
+    def tick(runtime):
+        assert request_quit(quit_code)
+
+    monkeypatch.setattr(PlayerRuntime, "initialize", initialize)
+    monkeypatch.setattr(PlayerRuntime, "_tick", tick)
+    monkeypatch.setattr(PlayerRuntime, "shutdown", lambda runtime: None)
+    monkeypatch.setattr(sys, "argv", [
+        "termin.player", str(tmp_path), "--scene", "Main.scene", "--no-stdlib-sync",
+    ])
+    if quit_code:
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == quit_code
+    else:
+        assert main() is None
+
+
+def test_windowed_player_startup_failure_reaches_cli(tmp_path, monkeypatch):
+    from termin.player import PlayerRuntime
+    from termin.player.__main__ import main
+
+    monkeypatch.setattr(PlayerRuntime, "initialize", lambda runtime: False)
+    monkeypatch.setattr(sys, "argv", [
+        "termin.player", str(tmp_path), "--scene", "Main.scene", "--no-stdlib-sync",
+    ])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 1

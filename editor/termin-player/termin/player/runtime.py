@@ -30,7 +30,7 @@ _active_runtime: "PlayerRuntime | None" = None
 
 
 def active_runtime() -> "PlayerRuntime | None":
-    """Return the PlayerRuntime currently executing on this thread, if any."""
+    """Return the active standalone runtime while its player loop is running."""
     return _active_runtime
 
 
@@ -656,15 +656,16 @@ class PlayerRuntime:
         self._input_manager = input_manager
         log.info(f"[PlayerRuntime] Input configured for {active_viewports} viewport(s)")
 
-    def run(self):
-        """Run the game loop."""
+    def run(self) -> int:
+        """Run the game loop and return its process exit code."""
         from termin.base import log
         global _active_runtime
 
         if not self.initialize():
             log.error("[PlayerRuntime] Initialization failed")
+            self.exit_code = 1
             self.shutdown()
-            return
+            return self.exit_code
 
         log.info("[PlayerRuntime] Starting game loop")
         self.running = True
@@ -680,6 +681,7 @@ class PlayerRuntime:
         finally:
             _active_runtime = previous_runtime
             self.shutdown()
+        return self.exit_code
 
     def _tick(self):
         """Single frame update."""
@@ -909,9 +911,9 @@ def run_project(
     mcp_enabled: bool = False,
     mcp_options: dict | None = None,
     monitor_index: int | None = None,
-):
+) -> int:
     """
-    Run a project in standalone player mode.
+    Run a project in standalone player mode and return its process exit code.
 
     Args:
         project_path: Path to project directory
@@ -933,4 +935,4 @@ def run_project(
         mcp_enabled=mcp_enabled,
         mcp_options=mcp_options,
     )
-    runtime.run()
+    return runtime.run()

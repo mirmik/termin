@@ -215,6 +215,6 @@ def test_player_runtime_shutdown_runs_after_failed_initialize():
 
     runtime = _FailingRuntime()
 
-    runtime.run()
-
+    assert runtime.run() == 1
+    assert runtime.exit_code == 1
     assert runtime.shutdown_called
