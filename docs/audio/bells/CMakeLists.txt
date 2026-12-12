@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.22)
+project(bells LANGUAGES CXX)
+find_package(termin_audio CONFIG REQUIRED)
+add_executable(bells bells.cpp)
+target_compile_features(bells PRIVATE cxx_std_17)
+target_link_libraries(bells PRIVATE termin_audio::termin_audio)

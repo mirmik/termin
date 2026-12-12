@@ -122,6 +122,10 @@ nav:
       - График и его данные: interface/plots.md
       - Пространственные графики: interface/plots3d.md
       - Куда приехала кабина: interface/cabins.md
+  - Звук:
+      - Звуковой клип и голос: audio/clip.md
+      - Источник и слушатель: audio/source.md
+      - Три звонка: audio/bells.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

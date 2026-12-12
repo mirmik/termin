@@ -1,31 +1,30 @@
 # termin-audio
 
-`termin-audio` owns canonical native audio resources, playback voices, and
-audio scene components:
+`termin_audio` хранит декодированные записи, создаёт голоса и сводит их
+в общий выходной сигнал. Микшер работает со звуковым устройством или
+выдаёт запрошенное число кадров в память вызывающего приложения.
 
-- `termin.audio.AudioEngine`
-- `termin.audio.TcAudioClip`
-- `termin.audio.TcAudioVoice`
-- `termin.audio.components.AudioSource`
-- `termin.audio.components.AudioListener`
+* [Клип и голос](../../../docs/audio/clip.md) — регистрация, отложенная загрузка, частота и владение.
+* [Источник и слушатель](../../../docs/audio/source.md) — положение, громкость и смена режима сцены.
+* [Три звонка](../../../docs/audio/bells.md) — два стереофрагмента из одного клипа и программа для их записи.
 
-`tc_audio_clip_handle` is the serializable resource identity. The native clip
-registry owns decoded PCM and validates index/generation pairs. A
-`tc_audio_voice_handle` is a transient playback instance referencing a clip;
-voices own their independent cursor, looping, gain, pitch, and spatial state.
+## Интерфейсы
 
-miniaudio is compiled privately as the device, decoding, mixing, resampling,
-and spatialization backend. Its resource manager is disabled: UUIDs, names,
-lifetime, and serialization remain owned by Termin.
+| Граница | За что отвечает |
+| --- | --- |
+| [Реестр клипов](../include/termin/audio/tc_audio_clip_registry.h) | Поиск и объявление по UUID, получение записи по индексу и поколению |
+| [Данные клипа](../include/termin/audio/tc_audio_clip.h) | Ссылки, замена PCM, чтение из файла и выгрузка |
+| [Микшер](../include/termin/audio/tc_audio_engine.h) | Устройство, сведение, слушатель и отдельные голоса |
+| [Клип C++](../include/termin/audio/tc_audio_clip.hpp) и [голос C++](../include/termin/audio/tc_audio_voice.hpp) | Удержание ресурса и освобождение голоса при выходе из области видимости |
+| [Пакет Python](../python/termin/audio/__init__.py) | `TcAudioClip`, `TcAudioVoice`, `AudioEngine`, `AudioSource` и `AudioListener` |
+| [Обработчик файлов](../../termin-default-assets/python/termin/default_assets/audio/asset_plugin.py) | Подключение WAV, MP3, FLAC и Ogg Vorbis к проекту |
 
-The built-in decoder contract covers WAV, MP3, FLAC, and Ogg/Vorbis. Vorbis is
-decoded by the bundled Xiph libogg/libvorbis backend through miniaudio's private
-decoder-vtable boundary. Decoded PCM is copied into the canonical
-`tc_audio_clip` registry; no backend object participates in resource identity or
-lifetime.
+В CMake пакет экспортирует цель `termin_audio::termin_audio`. Декодер,
+пересчёт частоты и обработка сигнала используют miniaudio с отдельным
+декодером Vorbis на libogg и libvorbis. Эти зависимости остаются внутри
+библиотеки. В файле сцены у `AudioSource` хранится ссылка на ресурс
+по UUID. Данные PCM и текущее состояние голосов принадлежат процессу.
 
-Audio asset adapters live in `termin-default-assets` under
-`termin.default_assets.audio`: `AudioClipAsset` declares and loads the canonical
-native clip, while import/runtime plugins connect project assets to the registry.
-No Python resource handle or process-global resource-manager lookup participates
-in audio resolution.
+[Проверки C++](../tests/test_audio_runtime.cpp) ·
+[Проверки компонентов](../tests/test_audio_source_inspector.py) ·
+[Проверки загрузки](../../termin-default-assets/tests/test_default_audio_asset_plugin.py)
