@@ -29,7 +29,7 @@ from .mechanic import (
     Triangle3Node,
     BodyForce,
 )
-
+from .electromechanic_2 import DCMotor
 
 
 __all__ = [

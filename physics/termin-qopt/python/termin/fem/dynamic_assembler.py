@@ -144,7 +144,9 @@ class DynamicMatrixAssembler(MatrixAssembler):
             names.extend(var.names())
         return names
 
-    def assemble_extended_system_for_electromechanic(self, matrices: Dict[str, np.ndarray]) -> Tuple[np.ndarray, np.ndarray]:
+    def assemble_extended_system_for_electromechanic(
+        self, matrices: Dict[str, np.ndarray]
+    ) -> Tuple[np.ndarray, np.ndarray, List[str]]:
         n_voltage = self.total_variables_by_tag(tag="voltage")
         n_currents = self.total_variables_by_tag(tag="current")
         n_acceleration = self.total_variables_by_tag(tag="acceleration")
@@ -181,7 +183,6 @@ class DynamicMatrixAssembler(MatrixAssembler):
         A_ext[r1:r2, r2:r3] = matrices["holonomic"].T
 
         A_ext[r1:r2, r0:r1] = matrices["electromechanic_coupling"]
-        #A_ext[r0:r1, r1:r2] = matrices["electromechanic_coupling"].T
 
         b_ext[0:r0] = matrices["rhs"]
         b_ext[r0:r1] = matrices["electric_holonomic_rhs"]
@@ -190,8 +191,8 @@ class DynamicMatrixAssembler(MatrixAssembler):
 
         EM_damping = matrices["electromechanic_coupling_damping"]
         q_dot = self.collect_variables("velocity")
-        b_em = EM_damping @ q_dot
-        b_ext[r0:r1] += b_em
+        # Строки блока соответствуют скоростям, столбцы — токам ветвей.
+        b_ext[r0:r1] += EM_damping.T @ q_dot
 
         return A_ext, b_ext, variables
 
