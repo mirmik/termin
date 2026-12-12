@@ -286,10 +286,15 @@ def _run(
     return result
 
 
-def _wait_for_mcp(helper: Path, session_file: Path, env: dict[str, str], timeout: float) -> None:
+def _wait_for_mcp(
+    process: subprocess.Popen[str], helper: Path, session_file: Path, env: dict[str, str], timeout: float
+) -> None:
     deadline = time.monotonic() + timeout
     last_error = ""
     while time.monotonic() < deadline:
+        exit_code = process.poll()
+        if exit_code is not None:
+            raise SmokeError(f"Editor exited with code {exit_code} before MCP became ready")
         if session_file.exists():
             result = _run(
                 [str(helper), "--session", str(session_file), "tools-list"],
@@ -439,7 +444,7 @@ def main() -> int:
                 text=True,
             )
 
-            _wait_for_mcp(helper, session_file, env, args.timeout)
+            _wait_for_mcp(managed.process, helper, session_file, env, args.timeout)
 
             initial = _wait_for_status(
                 "initial editor scene/module load",

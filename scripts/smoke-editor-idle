@@ -97,7 +97,7 @@ def start_xvfb(stack: ExitStack, root: Path, env: dict) -> None:
     try:
         stream = stack.enter_context((root / "xvfb.log").open("w"))
         managed = ManagedProcess.start(
-            [executable, "-displayfd", str(write_fd), "-screen", "0", "1280x800x24", "-nolisten", "tcp"],
+            [executable, "-displayfd", str(write_fd), "-screen", "0", "1280x800x24", "-nolisten", "tcp", "-noreset"],
             stdout=stream, stderr=stream, pass_fds=(write_fd,))
         stack.callback(managed.close)
         os.close(write_fd)
@@ -109,7 +109,10 @@ def start_xvfb(stack: ExitStack, root: Path, env: dict) -> None:
             raise SmokeError("Xvfb failed to allocate a display; see xvfb.log")
         env["DISPLAY"] = f":{display_number}"
         env["SDL_VIDEODRIVER"] = "x11"
+        env["SDL_VIDEO_DRIVER"] = "x11"
+        env["XDG_SESSION_TYPE"] = "x11"
         env.pop("WAYLAND_DISPLAY", None)
+        env.pop("WAYLAND_SOCKET", None)
     finally:
         os.close(read_fd)
         if write_fd >= 0:

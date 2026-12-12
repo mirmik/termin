@@ -130,6 +130,13 @@ def _editor_environment(
 ) -> dict[str, str]:
     result = dict(environ)
     result["TERMIN_SDK"] = str(sdk_root)
+    # Xvfb supplies DISPLAY and XAUTHORITY. Do not let SDL prefer the
+    # caller's Wayland compositor over that private X11 server.
+    result.pop("WAYLAND_DISPLAY", None)
+    result.pop("WAYLAND_SOCKET", None)
+    result["XDG_SESSION_TYPE"] = "x11"
+    result["SDL_VIDEODRIVER"] = "x11"
+    result["SDL_VIDEO_DRIVER"] = "x11"
     result["TERMIN_BACKEND"] = "opengl"
     result["LIBGL_ALWAYS_SOFTWARE"] = "1"
     result["MESA_GL_VERSION_OVERRIDE"] = gl_version
@@ -231,7 +238,9 @@ def _run_outer(
         "-e",
         str(xvfb_log),
         "-s",
-        f"-screen 0 {args.screen} -nolisten tcp",
+        # glxinfo disconnects before the editor starts. Keep one server
+        # generation for both clients until xvfb-run tears it down.
+        f"-screen 0 {args.screen} -nolisten tcp -noreset",
         str(Path(__file__).resolve()),
         "--editor",
         str(editor),

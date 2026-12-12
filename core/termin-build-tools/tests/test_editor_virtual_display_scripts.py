@@ -68,13 +68,30 @@ def test_editor_environment_forces_isolated_mcp_and_software_opengl(
     tmp_path: Path,
 ) -> None:
     environment = _editor_environment(
-        {"PATH": "/usr/bin", "TERMIN_BACKEND": "vulkan"},
+        {
+            "PATH": "/usr/bin",
+            "TERMIN_BACKEND": "vulkan",
+            "WAYLAND_DISPLAY": "wayland-7",
+            "WAYLAND_SOCKET": "11",
+            "SDL_VIDEODRIVER": "wayland",
+            "SDL_VIDEO_DRIVER": "wayland",
+            "XDG_SESSION_TYPE": "wayland",
+            "DISPLAY": ":118",
+            "XAUTHORITY": "/tmp/xvfb-run.test/Xauthority",
+        },
         sdk_root=tmp_path / "sdk",
         session_file=tmp_path / "session.json",
         gl_version="4.6",
         glsl_version="460",
     )
 
+    assert environment["DISPLAY"] == ":118"
+    assert environment["XAUTHORITY"] == "/tmp/xvfb-run.test/Xauthority"
+    assert environment["SDL_VIDEODRIVER"] == "x11"
+    assert environment["SDL_VIDEO_DRIVER"] == "x11"
+    assert environment["XDG_SESSION_TYPE"] == "x11"
+    assert "WAYLAND_DISPLAY" not in environment
+    assert "WAYLAND_SOCKET" not in environment
     assert environment["TERMIN_BACKEND"] == "opengl"
     assert environment["LIBGL_ALWAYS_SOFTWARE"] == "1"
     assert environment["MESA_GL_VERSION_OVERRIDE"] == "4.6"
@@ -143,8 +160,18 @@ def test_virtual_display_wrapper_closes_managed_xvfb_group(
     assert result == 0
     command, options = events[0]
     assert command[0] == str(Path("/usr/bin") / "xvfb-run")
+    assert "-noreset" in command[command.index("-s") + 1].split()
     assert options["env"]["TERMIN_VIRTUAL_DISPLAY_INTERNAL"] == "1"
     assert events[-2:] == ["wait", "close"]
+
+
+@pytest.mark.parametrize("script_name", ("smoke-python-module-hot-reload", "smoke-cpp-module-cascade-hot-reload"))
+@pytest.mark.parametrize("code", (0, 1))
+def test_reload_smoke_reports_exit_before_mcp(tmp_path: Path, script_name: str, code: int) -> None:
+    script = runpy.run_path(str(REPOSITORY_ROOT / "scripts" / script_name))
+    process = SimpleNamespace(poll=lambda: code)
+    with pytest.raises(script["SmokeError"], match=f"exited with code {code} before MCP"):
+        script["_wait_for_mcp"](process, tmp_path / "helper", tmp_path / "session.json", {}, 0.1)
 
 
 def _write_rgb_png(path: Path, pixel: tuple[int, int, int]) -> None:
