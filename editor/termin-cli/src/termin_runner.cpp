@@ -364,10 +364,10 @@ namespace {
         return rel->generic_string();
     }
 
-    std::optional<std::string> read_scene_setting(const fs::path& path, const char* key, bool strict) {
+    nos::trent read_settings(const fs::path& path, bool strict) {
         std::error_code ec;
         if (!fs::exists(path, ec)) {
-            return std::nullopt;
+            return nos::trent_type::dict;
         }
 
         try {
@@ -375,23 +375,69 @@ namespace {
             if (!state.is_dict()) {
                 throw std::runtime_error("expected a JSON object");
             }
-            const nos::trent* setting = state._get(key);
-            if (setting == nullptr || setting->is_nil()) {
-                return std::nullopt;
-            }
-            if (!setting->is_string()) {
-                throw std::runtime_error(std::string(key) + " must be a string");
-            }
-            return setting->as_string();
+            return state;
         } catch (const std::exception& exc) {
             std::string message = "failed to read " + path.string() + ": " + exc.what();
             if (strict) throw std::runtime_error(message);
             std::cerr << "termin_runner: " << message << "\n";
-            return std::nullopt;
+            return nos::trent_type::dict;
         }
     }
 
-    std::optional<std::string> find_first_project_scene(const fs::path& project_root) {
+    // Mirror termin.project.resource_paths for the native launcher.
+    std::optional<fs::path> resource_path(const nos::trent& value, const char* key) {
+        if (value.is_string()) {
+            std::string name = value.as_string();
+            constexpr auto whitespace = " \t\r\n\f\v";
+            name.erase(0, name.find_first_not_of(whitespace));
+            name.erase(name.find_last_not_of(whitespace) + 1);
+            std::replace(name.begin(), name.end(), '\\', '/');
+            const fs::path path(name);
+            if (!path.has_root_path() && std::find(path.begin(), path.end(), "..") == path.end() &&
+                !path.empty() && path.lexically_normal() != ".") {
+                return path;
+            }
+        }
+        std::cerr << "termin_runner: ignoring invalid project-relative path in " << key << "\n";
+        return std::nullopt;
+    }
+
+    std::vector<fs::path> ignored_resource_roots(const fs::path& root, const nos::trent& project) {
+        const auto* output = project._get("build_output_dir");
+        const auto build_dir = output ? resource_path(*output, "build_output_dir").value_or("dist") : fs::path("dist");
+        std::vector<fs::path> roots{root / ".termin", root / ".venv", root / build_dir};
+        if (const auto* paths = project._get("ignored_resource_paths")) {
+            if (paths->is_list()) {
+                for (const auto& item : paths->as_list()) {
+                    if (auto path = resource_path(item, "ignored_resource_paths")) {
+                        roots.push_back(root / *path);
+                    }
+                }
+            } else {
+                std::cerr << "termin_runner: ignored_resource_paths must be a list, ignoring\n";
+            }
+        }
+        for (auto& path : roots) {
+            path = fs::weakly_canonical(path);
+            if (!path.has_filename() && path.has_relative_path()) path = path.parent_path();
+        }
+        return roots;
+    }
+
+    bool ignored_resource(const fs::path& path, const std::vector<fs::path>& roots) {
+        std::error_code ec;
+        const auto resolved = fs::weakly_canonical(path, ec);
+        if (ec) {
+            std::cerr << "termin_runner: cannot resolve " << path << ": " << ec.message() << "\n";
+            return true;
+        }
+        return std::any_of(roots.begin(), roots.end(), [&](const auto& root) {
+            return std::mismatch(root.begin(), root.end(), resolved.begin(), resolved.end()).first == root.end();
+        });
+    }
+
+    std::optional<std::string> find_first_project_scene(const fs::path& project_root,
+                                                        const std::vector<fs::path>& ignored) {
         std::vector<fs::path> scenes;
         std::error_code ec;
         fs::recursive_directory_iterator it(project_root, fs::directory_options::skip_permission_denied, ec);
@@ -401,12 +447,14 @@ namespace {
             const fs::path filename = entry.path().filename();
             if (entry.is_directory(ec)) {
                 const std::string name = filename.string();
-                if (name == "project_settings" || name.rfind(".", 0) == 0 || name.rfind("__", 0) == 0) {
+                if (name == "project_settings" || name.rfind(".", 0) == 0 || name.rfind("__", 0) == 0 ||
+                    ignored_resource(entry.path(), ignored)) {
                     it.disable_recursion_pending();
                 }
                 continue;
             }
-            if (entry.is_regular_file(ec) && entry.path().extension() == ".scene") {
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".scene" &&
+                !ignored_resource(entry.path(), ignored)) {
                 if (auto rel = relative_project_path(project_root, entry.path())) {
                     scenes.push_back(*rel);
                 }
@@ -431,23 +479,30 @@ namespace {
         }
 
         const auto settings = project_root / "project_settings";
-        if (auto entry = read_scene_setting(settings / "project.json", "entry_scene", true)) {
-            std::replace(entry->begin(), entry->end(), '\\', '/');
-            const fs::path path(*entry);
-            if (path.has_root_path() || entry->substr(0, entry->find('/')).find(':') != std::string::npos ||
+        const auto project = read_settings(settings / "project.json", true);
+        if (const auto* value = project._get("entry_scene"); value && !value->is_nil()) {
+            if (!value->is_string()) throw std::runtime_error("entry_scene must be a string");
+            std::string entry = value->as_string();
+            std::replace(entry.begin(), entry.end(), '\\', '/');
+            const fs::path path(entry);
+            if (path.has_root_path() || entry.substr(0, entry.find('/')).find(':') != std::string::npos ||
                 std::find(path.begin(), path.end(), "..") != path.end()) {
-                throw std::runtime_error("entry_scene must be project-relative: " + *entry);
+                throw std::runtime_error("entry_scene must be project-relative: " + entry);
             }
-            return *resolve_scene_candidate(project_root, *entry, "entry_scene", true);
+            return *resolve_scene_candidate(project_root, entry, "entry_scene", true);
         }
-        if (auto last_scene = read_scene_setting(settings / ".editor_state.json", "last_scene", false)) {
-            if (std::optional<std::string> resolved =
-                    resolve_scene_candidate(project_root, *last_scene, "last_scene", false)) {
+        const auto ignored = ignored_resource_roots(project_root, project);
+        const auto state = read_settings(settings / ".editor_state.json", false);
+        if (const auto* last = state._get("last_scene"); last && !last->is_nil()) {
+            if (!last->is_string()) {
+                std::cerr << "termin_runner: last_scene must be a string\n";
+            } else if (auto resolved = resolve_scene_candidate(project_root, last->as_string(), "last_scene", false);
+                       resolved && !ignored_resource(project_root / *resolved, ignored)) {
                 return *resolved;
             }
         }
 
-        if (std::optional<std::string> first_scene = find_first_project_scene(project_root)) {
+        if (std::optional<std::string> first_scene = find_first_project_scene(project_root, ignored)) {
             return *first_scene;
         }
         throw std::runtime_error("could not find a .scene file in project: " + project_root.string());

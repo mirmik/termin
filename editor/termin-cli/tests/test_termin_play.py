@@ -32,6 +32,44 @@ def test_project_play_entry_and_explicit_scene_override(tmp_path):
     assert failed.returncode != 0 and "entry_scene" in failed.stderr
 
 
+@pytest.mark.parametrize("stale", [False, True])
+def test_play_discovers_only_project_resource_scenes(tmp_path, stale):
+    (tmp_path / "Demo.terminproj").write_text("{}")
+    settings = tmp_path / "project_settings"
+    settings.mkdir()
+    project = settings / "project.json"
+    state = settings / ".editor_state.json"
+    if stale:
+        state.write_text(json.dumps({"last_scene": "gone.scene"}))
+
+    def add_scene(name):
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}")
+
+    def play(*args):
+        return subprocess.run([str(TERMIN), "play", *args, "--dry-run"], cwd=tmp_path,
+                              capture_output=True, text=True)
+
+    add_scene("dist/Out.scene")
+    failed = play()
+    assert failed.returncode != 0 and "could not find a .scene" in failed.stderr
+    project.write_text(json.dumps({"build_output_dir": "Build", "ignored_resource_paths": [
+        " Cache ", r"North\Generated", "North/A.scene", "../South", None,
+    ]}))
+    add_scene("North/Port.scene")
+    add_scene("South/Port.scene")
+    for path in ["Cache/Out.scene", "Build/Out.scene", "North/Generated/Out.scene", "North/A.scene"]:
+        add_scene(path)
+        assert "Entry scene: North/Port.scene" in play().stdout
+    state.write_text(json.dumps({"last_scene": "Build/Out.scene"}))
+    add_scene("CacheGame/Start.scene")
+    assert "Entry scene: CacheGame/Start.scene" in play().stdout
+    assert "Entry scene: Build/Out.scene" in play("--scene", "Build/Out.scene").stdout
+    project.write_text(json.dumps({"entry_scene": "dist/Out.scene"}))
+    assert "Entry scene: dist/Out.scene" in play().stdout
+
+
 def test_play_scene_and_monitor_in_either_order(tmp_path):
     (tmp_path / "Demo.terminproj").write_text("{}")
     (tmp_path / "main.scene").write_text("{}")
