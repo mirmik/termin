@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <charconv>
 #include <climits>
 #include <stdexcept>
@@ -133,11 +134,34 @@ VoxelKey parse_key(const std::string& key) {
     return {coordinates[0], coordinates[1], coordinates[2]};
 }
 
+nb::dict serialize_chunk(const VoxelChunk& chunk) {
+    const auto codec = nb::module_::import_("termin.voxels._chunk_codec");
+    const auto& data = chunk.data();
+    return nb::cast<nb::dict>(codec.attr("encode_chunk")(nb::bytes(data.data(), data.size())));
+}
+
+nb::dict serialize_inline_grid(const VoxelGrid& grid) {
+    nb::dict result;
+    result["type"] = "inline";
+    result["name"] = grid.name();
+    const Vec3 origin = grid.origin();
+    result["origin"] = nb::make_tuple(origin.x, origin.y, origin.z);
+    result["cell_size"] = grid.cell_size();
+    nb::dict chunks;
+    for (const auto& [key, chunk] : grid.iter_chunks()) {
+        const auto [cx, cy, cz] = key;
+        const auto name = std::to_string(cx) + "," + std::to_string(cy) + "," + std::to_string(cz);
+        chunks[nb::str(name.c_str())] = serialize_chunk(*chunk);
+    }
+    result["chunks"] = chunks;
+    serialize_surface_normals(result, grid);
+    return result;
+}
+
 VoxelChunk deserialize_chunk(const nb::dict& data) {
-    const auto base64 = nb::module_::import_("base64");
-    const auto gzip = nb::module_::import_("gzip");
-    const auto compressed = base64.attr("b64decode")(data["data"]);
-    const auto raw = nb::cast<nb::bytes>(gzip.attr("decompress")(compressed));
+    // Unmarked native chunks, including existing grid files, already have X first.
+    const auto codec = nb::module_::import_("termin.voxels._chunk_codec");
+    const auto raw = nb::cast<nb::bytes>(codec.attr("decode_chunk")(data));
     if (raw.size() != CHUNK_VOLUME)
         reject_input("chunk payload must contain exactly " + std::to_string(CHUNK_VOLUME) + " bytes");
 
@@ -239,40 +263,15 @@ NB_MODULE(_voxels_native, m) {
         .def_prop_ro(
             "data",
             [](const VoxelChunk& c) {
-                // Return as numpy array
-                uint8_t* data = new uint8_t[CHUNK_VOLUME];
-                const auto& chunk_data = c.data();
-                for (int z = 0; z < CHUNK_SIZE; z++) {
-                    for (int y = 0; y < CHUNK_SIZE; y++) {
-                        for (int x = 0; x < CHUNK_SIZE; x++) {
-                            data[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE] =
-                                chunk_data[x + y * CHUNK_SIZE + z * CHUNK_SIZE * CHUNK_SIZE];
-                        }
-                    }
-                }
+                // Keep native storage order and expose the same data[x, y, z] indexing as Python.
+                auto* data = new uint8_t[CHUNK_VOLUME];
+                std::copy(c.data().begin(), c.data().end(), data);
                 nb::capsule owner(data, [](void* p) noexcept { delete[] static_cast<uint8_t*>(p); });
-                size_t shape[3] = {CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE};
-                return nb::ndarray<nb::numpy, uint8_t>(data, 3, shape, owner);
+                return nb::ndarray<nb::numpy, uint8_t>(
+                    data, {CHUNK_SIZE, CHUNK_SIZE, CHUNK_SIZE}, owner, {1, CHUNK_SIZE, CHUNK_SIZE * CHUNK_SIZE});
             },
             nb::rv_policy::move)
-        .def("serialize",
-             [](const VoxelChunk& c) {
-                 nb::module_ gzip = nb::module_::import_("gzip");
-                 nb::module_ base64 = nb::module_::import_("base64");
-
-                 // Get raw data as bytes
-                 const auto& data = c.data();
-                 nb::bytes raw_bytes(reinterpret_cast<const char*>(data.data()), CHUNK_VOLUME);
-
-                 // Compress and encode
-                 nb::bytes compressed = nb::cast<nb::bytes>(gzip.attr("compress")(raw_bytes));
-                 nb::object encoded = base64.attr("b64encode")(compressed).attr("decode")("ascii");
-
-                 nb::dict result;
-                 result["data"] = encoded;
-                 result["count"] = c.non_empty_count();
-                 return result;
-             })
+        .def("serialize", &serialize_chunk)
         .def_static("deserialize", &deserialize_chunk)
         .def("recalculate_count", [](VoxelChunk& c) {
             // Recalculate count by iterating all data
@@ -469,70 +468,9 @@ NB_MODULE(_voxels_native, m) {
                      result["path"] = grid.source_path();
                      return result;
                  }
-                 // Inline serialization
-                 nb::dict result;
-                 result["type"] = "inline";
-                 result["name"] = grid.name();
-                 Vec3 o = grid.origin();
-                 result["origin"] = nb::make_tuple(o.x, o.y, o.z);
-                 result["cell_size"] = grid.cell_size();
-
-                 nb::dict chunks_dict;
-                 for (const auto& [key, chunk_ptr] : grid.iter_chunks()) {
-                     int cx = std::get<0>(key);
-                     int cy = std::get<1>(key);
-                     int cz = std::get<2>(key);
-                     std::string key_str = std::to_string(cx) + "," + std::to_string(cy) + "," + std::to_string(cz);
-
-                     // Serialize chunk
-                     nb::module_ gzip = nb::module_::import_("gzip");
-                     nb::module_ base64 = nb::module_::import_("base64");
-                     const auto& data = chunk_ptr->data();
-                     nb::bytes raw_bytes(reinterpret_cast<const char*>(data.data()), CHUNK_VOLUME);
-                     nb::bytes compressed = nb::cast<nb::bytes>(gzip.attr("compress")(raw_bytes));
-                     nb::object encoded = base64.attr("b64encode")(compressed).attr("decode")("ascii");
-
-                     nb::dict chunk_data;
-                     chunk_data["data"] = encoded;
-                     chunk_data["count"] = chunk_ptr->non_empty_count();
-                     chunks_dict[nb::str(key_str.c_str())] = chunk_data;
-                 }
-                 result["chunks"] = chunks_dict;
-                 serialize_surface_normals(result, grid);
-                 return result;
+                 return serialize_inline_grid(grid);
              })
-        .def("direct_serialize",
-             [](const VoxelGrid& grid) {
-                 nb::dict result;
-                 result["type"] = "inline";
-                 result["name"] = grid.name();
-                 Vec3 o = grid.origin();
-                 result["origin"] = nb::make_tuple(o.x, o.y, o.z);
-                 result["cell_size"] = grid.cell_size();
-
-                 nb::dict chunks_dict;
-                 for (const auto& [key, chunk_ptr] : grid.iter_chunks()) {
-                     int cx = std::get<0>(key);
-                     int cy = std::get<1>(key);
-                     int cz = std::get<2>(key);
-                     std::string key_str = std::to_string(cx) + "," + std::to_string(cy) + "," + std::to_string(cz);
-
-                     nb::module_ gzip = nb::module_::import_("gzip");
-                     nb::module_ base64 = nb::module_::import_("base64");
-                     const auto& data = chunk_ptr->data();
-                     nb::bytes raw_bytes(reinterpret_cast<const char*>(data.data()), CHUNK_VOLUME);
-                     nb::bytes compressed = nb::cast<nb::bytes>(gzip.attr("compress")(raw_bytes));
-                     nb::object encoded = base64.attr("b64encode")(compressed).attr("decode")("ascii");
-
-                     nb::dict chunk_data;
-                     chunk_data["data"] = encoded;
-                     chunk_data["count"] = chunk_ptr->non_empty_count();
-                     chunks_dict[nb::str(key_str.c_str())] = chunk_data;
-                 }
-                 result["chunks"] = chunks_dict;
-                 serialize_surface_normals(result, grid);
-                 return result;
-             })
+        .def("direct_serialize", &serialize_inline_grid)
         .def_static("deserialize", [](const nb::dict& data) { return voxel_grid_from_dict(data); })
         .def_static("direct_deserialize", [](const nb::dict& data) { return voxel_grid_from_dict(data); });
 
