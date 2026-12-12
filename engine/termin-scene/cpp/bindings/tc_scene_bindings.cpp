@@ -565,14 +565,7 @@ namespace termin {
                 },
                 nb::arg("entity"))
 
-            .def(
-                "remove",
-                [](TcSceneRef& self, Entity& entity) {
-                    if (!entity.valid())
-                        return;
-                    self.remove_entity(entity);
-                },
-                nb::arg("entity"));
+            .def("remove", &TcSceneRef::remove_entity, nb::arg("entity"));
 
         // dispatch_input moved to termin-input bindings
 

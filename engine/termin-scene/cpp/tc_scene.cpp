@@ -2,6 +2,7 @@
 #include "core/tc_scene_extension.h"
 #include <cmath>
 #include <functional>
+#include <stdexcept>
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_value_trent.hpp>
 #include <termin/entity/component.hpp>
@@ -39,7 +40,14 @@ namespace termin {
     void TcSceneRef::remove_entity(const Entity& e) {
         if (!e.valid())
             return;
-        tc_entity_pool_free(e.pool(), e.id());
+        tc_entity_pool* pool = entity_pool();
+        if (!pool || pool != e.pool()) {
+            const char* message = pool ? "Cannot remove an entity belonging to another pool"
+                                       : "Cannot remove an entity from an invalid scene";
+            tc::Log::error("[TcSceneRef] %s", message);
+            throw std::runtime_error(message);
+        }
+        tc_entity_pool_free(pool, e.id());
     }
 
     size_t TcSceneRef::entity_count() const {
