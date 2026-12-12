@@ -171,6 +171,35 @@ def test_procedural_document_roundtrip_evaluates_extrude_operation():
     assert evaluated[0].point_transform((1.0, 1.0, 3.0)) == (1.0, 1.0, 3.0)
 
 
+def test_extrude_requires_one_source_sketch_and_respects_explicit_outer_contours():
+    doc = ProceduralMeshDocument()
+    assert doc.add_extrude_operation() is None
+    wall = [(0, 0, 0), (4, 0, 0), (4, 0, 3), (0, 0, 3)]
+    window = [(1, 0, 1), (2, 0, 1), (2, 0, 2), (1, 0, 2)]
+    outer = doc.add_contour_from_points(wall)
+    sketch_id = doc.find_sketch_id_for_contour(outer.id)
+    hole = doc.add_contour_to_sketch_from_points(
+        sketch_id, window, role=CONTOUR_ROLE_HOLE, parent_contour_id=outer.id
+    )
+    extrude_op = doc.add_extrude_operation(height=2)
+    assert extrude_op.params["source_sketch_id"] == sketch_id
+    assert extrude_op.params["vector"] == [0, -2, 0]
+    assert extrude_op.inputs == [outer.id]
+    assert isclose(evaluate_document(doc)[0].solid.volume, 22.0)
+
+    side = doc.add_contour_to_sketch_from_points(sketch_id, [(5, 0, 0), (6, 0, 0), (5, 0, 1)])
+    other = doc.add_contour_from_points([(0, 0, 0), (4, 0, 0), (4, 1, 0)])
+    before = doc.to_dict()
+    for inputs in (None, [], ["missing"], [outer.id, other.id], [hole.id], [side.id, side.id]):
+        assert doc.add_extrude_operation(contour_ids=inputs) is None
+        assert doc.to_dict() == before
+    operation = doc.add_extrude_operation(contour_ids=[side.id], vector=(1, 3, 0))
+    assert operation.inputs == [side.id]
+    assert operation.params["source_sketch_id"] == sketch_id
+    assert operation.params["vector"] == [1, 3, 0]
+    assert doc.add_extrude_operation_for_sketch(sketch_id).inputs == [outer.id, side.id]
+
+
 def test_procedural_document_extrudes_along_oblique_and_downward_vectors():
     document = ProceduralMeshDocument()
     contour = document.add_contour_from_points(

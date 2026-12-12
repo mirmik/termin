@@ -489,19 +489,30 @@ class ProceduralMeshDocument:
         contour_ids: list[str] | None = None,
         vector: Vec3Data | None = None,
     ) -> OperationDocument | None:
-        inputs = contour_ids if contour_ids is not None else self.contour_ids()
-        if not inputs:
-            log.error("[ProceduralMeshDocument] cannot create extrude operation: no contours")
-            return None
-        extrusion_vector = (0.0, 0.0, float(height)) if vector is None else _as_vec3(vector)
-        operation = OperationDocument(
-            name=f"Extrude {len(self.operations) + 1}",
-            kind="extrude",
-            inputs=inputs[:],
-            params=extrude_default_params(extrusion_vector),
-        )
-        self.operations.append(operation)
-        return operation
+        """Extrude outer contours of one unambiguous sketch."""
+        if contour_ids is None:
+            candidates = [sketch for sketch in self.items if sketch.outer_contours()]
+            if len(candidates) != 1:
+                log.error(
+                    "[ProceduralMeshDocument] cannot create extrude operation: "
+                    f"expected one sketch with outer contours, found {len(candidates)}"
+                )
+                return None
+            sketch = candidates[0]
+        else:
+            if not contour_ids or len(set(contour_ids)) != len(contour_ids):
+                log.error("[ProceduralMeshDocument] extrude needs distinct outer contours")
+                return None
+            ref = self.find_contour_ref(contour_ids[0])
+            if ref is None:
+                log.error(f"[ProceduralMeshDocument] extrude contour not found '{contour_ids[0]}'")
+                return None
+            sketch, _ = ref
+            outer_ids = {contour.id for contour in sketch.outer_contours()}
+            if not outer_ids.issuperset(contour_ids):
+                log.error("[ProceduralMeshDocument] extrude needs outer contours from a single sketch")
+                return None
+        return self._add_extrude(sketch, height, vector, contour_ids)
 
     def add_extrude_operation_for_sketch(
         self,
@@ -513,25 +524,33 @@ class ProceduralMeshDocument:
         if sketch is None:
             log.error(f"[ProceduralMeshDocument] cannot create extrude operation: sketch not found '{sketch_id}'")
             return None
+        return self._add_extrude(sketch, height, vector)
+
+    def _add_extrude(
+        self,
+        sketch: SketchItemDocument,
+        height: float,
+        vector: Vec3Data | None,
+        contour_ids: list[str] | None = None,
+    ) -> OperationDocument | None:
         if sketch.paths:
             log.error(
                 "[ProceduralMeshDocument] cannot create extrude operation: "
-                f"sketch has open paths sketch='{sketch_id}' paths={len(sketch.paths)}"
+                f"sketch has open paths sketch='{sketch.id}' paths={len(sketch.paths)}"
             )
             return None
-        contour_ids = [contour.id for contour in sketch.outer_contours()]
-        if not contour_ids:
-            log.error(f"[ProceduralMeshDocument] cannot create extrude operation: sketch has no outer contours '{sketch_id}'")
+        inputs = [c.id for c in sketch.outer_contours()] if contour_ids is None else list(contour_ids)
+        if not inputs:
+            log.error(f"[ProceduralMeshDocument] cannot create extrude operation: sketch has no outer contours '{sketch.id}'")
             return None
         extrusion_vector = _v_mul(sketch.plane.normal, float(height)) if vector is None else _as_vec3(vector)
-        operation = self.add_extrude_operation(
-            height=height,
-            contour_ids=contour_ids,
-            vector=extrusion_vector,
+        operation = OperationDocument(
+            name=f"Extrude {len(self.operations) + 1}",
+            kind="extrude",
+            inputs=inputs,
+            params={**extrude_default_params(extrusion_vector), "source_sketch_id": sketch.id},
         )
-        if operation is None:
-            return None
-        operation.params["source_sketch_id"] = sketch.id
+        self.operations.append(operation)
         return operation
 
     def add_wall_operation_for_sketch(

@@ -97,3 +97,45 @@ def test_cold_document_edits_wait_for_activation():
         assert mesh.mesh_revision > revision
     finally:
         scene.destroy()
+
+
+def test_extrude_component_keeps_the_sketch_when_restoring_the_scene():
+    from termin.bootstrap import bootstrap_player
+    from termin.engine import SceneMode
+    from termin.mesh.components import MeshComponent
+    from termin.scene import TcScene
+
+    bootstrap_player()
+    scene = TcScene.create("extrude")
+    try:
+        entity = scene.create_entity("Wall")
+        component = ProceduralMeshComponent()
+        entity.add_component(component)
+        assert component.add_contour_from_points([(0, 0, 0), (4, 0, 0), (4, 0, 3), (0, 0, 3)])
+        assert component.add_extrude_operation(0.25)
+        scene.set_mode(SceneMode.PLAY)
+        mesh = entity.get_component(MeshComponent)
+        assert mesh.mesh.is_valid and mesh.mesh.triangle_count == 12
+        data = scene.serialize()
+    finally:
+        scene.destroy()
+
+    restored = TcScene.create("restore")
+    try:
+        restored.load_from_data(data)
+        entity = restored.find_entity_by_name("Wall")
+        component = entity.get_component(ProceduralMeshComponent)
+        model = component.document
+        assert model.operations[0].params["source_sketch_id"] == model.items[0].id
+        assert model.operations[0].params["vector"] == [0, -0.25, 0]
+        mesh = entity.get_component(MeshComponent)
+        assert not mesh.mesh.is_valid
+        restored.set_mode(SceneMode.PLAY)
+        assert mesh.mesh.is_valid and mesh.mesh.triangle_count == 12
+        assert component.add_contour_from_points([(0, 0, 0), (4, 0, 0), (4, 1, 0)])
+        assert not component.add_extrude_operation()
+        assert len(model.operations) == 1
+        assert component.add_extrude_operation_for_sketch(model.items[1].id)
+        assert mesh.mesh.triangle_count > 12
+    finally:
+        restored.destroy()

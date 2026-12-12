@@ -1,4 +1,4 @@
-"""ProceduralMeshComponent - placeholder document owner for interactive CSG editing."""
+"""Scene component that builds a generated mesh from a procedural CSG document."""
 
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ def _set_document_data(component, data: dict) -> None:
 
 
 class ProceduralMeshComponent(PythonComponent):
-    """Owns a future procedural geometry document and writes MeshComponent later."""
+    """Own the editable document and publish its result to a MeshComponent."""
 
     required_components = ("MeshComponent",)
 
@@ -84,7 +84,7 @@ class ProceduralMeshComponent(PythonComponent):
     def __init__(
         self,
         document_name: str = "procedural_mesh",
-        debug_message: str = "Procedural geometry placeholder",
+        debug_message: str = "",
         auto_regenerate: bool = True,
     ):
         from termin.csg.procedural_document import ProceduralMeshDocument
