@@ -362,6 +362,7 @@ def _write_directional_triangle_glb(
     skinned=False,
     secondary_primitive_uvs=None,
     normal_map=False,
+    image_uri=None,
 ) -> Path:
     binary = bytearray()
     views = []
@@ -416,6 +417,14 @@ def _write_directional_triangle_glb(
     if skinned:
         document["nodes"] = [{"mesh": 0, "skin": 0}, {"name": "Joint"}]
         document["skins"] = [{"joints": [1]}]
+    if image_uri is not None:
+        document["images"] = [{"uri": image_uri}]
+        document["textures"] = [{"source": 0}]
+        document["materials"] = [{"pbrMetallicRoughness": {"baseColorTexture": {"index": 0}}}]
+        document["nodes"] = [{"name": "Triangle", "mesh": 0}]
+        document["scenes"] = [{"nodes": [0]}]
+        document["scene"] = 0
+        primitives[0]["material"] = 0
     return _write_glb(path, document, bytes(binary))
 
 
@@ -915,6 +924,57 @@ def test_native_static_mesh_reports_context_for_out_of_range_index(tmp_path):
         match=r"invalid-index\.glb: mesh\[0\] primitive\[0\] INDICES accessor index\[2\]=9",
     ):
         NativeStaticMeshDocument(path)
+
+
+@pytest.mark.parametrize("suffix, mime", [("jpg", "image/jpeg"), ("png", "image/png")])
+def test_native_local_image_resolves_relative_to_glb_and_survives_import(tmp_path, monkeypatch, suffix, mime):
+    from termin.glb_adapters.instantiator import _build_texture_lookup, external_texture_sources
+    from termin.image import encode_png_rgba8
+
+    directory = tmp_path / "Models"
+    directory.mkdir()
+    image = tmp_path / f"Краска 1.{suffix}"
+    if suffix == "jpg":
+        image.write_bytes((_FIXTURES.parents[2] / "libjpeg-turbo/testimages/testorig.jpg").read_bytes())
+    else:
+        image.write_bytes(encode_png_rgba8(np.array([[[255, 0, 0, 255]]], dtype=np.uint8)))
+    uri = f"../Краска%201.{suffix}"
+    path = _write_directional_triangle_glb(directory / "Ship.glb", image_uri=uri)
+    monkeypatch.chdir(directory)
+    document = NativeStaticMeshDocument("Ship.glb")
+    monkeypatch.chdir(tmp_path)
+    assert not document.images[0].embedded
+    assert document.images[0].source_path.resolve() == image
+    assert document.image_payload(0) == image.read_bytes()
+    manager, loader = _glb_project()
+    asset = _register_model(manager, loader, path)
+    assert asset.get_mesh_assets()["Directions"].data.vertex_count == 3
+    scene = asset.scene_data
+    assert scene.materials[0].base_color_texture == 0
+    assert scene.textures[0].mime_type == mime
+    assert scene.textures[0].source_path.resolve() == image
+    lookup = _build_texture_lookup(manager, scene)
+    albedo = lookup[(0, "srgb")]
+    assert albedo.is_valid and albedo.width > 0
+    [(texture_uuid, source, settings)] = external_texture_sources(scene)
+    assert texture_uuid == albedo.uuid
+    assert source.resolve() == image and settings["encoding"] == "srgb"
+
+
+def test_native_local_image_missing_diagnostic_and_retry(tmp_path):
+    path = _write_directional_triangle_glb(tmp_path / "Ship.glb", image_uri="Paint.jpg")
+    document = NativeStaticMeshDocument(path)
+    with pytest.raises(RuntimeError, match=r"Ship.glb.*image\[0\].*Paint.jpg"):
+        document.image_payload(0)
+    (tmp_path / "Paint.jpg").write_bytes(b"encoded image")
+    assert document.image_payload(0) == b"encoded image"
+
+
+@pytest.mark.parametrize("uri", ["https://example.org/a.png", "file:///a.png", "/a.png", "C:/a.png", "a%00.png"])
+def test_native_image_rejects_non_local_or_invalid_uris(tmp_path, uri):
+    document = NativeStaticMeshDocument(_write_directional_triangle_glb(tmp_path / "Ship.glb", image_uri=uri))
+    with pytest.raises(RuntimeError, match="local relative URI"):
+        document.image_payload(0)
 
 
 def test_native_material_texture_discovery_selects_webp_and_preserves_sampler(tmp_path):

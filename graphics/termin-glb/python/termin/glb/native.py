@@ -52,6 +52,7 @@ class NativeImageInfo:
     uri: str
     embedded: bool
     encoded_size: int
+    source_path: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -130,6 +131,7 @@ class NativeGLBDocument:
                 uri=entry["uri"],
                 embedded=entry["embedded"],
                 encoded_size=entry["encoded_size"],
+                source_path=Path(entry["source_path"]) if entry["source_path"] else None,
             )
             for index, entry in enumerate(self._document.images)
         )
@@ -187,7 +189,7 @@ class NativeGLBDocument:
         )
 
     def image_payload(self, image_index: int) -> bytes:
-        """Copy one encoded embedded image from the mapped GLB on demand."""
+        """Copy an encoded image from the GLB or its local URI on demand."""
         return self._document.image_payload(image_index)
 
     def rig_data(self) -> dict:
@@ -596,6 +598,10 @@ class NativeGLBDocument:
                     mime_type = "image/webp"
                 elif texture.selected_basisu:
                     mime_type = "image/ktx2"
+                elif image.source_path is not None and image.source_path.suffix.lower() in (".jpg", ".jpeg"):
+                    mime_type = "image/jpeg"
+                elif image.source_path is not None and image.source_path.suffix.lower() == ".webp":
+                    mime_type = "image/webp"
                 else:
                     mime_type = "image/png"
             textures.append(
@@ -604,6 +610,7 @@ class NativeGLBDocument:
                     name=image.name if image.has_name else f"Texture_{texture.index}",
                     data=payload,
                     mime_type=mime_type,
+                    source_path=image.source_path,
                     image_index=image.index,
                     sampler_index=texture.sampler_index,
                     sampler={

@@ -175,6 +175,10 @@ TERMIN_GLB_API bool termin_glb_document_image_info(const termin_glb_document* do
                                                    size_t image_index,
                                                    termin_glb_image_info* info,
                                                    termin_glb_error* error);
+// Document-owned UTF-8 path for a local URI, NULL for embedded or unsupported images.
+TERMIN_GLB_API const char* termin_glb_document_image_source_path(const termin_glb_document* document,
+                                                                size_t image_index);
+// The returned bytes remain valid for the lifetime of the document.
 TERMIN_GLB_API bool termin_glb_document_image_payload(const termin_glb_document* document,
                                                       size_t image_index,
                                                       const unsigned char** data,

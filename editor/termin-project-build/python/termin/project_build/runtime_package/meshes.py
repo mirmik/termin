@@ -28,13 +28,18 @@ def write_meshes(
     resources: list[dict[str, str]],
     diagnostics: list[RuntimePackageExportDiagnostic],
     resource_policy: str,
+    glb_meshes: dict[str, Any] | None = None,
 ) -> None:
     mesh_dir = package_dir / "meshes"
     mesh_dir.mkdir(parents=True, exist_ok=True)
 
     for uuid_value, name in sorted(meshes.items()):
         path = mesh_dir / f"{uuid_value}.tmesh.json"
-        mesh_spec = export_mesh_spec(project_root, uuid_value, name, diagnostics, resource_policy)
+        if glb_meshes is not None and uuid_value in glb_meshes:
+            mesh_spec = mesh_to_spec(glb_meshes[uuid_value])
+            mesh_spec["uuid"] = uuid_value
+        else:
+            mesh_spec = export_mesh_spec(project_root, uuid_value, name, diagnostics, resource_policy)
         if mesh_spec is None:
             continue
         write_json(path, mesh_spec)

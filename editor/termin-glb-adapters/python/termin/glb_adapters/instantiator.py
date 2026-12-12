@@ -376,6 +376,20 @@ class _GLBSampler:
     u: TextureAddress
     v: TextureAddress
 
+    def file_settings(self) -> dict | None:
+        if (
+            self.min_filter != self.mag_filter
+            or (self.mipmap and self.min_filter != self.mip_filter)
+            or self.u != self.v
+            or self.u not in (TextureAddress.REPEAT, TextureAddress.CLAMP_TO_EDGE)
+        ):
+            return None
+        return {
+            "filter": "nearest" if self.min_filter == TextureFilter.NEAREST else "linear",
+            "wrap": "repeat" if self.u == TextureAddress.REPEAT else "clamp",
+            "mipmaps": self.mipmap,
+        }
+
     def matches(self, texture: TcTexture) -> bool:
         return (
             texture.min_filter == self.min_filter
@@ -560,6 +574,13 @@ def _texture_asset_matches_source_content(asset, source_path: Path) -> bool:
         return False
 
 
+def _file_sampler_matches(metadata: dict, settings: dict) -> bool:
+    return all(
+        metadata.get(key, default) == settings[key]
+        for key, default in (("filter", "linear"), ("wrap", "clamp"), ("mipmaps", False))
+    )
+
+
 def _register_external_texture_asset(
     rm,
     source_path: Path,
@@ -576,19 +597,9 @@ def _register_external_texture_asset(
         return None
 
     spec_data = read_spec_file(str(source_path))
-    # Ordinary file-backed assets can represent uniform filtering and wrapping.
-    if (
-        sampler.min_filter != sampler.mag_filter
-        or (sampler.mipmap and sampler.min_filter != sampler.mip_filter)
-        or sampler.u != sampler.v
-        or sampler.u not in (TextureAddress.REPEAT, TextureAddress.CLAMP_TO_EDGE)
-    ):
+    sampler_spec = sampler.file_settings()
+    if sampler_spec is None:
         return None
-    sampler_spec = {
-        "filter": "nearest" if sampler.min_filter == TextureFilter.NEAREST else "linear",
-        "wrap": "repeat" if sampler.u == TextureAddress.REPEAT else "clamp",
-        "mipmaps": sampler.mipmap,
-    }
     if spec_data is not None:
         metadata_encoding = spec_data.get("encoding", "srgb")
         if metadata_encoding != encoding:
@@ -598,10 +609,7 @@ def _register_external_texture_asset(
                 f"glTF={encoding}; creating an immutable glTF runtime texture"
             )
             return None
-        if any(
-            spec_data.get(field, default) != sampler_spec[field]
-            for field, default in (("filter", "linear"), ("wrap", "clamp"), ("mipmaps", False))
-        ):
+        if not _file_sampler_matches(spec_data, sampler_spec):
             return None
     texture_uuid = spec_data.get("uuid") if spec_data else _stable_glb_texture_uuid(texture)
     name = source_path.stem
@@ -820,6 +828,31 @@ def _plan_texture_imports(scene_data: "GLBSceneData") -> tuple[GLBTextureImport,
             )
             imports.append(GLBTextureImport(key, encoding, indices, collision))
     return tuple(imports)
+
+
+def external_texture_sources(scene_data: "GLBSceneData"):
+    """Yield the file-backed imports needed by a package, without registering editor assets."""
+    from termin_assets import read_spec_file
+
+    textures = {texture.index: texture for texture in scene_data.textures}
+    for plan in _plan_texture_imports(scene_data):
+        texture = textures[plan.texture_indices[0]]
+        path = texture.source_path
+        if path is None:
+            continue
+        settings = _native_sampler(texture).file_settings()
+        if settings is None:
+            raise ValueError(f"glTF sampler for '{path}' cannot be represented by a packaged texture")
+        metadata = read_spec_file(str(path)) or {}
+        compatible = (
+            not plan.collision
+            and metadata.get("encoding", "srgb") == plan.encoding
+            and _file_sampler_matches(metadata, settings)
+        )
+        texture_uuid = metadata.get("uuid") if compatible else None
+        if not texture_uuid:
+            texture_uuid = _stable_glb_texture_uuid(texture, plan.encoding if plan.collision else None)
+        yield texture_uuid, path, {**settings, "encoding": plan.encoding}
 
 
 def _build_texture_lookup(
