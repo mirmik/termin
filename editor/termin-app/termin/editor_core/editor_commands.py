@@ -10,7 +10,7 @@ from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3
 from termin.kinematic.general_transform import GeneralTransform3
 from termin.scene import Entity, Component
-from termin.scene import TcComponentRef
+from termin.scene import TcComponentRef, TcScene
 from termin.inspect import InspectField
 from termin.render import scene_render_state
 from termin.editor_core.prefab_override_capture import (
@@ -129,6 +129,10 @@ def _coerce_scene_vector_value(current_value: Any, value: Any) -> Any:
         )
         raise RuntimeError("Scene vector value has too few components")
     return current_value.__class__(*[float(v) for v in components[:target_len]])
+
+
+def _same_scene(left: TcScene | None, right: TcScene | None) -> bool:
+    return left is right or (left is not None and right is not None and left.equal(right))
 
 
 def _entity_is_valid(entity: Entity | None) -> bool:
@@ -358,7 +362,7 @@ class TransformEditCommand(UndoCommand):
         """
         if not isinstance(other, TransformEditCommand):
             return False
-        if other._entity_uuid != self._entity_uuid:
+        if other._entity_uuid != self._entity_uuid or not _same_scene(self._scene, other._scene):
             return False
 
         self._new_pose = _clone_pose(other._new_pose)
@@ -450,7 +454,7 @@ class ComponentFieldEditCommand(UndoCommand):
         """
         if not isinstance(other, ComponentFieldEditCommand):
             return False
-        if other._entity_uuid != self._entity_uuid:
+        if other._entity_uuid != self._entity_uuid or not _same_scene(self._scene, other._scene):
             return False
         if other._component_type_name != self._component_type_name:
             return False
@@ -747,7 +751,7 @@ class EntityPropertyEditCommand(UndoCommand):
     def merge_with(self, other: UndoCommand) -> bool:
         if not isinstance(other, EntityPropertyEditCommand):
             return False
-        if other._entity_uuid != self._entity_uuid:
+        if other._entity_uuid != self._entity_uuid or not _same_scene(self._scene, other._scene):
             return False
         if other._property_name != self._property_name:
             return False
@@ -909,7 +913,7 @@ class ScenePropertyEditCommand(UndoCommand):
     def merge_with(self, other: UndoCommand) -> bool:
         if not isinstance(other, ScenePropertyEditCommand):
             return False
-        if other._scene is not self._scene:
+        if not _same_scene(self._scene, other._scene):
             return False
         if other._property_name != self._property_name:
             return False
@@ -1239,7 +1243,7 @@ class RenameEntityCommand(UndoCommand):
         """
         if not isinstance(other, RenameEntityCommand):
             return False
-        if other._entity_uuid != self._entity_uuid:
+        if other._entity_uuid != self._entity_uuid or not _same_scene(self._scene, other._scene):
             return False
 
         self._new_name = other._new_name

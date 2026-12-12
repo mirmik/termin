@@ -414,7 +414,6 @@ def _compose_native_editor(
             cleanup_initial_scene_registration,
         )
         engine.scene_manager.set_mode(initial_scene_key, engine_scene.SceneMode.STOP)
-    undo_stack = UndoStack()
     dialog_service = NativeDialogService(
         host.document,
         viewport=editor_viewport,
@@ -422,14 +421,14 @@ def _compose_native_editor(
         register_color_picker=host.register_color_picker,
         unregister_color_picker=host.unregister_color_picker,
     )
-    undo_history_controller = UndoHistoryController(undo_stack)
+    undo_history_controller = UndoHistoryController(UndoStack(), scene=initial_scene)
 
     def update_undo_commands() -> None:
-        shell.edit_menu_model.set_enabled(shell.undo_command, undo_stack.can_undo)
-        shell.edit_menu_model.set_enabled(shell.redo_command, undo_stack.can_redo)
+        shell.edit_menu_model.set_enabled(shell.undo_command, undo_history_controller.stack.can_undo)
+        shell.edit_menu_model.set_enabled(shell.redo_command, undo_history_controller.stack.can_redo)
 
     def push_undo_command(command, merge: bool = False) -> None:
-        undo_stack.push(command, merge=merge)
+        undo_history_controller.stack.push(command, merge=merge)
         undo_history_controller.refresh()
         update_undo_commands()
 
@@ -1131,6 +1130,8 @@ def _compose_native_editor(
 
         def scene_switched(scene) -> None:
             active_scene[0] = scene
+            undo_history_controller.set_scene(scene)
+            update_undo_commands()
             scene_structure_observer.set_scene(scene)
             session_presentation.update(
                 scene_label="No Scene" if scene is None else (active_scene_name() or "Untitled")
@@ -1193,7 +1194,6 @@ def _compose_native_editor(
     workspace_stage.own("inspect registry controller", registry_controller)
     if initial_scene is not None:
         workspace_stage.own("initial scene", initial_scene)
-    workspace_stage.own("undo stack", undo_stack)
     workspace_stage.own("dialog service", dialog_service)
     workspace_stage.own("undo history controller", undo_history_controller)
     workspace_stage.own("audio debugger controller", audio_debugger_controller)
@@ -1646,9 +1646,9 @@ def _compose_native_editor(
 
     def on_edit_action(_menu_index: int, command_id: int, _command) -> None:
         if command_id == shell.undo_command:
-            apply_undo_redo(undo_stack.undo)
+            apply_undo_redo(undo_history_controller.stack.undo)
         elif command_id == shell.redo_command:
-            apply_undo_redo(undo_stack.redo)
+            apply_undo_redo(undo_history_controller.stack.redo)
 
     edit_menu.connect_activated(on_edit_action)
 
@@ -1716,6 +1716,13 @@ def _compose_native_editor(
             prepare_code_for_play=prepare_code_for_play,
             create_controller_for_play=create_controller_for_play,
         )
+
+        def on_playing_changed(playing: bool) -> None:
+            if not playing:
+                # The editor switches back before EngineCore releases the Play copy.
+                undo_history_controller.discard_closed_scenes()
+            session_presentation.update(playing=playing)
+
         game_mode_controller = NativeGameModeController(
             game_mode_model,
             menu_bar=game_menu,
@@ -1728,7 +1735,7 @@ def _compose_native_editor(
             scene_hierarchy=scene_hierarchy_controller,
             status_bar=shell.status_bar,
             request_render=request_editor_render,
-            on_playing_changed=lambda playing: session_presentation.update(playing=playing),
+            on_playing_changed=on_playing_changed,
         )
         project_stage.own(
             "game mode controller",
@@ -1866,7 +1873,7 @@ def _compose_native_editor(
             "render_target_inspector_controller": render_target_inspector_controller,
             "component_extension_session": extension_session,
             "component_extension_projectors": extension_projectors,
-            "undo_stack": undo_stack,
+            "undo_stack": undo_history_controller.stack,
             "scene_manager": engine.scene_manager,
             "capture_editor_screenshot": runtime_automation.capture_screenshot,
             "request_render_update": request_editor_render,

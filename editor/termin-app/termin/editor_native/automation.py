@@ -59,6 +59,7 @@ def attach_editor_automation(
     scene_edit = stage.own(
         "scene edit service",
         EditorSceneEditService(
+            scene_provider=scene_provider,
             get_selected_entity=get_selected_entity,
             push_undo_command=push_undo_command,
             request_viewport_update=request_editor_render,

@@ -9,7 +9,7 @@ from termin.base import log
 
 from termin.editor_core.editor_commands import TransformEditCommand
 from termin.geombase import GeneralPose3, Quat, Vec3
-from termin.scene import Entity
+from termin.scene import Entity, TcScene
 
 
 class EditorSceneEditService:
@@ -26,7 +26,9 @@ class EditorSceneEditService:
         get_selected_entity: Callable[[], Entity | None],
         push_undo_command: Callable[[TransformEditCommand, bool], None],
         request_viewport_update: Callable[[], None],
+        scene_provider: Callable[[], TcScene | None] | None = None,
     ) -> None:
+        self._scene_provider = scene_provider
         self._get_selected_entity = get_selected_entity
         self._push_undo_command = push_undo_command
         self._request_viewport_update = request_viewport_update
@@ -87,6 +89,11 @@ class EditorSceneEditService:
             self._fail("merge must be a boolean")
         if entity is None or not entity.valid():
             self._fail(f"Cannot edit local transform: {target_label} is unavailable")
+        if self._scene_provider is not None:
+            active = self._scene_provider()
+            owner = entity.scene
+            if active is None or owner is None or not active.equal(owner):
+                self._fail(f"Cannot edit local transform: {target_label} is outside the active scene")
         if entity.transform is None:
             self._fail(f"Cannot edit local transform: {target_label} has no transform")
 
@@ -102,21 +109,12 @@ class EditorSceneEditService:
             try:
                 self._push_undo_command(command, merge)
             except Exception as exc:
-                log.error(
-                    "[EditorSceneEditService] failed to push local transform edit for %s: %s",
-                    target_label,
-                    exc,
-                    exc_info=True,
-                )
+                log.exception(f"[EditorSceneEditService] failed to record edit for {target_label}")
                 raise RuntimeError("Unable to record local transform edit in editor undo history") from exc
             try:
                 self._request_viewport_update()
             except Exception as exc:
-                log.error(
-                    "[EditorSceneEditService] failed to request viewport update after local transform edit: %s",
-                    exc,
-                    exc_info=True,
-                )
+                log.exception("[EditorSceneEditService] viewport update failed after local transform edit")
                 raise RuntimeError("Local transform edit applied but viewport refresh failed") from exc
 
         result_pose = entity.transform.local_pose()
@@ -131,7 +129,7 @@ class EditorSceneEditService:
 
     @staticmethod
     def _fail(message: str) -> None:
-        log.error("[EditorSceneEditService] %s", message)
+        log.error(f"[EditorSceneEditService] {message}")
         raise RuntimeError(message)
 
 
