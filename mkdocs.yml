@@ -285,7 +285,9 @@ nav:
           - Санитарный кордон: districts/graphics/boundaries.md
   - Разработка:
       - Указатель команд Task: building/tasks.md
-      - Система сборки: build-system.md
+      - Как собирается SDK: build-system.md
+      - Откуда берутся Python и Slang: building/tools.md
+      - Две сборки, один редактор: building/plan.md
       - Номер сборки и контрольные суммы: building/artifacts.md
       - Сто тридцать два разных байта: building/bytes.md
       - Откуда в физике взялся Vulkan: building/chain.md

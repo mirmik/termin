@@ -127,10 +127,8 @@ termin editor .
 
 ## Разработка Termin
 
-Полная сборка и тесты запускаются через единые точки входа:
-
-The root `Taskfile.yml` is the sole public command interface. Scripts under
-`scripts/` are implementation details and should be reached through `task`:
+Все [команды проекта](docs/building/tasks.md) вызываются через корневой
+`Taskfile.yml`. Сценарии в `scripts/` обслуживают эти задачи.
 
 ```bash
 task build
@@ -138,11 +136,12 @@ task test
 task docs:build
 ```
 
-Pass task-specific options after `--`, for example `task build -- --no-wheels`.
+Параметры задачи передаются после `--`. Например, `task build -- --dry-run`
+покажет [план и каталоги сборки](docs/building/plan.md).
 
-Python редактора и bundled-библиотеки исполняются через
-`sdk/bin/termin_python`. Для тестового source overlay используется
-`task test:python:setup`; root virtual environment проекту не требуется.
+В редакторе и `sdk/bin/termin_python` используется один и тот же Python
+из SDK. Для проверки [исходников из рабочего дерева](docs/building/overlay.md)
+есть `task test:python:setup` и `task run:python`.
 
 ## Лицензия
 

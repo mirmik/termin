@@ -25,7 +25,7 @@
 | `task build` | — | [Полный SDK](../build-system.md) с редактором, плеером и Python в `sdk/` |
 | `task build:core` | — | [Core](../embedding/profiles.md) в `sdk-core/`. Можно встроить Python и подключить базовые библиотеки |
 | `task build:graphics` | — | [Graphics вместе с Core](../embedding/profiles.md) в `sdk-graphics/`. Графика работает без движка сцен |
-| `task build:cpp` | — | Компиляция и установка нативных библиотек без полного цикла подготовки Python |
+| `task build:cpp` | — | [Сборка нативных библиотек](plan.md) без полного цикла подготовки Python |
 | `task build:bindings` | — | Сборка нативного кода с [расширениями Python](../embedding/extension.md) |
 | `task build:csharp` | — | Генерация и установка [биндингов C#](../embedding/nuget.md) для готовой нативной сборки |
 | `task build:wheels` | Linux | [Отдельные колёса](../sdk-python-wheelhouse.md#wheel-dir) Python для библиотек SDK. У [публичного дистрибутива Graphics](../embedding/graphics.md) свой состав |
@@ -34,7 +34,7 @@
 
 | Команда | Хост | Назначение |
 | --- | --- | --- |
-| `task toolchain:slang` | — | Установка [Slang](../render/artifacts.md) заданной версии. Для самой задачи нужен Python SDK или `TERMIN_PYTHON` |
+| `task toolchain:slang` | — | Установка [Slang](tools.md) заданной версии. Для самой задачи нужен Python SDK или `TERMIN_PYTHON` |
 | `task toolchain:web` | Linux | Подготовка Emscripten. С `--print-path` печатает путь к `emsdk` |
 | `task toolchain:web-shaders` | Linux | Подготовка Slang и Naga для [веб-шейдеров](../platform/web-package.md) |
 | `task install:sdk` | — | [Замена внешней установки](installation.md) из `sdk/`. С `--remove` удаляет её |

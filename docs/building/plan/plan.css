@@ -1,0 +1,93 @@
+#sdk-plan {
+  --sp-rule: var(--md-default-fg-color--lightest);
+  --sp-light: var(--md-code-bg-color);
+  --sp-same: #a63d11;
+  --sp-other: #207479;
+  margin: 1.15rem 0;
+  border: 1px solid var(--sp-rule);
+  border-radius: .4rem;
+  padding: clamp(.5rem,2vw,.9rem);
+  font-size: .73rem;
+  container-type: inline-size;
+}
+[data-md-color-scheme="slate"] #sdk-plan {--sp-same:#ffa277;--sp-other:#70c8bc}
+#sdk-plan[hidden] {display:none!important}
+#sdk-plan .sp-choice {
+  display: grid;
+  grid-template-columns: 1.2rem minmax(0,1.3fr) repeat(2, minmax(0,1fr));
+  align-items: end;
+  gap: .45rem;
+  margin-bottom: .35rem;
+}
+#sdk-plan .sp-choice > b {
+  display: grid;
+  align-items: center;
+  font: bold .8rem/1.4 var(--md-code-font-family,monospace);
+  height: 2rem;
+  text-align: center;
+}
+#sdk-plan label {cursor:pointer;font-weight:600;min-width:0}
+#sdk-plan select {
+  display: block;
+  background: var(--sp-light);
+  color: var(--md-default-fg-color);
+  width: 100%;
+  margin-top: .13rem;
+  padding: .15rem .4rem;
+  height: 2rem;
+  border: 1px solid var(--sp-rule);
+  border-radius: .2rem;
+  cursor: pointer;
+  font: inherit;
+  font-weight: normal;
+}
+#sdk-plan .sp-check {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .3rem .85rem;
+  margin: .62rem 0;
+}
+#sdk-plan .sp-check label {display:flex;align-items:center;gap:.26rem;font-size:.67rem}
+#sdk-plan input {width:.8rem;height:.8rem;margin:0;accent-color:var(--sp-other)}
+#sdk-plan .sp-result > div {
+  display: grid;
+  grid-template-columns: 1fr max-content;
+  align-items: center;
+  background: color-mix(in srgb,var(--sp-kind) 6%,transparent);
+  border-left: 3px solid var(--sp-kind);
+  padding: .38rem .55rem;
+  margin: .35rem 0;
+  --sp-kind: var(--sp-other);
+}
+#sdk-plan .sp-result > div[data-same="true"] {--sp-kind:var(--sp-same)}
+#sdk-plan em {font-size:.65rem;color:var(--sp-kind);font-style:normal;font-weight:600}
+#sdk-plan .sp-result span {grid-column:1 / -1;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:.15rem .5rem}
+#sdk-plan .sp-result code {
+  padding: 0;
+  border: none;
+  color: var(--md-default-fg-color);
+  background: transparent;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  font-size: .68rem;
+}
+#sdk-plan .sp-result code::before {color:var(--sp-kind);font-weight:bold;content:"1  ";white-space:pre}
+#sdk-plan .sp-result code + code::before {content:"2  "}
+#sdk-plan .sp-result output {display:block;margin:.6rem 0 .4rem}
+#sdk-plan details {margin:0;border-color:var(--sp-rule);box-shadow:none;padding:0 .55rem}
+#sdk-plan summary {background:var(--sp-light);margin:0 -.55rem;cursor:pointer;padding:.4rem .55rem;font-size:.7rem;list-style:revert}
+#sdk-plan summary::after {display:none}
+#sdk-plan summary::before {content:"＋";position:static;display:inline;margin-right:.35rem;color:var(--sp-other);background:none;mask:none}
+#sdk-plan details[open] summary::before {content:"−"}
+#sdk-plan details[open] {padding-bottom:.55rem}
+#sdk-plan details code {display:block;margin-top:.4rem;padding:.46rem .6rem;white-space:pre-wrap;overflow-wrap:anywhere;user-select:all;font-size:.65rem}
+#sdk-plan :is(summary,input,select):focus-visible {outline:2px solid var(--md-accent-fg-color);outline-offset:2px}
+@container(max-width: 23rem) {
+  #sdk-plan .sp-choice {grid-template-columns:.75rem minmax(0,1.36fr) repeat(2,minmax(0,1fr));gap:.19rem}
+  #sdk-plan .sp-choice select {padding:0 .2rem;font-size:.65rem}
+  #sdk-plan .sp-choice label {font-size:.65rem}
+  #sdk-plan .sp-result span {grid-template-columns:1fr}
+  #sdk-plan .sp-check {gap:.22rem .7rem}
+  #sdk-plan .sp-check span {width:100%}
+}
