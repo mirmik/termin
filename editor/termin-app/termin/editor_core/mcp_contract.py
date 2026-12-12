@@ -291,7 +291,7 @@ def _framegraph_pass_symbol_capture_tool_schema() -> dict[str, object]:
                 },
                 "pass_index": {
                     "type": "integer",
-                    "description": "Stable pass index from inspect_framegraph. Preferred over pass_name.",
+                    "description": "Pass index in the current pipeline from inspect_framegraph. Preferred over pass_name.",
                 },
                 "pass_name": {
                     "type": "string",
@@ -303,7 +303,7 @@ def _framegraph_pass_symbol_capture_tool_schema() -> dict[str, object]:
                 },
                 "symbol_index": {
                     "type": "integer",
-                    "description": "Internal symbol index. Use when symbol names are duplicated.",
+                    "description": "Index in the reported symbol list. Rendering matches by name, so repeated names cannot identify individual draws.",
                 },
                 "path": {
                     "type": "string",

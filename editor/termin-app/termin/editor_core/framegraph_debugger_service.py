@@ -33,6 +33,18 @@ class EditorFramegraphDebuggerService:
     def refresh(self) -> None:
         self._ensure_debugger().refresh()
 
+    def _target_model(self, target_index: int | None):
+        model = self._ensure_debugger()
+        if target_index is None:
+            model.refresh()
+        else:
+            index = int(target_index)
+            if index < 0 or not model.select_target_at(index):
+                message = f"Framegraph target index {index} is not available"
+                log.error(f"[FramegraphDebuggerService] {message}")
+                raise ValueError(message)
+        return model
+
     def inspect(
         self,
         *,
@@ -40,10 +52,7 @@ class EditorFramegraphDebuggerService:
         include_pass_json: bool = False,
     ) -> dict[str, object]:
         """Return a JSON-serializable framegraph state snapshot."""
-        model = self._ensure_debugger()
-        model.refresh()
-        if target_index is not None:
-            model.select_target_at(int(target_index))
+        model = self._target_model(target_index)
 
         targets = model.targets
         current_target_index = model.selected_target_index
@@ -93,10 +102,7 @@ class EditorFramegraphDebuggerService:
         highlight_hdr: bool = False,
     ) -> dict[str, object]:
         """Request native capture from the next matching render execution."""
-        model = self._ensure_debugger()
-        model.refresh()
-        if target_index is not None:
-            model.select_target_at(int(target_index))
+        model = self._target_model(target_index)
 
         resources = list(model.resources())
         if not resources:
@@ -131,10 +137,7 @@ class EditorFramegraphDebuggerService:
         symbol_index: int | None = None,
     ) -> dict[str, object]:
         """Connect an inside-pass debug capture to a pass internal symbol."""
-        model = self._ensure_debugger()
-        model.refresh()
-        if target_index is not None:
-            model.select_target_at(int(target_index))
+        model = self._target_model(target_index)
 
         frame_pass, resolved_pass_index = _resolve_native_pass(
             model.passes(),
@@ -153,6 +156,9 @@ class EditorFramegraphDebuggerService:
         )
 
         from termin.engine import FrameGraphDebuggerMode
+        # A previous resource preview can have isolated one channel or tinted HDR pixels.
+        model.channel_mode = 0
+        model.highlight_hdr = False
         model.mode = FrameGraphDebuggerMode.InsidePass
         model.selected_pass_index = resolved_pass_index
         model.selected_symbol = resolved_symbol
@@ -250,7 +256,7 @@ class EditorFramegraphDebuggerService:
             "mime_type": "image/png",
             "capture_kind": capture_kind,
             "capture": _capture_summary_for(capture),
-            "resource": model.selected_resource,
+            "resource": model.selected_resource if _mode_name(model.mode) == "between" else None,
             "target_index": model.selected_target_index,
             "target_label": _current_target_label(model),
         }

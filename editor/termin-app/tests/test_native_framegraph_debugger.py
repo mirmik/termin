@@ -1,8 +1,11 @@
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
+
 import termin.editor_native.framegraph_debugger as framegraph_module
 from termin.editor._editor_native import FrameGraphDebuggerView
+from termin.editor_core.framegraph_debugger_service import EditorFramegraphDebuggerService
 from termin.editor_native.framegraph_debugger import (
     build_native_framegraph_debugger,
     connect_framegraph_debugger_command,
@@ -183,6 +186,21 @@ def test_framegraph_snapshot_and_preview_updates_do_not_request_scene_frames(mon
     finally:
         debugger.close()
         manager.close()
+
+
+@pytest.mark.parametrize("target_index", [-1, 0, 999])
+def test_framegraph_service_rejects_missing_targets_before_inspection_or_capture(target_index):
+    engine = EngineCore()
+    service = EditorFramegraphDebuggerService(rendering_manager=engine.rendering_manager)
+    try:
+        assert service.inspect()["targets"] == []
+        for operation in (service.inspect, service.prepare_resource_capture, service.prepare_pass_symbol_capture):
+            with pytest.raises(ValueError, match=f"target index {target_index}"):
+                operation(target_index=target_index)
+        assert not service.debugger.has_selection
+    finally:
+        service.close()
+        engine.shutdown()
 
 
 def test_local_framegraph_view_does_not_refresh_for_service_only_wake():
