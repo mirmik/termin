@@ -4,11 +4,12 @@ This standalone Termin project exercises the native frictionless contact path
 from the scene `CollisionWorld` into `ContactSet3DContribution`. It deliberately
 does not use the game-physics `PhysicsWorld`.
 
-The blue maximal body falls onto the static ground. At the documented
-scene `fixed_timestep = 0.002 s` it may penetrate by roughly 5.5 mm during the first impact
-step, then split position projection restores the surface pose without adding
-restitution. Its zero-friction tangential-velocity preservation is covered by
-the headless native component test.
+The blue maximal body falls onto the static ground. At the authored step
+of 0.002 s the centre drops from z ≈ 0.40043 m at step 364 to 0.38613 m at
+step 365. The lower face of the 0.8 m box is then about 13.9 mm below ground.
+The next contact refresh and position projection restore the centre to
+z ≈ 0.4 m without adding restitution. A separate native component test
+covers preservation of tangential velocity at zero friction.
 
 The orange reduced articulation is a two-metre lever with one revolute DOF.
 Its fixed hinge is 1.5 metres above the ground, so the initially horizontal

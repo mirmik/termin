@@ -19,8 +19,10 @@ link dimensions remain mesh offsets; all articulation frames are rigid.
 ```
 
 Open `Scenes/Main.scene`, then enter Play mode to start the simulation from the
-authored poses. The orange link starts at 55 degrees from vertical and the blue
-link at -25 degrees, which produces an immediately visible nonlinear motion.
+authored poses. The upper joint starts at 71.59° from the downward vertical
+and the middle joint adds 59.03° relative to the upper link. The lower
+link thus starts at 130.62° from the downward vertical, with its free end
+above the anchor.
 
 ## Inspect the desktop profile
 

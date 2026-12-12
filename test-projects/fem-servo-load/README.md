@@ -1,6 +1,6 @@
 # FEM Servo Load
 
-This standalone Termin project demonstrates a bounded PD servo acting on one
+This standalone Termin project demonstrates a bounded PID servo acting on one
 reduced articulation coordinate. It is intentionally separate from the passive
 double-pendulum energy-conservation example.
 
@@ -13,12 +13,13 @@ authored explicitly on `FEMRigidBodyComponent`.
 
 The joint coordinate is authored in degrees. Its axis is the unit Y direction,
 and `coordinate_scale = pi / 180` converts state and targets to radians at the
-physics boundary. The servo starts at 15 degrees and tracks 90 degrees using:
+physics boundary. The servo starts at 15 degrees and tracks 90 degrees. The
+controller evaluates the following expression in radians and seconds.
 
 ```text
 effort = 100 (target_position - position)
        + 100 integral(target_position - position) dt
-       + 20  (target_velocity - velocity)
+       + 40  (target_velocity - velocity)
        + feed_forward_effort
 ```
 

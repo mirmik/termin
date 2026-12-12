@@ -21,9 +21,9 @@ same entity as mass and inertia. Each effector origin is the center of its
 contact sphere; the collider has no local offset, and the visible sphere uses
 the same `0.24 m` diameter on all three axes.
 `FEMPhysicsWorldComponent` assigns the generated contacts a combined Coulomb
-coefficient of `0.8`. The robot starts five centimetres above the plane, falls
-onto its feet, and settles without a restitution impulse. The HUD reports base
-pose/speed, energy, topology, aggregate motor work, contact reaction, friction
+coefficient of `0.8`. The tilted robot starts with its base at z ≈ 3.36 m. The lowest
+foot starts roughly 1.70 m above the plane. The feet land at different times.
+The HUD reports base pose/speed, energy, topology, aggregate motor work, contact reaction, friction
 work, and a representative knee servo. It retains twelve seconds of normal
 reaction and knee-effort history.
 
@@ -34,24 +34,24 @@ reaction and knee-effort history.
   test-projects/fem-standing-robot/FEMStandingRobot.terminproj
 ```
 
-Enter Play mode and observe the first five seconds. Expected:
+Enter Play mode and observe the first five seconds.
 
-- topology is `9 bodies`, `1 articulation`, and `14 reduced DOF` (`6 + 8`);
-- the base descends from `z = 1.67 m` and remains between `1.37 m` and
-  `1.67 m` after settling;
-- four foot contacts carry approximately `109.9 N`, the weight of the
-  `11.2 kg` model;
-- friction work is never positive and the settled feet are not sliding;
-- the solver continues advancing without a numerical-failure log.
+- Topology is `9 bodies`, `1 articulation`, and `14 reduced DOF` (`6 + 8`).
+- The base descends from `z ≈ 3.36 m` and settles near `z ≈ 1.56 m`.
+- Four foot contacts carry approximately `109.9 N`, the weight of the
+  `11.2 kg` model.
+- Friction dissipates energy on landing. A foot can report small intermittent
+  slips even after the total normal reaction is close to the weight.
+- The solver continues advancing without a numerical-failure log.
 
 Clear `SERVOS ENABLED` after the stance has settled. The HUD disables all eight
 servo components while leaving motors, contacts, and friction intact. The bent
 legs collapse and the floating base loses at least `0.25 m` of height within
-three seconds. Check the box again to restore control; restarting Play restores
+three seconds. Check the box again to restore control. Restarting Play restores
 the authored initial state.
 
-The same five-second stance and the first `0.25 m` of servo-off collapse are
-covered by `termin_components_physics_fem_component_test`. A separate
-fifty-second acceptance reproduces the scene's high, asymmetrically tilted drop
-and verifies that contact solving keeps advancing. The collapse must
-complete within three seconds; all three cases are run by `task test --`.
+`termin_components_physics_fem_component_test` uses two initial poses.
+The level fixture at z = 1.67 m covers five seconds of stance and the first
+0.25 m of servo-off collapse. A separate fifty-second test reproduces this
+scene's high, asymmetrically tilted drop with the servos on and verifies
+that contact solving keeps advancing. Both run under `task test`.
