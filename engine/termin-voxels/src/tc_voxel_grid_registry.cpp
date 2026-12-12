@@ -299,8 +299,14 @@ namespace termin {
             tc_voxel_grid* grid = tc_voxel_grid_get(h);
             if (!grid)
                 return false;
-            voxel_grid_free_payload(grid);
-            grid->native_payload = new VoxelGrid(payload);
+            // TcVoxelGrid.grid lends this object to Python. Keep its address
+            // stable on reload, including when the caller republishes it.
+            auto* current = static_cast<VoxelGrid*>(grid->native_payload);
+            if (!current) {
+                grid->native_payload = new VoxelGrid(payload);
+            } else if (current != &payload) {
+                *current = payload;
+            }
             grid->is_loaded = 1;
             if (grid->name == nullptr || grid->name[0] == '\0') {
                 const std::string& payload_name = payload.name();

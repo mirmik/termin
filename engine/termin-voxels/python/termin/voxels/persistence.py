@@ -33,7 +33,9 @@ class VoxelPersistence:
         """
         path = Path(path)
 
-        data: dict = grid.serialize()
+        # A file owns the payload even when the grid came from a path.
+        # serialize() would only write a reference (possibly to this file).
+        data: dict = grid.direct_serialize()
         data["version"] = VOXEL_FORMAT_VERSION
         data["origin"] = [0, 0, 0]
 

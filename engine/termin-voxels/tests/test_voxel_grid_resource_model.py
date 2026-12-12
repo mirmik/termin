@@ -61,3 +61,42 @@ def test_lazy_voxel_grid_loading_survives_registry_growth(success):
         assert all(entry.is_valid and not entry.is_loaded for entry in declared)
     finally:
         clear_resource_loader()
+
+
+def test_publication_copies_input_and_refreshes_existing_grid_reference():
+    from termin.voxels import VoxelGrid
+
+    resource = TcVoxelGrid.declare(str(uuid.uuid4()), "tile")
+    first = VoxelGrid(cell_size=1.0)
+    first.set(2, 0, 0, 1)
+    assert resource.set_grid(first)
+    borrowed = resource.grid
+    first.clear()
+    assert borrowed.get(2, 0, 0) == 1
+    assert resource.set_grid(VoxelGrid(cell_size=0.5))
+    assert resource.grid is borrowed
+    assert borrowed.cell_size == 0.5
+    assert borrowed.voxel_count == 0
+
+    version = resource.version
+    borrowed.set(-1, 0, 0, 2)
+    assert resource.version == version
+    assert resource.set_grid(borrowed)
+    assert resource.version > version
+    assert resource.grid.get(-1, 0, 0) == 2
+
+
+def test_save_grid_with_source_path_writes_voxels_instead_of_a_reference(tmp_path):
+    from termin.voxels import VoxelGrid, VoxelPersistence
+
+    grid = VoxelGrid(cell_size=0.125, origin=(3, 0, 0), source_path="Assets/wall.voxels")
+    grid.set(-1, 0, 0, 2)
+    assert grid.serialize() == {"type": "path", "path": "Assets/wall.voxels"}
+    dest = tmp_path / "copy.voxels"
+    VoxelPersistence.save(grid, dest)
+    loaded = VoxelPersistence.load(dest)
+    assert loaded.get(-1, 0, 0) == 2
+    assert loaded.cell_size == 0.125
+    assert tuple(loaded.origin) == (0, 0, 0)
+    assert tuple(grid.origin) == (3, 0, 0)
+    assert grid.source_path == "Assets/wall.voxels"
