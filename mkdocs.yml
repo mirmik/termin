@@ -108,6 +108,9 @@ nav:
       - Кадр из одного пикселя: render/one-pixel.md
       - Окно и показ изображения: render/windows.md
       - Визуальные сцены и выбор объекта: render/visual-scene.md
+  - Ввод и интерфейс:
+      - В какую область приходит ввод: interface/routing.md
+      - Обработчики в сцене: interface/handlers.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md
