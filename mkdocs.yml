@@ -228,6 +228,14 @@ nav:
       - Контроллеры и перемещение: platform/xr-input.md
       - Один курок, два захвата: platform/xr-grab.md
       - Куда пропала панель: platform/xr-blank.md
+      - Что едет в браузер вместе со сценой: platform/web-package.md
+      - Срок жизни сцены на странице: platform/web-host.md
+      - От дисплея до холста: platform/web-frame.md
+      - От события браузера к точке сцены: platform/web-input.md
+      - Как страница обращается к сцене: platform/web-scene.md
+      - Кому принадлежит пиксель на краю ленты: platform/band.md
+      - График в отдельном холсте: platform/web-charts.md
+      - Проверки и демонстрации Web: web-runtime-browser-gate.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

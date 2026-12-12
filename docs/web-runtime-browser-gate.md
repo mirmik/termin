@@ -1,21 +1,26 @@
-# Web Runtime browser gate
+# Проверки и демонстрации Web
 
-## Поддерживаемая матрица
+В Linux у Termin есть три разных проверки запуска в браузере.
+Первая исполняет WebAssembly в Node без экрана. Вторая открывает
+набор контрольных страниц и игр в Chromium. Третья берёт **ваш**
+готовый HTML, переносит его в пустой каталог и отключает сеть страницы.
+Последняя проверка обнаружит, например, ссылку на шейдер, оставшийся
+на машине сборки.
 
-Обязательный gate Termin Web Runtime ориентирован на Chromium с WebGPU.
-На Linux CI запускает оконный Chromium под Xvfb с программным WebGPU-адаптером
-SwiftShader. Аппаратный Chromium проверяется отдельно.
-
-Firefox проверяется вручную там, где сборка браузера и платформа предоставляют
-WebGPU. Отсутствие WebGPU в конкретной конфигурации Firefox не является
-регрессией Termin. Safari в текущую compatibility matrix не входит.
+[Состав поставки](platform/web-package.md) ·
+[Плеер](platform/web-host.md) ·
+[Кадр](platform/web-frame.md) ·
+[Ввод](platform/web-input.md) ·
+[Связь со сценой](platform/web-scene.md) ·
+[Графики](platform/web-charts.md)
 
 ## Запуск
 
-Первый запуск устанавливает закреплённый Emscripten toolchain и собирает Wasm.
-Node lifecycle smoke и полный Chromium gate запускаются отдельными задачами.
-Native host tools и wasm32 Core при этом собираются непосредственно из текущего
-checkout:
+Все команды приведены для корня репозитория. При первом запуске
+`--setup` устанавливает инструменты сборки. Если они уже есть,
+достаточно `task build:web`. Для браузерных тестов нужны Chromium
+и Xvfb. Путь к исполняемому файлу браузера можно передать в
+`TERMIN_WEB_BROWSER`.
 
 ```bash
 task build:web -- --setup
@@ -23,23 +28,32 @@ task test:web
 xvfb-run -a task test:web:browser
 ```
 
-Сборка публикует единый проверяемый каталог built-in WebGPU/WebGL2 shaders в
-`build/web-core-host-tools/share/termin`. Render fixture не компилирует этот
-набор повторно: она копирует артефакты из каталога и отдельно собирает только
-свой package-specific shader.
+`task test:web` проверяет в том числе жизненный цикл, отмену загрузки,
+целостность пакета и преобразование событий. Успех обозначается
+`TERMIN_WEB_CORE_NODE_SMOKE_PASSED`. Проверка Chromium заканчивается
+маркером `TERMIN_WEB_CORE_SMOKE_PASSED` и пишет отчёт.
 
-При уже собранном Web Runtime полный browser gate запускается отдельной
-командой:
-
-```bash
-xvfb-run -a task test:web:browser
-```
-
-Если браузер не находится в `PATH`, executable задаётся явно:
+Для проверки одного файла из
+[экспорта проекта](platform/web-package.md) служит отдельная команда.
+Она запускает собственный Xvfb. Ни работающий сервер, ни исходный
+каталог проекта ей не нужны.
 
 ```bash
-TERMIN_WEB_BROWSER=/path/to/chrome xvfb-run -a task test:web:browser
+task test:web:viewer -- build/Port.html --captures build/port-frames
 ```
+
+Варианты `--backend webgpu` и `--backend webgl2` проверяют только
+один путь вывода. Снимки сохраняются как `webgpu.png` и `webgl2.png`.
+В [сравнении кадров пристани](platform/band.md) можно изучить отдельные
+пиксели из такой пары.
+
+## Поддерживаемая матрица
+
+В [CI](https://github.com/mirmik/termin/blob/master/.github/workflows/ci.yml) обязательна проверка Chromium
+на Linux. Оконный браузер работает на виртуальном дисплее. Для WebGPU
+используется программный адаптер SwiftShader. Прикладные пробы отдельно
+запрашивают WebGL2. Проверки с аппаратным адаптером и Firefox выполняются
+отдельно. Safari в обязательную матрицу не входит.
 
 ### WebGPU canvas в headless Chromium на Linux
 
@@ -99,23 +113,17 @@ SwiftShader восстановило изображение на обеих пр
 
 ## Автономный HTML со сценой
 
-Для уже экспортированного пакета Termin со сценой выполните из корня репозитория
+Для готового **браузерного** пакета есть короткий путь к переносимой странице.
 
 ```bash
-task build:web
 task package:web:scene -- path/to/package.trpkg Scene.html
+task test:web:viewer -- Scene.html
 ```
 
-Откройте `Scene.html` с диска. Файл включает viewer, Wasm и переданный пакет
-с геометрией, материалами и шейдерами. Упаковщик сжимает Wasm, пакет сцены и
-JavaScript-модули gzip перед встраиванием в HTML. При открытии страницы
-браузер распаковывает их в памяти через `DecompressionStream("gzip")`.
-Загрузчик использует локальные blob URL и при повторном запуске сцены.
-Камера и источники света берутся из сцены.
-Для прямого освещения добавьте `LightComponent` и материал, шейдер которого
-читает источники сцены. Для работы на обоих бэкендах экспортируйте шейдеры
-пакета для WebGPU и WebGL2. Упаковка в HTML сохраняет возможности web-профиля
-runtime, включая `ShadowPass` для направленного света.
+Контейнер должен уже содержать шейдеры выбранных устройств.
+Для пакета с одной целью передайте тесту `--backend`.
+В [разборе файла](platform/web-package.md) приведены команды
+для экспорта проекта и извлечения данных без запуска страницы.
 
 ### Батискаф «Чёрный ящик»
 
@@ -189,20 +197,9 @@ task package:web:project -- --project test-projects/sprite-flipbook --entry-scen
 «Вернуть шар» график возвращается к исходному масштабу и новой точке при t = 0.
 На узком экране график располагается под сценой.
 
-Чтобы снять такой ряд на странице, после инициализации тела вызовите
-`host.recordRigidBodyHeight(uuid, maxSamples)`. На каждом фиксированном шаге
-движок записывает координату после решения контактов.
-`host.readRigidBodyHeightTrace()` возвращает снимок ряда с массивами
-`times` и `heights`, которые можно передать в `chart.setData(times, heights)`.
-
-Страница подписывается на нажатие после загрузки пакета через
-`host.onUiButtonClick("physics-hud", "release", callback)`. Первый аргумент —
-UUID сущности с `UIComponent`, второй — имя кнопки в документе. Метод
-возвращает функцию отписки. Во время падения страница отключает кнопку
-внутри сцены вызовом `host.setUiWidgetEnabled("physics-hud", "release", false)`.
-«Вернуть шар» останавливает симуляцию, восстанавливает начальное состояние
-твёрдого тела и снова включает кнопку в том же UI-документе. Сцена, положение
-камеры и графический контекст сохраняются.
+[Наблюдение за падением](platform/web-scene.md) объясняет, как читать
+отсчёты и как отключать подписку на нативную кнопку. Возврат шара
+сохраняет движение камеры, графический контекст и загруженную сцену.
 
 Симуляцию выполняет нативный `PhysicsWorldComponent` в WebAssembly
 на фиксированном шаге сцены (по умолчанию 1/60 секунды). Шар и платформа
@@ -222,24 +219,17 @@ UUID сущности с `UIComponent`, второй — имя кнопки в 
 
 ### Сглаживание 3D-сцены
 
-В веб-конвейере `Default` фон и непрозрачная геометрия рисуются с 4× MSAA:
-четыре сэмпла на пиксель определяют, какую его часть занимает объект.
-`ResolvePass` объединяет сэмплы HDR-буфера перед `TonemapPass`. Размер canvas
-и координаты выбора объектов при этом сохраняются.
-
-WebGPU поддерживает нужные форматы с четырьмя сэмплами. На WebGL2 движок
-проверяет поддержку 4× для буферов цвета и глубины. Если устройство её
-не предоставляет, сцена использует один сэмпл.
+В WebGL2 число отсчётов зависит от поддержки форматов цвета и глубины.
+[Устройство конвейера](platform/web-frame.md) и
+[сравнение четырёх кадров](platform/band.md) позволяют проверить
+обе ветви на одной сцене.
 
 ### Цвет сцены в canvas
 
-`TonemapPass` переводит HDR-цвета в линейный диапазон дисплея. В демо
-промежуточная текстура `rgba16f` сохраняет точность тёмных полутонов
-до перевода в sRGB. Перед выводом в canvas общий для WebGPU и WebGL2
-`OutputTransformRenderer` кодирует RGB
-в sRGB и добавляет пространственный дизеринг для 8-битного вывода. WebGPU
-пишет результат в UNorm-представление текстуры canvas. WebGL2 записывает
-те же коды в промежуточную UNorm-текстуру и копирует их в canvas.
+В штатном пути последними рисуются виджеты, затем общий для WebGPU
+и WebGL2 `OutputTransformRenderer` кодирует цвет для экрана.
+Различие между линейной яркостью и кодом можно измерить
+[на снимке текстуры](diagnostics/pixels.md).
 
 ### Нажатия на объекты сцены
 
@@ -286,7 +276,7 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory build/web-core/bin
 масштаб вокруг курсора. Для проверки конкретного бэкенда добавьте
 `?backend=webgpu` или `?backend=webgl2`.
 
-В своей странице задайте canvas размер через CSS, затем подключите модуль:
+Размер холста задаётся в CSS. Ниже полный пример с одним рядом.
 
 ```html
 <canvas id="signal" style="display:block;width:100%;height:360px;touch-action:none"></canvas>
@@ -308,8 +298,8 @@ python3 -m http.server 8000 --bind 127.0.0.1 --directory build/web-core/bin
 при создании. При удалении графика вызовите `await chart.dispose()` для
 освобождения GPU-ресурсов и обработчиков ввода.
 
-Для публикации разместите рядом `termin-web-chart2d.mjs`, `termin-web-chart.mjs`,
-`termin-web-core.mjs`, `termin-web-host.mjs`, `termin-web-input.mjs`,
+Для публикации разместите рядом с приложением `termin-web-chart2d.mjs`, `termin-web-chart.mjs`,
+`termin-web-core.mjs`, `termin-web-assets.mjs`, `termin-web-host.mjs`, `termin-web-input.mjs`,
 сгенерированные `termin_web_core.mjs`, `termin_web_core.wasm` и
 `graphics.trpkg` из одной сборки. Шрифт встроен в Wasm.
 `graphics.trpkg` содержит каталог и готовые шейдеры обоих бэкендов.
@@ -348,115 +338,91 @@ Shift с левой кнопкой или движение двумя пальц
 освобождает ресурсы графика. На HTTP-странице можно задать бэкенд через
 `?backend=webgpu` или `?backend=webgl2`.
 
+Подробности управления и границы передачи массивов приведены
+в [справочнике по графикам](platform/web-charts.md).
+
 ## Проверки Chromium
 
-Gate поднимает временный HTTP server только на loopback, запускает отдельный
-временный browser profile и проверяет:
+[Основной тест](https://github.com/mirmik/termin/blob/master/platform/termin-web-core/tests/browser_smoke.py)
+выбирает свободный порт на `127.0.0.1` и запускает браузер с временным
+профилем. Сравнение кадров дополняет проверку состояний и исключений.
+Например, при проверке камеры счётчик событий может вырасти, но тест
+останется красным, если изображение не изменилось.
 
-- secure context и наличие WebGPU;
-- создание adapter/device и canvas surface;
-- single-fetch indexed `package.trpkg` load, SHA-256/path validation и первый
-  текстурированный кадр без package tree в MEMFS;
-- reload, teardown и ожидаемые package errors;
-- остановку цикла при потере активного WebGPU-устройства и загрузку пакета на
-  новом устройстве;
-- финальный shutdown Render bootstrap и повторную инициализацию без дубликатов;
-- orbit, wheel, keyboard, focus и canvas resize/DPR;
-- изменение пикселей сцены после input, а не только рост event counter;
-- тот же orbit path непосредственно в полноэкранном `viewer.html`.
-- retained `TcVisualScene` → `DrawList2D` → `Canvas2DRenderer` путь на отдельной
-  странице `visual-scene.html`, включая устойчивые pixel probes.
-- `RetainedChart2D` на WebGPU и WebGL2: пиксели подписей и линии при замене
-  ряда, изменение диапазона после ввода, resize и повторное создание.
-- `RetainedChart3D` на обоих бэкендах. Gate проверяет изображение поверхности
-  и осей, обновление сетки, вращение, масштабирование, resize и повторное создание.
-- Открытие автономного `Termin-Chart3D.html` в отдельном каталоге через
-  `file://` с отключённой сетью и смену поверхности кнопкой.
-- Нажатия на объекты в автономном `Termin-InteractiveScene.html` мышью и
-  касанием. Проверяется изменение цвета сферы при выключении каждого источника,
-  промах, вращение камеры и попадание по лампе в новом положении.
-- Экранный UI в автономном `Termin-UiScene.html` на WebGPU и WebGL2.
-  Gate проверяет пиксели подписи и галочки, переключение мышью и касанием,
-  сохранение положения камеры при жесте на виджете и попадание при DPR 2.
-- Падение шара в автономном `Termin-PhysicsScene.html` на WebGPU и WebGL2
-  с отключённой сетью. Проверяются запуск кнопкой движка, отскок, остановка
-  на платформе, возврат HTML-кнопкой и повторный запуск касанием. В двух точках платформы
-  измеряется вклад направленного света до и после падения. Цвет неподвижного
-  шара сравнивается с ожидаемым sRGB. Gate также сопоставляет цвет шара,
-  платформы и тени между бэкендами и проверяет однородность тёмного фона.
-  Для графика высоты проверяются интервал между отсчётами, совпадение
-  с положением шара, появление кривой и её очистка при возврате шара.
+| Сценарий | Что измеряется |
+| --- | --- |
+| Загрузка и графика | Защищённый контекст, адаптер, создание устройства и поверхности, один запрос контейнера, первый текстурированный кадр, ошибки пути и контрольной суммы |
+| Повторный запуск | Замена устройства при перезагрузке, остановка при потере устройства, ответ от уже отменённого запроса, завершение и повторная инициализация |
+| Область вывода | Вращение камеры, колесо, клавиатура, фокус, изменение размеров, совпадение координат ввода с изображением |
+| `visual-scene.html` | Дерево `TcVisualScene`, [список рисования](render/visual-scene.md) и характерные пиксели после `Canvas2DRenderer` |
+| `chart2d.html`, `chart3d.html` | Смена ряда и поверхности, подписи, положение камеры, масштаб, размер и повторное создание на том же холсте |
+| `Termin-Chart3D.html` | Смена поверхности в одиночном файле без сети |
+| `Termin-InteractiveScene.html` | Цвет сферы после выключения ламп, промах, выбор объекта после движения камеры |
+| `Termin-Bathyscaphe.html` | Воспроизведение сигнала, правильный и ошибочный ход |
+| `Termin-UiScene.html` | Подпись и галочка, щелчок и касание, неизменность камеры при жесте на виджете, попадание при двойной плотности |
+| `Termin-PhysicsScene.html` | Падение, отскок, покой, возврат, вклад света в двух точках платформы, цвет шара, интервалы измерений и линия графика |
 
-Успех обозначается маркером `TERMIN_WEB_CORE_SMOKE_PASSED`. При любой ошибке
-команда возвращает ненулевой exit code и сохраняет diagnostics.
-
-## Machine-readable report
-
-По умолчанию отчёт записывается в
-`build/web-core/bin/browser-gate-report.json`. Другой путь можно задать через
-`TERMIN_WEB_GATE_REPORT` либо аргумент `--report` самого
-`termin-web-core/tests/browser_smoke.py`.
-
-Report schema v1 содержит:
-
-- версию Chromium, user agent и признаки secure context/WebGPU;
-- raw и gzip-размеры Wasm/ESM/host/input/viewer artifacts;
-- размеры автономных HTML-файлов в байтах в `artifacts.standalone_html_bytes`;
-- число файлов, raw/gzip-размер directory fixture и отдельный размер
-  deterministic `package.trpkg`;
-- package fetch, graphics init, native load, startup, first-frame и frame-time
-  metrics;
-- input/resize counters и характеристики кадров до/после orbit;
-- диапазоны и результаты пиксельных проверок графика по каждому бэкенду
-  в поле `retained_chart2d`;
-- результаты проверки 3D-поверхности, осей и движения камеры для каждого
-  бэкенда в поле `retained_chart3d`, а для автономного файла — в `standalone_chart3d`;
-- высоту шара, вклад направленного света в двух точках платформы и
-  значения `initial_srgb` для сравнения бэкендов в поле `physics_scene`;
-- статус, длительность gate и ошибку/Chrome stderr при падении.
-
-GitHub Actions job `web-runtime-chromium` запускает те же публичные build и
-test-задачи и публикует JSON как artifact `web-runtime-chromium-gate`.
-
-## Retained VisualScene2D example
-
-После сборки страница `build/web-core/bin/visual-scene.html` показывает
-самостоятельный retained 2D пример. Она создаёт дерево `TcVisualScene` в Wasm,
-понижает его в канонический `DrawList2D` и исполняет список через
-`Canvas2DRenderer` на WebGPU.
-
-Страница загружает fixture runtime package без запуска scene frame loop:
-package предоставляет закреплённые WGSL-артефакты общих canvas2d-шейдеров.
-Пример автоматически проверяется общим `termin_web_core_browser_smoke`. Для
-быстрого изолированного прогона только этого пути доступна цель:
+У игры `Termin-Salvage.html` своя команда `task test:web:salvage`.
+Для проверки истечения времени миссии служит `--check-timeout`.
+Отдельные проверки проектов принимают путь к подготовленной странице.
 
 ```bash
-cmake --build build/web-core --target termin_web_visual_scene_browser_smoke
+task test:web:salvage -- --check-timeout
+task test:web:sprite-flipbook -- build/web-core/bin/Termin-SpriteFlipbook.html
+task test:web:deferred-showcase -- build/Deferred.html
 ```
 
-## Firefox manual scenario
+Например, `build/Deferred.html` получается из
+[образца отложенного освещения](render/deferred.md).
+Для экспорта нужен полный SDK.
 
-1. Разместить `build/web-core/bin` на HTTPS origin либо открыть через loopback
-   `http://127.0.0.1`.
-2. Открыть `viewer.html` и убедиться, что состояние стало `running`.
-3. Проверить orbit левой кнопкой, pan правой кнопкой, zoom колесом и resize
-   окна.
-4. Проверить отсутствие WebGPU validation errors в console.
-5. Если `navigator.gpu` отсутствует или `requestAdapter()` возвращает `null`,
-   записать конфигурацию браузера/ОС как unsupported, а не считать сцену
-   сломанной.
+```bash
+task package:web:project -- --project test-projects/deferred-prototype-showcase --entry-scene Scenes/Main.scene build/Deferred.html
+```
 
-## Deployment contract
+## Как читать отчёт
 
-- Production origin обязан использовать HTTPS. Loopback HTTP допустим только
-  для разработки и тестов.
-- Сервер должен отдавать `.wasm` как `application/wasm`, `.mjs` как JavaScript,
-  JSON как `application/json`, а texture formats с корректным MIME type.
-- HTML и mutable manifest следует отдавать с revalidation (`no-cache`).
-  Versioned Wasm/ESM/package artifacts можно отдавать с длительным
-  `max-age` и `immutable`; URL обязан меняться вместе с содержимым.
-- Текущий runtime однопоточный и не требует `SharedArrayBuffer`, поэтому
-  COOP/COEP не являются частью deployment contract. Их следует добавлять
-  только вместе с отдельным threaded-Wasm этапом.
-- WebGPU uncaptured errors и device loss логируются native backend-ом и
-  переводят host в явное error state на следующем frame tick.
+Обычное место отчёта — `build/web-core/bin/browser-gate-report.json`.
+Другой путь задаёт `TERMIN_WEB_GATE_REPORT`. В GitHub Actions задача
+`web-runtime-chromium` публикует его как `web-runtime-chromium-gate`.
+При неудаче самой сборки новый отчёт может ещё не существовать.
+У старого файла стоит проверить время `generated_at`.
+
+В версии `schema_version: 1` на верхнем уровне лежат `status`,
+`duration_ms` и разделы проверок. `artifacts` содержит размеры
+исходных и сжатых файлов. Для автономного HTML важен
+`artifacts.standalone_html_bytes`. Сведения о запуске и о первых
+кадрах находятся в `smoke` и `viewer`. У `viewer.late_device`
+после отмены должны быть `lateStatus = 0` и `reloaded = "running"`.
+
+`retained_chart2d`, `retained_chart3d` и `standalone_chart3d`
+содержат замеры графиков. В `physics_scene` есть `initial_srgb`
+и результаты наблюдения за падением. `initial` и `rebound` здесь
+получены по видимой высоте шара, с дискретностью проб по вертикали.
+Они могут немного отличаться от координат
+[центра масс после шага](platform/web-scene.md). Для сверки графика
+тест делает оба измерения.
+
+## Ручная проверка Firefox
+
+Для проверки именно WebGPU нужен `viewer.html?backend=webgpu`
+на HTTPS или локальном HTTP-сервере. При `auto` на машине без
+доступного адаптера может успешно запуститься WebGL2.
+Проверьте выбранное устройство, переход в `running`, вращение
+камеры левой кнопкой, сдвиг правой, колесо и изменение размера окна.
+При отказе пригодятся первая ошибка консоли, версия браузера,
+операционная система и сведения о доступности `navigator.gpu`
+и результате `requestAdapter()`.
+
+## Размещение на сервере
+
+Для публичной страницы используется HTTPS. При локальной разработке
+подходит адрес на петле обратной связи. Для раздельных файлов нужны
+типы `application/wasm` у `.wasm`, JavaScript у `.mjs`,
+`application/json` у JSON и соответствующие форматы изображений.
+
+Для изменяемого HTML и манифеста полезна перепроверка версии
+(`Cache-Control: no-cache`). Долгое хранение с `immutable` годится
+для файлов, URL которых меняется вместе с содержимым.
+Текущий однопоточный вариант Termin не требует `SharedArrayBuffer`.
+Для него не нужно настраивать COOP и COEP только ради запуска движка.
