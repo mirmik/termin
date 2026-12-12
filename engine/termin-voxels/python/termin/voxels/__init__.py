@@ -105,7 +105,7 @@ def __getattr__(name: str):
         return VoxelVisualizer
 
     if name in ("VoxelizeMode", "VoxelizeSource"):
-        from termin_voxel_components.voxelize_enums import (
+        from termin.voxels.voxelize_enums import (
             VoxelizeMode,
             VoxelizeSource,
         )

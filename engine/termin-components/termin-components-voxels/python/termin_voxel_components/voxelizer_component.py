@@ -14,7 +14,10 @@ from termin.render import DrawableComponent
 from termin.geombase import SrgbColor
 from termin.materials import TcMaterial as Material
 from termin.mesh import TcMesh
-from termin.voxels.voxel_mesh import create_voxel_mesh
+from termin.voxels.voxel_mesh import (
+    CUBE_NORMALS, CUBE_SCALE, CUBE_TRIANGLES, CUBE_VERTICES, TRIS_PER_CUBE, VERTS_PER_CUBE,
+    create_voxel_mesh,
+)
 from termin.render.drawable import RenderItem, RenderItemCollectContext
 from termin.inspect import InspectField
 from termin.navmesh.inspect_fields import (
@@ -279,10 +282,6 @@ class VoxelizerComponent(DrawableComponent):
 
     def _rebuild_voxel_display_mesh(self) -> None:
         """Перестроить меш для отображения вокселей (после voxelize)."""
-        from termin_voxel_components.display_component import (
-            _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS,
-            VERTS_PER_CUBE, TRIS_PER_CUBE, CUBE_SCALE,
-        )
 
         # Очищаем старый меш
         self._debug_mesh = None
@@ -332,9 +331,9 @@ class VoxelizerComponent(DrawableComponent):
             v_offset = i * VERTS_PER_CUBE
             t_offset = i * TRIS_PER_CUBE
 
-            vertices[v_offset:v_offset + VERTS_PER_CUBE] = _CUBE_VERTICES * cube_size + center
-            triangles[t_offset:t_offset + TRIS_PER_CUBE] = _CUBE_TRIANGLES + v_offset
-            normals[v_offset:v_offset + VERTS_PER_CUBE] = _CUBE_NORMALS
+            vertices[v_offset:v_offset + VERTS_PER_CUBE] = CUBE_VERTICES * cube_size + center
+            triangles[t_offset:t_offset + TRIS_PER_CUBE] = CUBE_TRIANGLES + v_offset
+            normals[v_offset:v_offset + VERTS_PER_CUBE] = CUBE_NORMALS
             uvs[v_offset:v_offset + VERTS_PER_CUBE, 0] = float(vtype)
 
             # Кодируем нормаль в цвет если есть
@@ -353,14 +352,10 @@ class VoxelizerComponent(DrawableComponent):
             name="voxelizer_display_mesh",
         )
 
-        log.warning(f"VoxelizerComponent: display mesh built ({count} voxels)")
+        log.debug(f"VoxelizerComponent: display mesh built ({count} voxels)")
 
     def _rebuild_debug_mesh(self) -> None:
         """Перестроить отладочные меши для регионов."""
-        from termin_voxel_components.display_component import (
-            _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS,
-            VERTS_PER_CUBE, TRIS_PER_CUBE, CUBE_SCALE,
-        )
         import random
         import colorsys
 
@@ -390,10 +385,10 @@ class VoxelizerComponent(DrawableComponent):
             region_colors.append((r, g, b))
 
         # Строим меш для регионов (разные цвета)
-        self._build_debug_region_voxels(grid, cube_size, _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE, region_colors)
+        self._build_debug_region_voxels(grid, cube_size, CUBE_VERTICES, CUBE_TRIANGLES, CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE, region_colors)
 
         # Строим меш для sparse boundary (воксели с < 8 соседями в регионе)
-        self._build_debug_sparse_boundary(grid, cube_size, _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE)
+        self._build_debug_sparse_boundary(grid, cube_size, CUBE_VERTICES, CUBE_TRIANGLES, CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE)
 
         # Строим контуры после упрощения (outer + holes)
         self._build_debug_simplified_contours(grid, region_colors)

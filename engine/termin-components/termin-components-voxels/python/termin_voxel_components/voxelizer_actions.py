@@ -108,10 +108,14 @@ class VoxelizerActionService:
         if rm is None:
             log.error("VoxelizerComponent: resource manager is not configured.")
             return False
-        grid = rm.get_voxel_grid(name)
+        resource = rm.get_voxel_grid(name)
+        if resource is None:
+            log.error(f"VoxelizerComponent: voxel grid '{name}' is not registered. Import the .voxels file first.")
+            return False
 
+        grid = resource.grid
         if grid is None:
-            log.error(f"VoxelizerComponent: voxel grid '{name}' not found. Run Voxelize first.")
+            log.error(f"VoxelizerComponent: failed to load voxel grid '{name}'")
             return False
 
         if not grid.surface_normals:

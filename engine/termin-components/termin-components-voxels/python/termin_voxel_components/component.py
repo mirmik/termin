@@ -20,7 +20,6 @@ class VoxelGridComponent(PythonComponent):
     Используется для:
     - Хранения промежуточных данных вокселизации
     - Визуализации вокселей в редакторе
-    - Сериализации/десериализации воксельных данных
     """
 
     def __init__(
@@ -41,6 +40,8 @@ class VoxelGridComponent(PythonComponent):
     @grid.setter
     def grid(self, value: VoxelGrid) -> None:
         self._grid = value
+        if self._visualizer is not None:
+            self._visualizer.set_grid(value)
         self._visualization_dirty = True
 
     def mark_dirty(self) -> None:

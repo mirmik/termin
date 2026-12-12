@@ -17,72 +17,14 @@ from termin.render import DrawableComponent
 from termin.materials import TcMaterial as Material
 from termin.render.drawable import RenderItem, RenderItemCollectContext
 from termin.voxels._voxels_native import TcVoxelGrid
-from termin.voxels.voxel_mesh import create_voxel_mesh
+from termin.voxels.voxel_mesh import (
+    CUBE_NORMALS, CUBE_SCALE, CUBE_TRIANGLES, CUBE_VERTICES, TRIS_PER_CUBE, VERTS_PER_CUBE,
+    create_voxel_mesh,
+)
 from termin.mesh import TcMesh
 from termin.inspect import InspectField
 from termin.base import log
 
-# Вершины единичного куба (центрирован в origin)
-_CUBE_VERTICES = np.array([
-    # Front face
-    [-0.5, -0.5,  0.5],
-    [ 0.5, -0.5,  0.5],
-    [ 0.5,  0.5,  0.5],
-    [-0.5,  0.5,  0.5],
-    # Back face
-    [-0.5, -0.5, -0.5],
-    [-0.5,  0.5, -0.5],
-    [ 0.5,  0.5, -0.5],
-    [ 0.5, -0.5, -0.5],
-    # Top face
-    [-0.5,  0.5, -0.5],
-    [-0.5,  0.5,  0.5],
-    [ 0.5,  0.5,  0.5],
-    [ 0.5,  0.5, -0.5],
-    # Bottom face
-    [-0.5, -0.5, -0.5],
-    [ 0.5, -0.5, -0.5],
-    [ 0.5, -0.5,  0.5],
-    [-0.5, -0.5,  0.5],
-    # Right face
-    [ 0.5, -0.5, -0.5],
-    [ 0.5,  0.5, -0.5],
-    [ 0.5,  0.5,  0.5],
-    [ 0.5, -0.5,  0.5],
-    # Left face
-    [-0.5, -0.5, -0.5],
-    [-0.5, -0.5,  0.5],
-    [-0.5,  0.5,  0.5],
-    [-0.5,  0.5, -0.5],
-], dtype=np.float32)
-
-_CUBE_TRIANGLES = np.array([
-    [0, 1, 2], [0, 2, 3],       # front
-    [4, 5, 6], [4, 6, 7],       # back
-    [8, 9, 10], [8, 10, 11],    # top
-    [12, 13, 14], [12, 14, 15], # bottom
-    [16, 17, 18], [16, 18, 19], # right
-    [20, 21, 22], [20, 22, 23], # left
-], dtype=np.int32)
-
-_CUBE_NORMALS = np.array([
-    # Front
-    [0, 0, 1], [0, 0, 1], [0, 0, 1], [0, 0, 1],
-    # Back
-    [0, 0, -1], [0, 0, -1], [0, 0, -1], [0, 0, -1],
-    # Top
-    [0, 1, 0], [0, 1, 0], [0, 1, 0], [0, 1, 0],
-    # Bottom
-    [0, -1, 0], [0, -1, 0], [0, -1, 0], [0, -1, 0],
-    # Right
-    [1, 0, 0], [1, 0, 0], [1, 0, 0], [1, 0, 0],
-    # Left
-    [-1, 0, 0], [-1, 0, 0], [-1, 0, 0], [-1, 0, 0],
-], dtype=np.float32)
-
-VERTS_PER_CUBE = 24
-TRIS_PER_CUBE = 12
-CUBE_SCALE = 0.85  # Размер кубика относительно ячейки
 MAX_VOXELS = 100_000
 
 
@@ -383,8 +325,8 @@ class VoxelDisplayComponent(DrawableComponent):
             # Смещаем и масштабируем вершины куба
             v_start = idx * VERTS_PER_CUBE
             v_end = v_start + VERTS_PER_CUBE
-            vertices[v_start:v_end] = _CUBE_VERTICES * (cell_size * CUBE_SCALE) + center
-            normals[v_start:v_end] = _CUBE_NORMALS
+            vertices[v_start:v_end] = CUBE_VERTICES * (cell_size * CUBE_SCALE) + center
+            normals[v_start:v_end] = CUBE_NORMALS
             uvs[v_start:v_end, 0] = float(vtype)  # UV.x = тип вокселя
 
             # Если есть нормали для этого вокселя — кодируем первую в цвет
@@ -398,7 +340,7 @@ class VoxelDisplayComponent(DrawableComponent):
             # Смещаем индексы треугольников
             t_start = idx * TRIS_PER_CUBE
             t_end = t_start + TRIS_PER_CUBE
-            triangles[t_start:t_end] = _CUBE_TRIANGLES + v_start
+            triangles[t_start:t_end] = CUBE_TRIANGLES + v_start
 
             idx += 1
 

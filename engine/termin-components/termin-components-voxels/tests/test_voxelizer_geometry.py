@@ -99,3 +99,75 @@ def test_native_surface_has_normals_on_both_meshes(assembly, tmp_path):
     xs = {x for x, _, _ in grid.surface_normals}
     assert min(xs) < 0 and max(xs) >= 20
     assert {v for _, _, _, v in grid.iter_non_empty()} == {2}
+
+
+def test_voxel_navmesh_action_reads_resource_payload(assembly, tmp_path):
+    from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.navmesh.persistence import NavMeshPersistence
+    from termin_assets import set_resource_manager_factory
+
+    _, root, _ = assembly
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    try:
+        action = VoxelizerComponent(
+            grid_name="deck", cell_size=0.25, output_path=str(tmp_path / "deck"),
+            navmesh_output_path=str(tmp_path / "walk"),
+            voxelize_mode=VoxelizeMode.WITH_NORMALS,
+            voxelize_source=VoxelizeSource.ALL_DESCENDANTS,
+        )
+        root.add_component(action)
+        assert action.voxelize()
+        manager.register_voxel_grid("deck", VoxelPersistence.load(tmp_path / "deck.voxels"))
+        assert action.build_navmesh()
+        assert NavMeshPersistence.load(tmp_path / "walk.navmesh").polygon_count() > 0
+    finally:
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
+
+
+def test_polygon_builder_from_subtree_registers_and_saves(assembly, tmp_path):
+    from termin.artifacts import ArtifactStore, current_artifact_store, set_artifact_store
+    from termin.navmesh.builder_component import NavMeshBuilderComponent
+    from termin.navmesh.registry import NavMeshRegistry
+
+    scene, root, _ = assembly
+    store = ArtifactStore(tmp_path)
+    previous = current_artifact_store()
+    set_artifact_store(store)
+    try:
+        builder = NavMeshBuilderComponent(
+            cell_size=0.125, voxelize_source=VoxelizeSource.ALL_DESCENDANTS,
+        )
+        root.add_component(builder)
+        assert builder.build()
+        entry = NavMeshRegistry.for_scene(scene).get_for_source(builder.agent_type_name, root.uuid)
+        assert entry is not None
+        assert entry[0].polygon_count() > 0
+        assert store.read_scene_artifact(
+            scene_name=scene.name, entity_uuid=root.uuid,
+            component_type="NavMeshBuilderComponent",
+            artifact_name=f"navmesh_{builder.agent_type_name}",
+        )
+    finally:
+        NavMeshRegistry.clear_instance(scene.uuid)
+        set_artifact_store(previous)
+
+
+def test_temporary_voxel_display_follows_replaced_grid(assembly):
+    from termin.voxels import VoxelGrid, VoxelGridComponent
+
+    _, root, _ = assembly
+    component = VoxelGridComponent()
+    root.add_component(component)
+    component.on_scene_active()
+    try:
+        component.grid.set(0, 0, 0, 1)
+        component.update(0)
+        assert root.get_component(MeshComponent).mesh.triangle_count == 12
+        component.grid = VoxelGrid()
+        component.update(0)
+        assert root.get_component(MeshComponent) is None
+        assert root.get_component(MeshRenderer) is None
+    finally:
+        component.on_scene_inactive()

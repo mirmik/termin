@@ -17,7 +17,10 @@ from termin.geombase import SrgbColor
 from termin.render import DrawableComponent, RenderLifecycleComponent
 from termin.materials import TcMaterial as Material
 from termin.mesh import TcMesh
-from termin.voxels.voxel_mesh import create_voxel_mesh
+from termin.voxels.voxel_mesh import (
+    CUBE_NORMALS, CUBE_SCALE, CUBE_TRIANGLES, CUBE_VERTICES, TRIS_PER_CUBE, VERTS_PER_CUBE,
+    create_voxel_mesh,
+)
 from termin.voxels import VoxelizeSource
 from termin.render.drawable import RenderItem, RenderItemCollectContext
 from termin.inspect import InspectField
@@ -573,10 +576,6 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
 
     def _rebuild_debug_meshes(self) -> None:
         """Rebuild debug meshes for regions."""
-        from termin.voxels.display_component import (
-            _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS,
-            VERTS_PER_CUBE, TRIS_PER_CUBE, CUBE_SCALE,
-        )
         import random
         import colorsys
 
@@ -607,13 +606,13 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
             region_colors.append((r, g, b))
 
         # Build region voxels mesh
-        self._build_debug_region_voxels(grid, cube_size, _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE, region_colors)
+        self._build_debug_region_voxels(grid, cube_size, CUBE_VERTICES, CUBE_TRIANGLES, CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE, region_colors)
 
         # Build simplified contours
         self._build_debug_simplified_contours(grid, region_colors)
 
         # Build distance field mesh
-        self._build_debug_distance_field(grid, cube_size, _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE)
+        self._build_debug_distance_field(grid, cube_size, CUBE_VERTICES, CUBE_TRIANGLES, CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE)
 
         # Build watershed regions mesh
         if self._debug_watershed_regions:
@@ -625,7 +624,7 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
                 v = random.random() * 0.2 + 0.8
                 r, g, b = colorsys.hsv_to_rgb(h, s, v)
                 watershed_colors.append((r, g, b))
-            self._build_debug_watershed_voxels(grid, cube_size, _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE, watershed_colors)
+            self._build_debug_watershed_voxels(grid, cube_size, CUBE_VERTICES, CUBE_TRIANGLES, CUBE_NORMALS, VERTS_PER_CUBE, TRIS_PER_CUBE, watershed_colors)
         else:
             log.warning("NavMeshBuilderComponent: no watershed regions (enable Watershed Split and rebuild)")
 
@@ -871,10 +870,6 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
 
     def _rebuild_distance_field_from_cache(self) -> None:
         """Rebuild distance field mesh from cached data (peaks, distance fields)."""
-        from termin.voxels.display_component import (
-            _CUBE_VERTICES, _CUBE_TRIANGLES, _CUBE_NORMALS,
-            VERTS_PER_CUBE, TRIS_PER_CUBE, CUBE_SCALE,
-        )
 
         self._debug_distance_field_mesh = None
         self._debug_distance_field_gpu = None
@@ -911,9 +906,9 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
 
         verts_per_cube = VERTS_PER_CUBE
         tris_per_cube = TRIS_PER_CUBE
-        cube_vertices = _CUBE_VERTICES
-        cube_triangles = _CUBE_TRIANGLES
-        cube_normals = _CUBE_NORMALS
+        cube_vertices = CUBE_VERTICES
+        cube_triangles = CUBE_TRIANGLES
+        cube_normals = CUBE_NORMALS
 
         vertices = np.zeros((total_voxels * verts_per_cube, 3), dtype=np.float32)
         triangles = np.zeros((total_voxels * tris_per_cube, 3), dtype=np.int32)
