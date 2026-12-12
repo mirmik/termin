@@ -145,9 +145,9 @@ def _remove_target(target: Path, *, root: Path, system_sdk: Path) -> bool:
 
 
 def _arguments(argv: list[str] | None) -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--dry-run", action="store_true", help="show targets without deleting them")
-    parser.add_argument("--include-sdk", action="store_true", help="also remove configured SDK prefixes")
+    parser.add_argument("--include-sdk", action="store_true", help="also remove the repository SDKs and /opt/termin or the Windows per-user SDK")
     parser.add_argument("--root", type=Path, help=argparse.SUPPRESS)
     return parser.parse_args(argv)
 
