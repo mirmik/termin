@@ -243,6 +243,15 @@ def test_skeleton_instance_survives_registry_pool_growth() -> None:
     np.testing.assert_allclose(np.asarray(instance.get_bone_world_matrix(0))[:3, 3], (2.0, 0.0, 0.0))
 
 
+def test_skeleton_matrix_reads_resolve_pending_local_edits() -> None:
+    instance, _ = _skeleton_instance()
+    instance.set_bone_transform(0, translation=Vec3(9.0, 0.0, 0.0))
+    assert instance.get_bone_matrices()[0, 0, 3] == pytest.approx(9.0)
+    instance.set_bone_transform(0, translation=Vec3(5.0, 0.0, 0.0))
+    assert instance.get_bone_world_matrix(0)[0, 3] == pytest.approx(5.0)
+    assert instance.get_bone_matrices()[0, 0, 3] == pytest.approx(5.0)
+
+
 def test_skeleton_instance_refreshes_same_count_replacement_from_bind_pose() -> None:
     instance, skeleton = _skeleton_instance()
     instance.set_bone_transform(0, translation=Vec3(9.0, 0.0, 0.0))

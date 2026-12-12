@@ -318,7 +318,7 @@ namespace {
                  })
             .def("get_bone_matrices",
                  [](termin::SkeletonInstance& si) {
-                     if (!si.update())
+                     if (!si.synchronize_matrices())
                          throw std::runtime_error(
                              "cannot read matrices from a SkeletonInstance whose resource handle is stale");
                      int n = si.bone_count();
@@ -346,7 +346,7 @@ namespace {
             .def(
                 "get_bone_world_matrix",
                 [](termin::SkeletonInstance& si, int bone_index) {
-                    if (!si.synchronize())
+                    if (!si.synchronize_matrices())
                         throw std::runtime_error(
                             "cannot read matrices from a SkeletonInstance whose resource handle is stale");
                     termin::Mat44 m = si.get_bone_world_matrix(bone_index);

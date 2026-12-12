@@ -30,6 +30,7 @@ namespace termin {
     void SkeletonInstance::clear_runtime_state() {
         _observed_skeleton_version = 0;
         _has_observed_skeleton_version = false;
+        _local_pose_dirty = false;
         _local_poses.clear();
         _bone_world_matrices.clear();
         _bone_matrices.clear();
@@ -195,6 +196,8 @@ namespace termin {
         }
 
         _local_poses[static_cast<size_t>(bone_index)] = candidate;
+        if (translation || rotation || scale)
+            _local_pose_dirty = true;
         return true;
     }
 
@@ -281,7 +284,12 @@ namespace termin {
         for (size_t i = 0; i < count; ++i) {
             _bone_matrices[i] = _bone_world_matrices[i] * Mat44::from_tc_mat44(skeleton.bones[i].inverse_bind_matrix);
         }
+        _local_pose_dirty = false;
         return true;
+    }
+
+    bool SkeletonInstance::synchronize_matrices() {
+        return _local_pose_dirty ? update() : synchronize();
     }
 
     bool SkeletonInstance::update() {
@@ -322,6 +330,7 @@ namespace termin {
             _bone_matrices[i] =
                 root_inverse * _bone_world_matrices[i] * Mat44::from_tc_mat44(skeleton->bones[i].inverse_bind_matrix);
         }
+        _local_pose_dirty = false;
         return true;
     }
 
@@ -330,7 +339,7 @@ namespace termin {
             tc::Log::error("[SkeletonInstance::get_bone_matrices_float] output is null");
             return false;
         }
-        if (!synchronize())
+        if (!synchronize_matrices())
             return false;
         for (size_t i = 0; i < _bone_matrices.size(); ++i) {
             for (int j = 0; j < 16; ++j)
@@ -346,7 +355,7 @@ namespace termin {
     }
 
     const Mat44& SkeletonInstance::get_bone_world_matrix(int bone_index) {
-        if (!synchronize())
+        if (!synchronize_matrices())
             return identity_matrix();
         if (bone_index >= 0 && bone_index < static_cast<int>(_bone_world_matrices.size()))
             return _bone_world_matrices[static_cast<size_t>(bone_index)];
@@ -355,7 +364,7 @@ namespace termin {
     }
 
     const Mat44& SkeletonInstance::get_bone_matrix(int bone_index) {
-        if (!synchronize())
+        if (!synchronize_matrices())
             return identity_matrix();
         if (bone_index >= 0 && bone_index < static_cast<int>(_bone_matrices.size()))
             return _bone_matrices[static_cast<size_t>(bone_index)];
