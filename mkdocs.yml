@@ -130,6 +130,11 @@ nav:
       - Что измеряет физическая панель: models/telemetry.md
       - Какая точка коснулась пола: models/patches.md
       - Мир MuJoCo: models/mujoco.md
+  - Расчёты на Python:
+      - Библиотеки и границы применимости: models/python.md
+      - Закреплённый конец стержня: models/finite-elements.md
+      - Ротор и электрическая цепь: models/rotor.md
+      - Куда уходит точка пересечения: models/plane.md
   - Анимация:
       - Клип, дорожка и время: animation/clip.md
       - Файл анимации .tanim: animation/file.md

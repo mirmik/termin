@@ -1,36 +1,34 @@
-# termin-physics-fem
+# Компоненты расчётного мира в Python
 
-`termin-physics-fem` retains the experimental Python FEM/reference package.
-Runtime scene components with the same serialized type names now live in the
-native `termin_components_physics_fem` module and are registered by the core
-bootstrap.
+Через `termin.physics_fem` можно обратиться к состоянию физического
+мира, в котором уже движутся тела загруженной сцены. Методы и поля
+основных классов предоставляет модуль `_components_physics_fem_native`.
+Код компонентов находится в
+[`termin-components-physics-fem`](../../../engine/termin-components/termin-components-physics-fem/src/components.cpp).
 
-The native components use the C++ `termin-qopt` contribution/dynamics stack;
-they do not import NumPy or register a project Python module. The Python code
-remains an algorithmic reference while the wider FEM element catalog is being
-ported. Both stacks remain deliberately separate from the gameplay-oriented
-`termin-physics` engine.
+| Имя в пакете | Назначение |
+| --- | --- |
+| `FEMPhysicsWorldComponent` | [Область мира и выбор реализации](../../../docs/models/world.md) |
+| `FEMRigidBodyComponent` | Масса, инерция и исходное состояние отдельного тела |
+| `FEMArticulationComponent` | Связь между механизмом и миром |
+| `FEMArticulationMotorComponent` | [Команда и обратная связь](../../../docs/models/motor.md) |
+| `FEMPhysicsTelemetry` | [Снимок показателей](../../../docs/models/telemetry.md) |
 
-## Public API
+Тела передают в расчёт жёсткие позы. Масштаб, в том числе у предка,
+мешает сборке. У отдельного шарнира с неподвижной опорой в файле сцены
+тип `FEMFixedJointComponent`, между двумя телами — `FEMRevoluteJointComponent`.
+Ни один из этих двух классов под таким именем из пакета Python не
+экспортируется.
 
-Serialized scene component names:
+## Исследовательские модели
 
-Canonical component classes:
+В том же [пространстве имён](../python/termin/physics_fem/__init__.py)
+остались прежние реализации Python с приставкой `Reference`.
+Это `ReferenceFEMPhysicsWorldComponent`, `ReferenceFEMRigidBodyComponent`,
+`ReferenceFEMFixedJointComponent` и `ReferenceFEMRevoluteJointComponent`.
+Они используют [модели на NumPy](../../../docs/models/python.md)
+и предназначены для сопоставления алгоритмов. В штатной сцене типами
+компонентов владеет нативный модуль.
 
-- `FEMPhysicsWorldComponent`
-- `FEMRigidBodyComponent`
-- `FEMFixedJointComponent`
-- `FEMRevoluteJointComponent`
-
-The Python package `termin.physics_fem` is reference-only for this scene API.
-
-## Transform contract
-
-FEM rigid bodies accept only scene transforms classified as `Rigid`. Their
-mass and inertia are component-owned, so scaled or affine scene ancestry is
-rejected rather than projected into a pose. Solver-to-scene synchronization
-updates world position and logical orientation separately.
-
-Joint anchors use exact world positions. `FEMRevoluteJointComponent` also
-requires a non-zero body-A-local hinge axis; the native joint constrains anchor
-translation and the two rotations perpendicular to that axis.
+[Проверка соответствия имён](../tests/test_physics_fem_api.py) ·
+[Двойной маятник](../../../docs/models/pendulum.md)

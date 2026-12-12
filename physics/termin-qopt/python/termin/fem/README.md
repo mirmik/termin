@@ -1,7 +1,10 @@
 # `termin.fem`
 
-Python FEM, multibody dynamics, and electromechanics code used by `termin-qopt`
-and the FEM runtime components in `termin-physics`.
+Python reference models for [structural mechanics](../../../../../docs/models/finite-elements.md),
+multibody dynamics and [electromechanics](../../../../../docs/models/rotor.md).
+The [scene components](../../../../../docs/models/world.md) use the native
+physics backend. Python bindings for these components live in
+[`termin.physics_fem`](../../../../termin-physics-fem/docs/index.md).
 
 ## Core
 
