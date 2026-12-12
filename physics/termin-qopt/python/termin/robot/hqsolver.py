@@ -1,7 +1,11 @@
+import logging
+
 import numpy as np
 from typing import List, Optional, Tuple
 from termin.linalg.solve import solve_qp_active_set
 from termin.linalg.subspaces import nullspace_basis_qr
+
+_logger = logging.getLogger(__name__)
 
 
 # ========= ТИПЫ ЗАДАЧ ================================================
@@ -138,30 +142,36 @@ class HQPSolver:
         return H_z, g_z, A_eq_z, b_eq_z, C_z, d_z
 
     def solve(self, x0: Optional[np.ndarray] = None) -> np.ndarray:
-        """При QPIterationLimitError прерывает всю иерархию и передаёт исключение вызывающему коду."""
+        """Сохраняет неравенства старших уровней и допускает уход с границы внутрь.
+
+        Прерывает решение при QPIterationLimitError или нарушении жёстких ограничений.
+        """
         n = self.n_vars
         x = np.zeros(n) if x0 is None else x0.copy()
         N = np.eye(n)  # Базис допустимых направлений после предыдущих уровней (изначально всё пространство)
+        C = np.empty((0, n))
+        d = np.empty(0)
+        tol = 1e-7
 
         for level in self.levels:
-            H, g, A_eq, b_eq, C, d, J_stack = level.build_qp(n)
+            H, g, A_eq, b_eq, C_level, d_level, J_stack = level.build_qp(n)
+            # Храним исходные строки. И начало координат x, и базис N меняются на каждом уровне.
+            if C_level.shape[0]:
+                C = np.vstack((C, C_level))
+                d = np.concatenate((d, d_level))
 
+            if N.shape[1]:
+                qp = self._transform_qp_to_nullspace(H, g, A_eq, b_eq, C, d, x, N)
+                z, *_ = solve_qp_active_set(*qp, tol=tol)
+                x = x + N @ z
+
+            # При несовместимых строках lstsq может вернуть компромисс с ненулевой невязкой.
+            if not (np.all(C @ x - d <= tol) and np.all(np.abs(A_eq @ x - b_eq) <= tol)):
+                message = f"HQP hard constraints violated at priority {level.priority}"
+                _logger.error(message)
+                raise RuntimeError(message)
             if N.shape[1] == 0:
-                break  # Нет свободных степеней: последующие уровни ничего не добавят
-
-            # Проецируем текущий QP в координаты z, живущие в столбцовом пространстве N.
-            H_z, g_z, A_eq_z, b_eq_z, C_z, d_z = self._transform_qp_to_nullspace(
-                H, g, A_eq, b_eq, C, d, x, N
-            )
-
-            # Решаем QP текущего уровня в координатах z.
-            z, lam_eq, lam_ineq, active_set, iters = solve_qp_active_set(
-                H_z, g_z, A_eq_z, b_eq_z, C_z, d_z,
-                x0=None, active0=None
-            )
-
-            # Возвращаемся в исходное пространство: x ← x + N z.
-            x = x + N @ z
+                continue
 
             grad = H @ x + g  # Градиент уровня нужен, чтобы закрепить найденное решение при переходе выше.
 
@@ -179,7 +189,7 @@ class HQPSolver:
             else:
                 J_prior = np.zeros((0, n))
 
-            if J_prior.size > 0 and N.shape[1] > 0:
+            if J_prior.size > 0:
                 A_red = J_prior @ N
                 # Столбцы nullspace_basis_qr(A_red) образуют базис ker(A_red) = V⊥,
                 # где V = rowspace(A_red) — ограничения текущего уровня внутри подпространства N.

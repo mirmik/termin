@@ -24,6 +24,64 @@ def test_hqp_propagates_unfinished_level():
     with pytest.raises(QPIterationLimitError):
         solver.solve()
 
+
+@pytest.mark.parametrize("with_task", [False, True])
+def test_hqp_inherits_upper_bound(with_task):
+    n = 2 if with_task else 1
+    solver = HQPSolver(n)
+    high = Level(0)
+    high.add_inequality(InequalityConstraint(np.eye(n)[:1], np.ones(1)))
+    if with_task:
+        high.add_task(QuadraticTask(np.array([[0., 1.]]), np.zeros(1)))
+    low = Level(1)
+    low.add_task(QuadraticTask(np.eye(n), np.full(n, 3.)))
+    solver.add_level(high)
+    solver.add_level(low)
+    np.testing.assert_allclose(solver.solve(), [1., 0.] if with_task else [1.], atol=1e-7)
+
+
+def test_hqp_can_leave_an_active_bound_towards_the_interior():
+    solver = HQPSolver(1)
+    high = Level(0)
+    high.add_inequality(InequalityConstraint(np.eye(1), np.ones(1)))
+    low = Level(1)
+    low.add_task(QuadraticTask(np.eye(1), np.array([0.25])))
+    solver.add_level(high)
+    solver.add_level(low)
+    np.testing.assert_allclose(solver.solve(x0=np.array([3.])), [0.25])
+
+
+def test_hqp_reprojects_all_bounds_at_each_new_origin():
+    solver = HQPSolver(2)
+    high = Level(0)
+    high.add_inequality(InequalityConstraint(np.array([[1., 1.]]), np.array([4.])))
+    middle = Level(1)
+    middle.add_task(QuadraticTask(np.array([[0., 1.]]), np.array([2.])))
+    middle.add_inequality(InequalityConstraint(np.array([[-1., 0.]]), np.array([-1.])))
+    low = Level(2)
+    target = QuadraticTask(np.array([[1., 0.]]), np.array([5.]))
+    low.add_task(target)
+    for level in (high, middle, low):
+        solver.add_level(level)
+    np.testing.assert_allclose(solver.solve(), [2., 2.])
+    target.v[:] = 0.
+    np.testing.assert_allclose(solver.solve(), [1., 2.])
+
+
+@pytest.mark.parametrize("fixed", [False, True])
+def test_hqp_rejects_lower_equality_incompatible_with_inherited_bound(fixed):
+    solver = HQPSolver(1)
+    high = Level(0)
+    high.add_inequality(InequalityConstraint(np.eye(1), np.ones(1)))
+    if fixed:
+        high.add_task(QuadraticTask(np.eye(1), np.ones(1)))
+    low = Level(1)
+    low.add_equality(EqualityConstraint(np.eye(1), np.array([3.])))
+    solver.add_level(high)
+    solver.add_level(low)
+    with pytest.raises(RuntimeError, match="priority 1"):
+        solver.solve()
+
 # -------------------------------------------------------------
 # ТЕСТ 1: ПРОСТАЯ QP (ОДИН УРОВЕНЬ)
 # -------------------------------------------------------------
