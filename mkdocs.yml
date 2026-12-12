@@ -286,6 +286,9 @@ nav:
   - Разработка:
       - Указатель команд Task: building/tasks.md
       - Система сборки: build-system.md
+      - Номер сборки и контрольные суммы: building/artifacts.md
+      - Сто тридцать два разных байта: building/bytes.md
+      - Откуда в физике взялся Vulkan: building/chain.md
       - Выбор и установка SDK: building/installation.md
       - Откуда Python взял этот файл: building/overlay.md
       - Smoke-проверки: smoke-checks.md
