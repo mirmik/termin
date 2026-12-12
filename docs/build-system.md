@@ -174,14 +174,10 @@ HTTP 429 и подтверждённый частичный upload повтор�
 с подробным выводом, чтобы серверная причина необратимого отказа не терялась за
 общим HTTP status.
 
-Внешний Core SDK и `--core-sdk` для обычной монорепозиторной сборки не
-требуются.
-
-Android и Web строятся тем же root orchestration через `task build:android` и
-`task build:web`. Опции installed Core SDK остаются внутренней возможностью
-platform-рецептов для проверки или будущей композиции артефактов, но не
-являются входом штатного CI. `native_build_id` и platform manifest продолжают
-фиксировать ABI, target system, architecture, Android API и toolchain.
+Задачи `task build:android` и `task build:web` собирают Core из того же
+дерева исходников и тем же целевым компилятором, что и остальные библиотеки
+движка. Нативный компилятор шейдеров для Web работает на машине сборки.
+Его создаёт отдельная конфигурация CMake.
 
 Сборка через `task build --` проходит в четыре стадии:
 
@@ -862,17 +858,21 @@ Standalone Android/Quest APK wrappers используют ту же после�
 принимают явные `--android-home`, `--ndk-root`, `--java-home`, `--gradle` и
 другие overrides. Запуск через `GRADLE_BIN=...` для обычной работы не требуется.
 
-Cross-сборка самого SDK требует установленный Android Core того же ABI/API:
+Сборка библиотек движка для Android с указанием версии API и архитектуры
+выглядит так.
 
 ```bash
 task build:android -- \
   --ndk /absolute/path/to/android-ndk \
-  --core-sdk /absolute/path/to/core-sdk/android/arm64-v8a
+  --abi arm64-v8a --platform android-26
 ```
 
-Скрипт не имеет source fallback. При установке проверенный Core tree копируется
-в результирующий Android SDK, после чего поверх него устанавливается
-domain-слой.
+По умолчанию результат попадает в `sdk/android/arm64-v8a`. Аргумент
+`--prefix` задаёт путь к каталогу одной архитектуры. При установке имя последнего
+каталога должно совпадать с ABI. Иначе описание возможностей и сами
+библиотеки попали бы в разные места. Параметры
+`--core-sdk` и `--core-build-id` в старых командах нужно убрать.
+Скрипт обнаруживает их до запуска CMake и завершает работу с диагностикой.
 
 Канонический `inspect_profile_capabilities()` возвращает тот же stable-code
 report для CLI и editor consumers. `capability.*.missing` означает отсутствие

@@ -196,10 +196,24 @@ def _load_manifest_capabilities(
         )
 
     platforms = _mapping_field(data, "platforms", manifest_path)
-    desktop_data = _optional_mapping(platforms, "desktop")
     android_data = _optional_mapping(platforms, "android")
     quest_data = _optional_mapping(platforms, "quest_openxr")
     tools_data = _optional_mapping(data, "tools")
+
+    # A standalone Android installation can be the first part of the SDK
+    # installed. It declares no desktop host or tools.
+    if "desktop" not in platforms and "android" in platforms:
+        desktop = DesktopSDKCapabilities()
+    else:
+        desktop_data = _mapping_field(platforms, "desktop", manifest_path)
+        desktop = DesktopSDKCapabilities(
+            os=_required_desktop_target_field(desktop_data, "os", manifest_path),
+            arch=_required_desktop_target_field(desktop_data, "arch", manifest_path),
+            player=_bool_field(desktop_data, "player", tools_data.get("termin_player") is not None),
+            native_libraries=_bool_field(desktop_data, "native_libraries", False),
+            python_runtime=_bool_field(desktop_data, "python_runtime", False),
+            builtin_shaders=_bool_field(desktop_data, "builtin_shaders", False),
+        )
 
     android_abis = _string_tuple(android_data.get("abis"))
     quest_abis = _string_tuple(quest_data.get("abis"))
@@ -217,14 +231,7 @@ def _load_manifest_capabilities(
             termin_shaderc=_relative_tool_path(sdk_root, tools_data.get("termin_shaderc")),
             termin_player=_relative_tool_path(sdk_root, tools_data.get("termin_player")),
         ),
-        desktop=DesktopSDKCapabilities(
-            os=_required_desktop_target_field(desktop_data, "os", manifest_path),
-            arch=_required_desktop_target_field(desktop_data, "arch", manifest_path),
-            player=_bool_field(desktop_data, "player", tools_data.get("termin_player") is not None),
-            native_libraries=_bool_field(desktop_data, "native_libraries", False),
-            python_runtime=_bool_field(desktop_data, "python_runtime", False),
-            builtin_shaders=_bool_field(desktop_data, "builtin_shaders", False),
-        ),
+        desktop=desktop,
         android=AndroidSDKCapabilities(
             sdk_root=android_sdk_root,
             abis=android_abis,

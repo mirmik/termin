@@ -28,7 +28,7 @@ def _ndk(root: Path, name: str) -> Path:
 def _fake_cmake(root: Path) -> Path:
     executable = root / "bin/cmake"
     executable.parent.mkdir(parents=True, exist_ok=True)
-    executable.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    executable.write_text("#!/bin/sh\nprintf '%s\\n' \"$@\"\n", encoding="utf-8")
     executable.chmod(0o755)
     return executable.parent
 
@@ -41,18 +41,6 @@ def _run_script(
     environment_variable: str = "ANDROID_NDK_HOME",
     explicit_ndk: Path | None = None,
 ) -> subprocess.CompletedProcess[str]:
-    core_sdk = tmp_path / "core-sdk"
-    core_sdk.mkdir(exist_ok=True)
-    (core_sdk / "termin-core-platform.json").write_text(
-        json.dumps(
-            {
-                "native_build_id": "test-core",
-                "target": {"toolchain_version": "test-toolchain"},
-                "artifacts": [],
-            }
-        ),
-        encoding="utf-8",
-    )
     config_home = tmp_path / "config"
     settings = config_home / "termin/settings.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
@@ -63,6 +51,8 @@ def _run_script(
     env = os.environ.copy()
     env.pop("ANDROID_NDK_HOME", None)
     env.pop("ANDROID_NDK_ROOT", None)
+    env.pop("TERMIN_CORE_SDK", None)
+    env.pop("TERMIN_CORE_BUILD_ID", None)
     env["XDG_CONFIG_HOME"] = str(config_home)
     env["PATH"] = f"{_fake_cmake(tmp_path)}{os.pathsep}{env['PATH']}"
     if environment_ndk is not None:
@@ -74,8 +64,6 @@ def _run_script(
         str(tmp_path / "build"),
         "--prefix",
         str(tmp_path / "sdk"),
-        "--core-sdk",
-        str(core_sdk),
     ]
     if explicit_ndk is not None:
         command.extend(("--ndk", str(explicit_ndk)))
@@ -89,6 +77,18 @@ def test_android_sdk_build_uses_ndk_from_termin_user_settings(tmp_path: Path) ->
 
     assert result.returncode == 0, result.stderr
     assert f"NDK:              {configured}" in result.stdout
+    assert "-DTERMIN_PLATFORM_ANDROID=ON" in result.stdout
+    assert "-DTERMIN_CORE_" not in result.stdout
+    assert "-DCMAKE_PREFIX_PATH=" not in result.stdout
+
+
+@pytest.mark.parametrize("option", ["--core-sdk", "--core-build-id=old"])
+def test_android_sdk_rejects_external_core_before_configure(option: str) -> None:
+    result = subprocess.run(
+        [str(BUILD_SCRIPT), option], text=True, capture_output=True, check=False,
+    )
+    assert result.returncode != 0
+    assert "builds Core from this checkout" in result.stderr
 
 
 def test_android_sdk_build_ndk_precedence_is_argument_environment_settings(
@@ -122,3 +122,19 @@ def test_android_sdk_build_ndk_precedence_is_argument_environment_settings(
     assert f"NDK:              {environment}" in from_legacy_environment.stdout
     assert from_argument.returncode == 0, from_argument.stderr
     assert f"NDK:              {explicit}" in from_argument.stdout
+
+
+def test_android_install_rejects_prefix_for_another_abi(tmp_path: Path) -> None:
+    prefix = tmp_path / "android" / "x86_64"
+    result = subprocess.run(
+        [
+            str(BUILD_SCRIPT), "--ndk", str(_ndk(tmp_path, "ndk")),
+            "--build-dir", str(tmp_path / "build"), "--abi", "arm64-v8a",
+            "--prefix", str(prefix),
+        ],
+        env={**os.environ, "PATH": f"{_fake_cmake(tmp_path)}{os.pathsep}{os.environ['PATH']}"},
+        text=True, capture_output=True, check=False,
+    )
+    assert result.returncode != 0
+    assert "install prefix must end in /arm64-v8a" in result.stderr
+    assert not prefix.exists()

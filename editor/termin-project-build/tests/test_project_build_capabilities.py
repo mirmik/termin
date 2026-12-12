@@ -230,3 +230,36 @@ def test_sdk_capabilities_reject_unsupported_desktop_target(tmp_path: Path, monk
 
     with pytest.raises(SDKCapabilityError, match="unsupported value 'macos'"):
         load_sdk_capabilities(sdk_root=sdk_root)
+
+
+def test_sdk_capabilities_read_android_only_install(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.delenv("TERMIN_ANDROID_SDK_ROOT", raising=False)
+    sdk_root = tmp_path / "sdk"
+    data = {
+        "version": 1,
+        "sdk_version": "",
+        "tools": {},
+        "platforms": {
+            "android": {"abis": ["arm64-v8a"], "python_runtime": False, "vulkan": True},
+            "quest_openxr": {
+                "abis": ["arm64-v8a"], "openxr_headers": True,
+                "openxr_loader": True, "vulkan": True,
+            },
+        },
+    }
+    manifest = sdk_root / "termin-sdk-capabilities.json"
+    _write_json(manifest, data)
+
+    capabilities = load_sdk_capabilities(sdk_root=sdk_root)
+    assert capabilities.android.has_abi("arm64-v8a")
+    assert capabilities.quest_openxr.supports_openxr("arm64-v8a")
+    assert capabilities.desktop.os == ""
+    assert capabilities.desktop.arch == ""
+    assert not capabilities.desktop.player
+    assert capabilities.tools.termin_shaderc is None
+
+    # An explicitly declared desktop target still needs both fields.
+    data["platforms"]["desktop"] = {"os": "linux"}
+    _write_json(manifest, data)
+    with pytest.raises(SDKCapabilityError, match="desktop capability field 'arch'"):
+        load_sdk_capabilities(sdk_root=sdk_root)
