@@ -1028,6 +1028,8 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_migration_activates_components_after_soa_transfer);
     GUARD_C_RUN(test_activation_keeps_self_removing_component_alive_through_its_callback);
     GUARD_C_RUN(test_attached_lifecycle_capabilities_reindex_scene_scheduler);
+    GUARD_C_RUN(test_pending_start_scans_only_after_startability_changes);
+    GUARD_C_RUN(test_pending_start_snapshot_handles_registration_during_start);
     GUARD_C_RUN(test_runtime_time_scale_controls_simulation_progress);
     GUARD_C_RUN(test_scene_rejects_invalid_time_without_consuming_the_frame);
     GUARD_C_RUN(test_scene_defers_excess_fixed_steps_and_preserves_fractional_time);

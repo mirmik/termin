@@ -149,11 +149,178 @@ GUARD_C_TEST(test_entity_layer_rejects_values_outside_mask_range) {
     return 0;
 }
 
+typedef enum {
+    ON_ACTIVE,
+    ON_START,
+    ON_FIXED,
+    ON_UPDATE,
+    ON_LATE,
+    ON_INACTIVE,
+    PHASE_COUNT
+} callback_phase;
+
+typedef struct {
+    tc_component component;
+    int id;
+    int* order;
+    callback_phase trigger;
+    tc_scene_handle replacement;
+    tc_component* successors[2];
+    int references;
+    int references_after_free;
+} scene_pool_probe;
+
+static void probe_retain(tc_component* c) {
+    ((scene_pool_probe*)c)->references++;
+}
+static void probe_release(tc_component* c) {
+    ((scene_pool_probe*)c)->references--;
+}
+
+static void visit_scene_phase(tc_component* c, callback_phase phase) {
+    scene_pool_probe* probe = (scene_pool_probe*)c;
+    probe->order[phase] = probe->order[phase] * 10 + probe->id;
+    if (phase != probe->trigger)
+        return;
+
+    probe->trigger = PHASE_COUNT;
+    if (probe->successors[0]) {
+        tc_scene_free(c->lifecycle_scene);
+        probe->references_after_free = probe->references;
+        probe->replacement = tc_scene_new_named("replacement");
+        tc_scene_register_component(probe->replacement, probe->successors[0]);
+        tc_scene_register_component(probe->replacement, probe->successors[1]);
+        tc_scene_set_mode(probe->replacement, TC_SCENE_MODE_PLAY);
+    } else {
+        // Cross both the old 16-slot boundary and the next doubling.
+        for (int i = 0; i < 32; ++i)
+            tc_scene_new_named("created by a component");
+    }
+}
+
+static void probe_active(tc_component* c) {
+    visit_scene_phase(c, ON_ACTIVE);
+}
+static void probe_start(tc_component* c) {
+    visit_scene_phase(c, ON_START);
+}
+static void probe_fixed(tc_component* c, float dt) {
+    (void)dt;
+    visit_scene_phase(c, ON_FIXED);
+}
+static void probe_update(tc_component* c, float dt) {
+    (void)dt;
+    visit_scene_phase(c, ON_UPDATE);
+}
+static void probe_late(tc_component* c, float dt) {
+    (void)dt;
+    visit_scene_phase(c, ON_LATE);
+}
+static void probe_inactive(tc_component* c) {
+    visit_scene_phase(c, ON_INACTIVE);
+}
+
+static void init_pool_probe(scene_pool_probe* probe, int id, int* order, callback_phase trigger) {
+    static const tc_component_vtable vtable = {
+        .on_scene_active = probe_active,
+        .start = probe_start,
+        .fixed_update = probe_fixed,
+        .update = probe_update,
+        .late_update = probe_late,
+        .on_scene_inactive = probe_inactive,
+    };
+    tc_component_init(&probe->component, &vtable);
+    tc_component_set_lifecycle_capabilities(&probe->component, true, true, true);
+    probe->component.active_in_editor = true;
+    probe->id = id;
+    probe->order = order;
+    probe->trigger = trigger;
+}
+
+GUARD_C_TEST(test_scene_creation_preserves_callback_order_across_pool_growth) {
+    for (int editor = 0; editor <= 1; ++editor) {
+        for (callback_phase trigger = ON_ACTIVE; trigger < PHASE_COUNT; ++trigger) {
+            tc_scene_handle scene = tc_scene_new_named("growing pool");
+            int order[PHASE_COUNT] = {0};
+            scene_pool_probe first = {0}, second = {0};
+            init_pool_probe(&first, 1, order, trigger);
+            init_pool_probe(&second, 2, order, PHASE_COUNT);
+            tc_scene_register_component(scene, &first.component);
+            tc_scene_register_component(scene, &second.component);
+            tc_scene_set_fixed_timestep(scene, 0.25);
+            tc_scene_set_mode(scene, editor ? TC_SCENE_MODE_STOP : TC_SCENE_MODE_PLAY);
+            if (editor)
+                tc_scene_editor_update(scene, 0.5);
+            else
+                tc_scene_update(scene, 0.5);
+            tc_scene_set_mode(scene, TC_SCENE_MODE_INACTIVE);
+
+            GUARD_C_CHECK_EQ_UINT(33, tc_scene_pool_count());
+            GUARD_C_CHECK_EQ_UINT(0, tc_scene_pending_start_count(scene));
+            GUARD_C_CHECK_EQ_UINT(2, tc_scene_pending_start_visit_count(scene));
+            GUARD_C_CHECK_EQ_UINT(2, tc_scene_fixed_update_list_count(scene));
+            GUARD_C_CHECK_EQ_UINT(2, tc_scene_update_list_count(scene));
+            GUARD_C_CHECK_EQ_UINT(2, tc_scene_late_update_list_count(scene));
+            for (int phase = ON_ACTIVE; phase < PHASE_COUNT; ++phase)
+                GUARD_C_CHECK_EQ_INT(phase == ON_FIXED ? 1212 : 12, order[phase]);
+            tc_scene_pool_shutdown();
+        }
+    }
+    return 0;
+}
+
+GUARD_C_TEST(test_replacing_scene_in_callback_stops_original_frame) {
+    for (int editor = 0; editor <= 1; ++editor) {
+        for (callback_phase trigger = ON_ACTIVE; trigger < PHASE_COUNT; ++trigger) {
+            tc_scene_handle scene = tc_scene_new_named("original");
+            int old_order[PHASE_COUNT] = {0}, new_order[PHASE_COUNT] = {0};
+            static const tc_component_ref_vtable refs = {.retain = probe_retain, .release = probe_release};
+            scene_pool_probe first = {0}, second = {0}, third = {0};
+            init_pool_probe(&first, 1, old_order, trigger);
+            init_pool_probe(&second, 2, new_order, PHASE_COUNT);
+            init_pool_probe(&third, 3, new_order, PHASE_COUNT);
+            first.successors[0] = &second.component;
+            first.successors[1] = &third.component;
+            first.component.ref_vtable = &refs;
+            tc_entity_pool* pool = tc_scene_entity_pool(scene);
+            tc_entity_id entity = tc_entity_pool_alloc(pool, "owner");
+            tc_entity_pool_add_component(pool, entity, &first.component);
+            tc_scene_set_fixed_timestep(scene, 0.25);
+            tc_scene_set_mode(scene, editor ? TC_SCENE_MODE_STOP : TC_SCENE_MODE_PLAY);
+            if (editor)
+                tc_scene_editor_update(scene, 0.5);
+            else
+                tc_scene_update(scene, 0.5);
+            tc_scene_set_mode(scene, TC_SCENE_MODE_INACTIVE);
+
+            GUARD_C_CHECK_FALSE(tc_scene_alive(scene));
+            GUARD_C_REQUIRE(tc_scene_alive(first.replacement));
+            GUARD_C_CHECK_EQ_UINT(scene.index, first.replacement.index);
+            GUARD_C_CHECK_EQ_UINT(scene.generation + 1, first.replacement.generation);
+            GUARD_C_CHECK(first.references_after_free > 0);
+            GUARD_C_CHECK_EQ_INT(0, first.references);
+            GUARD_C_CHECK_EQ_UINT(2, tc_scene_pending_start_count(first.replacement));
+            GUARD_C_CHECK(tc_scene_accumulated_time(first.replacement) == 0.0);
+            for (int phase = ON_START; phase < PHASE_COUNT; ++phase)
+                GUARD_C_CHECK_EQ_INT(0, new_order[phase]);
+            tc_scene_update(first.replacement, 0.0);
+            GUARD_C_CHECK_EQ_INT(23, new_order[ON_START]);
+            GUARD_C_CHECK_EQ_INT(23, new_order[ON_UPDATE]);
+            GUARD_C_CHECK_EQ_INT(23, new_order[ON_LATE]);
+            tc_scene_free(first.replacement);
+        }
+    }
+    tc_scene_pool_shutdown();
+    return 0;
+}
+
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_scene_slot_reuse_resets_metadata_and_pool_generation);
     GUARD_C_RUN(test_entity_layer_rejects_values_outside_mask_range);
     GUARD_C_RUN(test_scene_work_state_preserves_requests_and_tracks_editor_callbacks);
     GUARD_C_RUN(test_extension_demand_preserves_periodic_hooks_and_allows_synchronization_only_hooks);
+    GUARD_C_RUN(test_scene_creation_preserves_callback_order_across_pool_growth);
+    GUARD_C_RUN(test_replacing_scene_in_callback_stops_original_frame);
     return GUARD_C_END();
 }
