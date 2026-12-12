@@ -92,6 +92,8 @@ NB_MODULE(_collision_native, m) {
 
     // ==================== BVH ====================
 
+    // The tree and world borrow colliders. Propagate reference through the
+    // list/tuple casters, including for scene shapes with no Python wrapper yet.
     nb::class_<BVH>(m, "BVH")
         .def(nb::init<>())
         .def("insert", &BVH::insert, nb::arg("collider"), nb::arg("aabb"))
@@ -104,7 +106,8 @@ NB_MODULE(_collision_native, m) {
                 bvh.query_aabb(aabb, [&](Collider* c) { result.push_back(c); });
                 return result;
             },
-            nb::arg("aabb"))
+            nb::arg("aabb"),
+            nb::rv_policy::reference)
         .def(
             "query_ray",
             [](const BVH& bvh, const Ray3& ray) {
@@ -113,13 +116,15 @@ NB_MODULE(_collision_native, m) {
                               [&](Collider* c, double t_min, double t_max) { result.push_back({c, t_min, t_max}); });
                 return result;
             },
-            nb::arg("ray"))
+            nb::arg("ray"),
+            nb::rv_policy::reference)
         .def("query_all_pairs",
              [](const BVH& bvh) {
                  std::vector<std::pair<Collider*, Collider*>> result;
                  bvh.query_all_pairs([&](Collider* a, Collider* b) { result.push_back({a, b}); });
                  return result;
-             })
+             },
+             nb::rv_policy::reference)
         .def("root", &BVH::root)
         .def("node_count", [](const BVH& b) { return b.node_count(); })
         .def("empty", &BVH::empty)
@@ -154,7 +159,7 @@ NB_MODULE(_collision_native, m) {
         .def("broad_phase_mode", &CollisionWorld::broad_phase_mode)
         .def("detect_contacts", &CollisionWorld::detect_contacts)
         .def_prop_ro("diagnostics", &CollisionWorld::diagnostics)
-        .def("query_aabb", &CollisionWorld::query_aabb, nb::arg("aabb"))
+        .def("query_aabb", &CollisionWorld::query_aabb, nb::arg("aabb"), nb::rv_policy::reference)
         .def(
             "raycast", [](const CollisionWorld& world, const Ray3& ray) { return world.raycast(ray); }, nb::arg("ray"))
         .def(
