@@ -19,7 +19,7 @@ extern "C" {
 
 namespace termin::rendering_manager_detail {
 
-    bool present_display(RenderingManager& manager, tc_display_handle display) {
+    static bool compose(RenderingManager& manager, tc_display_handle display, tgfx::RenderContextFrameScope& frame) {
         if (!tc_display_alive(display))
             return false;
         bool profile = tc_profiler_enabled();
@@ -63,8 +63,10 @@ namespace termin::rendering_manager_detail {
         }
         tgfx::TextureHandle display_color_tex{display_color_texture_id};
         auto* context = engine->tgfx2_ctx();
-        const bool record_in_host_frame = context && context->in_frame() &&
-                                          dev->backend_type() == tgfx::BackendType::Vulkan;
+        // Vulkan's direct clear and blit calls enqueue work for the *next*
+        // submit. Record after this frame's draws, borrowing the host frame
+        // when there is one. An unchanged display never opens a frame.
+        const bool record = context && dev->backend_type() == tgfx::BackendType::Vulkan;
         if (context && context->in_pass()) {
             tc_log(TC_LOG_ERROR, "[RenderingManager] cannot composite a display inside a host raster pass");
             if (profile)
@@ -72,10 +74,13 @@ namespace termin::rendering_manager_detail {
             return false;
         }
 
+        if (record)
+            frame.begin(*context);
+
         if (profile)
             tc_profiler_begin_section("Present Clear");
         const LinearColor clear_color{0.1f, 0.1f, 0.1f, 1.0f};
-        if (record_in_host_frame) {
+        if (record) {
             tgfx::RenderPassDesc pass;
             tgfx::ColorAttachmentDesc attachment;
             attachment.texture = display_color_tex;
@@ -146,7 +151,7 @@ namespace termin::rendering_manager_detail {
 
             const Bounds2i source = Bounds2i::from_size(src_w, src_h);
             const Bounds2i destination{px, py, px + pw, py + ph};
-            if (record_in_host_frame)
+            if (record)
                 context->blit_region(src_color, display_color_tex, source, destination);
             else
                 dev->blit_to_texture(display_color_tex, src_color, source, destination);
@@ -166,9 +171,33 @@ namespace termin::rendering_manager_detail {
         }
     }
 
+    void DisplayPresentationCache::present(RenderingManager& manager, tc_display_handle display,
+                                           tgfx::RenderContextFrameScope& frame) {
+        invalidate(display);
+        compose(manager, display, frame);
+    }
+
+    void DisplayPresentationCache::present_all(RenderingManager& manager, const OffscreenRenderPlanner& planner,
+                                               tgfx::RenderContextFrameScope& frame,
+                                               const OffscreenRenderCacheOptions* cache) {
+        if (cache && cache->force)
+            clear();
+        const auto visit = [&](tc_display_handle display) {
+            if (cache)
+                present_pending(manager, planner, display, frame);
+            else if (tc_display_get_enabled(display))
+                present(manager, display, frame);
+        };
+        for (auto display : manager.displays())
+            visit(display);
+        for (auto display : manager.editor_displays())
+            visit(display);
+    }
+
     void DisplayPresentationCache::present_pending(RenderingManager& manager,
                                                    const OffscreenRenderPlanner& planner,
-                                                   tc_display_handle display) {
+                                                   tc_display_handle display,
+                                                   tgfx::RenderContextFrameScope& frame) {
         if (!tc_display_alive(display) || !tc_display_get_enabled(display)) {
             invalidate(display);
             return;
@@ -196,7 +225,7 @@ namespace termin::rendering_manager_detail {
         auto previous = presentations_.find(key);
         if (previous != presentations_.end() && previous->second == current_)
             return;
-        if (present_display(manager, display)) {
+        if (compose(manager, display, frame)) {
             current_.texture = tc_render_surface_get_color_texture_id(surface);
             std::swap(presentations_[key], current_);
         } else {

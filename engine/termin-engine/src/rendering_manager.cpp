@@ -950,19 +950,11 @@ namespace termin {
     // ============================================================================
 
     void RenderingManager::render_all(bool present) {
-        bool profile = tc_profiler_enabled();
-        if (profile)
-            tc_profiler_begin_section("RenderAll Offscreen");
-        render_all_offscreen();
-        if (profile)
-            tc_profiler_end_section();
-        if (present) {
-            if (profile)
-                tc_profiler_begin_section("RenderAll Present");
-            present_all();
-            if (profile)
-                tc_profiler_end_section();
+        if (!render_engine()) {
+            tc_log(TC_LOG_WARN, "[RenderingManager] render_all: no render engine");
+            return;
         }
+        render_planned_outputs(TC_DISPLAY_HANDLE_INVALID, present);
     }
 
     void RenderingManager::render_pending(bool force) {
@@ -974,26 +966,12 @@ namespace termin {
             force, [](tc_render_target_handle target) {
                 return tc_texture_is_valid(tc_render_target_get_color_texture(target));
             }};
-        {
-            const tc::ProfilerScope scope("Render pending outputs");
-            render_planned_offscreen(TC_DISPLAY_HANDLE_INVALID, TC_RENDER_TARGET_HANDLE_INVALID, &cache);
-        }
-        if (force)
-            presentation_cache_->clear();
-        for (const auto display : display_registry_->displays())
-            presentation_cache_->present_pending(*this, *offscreen_planner_, display);
-        for (const auto display : display_registry_->editor_displays())
-            presentation_cache_->present_pending(*this, *offscreen_planner_, display);
+        const tc::ProfilerScope scope("Render pending outputs");
+        render_planned_outputs(TC_DISPLAY_HANDLE_INVALID, true, TC_RENDER_TARGET_HANDLE_INVALID, &cache);
     }
 
     void RenderingManager::render_all_offscreen() {
-        RenderEngine* engine = render_engine();
-        if (!engine) {
-            tc_log(TC_LOG_WARN, "[RenderingManager] render_all_offscreen: no render engine");
-            return;
-        }
-
-        render_planned_offscreen(TC_DISPLAY_HANDLE_INVALID);
+        render_all(false);
     }
 
     void RenderingManager::render_display(tc_display_handle display) {
@@ -1021,14 +999,12 @@ namespace termin {
             return;
         }
 
-        render_planned_offscreen(display);
-
-        present_display(display);
+        render_planned_outputs(display, true);
     }
 
-    void RenderingManager::render_planned_offscreen(tc_display_handle only_display,
-                                                    tc_render_target_handle requested_target,
-                                                    const rendering_manager_detail::OffscreenRenderCacheOptions* cache) {
+    void RenderingManager::render_planned_outputs(tc_display_handle only_display, bool present,
+                                                  tc_render_target_handle requested_target,
+                                                  const rendering_manager_detail::OffscreenRenderCacheOptions* cache) {
         if (!cache)
             offscreen_planner_->invalidate_outputs();
         std::vector<RenderExecutionTargetId> requested_targets;
@@ -1230,12 +1206,29 @@ namespace termin {
             });
         };
         try {
-            const tc::ProfilerScope scope("Offscreen backend batch");
-            execute_offscreen_jobs();
-            planned_context.backend_frame.finish();
+            auto& frame = planned_context.backend_frame;
+            const tc::ProfilerScope batch("Offscreen backend batch");
+            {
+                const tc::ProfilerScope scope("RenderAll Offscreen");
+                execute_offscreen_jobs();
+            }
+            if (present) {
+                // Vulkan records composition at the end of this command list.
+                // Other backends composite directly from submitted outputs.
+                auto* device = render_engine()->tgfx2_device();
+                if (device && device->backend_type() != tgfx::BackendType::Vulkan)
+                    frame.finish();
+                const tc::ProfilerScope scope("RenderAll Present");
+                if (tc_display_handle_valid(only_display))
+                    presentation_cache_->present(*this, only_display, frame);
+                else
+                    presentation_cache_->present_all(*this, *offscreen_planner_, frame, cache);
+            }
+            frame.finish();
         } catch (...) {
             tc_log(TC_LOG_ERROR, "[RenderingManager] offscreen backend batch failed");
             offscreen_planner_->invalidate_outputs();
+            presentation_cache_->clear();
             planned_context.finish_captures(false);
             throw;
         }
@@ -1248,7 +1241,7 @@ namespace termin {
             return;
         }
 
-        render_planned_offscreen(TC_DISPLAY_HANDLE_INVALID, rt);
+        render_planned_outputs(TC_DISPLAY_HANDLE_INVALID, false, rt);
     }
 
     void RenderingManager::render_scene_pipeline_offscreen(tc_scene_handle scene, tc_pipeline_handle pipeline) {
@@ -1536,21 +1529,15 @@ namespace termin {
     }
 
     void RenderingManager::present_all() {
-        for (tc_display_handle display : display_registry_->displays()) {
-            if (tc_display_get_enabled(display)) {
-                present_display(display);
-            }
-        }
-        for (tc_display_handle display : display_registry_->editor_displays()) {
-            if (tc_display_get_enabled(display)) {
-                present_display(display);
-            }
-        }
+        tgfx::RenderContextFrameScope frame;
+        presentation_cache_->present_all(*this, *offscreen_planner_, frame);
+        frame.finish();
     }
 
     void RenderingManager::present_display(tc_display_handle display) {
-        presentation_cache_->invalidate(display);
-        rendering_manager_detail::present_display(*this, display);
+        tgfx::RenderContextFrameScope frame;
+        presentation_cache_->present(*this, display, frame);
+        frame.finish();
     }
 
     // ============================================================================

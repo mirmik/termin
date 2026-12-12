@@ -31,6 +31,7 @@ namespace {
     public:
         bool fail_submit = false;
         unsigned recorded_blits = 0;
+        unsigned submitted_blits = 0;
 
         tgfx::TextureHandle ensure_tc_texture(tc_texture* source) override {
             auto& handle = textures_[source->header.pool_index];
@@ -63,6 +64,7 @@ namespace {
             if (std::exchange(fail_submit, false))
                 throw std::runtime_error("test submit failure");
             ExecutionRecordingDevice::submit(commands);
+            submitted_blits = recorded_blits;
         }
 
     private:
@@ -148,6 +150,7 @@ namespace {
         ok &= check(device.state.command_lists == 1 && device.state.submits == 1,
                     "all three jobs must share one command list and submit");
         ok &= check(device.state.texture_copies.size() == 1, "consumer must record a copy from its producer");
+        ok &= check(device.submitted_blits == 2, "first submit must include both display compositions");
         executed.clear();
         manager.render_pending(false);
         ok &= check(executed.empty() && device.state.command_lists == 1 && device.state.submits == 1,
@@ -157,7 +160,7 @@ namespace {
         context->begin_frame();
         manager.render_pending(true);
         ok &= check(context->in_frame() && !context->in_pass() && device.state.command_lists == 2 &&
-                        device.state.submits == 1 && device.recorded_blits == 2,
+                        device.state.submits == 1 && device.recorded_blits == 4 && device.submitted_blits == 2,
                     "an open host frame owns the submit and receives ordered display composition");
         context->end_frame();
         ok &= check(device.state.submits == 2, "host must be able to submit its borrowed frame");
@@ -171,9 +174,39 @@ namespace {
             ok &= check(!context->in_frame(), "failed submit must release the command list");
         }
         executed.clear();
+        const auto blits_before_retry = device.recorded_blits;
         manager.render_pending(false);
-        ok &= check(executed.size() == 3 && device.state.submits == 3,
-                    "failed submit must invalidate provisional outputs so the next frame can retry");
+        ok &= check(executed.size() == 3 && device.state.submits == 3 &&
+                        device.submitted_blits == blits_before_retry + 2,
+                    "failed submit must invalidate provisional outputs and both presentations");
+
+        const auto check_presented = [&](auto draw, unsigned displays, const char* message) {
+            const auto prior_blits = device.recorded_blits;
+            const auto prior_submits = device.state.submits;
+            draw();
+            return check(!context->in_frame() && device.state.submits == prior_submits + 1 &&
+                             device.submitted_blits == prior_blits + displays,
+                         message);
+        };
+        ok &= check_presented([&] { manager.present_display(first.first); }, 1,
+                              "standalone display composition must reach the device");
+        executed.clear();
+        ok &= check_presented([&] { manager.render_pending(false); }, 1,
+                              "one invalidated display must be submitted even without offscreen jobs");
+        ok &= check(executed.empty(), "presentation alone must not render either scene again");
+        const auto prior_lists = device.state.command_lists;
+        manager.render_pending(false);
+        ok &= check(device.state.command_lists == prior_lists, "an unchanged display must reuse the composition");
+        ok &= check_presented([&] { manager.present_all(); }, 2,
+                              "standalone presentation must batch both displays");
+        ok &= check_presented([&] { manager.render_display(first.first); }, 1,
+                              "a single display must be composed with its render jobs");
+        ok &= check_presented([&] { manager.render_all(); }, 2,
+                              "a full render must include presentation in the same submission");
+        const auto before_offscreen = device.recorded_blits;
+        manager.render_all(false);
+        ok &= check(device.recorded_blits == before_offscreen,
+                    "an offscreen-only batch must not present any displays");
 
         for (const auto& [display, viewport] : {first, second}) {
             manager.remove_display(display);

@@ -6,8 +6,6 @@
 
 namespace termin::rendering_manager_detail {
 
-    bool present_display(RenderingManager& manager, tc_display_handle display);
-
     class DisplayPresentationCache {
     private:
         struct ViewportState {
@@ -30,8 +28,13 @@ namespace termin::rendering_manager_detail {
         DisplayState current_;
         std::unordered_map<uint64_t, DisplayState> presentations_;
 
+        void present_pending(RenderingManager& manager, const OffscreenRenderPlanner& planner,
+                             tc_display_handle display, tgfx::RenderContextFrameScope& frame);
+
     public:
-        void present_pending(RenderingManager& manager, const OffscreenRenderPlanner& planner, tc_display_handle display);
+        void present(RenderingManager& manager, tc_display_handle display, tgfx::RenderContextFrameScope& frame);
+        void present_all(RenderingManager& manager, const OffscreenRenderPlanner& planner,
+                         tgfx::RenderContextFrameScope& frame, const OffscreenRenderCacheOptions* cache = nullptr);
         void invalidate(tc_display_handle display);
         void clear();
     };

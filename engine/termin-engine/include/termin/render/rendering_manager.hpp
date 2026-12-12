@@ -44,9 +44,9 @@ namespace termin {
 
     namespace rendering_manager_detail {
         class OffscreenRenderPlanner;
-    struct OffscreenRenderCacheOptions;
+        struct OffscreenRenderCacheOptions;
         class RenderDisplayRegistry;
-    class DisplayPresentationCache;
+        class DisplayPresentationCache;
         class RenderStateStore;
     } // namespace rendering_manager_detail
 
@@ -403,9 +403,9 @@ namespace termin {
         void present_display(tc_display_handle display);
 
     private:
-        void render_planned_offscreen(tc_display_handle only_display,
-                                      tc_render_target_handle requested_target = TC_RENDER_TARGET_HANDLE_INVALID,
-                                      const rendering_manager_detail::OffscreenRenderCacheOptions* cache = nullptr);
+        void render_planned_outputs(tc_display_handle only_display, bool present,
+                                    tc_render_target_handle requested_target = TC_RENDER_TARGET_HANDLE_INVALID,
+                                    const rendering_manager_detail::OffscreenRenderCacheOptions* cache = nullptr);
 
         // Render single viewport to its output FBO
         void render_viewport_offscreen(tc_viewport_handle viewport);
