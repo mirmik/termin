@@ -147,6 +147,60 @@ TEST_CASE("tc trent json facade parses and dumps tree data") {
     CHECK(reparsed["values"][1].as_integer() == 2);
 }
 
+TEST_CASE("JSON preserves every signed integer bit through nested trees and dump") {
+    constexpr int64_t pivot = INT64_C(1) << 53;
+    constexpr int64_t values[] = {
+        INT64_MIN, INT64_MIN + 1, -pivot - 1, -pivot, -pivot + 1,
+        0, pivot - 1, pivot, pivot + 1, INT64_MAX - 1, INT64_MAX,
+    };
+    for (int64_t value : values) {
+        const auto token = std::to_string(value);
+        const auto text = R"({"items":[)" + token + "]}";
+        const auto root = tc::json::parse(text.c_str());
+        const auto item = root.view().dict_get("items").list_at(0);
+        CHECK(item.is_integer());
+        CHECK(item.as_integer() == value);
+        CHECK(tc::json::dump(root) == text);
+        const auto copy = tc::json::parse(tc::json::dump(root));
+        CHECK(copy["items"][0].as_integer() == value);
+        CHECK(tc::json::dump(tc::trent::integer(value)) == token);
+    }
+}
+
+TEST_CASE("JSON reports integer overflow on either side of int64") {
+    CHECK_THROWS_AS(tc::json::parse("9223372036854775808"), std::out_of_range);
+    CHECK_THROWS_AS(tc::json::parse("[-9223372036854775809]"), std::out_of_range);
+    CHECK_THROWS_AS(tc::json::parse(R"({"v":99999999999999999999999999})"), std::out_of_range);
+}
+
+TEST_CASE("JSON preserves fractions and checks bounds before converting floating values") {
+    const auto root = tc::json::parse("[3.0,-0.125,2.5e-1,1e30,-1e30]");
+    const auto copy = tc::json::parse(tc::json::dump(root));
+    CHECK(copy[0].is_integer());
+    CHECK(copy[0].as_integer() == 3);
+    CHECK(copy[1].as_numer() == -0.125);
+    CHECK(copy[2].as_numer() == 0.25);
+    CHECK(copy[3].as_numer() == 1e30);
+    CHECK(copy[4].as_numer() == -1e30);
+    CHECK(copy[3].as_integer(42) == 42);
+    CHECK(copy[4].as_integer(42) == 42);
+}
+
+TEST_CASE("nos trent preserves exact integers on copy and assignment until floating mutation") {
+    const nos::trent original(INT64_MAX);
+    nos::trent copy = original;
+    nos::trent assigned;
+    assigned = std::move(copy);
+    CHECK(assigned.as_integer() == INT64_MAX);
+    CHECK(assigned.get<int64_t>() == INT64_MAX);
+    CHECK(assigned.as_integer_default(0) == INT64_MAX);
+    assigned.unsafe_numer_const() = 0.5;
+    CHECK_FALSE(assigned.is_integer());
+    CHECK(nos::json::dump(assigned) == "0.5");
+    CHECK_THROWS_AS(nos::trent(0x1p63).as_integer(), std::out_of_range);
+    CHECK(nos::trent(-0x1p63).as_integer() == INT64_MIN);
+}
+
 TEST_CASE("tc trent yaml facade parses and prints tree data") {
     tc::trent data = tc::yaml::parse("name: root\n"
                                      "values: [1, 2]\n"

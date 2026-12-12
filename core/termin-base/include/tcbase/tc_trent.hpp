@@ -126,9 +126,10 @@ namespace tc {
             case TC_VALUE_INT:
                 return value_->data.i;
             case TC_VALUE_FLOAT:
-                return static_cast<int64_t>(value_->data.f);
-            case TC_VALUE_DOUBLE:
-                return static_cast<int64_t>(value_->data.d);
+            case TC_VALUE_DOUBLE: {
+                const double number = as_numer();
+                return number >= -0x1p63 && number < 0x1p63 ? static_cast<int64_t>(number) : fallback;
+            }
             default:
                 return fallback;
             }

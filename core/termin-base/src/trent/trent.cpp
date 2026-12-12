@@ -152,17 +152,19 @@ void nos::trent::invalidate() {
 
 void nos::trent::init_sint(const int64_t& i) {
     m_type = type::numer;
-    m_num = static_cast<numer_type>(i);
+    m_num = {static_cast<numer_type>(i), i, true};
 }
 
 void nos::trent::init_uint(const uint64_t& i) {
-    m_type = type::numer;
-    m_num = i;
+    if (i <= INT64_MAX)
+        init_sint(static_cast<int64_t>(i));
+    else
+        init_flt(static_cast<numer_type>(i));
 }
 
 void nos::trent::init_flt(const long double& i) {
     m_type = type::numer;
-    m_num = i;
+    m_num = {i, 0, false};
 }
 
 void nos::trent::init_str(const char* data, size_t size) {
@@ -187,6 +189,10 @@ void nos::trent::init(trent::type t) {
 
     case trent::type::dict:
         nos::constructor(&m_dct);
+        break;
+
+    case trent::type::numer:
+        init_sint(0);
         break;
 
     default:
@@ -419,7 +425,7 @@ nos::trent::numer_type nos::trent::get_as_numer_ex(const trent_path& path) const
         throw wrong_type(path, trent_type::numer, tr.m_type);
     }
 
-    return tr.m_num;
+    return tr.m_num.value;
 }
 
 const nos::trent::string_type& nos::trent::get_as_string_ex(const trent_path& path) const {
@@ -446,7 +452,7 @@ nos::trent::numer_type nos::trent::get_as_numer_def(const trent_path& path, nume
     const trent* tr = get(path);
     if (tr == nullptr || tr->m_type != trent_type::numer)
         return def;
-    return tr->m_num;
+    return tr->m_num.value;
 }
 
 const nos::trent::string_type& nos::trent::get_as_string_def(const trent_path& path, const std::string& def) const {
@@ -586,15 +592,22 @@ nos::trent::numer_type nos::trent::as_numer() const {
         return std::stod(m_str);
     if (!is_numer())
         throw std::runtime_error("is't numer");
-    return m_num;
+    return m_num.value;
+}
+
+bool nos::trent::fits_integer() const {
+    // The exclusive upper bound is exact even when INT64_MAX rounds up to 2^63.
+    return is_numer() && (m_num.exact_integer || (m_num.value >= -0x1p63L && m_num.value < 0x1p63L));
+}
+
+bool nos::trent::is_integer() const {
+    return fits_integer() && (m_num.exact_integer || static_cast<int64_t>(m_num.value) == m_num.value);
 }
 
 nos::trent::integer_type nos::trent::as_integer() const {
     if (is_bool())
         return (int)m_bool;
-    if (!is_numer())
-        throw std::runtime_error("is't numer");
-    return m_num;
+    return as_integer_except();
 }
 
 nos::expected<nos::trent::numer_type, nos::errstring> nos::trent::as_numer_critical() const {
@@ -603,7 +616,7 @@ nos::expected<nos::trent::numer_type, nos::errstring> nos::trent::as_numer_criti
 
     if (!is_numer())
         return errstring("is't numer");
-    return m_num;
+    return m_num.value;
 }
 
 nos::trent::numer_type nos::trent::as_numer_except() const {
@@ -611,7 +624,7 @@ nos::trent::numer_type nos::trent::as_numer_except() const {
         return (int)m_bool;
     if (!is_numer())
         throw std::runtime_error("is't numer");
-    return m_num;
+    return m_num.value;
 }
 
 nos::trent::numer_type nos::trent::as_numer_default(numer_type def) const {
@@ -619,23 +632,27 @@ nos::trent::numer_type nos::trent::as_numer_default(numer_type def) const {
         return (int)m_bool;
     if (!is_numer())
         return def;
-    return m_num;
+    return m_num.value;
 }
 
 int64_t nos::trent::as_integer_default(int64_t def) const {
-    return as_numer_default(def);
+    return is_bool() || fits_integer() ? as_integer() : def;
 }
 
 nos::expected<int64_t, nos::errstring> nos::trent::as_integer_critical() const {
     if (!is_numer())
         return errstring("is't numer");
-    return m_num;
+    if (!fits_integer())
+        return errstring("number outside int64 range");
+    return as_integer_except();
 }
 
 int64_t nos::trent::as_integer_except() const {
     if (!is_numer())
         throw std::runtime_error("is't numer");
-    return m_num;
+    if (!fits_integer())
+        throw std::out_of_range("trent: number outside int64 range");
+    return m_num.exact_integer ? m_num.integer : static_cast<int64_t>(m_num.value);
 }
 
 bool nos::trent::as_bool() const {
@@ -667,7 +684,9 @@ const nos::buffer nos::trent::as_buffer() const {
 }
 
 nos::trent::numer_type& nos::trent::unsafe_numer_const() {
-    return m_num;
+    // A caller can now mutate the floating view independently.
+    m_num.exact_integer = false;
+    return m_num.value;
 }
 
 nos::trent::string_type& nos::trent::unsafe_string_const() {
@@ -683,7 +702,7 @@ nos::trent::dict_type& nos::trent::unsafe_dict_const() {
 }
 
 const nos::trent::numer_type& nos::trent::unsafe_numer_const() const {
-    return m_num;
+    return m_num.value;
 }
 
 const nos::trent::string_type& nos::trent::unsafe_string_const() const {
