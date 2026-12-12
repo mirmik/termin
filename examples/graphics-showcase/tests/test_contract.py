@@ -281,6 +281,8 @@ def test_restored_tcplot_example_entry_points_are_complete() -> None:
         "demo_3d_surface.py",
     }
     assert {path.name for path in examples.glob("demo_*.py")} == expected
+    entry = (examples / "_gallery.py").read_text(encoding="utf-8")
+    assert "from termin.plot.gui_native.gallery import" in entry
     gallery = (
         REPO_ROOT
         / "graphics"
@@ -297,6 +299,36 @@ def test_restored_tcplot_example_entry_points_are_complete() -> None:
         "helix_plot",
         "surface_plot",
     ):
+        assert f'"{builder}"' in entry
         assert f"def {builder}(document):" in gallery
     assert "plot.show_colorbar(surface, \"z\")" in gallery
     assert "plot.create_data_marker(" in gallery
+
+
+@pytest.mark.parametrize(
+    "section_name",
+    ("animated_skinned_glb", "visual_scene_nodegraph", "plot_nodegraph_composition"),
+)
+def test_graphics_showcase_keeps_foreground_in_frame(
+    section_name: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from dataclasses import replace
+
+    import numpy as np
+    from termin.image import decode_rgba8_file
+
+    monkeypatch.syspath_prepend(str(SHOWCASE_ROOT))
+    from graphics_showcase.model import ShowcaseConfig
+    from graphics_showcase.runner import _render_section
+    from graphics_showcase.sections import sdk_font_path, section_registry
+
+    section = next(item for item in section_registry() if item.name == section_name)
+    config = ShowcaseConfig(1280, 820, tmp_path / "frame.png", tmp_path / "report.json")
+    _render_section(replace(section, artifact=True), config, sdk_font_path())
+
+    # Ignore the background grid. Neither the triangle nor the group's caption
+    # should reach the edge of the default headless capture.
+    rgb = decode_rgba8_file(config.output_path).to_numpy()[..., :3]
+    _, x = np.nonzero(np.max(rgb, axis=-1) > 70)
+    assert x.size > 0
+    assert x.min() >= 10 and x.max() < config.width - 10

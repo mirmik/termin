@@ -1383,24 +1383,12 @@
       "roots": [
         "core/termin-build-tools/tests",
         "scripts/tests"
-      ],
-      "excluded_roots": [
-        "core/termin-build-tools/tests/test_graphics_showcase_contract.py"
-      ]
-    },
-    {
-      "id": "termin-build-tools-graphics-tests",
-      "module": "termin-build-tools",
-      "sdk_profiles": ["full", "graphics"],
-      "executor": "pytest",
-      "roots": [
-        "core/termin-build-tools/tests/test_graphics_showcase_contract.py"
       ]
     },
     {
       "id": "graphics-showcase-tests",
       "module": "graphics-showcase",
-      "sdk_profiles": ["full"],
+      "sdk_profiles": ["full", "graphics"],
       "executor": "pytest",
       "roots": [
         "examples/graphics-showcase/tests"

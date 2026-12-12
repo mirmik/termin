@@ -12,22 +12,28 @@ sdk-graphics/bin/termin_python -I examples/graphics-showcase/main.py \
   --report /tmp/termin-graphics-showcase.json
 ```
 
-The central repository test gate performs the same run with poisoned ambient
-Python paths and validates the profile boundary, report and artifact:
+On Linux the installed Graphics check builds an external C++ consumer, then
+runs the example from a copy with isolated Python paths. It checks the profile
+boundary, the twelve sections and the PNG. The C++ consumer requires `slangc`
+on `PATH` or `TERMIN_SLANGC`. Supply a new directory to keep the artifacts.
 
 ```bash
-task test
+task smoke:installed:graphics -- --work-root /tmp/termin-graphics-check
 ```
 
-The gate currently delegates this focused check to
-`scripts/smoke-graphics-showcase`; that path is an implementation detail, not
-a second public command interface.
+The Python tests can also run against either Graphics or Full. For Graphics:
+
+```bash
+task test:python:setup -- --profile=graphics
+task test:python -- --profile=graphics examples/graphics-showcase/tests
+```
 
 An initial pip-installable Linux product can be built independently of the SDK:
 
 ```bash
 task package:graphics:python
-python3.14t -m pip install --find-links dist/graphics-python termin-graphics
+# In a fresh virtual environment for CPython 3.14 or 3.14t:
+python -m pip install --find-links dist/graphics-python termin-graphics
 ```
 
 The public wheel contains the complete matching module set, precompiled

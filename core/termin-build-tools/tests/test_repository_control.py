@@ -1866,9 +1866,9 @@ def test_graphics_showcase_contract_has_one_graphics_eligible_suite_owner() -> N
     repo = Path(__file__).resolve().parents[3]
     catalog = repository_control.load_catalog(repo)
     owners = repository_control._pytest_owners(
-        "core/termin-build-tools/tests/test_graphics_showcase_contract.py", catalog.suites
+        "examples/graphics-showcase/tests/test_contract.py", catalog.suites
     )
-    assert owners == ["termin-build-tools-graphics-tests"]
+    assert owners == ["graphics-showcase-tests"]
     for sdk_profile in ("full", "graphics", "core"):
         plan = repository_control.build_plan(catalog, "pr", "linux", sdk_profile)
         applicable = {suite["id"] for suite in plan["suites"]}

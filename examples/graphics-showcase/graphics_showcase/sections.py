@@ -207,12 +207,12 @@ def _make_graph() -> tuple[Graph, GraphController, dict[str, str]]:
         }
     )
     controller = GraphController(graph, schema=schema)
-    signal = controller.create_node("signal", x=-480.0, y=-190.0)
-    surface = controller.create_node("surface", x=40.0, y=-220.0)
+    signal = controller.create_node("signal", x=-440.0, y=-190.0)
+    surface = controller.create_node("surface", x=80.0, y=-220.0)
     result = controller.connect(signal.id, "samples", surface.id, "samples")
     if not result.ok:
         raise RuntimeError(f"failed to connect showcase nodes: {result.reason}")
-    controller.add_group("Graphics profile composition", -510.0, -250.0, 1110.0, 540.0)
+    controller.add_group("Graphics profile composition", -470.0, -250.0, 1110.0, 540.0)
     return graph, controller, {signal.id: "plot2d", surface.id: "plot3d"}
 
 
@@ -397,7 +397,7 @@ def _animated_skinned_glb(application) -> SectionContent:
             SrgbColor(0.08, 0.12, 0.18, 0.85),
             SrgbColor(0.24, 0.34, 0.48, 0.9),
         )
-        view.offset = Point(170.0, 610.0)
+        view.offset = Point(310.0, 610.0)
         scale = 390.0
         triangle = [(-0.7 * scale, 0.0), (0.7 * scale, 0.0),
                     (sampled_tip_x * scale, -1.2 * scale), (-0.7 * scale, 0.0)]

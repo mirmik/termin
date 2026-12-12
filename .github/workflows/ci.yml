@@ -149,8 +149,7 @@ jobs:
         shell: pwsh
         run: |
           $env:PYTHONPATH = "$pwd\core\termin-build-tools"
-          python -m pytest core/termin-build-tools/tests/ -v `
-            --ignore=core/termin-build-tools/tests/test_graphics_showcase_contract.py
+          python -m pytest core/termin-build-tools/tests/ -v
 
       - name: Smoke Task build frontend
         shell: pwsh
