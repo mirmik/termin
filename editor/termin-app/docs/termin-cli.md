@@ -15,7 +15,7 @@
 | Увидеть сцену с выбранной стороны | [`termin preview Port.scene --view top -o port.png`](https://mirmik.github.io/termin/render/editor-camera/) | Отдельная загрузка файла со своей камерой |
 | Получить вид с ещё не сохранённой правкой | [`capture_editor_screenshot`](editor-mcp.md) | Работающий редактор и его вкладки |
 | Запустить исходную сцену | [`termin play Port.scene`](source-player.md) | Каталог проекта и файл сцены |
-| Запустить собранное приложение | [`termin run dev`](build-profiles.md) | Результат сборки профиля `dev` |
+| Запустить собранное приложение | [`termin run dev`](app-run.md) | Результат сборки профиля `dev` |
 
 Если `preview` показал старый причал, а в редакторе уже виден
 новый, сначала стоит сравнить путь и версию документа. Для этого
@@ -39,7 +39,7 @@
 | `shaderc` | `termin_shaderc` компилирует [варианты шейдеров](https://mirmik.github.io/termin/render/artifacts/) |
 | `stdlib [sync]` | `termin_stdlib` синхронизирует стандартные ресурсы |
 | `profiles`, `profile NAME`, `build NAME` | `termin_builder` перечисляет, показывает или собирает [профили](build-profiles.md) |
-| `play`, `run` | `termin_runner` выбирает [исходный проект](source-player.md) или [собранное приложение](project-build-manifest.md) |
+| `play`, `run` | `termin_runner` выбирает [исходный проект](source-player.md) или [собранное приложение](app-run.md) |
 | `builder`, `runner` | Прямой вызов соответствующей программы с оставшимися аргументами |
 
 `termin --help` показывает общую справку. Параметры конкретной

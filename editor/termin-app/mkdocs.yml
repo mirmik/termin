@@ -65,7 +65,12 @@ nav:
       - Игра без изображения: https://mirmik.github.io/termin/engine/headless/
       - Что успевает случиться за ноль кадров: https://mirmik.github.io/termin/engine/clock/
       - Профили сборки: build-profiles.md
-      - Сборка приложения: project-build-manifest.md
+      - Что проверяет сборщик: build-checks.md
+      - Сборка из редактора: build-editor.md
+      - Пакет приложения: project-build-manifest.md
+      - Откуда на пристани ещё пятнадцать ресурсов: inventory.md
+      - Настольная поставка: desktop-package.md
+      - Запуск готового приложения: app-run.md
   - Интерфейсы:
       - Интерфейсы редактора и движка: api/index.md
       - Интерфейс C: api/c-api.md

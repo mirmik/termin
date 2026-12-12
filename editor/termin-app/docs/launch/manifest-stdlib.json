@@ -1,0 +1,467 @@
+{
+  "version": 4,
+  "diagnostics": [],
+  "entry_scene": "Scenes/Port.scene",
+  "world_controller": null,
+  "entity_classification": {
+    "layer_names": [
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ],
+    "flag_names": [
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      "",
+      ""
+    ]
+  },
+  "builtin_shader_contract": {
+    "version": 1,
+    "catalog": "builtin_shaders/engine-shader-catalog.json",
+    "shaders": [
+      {
+        "uuid": "termin-engine-fsq",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-fsq.vert.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-skybox",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-skybox.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-skybox.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-shadow",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-shadow.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-shadow.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-grayscale",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-grayscale.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-bloom-bright",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-bloom-bright.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-bloom-downsample",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-bloom-downsample.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-bloom-blur-vertical",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-bloom-blur-vertical.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-bloom-upsample",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-bloom-upsample.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-bloom-composite",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-bloom-composite.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-tonemap",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-tonemap.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-output-transform",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-output-transform.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-multiview-tonemap",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-multiview-tonemap.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-multiview-output-transform",
+        "artifacts": {
+          "vulkan": {
+            "fragment": "shaders/vulkan/termin-engine-multiview-output-transform.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-canvas2d-solid",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-canvas2d-solid.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-canvas2d-solid.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-canvas2d-texture",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-canvas2d-texture.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-canvas2d-texture.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-text2d",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-text2d.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-text2d.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-text2d-sdf",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-text2d-sdf.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-text2d-sdf.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-text3d",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-text3d.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-text3d.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-world2d",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-world2d.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-world2d.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-shadow-material",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-shadow-material.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-shadow-material.frag.spv"
+          }
+        }
+      },
+      {
+        "uuid": "termin-engine-line-default",
+        "artifacts": {
+          "vulkan": {
+            "vertex": "shaders/vulkan/termin-engine-line-default.vert.spv",
+            "fragment": "shaders/vulkan/termin-engine-line-default.frag.spv"
+          }
+        }
+      }
+    ]
+  },
+  "pipeline_shader_requirements": [
+    {
+      "scene": "scenes/Scenes/Port.scene.json",
+      "pipeline": "Default",
+      "variants": [
+        {
+          "uuid": "shader-phase-5c957f7a65f3a4b4",
+          "name": "CookTorrancePBRSubsurface/opaque",
+          "path": "shaders/shader-phase-5c957f7a65f3a4b4.shader.json",
+          "source_identity": "sha256:4e74403f37578da66752fd3c54fb5a8e9fbcbec7dd94675e8b505e96e7a3724e"
+        },
+        {
+          "uuid": "shv_031d3b9bc8e83058",
+          "name": "ShadowEngineModular_MaterialPipeline_static_shadow_shadow",
+          "path": "shaders/shv_031d3b9bc8e83058.shader.json",
+          "source_identity": "sha256:37be87ce04024dc1ac3b8203444eff135f47a6e0af2f607dca0a6fc1225797d9"
+        },
+        {
+          "uuid": "shv_d0fb358f8489dab1",
+          "name": "ShadowEngineModular",
+          "path": "shaders/shv_d0fb358f8489dab1.shader.json",
+          "source_identity": "sha256:37be87ce04024dc1ac3b8203444eff135f47a6e0af2f607dca0a6fc1225797d9"
+        }
+      ]
+    }
+  ],
+  "resources": [
+    {
+      "type": "shader",
+      "uuid": "shader-phase-037e901e4526c0a1",
+      "path": "shaders/shader-phase-037e901e4526c0a1.shader.json"
+    },
+    {
+      "type": "shader",
+      "uuid": "shader-phase-0410a11546f438e7",
+      "path": "shaders/shader-phase-0410a11546f438e7.shader.json"
+    },
+    {
+      "type": "shader",
+      "uuid": "shader-phase-3400a8d5e59e493e",
+      "path": "shaders/shader-phase-3400a8d5e59e493e.shader.json"
+    },
+    {
+      "type": "shader",
+      "uuid": "shader-phase-4968eccc79ef0457",
+      "path": "shaders/shader-phase-4968eccc79ef0457.shader.json"
+    },
+    {
+      "type": "shader",
+      "uuid": "shader-phase-516a83baaa825fa4",
+      "path": "shaders/shader-phase-516a83baaa825fa4.shader.json"
+    },
+    {
+      "type": "shader",
+      "uuid": "shader-phase-5c957f7a65f3a4b4",
+      "path": "shaders/shader-phase-5c957f7a65f3a4b4.shader.json"
+    },
+    {
+      "type": "shader",
+      "uuid": "shader-phase-8ab8467b013cf3df",
+      "path": "shaders/shader-phase-8ab8467b013cf3df.shader.json"
+    },
+    {
+      "type": "shader",
+      "uuid": "shader-phase-c6e32355dee7c8f5",
+      "path": "shaders/shader-phase-c6e32355dee7c8f5.shader.json"
+    },
+    {
+      "type": "shader_program",
+      "uuid": "termin-stdlib-shader-blinn-phong",
+      "path": "shaders/termin-stdlib-shader-blinn-phong.shader-program.json"
+    },
+    {
+      "type": "shader_program",
+      "uuid": "termin-stdlib-shader-cook-torrance-pbr-subsurface",
+      "path": "shaders/termin-stdlib-shader-cook-torrance-pbr-subsurface.shader-program.json"
+    },
+    {
+      "type": "shader_program",
+      "uuid": "termin-stdlib-shader-cook-torrance-pbr",
+      "path": "shaders/termin-stdlib-shader-cook-torrance-pbr.shader-program.json"
+    },
+    {
+      "type": "shader_program",
+      "uuid": "termin-stdlib-shader-slang-normal-color",
+      "path": "shaders/termin-stdlib-shader-slang-normal-color.shader-program.json"
+    },
+    {
+      "type": "shader_program",
+      "uuid": "termin-stdlib-shader-slang-textured-normal",
+      "path": "shaders/termin-stdlib-shader-slang-textured-normal.shader-program.json"
+    },
+    {
+      "type": "mesh",
+      "uuid": "00000000-0000-0000-0003-000000000001",
+      "path": "meshes/00000000-0000-0000-0003-000000000001.tmesh.json"
+    },
+    {
+      "type": "material",
+      "uuid": "00000000-0001-0000-0001-000000000001",
+      "path": "materials/00000000-0001-0000-0001-000000000001.tmat.json"
+    },
+    {
+      "type": "material",
+      "uuid": "00000000-0001-0000-0001-000000000002",
+      "path": "materials/00000000-0001-0000-0001-000000000002.tmat.json"
+    },
+    {
+      "type": "material",
+      "uuid": "00000000-0001-0000-0001-000000000003",
+      "path": "materials/00000000-0001-0000-0001-000000000003.tmat.json"
+    },
+    {
+      "type": "material",
+      "uuid": "00000000-0001-0000-0001-000000000004",
+      "path": "materials/00000000-0001-0000-0001-000000000004.tmat.json"
+    },
+    {
+      "type": "material",
+      "uuid": "00000000-0001-0000-0001-000000000005",
+      "path": "materials/00000000-0001-0000-0001-000000000005.tmat.json"
+    },
+    {
+      "type": "material",
+      "uuid": "00000000-0001-0000-0001-000000000006",
+      "path": "materials/00000000-0001-0000-0001-000000000006.tmat.json"
+    }
+  ],
+  "scenes": [
+    {
+      "identity": "Scenes/Port.scene",
+      "path": "scenes/Scenes/Port.scene.json"
+    }
+  ],
+  "target_requirements": {
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64"
+    },
+    "backends": [
+      "vulkan"
+    ]
+  }
+}

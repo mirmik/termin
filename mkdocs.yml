@@ -65,6 +65,14 @@ nav:
       - Когда движок делает кадр: engine/loop.md
       - Игра без изображения: engine/headless.md
       - Что успевает случиться за ноль кадров: engine/clock.md
+  - Сборка приложения:
+      - Профили сборки: https://mirmik.github.io/termin/termin-app/build-profiles/
+      - Что проверяет сборщик: https://mirmik.github.io/termin/termin-app/build-checks/
+      - Сборка из редактора: https://mirmik.github.io/termin/termin-app/build-editor/
+      - Пакет приложения: https://mirmik.github.io/termin/termin-app/project-build-manifest/
+      - Две описи пристани: https://mirmik.github.io/termin/termin-app/inventory/
+      - Настольная поставка: https://mirmik.github.io/termin/termin-app/desktop-package/
+      - Запуск готового приложения: https://mirmik.github.io/termin/termin-app/app-run/
   - Ресурсы и состав объектов:
       - Ресурсы и ссылки: assets/index.md
       - Обнаружение и повторный импорт: assets/import.md

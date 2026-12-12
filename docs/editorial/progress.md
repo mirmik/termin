@@ -5,8 +5,8 @@
 ## Точка продолжения
 
 Завершены 03, 06, 07, 09, 05, интерфейсы 20, 02, 11, 10, 12, 13, 14,
-15, 16, 17, 01, 04 и запуск исходного проекта в 08. Далее **08 · Сборка
-приложения и исполнение**. Профили, пакет и плеер, затем 18, 19,
+15, 16, 17, 01, 04, исходный плеер и сборка приложения в 08. Далее
+**08 · Встраиваемая библиотека и исполнение**. Затем 18, 19,
 инфраструктура 20, сверка районов и навигация.
 
 ## Формулировка для запуска
@@ -52,7 +52,59 @@
 
 ## Записи
 
-### 2026-12-12 · 08 · От команды до игры без окна
+### 2026-12-12 · 08 · От профиля до готовой игры
+
+* [Профиль](../../editor/termin-app/docs/build-profiles.md) и
+  [проверки](../../editor/termin-app/docs/build-checks.md).
+  [Схема](../../editor/termin-project-build/python/termin/project_build/profiles.py),
+  [разбор запроса](../../editor/termin-project-build/python/termin/project_build/profile_requests.py)
+  и [CLI](../../editor/termin-cli/src/termin_builder.cpp).
+  Из установленного SDK выполнены опубликованные команды и пример Python
+  над скачиваемым JSON. Проверены отсутствующие сцены, включения ресурсов,
+  цели Windows и Linux, неверный путь к компилятору, версии и ошибки
+  разбора. Измерена разница между `capabilities`, `--dry-run` и сборкой.
+* [Редактор](../../editor/termin-app/docs/build-editor.md) и
+  [запуск](../../editor/termin-app/docs/app-run.md). Сверены
+  [форма](../../editor/termin-app/termin/editor_native/build_profiles_window.py),
+  [обработчики](../../editor/termin-app/termin/editor_core/project_build_controller.py)
+  и [runner](../../editor/termin-cli/src/termin_runner.cpp).
+  Исправление `1948bbfbf` сохраняет приоритет графических API при
+  редактировании профиля и уважает `build_output_dir` при отсутствии
+  явного пути для всех трёх платформ. Проверены запрос, сводка, пути
+  в SDK, `run --dry-run` с новой сборкой, с отсутствующим результатом
+  и с устаревшим пакетом, включая оба варианта пересборки. В двух
+  перенесённых приложениях `--backend opengl` при упакованном Vulkan
+  даёт 1, до окна. Не проверялись физическое окно, устройства и Windows.
+* [Пакет](../../editor/termin-app/docs/project-build-manifest.md) и
+  [две описи](../../editor/termin-app/docs/inventory.md). Сверены
+  [экспортёр](../../editor/termin-project-build/python/termin/project_build/runtime_package_exporter.py)
+  и [валидатор](../../editor/termin-project-build/python/termin/project_build/runtime_package_validator.py).
+  В `d6d0878d7` исправлен обход файлов (#4173), в `c5e9550a8` убраны
+  абсолютные пути машины сборки из диагностических полей шейдеров.
+  Проверены `Storage`, видимый `Storage2`, ошибка `strict` и подмена
+  недоступного меша треугольником в `dev_smoke`. До исправления
+  в пакете со стандартной библиотекой 13 файлов выдавали расположение
+  каталога разработки, после пересборки ни один. Скачиваемый
+  [счётчик](../../editor/termin-app/docs/launch/inventory.py) выполнен
+  на двух манифестах и обоих каталогах. До и после `termin stdlib`
+  получены 5 и 20 ресурсов, 132 и 179 файлов. Сверены длины и байты
+  всех файлов. У общих путей отличается только манифест.
+* [Настольная поставка](../../editor/termin-app/docs/desktop-package.md).
+  Проверены [модули](../../editor/termin-project-build/python/termin/project_build/project_module_packager.py),
+  [упаковка](../../editor/termin-project-build/python/termin/project_build/desktop_build.py)
+  и [точка входа](../../editor/termin-player/src/player_runtime_host.cpp).
+  В `4149a6aef` исправлен порядок подготовки зависимостей. В CLI
+  проверены отказ без `keeper`, успех с `signals → keeper` без третьего
+  модуля и реальная сборка Portal Walk с двумя комнатами и владельцем
+  `scene_cycle`. Ранний анализ шейдеров пока видит заглушки (#1074).
+  В двух перенесённых приложениях проверены по два цикла встроенного
+  Python без путей SDK в окружении. Отдельно воспроизведён успешный
+  отчёт с неполным дистрибутивом Python (#4174). После `task build` выполнены
+  295 тестов сборщика и 25 редактора, пропущены четыре для Windows.
+  `task docs:build` собрал все пять сайтов. Проверены 417 страниц,
+  81 423 адреса и 976 ссылок на репозиторий.
+
+### 2026-12-12 · 08 · От команды до игры без окна · `81940597a`
 
 * [Плеер исходного проекта](../../editor/termin-app/docs/source-player.md).
   Испытаны [диспетчер](../../editor/termin-cli/src/termin_runner.cpp)

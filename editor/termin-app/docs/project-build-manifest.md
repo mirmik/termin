@@ -1,85 +1,151 @@
-# Project Build Manifest
+# Пакет приложения
 
-Status 2026-06-29: the historical broad-copy
-`build.json`/`assets/manifest.json` project build contract was removed. Project
-builds now use the standalone `termin-project-build` package
-(`termin.project_build`) and produce runtime packages plus
-target-specific artifacts.
+Для игрового кода у сцены остаётся то же имя, по которому к ней
+обращались в проекте. На диске готового приложения файла с таким
+именем может совсем не быть. Соответствие хранит `manifest.json`
+в корне пакета.
 
-## Ownership
-
-- Editor: invokes desktop, Android, or Quest/OpenXR build actions.
-- CLI/build tool: resolves project profiles and delegates to
-  `termin.project_build.profile_build`.
-- Runtime package exporter: writes the shared `package/` contract.
-- Player/runtime hosts: consume `app.json` or platform-native package wiring.
-
-The removed `termin.project_builder` package must not be reintroduced as a
-compatibility path. Build code should live under `termin.project_build`, outside
-the editor-private `termin-app` package.
-
-## Runtime Package
-
-All supported targets start from a runtime package:
-
-```text
-package/
-  manifest.json
-  scene.json
-  meshes/
-  materials/
-  shaders/
-  pipelines/
-  python/
+```json
+{
+  "entry_scene": "Scenes/Port.scene",
+  "scenes": [
+    {
+      "identity": "Scenes/Port.scene",
+      "path": "scenes/Scenes/Port.scene.json"
+    }
+  ]
+}
 ```
 
-`package/manifest.json` is the resource contract consumed by the Python player
-runtime package loader and the C++ runtime loader. The exporter records resource
-entries such as `shader`, `mesh`, `material`, `pipeline`, and `foliage_data`,
-plus shader artifact target requirements when a profile requests explicit
-shader targets.
+Это фрагмент [манифеста пристани](launch/manifest-port.json).
+Два похожих слова в `scenes/Scenes` появились из разных источников.
+Первое — имя раздела пакета, второе пришло из исходной иерархии
+проекта. При переходе в игре используется `identity`, включая
+регистр, вложенные папки и расширение `.scene`. Для чтения байтов
+служит `path`, отсчитываемый от корня пакета.
 
-Pipeline resources are versioned binary `pipelines/<uuid>.pipeline-template`
-entries containing the compiled, backend-independent `TcPipelineTemplate`.
-Authored graph and pass-list JSON is an editor input only and must never be
-copied into a runtime package. Export validates pass contracts and resource
-dependencies and includes the shader closure required by the compiled
-template before a player is launched.
+## Два манифеста
 
-## Desktop Bundle
+Настольная поставка содержит сам пакет и среду, в которой его
+предстоит открыть. В обычной сборке снаружи лежит `app.json`,
+внутри — `package/manifest.json`. Обе записи об одной сцене указывают
+на один файл.
 
-Desktop builds wrap the runtime package in a relocatable bundle:
+| Где читаем | Версия | От чего отсчитываются пути | Путь к сцене из примера |
+| --- | ---: | --- | --- |
+| `app.json`, объект `package` | 2 | Корень приложения | `package/scenes/Scenes/Port.scene.json` |
+| `package/manifest.json` | 4 | Корень пакета | `scenes/Scenes/Port.scene.json` |
 
-```text
-dist/<app>/
-  <app>
-  app.json
-  lib/
-  package/
-    manifest.json
-    scene.json
-    ...
-  share/
+Внешнее описание знает про исполняемый файл, библиотеки, окно,
+Python и [модули проекта](desktop-package.md). Внутреннее нужно
+и тем приложениям, которые уже имеют своё окно и способ запуска.
+[Загрузчику на C++](https://github.com/mirmik/termin/blob/master/engine/termin-runtime/include/termin/runtime/runtime_package.hpp) достаточно самого пакета
+и подготовленных принимающей стороной типов.
+
+В `app.json` набор сцен продублирован для описания поставки.
+Нативный плеер получает первую сцену от загрузчика внутреннего
+манифеста. Поэтому ручная замена `package.entry_scene` только
+снаружи игру в другой порт не отправит. А несовпадение порядка
+графических API в двух файлах или разных описаний контроллера мира
+**прервёт запуск**.
+
+## Что лежит в пакете
+
+| Поля манифеста версии 4 | Употребление |
+| --- | --- |
+| `entry_scene`, `scenes` | Ключ первой сцены и таблица всех уровней, выбранных [профилем](build-profiles.md) |
+| `world_controller` | Владелец и тип [контроллера мира](https://mirmik.github.io/termin/engine/world/) либо `null` |
+| `entity_classification` | Имена [слоёв и флагов](classification.md) для всех сцен |
+| `resources` | Реестр ресурсов с типами, UUID и путями к данным |
+| `pipeline_shader_requirements` | Варианты шейдеров, нужные конкретным сценам и конвейерам |
+| `builtin_shader_contract` | Состав встроенных программ рендера |
+| `target_requirements` | Требования к платформе и графике, если их задал экспортёр |
+| `diagnostics` | Сообщения, накопленные к моменту записи манифеста |
+
+Запись о ресурсе может быть совсем короткой.
+
+```json
+{
+  "type": "material",
+  "uuid": "00000000-0001-0000-0001-000000000003",
+  "path": "materials/00000000-0001-0000-0001-000000000003.tmat.json"
+}
 ```
 
-`app.json` is the desktop bundle entry manifest. Paths are relative to the
-bundle root and point at `package/manifest.json` and `package/scene.json`.
+В `.tmat.json` указаны программа шейдера, фазы, текстуры и значения
+параметров. Ссылки на другие ресурсы разрешаются по UUID. Повтор
+одного UUID в таблице ресурсов считается ошибкой даже у записей
+разных типов. В записи текстуры путь `source_path` уже ведёт
+к упакованному изображению. У шейдера поле с этим именем служит
+меткой происхождения. Пути к текстам стадий и [результатам
+компиляции](https://mirmik.github.io/termin/render/artifacts/) у него отдельные.
 
-The editor `Build Selected Profile` action writes this desktop bundle.
-`Run Selected Profile` first executes that same selected profile and then
-launches the bundle-local native executable. A missing launcher is a
-build/preflight error; Python source playback is not a packaged runtime
-fallback.
+В обычной сцене конвейер `Default` может появиться без отдельной
+записи `pipeline`. Его создаёт менеджер рендера. У конвейера из
+проекта собственный UUID и двоичный `.pipeline-template`. В нём
+лежит [скомпилированный шаблон](https://mirmik.github.io/termin/render/pipelines/). При восстановлении
+кадра приложению уже не нужно читать редакторский граф узлов.
 
-## Source Playback
+## Как собирается состав
 
-Source-project playback remains separate from build output:
+Сначала экспортёр читает [документы сцен](document.md), перечисленные
+в профиле. Уровни, к которым игра перейдёт только по сигналу датчика
+или действию игрока, к этому моменту уже должны быть перечислены.
+У каждой сцены получается отдельный JSON с её собственными данными.
+Для всех уровней составляется общая опись ресурсов.
 
-```bash
-python -m termin.player <project> --scene Scenes/Main.scene
-termin play Scenes/Main.scene
-```
+Вложенные объекты и списки просматриваются рекурсивно. Имеют значение
+вид ссылки и поле, в котором она обнаружена. Например, у меша это
+объект с `type: uuid`, `kind: tc_mesh` и значением `uuid`. Ключ
+ресурса в произвольной строке кода таким поиском обнаружить нельзя.
 
-Source playback may scan project assets and load project modules directly.
-Packaged builds must not depend on source tree scanning or the removed
-`build.json` format.
+Дальше появляются зависимости второго порядка. Анимация спрайта
+требует кадров, кадрам нужна текстура. Материал приводит к программе,
+её фазам и текстурам. Отдельно экспортируются документы интерфейса
+и карты тайлов. При анализе конвейеров сборщик определяет, какие
+варианты программ понадобятся сочетаниям проходов и материалов.
+Число записей `resources` поэтому мало говорит и о числе объектов
+игры, и о числе файлов на диске.
+
+### Материал без единой ссылки
+
+Для материалов есть дополнительное правило. Экспортёр проходит
+по видимым файлам `.material` в проекте и пополняет опись по их UUID.
+Так на [пристани появилось ещё пятнадцать ресурсов](inventory.md).
+
+При поиске файлов он пропускает [каталог результатов и исключённые
+пути проекта](project-settings.md), папки `build`, `dist`,
+каталоги с именами, начинающимися на точку или `__`, и файлы,
+чьи имена начинаются с точки. Если исключить `Storage`, соседний
+`Storage2/Visible.material` останется доступен.
+
+Это правила **поиска файлов**. Они не отзывают ресурс, уже
+зарегистрированный в процессе под тем же UUID, и не заменяют
+отбор сцен и модулей. Если меш хранится только в исключённой
+папке, а в сцене осталась ссылка на него, строгая сборка остановится.
+В режиме `dev_smoke` на месте такой сетки в проверочном проекте
+оказался один треугольник с тремя цветными вершинами.
+
+## Когда результат пригоден для запуска
+
+`termin.project_build.export_runtime_package` возвращает
+`RuntimePackageExportResult` с путями к манифесту, первой сцене,
+словарём `scene_paths` по ключам всех сцен, списком `diagnostics`
+и `runtime_backends`. Вызов самостоятельно **очищает каталог пакета**.
+Он полезен в инструментах с собственным управлением ресурсами.
+
+Полная [сборка](build-checks.md) дополнительно готовит реестры
+перед экспортом и проверяет результат после. Валидатор читает файлы
+заново. Он проверяет допустимость ключей, наличие ресурсов,
+некоторые связи между ними, варианты шейдеров и доступность фабрик
+компонентов на целевой платформе. До окончания этой проверки
+`manifest.json` уже может лежать на диске. По одному пустому
+`diagnostics` в файле нельзя заключить, что проверка прошла или
+что сборка приложения вообще завершилась.
+
+[Стадии сборки](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/python/termin/project_build/pipeline.py) ·
+[Экспорт](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/python/termin/project_build/runtime_package_exporter.py) ·
+[Поиск ссылок](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/python/termin/project_build/runtime_package/scene_refs.py) ·
+[Обход проекта](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/python/termin/project_build/common.py) ·
+[Проверка](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/python/termin/project_build/runtime_package_validator.py) ·
+[Проверки на примерах](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/tests/test_desktop_runtime_package_export.py)
