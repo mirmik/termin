@@ -296,7 +296,7 @@ public readonly struct Entity
         TerminCore.EntityPoolAddComponent(_pool.Handle, _id, componentPtr);
         // Compare pointer identities in the entity's list. The component
         // itself may already have been freed by OnAddedToEntity/OnAdded.
-        if (TerminCore.EntityPoolComponentIndex(_pool.Handle, _id, componentPtr) == unchecked((nuint)(-1)))
+        if (!IsValid || TerminCore.EntityPoolComponentIndex(_pool.Handle, _id, componentPtr) == unchecked((nuint)(-1)))
             return default;
         return new ComponentRef(componentPtr);
     }
@@ -341,14 +341,14 @@ public readonly struct Entity
 
     public override int GetHashCode()
     {
-        return HashCode.Combine(_pool?.Handle ?? IntPtr.Zero, _id.Index, _id.Generation);
+        return HashCode.Combine(_pool?.Identity, _id.Index, _id.Generation);
     }
 
     public static bool operator ==(Entity left, Entity right)
     {
         if (left._pool == null && right._pool == null) return true;
         if (left._pool == null || right._pool == null) return false;
-        return left._pool.Handle == right._pool.Handle &&
+        return left._pool.Identity == right._pool.Identity &&
                left._id.Index == right._id.Index &&
                left._id.Generation == right._id.Generation;
     }

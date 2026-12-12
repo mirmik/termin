@@ -69,7 +69,8 @@ public class Scene : IDisposable
 
     /// <summary>
     /// Loads entities and settings from JSON into this scene.
-    /// Returns number of loaded entities.
+    /// Takes the scene object with its entities array. Returns the total
+    /// entity count after the call, or -1 for an invalid scene handle.
     /// </summary>
     public int FromJson(string json)
     {
@@ -101,6 +102,7 @@ public class Scene : IDisposable
         if (!_disposed && _handle.IsValid)
         {
             TerminCore.SceneFree(_handle);
+            Entities.Dispose();
             _handle = TcSceneHandle.Invalid;
             _disposed = true;
         }

@@ -199,6 +199,18 @@ public static class TerminCore
     [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_registry_register")]
     public static extern TcEntityPoolHandle EntityPoolRegistryRegister(IntPtr pool);
 
+    [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_registry_create")]
+    public static extern TcEntityPoolHandle EntityPoolRegistryCreate(nuint initialCapacity);
+
+    [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_registry_get")]
+    public static extern IntPtr EntityPoolRegistryGet(TcEntityPoolHandle pool);
+
+    [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_registry_find")]
+    public static extern TcEntityPoolHandle EntityPoolRegistryFind(IntPtr pool);
+
+    [DllImport(SCENE_DLL, EntryPoint = "tc_entity_pool_registry_destroy")]
+    public static extern void EntityPoolRegistryDestroy(TcEntityPoolHandle pool);
+
     // ========================================================================
     // Entity Pool
     // ========================================================================
