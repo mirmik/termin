@@ -455,9 +455,8 @@ namespace tgfx {
         uint64_t non_coherent_atom_size_ = 1;
         std::atomic_bool ring_ubo_overflow_warned_{false};
 
-        // Transient vertex ring for immediate draws. Same frame-slot lifetime
-        // model as ring_ubo_: frame N records into one half while the other
-        // half may still be read by the GPU from frame N-1.
+        // Transient vertex ring for immediate draws. Each frame slot is reused
+        // after its fence signals, just like the uniform ring above.
         VkBuffer transient_vb_buffer_ = VK_NULL_HANDLE;
         VmaAllocation transient_vb_allocation_ = VK_NULL_HANDLE;
         void* transient_vb_mapped_ = nullptr;
@@ -468,7 +467,7 @@ namespace tgfx {
         BufferHandle transient_vb_handle_ = {};
         bool transient_vb_coherent_ = false;
         std::array<vulkan_detail::NonCoherentDirtyRange, kFrameSlotCount> transient_vb_dirty_ranges_ = {};
-        bool transient_vb_overflow_warned_ = false;
+        std::atomic_bool transient_vb_spill_logged_{false};
 
         struct SubmitStats {
             uint64_t submits = 0;

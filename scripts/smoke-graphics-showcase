@@ -210,6 +210,8 @@ def _smoke(sdk_root: Path, output_dir: Path) -> None:
         environment=environment,
     )
     _verify_windows_d3d11_output(output)
+    if any("[TransientVB]" in line and "overflow:" in line for line in output.splitlines()):
+        raise SmokeError("showcase exhausted the transient vertex ring")
     _verify_report(report, artifact, sdk_root)
     print(f"graphics showcase installed-SDK smoke passed: {report}")
 

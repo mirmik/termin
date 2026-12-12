@@ -914,22 +914,30 @@ namespace tgfx {
         ring_ubo_handle_.id = buffers_.add(std::move(ring_res));
     }
 
+    // A draw that needs a standalone buffer must leave the unused tail for smaller draws.
+    // The head only reserves disjoint slices. Submission orders the mapped writes.
+    static bool reserve_slot_slice(std::atomic<uint64_t>& head, uint64_t capacity, uint64_t size,
+                                   uint64_t& offset) {
+        offset = head.load(std::memory_order_relaxed);
+        while (size <= capacity - offset) {
+            if (head.compare_exchange_weak(offset, offset + size, std::memory_order_relaxed))
+                return true;
+        }
+        return false;
+    }
+
     bool VulkanRenderDevice::ring_ubo_write(const void* data, uint32_t size, uint32_t& out_offset) {
         device_failure_.require_operational("ring UBO write");
         if (!data || size == 0 || size > ring_ubo_slot_size_ || !ring_ubo_mapped_ || ring_ubo_handle_.id == 0)
             return false;
-        // Reserve an aligned slice at the head. fetch_add returns the pre-update
-        // value → that's our offset within the slot. The advance is aligned(size)
-        // so the NEXT allocation starts on a legal dynamic-offset boundary.
-        const uint32_t align = ubo_alignment_;
-        const uint32_t padded = (size + align - 1) & ~(align - 1);
+        const uint64_t align = ubo_alignment_;
+        const uint64_t padded = (size + align - 1) & ~(align - 1);
 
         const uint32_t slot = ring_ubo_slot_idx_;
         const uint64_t base = static_cast<uint64_t>(slot) * ring_ubo_slot_size_;
 
-        uint64_t offset_in_slot = ring_ubo_heads_[slot].fetch_add(padded, std::memory_order_relaxed);
-
-        if (offset_in_slot + padded > ring_ubo_slot_size_) {
+        uint64_t offset_in_slot;
+        if (!reserve_slot_slice(ring_ubo_heads_[slot], ring_ubo_slot_size_, padded, offset_in_slot)) {
             // Do not publish an offset for a slice that was not written. The
             // caller can preserve correctness with a standalone transient UBO.
             if (!ring_ubo_overflow_warned_.exchange(true, std::memory_order_relaxed)) {
@@ -1023,17 +1031,15 @@ namespace tgfx {
         const uint64_t padded = (static_cast<uint64_t>(size) + align - 1) & ~(align - 1);
         const uint32_t slot = transient_vb_slot_idx_;
         const uint64_t base = static_cast<uint64_t>(slot) * transient_vb_slot_size_;
-        uint64_t offset_in_slot = transient_vb_heads_[slot].fetch_add(padded, std::memory_order_relaxed);
-
-        if (offset_in_slot + padded > transient_vb_slot_size_) {
-            if (!transient_vb_overflow_warned_) {
-                tc_log(TC_LOG_WARN,
-                       "[TransientVB] slot %u overflow: head=%llu size=%u slot_cap=%llu",
+        uint64_t offset_in_slot;
+        if (!reserve_slot_slice(transient_vb_heads_[slot], transient_vb_slot_size_, padded, offset_in_slot)) {
+            if (!transient_vb_spill_logged_.exchange(true, std::memory_order_relaxed)) {
+                tc_log(TC_LOG_DEBUG,
+                       "[TransientVB] slot %u needs a standalone buffer: head=%llu size=%u slot_cap=%llu",
                        slot,
                        (unsigned long long)offset_in_slot,
                        size,
                        (unsigned long long)transient_vb_slot_size_);
-                transient_vb_overflow_warned_ = true;
             }
             return UINT64_MAX;
         }

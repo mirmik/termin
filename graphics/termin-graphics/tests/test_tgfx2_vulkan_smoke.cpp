@@ -1499,10 +1499,34 @@ int main(int argc, char** argv) {
         fprintf(stderr, "Transient vertex ring write failed\n");
         return 1;
     }
+    // A draw that spills to a dedicated buffer must not consume the rest of the slot.
+    // The following small draw should still fit, without wrapping over our triangle.
+    {
+        const std::vector<uint8_t> large(tgfx::kTransientVertexBufferSize);
+        const uint64_t spill = device->transient_vertex_write(large.data(), tgfx::kTransientVertexBufferSize);
+        const uint64_t next = device->transient_vertex_write(vertices, static_cast<uint32_t>(sizeof(vertices)));
+        constexpr uint64_t padded = (sizeof(vertices) + 15u) & ~uint64_t{15};
+        if (spill != UINT64_MAX || next != vertex_offset + padded) {
+            fprintf(stderr, "Rejected transient upload invalidated the remaining vertex slot\n");
+            return 1;
+        }
+    }
     auto vb = device->transient_vertex_buffer();
     if (!vb) {
         fprintf(stderr, "Transient vertex ring returned empty buffer\n");
         return 1;
+    }
+
+    if (device->ubo_alignment() < info.ring_ubo_slot_size) {
+        const std::vector<uint8_t> block(info.ring_ubo_slot_size);
+        uint32_t first = 0;
+        uint32_t out = 0;
+        if (!device->ring_ubo_write(block.data(), 1, first) ||
+            device->ring_ubo_write(block.data(), static_cast<uint32_t>(block.size()), out) ||
+            !device->ring_ubo_write(block.data(), 1, out) || out != first + device->ubo_alignment()) {
+            fprintf(stderr, "Rejected uniform upload invalidated the remaining uniform slot\n");
+            return 1;
+        }
     }
 
     uint32_t indices[] = {0, 1, 2};
