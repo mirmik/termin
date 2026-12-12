@@ -215,6 +215,12 @@ nav:
       - Звуковой клип и голос: audio/clip.md
       - Источник и слушатель: audio/source.md
       - Три звонка: audio/bells.md
+  - Платформы:
+      - Сборка для Android и Quest: platform/android-build.md
+      - Одна сцена в двух APK: platform/apk.md
+      - Поверхность и срок жизни игры: platform/android.md
+      - Касания на Android: platform/android-input.md
+      - Один пиксель до поворота: platform/touch.md
   - Базовые типы и службы:
       - Векторы, позы и матрицы: core/geometry.md
       - Имена, адреса и поколения: core/storage.md

@@ -5,8 +5,8 @@
 ## Точка продолжения
 
 Завершены 03, 06, 07, 09, 05, интерфейсы 20, 02, 11, 10, 12, 13, 14,
-15, 16, 17, 01, 04 и 08. Далее **18 · Платформы**. Затем 19,
-инфраструктура 20, сверка районов и навигация.
+15, 16, 17, 01, 04, 08 и Android из 18. Далее **18 · OpenXR и Web**,
+затем 19, инфраструктура 20, сверка районов и навигация.
 
 ## Формулировка для запуска
 
@@ -51,7 +51,56 @@
 
 ## Записи
 
-### 2026-12-12 · 08 · От манифеста до изображения
+### 2026-12-12 · 18 · Android и устройство APK
+
+* [Сборка для Android и Quest](../platform/android-build.md).
+  [Кросс-компиляция](../../scripts/build/android.sh),
+  [состав SDK](../../core/termin-build-tools/termin_build/sdk_capabilities.py),
+  [разбор сводки](../../editor/termin-project-build/python/termin/project_build/capabilities.py),
+  [разрешение профиля](../../editor/termin-project-build/python/termin/project_build/profile_requests.py).
+  Воспроизведены и устранены оставшиеся требования второй установки Core
+  и отказ парсера при Android без desktop (`94ebd3abc`, №4176).
+  `task build:android` с NDK 27.2.12479018 и android-26 для arm64-v8a и
+  x86_64 на Linux, отдельная установка и совмещение с desktop. После
+  `task build` установленный Python читает оба варианта. В обоих проектах
+  `capabilities` и `build --dry-run` успешны с dev, debug и release,
+  настоящий build с dev и release даёт код 2 ещё до Gradle.
+* [Одна сцена в двух APK](../platform/apk.md).
+  [Gradle Android](../../platform/termin-android/platform/app/build.gradle),
+  [Gradle Quest](../../platform/termin-openxr/platform/app/build.gradle),
+  [общая сборка](../../editor/termin-project-build/python/termin/project_build/android_apk_pipeline.py).
+  До `59144ae23` Gradle требовал файл в `platform/build-system` (№4177).
+  После исправления собраны три debug APK двух проектов с Gradle 8.10.2,
+  AGP 8.7.3. Проверены `aapt dump badging`, `apksigner verify` и
+  [inspect_apk.py](../platform/inspect_apk.py). Сравнены 140 + 140 + 185
+  файлов, два экспорта Android совпали целиком, подмена пакета определена
+  по манифесту. №1382 (`e2a2cbd85`) — Linux отклоняет неуказанный каталог,
+  AndroidSmoke, неправильный UUID. Вложенное начало координат и повторная
+  сборка quest-debug с локальным кэшем Gradle прошли. 273 теста на Python
+  прошли, 4 Windows-only пропущены. PowerShell остаётся на проверке.
+* [Поверхность и срок жизни игры](../platform/android.md). Сверены
+  [Activity](../../platform/termin-android/platform/app/src/main/java/org/termin/android/TerminActivity.java),
+  [JNI](../../platform/termin-android/platform/app/src/main/cpp/termin_android_jni.cpp),
+  [реализация](../../platform/termin-android/src/bootstrap.cpp) и
+  [интерфейс](../../platform/termin-android/include/termin/android/bootstrap.h).
+  Код Activity и обе нативные архитектуры собраны. Смена поверхности,
+  pause/resume, показ и время кадра на устройстве не проверены.
+* [Касания и размеры интерфейса](../platform/android-input.md).
+  [Компонент](../../engine/termin-components/termin-components-ui/src/ui_component.cpp),
+  [жесты](../../engine/termin-components/termin-components-render/src/orbit_camera_controller.cpp).
+  6 CTest, в том числе display input router, менеджер viewport и документ.
+  [Один пиксель до поворота](../platform/touch.md) — программа по образцу
+  [открытки](../engine/postcard/postcard.cpp) на чистом нативном SDK,
+  реальный пакет и шрифт Android, `PLAY`, Vulkan llvmpipe 1440 × 900.
+  Исследованы 8 точек раскладки, четыре жеста в отдельных процессах,
+  `pressed_widget`, координаты камеры и PNG до и после каждого события.
+  Проверены все 8 сочетаний в браузере и вид при 392 и 1366 пикселях.
+  Здесь и в сборках APK не использовались ADB, гарнитура или эмулятор.
+* Строгая сборка пяти сайтов, 425 страниц, 86 074 ссылки и 1 016
+  указателей в репозиторий без ошибок. Следом — представление кадра
+  и ввод в OpenXR, браузерный хост и поставка Web.
+
+### 2026-12-12 · 08 · От манифеста до изображения · `513f2bf51`
 
 * [Загрузка пакета из C++](../engine/package.md). Сверены
   [интерфейс](../../engine/termin-runtime/include/termin/runtime/runtime_package.hpp),

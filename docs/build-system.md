@@ -883,7 +883,9 @@ Quest/OpenXR и host-platform mismatch. Build останавливается д�
 по-прежнему позволяют инспектировать корректный foreign-platform profile.
 
 Для Android и Quest/OpenXR предусмотрены разные проекты Gradle, манифесты
-и точки входа. Общая часть сборки определяет вариант Gradle
+и точки входа. [Сборка по профилю](platform/android-build.md) пока
+разрешает для обеих целей только `debug`. Ниже этого уровня общая
+часть сборки определяет вариант Gradle
 (`dev` и `debug` дают `debug`, `release` даёт `release`), находит APK по
 `output-metadata.json`, проверяет `applicationId` и копирует результат
 в каталог профиля. Имя файла в каталоге Gradle может отличаться от

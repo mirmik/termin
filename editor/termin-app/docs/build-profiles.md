@@ -112,6 +112,9 @@ SDK. В `runtime.backends` допустимы `vulkan`, `opengl`, `opengl330`,
 {"kind": "quest_openxr", "abi": "arm64-v8a", "ndk_api": 29}
 ```
 
+Выбор установленной ABI, устройство APK и разные варианты запуска
+описаны в [разделе об Android и Quest](https://mirmik.github.io/termin/platform/android-build/).
+
 ## Куда попадёт приложение
 
 По умолчанию к [`build_output_dir` проекта](project-settings.md)
