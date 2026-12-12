@@ -108,9 +108,12 @@ int main(int argc, char** argv) {
         std::cout << "\n";
     });
 
-    runtime.discover(project_root);
-    if (!runtime.load_all()) {
-        std::cout << "load_all failed: " << runtime.last_error() << "\n";
+    bool ok = runtime.discover(project_root);
+    if (!ok) {
+        std::cerr << "discover failed: " << runtime.last_error() << "\n";
+    } else if (!runtime.load_all()) {
+        std::cerr << "load_all failed: " << runtime.last_error() << "\n";
+        ok = false;
     }
 
     for (const ModuleRecord* record : runtime.list()) {
@@ -125,8 +128,14 @@ int main(int argc, char** argv) {
         std::cout << "\n";
     }
 
-    runtime.reload_module("cpp_demo");
-    runtime.unload_module("python_demo");
-    runtime.unload_module("cpp_demo");
-    return 0;
+    // python_demo imports code that depends on cpp_demo. Replace the pair together.
+    if (ok && !runtime.reload_module_with_dependents("cpp_demo")) {
+        std::cerr << "cascade reload failed: " << runtime.last_error() << "\n";
+        ok = false;
+    }
+    if (!runtime.shutdown()) {
+        std::cerr << "shutdown failed: " << runtime.last_error() << "\n";
+        ok = false;
+    }
+    return ok ? 0 : 1;
 }
