@@ -135,6 +135,15 @@ JSON и нарушения проверяемой структуры вызыв�
 исходное имя типа, `source_id` и данные экземпляра. После открытия файла
 и публикации типа можно [восстановить компонент](https://mirmik.github.io/termin/termin-scene/unknown/).
 
+Точность данных зависит и от пути до файла. В Python у
+`scene.serialize()`, `scene.get_metadata()` и `scene.get_metadata_value(path)`
+знаковые 64-битные целые возвращаются как `int`. В
+[проверке с самописцем](https://github.com/mirmik/termin/blob/master/engine/termin-engine/tests/test_scene_rendering_lifecycle.py)
+число `9007199254740993` хранится одновременно в метаданных и в
+неизвестном компоненте. Оно остаётся точным в обоих местах после записи
+и повторного открытия. Если при обработке файла перевести счётчик
+во `float`, получится на [один отсчёт меньше](../embedding/recorder.md).
+
 ## Закрытие
 
 `close_scene(key)` и `close_scene(scene)` снимают запись и освобождают

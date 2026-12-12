@@ -78,6 +78,14 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY \
 | Работает ли приложение .NET со сценой | `task smoke:avalonia-positioner`. [Модель каретки](embedding/positioner.md) и её отражение в элементах управления |
 | Может ли другой процесс загрузить игровой пакет | На Linux у полного SDK в профиле `sdk-installed` есть [проверка плеера](https://github.com/mirmik/termin/blob/master/scripts/smoke-native-player-mcp.py). Она собирает приложение, читает состояние через MCP, получает PNG и запрашивает выход |
 
+Внутри `task smoke:installed:graphics` работает [проверка галереи](https://github.com/mirmik/termin/blob/master/scripts/smoke-graphics-showcase).
+Ей важны и содержимое кадра, и происхождение программы. Интерпретатор
+должен находиться в проверяемой копии SDK. Импорт `termin.display`,
+`termin.engine` и `termin.runtime` должен быть недоступен. В отчёте
+ожидаются все двенадцать разделов галереи, в каждом — не меньше 256
+пикселей, отличающихся от фона. Этого хватает, чтобы обнаружить пустой
+кадр. Правильность формы и цвета по такому числу установить нельзя.
+
 У `task smoke` две зависимости, `smoke:installed` и `smoke:relocated`.
 У профиля `sdk-installed` свой состав. Например, на Linux для Full SDK
 он проверяет перенос и плеер. Для Core и Graphics остаётся только перенос.

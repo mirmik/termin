@@ -415,8 +415,8 @@ internal sealed partial class PositionerScene : IDisposable
         _gizmo?.Dispose();
         _pipeline?.destroy();
         _pipeline?.Dispose();
-        // The C# pass deleter releases the GCHandle in pipeline.destroy().
-        // The SWIG proxies still own the C++ objects.
+        // destroy() released the pipeline's holds. Dispose the owning proxies
+        // even if construction stopped before a pass was attached.
         _colorPass?.Dispose();
         _annotationPass?.Dispose();
         _annotations?.Dispose();
