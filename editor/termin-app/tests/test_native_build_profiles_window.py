@@ -175,6 +175,35 @@ def test_native_build_profiles_edits_collection_saves_reverts_and_executes() -> 
         _release(document, renderer)
 
 
+def test_native_profile_keeps_backend_priority_when_editing_another_field(tmp_path):
+    settings = tmp_path / "project_settings"
+    settings.mkdir()
+    (settings / "project.json").write_text('{"build_output_dir":"Out/Apps"}', encoding="utf-8")
+    document, renderer, persistence, _, window, _ = _fixture()
+    try:
+        desktop = persistence.profiles[0]
+        desktop = replace(
+            desktop, project_root=tmp_path,
+            target=replace(desktop.target, os="linux", backends=("opengl", "vulkan")),
+        )
+        window.apply_snapshot(window.controller.update_selected(desktop))
+        window.name.text = "harbor"
+        assert window.controller.snapshot.selected.profile.target.backends == ("opengl", "vulkan")
+        assert "Output: Out/Apps/harbor" in window.output_summary.text
+        window.backend_checks["opengl330"].checked = True
+        window.update_from_controls()
+        assert window.controller.snapshot.selected.profile.target.backends == (
+            "opengl", "vulkan", "opengl330",
+        )
+        window.backend_checks["opengl"].checked = False
+        window.update_from_controls()
+        assert window.controller.snapshot.selected.profile.target.backends == ("vulkan", "opengl330")
+        window.save()
+        assert persistence.saved[-1][0].target.backends == ("vulkan", "opengl330")
+    finally:
+        _release(document, renderer)
+
+
 def test_native_build_profiles_surfaces_validation_and_tool_diagnostics() -> None:
     document, renderer, _, actions, window, _ = _fixture()
     try:

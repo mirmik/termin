@@ -50,9 +50,9 @@ def compile_profile_build_request(
     """Compile a typed profile without probing local tool availability."""
 
     local = toolchain or ToolchainContext()
-    output_dir = resolve_project_path(
-        profile.project_root,
-        profile.output_dir or Path("dist") / profile.name,
+    output_dir = (
+        resolve_project_path(profile.project_root, profile.output_dir)
+        if profile.output_dir is not None else None
     )
     entry_scene = resolve_project_path(profile.project_root, profile.content.entry_scene)
     scenes = tuple(
@@ -103,6 +103,7 @@ def compile_profile_build_request(
         scenes=scenes,
         target=target.kind,
         output_dir=output_dir,
+        profile_name=profile.name,
         configuration=profile.configuration,
         resource_policy=profile.content.resource_policy,
         target_options=target_options,

@@ -39,6 +39,8 @@ def create_build_context(
     configuration: str = "dev",
     resource_policy: str = "strict",
     target_options: Mapping[str, object] | None = None,
+    *,
+    profile_name: str | None = None,
 ) -> BuildContext:
     project_root_path = Path(project_root).resolve()
     resolved_project_name = project_name
@@ -47,6 +49,8 @@ def create_build_context(
 
     settings = load_project_settings(project_root_path)
     generated_output_root = (project_root_path / settings.build_output_dir).resolve()
+    if output_dir is None and profile_name is not None:
+        output_dir = generated_output_root / profile_name
     dist_dir = resolve_build_dist_dir(
         project_root=project_root_path,
         project_name=resolved_project_name,

@@ -190,6 +190,27 @@ def test_compile_desktop_request_is_pure_and_uses_profile_defaults(tmp_path: Pat
     assert request.runtime_backends == ("vulkan", "opengl")
 
 
+@pytest.mark.parametrize("factory", [_desktop_profile, _android_profile, _quest_profile])
+def test_implicit_profile_output_honors_the_project_build_root(tmp_path, factory):
+    from termin.project_build import validate_resolved_profile_request
+
+    project, profiles_path = _write_project(tmp_path)
+    _write_json(project / "project_settings/project.json", {"build_output_dir": "Out/Apps"})
+    _write_profiles(profiles_path, {
+        "coast": factory(),
+        "harbor": factory(output_dir="Out/Apps/north"),
+    })
+    store = BuildProfileStore.load(project, profiles_path)
+    for name, folder in (("coast", "coast"), ("harbor", "north")):
+        request = compile_profile_build_request(store.get_profile(name))
+        expected = project / "Out" / "Apps" / folder
+        assert request.context.dist_dir == expected
+        assert request.context.package_dir == expected / "package"
+        assert request.context.logs_dir == expected / "logs"
+        validate_resolved_profile_request(request)
+    assert not (project / "Out").exists()
+
+
 def test_resolve_profile_request_passes_user_and_invocation_layers(
     monkeypatch,
     tmp_path: Path,

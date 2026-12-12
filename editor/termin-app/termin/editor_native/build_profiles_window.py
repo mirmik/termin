@@ -33,6 +33,7 @@ from termin.project_build import (
     DesktopTarget,
     ProfileContent,
     QuestOpenXRTarget,
+    compile_profile_build_request,
 )
 from termin.project_build.profiles import (
     SUPPORTED_ANDROID_ABIS,
@@ -352,9 +353,13 @@ class NativeBuildProfilesWindow:
         profile = selected.profile
         target_kind = _TARGET_KINDS[max(0, self.target.selected_index)]
         if target_kind == "desktop":
+            # A checkbox edits membership, but the list order is also
+            # the packaged player's backend preference. Retain the priority
+            # of existing choices and append newly checked backends.
+            previous = profile.target.backends if isinstance(profile.target, DesktopTarget) else ()
             backends = tuple(
                 backend
-                for backend in SUPPORTED_DESKTOP_BACKENDS
+                for backend in dict.fromkeys((*previous, *SUPPORTED_DESKTOP_BACKENDS))
                 if self.backend_checks[backend].checked
             )
             target = DesktopTarget(
@@ -528,7 +533,10 @@ class NativeBuildProfilesWindow:
 
     @staticmethod
     def _profile_summary(profile: BuildProfile) -> str:
-        output = profile.output_dir or Path("dist") / profile.name
+        context = compile_profile_build_request(profile).context
+        output = context.dist_dir
+        if output.is_relative_to(context.project_root):
+            output = output.relative_to(context.project_root)
         return "\n".join(
             (
                 f"Profile: {profile.name}",
