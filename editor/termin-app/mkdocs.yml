@@ -49,9 +49,14 @@ nav:
       - Карты тайлов: editor-tile-maps.md
       - Экраны, области и цели: rendering-flat-viewport-target-model.md
       - Просмотр моделей: models.md
-  - Инструменты:
-      - Команды termin: termin-cli.md
+  - Автоматизация:
+      - Команды SDK: termin-cli.md
+      - Файл и каталог проекта: inspect.md
+      - Проверка исходной сцены: validation.md
+      - Помощник агента: agent.md
       - MCP редактора: editor-mcp.md
+  - Сборка и запуск:
+      - Профили сборки: build-profiles.md
       - Сборка приложения: project-build-manifest.md
   - Интерфейсы:
       - Интерфейсы редактора и движка: api/index.md

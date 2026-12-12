@@ -188,7 +188,7 @@ termin run PROFILE --project .
 `desktop-physics-showcase` и `android-render-showcase`.
 
 Подробный контракт профилей и поддерживаемые цели описаны в
-[документации Termin CLI](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/termin-cli.md).
+[справочнике по сборке](https://mirmik.github.io/termin/termin-app/build-profiles/).
 
 ## Если что-то не работает
 
@@ -212,6 +212,6 @@ termin run PROFILE --project .
 - [Куда пропал маяк?](first-camera/index.md) — научитесь управлять игровой камерой в коде с помощью `eye` и `target`.
 - [Основные возможности и маршруты документации](index.md)
 - [Тестовые проекты](https://github.com/mirmik/termin/tree/master/test-projects)
-- [Termin CLI и build profiles](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/termin-cli.md)
-- [Архитектура редактора](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/editor-architecture.md)
+- [Команды SDK](https://mirmik.github.io/termin/termin-app/termin-cli/) и [проверка сцены](https://mirmik.github.io/termin/termin-app/validation/)
+- [Сеанс редактора](https://mirmik.github.io/termin/termin-app/editor-architecture/)
 - [Карта модулей](modules.md)
