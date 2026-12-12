@@ -4,6 +4,10 @@
 control. The first implemented layer is `Articulation3D`: one fixed- or
 floating-base tree of one-DOF kinematic units.
 
+По-русски — [модель механизма](https://mirmik.github.io/termin/models/articulation/),
+[приоритеты на одном шарнире](https://mirmik.github.io/termin/models/priority/)
+и [разбор двух проектов слежения за точкой](https://mirmik.github.io/termin/models/tracking/).
+
 ## Current articulation layer
 
 `Articulation3D` owns topology, configuration, velocity and kinematic caches.
