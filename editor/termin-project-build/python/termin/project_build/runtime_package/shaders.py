@@ -11,7 +11,7 @@ import sys
 import time
 from collections.abc import Iterable
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Any
 
 from termin.project_build.runtime_package.builtin_shader_catalog import (
@@ -209,6 +209,15 @@ def write_shaders(
         )
 
 
+def _shader_origin(source_path: str) -> str:
+    """Keep diagnostic labels portable, independent of the export host's OS."""
+    path = PureWindowsPath(source_path)
+    # This parser also recognizes a leading POSIX slash as a root.
+    if path.anchor:
+        return path.name or "runtime-registry"
+    return source_path
+
+
 def shader_program_to_spec(program: Any) -> dict[str, Any]:
     from termin.geombase import LinearColor, SrgbColor
 
@@ -272,7 +281,7 @@ def shader_program_to_spec(program: Any) -> dict[str, Any]:
         "schema_version": 1,
         "uuid": program.uuid,
         "name": program.name or program.uuid,
-        "source_path": program.source_path or "runtime-registry",
+        "source_path": _shader_origin(program.source_path or "runtime-registry"),
         "language": program.language,
         "features": int(program.features),
         "properties": properties,
@@ -440,7 +449,7 @@ def write_shader(
             else f"shaders/vulkan/{shader.uuid}.frag.{source_ext}"
         ),
         "fragment_entry": shader.fragment_entry,
-        "source_path": shader.source_path,
+        "source_path": _shader_origin(shader.source_path),
         "features": int(shader.features),
         "artifact_role": shader.artifact_role,
         "source_identity": shader.source_identity,

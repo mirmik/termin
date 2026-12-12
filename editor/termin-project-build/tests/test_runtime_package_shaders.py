@@ -1,9 +1,11 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from termin.geombase import SrgbColor
 
-from termin.project_build.runtime_package.shaders import shader_program_to_spec
+from termin.project_build.runtime_package.models import ShaderSpec
+from termin.project_build.runtime_package.shaders import shader_program_to_spec, write_shader
 
 
 def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
@@ -71,6 +73,10 @@ def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
 
     spec = shader_program_to_spec(program)
 
+    assert spec["source_path"] == "Assets/Program.shader"
+    program.source_path = "/private/build/Assets/Program.shader"
+    assert shader_program_to_spec(program)["source_path"] == "Program.shader"
+
     assert spec["properties"][0]["expected_encoding"] == "srgb"
     assert spec["properties"][1]["expected_encoding"] == "linear"
     assert "expected_encoding" not in spec["properties"][2]
@@ -100,3 +106,29 @@ def test_shader_program_spec_rejects_legacy_color_kind() -> None:
 
     with pytest.raises(ValueError, match="SrgbColor.*LinearColor"):
         shader_program_to_spec(program)
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("/home/dev/Assets/Signal.shader", "Signal.shader"),
+        (r"C:\Users\dev\Assets\Signal.shader", "Signal.shader"),
+        (r"\\builder\projects\Assets\Signal.shader", "Signal.shader"),
+        ("Assets/Signal.shader", "Assets/Signal.shader"),
+        ("termin-runtime/default-color", "termin-runtime/default-color"),
+    ],
+)
+def test_shader_origin_does_not_publish_build_paths(tmp_path: Path, origin: str, expected: str) -> None:
+    shader = ShaderSpec(
+        uuid="signal",
+        name="Signal",
+        source_path=origin,
+        vertex_source="",
+        fragment_source="// test surface\n",
+        language="slang",
+        artifact_role="surface_producer",
+    )
+    spec = write_shader(tmp_path, [], [], shader, compiler=None, requested_targets=None)
+
+    assert spec["source_path"] == expected
+    assert (tmp_path / spec["fragment_source_path"]).read_text(encoding="utf-8") == shader.fragment_source
