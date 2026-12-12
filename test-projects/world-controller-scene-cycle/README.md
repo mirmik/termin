@@ -52,9 +52,10 @@ TERMIN_PORTAL_WALK_AUTOPLAY=1 ./sdk/bin/termin play \
   --headless --frames 500 --dt 0.02
 ```
 
-The gameplay acceptance passes today, but the headless loader still reports
-render-resource errors for renderable scenes; task `#1813` tracks filtering
-render-only components and assets from non-rendering runs.
+The headless host skips render-only assets, extensions and components.
+Look for the two activations of Sunset Yard and a single start of its walker.
+The [world and session reference](../../docs/engine/world.md) describes the
+order of events and the state retained between visits.
 
 ## Packaged desktop application
 

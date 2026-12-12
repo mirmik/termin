@@ -1,36 +1,17 @@
-# Engine Managers
+# Управление сценами и выводом
 
-`termin-engine` - это слой orchestration. Он не является ни scene-core, ни renderer-ом, ни editor-ом. Его задача - связать уже существующие подсистемы в runtime-модель приложения: какие сцены живы, какие из них обновляются, какие render resources должны существовать, и когда надо нарисовать кадр.
-
-В центре этой модели:
-
-- [EngineCore](engine-core.md) - владелец runtime loop.
-- [SceneManager](scene-manager.md) - владелец списка сцен и их update-состояния.
-- [RenderingManager](rendering-manager.md) - владелец runtime render attachments: displays, viewports, render targets, compiled scene pipelines.
-- [ViewportRenderState](viewport-render-state.md) - internal GPU output state helper.
+У [SceneManager](scene-manager.md) есть все открытые сцены.
+[RenderingManager](rendering-manager.md) знает, какие из них и куда
+выводить. У приложения могут быть свои окна и области вывода, живущие
+дольше одной сцены. [EngineCore](engine-core.md) согласует обновление
+и вывод во времени. Решение о смене текущей сцены принимается
+в [сеансе игры](../../../docs/engine/world.md).
 
 ## Модель
 
-Сцена сама по себе не означает, что она видима. Display сам по себе не означает, что на нем есть сцена. Render target сам по себе не означает, что он презентуется на экран.
-
-`termin-engine` связывает эти вещи явно:
-
-```text
-SceneManager
-  владеет scene registry и scene modes
-
-RenderingManager
-  владеет live render attachments
-
-EngineCore
-  выполняет frame loop и вызывает оба менеджера в правильном порядке
-```
-
-Главное разделение:
-
-- `SceneManager` отвечает на вопрос: “какие сцены существуют и должны ли они тикаться?”
-- `RenderingManager` отвечает на вопрос: “куда и через какие пайплайны рендерить эти сцены?”
-- `EngineCore` отвечает на вопрос: “когда выполнить update/render frame?”
+`SceneManager` хранит реестр, `RenderTopology` — привязки к выводу,
+[ViewportRenderState](viewport-render-state.md) — состояние графических
+ресурсов. Связь между ними устанавливается при подключении сцены.
 
 ## Сводка владения
 
@@ -51,9 +32,9 @@ EngineCore
 
 ```text
 poll UI/input events
-SceneManager.tick(dt)
+EngineCore.tick(dt) -> RuntimeSession, SceneManager.tick(dt)
 if render needed:
-  RenderingManager.render_all(present=True)
+  RenderingManager.render_pending(render_all_requested_this_tick)
   SceneManager.after_render callback
 ```
 

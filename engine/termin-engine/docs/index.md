@@ -1,39 +1,23 @@
 # termin-engine
 
-`termin-engine` содержит engine-level orchestration поверх scene/render/input/domain modules.
+Движок соединяет несколько сцен с приложением, которое ведёт их
+во времени и показывает на экране. Открытая сцена может спокойно
+дожидаться своей очереди, даже если у приложения пока нет окна.
 
-Связанные документы:
+В основном руководстве описаны [реестр и файлы](../../../docs/engine/scene-manager.md),
+[мир и смена основной сцены](../../../docs/engine/world.md) и
+[цикл приложения](../../../docs/engine/loop.md).
+Одна сцена и её сущности относятся к [termin-scene](../../termin-scene/docs/index.md).
+Связь сцен с кодом проекта при выгрузке и повторном импорте описана
+в [руководстве по модулям](../../termin-modules/docs/callbacks.md).
 
-- [Module Map](../../docs/modules.md#termin-engine)
-- [Engine Managers](managers.md)
-- [EngineCore](engine-core.md)
-- [Event-driven host loop](event-loop.md)
-- [SceneManager](scene-manager.md)
-- [RenderingManager](rendering-manager.md)
-- [ViewportRenderState](viewport-render-state.md)
-- [termin-scene](../../termin-scene/docs/index.md)
-- [termin-render](../../termin-render/docs/index.md)
+## Устройство библиотеки
 
-## Основные области
+* [Распределение обязанностей](managers.md) и [реестр](scene-manager.md).
+* [EngineCore](engine-core.md) и [контракт ожидания событий](event-loop.md).
+* [RenderingManager](rendering-manager.md) и [ViewportRenderState](viewport-render-state.md).
 
-- Public headers в `include/`.
-- Engine implementation в `src/`.
-- Python bindings в `bindings/`.
-- Python package в `python/termin/engine`.
-
-## Ключевые классы
-
-- [EngineCore](engine-core.md) - runtime owner и frame loop.
-- [SceneManager](scene-manager.md) - registry/lifecycle/update cycle сцен.
-- [RenderingManager](rendering-manager.md) - displays, viewports, render targets, pipelines и presentation.
-- [ViewportRenderState](viewport-render-state.md) - internal GPU output state helper.
-- `register_default_scene_extensions` / `create_scene_with_render` - engine-level helpers для render-enabled scene lifecycle и регистрации render/collision extensions.
-- `TermModulesIntegration` - связывает `termin_modules::ModuleRuntime` с live scenes: при unload module деградирует module-owned components в unknown components, при load пробует поднять их обратно.
-
-Подробнее: [Engine Managers](managers.md).
-
-## Публичный API
-
-Python package: `termin.engine` через пакет `termin-engine`. Module runtime integration доступна как `termin.engine.TermModulesIntegration` и `termin.engine.modules.TermModulesIntegration`.
-
-Модуль связывает нижележащие подсистемы, но не является application/editor слоем. Application policy живет в `termin-app`.
+Публичные [заголовки](../include/termin/) и [реализация](../src/)
+сопровождаются [биндингами](../bindings/) и [пакетом Python](../python/termin/engine/).
+Решения о том, какую сцену открыть при старте и что включать в
+приложение при экспорте, остаются в коде конкретного приложения.

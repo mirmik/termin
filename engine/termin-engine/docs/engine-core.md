@@ -1,59 +1,33 @@
 # EngineCore
 
-`EngineCore` - владелец runtime loop. Он связывает обновление сцен, рендеринг и callbacks host-приложения в один цикл кадра.
-
-Редактор использует [планируемый цикл по событиям](event-loop.md): обслуживание
-очередей отделено от кадров, а при отсутствии работы host ожидает событие или
-ближайший deadline. Трёхколбэковый client остаётся явным frame-driven контрактом
-для player; новый host подключает весь набор plan/wait/wake одновременно.
-
-Исходники:
-
-- `include/termin/engine/engine_core.hpp`
-- `src/engine_core.cpp`
-- `bindings/engine_core_bindings.cpp`
+[Цикл приложения](../../../docs/engine/loop.md) описывает шаг, запросы
+к планировщику, границы кадра и пример запуска в Python.
+[Сеанс игры](../../../docs/engine/world.md) определяет время жизни
+контроллера мира и связи между игровыми сценами.
 
 ## Роль
 
-`EngineCore` владеет одним [SceneManager](scene-manager.md) и одним [RenderingManager](rendering-manager.md). Редактор и player обычно должны работать с менеджерами через engine runtime, а не создавать независимые экземпляры менеджеров.
-
-Здесь же выполняется engine-wide runtime initialization:
-
-- init/shutdown scene runtime;
-- init/shutdown collision runtime;
-- регистрация builtin scene extensions;
-- публикация singleton через C API для cross-DLL доступа.
+В [конструкторе](../src/engine_core.cpp) движок связывает
+[SceneManager](scene-manager.md) с циклом, обеспечивает регистрацию
+контроллеров и контекста мира и устанавливает проверку перед
+уничтожением сцены. За общие реестры встроенных типов и расширений
+отвечает [termin-bootstrap](../../termin-bootstrap/src/bootstrap_core.cpp).
+Заголовок движка расположен в [include](../include/termin/engine/engine_core.hpp),
+интерфейс Python — в [bindings](../bindings/engine_core_bindings.cpp).
 
 ## Цикл кадра
 
-`EngineCore` задает порядок одного кадра:
-
-```text
-обработать host events
-обновить сцены
-подготовить сцены к рендеру
-отрендерить и презентовать
-вызвать after-render callbacks
-```
-
-Важный контракт здесь - порядок:
-
-1. сначала обрабатываются host/UI events;
-2. обновление сцен (`fixed_update -> update -> late_update`) происходит до рендера;
-3. `RenderingManager` вызывает scene-local `prepare_render` перед первой
-   фактической render job;
-4. rendering видит стабильное состояние сцены на текущий кадр;
-5. after-render callbacks вызываются после presentation.
+При работе через `tick_and_render` движок сначала выполняет переход
+между сценами и обновление реестра. Если нужна стадия рендеринга,
+[RenderingManager](rendering-manager.md) вызывает `prepare_render`
+перед первой фактической работой для сцены. После `render_pending`
+движок вызывает обработчик `after_render`.
 
 ## Интеграция с host
 
-`EngineCore` не привязан к конкретному host. Host предоставляет callbacks:
-
-- обработка events;
-- проверка, надо ли продолжать цикл;
-- shutdown.
-
-Это позволяет SDL, native UI, Qt-like hosts, tests и external embedding использовать одну и ту же форму runtime loop.
+Управляющий цикл может опрашивать приложение каждый кадр или ждать
+событий. В [контракте ожидания](event-loop.md) описаны взаимодействие
+потоков и условия пробуждения. Правила освобождения ресурсов приведены ниже.
 
 ## Завершение runtime
 

@@ -58,6 +58,9 @@ nav:
       - Тип и экземпляр компонента: https://mirmik.github.io/termin/termin-scene/components/
       - Жизненный цикл компонента: https://mirmik.github.io/termin/termin-scene/lifecycle/
       - Модули проекта: https://mirmik.github.io/termin/termin-modules/
+      - Открытые сцены и файлы: engine/scene-manager.md
+      - Мир между двумя комнатами: engine/world.md
+      - Когда движок делает кадр: engine/loop.md
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:
