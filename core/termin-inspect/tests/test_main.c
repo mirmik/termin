@@ -1,4 +1,5 @@
 #include "inspect/tc_inspect.h"
+#include "inspect/tc_inspect_init.h"
 #include "inspect/tc_kind.h"
 
 #include <string.h>
@@ -130,9 +131,60 @@ GUARD_C_TEST(test_kind_parse) {
     return 0;
 }
 
+static size_t mock_kind_list(const char** names, size_t capacity, void* ctx) {
+    (void)ctx;
+    static const char* values[] = {"int", "MockOnly"};
+    for (size_t i = 0; names && i < capacity && i < 2; ++i)
+        names[i] = values[i];
+    return 2;
+}
+
+GUARD_C_TEST(test_kind_list_all) {
+    tc_kind_cleanup();
+    GUARD_C_CHECK_EQ_SIZE(0, tc_kind_list_all(NULL, 0));
+    tc_inspect_kind_core_init();
+    const size_t count = tc_kind_list_all(NULL, 0);
+    const char* names[128] = {0};
+    GUARD_C_REQUIRE(count > 0 && count < 128);
+    GUARD_C_CHECK_EQ_SIZE(count, tc_kind_list_all(names, 128));
+    for (size_t i = 0; i < count; ++i) {
+        GUARD_C_REQUIRE(names[i] && tc_kind_has_lang(names[i], TC_KIND_LANG_CPP));
+        GUARD_C_CHECK(i == 0 || strcmp(names[i - 1], names[i]) < 0);
+    }
+
+    tc_kind_lang_registry registry = {0};
+    registry.list = mock_kind_list;
+    tc_kind_set_lang_registry(TC_KIND_LANG_C, &registry);
+    GUARD_C_CHECK_EQ_SIZE(count + 1, tc_kind_list_all(NULL, 128));
+    GUARD_C_CHECK_EQ_SIZE(count + 1, tc_kind_list_all(names, 128));
+    size_t mock_count = 0, int_count = 0;
+    for (size_t i = 0; i <= count; ++i) {
+        GUARD_C_REQUIRE(names[i]);
+        mock_count += strcmp(names[i], "MockOnly") == 0;
+        int_count += strcmp(names[i], "int") == 0;
+    }
+    GUARD_C_CHECK_EQ_SIZE(1, mock_count);
+    GUARD_C_CHECK_EQ_SIZE(1, int_count);
+    const char* prefix[2] = {NULL, "untouched"};
+    GUARD_C_CHECK_EQ_SIZE(count + 1, tc_kind_list_all(prefix, 0));
+    GUARD_C_CHECK(prefix[0] == NULL);
+    GUARD_C_CHECK_EQ_SIZE(count + 1, tc_kind_list_all(prefix, 1));
+    GUARD_C_CHECK_STREQ(names[0], prefix[0]);
+    GUARD_C_CHECK_STREQ("untouched", prefix[1]);
+
+    tc_kind_cleanup();
+    GUARD_C_CHECK_EQ_SIZE(0, tc_kind_list_all(NULL, 0));
+    tc_inspect_kind_core_init();
+    GUARD_C_CHECK_EQ_SIZE(count, tc_kind_list_all(names, 128));
+    GUARD_C_CHECK(tc_kind_exists(names[0]));
+    tc_kind_cleanup();
+    return 0;
+}
+
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_inspect_dispatcher);
     GUARD_C_RUN(test_kind_parse);
+    GUARD_C_RUN(test_kind_list_all);
     return GUARD_C_END();
 }

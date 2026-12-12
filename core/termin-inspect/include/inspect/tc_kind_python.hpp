@@ -72,6 +72,8 @@ namespace tc {
 
         // Get all registered kind names
         std::vector<std::string> kinds() const;
+        // Borrow keys until the registry changes (tc_kind_list_fn contract).
+        size_t list_names(const char** out_names, size_t max_count) const;
 
         // Serialize value using Python handler
         nb::object serialize(const std::string& kind_name, nb::object obj) const;

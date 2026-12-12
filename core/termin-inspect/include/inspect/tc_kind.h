@@ -33,7 +33,8 @@ typedef tc_value (*tc_kind_serialize_fn)(const char* kind_name, const tc_value* 
 // Deserialize a value (language-specific logic)
 typedef tc_value (*tc_kind_deserialize_fn)(const char* kind_name, const tc_value* input, void* context, void* ctx);
 
-// Get list of all kinds in this language's registry
+// Return the full count. If out_names is non-NULL, write the first
+// min(count, max_count) non-NULL names, borrowed until registry mutation.
 typedef size_t (*tc_kind_list_fn)(const char** out_names, size_t max_count, void* ctx);
 
 // Language registry vtable
@@ -77,7 +78,10 @@ TC_API tc_value tc_kind_serialize_any(const char* name, const tc_value* input);
 // Find first available language handler and deserialize
 TC_API tc_value tc_kind_deserialize_any(const char* name, const tc_value* input, void* context);
 
-// Get all registered kind names (from all languages, deduplicated)
+// Return the total number of distinct names across all languages, sorted by
+// strcmp. Write at most max_count pointers. NULL or zero capacity only counts.
+// Names are borrowed until any registry is changed or cleaned up. Call on the
+// owning thread without concurrent registration. Errors are logged and return 0.
 TC_API size_t tc_kind_list_all(const char** out_names, size_t max_count);
 
 // Cleanup (clears registry pointers, does NOT free language-side data)

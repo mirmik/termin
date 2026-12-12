@@ -1,6 +1,8 @@
 // tc_kind.c - Kind registry dispatcher implementation
 // C acts only as access point; each language manages its own registry.
 #include "inspect/tc_kind.h"
+#include <tcbase/tc_log.h>
+#include <stdlib.h>
 #include <string.h>
 
 // Language registry vtables
@@ -99,21 +101,62 @@ tc_value tc_kind_deserialize_any(const char* name, const tc_value* input, void* 
     return tc_value_nil();
 }
 
-size_t tc_kind_list_all(const char** out_names, size_t max_count) {
-    // For simplicity, just collect from all languages
-    // Note: this doesn't deduplicate, caller should handle that if needed
-    size_t total = 0;
+static int compare_names(const void* a, const void* b) {
+    return strcmp(*(const char* const*)a, *(const char* const*)b);
+}
 
+size_t tc_kind_list_all(const char** out_names, size_t max_count) {
+    size_t counts[TC_KIND_LANG_COUNT] = {0};
+    size_t total = 0;
     for (int i = 0; i < TC_KIND_LANG_COUNT; i++) {
-        if (g_registries[i].list) {
-            size_t remaining = max_count > total ? max_count - total : 0;
-            const char** dest = out_names ? out_names + total : NULL;
-            size_t count = g_registries[i].list(dest, remaining, g_registries[i].ctx);
-            total += count;
+        const tc_kind_lang_registry* registry = &g_registries[i];
+        if (!registry->list)
+            continue;
+        counts[i] = registry->list(NULL, 0, registry->ctx);
+        if (counts[i] > SIZE_MAX / sizeof(const char*) - total) {
+            tc_log(TC_LOG_ERROR, "[Inspect] Too many kind names to enumerate");
+            return 0;
+        }
+        total += counts[i];
+    }
+    if (!total)
+        return 0;
+
+    const char** names = calloc(total, sizeof(*names));
+    if (!names) {
+        tc_log(TC_LOG_ERROR, "[Inspect] Cannot allocate kind name list");
+        return 0;
+    }
+    size_t offset = 0;
+    for (int i = 0; i < TC_KIND_LANG_COUNT; i++) {
+        if (!counts[i])
+            continue;
+        const tc_kind_lang_registry* registry = &g_registries[i];
+        if (registry->list(names + offset, counts[i], registry->ctx) != counts[i]) {
+            tc_log(TC_LOG_ERROR, "[Inspect] Kind count changed during enumeration for language %d", i);
+            free(names);
+            return 0;
+        }
+        offset += counts[i];
+    }
+    for (size_t i = 0; i < total; ++i) {
+        if (!names[i]) {
+            tc_log(TC_LOG_ERROR, "[Inspect] Missing kind name during enumeration");
+            free(names);
+            return 0;
         }
     }
-
-    return total;
+    qsort(names, total, sizeof(*names), compare_names);
+    size_t unique = 0;
+    for (size_t i = 0; i < total; ++i) {
+        if (i && strcmp(names[i - 1], names[i]) == 0)
+            continue;
+        if (out_names && unique < max_count)
+            out_names[unique] = names[i];
+        ++unique;
+    }
+    free(names);
+    return unique;
 }
 
 void tc_kind_cleanup(void) {

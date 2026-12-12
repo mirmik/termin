@@ -4,6 +4,7 @@
 #include <algorithm>
 
 #include "inspect/tc_kind_python.hpp"
+#include "tc_kind_names.hpp"
 
 extern "C" {
 #include "inspect/tc_kind.h"
@@ -47,13 +48,9 @@ namespace tc {
 
     static size_t python_list(const char** out_names, size_t max_count, void* ctx) {
         (void)ctx;
-        (void)out_names;
-        (void)max_count;
-        auto kinds = KindRegistryPython::instance().kinds();
-        return kinds.size();
+        return KindRegistryPython::instance().list_names(out_names, max_count);
     }
 
-    static bool g_python_vtable_initialized = false;
     static bool g_python_cleanup_registered = false;
 
     static void ensure_python_cleanup_registered() {
@@ -67,9 +64,8 @@ namespace tc {
     }
 
     void init_python_lang_vtable() {
-        if (g_python_vtable_initialized)
+        if (tc_kind_get_lang_registry(TC_KIND_LANG_PYTHON))
             return;
-        g_python_vtable_initialized = true;
 
         static tc_kind_lang_registry python_registry = {
             python_has, python_serialize, python_deserialize, python_list, nullptr};
@@ -79,7 +75,6 @@ namespace tc {
 
     void reset_kind_registry_python() {
         KindRegistryPython::instance().clear();
-        g_python_vtable_initialized = false;
     }
 
     // ============================================================================
@@ -133,6 +128,10 @@ namespace tc {
             result.push_back(name);
         }
         return result;
+    }
+
+    size_t KindRegistryPython::list_names(const char** out_names, size_t max_count) const {
+        return detail::list_names(_kinds, out_names, max_count);
     }
 
     nb::object KindRegistryPython::serialize(const std::string& kind_name, nb::object obj) const {
