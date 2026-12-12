@@ -1,4 +1,4 @@
-#include "common.hpp"
+#include "indexing.hpp"
 
 #include <cmath>
 #include <optional>
@@ -7,16 +7,13 @@
 namespace termin {
 
     void bind_vec3(nb::module_& m) {
-        nb::class_<Vec3>(m, "Vec3")
+        bind_vector_access<3, Vec3>(m, "Vec3")
             .def(nb::init<>())
             .def(nb::init<double, double, double>())
             .def("__init__", [](Vec3* self, nb::object obj) { new (self) Vec3(sequence_to_vec3(obj)); })
             .def_rw("x", &Vec3::x)
             .def_rw("y", &Vec3::y)
             .def_rw("z", &Vec3::z)
-            .def("__getitem__", [](const Vec3& v, int i) { return v[i]; })
-            .def("__setitem__", [](Vec3& v, int i, double val) { v[i] = val; })
-            .def("__len__", [](const Vec3&) { return 3; })
             .def("__iter__", [](const Vec3& v) { return nb::iter(nb::make_tuple(v.x, v.y, v.z)); })
             .def(nb::self + nb::self)
             .def(nb::self - nb::self)
@@ -88,16 +85,13 @@ namespace termin {
                 return "Vec3(" + std::to_string(v.x) + ", " + std::to_string(v.y) + ", " + std::to_string(v.z) + ")";
             });
 
-        nb::class_<Vec3f>(m, "Vec3f")
+        bind_vector_access<3, Vec3f>(m, "Vec3f")
             .def(nb::init<>())
             .def(nb::init<float, float, float>())
             .def("__init__", [](Vec3f* self, nb::object obj) { new (self) Vec3f(sequence_to_vec3f(obj)); })
             .def_rw("x", &Vec3f::x)
             .def_rw("y", &Vec3f::y)
             .def_rw("z", &Vec3f::z)
-            .def("__getitem__", [](const Vec3f& v, int i) { return v[i]; })
-            .def("__setitem__", [](Vec3f& v, int i, float val) { v[i] = val; })
-            .def("__len__", [](const Vec3f&) { return 3; })
             .def("__iter__", [](const Vec3f& v) { return nb::iter(nb::make_tuple(v.x, v.y, v.z)); })
             .def(nb::self + nb::self)
             .def(nb::self - nb::self)
@@ -163,15 +157,12 @@ namespace termin {
                 return "Vec3f(" + std::to_string(v.x) + ", " + std::to_string(v.y) + ", " + std::to_string(v.z) + ")";
             });
 
-        nb::class_<Vec3i>(m, "Vec3i")
+        bind_vector_access<3, Vec3i>(m, "Vec3i")
             .def(nb::init<>())
             .def(nb::init<int, int, int>())
             .def_rw("x", &Vec3i::x)
             .def_rw("y", &Vec3i::y)
             .def_rw("z", &Vec3i::z)
-            .def("__getitem__", [](const Vec3i& v, int i) { return v[i]; })
-            .def("__setitem__", [](Vec3i& v, int i, int val) { v[i] = val; })
-            .def("__len__", [](const Vec3i&) { return 3; })
             .def("__iter__", [](const Vec3i& v) { return nb::iter(nb::make_tuple(v.x, v.y, v.z)); })
             .def(nb::self + nb::self)
             .def(nb::self - nb::self)

@@ -1,4 +1,4 @@
-#include "common.hpp"
+#include "indexing.hpp"
 
 #include <optional>
 #include <string>
@@ -9,15 +9,12 @@ namespace termin {
     namespace {
 
         template <typename VecT, typename ScalarT> void bind_vec2_type(nb::module_& m, const char* name) {
-            auto binding = nb::class_<VecT>(m, name);
+            auto binding = bind_vector_access<2, VecT>(m, name);
             binding
                 .def(nb::init<>())
                 .def(nb::init<ScalarT, ScalarT>())
                 .def_rw("x", &VecT::x)
                 .def_rw("y", &VecT::y)
-                .def("__getitem__", [](const VecT& v, int i) { return v[i]; })
-                .def("__setitem__", [](VecT& v, int i, ScalarT val) { v[i] = val; })
-                .def("__len__", [](const VecT&) { return 2; })
                 .def("__iter__", [](const VecT& v) { return nb::iter(nb::make_tuple(v.x, v.y)); })
                 .def(nb::self + nb::self)
                 .def(nb::self - nb::self)
@@ -79,14 +76,11 @@ namespace termin {
         }
 
         template <typename VecT> void bind_vec2i_type(nb::module_& m, const char* name) {
-            nb::class_<VecT>(m, name)
+            bind_vector_access<2, VecT>(m, name)
                 .def(nb::init<>())
                 .def(nb::init<int, int>())
                 .def_rw("x", &VecT::x)
                 .def_rw("y", &VecT::y)
-                .def("__getitem__", [](const VecT& v, int i) { return v[i]; })
-                .def("__setitem__", [](VecT& v, int i, int val) { v[i] = val; })
-                .def("__len__", [](const VecT&) { return 2; })
                 .def("__iter__", [](const VecT& v) { return nb::iter(nb::make_tuple(v.x, v.y)); })
                 .def(nb::self + nb::self)
                 .def(nb::self - nb::self)
