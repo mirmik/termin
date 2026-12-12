@@ -54,7 +54,7 @@ while (( $# > 0 )); do
             NO_PROCESS_SMOKE=1
             ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS] [run-tests-cpp options]"
+            echo "Usage: task test -- [OPTIONS] [test:cpp options]"
             echo ""
             echo "By default this runs the working test set: no window tests,"
             echo "no editor-process smoke tests, and no pytest tests marked full."
@@ -72,7 +72,7 @@ while (( $# > 0 )); do
             echo "  --no-process-smoke Skip process smoke (--no-editor-smoke is an alias)"
             echo "  --help, -h         Show this help"
             echo ""
-            echo "Other options are passed through to run-tests-cpp.sh."
+            echo "Other options are passed through to task test:cpp."
             exit 0
             ;;
         *)

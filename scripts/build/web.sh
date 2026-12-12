@@ -12,7 +12,7 @@ BUILD_DIR="${TERMIN_WEB_BUILD_DIR:-$SCRIPT_DIR/build/web-core}"
 HOST_BUILD_DIR="${TERMIN_WEB_HOST_BUILD_DIR:-$BUILD_DIR-host-tools}"
 
 usage() {
-    echo "Usage: $0 [--setup] [--build-dir PATH]"
+    echo "Usage: task build:web -- [--setup] [--build-dir PATH]"
 }
 
 while [[ $# -gt 0 ]]; do

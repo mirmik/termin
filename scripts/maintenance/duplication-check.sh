@@ -49,7 +49,7 @@ DEFAULT_TARGETS+=(termin-csharp)
 
 print_usage() {
     printf '%s\n' \
-        "Usage: $0 [OPTIONS] [path ...]" \
+        "Usage: task check:duplication -- [OPTIONS] [path ...]" \
         "" \
         "  (no paths)              Check first-party repository modules" \
         "  path                    Check selected paths" \

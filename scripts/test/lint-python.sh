@@ -1,13 +1,7 @@
 #!/bin/bash
 # Run Python static checks.
 #
-# This is intentionally separate from run-tests.sh for now: the lint baseline is
-# new, so it should be easy to run during cleanup without changing test semantics.
-#
-# Usage:
-#   ./scripts/test/lint-python.sh                 # check the repository Python tree
-#   ./scripts/test/lint-python.sh termin-csg ...  # check selected paths
-#   ./scripts/test/lint-python.sh --system-python # use PYTHON_BIN / system Python
+# See task lint:python -- --help for the SDK and system Python modes.
 
 set -uo pipefail
 
@@ -17,10 +11,10 @@ TARGETS=()
 
 print_usage() {
     printf '%s\n' \
-        "Usage: $0 [--system-python] [path ...]" \
+        "Usage: task lint:python -- [--system-python] [path ...]" \
         "" \
         "  (no paths)  Check the repository Python tree" \
-        "  path        Check selected paths, e.g. termin-csg termin-app/tests" \
+        "  path        Check selected paths, e.g. engine/termin-csg editor/termin-app/tests" \
         "  --system-python  Bypass the SDK-backed environment"
 }
 
@@ -41,7 +35,7 @@ if [[ $SYSTEM_PYTHON -eq 0 ]]; then
     OVERLAY="$SCRIPT_DIR/build/python-envs/test/overlay.json"
     if [[ ! -x "$SDK_PYTHON" || ! -f "$OVERLAY" ]]; then
         echo "SDK-backed Python test environment is not ready." >&2
-        echo "Run ./scripts/test/setup-python-env.sh first." >&2
+        echo "Run task test:python:setup first." >&2
         exit 1
     fi
     PYTHON_COMMAND=("$SDK_PYTHON" --termin-overlay "$OVERLAY")
@@ -58,7 +52,7 @@ fi
 
 if ! "${PYTHON_COMMAND[@]}" -m ruff --version >/dev/null 2>&1; then
     echo "ruff is not installed for: ${PYTHON_COMMAND[*]}" >&2
-    echo "Run ./scripts/test/setup-python-env.sh to install test and lint dependencies." >&2
+    echo "Run task test:python:setup to install test and lint dependencies." >&2
     exit 1
 fi
 

@@ -9,8 +9,14 @@ BEGIN_MARKER="# >>> Termin SDK PATH >>>"
 END_MARKER="# <<< Termin SDK PATH <<<"
 BASHRC_PATH="${TERMIN_BASHRC:-${HOME:?HOME is not set}/.bashrc}"
 
+if [[ $# -eq 1 && ( "$1" == "--help" || "$1" == "-h" ) ]]; then
+    echo "Usage: task sdk:path"
+    echo "Adds this checkout's sdk/bin to PATH in ~/.bashrc (or TERMIN_BASHRC)."
+    exit 0
+fi
+
 if [[ $# -ne 0 ]]; then
-    echo "Usage: $0" >&2
+    echo "Usage: task sdk:path" >&2
     exit 2
 fi
 

@@ -140,7 +140,7 @@ while [[ $# -gt 0 ]]; do
             LAUNCH_OPENXR=1
             ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS]"
+            echo "Usage: task build:quest -- [OPTIONS]"
             echo ""
             echo "Options:"
             echo "  --abi ABI             Android ABI (default: arm64-v8a)"
@@ -162,7 +162,7 @@ while [[ $# -gt 0 ]]; do
             echo "  --launch              Install and launch the OpenXR NativeActivity"
             echo "  --help, -h            Show this help"
             echo ""
-            echo "This script intentionally does not call or modify ./scripts/build/android-apk.sh."
+            echo "The Quest build is separate from task build:android:apk."
             exit 0
             ;;
         *)
@@ -301,7 +301,7 @@ if [[ ! -d "$ANDROID_SDK_ROOT_VALUE" ]]; then
     echo "ERROR: Termin Android SDK is not installed." >&2
     echo "  Expected SDK root: $ANDROID_SDK_ROOT_VALUE" >&2
     echo "  Build and install it first:" >&2
-    echo "    $SCRIPT_DIR/scripts/build/android.sh --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
+    echo "    task build:android -- --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
     echo "  Or pass --sdk-root /path/to/sdk/android." >&2
     exit 1
 fi
@@ -310,7 +310,7 @@ if [[ ! -d "$TERMIN_ANDROID_SDK_PREFIX" ]]; then
     echo "ERROR: Termin Android SDK is missing the requested ABI." >&2
     echo "  Expected ABI prefix: $TERMIN_ANDROID_SDK_PREFIX" >&2
     echo "  Build and install it first:" >&2
-    echo "    $SCRIPT_DIR/scripts/build/android.sh --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
+    echo "    task build:android -- --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
     echo "  Or choose an ABI that exists in the Termin Android SDK." >&2
     exit 1
 fi
@@ -319,7 +319,7 @@ if [[ ! -d "$TERMIN_ANDROID_SDK_LIB_DIR" ]]; then
     echo "ERROR: Termin Android SDK ABI prefix is incomplete: lib directory is missing." >&2
     echo "  Expected lib directory: $TERMIN_ANDROID_SDK_LIB_DIR" >&2
     echo "  Rebuild and reinstall the Android SDK:" >&2
-    echo "    $SCRIPT_DIR/scripts/build/android.sh --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
+    echo "    task build:android -- --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
     exit 1
 fi
 
@@ -327,7 +327,7 @@ if [[ ! -f "$TERMIN_OPENXR_CONFIG" ]]; then
     echo "ERROR: Termin Android SDK is installed, but OpenXR support is missing." >&2
     echo "  Expected CMake package: $TERMIN_OPENXR_CONFIG" >&2
     echo "  Rebuild and reinstall the Android SDK with termin-openxr enabled:" >&2
-    echo "    $SCRIPT_DIR/scripts/build/android.sh --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
+    echo "    task build:android -- --abi $ANDROID_ABI_VALUE --platform $ANDROID_PLATFORM_VALUE" >&2
     exit 1
 fi
 

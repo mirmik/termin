@@ -32,7 +32,7 @@ PATH_FILTERS=()
 
 print_usage() {
     cat <<EOF
-Usage: $0 [OPTIONS] [path ...]
+Usage: task lint:cpp -- [OPTIONS] [path ...]
 
 Options:
   --debug, -d          Use Debug CMake build type

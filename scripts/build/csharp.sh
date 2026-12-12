@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build and install C# bindings/runtime from termin-csharp.
-# Assumes the SDK is already built via build-sdk-cpp.sh + build-sdk-bindings.sh.
+# Requires native SDK libraries installed by task build:cpp or task build.
 
 set -e
 
@@ -34,7 +34,7 @@ for arg in "$@"; do
         --opengl) TERMIN_CSHARP_ENABLE_OPENGL="ON" ;;
         --plot-d3d11) PROFILE="plot-d3d11" ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS]"
+            echo "Usage: task build:csharp -- [OPTIONS]"
             echo ""
             echo "Options:"
             echo "  --debug, -d       Debug build"
@@ -152,7 +152,7 @@ required_share_files=(
 for required in "${required_share_files[@]}"; do
     if [[ ! -e "$required" ]]; then
         echo "ERROR: SDK shader resource missing: $required" >&2
-        echo "Build/install termin-graphics before build-sdk-csharp." >&2
+        echo "Run task build:cpp before task build:csharp." >&2
         exit 1
     fi
 done

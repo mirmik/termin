@@ -9,7 +9,7 @@ HOST_BUILD_DIR="${TERMIN_WEB_HOST_BUILD_DIR:-$BUILD_DIR-host-tools}"
 MODE="node"
 
 usage() {
-    echo "Usage: $0 [--browser] [--build-dir PATH]"
+    echo "Usage: task test:web -- [--browser] [--build-dir PATH]"
 }
 
 while [[ $# -gt 0 ]]; do

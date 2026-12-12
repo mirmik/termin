@@ -50,7 +50,7 @@ while ($index -lt $args.Count) {
             $ProcessSmokeDisabled = $true
         }
         "--help" {
-            Write-Host "Usage: .\run-tests.ps1 [OPTIONS] [run-tests-cpp options]"
+            Write-Host "Usage: task test -- [OPTIONS] [test:cpp options]"
             Write-Host ""
             Write-Host "By default this runs the working test set: no window tests"
             Write-Host "and no pytest tests marked full."
@@ -74,7 +74,7 @@ while ($index -lt $args.Count) {
             exit 0
         }
         "-h" {
-            Write-Host "Usage: .\run-tests.ps1 [OPTIONS] [run-tests-cpp options]"
+            Write-Host "Usage: task test -- [OPTIONS] [test:cpp options]"
             Write-Host "Use --full to include window/full C++ tests and pytest tests marked full."
             exit 0
         }

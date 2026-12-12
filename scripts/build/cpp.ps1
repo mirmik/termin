@@ -1,6 +1,6 @@
 #!/usr/bin/env pwsh
 # Build and install C/C++ SDK libraries through the top-level CMake graph.
-# This mirrors build-sdk-cpp.sh for Windows/PowerShell.
+# Windows implementation of task build:cpp.
 
 $ErrorActionPreference = "Stop"
 
@@ -26,7 +26,7 @@ $BuildJobs = if ($env:BUILD_JOBS) { [int]$env:BUILD_JOBS } else { [Environment]:
 $CmakeGeneratorName = if ($env:CMAKE_GENERATOR_NAME) { $env:CMAKE_GENERATOR_NAME } elseif ($env:TERMIN_CMAKE_GENERATOR) { $env:TERMIN_CMAKE_GENERATOR } else { $null }
 
 function Show-Help {
-    Write-Host "Usage: .\build-sdk-cpp.ps1 [OPTIONS]"
+    Write-Host "Usage: task build:cpp -- [OPTIONS]"
     Write-Host ""
     Write-Host "Options:"
     Write-Host "  --debug, -d       Debug build"

@@ -9,7 +9,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 if ($Help) {
-    Write-Host "Usage: .\scripts\maintenance\clean.ps1 [-DryRun] [-IncludeSdk]"
+    Write-Host "Usage: task clean -- [-DryRun] [-IncludeSdk]"
     Write-Host ""
     Write-Host "  -DryRun      Show what would be removed without deleting"
     Write-Host "  -IncludeSdk  Also remove repository and per-user SDK prefixes"

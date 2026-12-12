@@ -1,6 +1,6 @@
 #!/bin/bash
 # Run C/C++ test suites through the SDK's top-level CMake graph.
-# The default build directory is shared with build-sdk.sh so native product
+# The default build directory is shared with task build so native product
 # libraries and bundled third-party dependencies are reused incrementally.
 
 set -uo pipefail
@@ -55,7 +55,7 @@ while (( $# > 0 )); do
         --window-tests)    WINDOW_TESTS_MODE="on" ;;
         --no-window-tests) WINDOW_TESTS_MODE="off" ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS]"
+            echo "Usage: task test:cpp -- [OPTIONS]"
             echo ""
             echo "By default this runs the working CTest set and does not build"
             echo "tests that create windows/GL contexts. Use --full to include them."

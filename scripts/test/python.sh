@@ -46,18 +46,18 @@ while (( $# > 0 )); do
             PYTEST_JOBS="${arg#--jobs=}"
             ;;
         --no-venv)
-            echo "--no-venv is no longer supported; run ./scripts/test/setup-python-env.sh first." >&2
+            echo "--no-venv is no longer supported; run task test:python:setup first." >&2
             exit 1
             ;;
         --help|-h)
-            echo "Usage: $0 [pytest-target ...]"
+            echo "Usage: task test:python -- [pytest-target ...]"
             echo ""
             echo "  (no flags)  Use SDK Python + checkout overlay and run working tests"
             echo "  --profile PRODUCT Select full, graphics, or core SDK product"
             echo "  --full      Include pytest tests marked full"
             echo "  --jobs N    Run up to N manifest-selected pytest suites concurrently"
             echo "  pytest-target"
-            echo "              Run selected pytest target(s), e.g. termin-app/tests/test_game_mode_model.py"
+            echo "              Run selected pytest target(s), e.g. editor/termin-app/tests/test_game_mode_model.py"
             echo "              Targets from different manifest suites run in isolated processes."
             echo "              Selected runs skip the repo-wide Python lint suite."
             exit 0

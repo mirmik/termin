@@ -78,7 +78,7 @@ while [[ $# -gt 0 ]]; do
             exit 1
             ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS]"
+            echo "Usage: task build:android -- [OPTIONS]"
             echo ""
             echo "Options:"
             echo "  --debug, -d           Debug build"

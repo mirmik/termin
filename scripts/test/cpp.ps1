@@ -1,6 +1,6 @@
 #!/usr/bin/env pwsh
 # Run C/C++ test suites through the SDK's top-level CMake graph.
-# The default build directory is shared with build-sdk.ps1 so native product
+# The default build directory is shared with task build so native product
 # libraries and bundled third-party dependencies are reused incrementally.
 
 $ErrorActionPreference = "Stop"
@@ -51,7 +51,7 @@ function Test-VulkanSdkAvailable {
 }
 
 function Show-Help {
-    Write-Host "Usage: .\run-tests-cpp.ps1 [OPTIONS]"
+    Write-Host "Usage: task test:cpp -- [OPTIONS]"
     Write-Host ""
     Write-Host "By default this runs the working CTest set and does not build"
     Write-Host "tests that create windows/GL contexts. Use --full to include them."

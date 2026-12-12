@@ -16,7 +16,7 @@ while [[ $# -gt 0 ]]; do
             FOLLOW=1
             ;;
         --help|-h)
-            echo "Usage: $0 [--clear] [--follow]"
+            echo "Usage: task android:logcat -- [--clear] [--follow]"
             echo ""
             echo "Options:"
             echo "  --clear, -c     Clear logcat before reading"

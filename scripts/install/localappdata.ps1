@@ -2,8 +2,8 @@
 # Copy locally built SDK to %LOCALAPPDATA%\termin-sdk and register binaries in PATH.
 #
 # Usage:
-#   .\install-to-localappdata.ps1           # Install from .\sdk to %LOCALAPPDATA%\termin-sdk
-#   .\install-to-localappdata.ps1 --remove  # Uninstall
+#   task install:sdk              # Install from .\sdk to %LOCALAPPDATA%\termin-sdk
+#   task install:sdk -- --remove  # Uninstall
 
 $ErrorActionPreference = "Stop"
 
@@ -17,8 +17,8 @@ foreach ($arg in $args) {
         "--remove"    { $Remove = $true }
         "--uninstall" { $Remove = $true }
         "-r"          { $Remove = $true }
-        "--help"      { Write-Host "Usage: .\install-to-localappdata.ps1 [--remove]"; exit 0 }
-        "-h"          { Write-Host "Usage: .\install-to-localappdata.ps1 [--remove]"; exit 0 }
+        "--help"      { Write-Host "Usage: task install:sdk -- [--remove]"; exit 0 }
+        "-h"          { Write-Host "Usage: task install:sdk -- [--remove]"; exit 0 }
         default       { Write-Error "Unknown option: $arg"; exit 1 }
     }
 }
@@ -57,7 +57,7 @@ if ($Remove) {
 
 # ── Install ──
 if (-not (Test-Path $SdkDir)) {
-    Write-Error "SDK directory not found: $SdkDir`nRun build-sdk-cpp.ps1 and/or build-sdk-bindings.ps1 first."
+    Write-Error "SDK directory not found: $SdkDir`nRun task build first."
     exit 1
 }
 

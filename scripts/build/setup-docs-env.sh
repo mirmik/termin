@@ -13,7 +13,7 @@ for arg in "$@"; do
     case "$arg" in
         --force|-f) FORCE=1 ;;
         --help|-h)
-            echo "Usage: $0 [--force]"
+            echo "Usage: task docs:setup -- [--force]"
             echo "Creates build/python-envs/docs from the exact docs lock."
             exit 0
             ;;

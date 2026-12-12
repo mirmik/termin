@@ -26,7 +26,7 @@ while (( $# > 0 )); do
 
         --force|-f) FORCE=1 ;;
         --help|-h)
-            echo "Usage: $0 [--profile full|graphics|core] [--force]"
+            echo "Usage: task test:python:setup -- [--profile full|graphics|core] [--force]"
             echo "Creates build/python-envs/test using bundled SDK Python."
             exit 0
             ;;

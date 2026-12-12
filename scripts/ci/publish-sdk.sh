@@ -18,13 +18,13 @@ DIFFUSION_EDITOR_REPO="${DIFFUSION_EDITOR_REPO:-mirmik/diffusion-editor}"
 
 usage() {
     cat <<EOF
-Usage: $0 [OPTIONS]
+Usage: task ci:publish-sdk -- [OPTIONS]
 
 Options:
   --sdk DIR           SDK directory to publish (default: ./sdk)
   --repo OWNER/REPO   GitHub repository (default: mirmik/termin)
   --tag TAG           Release tag (default: sdk-latest-ci)
-  --build-wheels      Run ./scripts/build/wheels.sh --force before packaging
+  --build-wheels      Run task build:wheels -- --force before packaging
   --publish-dir DIR   Directory for temporary archive output (default: mktemp)
   --trigger-diffusion-editor
                       Trigger diffusion-editor CI after publishing

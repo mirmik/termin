@@ -56,8 +56,8 @@ fi
 
 if [[ ! -f "$COMPILE_DB_DIR/compile_commands.json" ]]; then
     echo "ERROR: compilation database not found: $COMPILE_DB_DIR/compile_commands.json" >&2
-    echo "Generate it with ./scripts/test/lint-cpp.sh --configure-only" >&2
-    echo "or ./scripts/test/lint-cpp.sh --python-bindings --configure-only." >&2
+    echo "Generate it with task lint:cpp -- --configure-only" >&2
+    echo "or task lint:cpp -- --python-bindings --configure-only." >&2
     exit 2
 fi
 

@@ -132,7 +132,7 @@ while [[ $# -gt 0 ]]; do
             ANDROID_VARIANT="${1#--variant=}"
             ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS]"
+            echo "Usage: task build:android:apk -- [OPTIONS]"
             echo ""
             echo "Options:"
             echo "  --abi ABI             Android ABI (default: arm64-v8a)"
@@ -258,7 +258,7 @@ fi
 
 if [[ ! -x "$HOST_PYTHON_VALUE" ]]; then
     echo "ERROR: Termin host Python was not found: $HOST_PYTHON_VALUE" >&2
-    echo "  Run ./scripts/build/sdk.sh first or set TERMIN_HOST_PYTHON." >&2
+    echo "  Run task build first or set TERMIN_HOST_PYTHON." >&2
     exit 1
 fi
 

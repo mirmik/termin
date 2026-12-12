@@ -1,6 +1,6 @@
 #!/usr/bin/env pwsh
 # Build C# bindings and install artifacts to SDK.
-# Assumes the SDK is already built via build-sdk-cpp.ps1 + build-sdk-bindings.ps1.
+# Requires native SDK libraries installed by task build:cpp or task build.
 
 $ErrorActionPreference = "Stop"
 
@@ -44,8 +44,8 @@ foreach ($arg in $args) {
         "--no-opengl"   { $TerminCsharpEnableOpenGl = "OFF" }
         "--opengl"      { $TerminCsharpEnableOpenGl = "ON" }
         "--plot-d3d11"  { $Profile = "plot-d3d11" }
-        "--help"   { Write-Host "Usage: .\build-sdk-csharp.ps1 [--debug] [--clean] [--no-parallel] [--ccache|--no-ccache] [--ninja] [--unity|--no-unity] [--pch|--no-pch] [--no-vulkan|--vulkan] [--no-sdl|--sdl] [--no-opengl|--opengl] [--profile=full|plot-d3d11|--plot-d3d11]"; exit 0 }
-        "-h"       { Write-Host "Usage: .\build-sdk-csharp.ps1 [--debug] [--clean] [--no-parallel] [--ccache|--no-ccache] [--ninja] [--unity|--no-unity] [--pch|--no-pch] [--no-vulkan|--vulkan] [--no-sdl|--sdl] [--no-opengl|--opengl] [--profile=full|plot-d3d11|--plot-d3d11]"; exit 0 }
+        "--help"   { Write-Host "Usage: task build:csharp -- [--debug] [--clean] [--no-parallel] [--ccache|--no-ccache] [--ninja] [--unity|--no-unity] [--pch|--no-pch] [--no-vulkan|--vulkan] [--no-sdl|--sdl] [--no-opengl|--opengl] [--profile=full|plot-d3d11|--plot-d3d11]"; exit 0 }
+        "-h"       { Write-Host "Usage: task build:csharp -- [--debug] [--clean] [--no-parallel] [--ccache|--no-ccache] [--ninja] [--unity|--no-unity] [--pch|--no-pch] [--no-vulkan|--vulkan] [--no-sdl|--sdl] [--no-opengl|--opengl] [--profile=full|plot-d3d11|--plot-d3d11]"; exit 0 }
         default    { Write-Error "Unknown option: $arg"; exit 1 }
     }
 }
@@ -260,7 +260,7 @@ $requiredShareFiles = @(
 )
 foreach ($required in $requiredShareFiles) {
     if (-not (Test-Path $required)) {
-        throw "SDK shader resource missing: $required. Build/install termin-graphics with D3D11 shader artifacts before build-sdk-csharp."
+        throw "SDK shader resource missing: $required. Run task build:cpp with D3D11 shader artifacts before task build:csharp."
     }
 }
 if ($Profile -eq "plot-d3d11") {

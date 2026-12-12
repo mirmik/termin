@@ -4,10 +4,10 @@
 # Uses the isolated bundled SDK Python plus a checkout-local source overlay.
 #
 # Usage:
-#   .\run-tests-python.ps1
-#   .\run-tests-python.ps1 --full
-#   .\run-tests-python.ps1 --jobs 4
-#   .\run-tests-python.ps1 termin-app/tests/test_project_file_watcher.py -q
+#   task test:python
+#   task test:python -- --full
+#   task test:python -- --jobs 4
+#   task test:python -- editor/termin-app/tests/test_project_file_watcher.py
 # Selected pytest-target runs skip the repo-wide Python lint suite.
 
 $ErrorActionPreference = "Stop"
@@ -20,14 +20,14 @@ $SdkProfile = ""
 $PytestJobs = if ($env:TERMIN_PYTEST_JOBS) { $env:TERMIN_PYTEST_JOBS } else { "1" }
 
 function Show-Help {
-    Write-Host "Usage: .\run-tests-python.ps1 [pytest-target ...]"
+    Write-Host "Usage: task test:python -- [pytest-target ...]"
     Write-Host ""
     Write-Host "  (no flags)  Use SDK Python + checkout overlay and run working tests"
     Write-Host "  --profile PRODUCT Select full, graphics, or core SDK product"
     Write-Host "  --full      Include pytest tests marked full"
     Write-Host "  --jobs N    Run up to N manifest-selected pytest suites concurrently"
     Write-Host "  pytest-target"
-    Write-Host "              Run only selected pytest target(s), e.g. termin-app/tests/test_game_mode_model.py"
+    Write-Host "              Run only selected pytest target(s), e.g. editor/termin-app/tests/test_game_mode_model.py"
     Write-Host "              Selected runs skip the repo-wide Python lint suite."
 }
 

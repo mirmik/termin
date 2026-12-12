@@ -5,7 +5,7 @@ script_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
     cat <<'EOF'
-Usage: ./scripts/run/termin.sh [PROJECT]
+Usage: task run -- [PROJECT]
 
 Run the Termin project launcher.
 

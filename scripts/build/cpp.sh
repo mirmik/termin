@@ -44,7 +44,7 @@ for arg in "$@"; do
         --no-opengl)   OPENGL_MODE="off" ;;
         --opengl)      OPENGL_MODE="on" ;;
         --help|-h)
-            echo "Usage: $0 [OPTIONS]"
+            echo "Usage: task build:cpp -- [OPTIONS]"
             echo ""
             echo "Options:"
             echo "  --debug, -d       Debug build"
