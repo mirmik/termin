@@ -1,0 +1,47 @@
+#termin-bar:not([hidden]) {
+  margin: 1.15em 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1.45fr) minmax(13.6rem, 1fr);
+  gap: 1em;
+  background: #10232c;
+  border-radius: .6em;
+  color: #e5eeef;
+  padding: .85em;
+  font-variant-numeric: tabular-nums;
+  align-items: center;
+}
+#termin-bar svg { width: 100%; display: block; }
+#termin-bar form { font-size: .94em; margin: 0; min-width: 0; }
+#termin-bar input {
+  display: block;
+  padding: .18em 0;
+  width: 100%;
+  margin: .35em 0 .45em;
+  accent-color: #efbe81;
+  cursor: ew-resize;
+}
+#termin-bar :focus-visible { outline: 2px solid #efbe81; outline-offset: 3px; }
+#termin-bar .bar-buttons { display: flex; gap: .35em; margin-bottom: 1em; }
+#termin-bar button {
+  background: #264652;
+  font-size: .95em;
+  border-radius: .35em;
+  color: inherit;
+  padding: .33em .46em;
+  cursor: pointer;
+  flex: 1;
+  white-space: nowrap;
+}
+#termin-bar button:hover, #termin-bar button[aria-pressed=true] { color: #132c35; background: #efbe81; }
+#termin-bar #bar-play { width: 100%; }
+#termin-bar .bar-readout { display: block; color: #fff; font-weight: bold; }
+#termin-bar .bar-point { padding-top: .5em; margin-top: .6em; border-top: 1px solid #41616d; }
+#termin-bar .bar-green { color: #83e5cf; }
+#termin-bar .bar-pink { color: #ff9da5; }
+@media (max-width: 44rem) {
+  #termin-bar:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+}
+@media print {
+  #termin-bar:not([hidden]) { break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  #termin-bar input, #termin-bar .bar-buttons, #termin-bar #bar-play { display: none; }
+}
