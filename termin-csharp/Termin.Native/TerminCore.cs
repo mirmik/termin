@@ -790,14 +790,14 @@ public static class TerminCore
     // C# Owner Ref — P/Invoke for SWIG-generated helpers in termin_wrap.cpp
     // ========================================================================
 
-    [DllImport("termin", EntryPoint = "CSharp_csharp_owner_ref_init", CallingConvention = CallingConvention.StdCall)]
-    public static extern void OwnerRefInit(IntPtr releaseFn);
+    [DllImport("termin", EntryPoint = "CSharp_csharp_owner_ref_init_v2", CallingConvention = CallingConvention.StdCall)]
+    internal static extern void OwnerRefInit(IntPtr retainFn, IntPtr releaseFn);
 
     [DllImport("termin", EntryPoint = "CSharp_csharp_component_setup_owner_ref", CallingConvention = CallingConvention.StdCall)]
-    public static extern void ComponentSetupOwnerRef(IntPtr tcComponent, IntPtr gcHandle);
+    internal static extern void ComponentSetupOwnerRef(IntPtr tcComponent, IntPtr gcHandle);
 
     [DllImport("termin", EntryPoint = "CSharp_csharp_pass_setup_owner_ref", CallingConvention = CallingConvention.StdCall)]
-    public static extern void PassSetupOwnerRef(IntPtr tcPass, IntPtr gcHandle);
+    internal static extern void PassSetupOwnerRef(IntPtr tcPass, IntPtr gcHandle);
 
     // ========================================================================
     // Render Surface (tc_render_surface)
@@ -1292,57 +1292,96 @@ public static class TerminCore
 }
 
 /// <summary>
-/// Manages C# lifetime bridges for components and passes.
-/// Components still use the legacy retain/release bridge. Passes install one
-/// pipeline ownership deleter which releases their GCHandle exactly once.
+/// A SWIG wrapper owns one native deletion. Its native owner can postpone that
+/// deletion while attached or within a temporary lifecycle retain.
 /// </summary>
-public static class CSharpOwnerRef
+internal sealed class CSharpOwnerRef
 {
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
-    private delegate void ReleaseBodyDelegate(IntPtr body);
+    private delegate void RefCallback(IntPtr body);
 
-    private static ReleaseBodyDelegate? _releaseDelegate;
-    private static bool _initialized;
+    private static readonly RefCallback RetainCallback = body => FromHandle(body).Retain();
+    private static readonly RefCallback ReleaseCallback = body => FromHandle(body).Release();
 
-    /// <summary>
-    /// Initialize the release callback. Called automatically by SWIG-generated constructors.
-    /// </summary>
-    public static void EnsureInitialized()
+    static CSharpOwnerRef()
     {
-        if (_initialized) return;
-
-        _releaseDelegate = ReleaseBody;
-        IntPtr releasePtr = Marshal.GetFunctionPointerForDelegate(_releaseDelegate);
-        TerminCore.OwnerRefInit(releasePtr);
-
-        _initialized = true;
+        TerminCore.OwnerRefInit(Marshal.GetFunctionPointerForDelegate(RetainCallback),
+                                Marshal.GetFunctionPointerForDelegate(ReleaseCallback));
     }
 
-    /// <summary>
-    /// Set GCHandle as owner on a tc_component. Called from SWIG constructor typemaps.
-    /// </summary>
-    public static void SetupComponentOwnerRef(IntPtr tcComponent, IntPtr gcHandle)
-    {
-        TerminCore.ComponentSetupOwnerRef(tcComponent, gcHandle);
-    }
+    // Only the lease is permanently rooted. In the detached state the proxy
+    // and its finalizer must remain reachable solely through managed callers.
+    private GCHandle _handle;
+    private readonly WeakReference<object> _proxy;
+    private object? _retained;
+    private int _references;
+    private HandleRef _pendingPtr;
+    private Action<HandleRef>? _pendingDelete;
 
-    /// <summary>
-    /// Set GCHandle and the single-owner deleter on a tc_pass.
-    /// </summary>
-    public static void SetupPassOwnerRef(IntPtr tcPass, IntPtr gcHandle)
+    internal CSharpOwnerRef(object proxy, IntPtr native, Action<IntPtr, IntPtr> setup)
     {
-        TerminCore.PassSetupOwnerRef(tcPass, gcHandle);
-    }
-
-    private static void ReleaseBody(IntPtr body)
-    {
-        if (body != IntPtr.Zero)
+        if (native == IntPtr.Zero)
+            throw new InvalidOperationException("Failed to create a native SWIG object.");
+        _proxy = new WeakReference<object>(proxy);
+        _handle = GCHandle.Alloc(this);
+        try
         {
-            var handle = GCHandle.FromIntPtr(body);
-            if (handle.IsAllocated)
-            {
-                handle.Free();
-            }
+            setup(native, GCHandle.ToIntPtr(_handle));
         }
+        catch
+        {
+            _handle.Free();
+            throw;
+        }
+    }
+
+    private static CSharpOwnerRef FromHandle(IntPtr ptr) => (CSharpOwnerRef)GCHandle.FromIntPtr(ptr).Target!;
+
+    private void Retain()
+    {
+        lock (this)
+        {
+            if (_references++ == 0 && !_proxy.TryGetTarget(out _retained))
+                Environment.FailFast("SWIG owner retained after its managed proxy expired.");
+        }
+    }
+
+    private void Release()
+    {
+        lock (this)
+        {
+            if (_references == 0)
+                Environment.FailFast("Unbalanced SWIG owner release.");
+            if (--_references != 0)
+                return;
+            _retained = null;
+            if (_pendingDelete != null)
+                Delete();
+        }
+    }
+
+    internal void Dispose(HandleRef ptr, Action<HandleRef> delete)
+    {
+        lock (this)
+        {
+            _pendingPtr = ptr;
+            _pendingDelete = delete;
+            if (_references == 0)
+                Delete();
+        }
+    }
+
+    private void Delete()
+    {
+        _handle.Free();
+        _pendingDelete!(_pendingPtr);
+        _pendingPtr = default;
+        _pendingDelete = null;
+    }
+
+    internal sealed class PassPointer : SWIGTYPE_p_tc_pass
+    {
+        private readonly object _proxy;
+        internal PassPointer(IntPtr ptr, object proxy) : base(ptr, false) => _proxy = proxy;
     }
 }

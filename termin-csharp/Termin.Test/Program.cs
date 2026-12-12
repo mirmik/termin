@@ -120,6 +120,7 @@ finally
 TerminCore.InitFull();
 try
 {
+    SwigLifetimeChecks.Run();
     using var scene = new Scene("managed scene lifecycle");
     if (scene.Mode != SceneMode.Inactive || scene.IsActive || scene.IsPlaying ||
         TerminCore.CollisionWorldGetScene(scene.Handle) != IntPtr.Zero)

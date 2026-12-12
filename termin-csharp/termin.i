@@ -58,127 +58,108 @@
     "string"
 
 // ============================================================================
-// C# Owner Ref Support — prevent GC while C++ holds a reference
-//
-// Flow:
-//   1. C# calls CSharpOwnerRef.Initialize() once → registers retain/release
-//      callbacks via csharp_owner_ref_init()
-//   2. Each SWIG-generated constructor calls csharp_component_setup_owner_ref()
-//      or csharp_pass_setup_owner_ref() with (tc_component*, GCHandle)
-//   3. On retain → no-op (GCHandle.Normal already prevents GC)
-//   4. On release → C# frees the GCHandle → object eligible for GC
-// ============================================================================
-
-// Raw C code — goes into termin_wrap.cpp, NOT wrapped by SWIG
+// The managed lease is weak until a native owner retains the wrapper.
+// Native callbacks can synchronously complete a pending SWIG deletion.
 %{
-#include "core/tc_component.h"
-#include "render/tc_pass.h"
+typedef void (SWIGSTDCALL *csharp_ref_fn)(void* body);
+static csharp_ref_fn _cs_retain = nullptr;
+static csharp_ref_fn _cs_release = nullptr;
 
-// Shared callback: release GCHandle from C# side
-typedef void (SWIGSTDCALL *csharp_body_release_fn)(void* body);
-static csharp_body_release_fn _csharp_release_body = NULL;
-
-// --- Component ref vtable ---
 static void _cs_comp_retain(tc_component* c) {
-    (void)c; // no-op: GCHandle.Normal prevents GC
+    _cs_retain(c->body);
 }
 static void _cs_comp_release(tc_component* c) {
-    if (c && c->body && _csharp_release_body) {
-        _csharp_release_body(c->body);
-        c->body = NULL;
-    }
+    _cs_release(c->body);
 }
-static tc_component_ref_vtable _cs_comp_ref_vtable = {
-    _cs_comp_retain, _cs_comp_release, NULL
+static const tc_component_ref_vtable _cs_comp_ref_vtable = {
+    _cs_comp_retain, _cs_comp_release, nullptr
 };
 
-// --- Pass single-owner deleter ---
 static void _cs_pass_delete(tc_pass* p) {
-    if (p && p->body && _csharp_release_body) {
-        void* body = p->body;
-        p->body = NULL;
-        _csharp_release_body(body);
-    }
+    // The pipeline cleared its slot and ran destroy(). A live proxy can be
+    // registered again. The release callback may delete it immediately.
+    p->deleter = &_cs_pass_delete;
+    _cs_release(p->body);
 }
 
-// --- Exported functions (called via P/Invoke from C#) ---
+static void _cs_adopt_pass(tc_pipeline_handle pipeline, tc_pass* pass, bool insert, tc_pass* before) {
+    if (!pass) return;
+    const bool adopted = insert
+        ? tc_pipeline_adopt_pass_before(pipeline, pass, pass->deleter, before)
+        : tc_pipeline_adopt_pass(pipeline, pass, pass->deleter);
+    if (adopted && pass->deleter == &_cs_pass_delete)
+        _cs_retain(pass->body);
+}
 
-#ifdef __cplusplus
 extern "C" {
-#endif
-
-// One-time init: register the release callback
-SWIGEXPORT void SWIGSTDCALL CSharp_csharp_owner_ref_init(void* release_fn) {
-    _csharp_release_body = (csharp_body_release_fn)release_fn;
+SWIGEXPORT void SWIGSTDCALL CSharp_csharp_owner_ref_init_v2(csharp_ref_fn retain, csharp_ref_fn release) {
+    _cs_retain = retain;
+    _cs_release = release;
 }
 
-// Per-component: set GCHandle as owner + install C# ref vtable
-SWIGEXPORT void SWIGSTDCALL CSharp_csharp_component_setup_owner_ref(void* tc_comp, void* gc_handle) {
-    tc_component* c = (tc_component*)tc_comp;
-    if (!c) return;
-    c->body = gc_handle;
+SWIGEXPORT void SWIGSTDCALL CSharp_csharp_component_setup_owner_ref(tc_component* c, void* lease) {
+    c->body = lease;
     c->ref_vtable = &_cs_comp_ref_vtable;
 }
 
-// Per-pass: set GCHandle as body and the pipeline ownership deleter.
-SWIGEXPORT void SWIGSTDCALL CSharp_csharp_pass_setup_owner_ref(void* tc_pass_ptr, void* gc_handle) {
-    tc_pass* p = (tc_pass*)tc_pass_ptr;
-    if (!p) return;
-    p->body = gc_handle;
+SWIGEXPORT void SWIGSTDCALL CSharp_csharp_pass_setup_owner_ref(tc_pass* p, void* lease) {
+    p->body = lease;
     p->native_language = TC_LANGUAGE_CSHARP;
     p->deleter = &_cs_pass_delete;
 }
-
-#ifdef __cplusplus
 }
-#endif
 %}
 
-// ============================================================================
-// Macro: auto owner-ref registration for Component classes
-// ============================================================================
+// Preserve SWIG's pending-exception check and exact delete function, including
+// the derived kinematic wrappers whose base shares swigCMemOwn.
+%define CSHARP_SWIG_OWNER(CTYPE, NATIVE_PTR, SETUP)
+%typemap(cscode) CTYPE %{
+    private CSharpOwnerRef _ownerRef;
+%}
+%typemap(csconstruct, excode=SWIGEXCODE) CTYPE %{: this($imcall, true) {$excode
+    _ownerRef = new CSharpOwnerRef(this, NATIVE_PTR, TerminCore.SETUP);
+  }%}
+
+%typemap(csdisposing, methodname="Dispose", methodmodifiers="protected", parameters="bool disposing") CTYPE {
+    lock (this) {
+      if (swigCPtr.Handle == global::System.IntPtr.Zero) return;
+      if (swigCMemOwn) {
+        swigCMemOwn = false;
+        static void Delete(global::System.Runtime.InteropServices.HandleRef swigCPtr) { $imcall; }
+        if (_ownerRef == null) Delete(swigCPtr);
+        else _ownerRef.Dispose(swigCPtr, Delete);
+      }
+      swigCPtr = default;
+    }
+  }
+%typemap(csdisposing_derived, methodname="Dispose", methodmodifiers="protected", parameters="bool disposing") CTYPE {
+    lock (this) {
+      if (swigCPtr.Handle == global::System.IntPtr.Zero) return;
+      if (swigCMemOwn) {
+        swigCMemOwn = false;
+        static void Delete(global::System.Runtime.InteropServices.HandleRef swigCPtr) { $imcall; }
+        if (_ownerRef == null) Delete(swigCPtr);
+        else _ownerRef.Dispose(swigCPtr, Delete);
+      }
+      swigCPtr = default;
+      base.Dispose(disposing);
+    }
+  }
+%enddef
+
 %define CSHARP_COMPONENT_OWNER_REF(CTYPE)
-
-%typemap(cscode) CTYPE %{
-    private System.Runtime.InteropServices.GCHandle _ownerHandle;
-
-    private void InitOwnerRef() {
-        CSharpOwnerRef.EnsureInitialized();
-        _ownerHandle = System.Runtime.InteropServices.GCHandle.Alloc(this);
-        CSharpOwnerRef.SetupComponentOwnerRef(
-            tc_component_ptr(),
-            System.Runtime.InteropServices.GCHandle.ToIntPtr(_ownerHandle));
-    }
-%}
-
-%typemap(csconstruct, excode=SWIGEXCODE) CTYPE %{: this($imcall, true) {$excode
-    InitOwnerRef();
-  }%}
-
+CSHARP_SWIG_OWNER(CTYPE, tc_component_ptr(), ComponentSetupOwnerRef)
 %enddef
 
-// ============================================================================
-// Macro: auto owner-ref registration for Pass classes
-// ============================================================================
 %define CSHARP_PASS_OWNER_REF(CTYPE)
-
-%typemap(cscode) CTYPE %{
-    private System.Runtime.InteropServices.GCHandle _ownerHandle;
-
-    private void InitOwnerRef() {
-        CSharpOwnerRef.EnsureInitialized();
-        _ownerHandle = System.Runtime.InteropServices.GCHandle.Alloc(this);
-        CSharpOwnerRef.SetupPassOwnerRef(
-            SWIGTYPE_p_tc_pass.getCPtr(tc_pass_ptr()).Handle,
-            System.Runtime.InteropServices.GCHandle.ToIntPtr(_ownerHandle));
-    }
-%}
-
-%typemap(csconstruct, excode=SWIGEXCODE) CTYPE %{: this($imcall, true) {$excode
-    InitOwnerRef();
-  }%}
-
+CSHARP_SWIG_OWNER(CTYPE, SWIGTYPE_p_tc_pass.getCPtr(tc_pass_ptr()).Handle, PassSetupOwnerRef)
 %enddef
+
+// Keep the proxy alive across the managed gap between tc_pass_ptr() and
+// pipeline adoption, including pipeline.add_pass(new ColorPass().tc_pass_ptr()).
+%typemap(csout) tc_pass* tc_pass_ptr {
+    return new CSharpOwnerRef.PassPointer($imcall, this);
+  }
 
 // Apply to component classes (must be before class declarations)
 CSHARP_COMPONENT_OWNER_REF(termin::CameraComponent)
@@ -669,9 +650,15 @@ public:
     void set_name(const std::string& name);
 
     // Pass management
-    void add_pass(tc_pass* pass);
+    %extend {
+        void add_pass(tc_pass* pass) {
+            _cs_adopt_pass($self->handle(), pass, false, nullptr);
+        }
+        void insert_pass_before(tc_pass* pass, tc_pass* before) {
+            _cs_adopt_pass($self->handle(), pass, true, before);
+        }
+    }
     void remove_pass(tc_pass* pass);
-    void insert_pass_before(tc_pass* pass, tc_pass* before);
     tc_pass* get_pass(const std::string& name);
     tc_pass* get_pass_at(size_t index);
     size_t pass_count() const;
