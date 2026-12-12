@@ -28,6 +28,7 @@ class VoxelGridComponent(PythonComponent):
         cell_size: float = 0.25,
     ) -> None:
         super().__init__()
+        self.active_in_editor = True
         self._grid = VoxelGrid(origin=origin, cell_size=cell_size)
         self._visualizer: Optional["VoxelVisualizer"] = None
         self._visualization_dirty = True

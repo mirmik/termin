@@ -127,7 +127,12 @@ pair = tc_shader_ensure_tgfx2(ctx, shader)
 у компонента нет.
 
 Его помощник [VoxelVisualizer](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-voxels/python/termin_voxel_components/visualization.py)
-создаёт на той же сущности собственные `MeshComponent` и `MeshRenderer`
-и при очистке удаляет их. В текущем SDK этот путь строит геометрию,
-но у временного материала нет фазы с программой. Для изображений выше
-использован именно `VoxelDisplayComponent`.
+строит временный меш при обновлении редактора. Материал использует
+фазу `editor` и встроенную программу `termin-engine-line-default`.
+Она читает позицию вершины и единый цвет `u_color`. Метод
+`set_color(SrgbColor(...))` меняет цвет без перестроения геометрии.
+
+Помощник создаёт собственные `MeshComponent` и `MeshRenderer`. Если
+на сущности уже есть один из них, для просмотра создаётся отдельный
+потомок. При очистке удаляются компоненты помощника и его пустой
+потомок. Для изображений выше использован `VoxelDisplayComponent`.
