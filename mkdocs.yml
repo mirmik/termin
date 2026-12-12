@@ -284,7 +284,10 @@ nav:
           - Контракт SDK: districts/graphics/sdk.md
           - Санитарный кордон: districts/graphics/boundaries.md
   - Разработка:
+      - Указатель команд Task: building/tasks.md
       - Система сборки: build-system.md
+      - Выбор и установка SDK: building/installation.md
+      - Откуда Python взял этот файл: building/overlay.md
       - Smoke-проверки: smoke-checks.md
       - Карта модулей: modules.md
       - Система документации: documentation-system.md

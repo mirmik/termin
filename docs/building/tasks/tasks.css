@@ -1,0 +1,8 @@
+#termin-tasks th:first-child {width: 36%}
+#termin-tasks th:nth-child(2) {width: 17%}
+#termin-tasks td code {white-space: normal;overflow-wrap: anywhere}
+#termin-tasks td:first-child code {background: none;padding: 0;font-weight: 600;user-select: all}
+@media (max-width: 52rem) {
+  #termin-tasks td:nth-child(2) {color: var(--md-default-fg-color--light)}
+  #termin-tasks td:nth-child(2)::before {content: "Хост  "}
+}

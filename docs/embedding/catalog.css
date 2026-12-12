@@ -1,60 +1,12 @@
-.md-typeset .tcatalog [hidden] {display: none !important}
-.tcatalog-tools {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content;
-  gap: .55rem;
-  padding: .8rem;
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-radius: .4rem;
-  font-size: .73rem;
-}
-.tcatalog-tools label {font-weight: 600}
-.tcatalog-tools input, .tcatalog-tools select {
-  display: block;
-  width: 100%;
-  margin-top: .2rem;
-  color: var(--md-default-fg-color);
-  background: var(--md-code-bg-color);
-  padding: .4rem .55rem;
-  border-radius: .2rem;
-  font: inherit;
-  font-weight: 400;
-  line-height: 1.4;
-  min-height: 2rem;
-}
-.tcatalog-tools output, .tcatalog-tools span {grid-column: 1/-1}
-.tcatalog-tools span {font-size: .68rem; color: var(--md-default-fg-color--light)}
-.md-typeset .tcatalog :is(input, select, button):focus-visible {
-  outline: 2px solid var(--md-accent-fg-color);
-  outline-offset: 3px;
-}
-.md-typeset .tcatalog .md-typeset__table {width: 100%;display: block}
-.md-typeset .tcatalog table:not([class]) {
-  table-layout: fixed;
-  width: 100%;
-  display: table;
-  line-height: 1.4;
-}
-.md-typeset .tcatalog table:not([class]) :is(th,td) {
-  padding: .55rem .35rem;
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
 .md-typeset .tcatalog th:nth-child(1) {width: 20%}
 .md-typeset .tcatalog th:nth-child(2) {width: 25%}
 .md-typeset .tcatalog th:nth-child(3) {width: 39%}
-.md-typeset .tcatalog td code {word-break: normal;overflow-wrap: anywhere}
 .md-typeset .tcatalog button {color: var(--md-typeset-a-color);cursor: pointer;text-align: start}
 .md-typeset .tcatalog button code {color: inherit; background: none; padding: 0}
 .md-typeset .tcatalog button:is(:hover,[aria-expanded=true]) {color: var(--md-accent-fg-color)}
 .md-typeset .tcatalog-code pre {margin: 0}
 .md-typeset .tcatalog-code pre code {white-space: pre-wrap; font-size: .66rem; user-select: all}
 @media (max-width: 52rem) {
-  .md-typeset .tcatalog table:not([class]) {display:block}
-  .md-typeset .tcatalog table:not([class]) thead {display:none}
-  .md-typeset .tcatalog table:not([class]) tbody {display:block}
-  .md-typeset .tcatalog table:not([class]) tr {display: block; padding: .4rem .5rem; border-top: 1px solid var(--md-default-fg-color--lightest)}
-  .md-typeset .tcatalog table:not([class]) td {display: block; padding: .13rem 0; border-top: none}
   .md-typeset .tcatalog tr:not(.tcatalog-code) td:nth-child(2)::before {content: "Пакет  "}
   .md-typeset .tcatalog tr:not(.tcatalog-code) td:nth-child(3)::before {content: "Цель  "}
   .md-typeset .tcatalog tr:not(.tcatalog-code) td:nth-child(4)::before {content: "Компонент  "}

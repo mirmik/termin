@@ -20,6 +20,7 @@ target_link_libraries(app PRIVATE
 или Python. Для собственного расширения на nanobind есть
 [отдельная форма вызова](extension.md).
 
+<link rel="stylesheet" href="../../stylesheets/lookup.css">
 <link rel="stylesheet" href="../catalog.css">
 <div class="tcatalog" id="termin-catalog" markdown="1">
 <div class="tcatalog-tools" hidden>
