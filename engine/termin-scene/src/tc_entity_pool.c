@@ -813,19 +813,28 @@ void tc_entity_pool_set_uuid(tc_entity_pool* pool, tc_entity_id id, const char* 
         WARN_DEAD_ENTITY("set_uuid", id);
         return;
     }
-    if (!uuid)
+    if (!uuid || !uuid[0]) {
+        tc_log_error("[tc_entity_pool_set_uuid] empty UUID rejected");
         return;
+    }
 
     uint32_t idx = id.index;
+    if (strcmp(pool->uuids[idx], uuid) == 0)
+        return;
+    if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(pool, uuid))) {
+        tc_log_error("[tc_entity_pool_set_uuid] duplicate UUID rejected: %s", uuid);
+        return;
+    }
 
     // Remove old UUID from hash map
+    char* new_uuid = str_dup(uuid);
     if (pool->uuids[idx]) {
         tc_str_map_remove(pool->by_uuid, pool->uuids[idx]);
         free(pool->uuids[idx]);
     }
 
     // Set new UUID
-    pool->uuids[idx] = str_dup(uuid);
+    pool->uuids[idx] = new_uuid;
 
     // Register in hash map
     tc_str_map_set(pool->by_uuid, pool->uuids[idx], pack_entity_id(id));
@@ -1759,18 +1768,25 @@ bool tc_entity_pool_set_component_index(tc_entity_pool* pool, tc_entity_id id, t
 // Migration between pools
 // ============================================================================
 
-tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
-    if (!src_pool || !dst_pool || src_pool == dst_pool) {
-        return TC_ENTITY_ID_INVALID;
+static bool migration_uuids_available(const tc_entity_pool* src, tc_entity_id id, const tc_entity_pool* dst) {
+    const char* uuid = src->uuids[id.index];
+    if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(dst, uuid))) {
+        tc_log_error("[tc_entity_pool_migrate] destination already contains UUID: %s", uuid);
+        return false;
     }
-    if (!tc_entity_pool_alive(src_pool, src_id)) {
-        return TC_ENTITY_ID_INVALID;
+    const EntityIdArray* children = &src->children[id.index];
+    for (size_t i = 0; i < children->count; ++i) {
+        tc_entity_id child = children->items[i];
+        if (tc_entity_pool_alive(src, child) && !migration_uuids_available(src, child, dst))
+            return false;
     }
+    return true;
+}
 
+static tc_entity_id migrate_subtree(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
     uint32_t src_idx = src_id.index;
 
-    // Keep the UUID stable across pools. Allocation validates a destination
-    // collision before any source entity/component ownership is mutated.
+    // Allocation still checks for conflicts introduced by lifecycle callbacks.
     const char* src_uuid = src_pool->uuids[src_idx];
     tc_entity_id dst_id = tc_entity_pool_alloc_with_uuid(dst_pool, src_pool->names[src_idx], src_uuid);
     if (!tc_entity_id_valid(dst_id)) {
@@ -1836,7 +1852,7 @@ tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_i
         EntityIdArray* src_children = &src_pool->children[src_idx];
         tc_entity_id child_src_id = src_children->items[0];
         if (tc_entity_pool_alive(src_pool, child_src_id)) {
-            tc_entity_id child_dst_id = tc_entity_pool_migrate(src_pool, child_src_id, dst_pool);
+            tc_entity_id child_dst_id = migrate_subtree(src_pool, child_src_id, dst_pool);
             if (!entity_survived_callback(dst_pool, dst_owner))
                 return TC_ENTITY_ID_INVALID;
             if (!entity_survived_callback(src_pool, src_owner))
@@ -1873,6 +1889,14 @@ tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_i
     src_pool->count--;
 
     return dst_id;
+}
+
+tc_entity_id tc_entity_pool_migrate(tc_entity_pool* src_pool, tc_entity_id src_id, tc_entity_pool* dst_pool) {
+    if (!dst_pool || src_pool == dst_pool || !tc_entity_pool_alive(src_pool, src_id))
+        return TC_ENTITY_ID_INVALID;
+    if (!migration_uuids_available(src_pool, src_id, dst_pool))
+        return TC_ENTITY_ID_INVALID;
+    return migrate_subtree(src_pool, src_id, dst_pool);
 }
 
 // ============================================================================

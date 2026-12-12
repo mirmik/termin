@@ -96,6 +96,56 @@ def test_entity_clone_preserves_python_component_data_and_parent():
     )
 
 
+def test_migration_checks_the_whole_branch_before_transferring_ownership():
+    _run_python(
+        """
+        import termin.bootstrap
+        from termin.scene import PythonComponent, TcScene
+
+        termin.bootstrap.bootstrap_player()
+        source = TcScene.create("source")
+        target = TcScene.create("target")
+        parent = source.create_entity("parent")
+        root = parent.create_child("root")
+        first = root.create_child("first")
+        second = root.create_child("second")
+        leaf = second.create_child("leaf")
+        sentinel = target.create_entity("sentinel")
+
+        class MigrationProbe(PythonComponent):
+            pass
+
+        probe = MigrationProbe()
+        root.add_component(probe)
+        branch = [root, first, second, leaf]
+        uuids = [node.uuid for node in branch]
+        for conflict in (root, second, leaf):
+            assert target.load_from_data({"entities": [{"name": "duplicate", "uuid": conflict.uuid}]}) == 1
+            duplicate = target.get_entity(conflict.uuid)
+            assert not target.migrate_entity(root).valid()
+            assert source.entity_count() == 5 and target.entity_count() == 2
+            assert [source.get_entity(uuid) for uuid in uuids] == branch
+            assert parent.children() == [root] and root.children() == [first, second]
+            assert second.children() == [leaf]
+            assert probe.entity == root and root.get_python_component("MigrationProbe") is probe
+            assert target.root_entities == [sentinel, duplicate]
+            assert target.get_entity(conflict.uuid) == duplicate
+            target.remove(duplicate)
+
+        moved = target.migrate_entity(root)
+        assert moved.valid() and probe.entity == moved
+        assert not any(node.valid() for node in branch)
+        assert source.entity_count() == 1 and parent.children() == []
+        assert target.entity_count() == 5 and target.root_entities == [sentinel, moved]
+        assert [node.uuid for node in moved.children()] == uuids[1:3]
+        assert target.get_entity(uuids[3]).parent == target.get_entity(uuids[2])
+        target.destroy()
+        source.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
+
+
 def test_python_entity_constructor_and_scene_migration_preserve_explicit_uuid():
     _run_python(
         """

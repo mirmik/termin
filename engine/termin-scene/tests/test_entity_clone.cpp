@@ -114,6 +114,13 @@ int main() {
     TEST_ASSERT(collision_source.valid(), "failed migration must preserve source entity");
     TEST_ASSERT(migration_scene.get_entity("entity-migration-collision-uuid") == collision_destination,
                 "failed migration must preserve destination UUID map");
+    migrated.set_uuid(migrated.uuid());
+    migrated.set_uuid("");
+    migrated.set_uuid(collision_destination.uuid());
+    TEST_ASSERT(migration_scene.get_entity(standalone_uuid) == migrated &&
+                    std::string(migrated.uuid()) == standalone_uuid &&
+                    migration_scene.get_entity("entity-migration-collision-uuid") == collision_destination,
+                "reassigning a UUID must preserve uniqueness and both map entries");
 
     termin::TcSceneRef scene = termin::TcSceneRef::create("entity-clone-test");
 

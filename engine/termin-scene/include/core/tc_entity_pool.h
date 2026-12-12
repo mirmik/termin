@@ -133,6 +133,7 @@ TC_POOL_API const char* tc_entity_pool_name(const tc_entity_pool* pool, tc_entit
 TC_POOL_API void tc_entity_pool_set_name(tc_entity_pool* pool, tc_entity_id id, const char* name);
 
 TC_POOL_API const char* tc_entity_pool_uuid(const tc_entity_pool* pool, tc_entity_id id);
+// Empty or duplicate UUIDs are rejected without changing the existing mapping.
 TC_POOL_API void tc_entity_pool_set_uuid(tc_entity_pool* pool, tc_entity_id id, const char* uuid);
 TC_POOL_API uint64_t tc_entity_pool_runtime_id(const tc_entity_pool* pool, tc_entity_id id);
 
@@ -251,7 +252,8 @@ tc_entity_pool_set_component_index(tc_entity_pool* pool, tc_entity_id id, tc_com
 // ============================================================================
 
 // Migrate entity from src_pool to dst_pool.
-// Copies all data (transform, flags, components, children).
+// An existing destination UUID anywhere in the subtree rejects the entire move before mutation.
+// Copies transform and flags, transfers ownership of object components.
 // Old entity in src_pool is freed (invalidated by generation bump).
 // Returns new entity_id in dst_pool, or TC_ENTITY_ID_INVALID on failure.
 // Note: parent links are NOT migrated (entity becomes root in dst_pool).
