@@ -9,7 +9,7 @@ Uses ArtifactStore for generated navmesh storage and NavMeshRegistry for runtime
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional, List
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 from termin.geombase import SrgbColor
@@ -17,7 +17,6 @@ from termin.geombase import SrgbColor
 from termin.render import DrawableComponent, RenderLifecycleComponent
 from termin.materials import TcMaterial as Material
 from termin.mesh import TcMesh
-from termin.mesh.mesh import Mesh3
 from termin.voxels.voxel_mesh import create_voxel_mesh
 from termin.voxels import VoxelizeSource
 from termin.render.drawable import RenderItem, RenderItemCollectContext
@@ -445,103 +444,6 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
             )
         return self._debug_line_material
 
-    # --- Mesh collection ---
-
-    def _collect_meshes_from_entity(
-        self,
-        entity,
-        root_transform_inv: np.ndarray,
-        recurse: bool = True,
-    ) -> List[tuple["TcMesh", np.ndarray]]:
-        """
-        Collect meshes from entity (and optionally descendants).
-
-        Args:
-            entity: Entity to traverse
-            root_transform_inv: Inverse transform of root entity
-            recurse: If True — recursively traverse children
-
-        Returns:
-            List of (mesh, transform_matrix) for each found mesh
-        """
-        from termin.render_components import MeshRenderer
-
-        result: List[tuple[TcMesh, np.ndarray]] = []
-
-        comp = entity.get_component(MeshRenderer)
-        if comp is not None:
-            mesh = comp.mesh
-            if mesh is not None and mesh.is_valid:
-                world_matrix = entity.model_matrix()
-                local_matrix = root_transform_inv @ world_matrix
-                result.append((mesh, local_matrix))
-
-        if recurse:
-            for child in entity.transform.children:
-                if child.entity is not None:
-                    result.extend(self._collect_meshes_from_entity(child.entity, root_transform_inv, recurse=True))
-
-        return result
-
-    def _create_combined_mesh(
-        self,
-        meshes: List[tuple["TcMesh", np.ndarray]],
-    ) -> Optional["Mesh3"]:
-        """
-        Combine multiple meshes into one with applied transforms.
-
-        Args:
-            meshes: List of (mesh, transform_matrix)
-
-        Returns:
-            Combined mesh or None if no data
-        """
-        if not meshes:
-            return None
-
-        all_vertices = []
-        all_indices = []
-        all_normals = []
-        vertex_offset = 0
-
-        for mesh, transform in meshes:
-            vertices = mesh.vertices
-            triangles = mesh.triangles
-            normals = mesh.vertex_normals
-
-            if vertices is None or len(vertices) == 0:
-                continue
-
-            ones = np.ones((len(vertices), 1), dtype=np.float32)
-            vertices_h = np.hstack([vertices, ones])
-            transformed = (transform @ vertices_h.T).T[:, :3]
-            all_vertices.append(transformed.astype(np.float32))
-
-            if normals is not None and len(normals) > 0:
-                rotation = transform[:3, :3]
-                transformed_normals = (rotation @ normals.T).T
-                norms = np.linalg.norm(transformed_normals, axis=1, keepdims=True)
-                norms[norms == 0] = 1
-                transformed_normals = transformed_normals / norms
-                all_normals.append(transformed_normals.astype(np.float32))
-
-            if triangles is not None and len(triangles) > 0:
-                all_indices.append(triangles + vertex_offset)
-                vertex_offset += len(vertices)
-
-        if not all_vertices:
-            return None
-
-        combined_vertices = np.vstack(all_vertices)
-        combined_triangles = np.vstack(all_indices) if all_indices else None
-        combined_normals = np.vstack(all_normals) if all_normals else None
-
-        return Mesh3(
-            vertices=combined_vertices,
-            triangles=combined_triangles.astype(np.uint32) if combined_triangles is not None else None,
-            vertex_normals=combined_normals,
-        )
-
     # --- Build ---
 
     def build(self) -> bool:
@@ -577,23 +479,14 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
             max_slope_cos = 0.0  # Без фильтрации по наклону
             agent_radius = 0.0  # Без эрозии
 
-        # Collect meshes
-        root_world = self.entity.model_matrix()
-        root_inv = np.linalg.inv(root_world)
+        from termin.mesh.components.triangle_source import subtree_mesh
 
-        recurse = (self.voxelize_source == VoxelizeSource.ALL_DESCENDANTS)
-        meshes = self._collect_meshes_from_entity(self.entity, root_inv, recurse=recurse)
-
-        if not meshes:
-            log.error("NavMeshBuilderComponent: no meshes found")
-            return False
-
-        if len(meshes) > 1:
-            log.warning(f"NavMeshBuilderComponent: found {len(meshes)} meshes")
-
-        mesh = self._create_combined_mesh(meshes)
+        mesh = subtree_mesh(
+            self.entity,
+            include_children=self.voxelize_source == VoxelizeSource.ALL_DESCENDANTS,
+        )
         if mesh is None:
-            log.error("NavMeshBuilderComponent: failed to create combined mesh")
+            log.error("NavMeshBuilderComponent: no triangle meshes found")
             return False
 
         # Voxelize (with normals for NavMesh)

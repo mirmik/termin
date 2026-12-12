@@ -6,7 +6,7 @@ VoxelizerComponent — компонент для вокселизации меш
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Optional, List
+from typing import TYPE_CHECKING, Optional
 
 import numpy as np
 
@@ -14,7 +14,6 @@ from termin.render import DrawableComponent
 from termin.geombase import SrgbColor
 from termin.materials import TcMaterial as Material
 from termin.mesh import TcMesh
-from termin.mesh.mesh import Mesh3
 from termin.voxels.voxel_mesh import create_voxel_mesh
 from termin.render.drawable import RenderItem, RenderItemCollectContext
 from termin.inspect import InspectField
@@ -48,7 +47,7 @@ class VoxelizerComponent(DrawableComponent):
     """
     Компонент для вокселизации меша entity.
 
-    Добавляется к entity с MeshRenderer.
+    Обрабатывает MeshComponent на сущности и, при необходимости, на потомках.
     В инспекторе показывает кнопку "Voxelize" и настройки.
     По нажатию кнопки вокселизирует меш, регистрирует в ResourceManager и сохраняет в файл.
     """
@@ -270,114 +269,8 @@ class VoxelizerComponent(DrawableComponent):
             )
         return self._debug_line_material
 
-    def _collect_meshes_from_entity(
-        self,
-        entity,
-        root_transform_inv: np.ndarray,
-        recurse: bool = True,
-    ) -> List[tuple["TcMesh", np.ndarray]]:
-        """
-        Собрать меши из entity (и опционально его потомков).
-
-        Args:
-            entity: Entity для обхода
-            root_transform_inv: Обратная матрица трансформа корневого entity
-            recurse: Если True — рекурсивно обходить детей
-
-        Returns:
-            Список (mesh, transform_matrix) для каждого найденного меша
-        """
-        from termin.render_components import MeshRenderer
-
-        result: List[tuple[TcMesh, np.ndarray]] = []
-
-        # Проверяем MeshRenderer на текущем entity
-        comp = entity.get_component(MeshRenderer)
-        if comp is not None:
-            mesh = comp.mesh
-            if mesh is not None and mesh.is_valid:
-                # Получаем мировую трансформацию entity с учётом scale
-                world_matrix = entity.model_matrix()
-                # Преобразуем в локальную систему координат корневого entity
-                local_matrix = root_transform_inv @ world_matrix
-                result.append((mesh, local_matrix))
-
-        # Рекурсивно обходим детей (если нужно)
-        if recurse:
-            for child in entity.transform.children:
-                if child.entity is not None:
-                    result.extend(self._collect_meshes_from_entity(child.entity, root_transform_inv, recurse=True))
-
-        return result
-
-    def _create_combined_mesh(
-        self,
-        meshes: List[tuple["TcMesh", np.ndarray]],
-    ) -> Optional["Mesh3"]:
-        """
-        Объединить несколько мешей в один с применением трансформаций.
-
-        Args:
-            meshes: Список (mesh, transform_matrix)
-
-        Returns:
-            Объединённый меш или None если нет данных
-        """
-        if not meshes:
-            return None
-
-        all_vertices = []
-        all_indices = []
-        all_normals = []
-        vertex_offset = 0
-
-        for mesh, transform in meshes:
-            vertices = mesh.vertices
-            triangles = mesh.triangles
-            normals = mesh.vertex_normals
-
-            if vertices is None or len(vertices) == 0:
-                continue
-
-            # Применяем трансформацию к вершинам
-            # transform - матрица 4x4
-            ones = np.ones((len(vertices), 1), dtype=np.float32)
-            vertices_h = np.hstack([vertices, ones])  # Nx4
-            transformed = (transform @ vertices_h.T).T[:, :3]  # Nx3
-            all_vertices.append(transformed.astype(np.float32))
-
-            # Применяем трансформацию к нормалям (только вращение, без переноса)
-            if normals is not None and len(normals) > 0:
-                # Нормали трансформируются обратно-транспонированной матрицей
-                # Но для uniform scale достаточно просто вращения
-                rotation = transform[:3, :3]
-                # Нормализуем после трансформации (на случай non-uniform scale)
-                transformed_normals = (rotation @ normals.T).T
-                norms = np.linalg.norm(transformed_normals, axis=1, keepdims=True)
-                norms[norms == 0] = 1  # Избегаем деления на 0
-                transformed_normals = transformed_normals / norms
-                all_normals.append(transformed_normals.astype(np.float32))
-
-            # Смещаем индексы треугольников
-            if triangles is not None and len(triangles) > 0:
-                all_indices.append(triangles + vertex_offset)
-                vertex_offset += len(vertices)
-
-        if not all_vertices:
-            return None
-
-        combined_vertices = np.vstack(all_vertices)
-        combined_triangles = np.vstack(all_indices) if all_indices else None
-        combined_normals = np.vstack(all_normals) if all_normals else None
-
-        return Mesh3(
-            vertices=combined_vertices,
-            triangles=combined_triangles.astype(np.uint32) if combined_triangles is not None else None,
-            vertex_normals=combined_normals,
-        )
-
     def voxelize(self) -> bool:
-        """Вокселизировать меш entity, зарегистрировать и сохранить grid."""
+        """Построить сетку в координатах сущности и сохранить её в файл."""
         return self._actions.voxelize(self)
 
     def build_navmesh(self) -> bool:

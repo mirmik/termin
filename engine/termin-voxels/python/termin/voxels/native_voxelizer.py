@@ -2,7 +2,6 @@
 Native C++ voxelization wrapper.
 
 Provides accelerated voxelization using the C++ implementation when available.
-Falls back to Python implementation if native module not built.
 """
 
 from __future__ import annotations
@@ -56,7 +55,7 @@ def voxelize_mesh_native(
         RuntimeError: If native module not available.
     """
     if not HAS_NATIVE:
-        raise RuntimeError("Native voxelization module not available. Build with: cd cpp && mkdir build && cd build && cmake .. && make")
+        raise RuntimeError("Native voxelization module not available. Build the SDK with task build.")
 
     from termin.voxels.grid import VoxelGrid
     from termin.voxels.voxelizer import VOXEL_SOLID, VOXEL_SURFACE
@@ -72,46 +71,36 @@ def voxelize_mesh_native(
     triangles = np.asarray(triangles, dtype=np.int32)
 
     # Create native grid
-    from termin.geombase._geom_native import Vec3
-    native_grid = _voxels_native.VoxelGrid(cell_size, Vec3(0, 0, 0))
+    native_grid = VoxelGrid(cell_size=cell_size, origin=(0, 0, 0))
 
     # Voxelize
-    voxel_count = native_grid.voxelize_mesh(vertices, triangles, VOXEL_SOLID)
-    log.warning(f"Native voxelization: {voxel_count} surface voxels")
+    hits = native_grid.voxelize_mesh(vertices, triangles, VOXEL_SOLID)
+    log.debug(
+        f"Native voxelization: {hits} triangle-cell intersections, "
+        f"{native_grid.voxel_count} occupied cells"
+    )
 
     # Fill interior
     if fill_interior:
         filled = native_grid.fill_interior(VOXEL_SOLID)
-        log.warning(f"Native fill_interior: {filled} voxels")
+        log.debug(f"Native fill_interior: {filled} voxels")
 
     # Mark surface
     if mark_surface:
         marked = native_grid.mark_surface(VOXEL_SURFACE)
-        log.warning(f"Native mark_surface: {marked} voxels")
+        log.debug(f"Native mark_surface: {marked} voxels")
 
     # Clear interior
     if clear_interior:
         cleared = native_grid.clear_by_type(VOXEL_SOLID)
-        log.warning(f"Native clear_by_type: {cleared} voxels")
+        log.debug(f"Native clear_by_type: {cleared} voxels")
 
     # Compute normals
     if compute_normals:
         normals_count = native_grid.compute_surface_normals(vertices, triangles)
-        log.warning(f"Native compute_surface_normals: {normals_count} normals")
+        log.debug(f"Native compute_surface_normals: {normals_count} normals")
 
-    # Convert to Python VoxelGrid
-    py_grid = VoxelGrid(origin=(0, 0, 0), cell_size=cell_size)
-
-    for vx, vy, vz, vtype in native_grid.iter_non_empty():
-        py_grid.set(vx, vy, vz, vtype)
-
-    # Copy surface normals (list of normals per voxel)
-    native_normals = native_grid.surface_normals
-    for key, normals_list in native_normals.items():
-        vx, vy, vz = key
-        py_grid.set_surface_normals(vx, vy, vz, list(normals_list))
-
-    return py_grid
+    return native_grid
 
 
 def benchmark_voxelization(mesh: "Mesh3", cell_size: float = 0.25, iterations: int = 3):
@@ -164,15 +153,13 @@ def benchmark_voxelization(mesh: "Mesh3", cell_size: float = 0.25, iterations: i
         vertices_f64 = np.asarray(vertices, dtype=np.float64)
         triangles_i32 = np.asarray(triangles, dtype=np.int32)
 
-        from termin.geombase._geom_native import Vec3
-
         for i in range(iterations):
-            native_grid = _voxels_native.VoxelGrid(cell_size, Vec3(0, 0, 0))
+            native_grid = VoxelGrid(cell_size=cell_size, origin=(0, 0, 0))
             start = time.perf_counter()
             native_grid.voxelize_mesh(vertices_f64, triangles_i32)
             elapsed = time.perf_counter() - start
             native_times.append(elapsed)
-            native_voxel_count = native_grid.voxel_count()
+            native_voxel_count = native_grid.voxel_count
             print(f"  Run {i+1}: {elapsed:.4f}s ({native_voxel_count} voxels)")
         native_avg = sum(native_times) / len(native_times)
         print(f"  Average: {native_avg:.4f}s")

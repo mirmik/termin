@@ -12,7 +12,7 @@ from termin.voxels.intersection import triangle_aabb_intersect, triangle_aabb
 
 if TYPE_CHECKING:
     from termin.mesh.mesh import Mesh3
-    from termin.scene import Scene
+    from termin.scene import TcScene
 
 
 # Типы вокселей
@@ -60,7 +60,7 @@ class MeshVoxelizer:
             voxel_type: Тип вокселя для записи.
 
         Returns:
-            Количество записанных вокселей.
+            Число пересечений треугольников с ячейками.
         """
         vertices = mesh.vertices
         triangles = mesh.triangles
@@ -72,8 +72,13 @@ class MeshVoxelizer:
         if transform_matrix is not None:
             vertices = self._transform_vertices(vertices, transform_matrix)
 
-        count = 0
+        return self.voxelize_triangles(vertices, triangles, voxel_type)
 
+    def voxelize_triangles(
+        self, vertices: np.ndarray, triangles: np.ndarray, voxel_type: int = VOXEL_SOLID,
+    ) -> int:
+        """Записать треугольники в координатах сетки. Вернуть число пересечений."""
+        count = 0
         for tri in triangles:
             v0 = vertices[tri[0]]
             v1 = vertices[tri[1]]
@@ -95,7 +100,7 @@ class MeshVoxelizer:
         homogeneous[:, :3] = vertices
 
         # Умножаем на транспонированную матрицу (vertices как строки)
-        transformed = homogeneous @ matrix.T
+        transformed = homogeneous @ np.asarray(matrix).T
 
         # Возвращаем xyz
         return transformed[:, :3]
@@ -214,7 +219,7 @@ class SceneVoxelizer:
     """
     Вокселизатор сцены.
 
-    Обходит все entity с MeshRenderer и вокселизирует их.
+    Обрабатывает MeshComponent видимых и включённых сущностей.
     """
 
     def __init__(
@@ -231,59 +236,36 @@ class SceneVoxelizer:
         self._mesh_voxelizer = MeshVoxelizer(grid)
         self._progress_callback = progress_callback
 
-    def voxelize_scene(self, scene: "Scene") -> int:
-        """
-        Вокселизировать всю сцену.
+    def voxelize_scene(self, scene: "TcScene") -> int:
+        """Добавить геометрию сцены в сетку. Вернуть число пересечений."""
+        return self._voxelize(_scene_geometry(scene))
 
-        Args:
-            scene: Сцена для вокселизации.
-
-        Returns:
-            Общее количество записанных вокселей.
-        """
-        from termin.render_components import MeshRenderer
-
-        # Собираем все entity с MeshRenderer
-        mesh_entities = []
-        for entity in scene.entities:
-            if not entity.visible or not entity.enabled:
-                continue
-            comp = entity.get_component(MeshRenderer)
-            if comp is not None:
-                mesh_entities.append((entity, comp))
-
-        total = len(mesh_entities)
-        total_voxels = 0
-
-        for i, (entity, renderer) in enumerate(mesh_entities):
+    def _voxelize(self, geometry: list[tuple[np.ndarray, np.ndarray]]) -> int:
+        total = len(geometry)
+        hits = 0
+        for i, (vertices, triangles) in enumerate(geometry):
             if self._progress_callback is not None:
                 self._progress_callback(i, total)
-
-            mesh_drawable = renderer.mesh
-            if mesh_drawable is None:
-                continue
-
-            mesh = mesh_drawable.mesh
-            if mesh is None:
-                continue
-
-            # Получаем world transform матрицу (включая scale)
-            transform_matrix = entity.model_matrix()
-
-            voxels = self._mesh_voxelizer.voxelize_mesh(
-                mesh,
-                transform_matrix=transform_matrix,
-            )
-            total_voxels += voxels
-
+            hits += self._mesh_voxelizer.voxelize_triangles(vertices, triangles)
         if self._progress_callback is not None:
             self._progress_callback(total, total)
+        return hits
 
-        return total_voxels
+
+def _scene_geometry(scene: "TcScene") -> list[tuple[np.ndarray, np.ndarray]]:
+    from termin.mesh.components.triangle_source import entity_triangles
+
+    result = []
+    for entity in scene.entities:
+        if entity.visible and entity.enabled:
+            geometry = entity_triangles(entity)
+            if geometry is not None:
+                result.append(geometry)
+    return result
 
 
 def voxelize_scene(
-    scene: "Scene",
+    scene: "TcScene",
     cell_size: float = 0.25,
     padding: float = 1.0,
     progress_callback: Optional[Callable[[int, int], None]] = None,
@@ -302,68 +284,12 @@ def voxelize_scene(
     Returns:
         Заполненная воксельная сетка.
     """
-    # Вычисляем bounds сцены
-    scene_min, scene_max = _compute_scene_bounds(scene)
-
-    if scene_min is None:
-        # Пустая сцена
+    geometry = _scene_geometry(scene)
+    if not geometry:
         return VoxelGrid(origin=(0, 0, 0), cell_size=cell_size)
 
-    # Добавляем padding
-    origin = scene_min - padding
-
-    # Выравниваем origin на cell_size
-    origin = np.floor(origin / cell_size) * cell_size
-
+    minimum = np.min([points.min(axis=0) for points, _ in geometry], axis=0)
+    origin = np.floor((minimum - padding) / cell_size) * cell_size
     grid = VoxelGrid(origin=tuple(origin), cell_size=cell_size)
-
-    voxelizer = SceneVoxelizer(grid, progress_callback)
-    voxelizer.voxelize_scene(scene)
-
+    SceneVoxelizer(grid, progress_callback)._voxelize(geometry)
     return grid
-
-
-def _compute_scene_bounds(scene: "Scene"):
-    """Вычислить bounds сцены по всем мешам."""
-    from termin.render_components import MeshRenderer
-
-    scene_min = None
-    scene_max = None
-
-    for entity in scene.entities:
-        if not entity.visible or not entity.enabled:
-            continue
-
-        for comp in entity.components:
-            if not isinstance(comp, MeshRenderer):
-                continue
-
-            mesh_drawable = comp.mesh
-            if mesh_drawable is None:
-                continue
-
-            mesh = mesh_drawable.mesh
-            if mesh is None or mesh.vertices is None:
-                continue
-
-            # Трансформируем вершины в world space
-            matrix = entity.model_matrix()
-            vertices = mesh.vertices
-
-            n = len(vertices)
-            homogeneous = np.ones((n, 4), dtype=np.float32)
-            homogeneous[:, :3] = vertices
-            transformed = homogeneous @ matrix.T
-            world_vertices = transformed[:, :3]
-
-            mesh_min = world_vertices.min(axis=0)
-            mesh_max = world_vertices.max(axis=0)
-
-            if scene_min is None:
-                scene_min = mesh_min
-                scene_max = mesh_max
-            else:
-                scene_min = np.minimum(scene_min, mesh_min)
-                scene_max = np.maximum(scene_max, mesh_max)
-
-    return scene_min, scene_max

@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import numpy as np
-
 from termin.base import log
 from termin_voxel_components.voxelize_enums import VoxelizeMode, VoxelizeSource
 
@@ -19,31 +17,19 @@ class VoxelizerActionService:
         from termin.voxels.persistence import VoxelPersistence
         from termin.voxels.voxelizer import VOXEL_SOLID
 
-        log.warning("VoxelizerComponent: starting voxelization")
+        log.debug("VoxelizerComponent: starting voxelization")
         if component.entity is None:
             log.error("VoxelizerComponent: no entity")
             return False
 
-        root_world = component.entity.model_matrix()
-        root_inv = np.linalg.inv(root_world)
+        from termin.mesh.components.triangle_source import subtree_mesh
 
-        recurse = (component.voxelize_source == VoxelizeSource.ALL_DESCENDANTS)
-        meshes = component._collect_meshes_from_entity(
+        mesh = subtree_mesh(
             component.entity,
-            root_inv,
-            recurse=recurse,
+            include_children=component.voxelize_source == VoxelizeSource.ALL_DESCENDANTS,
         )
-
-        if not meshes:
-            log.error("VoxelizerComponent: no meshes found")
-            return False
-
-        if len(meshes) > 1:
-            log.warning(f"VoxelizerComponent: found {len(meshes)} meshes")
-
-        mesh = component._create_combined_mesh(meshes)
         if mesh is None:
-            log.error("VoxelizerComponent: failed to create mesh")
+            log.error("VoxelizerComponent: no triangle meshes found")
             return False
 
         name = component.grid_name.strip()
@@ -76,7 +62,7 @@ class VoxelizerActionService:
                     for vz in range(voxel_min[2], voxel_max[2] + 1):
                         grid.set(vx, vy, vz, VOXEL_SOLID)
                         fill_count += 1
-            log.warning(f"VoxelizerComponent: filled {fill_count} voxels in bounds")
+            log.debug(f"VoxelizerComponent: filled {fill_count} voxels in bounds")
         else:
             grid = voxelize_mesh_native(
                 mesh,
@@ -98,7 +84,7 @@ class VoxelizerActionService:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
 
             VoxelPersistence.save(grid, output_path)
-            log.warning(f"VoxelizerComponent: saved to {output_path.absolute()}")
+            log.info(f"VoxelizerComponent: saved to {output_path.absolute()}")
             return True
         except Exception as e:
             log.error(f"VoxelizerComponent: failed to save: {e}")
@@ -161,7 +147,7 @@ class VoxelizerActionService:
 
         component._debug_regions = builder._last_regions
         component._debug_grid = grid
-        log.warning(f"VoxelizerComponent: saved {len(component._debug_regions)} regions for debug")
+        log.info(f"VoxelizerComponent: saved {len(component._debug_regions)} regions for debug")
 
         component._rebuild_debug_mesh()
         component._build_debug_mesh_from_navmesh(navmesh)
@@ -187,7 +173,7 @@ class VoxelizerActionService:
                 output_path.parent.mkdir(parents=True, exist_ok=True)
 
             NavMeshPersistence.save(navmesh, output_path)
-            log.warning(f"VoxelizerComponent: saved NavMesh to {output_path.absolute()}")
+            log.info(f"VoxelizerComponent: saved NavMesh to {output_path.absolute()}")
             return True
         except Exception as e:
             log.error(f"VoxelizerComponent: failed to save NavMesh: {e}")
