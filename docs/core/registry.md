@@ -122,9 +122,9 @@ auto result = tc_inspect_deserialize_checked(&dial, "Dial", &data, nullptr);
 Аналогичную работу у атрибутов Python выполняют
 [обработчики полей](inspection.md).
 
-В установленном Linux SDK объявления `tc_value_to_json` и
-`tc_value_from_json` в заголовке инспекции пока не подкреплены
-экспортами библиотек. Для JSON в C++ есть [интерфейс `tc::json`](values.md).
+Сериализация через C API инспекции возвращает `tc_value`.
+Для чтения и записи JSON в C++ используйте [интерфейс `tc::json`](values.md)
+из `<tcbase/tc_trent_json.hpp>`.
 
 ## Выгрузка кода
 
