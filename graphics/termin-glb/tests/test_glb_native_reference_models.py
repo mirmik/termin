@@ -83,6 +83,8 @@ def test_native_textured_pixal3d_geometry_reference():
 
     assert sum(mesh.vertex_count for mesh in document.meshes) == 753_518
     assert sum(mesh.index_count for mesh in document.meshes) == 2_901_741
+    assert len(document.meshes) == len(document.materials) == 1
+    assert document.materials[0].normal_texture is None
 
     geometry_hash = _FNV_OFFSET
     payload_bytes = 0
@@ -94,11 +96,17 @@ def test_native_textured_pixal3d_geometry_reference():
             convert_to_z_up=False,
         )
         assert mesh.stride == 48
+        vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(mesh_info.vertex_count, 12)
+        normals = vertices[:, 3:6].astype(np.float64)
+        np.testing.assert_allclose(np.linalg.norm(normals, axis=1), 1.0, rtol=0, atol=2e-7)
+        # 26,712 vertices have no usable UV triangle. Without a normal map the
+        # importer clears the optional tangent frame for the entire primitive.
+        assert np.count_nonzero(vertices[:, 8:12]) == 0
         payload_bytes += diagnostics.payload_bytes
         geometry_hash = diagnostics.payload_hash ^ (geometry_hash * _FNV_PRIME & 0xFFFFFFFFFFFFFFFF)
 
     assert payload_bytes == 47_775_828
-    assert geometry_hash == 2_595_364_662_792_861_569
+    assert geometry_hash == 11_627_345_589_794_649_961
 
     image_hash = _FNV_OFFSET
     image_bytes = 0
