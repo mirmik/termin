@@ -1220,6 +1220,47 @@ TEST_CASE("RuntimePackageLoader keeps package meshes alive after scene entity re
     CHECK(tc_mesh_is_valid(still_loaded));
 }
 
+TEST_CASE("RuntimePackageLoader keeps material target references symbolic until rendering") {
+    const auto root = make_package_root();
+    write_test_package(root);
+    auto spec = replace_once(material_spec(),
+                             R"({"kind": "builtin", "name": "white"})",
+                             R"({"kind":"render_target","target":"Window","channel":"color"})");
+    spec = replace_once(spec,
+                        R"({"kind": "builtin", "name": "normal"})",
+                        R"({"kind":"render_target","target":"Window","channel":"depth"})");
+    write_text(root / "materials" / "test.tmat.json", spec);
+    auto result = termin::runtime::load_runtime_package(root.string());
+    REQUIRE(result.ok);
+    auto material = termin::TcMaterial::from_uuid(kMaterialUuid);
+    REQUIRE(material.is_valid());
+    REQUIRE_EQ(material.get()->texture_source_count, 2u);
+    const auto* color = tc_material_find_texture_source(material.get(), "u_albedo_texture");
+    const auto* depth = tc_material_find_texture_source(material.get(), "u_normal_texture");
+    REQUIRE(color != nullptr);
+    REQUIRE(depth != nullptr);
+    CHECK_EQ(std::string(color->kind), "render_target");
+    CHECK_EQ(std::string(color->source_name), "Window");
+    CHECK_EQ(std::string(color->channel), "color");
+    CHECK_EQ(std::string(depth->source_name), "Window");
+    CHECK_EQ(std::string(depth->channel), "depth");
+}
+
+TEST_CASE("RuntimePackageLoader rejects incomplete material target references") {
+    for (const char* ref : {R"({"kind":"render_target","channel":"color"})",
+                            R"({"kind":"render_target","target":"Window"})",
+                            R"({"kind":"render_target","target":"Window","channel":"stencil"})"}) {
+        const auto root = make_package_root();
+        write_test_package(root);
+        write_text(root / "materials" / "test.tmat.json",
+                   replace_once(material_spec(), R"({"kind": "builtin", "name": "white"})", ref));
+        auto result = termin::runtime::load_runtime_package(root.string());
+        CHECK_FALSE(result.ok);
+        CHECK(result.message.find("u_albedo_texture") != std::string::npos);
+        CHECK(result.message.find("render_target") != std::string::npos);
+    }
+}
+
 TEST_CASE("RuntimePackageLoader loads packaged textures before dependent materials") {
     const std::filesystem::path root = make_package_root();
     write_test_package_with_texture(root);

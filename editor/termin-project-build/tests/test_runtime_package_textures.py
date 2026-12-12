@@ -184,6 +184,8 @@ def test_material_texture_reference_collection_excludes_builtins() -> None:
             "textures": {
                 "u_albedo": {"kind": "asset", "uuid": "albedo-uuid", "name": "Albedo"},
                 "u_normal": {"kind": "builtin", "name": "normal"},
+                "u_panel": {"kind": "render_target", "target": "Panel", "channel": "color"},
+                "u_depth": {"kind": "render_target", "target": "Panel", "channel": "depth"},
             }
         },
         references,

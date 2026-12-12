@@ -286,7 +286,10 @@ def material_to_spec(
             for prop in program.properties
             if prop["property_type"] in ("Texture", "Texture2D")
         }
+        symbolic_sources = material.texture_sources
         for slot_name, texture in material.textures.items():
+            if slot_name in symbolic_sources:
+                continue
             expected = texture_contract.get(slot_name)
             if expected is None or texture is None or not texture.is_valid:
                 continue
@@ -341,9 +344,11 @@ def material_uniforms_to_json(material: Any) -> dict[str, Any]:
 
 
 def material_textures_to_json(material: Any) -> dict[str, Any]:
-    result: dict[str, Any] = {}
+    # The declared slot may still hold its shader default. A symbolic source
+    # supplies the actual texture from the scene at draw time.
+    result: dict[str, Any] = dict(material.texture_sources)
     for name, texture in material.textures.items():
-        if texture is None or not texture.is_valid:
+        if name in result or texture is None or not texture.is_valid:
             continue
         if texture.name == "__normal_1x1__":
             result[name] = {"kind": "builtin", "name": "normal"}

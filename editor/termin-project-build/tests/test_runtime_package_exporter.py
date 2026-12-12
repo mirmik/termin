@@ -590,6 +590,7 @@ def test_runtime_material_texture_export_records_builtin_placeholders() -> None:
             self.is_valid = True
 
     class FakeMaterial:
+        texture_sources = {}
         textures = {
             "u_albedo_texture": FakeTexture("__white_1x1__", "white-uuid"),
             "u_normal_texture": FakeTexture("__normal_1x1__", "normal-uuid"),
@@ -1330,6 +1331,9 @@ def test_export_runtime_package_includes_project_material_assets(tmp_path: Path)
             "textures": {
                 "u_albedo_texture": texture_uuid,
             },
+            "texture_refs": {
+                "u_normal_texture": {"kind": "render_target", "target": "Waves", "channel": "color"},
+            },
         },
     )
 
@@ -1352,6 +1356,9 @@ def test_export_runtime_package_includes_project_material_assets(tmp_path: Path)
         (result.package_dir / "materials" / f"{material_uuid}.tmat.json").read_text(encoding="utf-8")
     )
     assert material_spec["textures"]["u_albedo_texture"]["uuid"] == texture_uuid
+    assert material_spec["textures"]["u_normal_texture"] == {
+        "kind": "render_target", "target": "Waves", "channel": "color",
+    }
     assert {
         "type": "texture",
         "uuid": texture_uuid,

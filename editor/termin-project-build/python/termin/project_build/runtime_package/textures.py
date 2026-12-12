@@ -100,18 +100,28 @@ def collect_material_texture_refs(
     diagnostics: list[RuntimePackageExportDiagnostic],
     material_path: str,
 ) -> None:
+    textures.update(validate_material_textures(material_spec, material_path, diagnostics))
+
+
+def validate_material_textures(
+    material_spec: dict[str, object],
+    material_path: str,
+    diagnostics: list[RuntimePackageExportDiagnostic],
+) -> dict[str, str]:
+    """Validate all slot bindings and return only the assets that need packaging."""
+    textures: dict[str, str] = {}
     values = material_spec.get("textures")
     if values is None:
-        return
+        return textures
     if not isinstance(values, dict):
         diagnostics.append(
             RuntimePackageExportDiagnostic(
                 level="error",
                 path=material_path,
-                message="Runtime material textures must be an object",
+                message="Runtime material field 'textures' must be an object when present",
             )
         )
-        return
+        return textures
 
     for slot_name, value in values.items():
         context = f"{material_path}:textures.{slot_name}"
@@ -135,13 +145,34 @@ def collect_material_texture_refs(
             continue
         kind = value.get("kind")
         if kind == "builtin":
+            if value.get("name") not in ("normal", "white"):
+                diagnostics.append(
+                    RuntimePackageExportDiagnostic(
+                        "error", context, "Runtime builtin material texture must be 'normal' or 'white'",
+                    )
+                )
+            continue
+        if kind == "render_target":
+            target = value.get("target")
+            if not isinstance(target, str) or not target or "\x00" in target:
+                diagnostics.append(
+                    RuntimePackageExportDiagnostic(
+                        "error", context, "Runtime render_target texture requires a non-empty target name",
+                    )
+                )
+            if value.get("channel") not in ("color", "depth"):
+                diagnostics.append(
+                    RuntimePackageExportDiagnostic(
+                        "error", context, "Runtime render_target texture channel must be 'color' or 'depth'",
+                    )
+                )
             continue
         if kind != "asset":
             diagnostics.append(
                 RuntimePackageExportDiagnostic(
                     level="error",
                     path=context,
-                    message="Runtime material texture reference kind must be 'asset' or 'builtin'",
+                    message="Runtime material texture reference kind must be 'asset', 'builtin' or 'render_target'",
                 )
             )
             continue
@@ -157,6 +188,7 @@ def collect_material_texture_refs(
             continue
         name = value.get("name")
         textures[uuid_value] = name if isinstance(name, str) and name != "" else uuid_value
+    return textures
 
 
 def index_project_texture_sources(

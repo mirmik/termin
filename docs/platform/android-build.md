@@ -66,6 +66,11 @@ task build:android -- --abi arm64-v8a --platform android-26 \
 может существовать раньше настольной части. В таком случае в сводке
 ещё нет `platforms.desktop` и локального компилятора шейдеров.
 
+Если перенести только подкаталог `android/` в готовый настольный SDK,
+в сводке останется прежний список платформ. `termin_builder` в таком
+случае может отвергнуть уже лежащую на диске ABI. Повторная установка
+через `task build:android` в этот SDK обновляет общую сводку.
+
 ## Где начинается APK
 
 У [Android Render Showcase](https://github.com/mirmik/termin/blob/master/test-projects/android-render-showcase/project_settings/build_profiles.json)

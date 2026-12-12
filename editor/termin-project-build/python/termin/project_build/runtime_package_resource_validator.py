@@ -9,7 +9,8 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
 from typing import Any
 
-from termin.project_build.runtime_package_exporter import RuntimePackageExportDiagnostic
+from termin.project_build.runtime_package.models import RuntimePackageExportDiagnostic
+from termin.project_build.runtime_package.textures import validate_material_textures
 
 
 @dataclass(frozen=True)
@@ -720,78 +721,8 @@ def _validate_material_resource(
                 )
             )
 
-    _validate_material_textures(resource_path, material_spec, diagnostics)
+    validate_material_textures(material_spec, resource_path, diagnostics)
     return material_spec
-
-
-def _validate_material_textures(
-    resource_path: str,
-    material_spec: dict[str, Any],
-    diagnostics: list[RuntimePackageExportDiagnostic],
-) -> None:
-    textures = material_spec.get("textures")
-    if textures is None:
-        return
-    if not isinstance(textures, dict):
-        diagnostics.append(
-            RuntimePackageExportDiagnostic(
-                "error",
-                resource_path,
-                "Runtime material field 'textures' must be an object when present",
-            )
-        )
-        return
-
-    for slot_name, reference in textures.items():
-        context = f"{resource_path}:textures.{slot_name}"
-        if not isinstance(slot_name, str) or slot_name == "":
-            diagnostics.append(
-                RuntimePackageExportDiagnostic(
-                    "error",
-                    resource_path,
-                    "Runtime material texture slot name must be a non-empty string",
-                )
-            )
-            continue
-        if not isinstance(reference, dict):
-            diagnostics.append(
-                RuntimePackageExportDiagnostic(
-                    "error",
-                    context,
-                    "Runtime material texture reference must be an object",
-                )
-            )
-            continue
-        kind = reference.get("kind")
-        if kind == "builtin":
-            name = reference.get("name")
-            if name not in {"normal", "white"}:
-                diagnostics.append(
-                    RuntimePackageExportDiagnostic(
-                        "error",
-                        context,
-                        "Runtime builtin material texture must be 'normal' or 'white'",
-                    )
-                )
-            continue
-        if kind != "asset":
-            diagnostics.append(
-                RuntimePackageExportDiagnostic(
-                    "error",
-                    context,
-                    "Runtime material texture reference kind must be 'asset' or 'builtin'",
-                )
-            )
-            continue
-        uuid_value = reference.get("uuid")
-        if not isinstance(uuid_value, str) or uuid_value == "":
-            diagnostics.append(
-                RuntimePackageExportDiagnostic(
-                    "error",
-                    context,
-                    "Runtime material asset texture reference must contain a non-empty UUID",
-                )
-            )
 
 
 def _validate_texture_resource(

@@ -1307,6 +1307,51 @@ def test_validate_runtime_package_reports_material_phase_missing_shader(tmp_path
     ]
 
 
+@pytest.mark.parametrize(
+    ("target", "channel", "invalid_field"),
+    [
+        ("Monitor", "color", None),
+        ("Monitor", "depth", None),
+        ("", "color", "target"),
+        (42, "depth", "target"),
+        ("Monitor", "stencil", "channel"),
+        ("Monitor", None, "channel"),
+    ],
+)
+def test_validate_runtime_material_target_reference(
+    tmp_path: Path, target: object, channel: object, invalid_field: str | None,
+) -> None:
+    package_dir = _write_valid_package(tmp_path)
+    _write_shader_resource(package_dir)
+    material_path = "materials/monitor.tmat.json"
+    _write_json(
+        package_dir / material_path,
+        {
+            "uuid": "monitor",
+            "phases": [{"mark": "opaque", "shader": "shader-uuid", "priority": 0}],
+            "textures": {"u_image": {"kind": "render_target", "target": target, "channel": channel}},
+        },
+    )
+    _write_json(
+        package_dir / "manifest.json",
+        {
+            **_scene_manifest(),
+            "resources": [
+                {"type": "shader", "uuid": "shader-uuid", "path": "shaders/shader-uuid.shader.json"},
+                {"type": "material", "uuid": "monitor", "path": material_path},
+            ],
+        },
+    )
+    diagnostics = validate_runtime_package(package_dir)
+    if invalid_field is None:
+        assert diagnostics == []
+    else:
+        assert len(diagnostics) == 1
+        assert diagnostics[0].level == "error"
+        assert diagnostics[0].path == f"{material_path}:textures.u_image"
+        assert invalid_field in diagnostics[0].message
+
+
 def test_validate_runtime_package_checks_texture_resource_and_material_reference(tmp_path: Path) -> None:
     package_dir = _write_valid_package(tmp_path)
     _write_json(

@@ -496,6 +496,26 @@ namespace termin::runtime {
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
                 }
+                if (string_field(item.second, "kind") == "render_target") {
+                    // Targets belong to the scene and may not exist when the
+                    // package creates its materials. Keep the name for the planner.
+                    const auto target = string_field(item.second, "target");
+                    const auto channel = string_field(item.second, "channel");
+                    if (target.empty() || target.find('\0') != std::string::npos ||
+                        (channel != "color" && channel != "depth")) {
+                        error = "material '" + material_uuid + "' texture slot '" + name +
+                                "' requires a render_target name and a color or depth channel";
+                        tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                        return false;
+                    }
+                    if (!material.set_texture_source(name.c_str(), "render_target", target.c_str(), channel.c_str())) {
+                        error = "material '" + material_uuid + "' failed to bind render_target '" + target +
+                                "' to texture slot '" + name + "'";
+                        tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                        return false;
+                    }
+                    continue;
+                }
                 (void)material_texture_slot_encoding(material, name, expected_encoding);
                 TcTexture texture = runtime_material_texture_from_spec(item.second, material_uuid, expected_encoding);
                 if (!texture.is_valid()) {
