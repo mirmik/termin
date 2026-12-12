@@ -27,8 +27,8 @@ class HarborWatch(InputComponent):
         event.handled = name == "Beacon5"
 
 
-def install_watch(current):
-    key = scene_manager.key_of(current)
+def install_watch(current, manager):
+    key = manager.key_of(current)
     if key is None or key.role != SceneRole.RUNTIME:
         raise RuntimeError("Нужна игровая копия Port.scene")
     parts = current.get_all_entities()
@@ -52,5 +52,6 @@ def install_watch(current):
     return watch
 
 
-harbor = install_watch(scene)
+# Редактор задаёт оба имени перед каждым exec-file.
+harbor = install_watch(globals()["scene"], globals()["scene_manager"])
 print(len(harbor.names))

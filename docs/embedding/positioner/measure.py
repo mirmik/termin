@@ -38,8 +38,8 @@ def scan(file):
     if not strips or not pink:
         raise ValueError(f"{file}: missing the carriage or its annotation")
     blue = [(x + i, y) for x, y, count in strips for i in range(count)]
-    center = [mean(axis) for axis in zip(*blue)]
-    ring = [(min(axis) + max(axis)) / 2 for axis in zip(*pink)]
+    center = [mean(axis) for axis in zip(*blue, strict=True)]
+    ring = [(min(axis) + max(axis)) / 2 for axis in zip(*pink, strict=True)]
     return dict(size=[w, h], selected=len(blue), center=center, ring=ring, strips=strips)
 
 

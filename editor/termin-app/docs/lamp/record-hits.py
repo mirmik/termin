@@ -3,6 +3,7 @@
 import json
 from itertools import groupby
 
+
 def record_hits(watch, view, start_y, end_y):
     _, _, width, height = view.pixel_rect
     lines = []
@@ -19,9 +20,9 @@ def record_hits(watch, view, start_y, end_y):
     return lines
 
 
-def main_view():
+def main_view(workspace):
     found = [
-        view for display in display_workspace.displays if display.name == "Main"
+        view for display in workspace.displays if display.name == "Main"
         for view in display.viewports if view.name == "MainViewport"
     ]
     if len(found) != 1 or tuple(found[0].pixel_rect) != (111, 66, 669, 396):
@@ -29,4 +30,6 @@ def main_view():
     return found[0]
 
 
-print(json.dumps(record_hits(harbor, main_view(), 0, 396)))
+# display_workspace задаёт редактор, harbor сохраняется после запуска watch.py.
+view = main_view(globals()["display_workspace"])
+print(json.dumps(record_hits(globals()["harbor"], view, 0, 396)))
