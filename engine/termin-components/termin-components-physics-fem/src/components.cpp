@@ -17,6 +17,7 @@
 #include <termin/geom/general_transform3.hpp>
 #include <termin/robotics/articulation3d.hpp>
 #include <termin/robotics/inverse_dynamics_control.hpp>
+#include <termin/robotics/servo_control.hpp>
 
 #if TERMIN_ENABLE_QOPT_WORLD
 #include <termin/physics_world_qopt/register.hpp>
@@ -1197,12 +1198,18 @@ namespace termin {
         return true;
     }
 
-    void FEMPhysicsWorldComponent::synchronize_articulations() {
+    void FEMPhysicsWorldComponent::synchronize_articulations(double dt) {
         for (FEMArticulationComponent* component : articulations_) {
             if (component == nullptr || component->articulation_ == nullptr) {
                 continue;
             }
             const robotics::Articulation3DState& state = component->articulation_->state();
+            // Exclude gameplay velocity changes between fixed updates from
+            // the measured acceleration used to estimate external loading.
+            for (auto* servo : component->servos_) {
+                const double velocity = state.velocities[servo->dof_index_];
+                servo->previous_acceleration_ = (velocity - servo->step_start_velocity_) / dt;
+            }
             if (component->base_body_ != nullptr) {
                 const auto& base = component->articulation_->floating_base();
                 if (!base.has_value()) {
@@ -1246,60 +1253,107 @@ namespace termin {
         }
     }
 
+    bool FEMPhysicsWorldComponent::update_servo_commands(FEMArticulationComponent& component, double dt) {
+        const auto& articulation = *component.articulation_;
+        const auto& state = articulation.state();
+        std::vector<robotics::ServoChannel3D> channels;
+        channels.reserve(component.motors_.size());
+        std::vector<robotics::ServoObservation3D> previous;
+        previous.reserve(component.motors_.size());
+        for (const auto* motor : component.motors_) {
+            if (motor == nullptr || !motor->initialized()) {
+                tc::Log::error("[FEMJointServoComponent] invalid motor binding");
+                return false;
+            }
+            // Direct drives contribute to the acceleration of the servo axes.
+            channels.push_back({motor->dof_index_, motor->enabled() ? motor->commanded_effort : 0.0,
+                                0.0, motor->maximum_effort});
+            if (successful_steps_ != 0) {
+                previous.push_back({motor->applied_effort(), 0.0});
+            }
+        }
+
+        std::vector<double> integral(channels.size());
+        for (auto* servo : component.servos_) {
+            if (servo == nullptr || servo->motor_component_ == nullptr ||
+                servo->dof_index_ >= state.coordinates.size() || servo->dof_index_ >= state.velocities.size() ||
+                !std::isfinite(servo->coordinate_scale_) || servo->coordinate_scale_ <= 0.0) {
+                tc::Log::error("[FEMJointServoComponent] invalid runtime binding or coordinate scale");
+                return false;
+            }
+            const auto* motor = servo->motor_component_;
+            const std::size_t channel = motor->channel_index_;
+            auto& drive = channels[channel];
+            servo->step_start_velocity_ = state.velocities[servo->dof_index_];
+            if (!previous.empty()) {
+                previous[channel].acceleration = servo->previous_acceleration_;
+            }
+            if (!servo->enabled() || !motor->enabled()) {
+                drive.effort = 0.0;
+                servo->position_effort_ = 0.0;
+                servo->velocity_effort_ = 0.0;
+                continue;
+            }
+
+            const double error =
+                servo->target_coordinate * servo->coordinate_scale_ - state.coordinates[servo->dof_index_];
+            const double velocity = servo->step_start_velocity_;
+            servo->position_effort_ = servo->position_control_enabled ? servo->position_gain * error : 0.0;
+            servo->velocity_effort_ =
+                servo->velocity_gain * (servo->target_velocity * servo->coordinate_scale_ - velocity);
+            if (servo->position_control_enabled && servo->integral_control_enabled && servo->integral_gain != 0.0) {
+                integral[channel] = std::clamp(servo->integral_effort_ + servo->integral_gain * error * dt,
+                                               -servo->maximum_integral_effort, servo->maximum_integral_effort);
+            } else {
+                servo->integral_effort_ = 0.0;
+            }
+            drive.effort = servo->position_effort_ + servo->velocity_effort_ + servo->feed_forward_effort +
+                           integral[channel];
+            drive.velocity_gain = servo->velocity_gain;
+        }
+
+        std::vector<double> commands;
+        // Test windup against the predicted, pre-limit command. Rejecting an
+        // increment can change saturation on another joint. Each retry freezes
+        // at least one more integrator for the rest of this fixed step.
+        bool retry;
+        do {
+            if (!robotics::predict_servo_efforts(
+                    articulation, component.gravity_world(), dt, channels, commands, previous)) {
+                tc::Log::error("[FEMJointServoComponent] failed to predict motor efforts");
+                return false;
+            }
+            retry = false;
+            for (auto* servo : component.servos_) {
+                const auto index = servo->motor_component_->channel_index_;
+                const double change = integral[index] - servo->integral_effort_;
+                const double limit = channels[index].effort_limit;
+                if ((commands[index] > limit && change > 0) || (commands[index] < -limit && change < 0)) {
+                    channels[index].effort -= change;
+                    integral[index] = servo->integral_effort_;
+                    retry = true;
+                }
+            }
+        } while (retry);
+
+        for (auto* servo : component.servos_) {
+            auto* motor = servo->motor_component_;
+            const std::size_t index = motor->channel_index_;
+            servo->velocity_effort_ += commands[index] - channels[index].effort;
+            servo->integral_effort_ = integral[index];
+            servo->commanded_effort_ = commands[index];
+            motor->commanded_effort = commands[index];
+        }
+        return true;
+    }
+
     bool FEMPhysicsWorldComponent::update_motor_commands(double dt) {
         for (FEMArticulationComponent* component : articulations_) {
             if (component == nullptr || component->articulation_ == nullptr) {
                 continue;
             }
-            const robotics::Articulation3DState& state = component->articulation_->state();
-            for (FEMJointServoComponent* servo : component->servos_) {
-                if (servo == nullptr || servo->motor_component_ == nullptr ||
-                    servo->dof_index_ >= state.coordinates.size() || servo->dof_index_ >= state.velocities.size()) {
-                    tc::Log::error("[FEMJointServoComponent] invalid runtime binding");
-                    return false;
-                }
-                if (!std::isfinite(servo->coordinate_scale_) || servo->coordinate_scale_ <= 0.0) {
-                    tc::Log::error("[FEMJointServoComponent] invalid coordinate scale");
-                    return false;
-                }
-                const double target_position = servo->target_coordinate * servo->coordinate_scale_;
-                const double target_velocity = servo->target_velocity * servo->coordinate_scale_;
-                const double position_error = target_position - state.coordinates[servo->dof_index_];
-                const double position_effort =
-                    servo->position_control_enabled ? servo->position_gain * position_error : 0.0;
-                const double velocity_effort =
-                    servo->velocity_gain * (target_velocity - state.velocities[servo->dof_index_]);
-                const double non_integral_effort = position_effort + velocity_effort + servo->feed_forward_effort;
-
-                if (!servo->enabled() || !servo->motor_component_->enabled() || !servo->position_control_enabled ||
-                    !servo->integral_control_enabled || servo->integral_gain == 0.0) {
-                    servo->integral_effort_ = 0.0;
-                } else {
-                    const double proposed_integral_effort =
-                        std::clamp(servo->integral_effort_ + servo->integral_gain * position_error * dt,
-                                   -servo->maximum_integral_effort,
-                                   servo->maximum_integral_effort);
-                    const double proposed_command = non_integral_effort + proposed_integral_effort;
-                    const double integral_delta = proposed_integral_effort - servo->integral_effort_;
-                    const double motor_limit = servo->motor_component_->maximum_effort;
-                    const bool pushes_further_into_saturation =
-                        (proposed_command > motor_limit && integral_delta > 0.0) ||
-                        (proposed_command < -motor_limit && integral_delta < 0.0);
-                    if (!pushes_further_into_saturation) {
-                        servo->integral_effort_ = proposed_integral_effort;
-                    }
-                }
-
-                const double effort = servo->enabled() ? non_integral_effort + servo->integral_effort_ : 0.0;
-                servo->position_effort_ = servo->enabled() ? position_effort : 0.0;
-                servo->velocity_effort_ = servo->enabled() ? velocity_effort : 0.0;
-                if (!std::isfinite(effort)) {
-                    tc::Log::error("[FEMJointServoComponent] produced a non-finite "
-                                   "effort command");
-                    return false;
-                }
-                servo->commanded_effort_ = effort;
-                servo->motor_component_->commanded_effort = effort;
+            if (!component->servos_.empty() && !update_servo_commands(*component, dt)) {
+                return false;
             }
             for (FEMArticulationMotorComponent* motor : component->motors_) {
                 if (motor == nullptr || !motor->initialized() || !std::isfinite(motor->commanded_effort) ||
@@ -1380,7 +1434,7 @@ namespace termin {
         for (FEMRigidBodyComponent* body : bodies_) {
             body->entity().transform().set_global_pose(backend_->body_state(body->body_).pose);
         }
-        synchronize_articulations();
+        synchronize_articulations(dt);
         if (!initialized_) {
             return;
         }

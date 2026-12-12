@@ -1,5 +1,8 @@
 # Spider timestep sensitivity in QOpt (#3951)
 
+For the updated servo law and measurements against these controls, see
+[the follow-up on 1 and 5 ms steps](2026-12-13-spider-servo.md).
+
 The early divergence comes from sampled velocity feedback. FEM evaluates the
 PD servo once at the beginning of each fixed step. QOpt holds that torque
 through both acceleration kicks, including the endpoint iteration for

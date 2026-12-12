@@ -102,25 +102,6 @@ namespace termin::robotics {
             return lifted;
         }
 
-        std::vector<double> generalized_velocity(const Articulation3D& articulation) {
-            std::vector<double> result(articulation.dof_count(), 0.0);
-            std::size_t offset = 0;
-            if (articulation.has_floating_base()) {
-                const termin::Screw3& velocity = articulation.floating_base()->velocity_local;
-                result[0] = velocity.lin.x;
-                result[1] = velocity.lin.y;
-                result[2] = velocity.lin.z;
-                result[3] = velocity.ang.x;
-                result[4] = velocity.ang.y;
-                result[5] = velocity.ang.z;
-                offset = 6;
-            }
-            std::copy(articulation.state().velocities.begin(),
-                      articulation.state().velocities.end(),
-                      result.begin() + static_cast<std::ptrdiff_t>(offset));
-            return result;
-        }
-
         double matrix_row_dot(const std::vector<double>& matrix,
                               std::size_t count,
                               std::size_t row,
@@ -255,7 +236,7 @@ namespace termin::robotics {
             if (!articulation_->mass_matrix(mass)) {
                 return failure(InverseDynamicsControlDiagnostic3D::DynamicsFailure, "mass matrix construction failed");
             }
-            const std::vector<double> velocity = generalized_velocity(*articulation_);
+            const std::vector<double> velocity = articulation_->generalized_velocity();
             const std::vector<double> zero(count, 0.0);
             std::vector<double> bias;
             if (!articulation_->inverse_dynamics(velocity, zero, gravity_world_, bias)) {

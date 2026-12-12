@@ -4,18 +4,22 @@ import argparse
 import math
 import sys
 from pathlib import Path
+from time import perf_counter_ns
 
 import numpy as np
 from termin.bootstrap import bootstrap_player, shutdown_runtime
 from termin.engine._engine_native.scene import SceneMode
+from termin.geombase import Screw3, Vec3
 from termin.physics_fem import (
     FEMArticulationComponent,
     FEMArticulationMotorComponent,
     FEMPhysicsWorldComponent,
+    FEMRigidBodyComponent,
 )
 from termin.scene import TcScene
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # Bundled Python omits the script directory.
+from spider_contact_probe import ContactProbe  # noqa: E402
 from spider_scene_backends import FEET, HIP, entities, physics_scene, position  # noqa: E402
 
 
@@ -35,6 +39,7 @@ def record(args, scene, world_name, joints, gains):
     entity = scene.find_entity_by_name
     world = entity(world_name).get_component(FEMPhysicsWorldComponent)
     base = entity("Spider Body")
+    body = base.get_component(FEMRigidBodyComponent)
     root = base.get_component(FEMArticulationComponent)
     tree = root.articulation
     feet = [entity(name) for name in FEET]
@@ -53,6 +58,12 @@ def record(args, scene, world_name, joints, gains):
         initial_target = servo.require_field("target_coordinate")
 
     arrays = {}
+    probe = ContactProbe() if args.observe_support else None
+    if probe:
+        arrays["foot_impulse"] = np.zeros((len(times), len(feet)))
+        arrays["other_impulse"] = np.zeros(len(times))
+    elif args.time_updates:
+        arrays["step_us"] = np.zeros(len(times))
     if args.snapshot_extension is not None:
         sys.path.insert(0, str(args.snapshot_extension.resolve()))
         import _spider_termin_snapshot as snapshot
@@ -61,35 +72,53 @@ def record(args, scene, world_name, joints, gains):
     frames = []
     for step, time in enumerate(times):
         if step:
+            if args.case == "lift" and step == round(1 / args.dt) + 1:
+                if not body.set_velocity_local(Screw3(Vec3(0., 0., 0.), Vec3(0., 0., 1.5))):
+                    raise RuntimeError("The backend rejected the lift velocity")
             if effort is None:
-                offset = hip_offset_radians(times[step - 1])
+                offset = hip_offset_radians(times[step - 1]) if args.case == "sweep" else 0.
                 if step == 1:
                     offset += args.kick
                 servo.set_field("target_coordinate", initial_target + math.degrees(offset))
             else:
                 for motor, command in zip(motors, effort[step], strict=True):
                     motor.commanded_effort = command
+            if probe:
+                probe.begin()
+            if args.time_updates:
+                started = perf_counter_ns()
             scene.update(args.dt)
+            if args.time_updates:
+                arrays["step_us"][step] = (perf_counter_ns() - started) * 1.e-3
 
         telemetry = world.telemetry
         if not telemetry.initialized or telemetry.successful_steps != step:
             raise RuntimeError(f"Fixed update {step} failed at t={time:g} s")
+        centers = [position(foot) for foot in feet]
+        if probe and step:
+            _, contacts = probe.read(centers)
+            for leg, row in contacts:
+                if leg is None:
+                    arrays["other_impulse"][step] += row.normal_impulse
+                else:
+                    arrays["foot_impulse"][step, leg] += row.normal_impulse
         frames.append((
-            position(base), [position(foot) for foot in feet], tree.coordinates, tree.velocities,
+            position(base), centers, tree.coordinates, tree.velocities,
             [motor.commanded_effort for motor in motors], [motor.applied_effort for motor in motors],
             telemetry.contact_count, telemetry.active_contact_count, telemetry.normal_impulse_sum,
-            telemetry.saturated_motor_count, telemetry.simulated_time,
+            telemetry.saturated_motor_count, telemetry.simulated_time, telemetry.tangent_impulse_sum,
         ))
 
     names = (
         "body", "feet", "q", "v", "commanded_effort", "applied_effort", "contact_count",
-        "active_contact_count", "normal_impulse", "saturated_motor_count", "fixed_time",
+        "active_contact_count", "normal_impulse", "saturated_motor_count", "fixed_time", "tangent_impulse",
     )
     arrays.update((name, np.asarray(values)) for name, values in zip(names, zip(*frames, strict=True), strict=True))
     if not all(np.isfinite(value).all() for value in arrays.values()):
         raise RuntimeError("Nonfinite sensitivity trace")
     np.savez_compressed(
         args.output, **arrays, t=times, joints=joints, foot_names=FEET,
+        case=args.case, effort_limit=[motor.maximum_effort for motor in motors],
         position_gain=[gains[name][0] for name in joints],
         velocity_gain=[gains[name][1] for name in joints], kick_rad=args.kick,
     )
@@ -101,6 +130,11 @@ def main():
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--dt", type=float, required=True)
     parser.add_argument("--duration", type=float, default=4.0)
+    parser.add_argument("--case", choices=("sweep", "hold", "lift"), default="sweep")
+    instrumentation = parser.add_mutually_exclusive_group()
+    instrumentation.add_argument("--observe-support", action="store_true",
+                                 help="record per-foot impulses with LD_PRELOAD probe")
+    instrumentation.add_argument("--time-updates", action="store_true", help="measure wall time around scene.update")
     parser.add_argument("--kick", type=float, default=0.0, help="first hip target offset in radians")
     parser.add_argument("--damping-scale", type=float, default=1.0, help="scale all servo velocity gains")
     parser.add_argument("--stiffness-scale", type=float, default=1.0, help="scale all servo position gains")
@@ -118,7 +152,7 @@ def main():
     if args.replay is not None and (args.kick or args.damping_scale != 1 or args.stiffness_scale != 1):
         parser.error("a replay takes its inputs only from the provided traces")
 
-    source, world_name, joints = physics_scene(args.scene, "termin.qopt", "sweep", 0)
+    source, world_name, joints = physics_scene(args.scene, "termin.qopt", args.case, 0)
     gains = {}
     for entry in entities(source["entities"]):
         for component in entry["components"]:

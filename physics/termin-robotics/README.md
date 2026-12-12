@@ -51,6 +51,41 @@ models. The [native small-system benchmark](../../benchmarks/physics-small/READM
 measures mass/bias kernels and complete dynamics steps through
 `task benchmark:physics-small`.
 
+## Bounded servo feedback
+
+`predict_servo_efforts` in [servo_control.hpp](include/termin/robotics/servo_control.hpp)
+computes a command for each motor channel. A caller supplies the instantaneous
+PID effort `u`, the velocity gain `Kd`, an effort limit `L` and the generalized
+DOF index. A directly commanded motor has zero gain. The caller also supplies
+the preceding step's applied efforts and measured mean joint accelerations
+in the same channel order, or an empty observation span on the first step.
+
+For a fixed step of length `h`, define `D = h Kd / 2` and let `H` denote
+the motor rows and columns of the inverse CRBA mass matrix. The controller
+solves the coupled midpoint equations
+
+```text
+a       = a_previous + H (t - t_previous)
+command = u - D a
+t       = clamp(command, -L, L)
+```
+
+The measured acceleration includes contact reactions and joint constraints.
+A joint supporting a steady load has zero acceleration, so the estimate
+preserves the balancing torque. On the first step the controller estimates
+acceleration from free dynamics with the current RNEA bias. An impact or
+release within a step first appears in the next observation. This
+approximation does not predict the active contact set.
+
+The common unsaturated case takes one solve with `M + D` in generalized
+coordinates. This keeps the floating base and undriven joints free. If a
+motor reaches its limit, the controller solves a box-constrained quadratic
+program on the driven axes with positive damping. For fixed drive loads
+incorporated in `a_fixed`, its gradient is
+`H t + a_fixed + D⁻¹(t - u)`. The optimality conditions give the same
+clamping equation on both free and saturated axes. The caller receives the
+pre-limit commands so a physical motor can report the actual saturation.
+
 ## Point kinematics in Python
 
 ```python

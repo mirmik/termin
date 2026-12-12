@@ -126,9 +126,22 @@ channel to the inferred reduced DOF. A separate, co-located
 ```text
 effort = kp (target_position - position)
        + ki integral(target_position - position) dt
-       + kd (target_velocity - velocity)
+       + kd (target_velocity - predicted_midpoint_velocity)
        + feed_forward_effort
 ```
+
+The [velocity predictor](../../../physics/termin-robotics/README.md#bounded-servo-feedback)
+uses the coupled inertia of the complete articulation and the previous
+step's measured acceleration and applied motor effort. The measurement
+covers the backend step only, excluding velocity edits between updates.
+The first step uses free dynamics with gravity. Each fixed update produces
+one command per motor with the authored gains. Servo feedback is evaluated
+in FEM before the selected backend advances its state.
+
+In the [spider comparison](../../../benchmarks/physics-small/results/2026-12-13-spider-servo.md),
+the 5 ms step damps the free-flight perturbation and preserves six-foot
+support through the hip sweep. Use 1 ms for accurate impact and lift-off
+timing on that scene. Abrupt load changes affect the next prediction.
 
 The `position_control_enabled` switch controls the complete position loop:
 disabling it removes both the proportional and integral terms and resets the
@@ -139,9 +152,12 @@ against the physical motor limit to prevent further windup during saturation.
 Disable the position loop to operate as a pure velocity regulator with optional
 direct effort feed-forward.
 
-and writes the result to the motor's `commanded_effort` field.
-`ArticulationMotorContribution` adds that command, clamped by the motor's
-`maximum_effort`, to the articulation load vector. Targets use the kinematic
+The servo writes its pre-limit result to the motor's `commanded_effort`
+field. The predictor accounts for saturation across all coupled axes,
+including direct drives. If an integral increment would push a command
+further into saturation, FEM freezes that increment and repeats the coupled
+prediction. `ArticulationMotorContribution` adds the final command, clamped
+by the motor's `maximum_effort`, to the articulation load vector. Targets use the kinematic
 component's authored coordinate unit; gains and effort limits are physical SI
 quantities. Motors own no DOFs and are bound to the articulation block in the
 topology-binding pass after every contribution has registered its blocks. A

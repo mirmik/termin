@@ -1053,18 +1053,66 @@ TEST_CASE("FEM servo can disable its position control loop") {
     servo->velocity_gain = 6.0;
     pendulum.joint_a->entity().add_component(servo);
 
+    pendulum.world->gravity = Vec3::zero();
     pendulum.world->start();
     REQUIRE(servo->initialized());
-    pendulum.world->fixed_update(0.001f);
+    std::vector<double> mass;
+    REQUIRE(pendulum.articulation->articulation()->mass_matrix(mass));
+    // The undriven second joint must remain free in the prediction.
+    const double inertia = mass[0] - mass[1] * mass[2] / mass[3];
+    constexpr double dt = 0.001F;
+    const double expected = 1.8 * inertia / (inertia + 0.5 * dt * servo->velocity_gain);
+    pendulum.world->fixed_update(dt);
 
-    CHECK(std::abs(servo->commanded_effort() - 1.8) < 1.0e-12);
+    CHECK(std::abs(servo->commanded_effort() - expected) < 1.0e-12);
     CHECK(std::abs(servo->position_effort()) < 1.0e-12);
-    CHECK(std::abs(servo->velocity_effort() - 1.8) < 1.0e-12);
+    CHECK(std::abs(servo->velocity_effort() - expected) < 1.0e-12);
     CHECK(std::abs(servo->integral_effort()) < 1.0e-12);
-    CHECK(std::abs(motor->applied_effort() - 1.8) < 1.0e-12);
+    CHECK(std::abs(motor->applied_effort() - expected) < 1.0e-12);
     CHECK(!motor->saturated());
 
     pendulum.scene.destroy();
+}
+
+TEST_CASE("FEM midpoint servo damps the stiff 5 ms velocity mode with the authored gains") {
+    using namespace termin;
+
+    register_test_component_types();
+    constexpr double inertia = 0.0168;
+    constexpr double dt = 0.005F;
+    constexpr double kp = 120.0;
+    constexpr double kd = 18.0;
+    for (double kick : {-1.0e-14, 1.0e-14}) {
+        auto fixture = make_servo_load_scene();
+        Entity load = fixture.scene.find_entity_by_name("Driven Load");
+        load.transform().set_local_position(Vec3::zero());
+        load.get_component<FEMRigidBodyComponent>()->inertia_diagonal = {inertia, inertia, inertia};
+        fixture.joint->set_coordinate_scale(1.0);
+        fixture.joint->set_coordinate(0.0);
+        fixture.servo->integral_control_enabled = false;
+        fixture.servo->position_gain = kp;
+        fixture.servo->velocity_gain = kd;
+        fixture.servo->target_coordinate = kick;
+        fixture.world->gravity = Vec3::zero();
+        fixture.world->start();
+        REQUIRE(fixture.world->telemetry().initialized);
+        fixture.world->fixed_update(dt);
+        const auto& state = fixture.articulation->articulation()->state();
+        const double first = state.velocities[0];
+        const double expected = dt * kp * kick / (inertia + 0.5 * dt * kd);
+        REQUIRE(std::abs(first / expected - 1.0) < 1.0e-10);
+        fixture.servo->target_coordinate = 0.0;
+        fixture.world->fixed_update(dt);
+        CHECK(state.velocities[0] * first < 0);
+        CHECK(std::abs(state.velocities[0]) < 0.5 * std::abs(first));
+        for (int step = 2; step < 20; ++step) {
+            fixture.world->fixed_update(dt);
+        }
+        CHECK(fixture.world->telemetry().successful_steps == 20U);
+        CHECK(std::abs(state.velocities[0]) < 0.02 * std::abs(first));
+        CHECK(!fixture.motor->saturated());
+        fixture.scene.destroy();
+    }
 }
 
 TEST_CASE("FEM servo without a physical motor is rejected") {

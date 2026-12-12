@@ -197,6 +197,8 @@ namespace termin {
         double velocity_effort_ = 0.0;
         double integral_effort_ = 0.0;
         double commanded_effort_ = 0.0;
+        double step_start_velocity_ = 0.0;
+        double previous_acceleration_ = 0.0;
     };
 
     class ENTITY_API FEMRigidBodyComponent final : public CxxComponent {
@@ -350,7 +352,8 @@ namespace termin {
         [[nodiscard]] std::string_view model_compilation_diagnostic() const noexcept;
         [[nodiscard]] bool collider_in_world(Entity candidate, const ColliderComponent& collider) const noexcept;
         [[nodiscard]] static ColliderAttachment collider_attachment(Entity candidate) noexcept;
-        void synchronize_articulations();
+        void synchronize_articulations(double dt);
+        bool update_servo_commands(FEMArticulationComponent& component, double dt);
         bool update_motor_commands(double dt);
         bool collect_contact_endpoints(const TcSceneRef& scene, ContactRefreshState& state);
         void warn_contact_collider_once(const void* collider, const char* message, const char* entity_name);
