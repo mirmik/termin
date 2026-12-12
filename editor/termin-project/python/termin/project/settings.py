@@ -13,11 +13,12 @@ from __future__ import annotations
 import json
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from pathlib import Path
 from pathlib import PurePosixPath
 from typing import Optional
+from uuid import uuid4
 
 from termin.base import log
 from termin.project.application_identity import (
@@ -321,7 +322,7 @@ class ProjectSettingsManager:
             if not isinstance(data, dict):
                 raise ValueError("project settings root must be an object")
             self._settings = ProjectSettings.from_dict(data, project_name=project_name)
-            self._migrate_scene_classification_names(path)
+            self._migrate_scene_classification_names(path, data)
             self._sync_to_c()
         except WorldControllerSelectionError as e:
             log.error(
@@ -428,11 +429,11 @@ class ProjectSettingsManager:
             )
         raise RuntimeError("failed to save entity classification names")
 
-    def _migrate_scene_classification_names(self, settings_path: Path) -> None:
+    def _migrate_scene_classification_names(self, settings_path: Path, stored: dict | None = None) -> None:
         project_root = self._project_path
         if project_root is None:
             return
-        excluded = set(self._settings.ignored_resource_paths)
+        excluded = set(SERVICE_RESOURCE_IGNORE_PATHS).union(self._settings.ignored_resource_paths)
         excluded.add(self._settings.build_output_dir)
         scene_documents: list[tuple[Path, dict, dict]] = []
         aggregate_layers = [""] * ENTITY_CLASSIFICATION_CAPACITY
@@ -484,23 +485,31 @@ class ProjectSettingsManager:
             next_layers = self._settings.layer_names
             next_flags = self._settings.flag_names
 
+        # Names can be unique in each individual scene but collide after merging.
+        migrated = replace(self._settings, layer_names=next_layers, flag_names=next_flags)
+        settings_data = migrated.to_dict() if stored is None else dict(stored)
+        settings_data["layer_names"] = migrated.layer_names
+        settings_data["flag_names"] = migrated.flag_names
+
+        # Publish the full registry first. If a later rename fails, every name
+        # is still on disk and the remaining scenes can be migrated on retry.
         prepared: list[tuple[Path, Path]] = []
         try:
+            prepared.append((settings_path, _prepare_json_replacement(settings_path, settings_data)))
             for scene_path, document, payload in scene_documents:
                 payload.pop("layer_names", None)
                 payload.pop("flag_names", None)
                 prepared.append((scene_path, _prepare_json_replacement(scene_path, document)))
-            self._settings.layer_names = list(next_layers)
-            self._settings.flag_names = list(next_flags)
-            prepared.append(
-                (settings_path, _prepare_json_replacement(settings_path, self._settings.to_dict()))
-            )
             for destination, temporary in prepared:
                 os.replace(temporary, destination)
+            self._settings = migrated
+        except OSError as error:
+            raise ProjectClassificationMigrationError(
+                f"failed to publish classification names in {project_root}: {error}"
+            ) from error
         finally:
             for _destination, temporary in prepared:
-                if temporary.exists():
-                    temporary.unlink()
+                _remove_migration_file(temporary)
 
     def set_player_window(
         self,
@@ -776,7 +785,10 @@ def _normalize_classification_names(value: object, field_name: str) -> list[str]
 
 def _normalize_legacy_classification_names(value: object, field_name: str) -> list[str]:
     if isinstance(value, list):
-        return _normalize_classification_names(value, field_name)
+        try:
+            return _normalize_classification_names(value, field_name)
+        except ValueError as error:
+            raise ProjectClassificationMigrationError(str(error)) from error
     if not isinstance(value, dict):
         raise ProjectClassificationMigrationError(
             f"{field_name} must be an indexed object or a 64-item list"
@@ -831,13 +843,25 @@ def _require_legacy_matches_project(
 
 def _prepare_json_replacement(path: Path, data: dict) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.classification-migration.tmp")
-    with temporary.open("w", encoding="utf-8") as output:
-        json.dump(data, output, indent=2)
-        output.write("\n")
-        output.flush()
-        os.fsync(output.fileno())
+    temporary = path.with_name(f".{uuid4().hex}.classification-migration.tmp")
+    output = temporary.open("x", encoding="utf-8")
+    try:
+        with output:
+            json.dump(data, output, indent=2)
+            output.write("\n")
+            output.flush()
+            os.fsync(output.fileno())
+    except Exception:
+        _remove_migration_file(temporary)
+        raise
     return temporary
+
+
+def _remove_migration_file(temporary: Path) -> None:
+    try:
+        temporary.unlink(missing_ok=True)
+    except OSError as error:
+        log.error(f"[ProjectSettings] Failed to remove {temporary}: {error}")
 
 
 def _normalize_project_relative_paths(value: object, *, field_name: str) -> list[str]:

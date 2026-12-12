@@ -1,4 +1,5 @@
 import json
+import os
 
 import pytest
 
@@ -502,3 +503,107 @@ def test_project_settings_rejects_conflicting_scenes_without_partial_writes(tmp_
     assert first.read_text(encoding="utf-8") == before_first
     assert second.read_text(encoding="utf-8") == before_second
     assert not (tmp_path / "project_settings" / "project.json").exists()
+
+
+@pytest.mark.parametrize("field", ["layer_names", "flag_names"])
+def test_classification_migration_validates_names_across_scenes_before_writing(tmp_path, field):
+    first = tmp_path / "First.scene"
+    second = tmp_path / "Second.scene"
+    first.write_text(json.dumps({field: {"2": "Sea"}}), encoding="utf-8")
+    second.write_text(json.dumps({"scene": {field: {"3": " Sea "}}}), encoding="utf-8")
+    before = [path.read_bytes() for path in (first, second)]
+
+    with pytest.raises(ProjectClassificationMigrationError, match="duplicate"):
+        ProjectSettingsManager().set_project_path(tmp_path)
+
+    assert [path.read_bytes() for path in (first, second)] == before
+    assert not (tmp_path / "project_settings" / "project.json").exists()
+
+
+def test_classification_migration_rejects_bad_legacy_lists_with_existing_settings(tmp_path):
+    settings = tmp_path / "project_settings" / "project.json"
+    settings.parent.mkdir()
+    settings.write_text('{"build_output_dir":"public"}', encoding="utf-8")
+    old_scene = tmp_path / "Old.scene"
+    old_scene.write_text('{"flag_names":["Only One"]}', encoding="utf-8")
+
+    with pytest.raises(ProjectClassificationMigrationError, match="exactly 64"):
+        ProjectSettingsManager().set_project_path(tmp_path)
+
+    assert old_scene.read_text(encoding="utf-8") == '{"flag_names":["Only One"]}'
+    assert settings.read_text(encoding="utf-8") == '{"build_output_dir":"public"}'
+
+
+def test_classification_migration_skips_private_and_generated_trees(tmp_path):
+    settings = tmp_path / "project_settings" / "project.json"
+    settings.parent.mkdir()
+    settings.write_text('{"build_output_dir":"public","ignored_resource_paths":["skip"]}', encoding="utf-8")
+    for folder in (".termin", ".venv", "public", "skip"):
+        directory = tmp_path / folder
+        directory.mkdir()
+        (directory / "Old.scene").write_text('{"layer_names":{"5":"Hidden"}}', encoding="utf-8")
+    manager = ProjectSettingsManager()
+    manager.set_project_path(tmp_path)
+    assert not any(manager.settings.layer_names)
+    for path in tmp_path.glob("*/Old.scene"):
+        assert "layer_names" in json.loads(path.read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("blocked", ["project.json", "First.scene", "Second.scene"])
+def test_interrupted_classification_migration_keeps_all_names_and_can_resume(tmp_path, monkeypatch, blocked):
+    settings = tmp_path / "project_settings" / "project.json"
+    settings.parent.mkdir()
+    settings.write_text('{"build_output_dir":"public","custom":{"keep":true}}', encoding="utf-8")
+    first = tmp_path / "First.scene"
+    second = tmp_path / "Second.scene"
+    first.write_text('{"layer_names":{"2":"Sea"}}', encoding="utf-8")
+    second.write_text('{"scene":{"flag_names":{"4":"Deck"}}}', encoding="utf-8")
+    replace = os.replace
+
+    def interrupt(source, destination):
+        if destination.name == blocked:
+            raise OSError("test interruption")
+        replace(source, destination)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "replace", interrupt)
+        with pytest.raises(ProjectClassificationMigrationError, match="test interruption"):
+            ProjectSettingsManager().set_project_path(tmp_path)
+
+    assert not list(tmp_path.rglob("*.classification-migration.tmp"))
+    persisted = json.loads(settings.read_text(encoding="utf-8"))
+    assert persisted["custom"] == {"keep": True}
+    if blocked == "project.json":
+        assert json.loads(first.read_text(encoding="utf-8"))["layer_names"]["2"] == "Sea"
+        assert json.loads(second.read_text(encoding="utf-8"))["scene"]["flag_names"]["4"] == "Deck"
+    else:
+        assert persisted["layer_names"][2] == "Sea"
+        assert persisted["flag_names"][4] == "Deck"
+
+    manager = ProjectSettingsManager()
+    manager.set_project_path(tmp_path)
+    assert manager.settings.layer_names[2] == "Sea"
+    assert manager.settings.flag_names[4] == "Deck"
+    assert manager.settings.build_output_dir == "public"
+    assert "layer_names" not in json.loads(first.read_text(encoding="utf-8"))
+    assert "flag_names" not in json.loads(second.read_text(encoding="utf-8"))["scene"]
+
+
+def test_classification_migration_aborts_before_publication_on_staging_failure(tmp_path, monkeypatch):
+    first = tmp_path / "First.scene"
+    first.write_text('{"layer_names":{"2":"Sea"}}', encoding="utf-8")
+    before = first.read_bytes()
+    writes = 0
+
+    def fail_second_sync(fd):
+        nonlocal writes
+        writes += 1
+        if writes == 2:
+            raise OSError("test staging failure")
+
+    monkeypatch.setattr(os, "fsync", fail_second_sync)
+    with pytest.raises(ProjectClassificationMigrationError, match="test staging failure"):
+        ProjectSettingsManager().set_project_path(tmp_path)
+    assert first.read_bytes() == before
+    assert not (tmp_path / "project_settings" / "project.json").exists()
+    assert not list(tmp_path.rglob("*.classification-migration.tmp"))
