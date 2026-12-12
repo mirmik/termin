@@ -258,6 +258,15 @@ else()
         endif()
     endif()
 endif()
+
+if(TERMIN_BUILD_PYTHON AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
+        AND NOT TERMIN_RELOCATABLE_PYTHON_WHEELS)
+    termin_finalize_python_rpaths(
+        "${CMAKE_CURRENT_SOURCE_DIR}/build-system/packages.json" packages)
+    termin_finalize_python_rpaths(
+        "${CMAKE_CURRENT_SOURCE_DIR}/build-system/application-python-payloads.json" payloads)
+endif()
+
 if(TERMIN_BUILD_TESTS)
     foreach(_termin_aggregate IN ITEMS
             TERMIN_NATIVE_TEST_TARGETS

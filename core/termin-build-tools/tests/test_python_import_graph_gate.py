@@ -12,6 +12,7 @@ import sysconfig
 import pytest
 
 from termin_build import sdk_verification
+from termin_build.sdk_native_artifacts import elf_dynamic_entries
 from termin_build.sdk_profiles import load_sdk_profiles
 
 
@@ -161,3 +162,75 @@ def test_import_graph_probe_rejects_gil_requiring_extension(
     assert result.returncode != 0
     assert "_termin_gil_required_fixture" in result.stderr
     assert "GIL" in result.stderr
+
+
+@pytest.mark.skipif(
+    sys.platform != "linux" or sys.version_info < (3, 14),
+    reason="Linux SDK loader search with ctypes.util.dllist",
+)
+def test_import_graph_rejects_libraries_from_a_different_sdk(tmp_path: Path) -> None:
+    # A working Python import can still use a library under the original
+    # installation prefix. Expose both paths under the same SONAME.
+    compiler = shlex.split(str(sysconfig.get_config_var("CC") or "cc"))
+    if not compiler or shutil.which(compiler[0]) is None:
+        pytest.skip("C compiler is unavailable")
+    original = tmp_path / "Old SDK" / "lib"
+    moved = tmp_path / "New SDK" / "lib"
+    original.mkdir(parents=True)
+    moved.mkdir(parents=True)
+    name = "libtermin_probe.so"
+    subprocess.run(
+        [*compiler, "-shared", "-fPIC", "-Wl,-soname," + name,
+         "-x", "c", "-", "-o", str(original / name)],
+        input="int value(void) { return 1; }",
+        text=True,
+        check=True,
+    )
+    shutil.copyfile(original / name, moved / name)
+    (tmp_path / "probe.py").write_text(
+        "import ctypes, os\nloaded = ctypes.CDLL(os.environ['PROBE_LIBRARY'])\n",
+        encoding="utf-8",
+    )
+    for path in (original / name, moved / name):
+        environment = sdk_verification._hostile_python_environment(moved.parent)
+        environment["PROBE_LIBRARY"] = str(path)
+        result = sdk_verification._run_python_import_graph_probe(
+            launcher=Path(sys.executable),
+            extensions=["probe"],
+            entry_modules=[],
+            runtime_paths=[str(moved / name)],
+            free_threaded=bool(sysconfig.get_config_var("Py_GIL_DISABLED")),
+            environment=environment,
+            import_paths=[str(tmp_path)],
+        )
+        if path.parent == original:
+            assert result.returncode != 0
+            assert "outside SDK" in result.stderr
+            assert str(path) in result.stderr
+        else:
+            assert result.returncode == 0, result.stderr
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux SDK ELF search path")
+def test_each_installed_extension_can_reach_its_own_sdk_lib() -> None:
+    sdk = os.environ.get("TERMIN_SDK")
+    if not sdk:
+        pytest.skip("requires an installed SDK")
+    root = Path(sdk).resolve()
+    artifacts = json.loads((root / "termin-artifacts.json").read_bytes())["artifacts"]
+    assert artifacts
+    for entry in artifacts:
+        module = root / entry["path"]
+        dynamic = elf_dynamic_entries(module)
+        paths = [
+            directory
+            for key in ("RUNPATH", "RPATH")
+            for search in dynamic.get(key, [])
+            for directory in search.split(":")
+        ]
+        assert all(p == "$ORIGIN" or p.startswith("$ORIGIN/") for p in paths), module
+        resolved = {
+            (module.parent / p.removeprefix("$ORIGIN/")).resolve()
+            for p in paths if p != "$ORIGIN"
+        }
+        assert root / "lib" in resolved, (module, paths)

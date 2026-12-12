@@ -255,6 +255,8 @@ def verify_forbidden_product_content(
 
 def _hostile_python_environment(sdk_prefix: Path) -> dict[str, str]:
     hostile_env = os.environ.copy()
+    # Resolve bundled libraries without help from the checkout or another SDK.
+    hostile_env.pop("LD_LIBRARY_PATH", None)
     hostile_env.update(
         {
             "PYTHONHOME": str(sdk_prefix / "__invalid_python_home__"),
@@ -265,6 +267,23 @@ def _hostile_python_environment(sdk_prefix: Path) -> dict[str, str]:
         }
     )
     return hostile_env
+
+
+def _library_origin_check(library_dirs: set[Path]) -> str:
+    """Append to an SDK Python probe, after the regular product imports."""
+    if sys.platform != "linux" or not library_dirs:
+        return ""
+    directories = sorted(str(path.resolve()) for path in library_dirs)
+    return f"""
+from ctypes.util import dllist
+from pathlib import Path
+sdk_dirs = {{Path(p) for p in {directories!r}}}
+bundled = {{p.name for directory in sdk_dirs for p in directory.glob("*.so*")}}
+foreign = sorted({{str(p) for p in map(Path, dllist())
+                  if p.name in bundled and p.resolve().parent not in sdk_dirs}})
+if foreign:
+    raise RuntimeError(f"Native libraries loaded from outside SDK: {{foreign}}")
+"""
 
 
 def _python_version_and_paths(py_exec: str) -> dict[str, object]:
@@ -360,7 +379,7 @@ def verify_sdk_python_launcher(
         "for module in modules); "
         "assert site.ENABLE_USER_SITE is False; "
         "assert pathlib.Path(sys.prefix).resolve() == python_home"
-    )
+    ) + _library_origin_check({expected_root / "lib"})
     smoke_result = subprocess.run(
         [str(launcher), "-c", smoke],
         check=False,
@@ -581,7 +600,9 @@ def _python_import_graph_probe_script(
             "if sys.platform == 'win32':",
             "    directories = {str(pathlib.Path(path).parent) for path in runtime_paths}",
             "    dll_handles = [os.add_dll_directory(path) for path in directories]",
-            "else:",
+            # Linux must resolve each import through its own loader paths.
+            # Preloading here would mask a broken SDK after relocation.
+            "elif sys.platform != 'linux':",
             "    pending = runtime_paths",
             "    while pending:",
             "        failed = []",
@@ -608,6 +629,7 @@ def _python_import_graph_probe_script(
             "            raise RuntimeError(",
             "                f'GIL enabled after importing {kind} {name!r}; runtime={runtime}'",
             "            )",
+            _library_origin_check({Path(path).parent for path in runtime_paths}),
             "print(json.dumps({'loaded': loaded, 'runtime': runtime}, sort_keys=True))",
         )
     )
@@ -744,7 +766,7 @@ def verify_application_python_payloads(sdk_prefix: Path) -> int:
         "for name in names}; "
         "assert all(path.is_relative_to(root) for path in paths.values()), paths; "
         "print(json.dumps({name: str(path) for name, path in paths.items()}))"
-    )
+    ) + _library_origin_check({sdk_root / "lib"})
     import_result = subprocess.run(
         [str(launcher), "-c", import_script],
         check=False,

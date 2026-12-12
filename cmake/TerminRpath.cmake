@@ -11,8 +11,8 @@
 
 # Standalone Python wheels carry their native dependency closure inside each
 # package.  In that product mode no installed ELF may retain the private CMake
-# install prefix.  The option is declared by the repository root and remains
-# OFF by default so the SDK keeps its existing, prefix-aware lookup policy.
+# install prefix. The SDK may also contain tools with prefix-aware lookup.
+# The root graph finalizes installed Linux extension paths after all packages.
 function(_termin_select_rpath output_variable sdk_rpath wheel_rpath)
     if(TERMIN_RELOCATABLE_PYTHON_WHEELS)
         set(${output_variable} "${wheel_rpath}" PARENT_SCOPE)
@@ -96,4 +96,41 @@ function(termin_set_rpath_test target)
             BUILD_RPATH "${CMAKE_BINARY_DIR}/bin"
         )
     endif()
+endfunction()
+
+# SDK wheels move modules from lib/python/<package> to
+# lib/pythonX.Y[t]/site-packages/<package>.  Only the product graph knows
+# the final import names and which modules belong to the SDK.  Resolve both
+# layouts here, after the package targets have been defined.  Keep the build
+# tree's bin/ siblings reachable for BUILD_WITH_INSTALL_RPATH modules.
+function(termin_finalize_python_rpaths manifest group)
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${manifest}")
+    file(READ "${manifest}" spec)
+    string(JSON count LENGTH "${spec}" "${group}")
+    math(EXPR last "${count} - 1")
+    if(last LESS 0)
+        return()
+    endif()
+    foreach(i RANGE 0 ${last})
+        string(JSON package GET "${spec}" "${group}" ${i})
+        string(JSON size ERROR_VARIABLE error LENGTH "${package}" native_extensions)
+        if(error OR size EQUAL 0)
+            continue()
+        endif()
+        math(EXPR end "${size} - 1")
+        foreach(j RANGE 0 ${end})
+            string(JSON target GET "${package}" native_extensions ${j} target)
+            if(NOT TARGET "${target}")
+                continue()  # Optional feature or different SDK profile.
+            endif()
+            string(JSON name GET "${package}" native_extensions ${j} extension)
+            # Each dot in the import name contributes one package directory.
+            string(REGEX MATCHALL "[.]" dots "${name}")
+            list(LENGTH dots depth)
+            string(REPEAT "/.." ${depth} parents)
+            set_target_properties("${target}" PROPERTIES
+                INSTALL_RPATH "$ORIGIN;$ORIGIN${parents}/../..;$ORIGIN${parents}/.."
+            )
+        endforeach()
+    endforeach()
 endfunction()
