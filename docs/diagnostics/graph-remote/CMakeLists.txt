@@ -1,0 +1,16 @@
+cmake_minimum_required(VERSION 3.20)
+project(framegraph_pair LANGUAGES CXX)
+find_package(termin_bootstrap CONFIG REQUIRED)
+find_package(termin_framegraph_remote_target CONFIG REQUIRED)
+find_package(termin_framegraph_remote_client CONFIG REQUIRED)
+set(sources "${TERMIN_SOURCE}/editor/termin-app/cpp/tests")
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+foreach(role IN ITEMS target client)
+    set(tool termin_framegraph_remote_smoke_${role})
+    add_executable(${tool} "${sources}/remote_framegraph_smoke_${role}.cpp")
+    target_compile_features(${tool} PRIVATE cxx_std_20)
+    target_link_libraries(${tool} PRIVATE
+        termin_framegraph_remote_${role}::termin_framegraph_remote_${role})
+endforeach()
+target_link_libraries(termin_framegraph_remote_smoke_target PRIVATE
+    termin_bootstrap::termin_bootstrap termin_engine::termin_engine tgfx::termin_graphics2)

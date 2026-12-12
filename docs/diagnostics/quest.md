@@ -26,7 +26,9 @@
 с `ready: true`. Если такая строка одна, в CLI можно опустить `--serial`.
 
 Вторая команда предполагает, что на выбранной гарнитуре уже установлена
-соответствующая сборка Termin. Здесь `org.termin.openxr` — идентификатор
+соответствующая сборка Termin. Для включения профайлера в
+[NativeActivity OpenXR](https://github.com/mirmik/termin/blob/master/platform/termin-openxr/platform/app/src/main/cpp/termin_openxr_native_activity.cpp)
+у APK должен быть установлен флаг `FLAG_DEBUGGABLE`. Здесь `org.termin.openxr` — идентификатор
 пакета, а переменная `SERIAL` содержит серийный номер из списка.
 
 ```bash

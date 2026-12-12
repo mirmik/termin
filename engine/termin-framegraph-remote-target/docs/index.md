@@ -1,5 +1,9 @@
 # Remote Framegraph Target Service
 
+[Устройство сеанса](../../../docs/diagnostics/graph-remote.md) ·
+[Выбор прохода](../../../docs/diagnostics/graph.md) ·
+[Чтение пикселей](../../../docs/diagnostics/pixels.md)
+
 `termin-framegraph-remote-target` is the optional target-side transport for the
 versioned `termin-framegraph-remote` protocol. It depends on `termin-engine`,
 but not on the editor or Python.
@@ -55,7 +59,7 @@ negotiated memory budget. Capture, readback, RGBA conversion, transfer time,
 effective preview FPS, bytes and dropped frames are exported by service status
 and terminal status details.
 
-The reciprocal target/client smoke and its one-command runner are documented
-in the remote client module. Its target deliberately uses a real Vulkan
+The [remote client module](../../termin-framegraph-remote-client/docs/index.md)
+describes the paired target and client test. Its target deliberately uses a real Vulkan
 `RenderingManager` execution and frame-local captures, but a clear-only pass so
 the verification does not depend on runtime shader compilation.

@@ -1,5 +1,9 @@
 # Remote Framegraph Client
 
+[Устройство сеанса](../../../docs/diagnostics/graph-remote.md) ·
+[Выбор прохода](../../../docs/diagnostics/graph.md) ·
+[Чтение пикселей](../../../docs/diagnostics/pixels.md)
+
 `termin-framegraph-remote-client` owns the desktop-side loopback TCP transport
 for the versioned framegraph protocol. It has no editor, Python, engine or GPU
 dependency. One network thread performs connect/reconnect, handshake, framing
@@ -18,27 +22,28 @@ engine/GPU independence.
 
 ## Reciprocal smoke
 
-Test builds provide a standalone Vulkan target and client. The target renders
-a shader-independent 256x256 framegraph through the installed SDK libraries;
-the client verifies authentication, topology, stale revision handling, exact
-snapshot bytes, bounded live preview, ordered burst, cancellation, a slow
-receiver with visible drops, disconnect and reconnect:
+The [test setup](../../../docs/diagnostics/graph-remote.md#условия-проверки)
+uses a [standalone CMake project](../../../docs/diagnostics/graph-remote/CMakeLists.txt)
+to build a matched client and Vulkan target against the installed SDK.
+From the repository root with a single-config generator, run
 
 ```bash
-scripts/smoke-framegraph-remote
+cmake -S docs/diagnostics/graph-remote -B build/framegraph-pair \
+    -DCMAKE_PREFIX_PATH="$PWD/sdk" -DTERMIN_SOURCE="$PWD"
+cmake --build build/framegraph-pair
 ```
 
-By default the runner asks the OS for a free loopback port; an explicit port
-may be passed as its first argument when a forwarding setup requires one.
-
-For a manual two-process or forwarded run, start the target first:
+Start the target first. Wait for `READY` and run the client in another
+terminal. Use the same disposable test token in both terminals.
 
 ```bash
-build/Release-tests/bin/termin_framegraph_remote_smoke_target 46125 smoke-token
-build/Release-tests/bin/termin_framegraph_remote_smoke_client 46125 smoke-token
+build/framegraph-pair/bin/termin_framegraph_remote_smoke_target 46125 "${TEST_TOKEN:?}"
+build/framegraph-pair/bin/termin_framegraph_remote_smoke_client 46125 "${TEST_TOKEN:?}"
 ```
 
-The client prints topology/drop/session evidence. The target prints aggregate
-capture, readback, conversion, transfer, bandwidth-facing byte and effective
-preview-FPS counters. Either process exits non-zero on timeout, an unbounded
-slow-receiver path, incomplete capture, or protocol failure.
+The target executes a clear-only 256 × 256 graph. The client checks
+authentication, topology, stale revisions, snapshot transfer, live preview,
+ordered bursts, cancellation, visible drops and reconnection. During one
+phase it deliberately slows down reception. The target prints capture,
+readback, conversion and transfer counters. Both programs return a
+non-zero exit status on failure.

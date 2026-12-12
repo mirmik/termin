@@ -1,5 +1,9 @@
 # termin-framegraph-remote
 
+[Устройство сеанса](../../../docs/diagnostics/graph-remote.md) ·
+[Выбор прохода](../../../docs/diagnostics/graph.md) ·
+[Чтение пикселей](../../../docs/diagnostics/pixels.md)
+
 `termin-framegraph-remote` defines the native, versioned data contract for a
 remote Framegraph Debugger. The codec is independent of sockets, the editor,
 Python, `RenderingManager`, GPU handles and graphics backends. Target and

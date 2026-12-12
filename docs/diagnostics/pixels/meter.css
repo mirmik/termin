@@ -1,0 +1,73 @@
+.md-typeset .term-meter {
+  background: #102130;
+  color: #e6eff9;
+  border-radius: .6em;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  margin: 1.2em 0;
+}
+.term-meter [hidden] { display: none !important; }
+.term-meter .meter-tabs, .term-meter .meter-picks, .term-meter .meter-tools {
+  display: flex;
+  gap: .45em;
+  justify-content: center;
+  align-items: center;
+  flex-wrap: wrap;
+  padding: .8em;
+}
+.term-meter button {
+  color: #e3f2ff;
+  background: #24394b;
+  border: 1px solid #406078;
+  padding: .38em .74em;
+  border-radius: .5em;
+  font-size: .88em;
+  line-height: 1.25;
+  cursor: pointer;
+}
+.term-meter button:hover { border-color: #b4e6f4; }
+.term-meter button[aria-pressed="true"] { color: #102130; background: #9de7dc; border-color: #9de7dc; }
+.term-meter .meter-frame { position: relative; cursor: crosshair; user-select: none; }
+.md-typeset .term-meter .meter-frame p { margin: 0; }
+.md-typeset .term-meter .meter-frame img { display: block; width: 100%; margin: 0; }
+.term-meter .meter-mark {
+  width: 14px;
+  height: 14px;
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #0e2234, inset 0 0 0 1px #0e2234;
+  transform: translate(-50%, -50%);
+}
+.term-meter :focus-visible { outline: 2px solid #ffc06d; outline-offset: -2px; }
+.term-meter .meter-readout {
+  margin: 0 1em;
+  padding: .65em .9em;
+  display: grid;
+  grid-template-columns: 1.3fr repeat(3, 1fr);
+  row-gap: .12em;
+  align-items: baseline;
+  text-align: right;
+  font-size: .94em;
+  background: #192f42;
+  border-radius: .55em;
+}
+.term-meter .meter-readout > :nth-child(4n+1) { text-align: left; }
+.term-meter .meter-readout > b { color: #b9d1e5; }
+.term-meter .meter-readout > b:nth-child(2) { color: #ff9a83; }
+.term-meter .meter-readout > b:nth-child(3) { color: #a4ead1; }
+.term-meter .meter-readout > b:nth-child(4) { color: #90cdff; }
+.term-meter .meter-high { color: #ffc465; }
+.term-meter .meter-tools { font-size: .83em; justify-content: space-between; padding: .8em 1.2em; }
+.md-typeset .term-meter .meter-tools a { color: #a9ddd9; text-decoration: underline; }
+.term-meter .meter-error { display: block; padding: 1em; }
+@media (max-width: 35em) {
+  .term-meter .meter-readout { margin: 0 .45em; font-size: .84em; }
+  .term-meter .meter-tabs, .term-meter .meter-picks { gap: .3em; padding: .6em .4em; }
+  .term-meter button { font-size: .8em; padding: .43em .5em; }
+}
+@media print {
+  .term-meter .meter-tools, .term-meter .meter-tabs, .term-meter .meter-picks, .term-meter .meter-mark { display: none; }
+  .term-meter .meter-readout, .term-meter .meter-readout > * { color: black !important; }
+}
