@@ -3,8 +3,9 @@
 import unittest
 
 from framegraph_test_helpers import DummyFramePass as DummyPass
-from framegraph_test_helpers import build_alias_groups
+from framegraph_test_helpers import build_alias_groups, build_pipeline
 from framegraph_test_helpers import build_schedule
+from termin.render_framework import PipelineFrameGraphView
 from termin.render_framework.python_pass import PythonFramePass
 
 
@@ -125,6 +126,20 @@ class FrameGraphTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             build_schedule([a, b])
+
+    def test_failed_enter_does_not_cache_a_broken_graph(self):
+        conflict = DummyPass("Second", writes={"color"})
+        pipeline = build_pipeline([DummyPass("First", writes={"color"}), conflict])
+        graph = PipelineFrameGraphView(pipeline)
+        try:
+            with self.assertRaisesRegex(RuntimeError, "multiple passes"):
+                with graph:
+                    self.fail("a graph with conflicting writers must not be usable")
+            conflict.enabled = False
+            self.assertEqual([item.pass_name for item in graph.schedule()], ["First"])
+        finally:
+            graph.close()
+            pipeline.destroy()
 
     def test_cycle_detection(self):
         # A пишет r1, читает r2

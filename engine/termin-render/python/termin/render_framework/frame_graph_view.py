@@ -41,6 +41,8 @@ class PipelineFrameGraphView:
         error = tc_frame_graph_get_error(self._fg_ptr)
         if error != TcFrameGraphError.OK:
             message = tc_frame_graph_get_error_message(self._fg_ptr)
+            # __exit__ is not called when build() fails inside __enter__.
+            self.close()
             log.error(f"[PipelineFrameGraphView] frame graph build failed: {message}")
             raise RuntimeError(message)
 
