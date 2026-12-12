@@ -191,15 +191,25 @@ def _inspect(args: argparse.Namespace) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(
         prog="termin inspect",
-        description="Print JSON. With no selector, list scenes, asset counts and named layers, flags and phases. "
-                    "Catalog queries load project modules. Reading a scene or prefab does not.",
+        description="Print one JSON report. With no selector, list scenes, asset counts,\n"
+                    "named layers, flags and render phases. Catalog queries load project\n"
+                    "modules. Reading a scene or prefab requires only the file.",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""Examples
   termin inspect --assets mesh --search cube
   termin inspect --components --search light
   termin inspect --component LightComponent --search shadow
   termin inspect Scenes/Main.scene --search CameraComponent --details --limit 2
-  termin inspect Prefabs/Span.prefab""",
+  termin inspect Prefabs/Span.prefab
+
+Graph search matches entity paths, entity UUIDs and component type names.
+--details includes the saved data without extending the search to its values.
+With --component, the limit and matched count apply to each type separately.
+
+Exit status
+  0  Query succeeded. Check diagnostic_count for catalog issues.
+  1  Query failed. See the JSON error field.
+  2  Invalid arguments. Usage is written to stderr without a JSON report.""",
     )
     parser.add_argument("--project", type=Path, help=".terminproj file or directory (default: discover)")
     mode = parser.add_mutually_exclusive_group()

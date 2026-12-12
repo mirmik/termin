@@ -45,10 +45,10 @@ namespace {
                   << "  run <profile>          Run packaged build output for a profile.\n"
                   << "  play [scene]           Run project scene without building.\n"
                   << "  inspect [file]         Explore project assets, component fields and scene or prefab graphs as JSON.\n"
-                  << "  validate <scene>       Check source scene components and resources.\n"
+                  << "  validate <scene>       Check component types and mesh/material UUIDs. Print JSON.\n"
                   << "  preview <scene>        View a source scene in a window or export a PNG.\n"
-                  << "  show <model.glb>       Show a GLB model in an orbit-camera window.\n"
-                  << "  modules [args...]      Warm up project modules and dependencies.\n"
+                  << "  show <model.glb>       Show a .glb or .gltf model in an orbit-camera window.\n"
+                  << "  modules [args...]      Warm up, build or clean project modules.\n"
                   << "  profiles [args...]     Run termin_builder profiles [args...].\n"
                   << "  profile <name>         Run termin_builder profile <name>.\n"
                   << "  python [args...]       Run the isolated bundled SDK Python.\n"
@@ -57,8 +57,8 @@ namespace {
                   << "  builder [args...]      Run termin_builder directly.\n"
                   << "\n"
                   << "External commands:\n"
-                  << "  Unknown commands are resolved as termin_<command> or termin-<command>\n"
-                  << "  next to this executable, then in PATH.\n";
+                  << "  Try termin_<command> first, then termin-<command>.\n"
+                  << "  For each name, look next to this executable before searching PATH.\n";
     }
 
     void print_usage_error() {

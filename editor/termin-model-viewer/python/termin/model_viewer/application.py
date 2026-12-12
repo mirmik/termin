@@ -46,7 +46,9 @@ def _camera_light_direction(camera) -> tuple[float, float, float]:
 def _argument_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="termin show",
-        description="Show a GLB model in a native window with an orbit camera.",
+        description="Show a static .glb or .gltf model in a native window with an orbit camera.",
+        epilog="Drag with the left button to orbit, the middle or right button to pan. "
+               "Scroll to zoom. Light from view aligns the light with the current camera.",
     )
     parser.add_argument("model", type=Path, help="Path to a .glb or .gltf model")
     parser.add_argument("--width", "-W", type=int, default=1100, help="Window width")

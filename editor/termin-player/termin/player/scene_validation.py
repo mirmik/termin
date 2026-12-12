@@ -127,7 +127,20 @@ def _fatal_diagnostic(code: str, scene: Path, error: Exception) -> dict[str, str
 
 
 def _main() -> int:
-    parser = argparse.ArgumentParser(prog="termin validate", description="Validate a source scene.")
+    parser = argparse.ArgumentParser(
+        prog="termin validate",
+        description="Check entity UUIDs, registered component types and mesh/material\n"
+                    "references in a saved scene. This loads project modules. It does\n"
+                    "not render a frame or check camera links and all field values.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""Output
+  One JSON object on stdout with ok, file and diagnostics. Logs go to stderr.
+
+Exit status
+  0  No findings.
+  1  Invalid scene or unresolved references. See diagnostics.
+  2  Project error (JSON), or invalid arguments (usage on stderr only).""",
+    )
     parser.add_argument("scene", type=Path, help="Project-relative or absolute .scene path")
     parser.add_argument("--project", type=Path, help=".terminproj file or project directory (default: discover)")
     args = parser.parse_args()
