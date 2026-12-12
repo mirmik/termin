@@ -119,3 +119,32 @@ def test_work_plane_and_pixel_perfect_camera_survive_serialization():
         gc.collect()
         termin.bootstrap.shutdown_player()
     """)], check=True)
+
+
+def test_editor_bindings_can_load_before_the_player_publishes_camera_types():
+    result = subprocess.run(
+        [sys.executable, "-I", "-c", textwrap.dedent("""
+            from termin.editor._editor_native import EditorCameraComponent
+            from termin.bootstrap import bootstrap_player, shutdown_player
+            from termin.scene import TcScene
+
+            bootstrap_player()
+            try:
+                EditorCameraComponent.register_type()
+                scene = TcScene.create("late-editor-registration")
+                entity = scene.create_entity("camera")
+                entity.add_component_by_name("EditorCameraComponent")
+                assert isinstance(
+                    entity.get_component_by_type("EditorCameraComponent"),
+                    EditorCameraComponent,
+                )
+                scene.destroy()
+            finally:
+                shutdown_player()
+        """)],
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode == 0, result.stderr
+    assert "missing parent" not in result.stderr
+    assert "failed to commit EditorCameraComponent" not in result.stderr

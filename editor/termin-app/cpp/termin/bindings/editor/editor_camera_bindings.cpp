@@ -3,6 +3,7 @@
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <termin/bindings/entity_helpers.hpp>
+#include <termin/entity/component_registry.hpp>
 #include "termin/editor/editor_camera_component.hpp"
 
 namespace nb = nanobind;
@@ -10,7 +11,11 @@ namespace nb = nanobind;
 namespace termin {
     void bind_editor_camera(nb::module_& m) {
         nb::module_::import_("termin.render_components._components_render_native");
-        EditorCameraComponent::register_type();
+        // Importing the bindings is also valid before runtime bootstrap.
+        // The editor publishes its types with the built-in resources then.
+        if (ComponentRegistry::instance().has("CameraComponent")) {
+            EditorCameraComponent::register_type();
+        }
         nb::class_<EditorCameraComponent, CameraComponent>(m, "EditorCameraComponent")
             .def("__init__", [](nb::handle self) { cxx_component_init<EditorCameraComponent>(self); })
             .def_static("register_type", &EditorCameraComponent::register_type)
