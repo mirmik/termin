@@ -228,7 +228,9 @@ namespace {
         config.parse_argv = true;
         const termin::python_host::InitResult initialized = termin::python_host::initialize(config);
         if (!initialized.ok) {
-            std::cerr << initialized.error << std::endl;
+            if (!initialized.exit_requested) {
+                std::cerr << initialized.error << std::endl;
+            }
             return initialized.exit_code;
         }
 

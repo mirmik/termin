@@ -35,6 +35,10 @@ namespace termin::python_host {
             InitResult result;
             result.exit_requested = PyStatus_IsExit(status);
             result.exit_code = result.exit_requested ? status.exitcode : 1;
+            if (result.exit_requested) {
+                // CPython has handled an option such as --version or a usage error.
+                return result;
+            }
             result.error = config.host_name + ": " + std::string(operation) + " failed";
             if (status.err_msg != nullptr) {
                 result.error += ": ";

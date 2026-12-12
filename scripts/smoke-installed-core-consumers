@@ -114,6 +114,15 @@ def main() -> int:
         python = relocated_sdk / "bin" / launcher_name
         env = _clean_environment(relocated_sdk)
 
+        version = subprocess.run(
+            [str(python), "--version"], env=env, capture_output=True, text=True
+        )
+        if version.returncode or not version.stdout.startswith("Python ") or version.stderr:
+            raise RuntimeError(
+                f"unexpected termin_python --version result ({version.returncode}): "
+                f"stdout={version.stdout!r}, stderr={version.stderr!r}"
+            )
+
         missing_package = relocated_sdk / "lib" / "cmake" / "termin_dispatch"
         hidden_package = work_root / "termin_dispatch-package"
         missing_package.rename(hidden_package)
