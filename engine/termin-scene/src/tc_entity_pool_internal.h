@@ -2,7 +2,7 @@
 
 #include "core/tc_archetype.h"
 #include "core/tc_entity_pool.h"
-#include "tc_hash_map.h"
+#include "tc_hash_map_internal.h"
 
 #include <tcbase/tc_types.h>
 
@@ -96,8 +96,8 @@ struct tc_entity_pool {
     uint64_t next_runtime_id;
     uint32_t next_pick_id;
 
-    // Zero-filled, free-compatible storage for all indexed columns.
-    void* (*slot_calloc)(size_t count, size_t size);
+    // Allocate slot storage, entity metadata and index entries from the same source.
+    tc_calloc_fn allocate;
     void* slot_storage;
 #define DECLARE_COLUMN(type, name) type* name;
     TC_ENTITY_SLOT_COLUMNS(DECLARE_COLUMN)

@@ -1,13 +1,6 @@
-#include "tc_hash_map.h"
+#include "tc_hash_map_internal.h"
 #include <stdlib.h>
-#include <string.h>
-
-// Cross-platform strdup
-#ifdef _WIN32
-#define tc_strdup _strdup
-#else
-#define tc_strdup strdup
-#endif
+#include <tcbase/tc_log.h>
 
 // ============================================================================
 // Hash functions
@@ -55,8 +48,11 @@ struct tc_str_map {
 
 static size_t next_power_of_2(size_t n) {
     size_t p = 1;
-    while (p < n)
+    while (p < n) {
+        if (p > SIZE_MAX / 2)
+            return 0;
         p <<= 1;
+    }
     return p;
 }
 
@@ -66,6 +62,10 @@ tc_str_map* tc_str_map_new(size_t initial_capacity) {
         return NULL;
 
     size_t cap = next_power_of_2(initial_capacity < 8 ? 8 : initial_capacity);
+    if (!cap || cap > SIZE_MAX / sizeof(*map->entries)) {
+        free(map);
+        return NULL;
+    }
     map->entries = (str_entry*)calloc(cap, sizeof(str_entry));
     if (!map->entries) {
         free(map);
@@ -91,65 +91,86 @@ void tc_str_map_free(tc_str_map* map) {
     free(map);
 }
 
-static void str_map_resize(tc_str_map* map, size_t new_capacity) {
-    str_entry* old_entries = map->entries;
-    size_t old_capacity = map->capacity;
+// A table with many deleted keys can be compacted without growing it.
+// Every entry is larger than seven bytes, so capacity * 7 fits in size_t.
+static size_t insertion_capacity(size_t capacity, size_t count) {
+    return count < capacity / 2 ? capacity : capacity * 2;
+}
 
-    map->entries = (str_entry*)calloc(new_capacity, sizeof(str_entry));
-    if (!map->entries) {
-        map->entries = old_entries;
-        return;
+static bool str_map_resize(tc_str_map* map, tc_calloc_fn allocate) {
+    size_t capacity = insertion_capacity(map->capacity, map->count);
+    str_entry* entries = allocate(capacity, sizeof(*entries));
+    if (!entries)
+        return false;
+
+    // Transfer the owned keys directly. Rehashing performs no further allocations.
+    size_t mask = capacity - 1;
+    for (size_t i = 0; i < map->capacity; ++i) {
+        str_entry entry = map->entries[i];
+        if (entry.state != STR_MAP_OCCUPIED)
+            continue;
+        size_t pos = hash_string(entry.key) & mask;
+        while (entries[pos].state == STR_MAP_OCCUPIED)
+            pos = (pos + 1) & mask;
+        entries[pos] = entry;
     }
-    map->capacity = new_capacity;
-    map->count = 0;
+    free(map->entries);
+    map->entries = entries;
+    map->capacity = capacity;
     map->deleted = 0;
+    return true;
+}
 
-    for (size_t i = 0; i < old_capacity; i++) {
-        if (old_entries[i].state == STR_MAP_OCCUPIED) {
-            tc_str_map_set(map, old_entries[i].key, old_entries[i].value);
-            free(old_entries[i].key);
+static str_entry* str_map_slot(tc_str_map* map, const char* key) {
+    size_t mask = map->capacity - 1;
+    size_t pos = hash_string(key) & mask;
+    str_entry* deleted = NULL;
+    for (size_t i = 0; i < map->capacity; ++i) {
+        str_entry* entry = &map->entries[(pos + i) & mask];
+        if (entry->state == STR_MAP_EMPTY)
+            return deleted ? deleted : entry;
+        if (entry->state == STR_MAP_DELETED) {
+            if (!deleted)
+                deleted = entry;
+        } else if (strcmp(entry->key, key) == 0) {
+            return entry;
         }
     }
-    free(old_entries);
+    return deleted;
+}
+
+static bool str_map_store(tc_str_map* map, const char* key, uint64_t value, bool replace, tc_calloc_fn allocate) {
+    str_entry* entry = str_map_slot(map, key);
+    if (entry && entry->state == STR_MAP_OCCUPIED) {
+        if (replace)
+            entry->value = value;
+        return replace;
+    }
+
+    if (map->count + map->deleted > map->capacity * 7 / 10) {
+        if (!str_map_resize(map, allocate))
+            return false;
+        entry = str_map_slot(map, key);
+    }
+    if (!entry)
+        return false;
+    char* copy = tc_copy_string(key, allocate);
+    if (!copy)
+        return false;
+    if (entry->state == STR_MAP_DELETED)
+        --map->deleted;
+    *entry = (str_entry){copy, value, STR_MAP_OCCUPIED};
+    ++map->count;
+    return true;
+}
+
+bool tc_str_map_insert_new(tc_str_map* map, const char* key, uint64_t value, tc_calloc_fn allocate) {
+    return str_map_store(map, key, value, false, allocate);
 }
 
 void tc_str_map_set(tc_str_map* map, const char* key, uint64_t value) {
-    if (!map || !key)
-        return;
-
-    // Resize if load factor > 0.7
-    if ((map->count + map->deleted) * 10 > map->capacity * 7) {
-        str_map_resize(map, map->capacity * 2);
-    }
-
-    uint64_t hash = hash_string(key);
-    size_t mask = map->capacity - 1;
-    size_t idx = hash & mask;
-    size_t first_deleted = SIZE_MAX;
-
-    for (size_t i = 0; i < map->capacity; i++) {
-        size_t probe = (idx + i) & mask;
-        str_entry* e = &map->entries[probe];
-
-        if (e->state == STR_MAP_EMPTY) {
-            if (first_deleted != SIZE_MAX) {
-                probe = first_deleted;
-                e = &map->entries[probe];
-                map->deleted--;
-            }
-            e->key = tc_strdup(key);
-            e->value = value;
-            e->state = STR_MAP_OCCUPIED;
-            map->count++;
-            return;
-        } else if (e->state == STR_MAP_DELETED) {
-            if (first_deleted == SIZE_MAX)
-                first_deleted = probe;
-        } else if (strcmp(e->key, key) == 0) {
-            e->value = value;
-            return;
-        }
-    }
+    if (map && key && !str_map_store(map, key, value, true, calloc))
+        tc_log_error("[tc_str_map] failed to insert key");
 }
 
 bool tc_str_map_get(const tc_str_map* map, const char* key, uint64_t* out_value) {
@@ -244,6 +265,10 @@ tc_u32_map* tc_u32_map_new(size_t initial_capacity) {
         return NULL;
 
     size_t cap = next_power_of_2(initial_capacity < 8 ? 8 : initial_capacity);
+    if (!cap || cap > SIZE_MAX / sizeof(*map->entries)) {
+        free(map);
+        return NULL;
+    }
     map->entries = (u32_entry*)malloc(cap * sizeof(u32_entry));
     if (!map->entries) {
         free(map);
@@ -267,72 +292,79 @@ void tc_u32_map_free(tc_u32_map* map) {
     free(map);
 }
 
-static void u32_map_resize(tc_u32_map* map, size_t new_capacity) {
-    u32_entry* old_entries = map->entries;
-    size_t old_capacity = map->capacity;
+static bool u32_map_resize(tc_u32_map* map, tc_calloc_fn allocate) {
+    size_t capacity = insertion_capacity(map->capacity, map->count);
+    u32_entry* entries = allocate(capacity, sizeof(*entries));
+    if (!entries)
+        return false;
+    for (size_t i = 0; i < capacity; ++i)
+        entries[i].key = U32_MAP_EMPTY;
 
-    map->entries = (u32_entry*)calloc(new_capacity, sizeof(u32_entry));
-    if (!map->entries) {
-        map->entries = old_entries;
-        return;
+    size_t mask = capacity - 1;
+    for (size_t i = 0; i < map->capacity; ++i) {
+        u32_entry entry = map->entries[i];
+        if (entry.key == U32_MAP_EMPTY || entry.key == U32_MAP_DELETED)
+            continue;
+        size_t pos = hash_u32(entry.key) & mask;
+        while (entries[pos].key != U32_MAP_EMPTY)
+            pos = (pos + 1) & mask;
+        entries[pos] = entry;
     }
-
-    for (size_t i = 0; i < new_capacity; i++) {
-        map->entries[i].key = U32_MAP_EMPTY;
-    }
-
-    map->capacity = new_capacity;
-    map->count = 0;
+    free(map->entries);
+    map->entries = entries;
+    map->capacity = capacity;
     map->deleted = 0;
+    return true;
+}
 
-    for (size_t i = 0; i < old_capacity; i++) {
-        if (old_entries[i].key != U32_MAP_EMPTY && old_entries[i].key != U32_MAP_DELETED) {
-            tc_u32_map_set(map, old_entries[i].key, old_entries[i].value);
-        }
+static u32_entry* u32_map_slot(tc_u32_map* map, uint32_t key) {
+    size_t mask = map->capacity - 1;
+    size_t pos = hash_u32(key) & mask;
+    u32_entry* deleted = NULL;
+    for (size_t i = 0; i < map->capacity; ++i) {
+        u32_entry* entry = &map->entries[(pos + i) & mask];
+        if (entry->key == U32_MAP_EMPTY)
+            return deleted ? deleted : entry;
+        if (entry->key == key)
+            return entry;
+        if (!deleted && entry->key == U32_MAP_DELETED)
+            deleted = entry;
     }
-    free(old_entries);
+    return deleted;
+}
+
+static bool u32_map_store(tc_u32_map* map, uint32_t key, uint64_t value, bool replace, tc_calloc_fn allocate) {
+    if (key == U32_MAP_EMPTY || key == U32_MAP_DELETED)
+        return false;
+    u32_entry* entry = u32_map_slot(map, key);
+    if (entry && entry->key == key) {
+        if (replace)
+            entry->value = value;
+        return replace;
+    }
+    if (map->count + map->deleted > map->capacity * 7 / 10) {
+        if (!u32_map_resize(map, allocate))
+            return false;
+        entry = u32_map_slot(map, key);
+    }
+    if (!entry)
+        return false;
+    if (entry->key == U32_MAP_DELETED)
+        --map->deleted;
+    *entry = (u32_entry){key, value};
+    ++map->count;
+    return true;
+}
+
+bool tc_u32_map_insert_new(tc_u32_map* map, uint32_t key, uint64_t value, tc_calloc_fn allocate) {
+    return u32_map_store(map, key, value, false, allocate);
 }
 
 void tc_u32_map_set(tc_u32_map* map, uint32_t key, uint64_t value) {
-    if (!map)
+    if (!map || key == U32_MAP_EMPTY || key == U32_MAP_DELETED)
         return;
-
-    // Reserved values cannot be used as keys
-    if (key == U32_MAP_EMPTY || key == U32_MAP_DELETED)
-        return;
-
-    // Resize if load factor > 0.7
-    if ((map->count + map->deleted) * 10 > map->capacity * 7) {
-        u32_map_resize(map, map->capacity * 2);
-    }
-
-    uint64_t hash = hash_u32(key);
-    size_t mask = map->capacity - 1;
-    size_t idx = hash & mask;
-    size_t first_deleted = SIZE_MAX;
-
-    for (size_t i = 0; i < map->capacity; i++) {
-        size_t probe = (idx + i) & mask;
-        u32_entry* e = &map->entries[probe];
-
-        if (e->key == U32_MAP_EMPTY) {
-            if (first_deleted != SIZE_MAX) {
-                probe = first_deleted;
-                e = &map->entries[probe];
-                map->deleted--;
-            }
-            e->key = key;
-            e->value = value;
-            map->count++;
-            return;
-        } else if (e->key == U32_MAP_DELETED) {
-            if (first_deleted == SIZE_MAX)
-                first_deleted = probe;
-        } else if (e->key == key) {
-            e->value = value;
-            return;
-        }
-    }
+    if (!u32_map_store(map, key, value, true, calloc))
+        tc_log_error("[tc_u32_map] failed to insert key %u", key);
 }
 
 bool tc_u32_map_get(const tc_u32_map* map, uint32_t key, uint64_t* out_value) {
@@ -435,6 +467,10 @@ tc_u64_map* tc_u64_map_new(size_t initial_capacity) {
         return NULL;
 
     size_t cap = next_power_of_2(initial_capacity < 8 ? 8 : initial_capacity);
+    if (!cap || cap > SIZE_MAX / sizeof(*map->entries)) {
+        free(map);
+        return NULL;
+    }
     map->entries = (u64_entry*)malloc(cap * sizeof(u64_entry));
     if (!map->entries) {
         free(map);

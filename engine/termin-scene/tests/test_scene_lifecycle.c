@@ -206,11 +206,13 @@ GUARD_C_TEST(test_entity_pool_registry_failed_creation_preserves_free_slot) {
     return 0;
 }
 
-// Limit only this pool's slot block. All other allocations use the normal allocator.
+// The first request on a full pool is the slot block. Leave the metadata budget unlimited here.
 static size_t slot_budget;
 static size_t slot_request;
 
 static void* limited_slot_calloc(size_t count, size_t size) {
+    if (slot_request)
+        return calloc(count, size);
     if (size && count > SIZE_MAX / size)
         return NULL;
     slot_request = count * size;
@@ -251,7 +253,7 @@ GUARD_C_TEST(test_failed_slot_growth_preserves_entities_and_allows_retry) {
     *value = 73;
 
     void* original = pool->slot_storage;
-    pool->slot_calloc = limited_slot_calloc;
+    pool->allocate = limited_slot_calloc;
     slot_request = 0;
     slot_budget = 0;
     for (int attempt = 0; attempt < 3; ++attempt) {
@@ -259,6 +261,7 @@ GUARD_C_TEST(test_failed_slot_growth_preserves_entities_and_allows_retry) {
             slot_budget = slot_request - 1;
         if (attempt == 2)
             slot_budget = slot_request;
+        slot_request = 0;
         tc_entity_id added = tc_entity_pool_alloc_with_uuid(pool, "new", "retry");
         GUARD_C_REQUIRE(slot_request > 0);
         if (attempt < 2) {
@@ -317,7 +320,7 @@ GUARD_C_TEST(test_migration_can_retry_when_destination_slot_growth_is_refused) {
     tc_entity_id original = tc_entity_pool_alloc_with_uuid(source, "source", "migrating");
     tc_entity_id resident = tc_entity_pool_alloc(destination, "resident");
     GUARD_C_REQUIRE(tc_entity_id_valid(original) && tc_entity_id_valid(resident));
-    destination->slot_calloc = limited_slot_calloc;
+    destination->allocate = limited_slot_calloc;
     slot_budget = 0;
     slot_request = 0;
     GUARD_C_CHECK_FALSE(tc_entity_id_valid(tc_entity_pool_migrate(source, original, destination)));
@@ -328,6 +331,7 @@ GUARD_C_TEST(test_migration_can_retry_when_destination_slot_growth_is_refused) {
     GUARD_C_CHECK_EQ_UINT(1, tc_entity_pool_count(destination));
 
     slot_budget = slot_request;
+    slot_request = 0;
     tc_entity_id migrated = tc_entity_pool_migrate(source, original, destination);
     GUARD_C_REQUIRE(tc_entity_pool_alive(destination, migrated));
     GUARD_C_CHECK_FALSE(tc_entity_pool_alive(source, original));
@@ -335,6 +339,146 @@ GUARD_C_TEST(test_migration_can_retry_when_destination_slot_growth_is_refused) {
     GUARD_C_CHECK(tc_entity_pool_alive(destination, resident));
     tc_entity_pool_destroy(source);
     tc_entity_pool_destroy(destination);
+    return 0;
+}
+
+static size_t allocations_left;
+
+static void* budget_calloc(size_t count, size_t size) {
+    if (!allocations_left)
+        return NULL;
+    --allocations_left;
+    return calloc(count, size);
+}
+
+typedef struct {
+    unsigned created;
+    bool complete;
+} creation_probe;
+
+static void observe_creation(const tc_event* event, void* data) {
+    const tc_scene_structure_changed_event* change = event->payload;
+    if (change->kind != TC_SCENE_STRUCTURE_ENTITY_CREATED)
+        return;
+    creation_probe* probe = data;
+    ++probe->created;
+    tc_entity_pool* pool = event->source;
+    tc_entity_id id = change->entity;
+    size_t roots = tc_entity_pool_root_count(pool);
+    probe->complete = tc_entity_pool_alive(pool, id) && roots > 0 &&
+                      tc_entity_id_eq(id, tc_entity_pool_root_at(pool, roots - 1)) &&
+                      tc_entity_id_eq(id, tc_entity_pool_find_by_uuid(pool, tc_entity_pool_uuid(pool, id))) &&
+                      tc_entity_id_eq(id, tc_entity_pool_find_by_pick_id(pool, tc_entity_pool_pick_id(pool, id)));
+}
+
+static int check_creation_budget(size_t existing, size_t budget, bool explicit_uuid) {
+    tc_scene_handle scene = tc_scene_new_named("allocation budget");
+    tc_entity_pool* pool = tc_scene_entity_pool(scene);
+    GUARD_C_REQUIRE(pool != NULL);
+    for (size_t i = 0; i < existing; ++i) {
+        char key[32];
+        snprintf(key, sizeof(key), "original-%zu", i);
+        GUARD_C_REQUIRE(tc_entity_id_valid(tc_entity_pool_alloc_with_uuid(pool, key, key)));
+    }
+    creation_probe probe = {0};
+    tc_event_subscription subscription =
+        tc_event_bus_subscribe(tc_scene_event_bus(scene), TC_EVENT_SCENE_STRUCTURE_CHANGED, observe_creation, &probe);
+    GUARD_C_REQUIRE(tc_event_subscription_valid(subscription));
+    tc_calloc_fn normal = pool->allocate;
+    pool->allocate = budget_calloc;
+    allocations_left = budget;
+    tc_entity_id rejected =
+        explicit_uuid ? tc_entity_pool_alloc_with_uuid(pool, "new", "retry") : tc_entity_pool_alloc(pool, "new");
+    pool->allocate = normal;
+    GUARD_C_REQUIRE_FALSE(tc_entity_id_valid(rejected));
+    GUARD_C_CHECK_EQ_UINT(0, allocations_left);
+    GUARD_C_CHECK_EQ_UINT(0, probe.created);
+    GUARD_C_CHECK_EQ_UINT(existing, tc_entity_pool_count(pool));
+    GUARD_C_CHECK_EQ_UINT(existing, tc_entity_pool_root_count(pool));
+    GUARD_C_CHECK_EQ_UINT(existing, tc_str_map_count(pool->by_uuid));
+    GUARD_C_CHECK_EQ_UINT(existing, tc_u32_map_count(pool->by_pick_id));
+    GUARD_C_CHECK_FALSE(tc_str_map_get(pool->by_uuid, "retry", NULL));
+    GUARD_C_CHECK_FALSE(tc_u32_map_get(pool->by_pick_id, (uint32_t)existing + 1, NULL));
+    GUARD_C_CHECK_FALSE(tc_entity_id_valid(tc_entity_pool_id_at(pool, (uint32_t)existing)));
+    for (size_t i = 0; i < existing; ++i) {
+        char key[32];
+        snprintf(key, sizeof(key), "original-%zu", i);
+        tc_entity_id id = tc_entity_pool_root_at(pool, i);
+        GUARD_C_REQUIRE(id.index == i && id.generation == 0);
+        GUARD_C_CHECK(tc_entity_id_eq(id, tc_entity_pool_find_by_uuid(pool, key)));
+        GUARD_C_CHECK(tc_entity_id_eq(id, tc_entity_pool_find_by_pick_id(pool, (uint32_t)i + 1)));
+    }
+
+    tc_entity_id added =
+        explicit_uuid ? tc_entity_pool_alloc_with_uuid(pool, "new", "retry") : tc_entity_pool_alloc(pool, "new");
+    GUARD_C_REQUIRE(tc_entity_pool_alive(pool, added));
+    GUARD_C_CHECK_EQ_UINT(existing, added.index);
+    GUARD_C_CHECK_EQ_UINT(0, added.generation);
+    GUARD_C_CHECK_EQ_UINT(existing + 1, tc_entity_pool_pick_id(pool, added));
+    GUARD_C_CHECK_EQ_UINT(existing + 1, tc_entity_pool_runtime_id(pool, added));
+    GUARD_C_CHECK_EQ_UINT(1, probe.created);
+    GUARD_C_CHECK(probe.complete);
+    GUARD_C_CHECK_STREQ("new", tc_entity_pool_name(pool, added));
+    if (explicit_uuid)
+        GUARD_C_CHECK_STREQ("retry", tc_entity_pool_uuid(pool, added));
+    tc_event_bus_unsubscribe(tc_scene_event_bus(scene), subscription);
+    tc_scene_free(scene);
+    return 0;
+}
+
+GUARD_C_TEST(test_creation_commits_only_after_strings_roots_and_indexes_are_ready) {
+    // Each budget starts with a fresh scene so an earlier reserve cannot mask the next failure.
+    tc_scene_handle scene = tc_scene_new();
+    size_t capacity = tc_entity_pool_capacity(tc_scene_entity_pool(scene));
+    tc_scene_free(scene);
+    GUARD_C_REQUIRE(capacity > 8);
+    for (int explicit_uuid = 0; explicit_uuid <= 1; ++explicit_uuid) {
+        // Name, UUID, root list and the index's owned string key.
+        for (size_t budget = 0; budget < 4; ++budget)
+            GUARD_C_REQUIRE(check_creation_budget(4, budget, explicit_uuid) == 0);
+        // Both lookup tables need to rehash at the next insertion.
+        for (size_t budget = 0; budget < 5; ++budget)
+            GUARD_C_REQUIRE(check_creation_budget(capacity * 7 / 10 + 1, budget, explicit_uuid) == 0);
+        // The slot allocation succeeds before a later preparation fails.
+        for (size_t budget = 1; budget < 5; ++budget)
+            GUARD_C_REQUIRE(check_creation_budget(capacity, budget, explicit_uuid) == 0);
+    }
+    tc_scene_pool_shutdown();
+    tc_entity_pool_registry_shutdown();
+    return 0;
+}
+
+GUARD_C_TEST(test_failed_metadata_changes_keep_original_values_and_parent) {
+    tc_entity_pool* pool = tc_entity_pool_create(2);
+    GUARD_C_REQUIRE(pool != NULL);
+    tc_entity_id child = tc_entity_pool_alloc_with_uuid(pool, "old", "first");
+    tc_entity_id parent = tc_entity_pool_alloc_with_uuid(pool, "parent", "second");
+    GUARD_C_REQUIRE(tc_entity_pool_alive(pool, child) && tc_entity_pool_alive(pool, parent));
+    tc_calloc_fn normal = pool->allocate;
+    pool->allocate = budget_calloc;
+    allocations_left = 0;
+    tc_entity_pool_set_name(pool, child, "new");
+    GUARD_C_CHECK_STREQ("old", tc_entity_pool_name(pool, child));
+    GUARD_C_CHECK_FALSE(tc_entity_pool_set_parent_checked(pool, child, parent));
+    GUARD_C_CHECK(tc_entity_id_eq(child, tc_entity_pool_root_at(pool, 0)));
+    GUARD_C_CHECK_EQ_UINT(0, tc_entity_pool_children_count(pool, parent));
+    for (size_t budget = 0; budget < 2; ++budget) {
+        allocations_left = budget;
+        tc_entity_pool_set_uuid(pool, child, "replacement");
+        GUARD_C_CHECK_STREQ("first", tc_entity_pool_uuid(pool, child));
+        GUARD_C_CHECK(tc_entity_id_eq(child, tc_entity_pool_find_by_uuid(pool, "first")));
+        GUARD_C_CHECK_FALSE(tc_str_map_get(pool->by_uuid, "replacement", NULL));
+    }
+    pool->allocate = normal;
+    tc_entity_pool_set_name(pool, child, "new");
+    tc_entity_pool_set_uuid(pool, child, "replacement");
+    GUARD_C_CHECK_STREQ("new", tc_entity_pool_name(pool, child));
+    GUARD_C_CHECK(tc_entity_id_eq(child, tc_entity_pool_find_by_uuid(pool, "replacement")));
+    GUARD_C_CHECK_FALSE(tc_str_map_get(pool->by_uuid, "first", NULL));
+    GUARD_C_REQUIRE(tc_entity_pool_set_parent_checked(pool, child, parent));
+    tc_entity_pool_free(pool, parent);
+    GUARD_C_CHECK(tc_entity_id_eq(child, tc_entity_pool_root_at(pool, 0)));
+    tc_entity_pool_destroy(pool);
     return 0;
 }
 
@@ -527,6 +671,8 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_entity_pool_registry_failed_creation_preserves_free_slot);
     GUARD_C_RUN(test_failed_slot_growth_preserves_entities_and_allows_retry);
     GUARD_C_RUN(test_migration_can_retry_when_destination_slot_growth_is_refused);
+    GUARD_C_RUN(test_creation_commits_only_after_strings_roots_and_indexes_are_ready);
+    GUARD_C_RUN(test_failed_metadata_changes_keep_original_values_and_parent);
     GUARD_C_RUN(test_entity_layer_rejects_values_outside_mask_range);
     GUARD_C_RUN(test_scene_work_state_preserves_requests_and_tracks_editor_callbacks);
     GUARD_C_RUN(test_extension_demand_preserves_periodic_hooks_and_allows_synchronization_only_hooks);
