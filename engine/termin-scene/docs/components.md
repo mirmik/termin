@@ -52,7 +52,7 @@ publish_python_components([Bell, Chime], owner="workshop")
 `PythonComponent.__init_subclass__` запоминает объявление. До публикации
 нового имени у `ComponentRegistry.instance().has("Chime")` результат
 `False`. После публикации реестр знает, как создать `Chime`,
-и `get_info("Chime")["owner"]` возвращает `"workshop"`. Описание
+и `get_info("Chime")["owner"]` возвращает `"workshop"`. [Описание полей](https://mirmik.github.io/termin/core/inspection/) в
 `inspect_fields` связывает поле экземпляра с его именем, типом значения
 и подписью. Присваивание `self.count` само по себе этого описания
 не создаёт.

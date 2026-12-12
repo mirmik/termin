@@ -1,89 +1,59 @@
-# Inspect Dispatcher
+# Доступ к полям через C
 
-`tc_inspect` — dispatcher, который маршрутизирует вызовы рефлексии через language vtable.
-Вызывающий код работает с единым C API, а конкретная реализация (C++, Python) подключается как backend.
-
-## Базовые операции
-
-### Проверка типа
+API из `<inspect/tc_inspect.h>` разделяет описание типа и содержимое
+объекта. Для запроса метаданных достаточно имени.
 
 ```c
-bool exists = tc_inspect_has_type("Player");
+size_t count = tc_inspect_field_count("Dial");
+tc_field_info info = {0};
+bool found = tc_inspect_find_field_info("Dial", "hours", &info);
 ```
 
-### Чтение поля
+`count` учитывает предков. `tc_inspect_get_field_info` принимает
+индекс от нуля. При успехе доступны `path`, `label`, `kind`,
+`min`, `max`, `step`, `is_serializable`, `is_inspectable`, `choices`
+и `choice_count`. Указатели принадлежат реализации языка. У
+`tc_enum_choice` значение — `int`, подпись — строка. У представления
+C++ возможны также строковые ключи вариантов.
+
+## Доступ к экземпляру
+
+Для `obj`, указывающего на зарегистрированный экземпляр `Dial`,
+и необязательного указателя `context` действуют такие правила.
 
 ```c
-tc_value* val = tc_inspect_get(obj, "Player", "hp");
+tc_value old = tc_inspect_get(obj, "Dial", "hours");
+bool accepted = tc_inspect_set_checked(obj, "Dial", "hours", tc_value_int(7), context);
+tc_value_free(&old);
 ```
 
-### Запись поля
+`tc_inspect_get` передаёт владение результатом вызывающему коду.
+`tc_inspect_set_checked` использует переданное значение на время
+вызова. В случае строк и контейнеров за его освобождение по-прежнему
+отвечает вызывающая сторона. `false` сообщает о неудачной записи.
+Простой `tc_inspect_set` возвращает `void`.
+
+## Данные объекта
 
 ```c
-tc_inspect_set(obj, "Player", "hp", new_value, context);
+tc_value data = tc_inspect_serialize(obj, "Dial");
+tc_inspect_apply_result result =
+    tc_inspect_deserialize_checked(obj, "Dial", &data, context);
+/* Прочитать result.field_path до освобождения данных. */
+tc_value_free(&data);
 ```
 
-Для migration/restore-кода доступен проверяемый вариант:
+При сериализации выбираются доступные сериализуемые поля и пропускается
+`TC_VALUE_NIL`. Если обработчик `kind` не выдал сериализованное
+значение, диспетчер оставляет исходное значение поля.
 
-```c
-bool accepted = tc_inspect_set_checked(obj, "Player", "hp", new_value, context);
-```
+`tc_inspect_deserialize` идёт по известным полям. Незнакомые ключи
+и пустые значения пропускаются. `tc_inspect_deserialize_checked`
+идёт по входным данным, передаёт явный `NIL` функции записи и
+останавливается на первой ошибке. Ранее принятые значения остаются
+в объекте. Восстановление с возможностью отказаться от всего
+результата стоит выполнять на отдельном экземпляре.
 
-`accepted == true` означает, что поле найдено, доступно для записи, kind
-conversion завершилась и setter действительно применил значение. Ошибка
-конвертации, исключение setter-а, неизвестное или read-only поле возвращают
-`false` и логируются. Само значение `TC_VALUE_NIL` не является признаком
-ошибки: nullable-поле может успешно принять его; результат операции передаётся
-только отдельным `bool`.
-
-`tc_inspect_deserialize_checked` также передаёт `TC_VALUE_NIL` в checked
-setter, не прогоняя его через старый kind API, где `nil` исторически служит
-sentinel-ом ошибки. Поэтому nullable setter применит значение, а non-nullable
-setter вернёт обычную проверяемую ошибку.
-
-C++-регистрации полей используют тот же контракт через
-`InspectFieldInfo::setter` и `InspectRegistry::set_tc_value`. Ручной setter
-обязан вернуть `true` только после применения значения. Python backend
-преобразует исключение kind handler-а или setter-а в `false`, не пропуская его
-через C ABI.
-
-### Сериализация / десериализация
-
-```c
-tc_value* data = tc_inspect_serialize(obj, "Player");
-tc_inspect_deserialize(obj, "Player", data, context);
-```
-
-`tc_inspect_deserialize` предназначен для обычного best-effort применения.
-Lossless restore должен использовать `tc_inspect_deserialize_checked`: он
-останавливается на первом неизвестном/non-serializable поле, ошибке kind
-conversion или setter и возвращает `tc_inspect_apply_result` с `status`,
-`applied_fields` и `field_path`. Функция не откатывает уже применённые поля;
-поэтому atomic migration выполняется на ещё не опубликованном candidate object.
-
-## Поля и метаданные
-
-Информация о полях доступна без доступа к самому объекту:
-
-```c
-int count = tc_inspect_field_count("Player");
-
-tc_inspect_field_info info;
-tc_inspect_get_field_info("Player", 0, &info);  // по индексу
-tc_inspect_find_field_info("Player", "hp", &info);  // по path
-```
-
-`tc_inspect_field_info` содержит: `name`, `display_name`, `kind`, `path` и метаданные (range, choices и др.).
-
-## Поведение на ошибках
-
-Обычные interactive-вызовы используют модель fail-soft:
-
-- Невалидный `type_name` или `path` — возвращает `nil` / `false`, выполняет no-op.
-- Ошибки логируются через `tc_log` (уровень WARN/ERROR).
-- Dispatcher не бросает исключений и не аварийно завершается.
-
-Checked-вызовы также не пропускают исключения backend-а через C ABI, но
-возвращают `false`/fallible status. Неизвестные поля в checked payload считаются
-schema drift; вызывающий migration layer обязан сохранить исходный payload или
-явно преобразовать его до применения.
+[Статусы и условия отказа](https://mirmik.github.io/termin/core/registry/) ·
+[Исполняемый пример](getting-started.md) ·
+[Заголовок C](https://github.com/mirmik/termin/blob/master/core/termin-inspect/include/inspect/tc_inspect.h)

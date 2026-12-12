@@ -1,65 +1,58 @@
-# Kind System
+# Преобразование значений
 
-`tc_kind` — language-aware dispatcher для сериализации и десериализации типов.
+Имя `kind` выбирает соглашение о представлении одного значения.
+На уровне C++ `int` означает, в частности, что преобразователь ожидает
+соответствующий числовой тип внутри `std::any`. При передаче между
+языками носителем данных служит `tc_value`.
 
-Kind — это именованный тип данных (`"int"`, `"vec3"`, `"list[string]"`), для которого зарегистрированы handlers конвертации `native value <-> tc_value`.
+## Через C
 
-## Языковые реестры
-
-Для каждого языка (`C++`, `Python`, ...) регистрируется `tc_kind_lang_registry` с операциями:
-
-| Операция | Описание |
-|----------|----------|
-| `has(kind)` | Проверка наличия handler для kind |
-| `serialize(kind, input)` | Native value -> `tc_value` |
-| `deserialize(kind, input, context)` | `tc_value` -> native value |
-| `list(...)` | Список зарегистрированных kinds |
-
-## C API
-
-### Проверка
+Объявления находятся в `<inspect/tc_kind.h>`.
+`tc_kind_exists("int")` опрашивает все зарегистрированные реализации.
+`tc_kind_has_lang("int", TC_KIND_LANG_CPP)` проверяет одну.
+Например, после `tc_inspect_kind_core_init()` число можно передать
+обработчику так.
 
 ```c
-bool exists = tc_kind_exists("vec3");
-bool has_cpp = tc_kind_has_lang("vec3", "cpp");
+tc_value number = tc_value_int(7);
+tc_value copy = tc_kind_serialize("int", TC_KIND_LANG_CPP, &number);
+tc_value_free(&copy);
+tc_value_free(&number);
 ```
 
-### Сериализация с указанием языка
+`tc_kind_deserialize(name, lang, input, context)` тоже возвращает
+`tc_value` по значению. Варианты `tc_kind_serialize_any` и
+`tc_kind_deserialize_any` обходят зарегистрированные таблицы в порядке
+`tc_kind_lang` и используют первую с нужной функцией и известным именем.
+Получив от неё `NIL`, диспетчер завершает вызов.
 
-```c
-tc_value* val = tc_kind_serialize("vec3", "cpp", native_input);
-void* obj = tc_kind_deserialize("vec3", "cpp", val, context);
+Обработчик C++ на этой границе обычно копирует вход. Преобразование
+из настоящего объекта C++ к этому моменту уже выполнено. На обратном
+пути у `vec3` и `quat` дополнительно проверяется, что передан список
+хотя бы из трёх и четырёх элементов соответственно.
+
+`tc_kind_list_all` пока нельзя использовать для заполнения массива имён.
+В текущих реализациях C++ и Python функции перечисления возвращают
+только количество. Общая функция складывает количества, включая
+возможные совпадения. Для получения имён доступны
+`tc::KindRegistryCpp::instance().kinds()` и
+`termin.inspect.KindRegistry.kinds()` в соответствующих языках.
+
+## Внутри языка
+
+`tc::KindRegistryCpp::register_kind` получает имя и две функции.
+
+```cpp
+std::function<tc_value(const std::any&)> serialize;
+std::function<std::any(const tc_value*, void*)> deserialize;
 ```
 
-### Автоматический выбор языка
+Есть встроенные обработчики `bool`, `int`, `uint32`, `float`,
+`double`, `string`, `vec3`, `quat`, `list[string]`, `list[vec3]`
+и других типов. Состав зависит от уже запущенных подсистем.
+Слово `list` в имени само по себе ещё не регистрирует преобразование.
+`tc_kind_parse` только разбирает имя вида `list[T]` на две части.
 
-```c
-tc_value* val = tc_kind_serialize_any("vec3", native_input);
-void* obj = tc_kind_deserialize_any("vec3", val, context);
-```
-
-`*_any` варианты пробуют зарегистрированные языки по приоритету.
-
-## C++ runtime (KindRegistryCpp)
-
-`KindRegistryCpp` хранит C++ handlers (`std::any <-> tc_value`).
-
-Builtin kinds из коробки:
-
-| Kind | C++ тип |
-|------|---------|
-| `bool` | `bool` |
-| `int` | `int` |
-| `float` | `float` |
-| `double` | `double` |
-| `string` | `std::string` |
-| `vec3` | `tc_vec3` |
-| `quat` | `tc_quat` |
-| `enum` | enum через string mapping |
-
-Пользовательские kinds регистрируются через `register_kind(name, serialize_fn, deserialize_fn)`.
-
-## Составные kinds
-
-Поддерживается синтаксис `list[T]` — список элементов типа `T`.
-Parser разбирает строку kind и создаёт handler автоматически, если handler для `T` уже зарегистрирован.
+[Встроенные типы C++](https://github.com/mirmik/termin/blob/master/core/termin-inspect/include/inspect/tc_kind_cpp.hpp) ·
+[Обработчики Python](python-bridge.md) ·
+[Выбор таблицы](https://github.com/mirmik/termin/blob/master/core/termin-inspect/src/tc_kind.c)

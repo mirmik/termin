@@ -38,6 +38,13 @@ Editor. Сам district при этом остаётся частью монор
 `active_scene`, он уже не нижний — он просто заблудился в канализации.
 </div>
 
+## Интерфейсы библиотек
+
+[Геометрия](../../core/geometry.md) · [Имена и дескрипторы](../../core/storage.md) ·
+[Данные в памяти](../../core/values.md) · [Поля](../../core/inspection.md) ·
+[Регистрация типов](../../core/registry.md) · [События](../../core/events.md) ·
+[Журнал и настройки](../../core/log.md)
+
 ## Маршрут чтения
 
 <div class="termin-card-grid" markdown>

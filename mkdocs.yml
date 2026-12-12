@@ -70,6 +70,14 @@ nav:
       - Префаб и его экземпляры: assets/prefabs.md
       - Переопределения и обновление: assets/overrides.md
       - Рецепт и ручные правки: assets/recipes.md
+  - Базовые типы и службы:
+      - Векторы, позы и матрицы: core/geometry.md
+      - Имена, адреса и поколения: core/storage.md
+      - Дерево значений и буфер данных: core/values.md
+      - Поля, которые видит движок: core/inspection.md
+      - Реестр типов и восстановление: core/registry.md
+      - События и отложенные вызовы: core/events.md
+      - Журнал и настройки: core/log.md
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:

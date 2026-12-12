@@ -1,65 +1,51 @@
-# Python bridge
+# Связь с Python
 
-Python bridge построен на nanobind и добавляет inspect/kind поддержку для Python-классов.
-Включается опцией `TERMIN_BUILD_PYTHON=ON` при сборке.
+Модуль `termin.inspect` экспортирует `InspectField`, `InspectAttr`,
+`inspect`, `InspectRegistry` и `KindRegistry`. После загрузки биндинга
+в реестре можно видеть и нативные типы, и опубликованные типы Python.
+У каждого типа своя реализация доступа к объекту.
 
-## Архитектура
+## Публикация полей
 
-```
-Python class  ──→  InspectRegistryPythonExt  ──→  C dispatcher
-                   KindRegistryPython        ──→  tc_kind dispatch
-```
+Код, регистрирующий тип, вызывает
+`tc::build_python_inspect_facet(type_name, fields_dict)`. Из словаря
+получается `InspectFacetBuilder`, который присоединяют к общему
+описанию до публикации. Сделав в Python `class Dial(...): ...`,
+можно подготовить поля класса. Для их появления в реестре нужен ещё
+вызов соответствующего механизма публикации.
 
-Python bridge регистрирует себя как language backend в C dispatcher.
-После этого `tc_inspect_get/set/serialize/deserialize` работают для Python-объектов так же, как для C++.
+У полей Python по умолчанию `path` и `label` берутся из ключа в словаре,
+`kind` равен `float`. При разрешении пути точки разделяют имена
+атрибутов. Явные `getter` и `setter` имеют приоритет. Через
+`InspectRegistry.instance()` доступны `get(obj, field)`,
+`set(obj, field, value)`, `serialize_all(obj)` и
+`deserialize_all(obj, data)`. Последняя операция ожидает словарь
+и пропускает поля с `None`. Ошибки записи отдельных полей лучше
+диагностировать через `set`.
 
-## Основные сущности
-
-### InspectRegistryPythonExt
-
-Bridge извлекает декларативные `inspect_fields` Python-класса в отдельный
-`InspectFacetBuilder`. Публичного `InspectRegistry.register_python_fields()`
-нет: component publisher присоединяет staged facet к component runtime
-descriptor и публикует их одной транзакцией.
-
-Операции:
-
-- `build_python_inspect_facet(type_name, fields)` — построение staged facet в C++ publisher.
-- `get(obj, type_name, path)` — чтение поля через `getattr`.
-- `set(obj, type_name, path, value, context)` — запись через `setattr`.
-- `deserialize_all_py(obj, type_name, data, context)` — десериализация всех полей из `tc_value`.
-
-Ошибка при чтении или валидации любого поля возникает до commit и не создаёт
-type shell. Python-код объявляет класс и metadata, но сам импорт не меняет live
-registry; builtin bootstrap или module transaction выполняет публикацию.
-
-### KindRegistryPython
-
-Регистрация Python handlers для пользовательских kinds:
+## Обработчик значения
 
 ```python
-register_python_kind("my_type",
-    serialize=lambda val: to_tc_value(val),
-    deserialize=lambda tv, ctx: from_tc_value(tv),
+from termin.inspect import KindRegistry
+
+KindRegistry.register_python(
+    "dial-pair",
+    serialize=lambda pair: [pair[0], pair[1]],
+    deserialize=lambda data: tuple(data),
+    owner="clockwork",
 )
+try:
+    assert KindRegistry.serialize("dial-pair", (7, 5)) == [7, 5]
+    assert KindRegistry.deserialize("dial-pair", [7, 5]) == (7, 5)
+finally:
+    KindRegistry.unregister_python("dial-pair")
 ```
 
-### KindRegistry (facade)
+Для `list[T]` биндинг может создать обработчик при первом обращении,
+если известен элемент `T`. Каждая сторона перехода должна понимать
+результат преобразования. В частности, тип Python у элемента может
+быть сложнее, чем его представление в `tc_value`.
 
-Объединяет C++ и Python kind реестры. При вызове `serialize_any` / `deserialize_any` пробует оба backend.
-
-## Наследование Python типов
-
-Работает так же, как в C++:
-
-1. Построить и committed descriptor родителя.
-2. Построить descriptor потомка с именем родителя и только собственными полями.
-
-После этого `all_fields("ChildComponent")` включает поля родителя.
-
-## Ограничения
-
-- Python runtime должен быть инициализирован до вызова `init_python_lang_vtable()`.
-- Nanobind и Python dev headers должны быть доступны при сборке.
-- Python module wiring remains in consumer/domain packages, not in
-  `termin-inspect` core.
+[Функции доступа](https://github.com/mirmik/termin/blob/master/core/termin-inspect/src/tc_inspect_python.cpp) ·
+[Обработчики списков](https://github.com/mirmik/termin/blob/master/core/termin-inspect/python/bindings/inspect_module.cpp) ·
+[Объявление полей и метаданные](https://mirmik.github.io/termin/core/inspection/)

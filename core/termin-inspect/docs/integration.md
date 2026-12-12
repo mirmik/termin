@@ -1,56 +1,44 @@
-# Интеграция
+# Подключение установленного SDK
 
-## Через CMake
+Библиотека экспортирует цель `termin_inspect::termin_inspect`.
+В установке с поддержкой Python её конфигурация CMake также находит
+`nanobind`. В таком потребителе интерпретатор и средства разработки
+выбирают до импорта пакета. Вариант для текущего SDK с CPython 3.14t
+повторяет порядок из [проверки установленного Core](https://github.com/mirmik/termin/blob/master/tests/installed-core-consumers/CMakeLists.txt).
 
 ```cmake
-find_package(termin_inspect REQUIRED)
-target_link_libraries(my_target PRIVATE termin_inspect::termin_inspect)
+cmake_minimum_required(VERSION 3.20)
+project(dial LANGUAGES CXX)
+find_package(Python 3.14 EXACT REQUIRED
+             COMPONENTS Interpreter Development.Module Development.Embed)
+find_package(termin_inspect CONFIG REQUIRED)
+add_executable(dial main.cpp)
+target_compile_features(dial PRIVATE cxx_std_20)
+target_link_libraries(dial PRIVATE termin_inspect::termin_inspect)
 ```
 
-Если `termin_inspect` установлен в нестандартный путь:
+Здесь `main.cpp` — [программа с часами](getting-started.md).
+Префикс поиска CMake должен указывать на установленный SDK.
+При запуске модули одного процесса должны обращаться к одной
+загруженной библиотеке с реестром. Иначе описание, опубликованное
+одной частью приложения, может остаться невидимым для другой.
 
-```bash
-cmake -S . -B build -DCMAKE_PREFIX_PATH=/opt/termin
-```
+## Порядок запуска
 
-## Порядок инициализации
+`tc_inspect_kind_core_init()` подключает таблицу реализации C++ и
+инициализирует реестр преобразований. В приложении с Python нужен
+также работающий интерпретатор. Для полей устанавливается таблица
+`tc::init_python_inspect_vtable()`, для преобразования значений —
+`tc::init_python_lang_vtable()`. Сохранившийся в C API символ
+`tc_inspect_python_adapter_init()` имеет пустую реализацию.
 
-Инициализация разделена по слоям. Порядок вызовов при запуске:
+Доменные пакеты добавляют свои `kind` и описания после подключения
+базовых реализаций. До выгрузки их кода надо снять принадлежащие им
+регистрации и отпустить объекты Python. Очистка общей таблицы
+`tc_kind_cleanup` и удаление данных конкретного языка — разные
+операции. В работающем движке глобальной очисткой ведает владелец
+времени жизни всех этих подсистем.
 
-```cpp
-// 1. Core inspect/kind dispatcher
-tc_inspect_kind_core_init();
-
-// 2. Python language backend (опционально)
-tc::init_python_lang_vtable();
-
-// 3. Consumer adapters (в termin)
-my_component_adapter_init();   // регистрация component inspect
-my_render_adapter_init();      // регистрация pass inspect
-my_domain_kinds_init();        // регистрация domain kinds (tc_mesh, tc_material, ...)
-```
-
-Каждый шаг зависит от предыдущего. Не меняйте порядок.
-
-## Внутри termin
-
-Ожидаемая схема интеграции:
-
-1. Consumer-библиотеки линкуются с `termin_inspect::termin_inspect`.
-2. Inspect adapters (component/pass) остаются в consumer-слое.
-3. Domain kinds (`tc_mesh`, `tc_material`) регистрируются в consumer, не в core.
-4. Consumer вызывает core init и свои adapter init в нужном порядке.
-
-## Runtime
-
-Убедитесь, что `libtermin_inspect.so` доступна в runtime path:
-
-- `LD_LIBRARY_PATH` — для разработки.
-- Install rpath — для установки.
-- Копирование в дистрибутив — для standalone.
-
-## Совместимость
-
-`tc_inspect_python_adapter_init()` временно сохранён как deprecated no-op для
-существующих consumers. Он не владеет Python runtime и не заменяет явную
-инициализацию language bridge в consumer-слое.
+[Профиль Core](https://mirmik.github.io/termin/districts/core/sdk/) ·
+[Точки инициализации](https://github.com/mirmik/termin/blob/master/core/termin-inspect/src/tc_inspect_core_instance.cpp) ·
+[Проверка импорта без LD_LIBRARY_PATH](https://github.com/mirmik/termin/blob/master/core/termin-inspect/tests/test_python_import.py)

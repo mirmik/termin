@@ -1,64 +1,37 @@
-# Архитектура
+# Как выбирается реализация
 
-## Общая схема
+Вызов `tc_inspect_get(object, "Dial", "hours")` содержит два имени.
+Первое приводит к описанию типа и его реализации. Второе выбирает
+конкретное поле. Тип значения этого поля, например `int`, берётся
+из описания. От него зависит, как число попадёт из объекта в `tc_value`.
 
-```
-┌─────────────────────────────────────────────┐
-│              Consumer (termin)               │
-│   component adapters, pass adapters, UI     │
-├─────────────────────────────────────────────┤
-│           Python bridge (nanobind)          │
-│  InspectRegistryPythonExt, KindRegistryPy   │
-├─────────────────────────────────────────────┤
-│              C++ runtime                    │
-│     InspectRegistry, KindRegistryCpp        │
-├─────────────────────────────────────────────┤
-│            C dispatcher                     │
-│    tc_inspect_*, tc_kind_* (language vtable) │
-├─────────────────────────────────────────────┤
-│            termin_base                      │
-│         tc_value, tc_log, types             │
-└─────────────────────────────────────────────┘
-```
+## Запись типа
 
-## Слои
+В `tc_runtime_type_registry` хранятся имя, владелец, предок, поколение
+и состав записи. Поля присоединяются к ней как часть с идентификатором
+`TC_RUNTIME_TYPE_FACET_INSPECT_FIELDS`. Поля объекта и фабрику объекта
+можно опубликовать вместе. Процесс подготовки описания, передача
+владения и снятие регистрации описаны в
+[контракте реестра](https://mirmik.github.io/termin/core/registry/).
 
-### 1. C dispatcher (`src/tc_inspect.c`, `src/tc_kind.c`)
+`tc::InspectRegistry` предоставляет доступ к уже опубликованным полям.
+При публикации Python-класса для них используется тот же
+`tc::InspectFacetBuilder`, что и для C++. Различаются функции, которым
+будут передавать указатель при чтении и записи.
 
-Нижний слой. Определяет единый C API surface и маршрутизирует вызовы через language vtable.
-Не знает ни про C++, ни про Python — только про зарегистрированные vtable-записи.
+## Выбор языка
 
-### 2. C++ runtime (`tc_inspect_cpp.hpp`, `tc_kind_cpp.hpp`)
+`tc_inspect_set_lang_vtable` устанавливает таблицу
+`tc_inspect_lang_vtable` в позицию, соответствующую языку.
+`tc_inspect_type_lang` обходит таблицы по возрастанию номера и
+возвращает первую, где `has_type` признал имя. `TC_INSPECT_LANG_COUNT`
+означает, что такой реализации нет. От языка зависят и смысл указателя
+`obj`, и адреса функций. Имя типа должно быть точным.
 
-- `InspectRegistry` — read-only проекция committed inspect facets: queries, get/set и serialize/deserialize.
-- `InspectFacetBuilder` — staging полей и metadata до единственного atomic descriptor commit.
-- `KindRegistryCpp` — сериализация C++ типов (`std::any <-> tc_value`), builtin kinds.
+Для значений есть отдельная [таблица обработчиков](kind-system.md).
+Даже если один и тот же `kind` поддерживается на нескольких языках,
+доступ к полю остаётся у реализации типа объекта.
 
-Регистрирует себя как language backend в C dispatcher.
-
-### 3. Python bridge (`tc_inspect_python.hpp`, `tc_kind_python.hpp`)
-
-- `InspectRegistryPythonExt` — построение staged facet Python-классов и Python get/set.
-- `KindRegistryPython` — Python handlers для serialize/deserialize.
-- `KindRegistry` — facade, объединяющий C++ и Python registry.
-
-Регистрирует себя как отдельный language backend в C dispatcher.
-
-## Инициализация
-
-Порядок вызовов при запуске:
-
-1. `tc_inspect_kind_core_init()` — инициализация C dispatcher и встроенных C++ inspect/kind backend-ов.
-2. `tc::init_python_lang_vtable()` — регистрация Python language backend (если включён).
-
-Consumer-слой затем регистрирует domain kinds и строит полные runtime type
-descriptors. Parent, owner и все facets становятся видимыми только после
-успешного `tc_runtime_type_registry_commit_descriptor()`; инкрементальных
-type/field mutators в публичном API нет.
-
-## Принцип контекста
-
-Inspect/Kind не завязаны на `tc_scene_handle` внутри API.
-Контекст передаётся как `void*` и интерпретируется consumer-слоем.
-
-Это позволяет использовать inspect/kind для любых объектов — не только компонентов сцены.
+[Диспетчер C](https://github.com/mirmik/termin/blob/master/core/termin-inspect/src/tc_inspect.c) ·
+[Общий реестр записей](https://github.com/mirmik/termin/blob/master/core/termin-inspect/src/tc_runtime_type_registry.c) ·
+[Настройка приложения](integration.md)

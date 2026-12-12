@@ -1,37 +1,31 @@
-# API Reference
+# Публичные заголовки
 
-## Публичные заголовки
+Пути указаны относительно `include` установленного SDK.
 
-| Заголовок | Описание |
-|-----------|----------|
-| `include/inspect/tc_inspect.h` | C dispatcher: get/set/serialize/field info |
-| `include/inspect/tc_kind.h` | C dispatcher: kind serialize/deserialize |
-| `include/tc_inspect_cpp.hpp` | C++ InspectRegistry, макросы регистрации |
-| `include/inspect/tc_kind_cpp.hpp` | C++ KindRegistryCpp |
-| `include/inspect/tc_inspect_python.hpp` | Python inspect bridge (при `TERMIN_BUILD_PYTHON=ON`) |
-| `include/inspect/tc_kind_python.hpp` | Python kind bridge (при `TERMIN_BUILD_PYTHON=ON`) |
+| Заголовок | Что в нём искать |
+| --- | --- |
+| `inspect/tc_runtime_type_registry.h` | Описание типа, владелец, предок, части записи, привязки и учёт живых экземпляров |
+| `inspect/tc_inspect.h` | Запросы к полям, `tc_field_info`, получение и запись `tc_value`, применение словаря и статусы отказа |
+| `inspect/tc_kind.h` | Проверка `kind`, таблицы языков, преобразование значений |
+| `inspect/tc_inspect_init.h` | Базовая инициализация |
+| `tc_inspect_cpp.hpp` | Построитель и реестр полей, вспомогательные макросы |
+| `inspect/tc_kind_cpp.hpp` | `tc::KindRegistryCpp` и обработчики типов C++ |
+| `inspect/tc_inspect_python.hpp`, `inspect/tc_kind_python.hpp` | Подключение обработчиков Python |
+| `tcbase/tc_value.h`, `tcbase/tc_trent.hpp` | Владение значениями в C и C++ |
 
-## Точки инициализации
+## Граница C API
 
-| Функция | Слой | Описание |
-|---------|------|----------|
-| `tc_inspect_kind_core_init()` | C/C++ core | Инициализация dispatcher и встроенных C++ inspect/kind backend-ов |
-| `tc::init_python_lang_vtable()` | Python | Регистрация Python language backend |
+У `tc_inspect_get`, `tc_inspect_serialize` и функций
+`tc_kind_serialize` результат типа `tc_value` нужно освободить
+через `tc_value_free`. Внутренние строки `tc_field_info` заимствованы.
+`tc_inspect_deserialize_checked` оставляет вызывающей стороне как
+входные данные, так и ответственность за время жизни `field_path`.
 
-Порядок вызова: core -> Python -> consumer adapters. См. [Интеграция](integration.md).
+Два объявления JSON в `tc_inspect.h`, `tc_value_from_json` и
+`tc_value_to_json`, сейчас отсутствуют среди экспортов установленного
+Linux SDK. Для C++ доступны `tc::json::parse` и `tc::json::dump` из
+`<tcbase/tc_trent_json.hpp>`. У этого пути есть
+[ограничения точности чисел](https://mirmik.github.io/termin/core/values/).
 
-## Совместимость
-
-Сохранены обратно совместимые символы для существующих consumers:
-
-| Символ | Статус | Замена |
-|--------|--------|--------|
-| `tc_inspect_python_adapter_init()` | deprecated no-op | Python bridge инициализируется consumer-слоем |
-
-## Как читать API
-
-Для каждой функции проверяйте:
-
-- **Preconditions** — какие init должны быть вызваны, какие type_name зарегистрированы.
-- **Ownership** — кто владеет возвращённым `tc_value*` (обычно caller).
-- **Fail-soft** — что возвращается при невалидных входах.
+[Доступ к полям](inspect-dispatcher.md) ·
+[Преобразования](kind-system.md) · [Привязка SDK](integration.md)

@@ -1,5 +1,5 @@
 site_name: termin-inspect
-site_description: Inspect/Kind library documentation for Termin
+site_description: Описание полей и преобразование данных в Termin
 repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/core/termin-inspect/docs/
@@ -9,22 +9,25 @@ theme:
   features:
     - navigation.sections
     - navigation.top
+    - navigation.footer
+    - content.code.copy
     - search.suggest
     - search.highlight
 markdown_extensions:
   - admonition
-  - codehilite
+  - pymdownx.highlight
+  - pymdownx.superfences
   - toc:
       permalink: true
 nav:
   - Главная: index.md
-  - Быстрый старт: getting-started.md
+  - Пример с часами: getting-started.md
   - Архитектура: architecture.md
-  - Inspect Dispatcher: inspect-dispatcher.md
-  - Kind System: kind-system.md
+  - C и загрузка полей: inspect-dispatcher.md
+  - Преобразование значений: kind-system.md
   - C++ API: cpp-api.md
   - Наследование: inheritance.md
-  - Python bridge: python-bridge.md
+  - Связь с Python: python-bridge.md
   - Интеграция: integration.md
-  - API Reference: api.md
-  - Ограничения и gotchas: gotchas.md
+  - Публичные заголовки: api.md
+  - Диагностика: gotchas.md

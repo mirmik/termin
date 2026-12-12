@@ -1,33 +1,24 @@
 # termin-inspect
 
-`termin-inspect` — библиотека runtime-рефлексии и сериализации для движка Termin.
+Описания полей позволяют узнать, какие свойства есть у объекта
+и как прочитать их в коде на другом языке. Связь между типом и его
+полями устанавливают один раз при публикации типа. У отдельных
+экземпляров остаются собственные значения.
 
-Пакет объединяет:
+В общем руководстве Termin разобраны
+[поля на примере станционных часов](https://mirmik.github.io/termin/core/inspection/)
+и [публикация типа и восстановление данных](https://mirmik.github.io/termin/core/registry/).
+Здесь собраны сведения для авторов библиотек и адаптеров.
 
-- **C dispatcher** — единый API для inspect (`tc_inspect_*`) и kind (`tc_kind_*`).
-- **C++ runtime** — `InspectRegistry` (поля, наследование, get/set) и `KindRegistryCpp` (сериализация типов).
-- **Python bridge** — nanobind-слой для Python-классов и kind handlers.
+| Задача | Где искать |
+| --- | --- |
+| Собрать и проверить отдельный тип | [Программа на C++](getting-started.md), [подключение SDK](integration.md) |
+| Найти реализацию операции | [Устройство реестров](architecture.md), [заголовочные файлы](api.md) |
+| Прочитать и применить поля через C | [Диспетчер](inspect-dispatcher.md), [преобразование значений](kind-system.md) |
+| Зарегистрировать свойства | [C++](cpp-api.md), [Python](python-bridge.md), [наследование](inheritance.md) |
+| Установить причину отказа | [Диагностика](gotchas.md) |
 
-## Рекомендуемый маршрут
-
-| #  | Раздел | Описание |
-|----|--------|----------|
-| 1  | [Быстрый старт](getting-started.md) | Сборка и проверка |
-| 2  | [Архитектура](architecture.md) | Слои: C, C++, Python |
-| 3  | [Inspect Dispatcher](inspect-dispatcher.md) | Get/set/serialize через language vtable |
-| 4  | [Kind System](kind-system.md) | Языковые реестры типов |
-| 5  | [C++ API](cpp-api.md) | InspectRegistry, KindRegistryCpp, макросы |
-| 6  | [Наследование](inheritance.md) | Цепочки типов, разрешение полей |
-| 7  | [Python bridge](python-bridge.md) | Регистрация Python-классов |
-| 8  | [Интеграция](integration.md) | CMake, runtime, порядок инициализации |
-| 9  | [API Reference](api.md) | Публичные заголовки и точки входа |
-| 10 | [Ограничения и gotchas](gotchas.md) | Подводные камни |
-
-## Scope
-
-`termin-inspect` не зависит от `termin-scene`, `termin-graphics` или `termin-core`.
-
-Зависимости:
-
-- `termin_base` (типы, `tc_value`, логирование)
-- опционально Python + nanobind (если включён `TERMIN_BUILD_PYTHON`)
+Пакет относится к Core. Самому механизму инспекции достаточно
+`termin-base`. Библиотека `termin_inspect_python` добавляет работу
+с Python. Что такое сущность, материал или проход отрисовки, знают
+библиотеки, которые их регистрируют.
