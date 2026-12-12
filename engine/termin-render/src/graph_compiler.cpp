@@ -829,10 +829,16 @@ namespace tc {
                                pass && pass->pass_name ? pass->pass_name : "<unnamed>");
                 return;
             }
+            const auto start = output.size();
             for (const char* name : names) {
                 if (name && name[0])
                     output.push_back({pass_index, name, access});
             }
+            // Some passes enumerate a set of pointers. Publish a stable order
+            // within this pass and access mode, independent of string addresses.
+            std::sort(output.begin() + start, output.end(), [](const auto& a, const auto& b) {
+                return a.resource < b.resource;
+            });
         }
 
     } // namespace

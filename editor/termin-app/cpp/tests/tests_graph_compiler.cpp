@@ -3,6 +3,7 @@
 
 #include <termin/render/frame_graph_capture.hpp>
 #include <termin/render/frame_graph_schedule.hpp>
+#include <termin/render/graph_alias_pass.hpp>
 #include <termin/render/graph_compiler.hpp>
 #include <termin/render/render_pipeline.hpp>
 #include <termin/render/tc_pass.hpp>
@@ -866,6 +867,21 @@ TEST_CASE("Graph compiler allows external XR target where a multiview FBO is req
 
     pipeline->destroy();
     delete pipeline;
+}
+
+TEST_CASE("Template dependencies are ordered by name within each pass and access mode") {
+    RenderPipeline pipeline("dependency-order");
+    pipeline.add_pass((new termin::GraphAliasPass({"Zulu", "Beta"}, {"Two", "One"}))->tc_pass_ptr());
+    pipeline.add_pass((new termin::GraphAliasPass({"Two", "One"}, {"Alpha"}))->tc_pass_ptr());
+    auto published = make_empty_pipeline_template("dependency-order");
+    REQUIRE(tc::publish_pipeline_template(pipeline, published));
+    const auto* definition = published.get();
+    REQUIRE(definition != nullptr);
+    std::vector<std::string> names;
+    for (uint32_t i = 0; i < definition->dependency_count; ++i)
+        names.emplace_back(definition->dependencies[i].resource);
+    CHECK(names == (std::vector<std::string>{"Beta", "Zulu", "One", "Two", "One", "Two", "Alpha"}));
+    pipeline.destroy();
 }
 
 TEST_CASE("A layered headset output keeps the entire render chain in both graph representations") {
