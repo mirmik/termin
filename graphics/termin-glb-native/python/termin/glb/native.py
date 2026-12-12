@@ -1,8 +1,7 @@
 """Portable native cgltf GLB import boundary.
 
-This module intentionally does not fall back to the Python loader. The caller
-first discovers mesh identities, resolves embedded asset UUIDs, and only then
-publishes selected meshes into the native registry.
+The minimal wheel supports document discovery and mesh publication. Scene,
+rig, material and animation adapters import the full GLB stack on demand.
 """
 
 from __future__ import annotations
@@ -11,7 +10,11 @@ from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 
-from termin.glb import _glb_native
+from termin_nanobind.runtime import preload_sdk_libs
+
+preload_sdk_libs("termin_glb")
+
+from termin.glb import _glb_native  # noqa: E402
 
 
 def _mesh_resource_keys(names: tuple[str, ...]) -> tuple[str, ...]:

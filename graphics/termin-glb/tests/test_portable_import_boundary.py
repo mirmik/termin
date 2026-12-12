@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
-from importlib.metadata import metadata
+from importlib.metadata import files, metadata
 
 from packaging.requirements import Requirement
 
@@ -27,6 +27,13 @@ def test_portable_glb_distribution_has_no_termin_adapter_dependencies() -> None:
             "termin-components-skeleton",
         }
     )
+
+
+def test_document_module_is_installed_only_by_the_native_distribution() -> None:
+    # pip uninstalls every file listed in RECORD, including files shared
+    # accidentally by two distributions installed into one namespace.
+    payload = {path.as_posix() for path in files("termin-glb") or ()}
+    assert "termin/glb/native.py" not in payload
 
 
 def test_portable_glb_import_does_not_load_termin_adapters() -> None:

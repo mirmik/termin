@@ -22,7 +22,8 @@ setup(
     author="mirmik",
     author_email="mirmikns@yandex.ru",
     python_requires=">=3.14",
-    packages=[],
+    packages=["termin.glb"],
+    package_dir={"": "python"},
     install_requires=[
         "termin-mesh",
         "termin-nanobind",

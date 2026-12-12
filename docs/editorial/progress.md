@@ -1767,7 +1767,7 @@
 ### 2026-12-12 · 09 · Графические ресурсы · `bebd83321`
 
 * [От файла GLB до сцены](../assets/glb.md) сверено по
-  [декодеру](../../graphics/termin-glb/python/termin/glb/native.py),
+  [декодеру](../../graphics/termin-glb-native/python/termin/glb/native.py),
   [регистрации](../../editor/termin-glb-adapters/python/termin/glb_adapters/asset.py),
   [экземплярам](../../editor/termin-glb-adapters/python/termin/glb_adapters/instantiator.py)
   и [просмотрщику](../../editor/termin-model-viewer/python/termin/model_viewer/model.py).

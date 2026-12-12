@@ -1,4 +1,4 @@
-from importlib.metadata import requires
+from importlib.metadata import files, requires
 from pathlib import Path
 
 from packaging.requirements import Requirement
@@ -26,6 +26,13 @@ def test_native_distribution_has_only_native_mesh_dependencies() -> None:
     assert dependencies.isdisjoint(
         {"termin-assets", "termin-default-assets", "tcgui"}
     )
+
+
+def test_native_distribution_owns_document_module() -> None:
+    # A full installation includes termin-glb. A successful import alone can
+    # therefore hide a missing public module in the minimal wheel.
+    payload = {path.as_posix() for path in files("termin-glb-native") or ()}
+    assert "termin/glb/native.py" in payload
 
 
 def test_native_distribution_builds_box_mesh() -> None:

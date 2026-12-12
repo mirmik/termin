@@ -30,9 +30,14 @@
 | `document.build_mesh(i, mesh_uuid, name="", convert_to_z_up=True)` | Публикует один меш с заданным UUID в нативном реестре и возвращает `TcMesh`. Параметры после UUID именованные |
 | `document.build_mesh_with_diagnostics(…)` | Дополнительно возвращает размер и хеш полученных данных в `NativeMeshBuildDiagnostics` |
 
-Минимальная поставка `termin-glb-native` содержит нативное расширение.
-В полном SDK с ним работает `termin.glb.native`. Нативный документ
-держит отображение файла в памяти, пока его данные нужны декодеру.
+В минимальной поставке `termin-glb-native` класс документа доступен
+через `from termin.glb.native import NativeGLBDocument`. Её хватает
+для просмотра состава файла и публикации меша. Загрузчик сцены,
+преобразование материалов, скелеты и анимация требуют также
+`termin-glb` с его зависимостями. В полной поставке класс документа
+можно импортировать и из `termin.glb`.
+
+Документ держит отображение файла в памяти, пока его данные нужны декодеру.
 Сводка `document.meshes` сообщает, сколько у меша вершин, индексов
 и примитивов. Прочесть её можно до выбора UUID, под которым будет
 опубликована геометрия.
@@ -182,7 +187,7 @@
     не исключают.
 
 [Декодер Python](https://github.com/mirmik/termin/blob/master/graphics/termin-glb/python/termin/glb/loader.py) ·
-[Нативный документ](https://github.com/mirmik/termin/blob/master/graphics/termin-glb/python/termin/glb/native.py) ·
+[Нативный документ](https://github.com/mirmik/termin/blob/master/graphics/termin-glb-native/python/termin/glb/native.py) ·
 [Ресурсы модели](https://github.com/mirmik/termin/blob/master/editor/termin-glb-adapters/python/termin/glb_adapters/asset.py) ·
 [Создание экземпляров](https://github.com/mirmik/termin/blob/master/editor/termin-glb-adapters/python/termin/glb_adapters/instantiator.py) ·
 [Просмотрщик](https://github.com/mirmik/termin/blob/master/editor/termin-model-viewer/python/termin/model_viewer/model.py)
