@@ -60,6 +60,8 @@ function describeThrown(module, error) {
 }
 
 export class TerminWebHost {
+    #loading = null;
+
     constructor(core, options = {}) {
         this.module = core.module ?? core;
         this.canvas = options.canvas ?? null;
@@ -105,22 +107,23 @@ export class TerminWebHost {
         this.onStateChange?.({state, error});
     }
 
-    async fetchFile(url, label) {
-        const response = await this.fetch(url);
+    async fetchFile(url, label, signal) {
+        const response = await this.fetch(url, {signal});
         if (!response.ok) {
             throw new Error(`failed to fetch ${label}: HTTP ${response.status}`);
         }
         return new Uint8Array(await response.arrayBuffer());
     }
 
-    async loadPackageBlob(packageUrl) {
+    async loadPackageBlob(packageUrl, signal) {
         const supplied = new URL(packageUrl, globalThis.location?.href ?? import.meta.url);
         const isBlob = supplied.protocol === "data:" || supplied.protocol === "blob:" || supplied.pathname.endsWith(".trpkg");
         const blobUrl = isBlob
             ? supplied
             : new URL("package.trpkg", packageBaseUrl(supplied));
         const startedAt = performance.now();
-        const blob = await this.fetchFile(blobUrl, "runtime package blob");
+        const blob = await this.fetchFile(blobUrl, "runtime package blob", signal);
+        signal?.throwIfAborted();
         const pointer = this.module._malloc(blob.byteLength);
         if (!pointer) throw new Error("failed to allocate runtime package blob memory");
         try {
@@ -139,10 +142,21 @@ export class TerminWebHost {
     }
 
     async load(packageUrl, {autoStart = true} = {}) {
-        if (this.state === TerminWebHostState.Loading) {
-            throw new Error("runtime package load is already in progress");
+        if (this.#loading) throw new Error("runtime package load is already in progress");
+        // Claim the host before callbacks or a second load can enter it.
+        const controller = new AbortController();
+        const result = Promise.resolve().then(() => this.#load(packageUrl, autoStart, controller.signal));
+        this.#loading = {controller, result};
+        try {
+            return await result;
+        } finally {
+            this.#loading = null;
         }
-        await this.teardown();
+    }
+
+    async #load(packageUrl, autoStart, signal) {
+        this.#release();
+        signal.throwIfAborted();
         this.setState(TerminWebHostState.Loading);
         const loadStartedAt = performance.now();
         this.loadStartedAt = loadStartedAt;
@@ -162,9 +176,12 @@ export class TerminWebHost {
             graphicsBackend: "",
         };
         try {
-            await this.loadPackageBlob(packageUrl);
+            signal.throwIfAborted();
+            await this.loadPackageBlob(packageUrl, signal);
+            signal.throwIfAborted();
             const graphicsStartedAt = performance.now();
             if (!this.headless) await this.initializeGraphics();
+            signal.throwIfAborted();
             this.metrics.graphicsInitMs = performance.now() - graphicsStartedAt;
             const nativeLoadStartedAt = performance.now();
             const loaded = this.module.ccall(
@@ -181,18 +198,15 @@ export class TerminWebHost {
             if (!this.headless) this.uiButtonListeners = new Map();
             this.setState(TerminWebHostState.Ready);
             this.logger?.info?.("TerminWebHost startup metrics", {...this.metrics});
+            signal.throwIfAborted();
             if (autoStart) this.start();
+            signal.throwIfAborted();
             return this;
         } catch (error) {
+            // teardown awaits this operation and owns cleanup on cancellation.
+            if (signal.aborted) throw signal.reason;
             const message = describeThrown(this.module, error);
-            this.clearUiButtonListeners();
-            if (this.nativeLoaded || this.graphicsStarted) {
-                this.module._termin_web_host_unload();
-            }
-            this.nativeLoaded = false;
-            this.graphicsStarted = false;
-            this.packageBlobUrl = "";
-            this.setState(TerminWebHostState.Error, message);
+            this.#release(TerminWebHostState.Error, message);
             this.logger?.error?.("TerminWebHost load failed:", error);
             throw new Error(message, {cause: error});
         }
@@ -467,9 +481,24 @@ export class TerminWebHost {
     }
 
     async teardown() {
+        const pending = this.#loading;
+        if (pending) {
+            pending.controller.abort();
+            // The native graphics request cannot be interrupted. Drain it before
+            // releasing the device or allowing a replacement scene to use it.
+            try {
+                await pending.result;
+            } catch (error) {
+                if (error !== pending.controller.signal.reason) throw error;
+            }
+        }
+        this.#release();
+    }
+
+    #release(state = TerminWebHostState.Idle, error = "") {
         this.clearUiButtonListeners();
         this.stop();
-        if (this.nativeLoaded || this.graphicsStarted) {
+        if (this.nativeLoaded || this.graphicsStarted || this.packageBlobUrl) {
             this.module._termin_web_host_unload();
         }
         if (this.generatedCanvasId && this.canvas?.id === this.generatedCanvasId) {
@@ -480,9 +509,7 @@ export class TerminWebHost {
         this.graphicsStarted = false;
         this.graphicsBackend = "";
         this.packageBlobUrl = "";
-        if (this.state !== TerminWebHostState.Idle) {
-            this.setState(TerminWebHostState.Idle);
-        }
+        if (this.state !== state || this.error !== error) this.setState(state, error);
     }
 }
 

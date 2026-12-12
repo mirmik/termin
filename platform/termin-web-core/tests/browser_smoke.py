@@ -445,6 +445,51 @@ def evaluate(devtools: DevToolsSocket, expression: str):
     return response["result"].get("value")
 
 
+def check_viewer_late_device(devtools: DevToolsSocket) -> dict:
+    """Hold a real GPUDevice until the timed-out host has released its canvas."""
+    return evaluate(devtools, """(async () => {
+        const {host, core} = globalThis.__terminViewer;
+        const url = host.packageBlobUrl;
+        await host.teardown();
+        const original = GPUAdapter.prototype.requestDevice;
+        let release, supplied;
+        const gate = new Promise(resolve => { release = resolve; });
+        const ready = new Promise(resolve => { supplied = resolve; });
+        GPUAdapter.prototype.requestDevice = async function (...args) {
+            const device = await original.apply(this, args);
+            supplied();
+            await gate;
+            return device;
+        };
+        const status = () => core.module._termin_web_host_graphics_status();
+        let timeout;
+        try {
+            // A zero deadline expires just after the asynchronous request starts.
+            try {
+                await host.initializeGraphics(0);
+                throw Error("The zero deadline did not expire");
+            } catch (error) {
+                if (!error.message.includes("initialization timed out")) throw error;
+            }
+            await Promise.race([ready, new Promise((_, reject) => {
+                timeout = setTimeout(() => reject(Error("GPUDevice was not requested")), 5000);
+            })]);
+            if (status() !== 1) throw Error("Expected pending device");
+            await host.teardown();
+        } finally {
+            clearTimeout(timeout);
+            GPUAdapter.prototype.requestDevice = original;
+            release();
+        }
+        await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)));
+        const lateStatus = status();
+        if (lateStatus !== 0) throw Error("Late GPUDevice changed unloaded host status to " + lateStatus);
+        await host.load(url);
+        await host.waitForFrames(2);
+        return {lateStatus, reloaded: host.state};
+    })()""")
+
+
 def check_viewer_device_loss(devtools: DevToolsSocket) -> dict:
     first_event = len(devtools.events)
     reload_viewer = """(async () => {
@@ -1648,6 +1693,7 @@ def main() -> int:
                 "before_frame": before_metrics,
                 "after_frame": after_metrics,
                 "device_loss": check_viewer_device_loss(devtools),
+                "late_device": check_viewer_late_device(devtools),
             }
 
             devtools.call("Emulation.setDeviceMetricsOverride", {

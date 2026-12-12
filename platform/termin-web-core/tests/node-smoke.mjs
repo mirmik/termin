@@ -229,6 +229,63 @@ await host.teardown();
 if (host.state !== TerminWebHostState.Idle || host.entityCount() !== 0) {
     throw new Error("runtime host teardown did not release the package");
 }
+// A caller can replace a view before the first fetch, or while a custom
+// loader that ignores AbortSignal is still resolving the old scene.
+const packageUrl = new URL("core-package/", fixtures);
+let finishFetch;
+const fetchPending = new Promise((resolve) => { finishFetch = resolve; });
+let notifyFetch;
+const startedFetch = new Promise((resolve) => { notifyFetch = resolve; });
+let fetchCount = 0;
+const pendingStates = [];
+const pendingHost = createTerminWebHost(core, {
+    headless: true,
+    async fetch(url) {
+        ++fetchCount;
+        notifyFetch();
+        await fetchPending;
+        return fetchFile(url);
+    },
+    requestAnimationFrame: requestFrame,
+    cancelAnimationFrame: cancelFrame,
+    onStateChange({state}) { pendingStates.push(state); },
+    logger: {error() {}},
+});
+const loading = pendingHost.load(packageUrl);
+const overlap = pendingHost.reload(packageUrl);
+const overlapResult = assert.rejects(overlap, /load is already in progress/);
+await startedFetch;
+assert.equal(fetchCount, 1, "overlapping loads must not make a second request");
+const closing = pendingHost.teardown();
+finishFetch();
+await Promise.all([overlapResult, assert.rejects(loading, {name: "AbortError"}), closing]);
+assert.equal(pendingHost.state, TerminWebHostState.Idle);
+assert.equal(pendingHost.entityCount(), 0);
+assert.deepEqual(pendingStates, ["idle", "loading", "idle"]);
+assert.equal(frameTimers.size, 0);
+const cancelled = pendingHost.load(packageUrl);
+await Promise.all([assert.rejects(cancelled, {name: "AbortError"}), pendingHost.teardown()]);
+assert.equal(fetchCount, 1, "immediate teardown should not issue a request");
+assert.deepEqual(pendingStates, ["idle", "loading", "idle"]);
+
+// Teardown between staging a blob and opening it must drop the pending
+// reader, including when graphics startup failed before allocating a player.
+await pendingHost.loadPackageBlob(packageUrl);
+const wasm = core.module;
+assert.ok(wasm.ccall("termin_web_host_graphics_start", "number",
+    ["number", "number", "number", "string"], [0, 0, 2, "#canvas"]) < 0);
+assert.match(wasm.UTF8ToString(wasm._termin_web_host_graphics_error()), /size must be positive/);
+await pendingHost.teardown();
+assert.equal(wasm._termin_web_host_graphics_status(), 0);
+assert.equal(wasm.UTF8ToString(wasm._termin_web_host_graphics_error()), "");
+assert.equal(wasm.ccall("termin_web_host_load_headless", "number", ["string"], [""]), 0);
+assert.match(wasm.UTF8ToString(wasm._termin_web_host_error()), /root must not be empty/);
+
+await pendingHost.load(packageUrl, {autoStart: false});
+assert.equal(pendingHost.state, TerminWebHostState.Ready);
+assert.equal(pendingHost.entityCount(), 1);
+await pendingHost.teardown();
+
 for (const [fixture, expected] of [
     ["invalid-package/", "version 4"],
     ["invalid-path-package/", "dot segments"],

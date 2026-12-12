@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -19,6 +20,9 @@ namespace tgfx {
         const char* canvas_selector = "#termin-canvas";
         uint32_t width = 1;
         uint32_t height = 1;
+        // A cancelled request neither configures the surface nor invokes the
+        // completion callback, even if the browser supplies a device later.
+        std::stop_token stop;
     };
 
     using WebGpuDeviceCallback =

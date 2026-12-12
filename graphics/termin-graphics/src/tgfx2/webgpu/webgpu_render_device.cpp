@@ -542,6 +542,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     void WebGpuRenderDevice::request_async(const WebGpuDeviceRequest& request, WebGpuDeviceCallback callback) {
         if (!callback)
             fail("request_async requires a callback");
+        if (request.stop.stop_requested())
+            return;
         const wgpu::Instance instance = wgpuCreateInstance(nullptr);
         if (!instance) {
             callback(nullptr, "wgpuCreateInstance failed");
@@ -563,6 +565,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             wgpu::CallbackMode::AllowSpontaneous,
             [instance, surface, request, callback = std::move(callback)](
                 wgpu::RequestAdapterStatus status, wgpu::Adapter adapter, wgpu::StringView message) mutable {
+                if (request.stop.stop_requested())
+                    return;
                 if (status != wgpu::RequestAdapterStatus::Success) {
                     callback(nullptr, "WebGPU adapter request failed: " + std::string(message.data, message.length));
                     return;
@@ -601,6 +605,8 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
                         wgpu::RequestDeviceStatus device_status,
                         wgpu::Device device,
                         wgpu::StringView device_message) mutable {
+                        if (request.stop.stop_requested())
+                            return;
                         if (device_status != wgpu::RequestDeviceStatus::Success) {
                             callback(nullptr,
                                      "WebGPU device request failed: " +

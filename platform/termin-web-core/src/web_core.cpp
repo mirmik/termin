@@ -8,6 +8,7 @@
 #include <optional>
 #include <span>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -126,6 +127,7 @@ namespace {
     });
 
     struct WebPlayerState {
+        std::stop_source graphics_request;
         std::string canvas_selector = "#termin-canvas";
         std::unique_ptr<WebGL2Context> webgl2_context;
         std::unique_ptr<tgfx::GraphicsHost> graphics_host;
@@ -258,6 +260,8 @@ namespace {
 
     void unload_web_host_package() {
         stop_web_host_loop();
+        web_player_graphics_status = 0;
+        web_player_graphics_error.clear();
         web_headless_package.destroy();
         tgfx::set_builtin_shader_read_callback({});
         tgfx::set_builtin_shader_root(nullptr);
@@ -265,6 +269,7 @@ namespace {
             web_host_frame_count = 0;
             return;
         }
+        web_player->graphics_request.request_stop();
         if (web_player->webgl2_context && !web_player->webgl2_context->make_current()) {
             tc_log_error("TerminWebHost unload: failed to make WebGL2 context current");
         }
@@ -308,7 +313,6 @@ namespace {
             tc_log_info("TerminWebHost unload: GraphicsHost released");
         }
         web_player.reset();
-        web_player_graphics_status = 0;
         web_host_frame_count = 0;
     }
 
@@ -716,7 +720,6 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_core_shutdown() {
     web_render_state.reset();
     web_render_status = 0;
     web_render_error.clear();
-    web_player_graphics_error.clear();
     web_host_error.clear();
     termin::bootstrap::shutdown_runtime();
     return 1;
@@ -949,6 +952,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void termin_web_host_loop_stop() {
 
 extern "C" EMSCRIPTEN_KEEPALIVE void termin_web_host_unload() {
     unload_web_host_package();
+    web_pending_package_reader.reset();
     web_host_error.clear();
 }
 
@@ -1558,6 +1562,7 @@ termin_web_host_graphics_start(uint32_t width, uint32_t height, int requested_ba
     web_player_graphics_status = 1;
     tgfx::WebGpuDeviceRequest request;
     request.canvas_selector = web_player->canvas_selector.c_str();
+    request.stop = web_player->graphics_request.get_token();
     request.width = width;
     request.height = height;
     tgfx::WebGpuRenderDevice::request_async(
