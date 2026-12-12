@@ -1,35 +1,14 @@
 # termin-modules
 
-Minimal C++ runtime for project module loading.
+Загрузчик модулей проекта Termin. Читает `.module` и `.pymodule`,
+выстраивает граф зависимостей, управляет загрузкой и заменой нативных
+библиотек и пакетов Python. Интеграцию с открытыми сценами предоставляет
+`termin-engine`, окружение проекта — `termin-project-modules`.
 
-Current state:
-- `ModuleRuntime` with discovery, dependency ordering, load/unload/reload
-- descriptor parsing via `nos::trent` from `termin-base`
-- working `CppModuleBackend`
-- working `PythonModuleBackend` via Python C API
-- runnable example in `examples/basic`
+[Устройство загрузчика](docs/index.md) · [Интерфейсы и CLI](docs/python-api.md) · [Карта районов](../../docs/districts/index.md)
 
-Build and run:
-
-```bash
-cmake -S . -B build -DCMAKE_PREFIX_PATH=/opt/termin
-cmake --build build -j4
-./build/termin_modules_example
-```
-
-Install as part of the monorepo:
-
-```bash
-./build-and-install.sh
-```
-
-Python package build:
-
-```bash
-CMAKE_PREFIX_PATH=/opt/termin pip install --no-build-isolation ./termin-modules
-```
-
-Notes:
-- `termin-modules` depends on installed `termin-base`
-- Python bindings require `nanobind` from `termin-nanobind-sdk`
-- C++-only configure is supported via `-DTERMIN_MODULES_BUILD_PYTHON=OFF`
+Пакет входит в полный SDK. Из корня монорепозитория выполняются
+`task build` и `task test:python -- editor/termin-project-modules/tests`.
+Для потребителей C++ установленный пакет CMake экспортирует цель
+`termin_modules::termin_modules`. Два связанных модуля и программу на C++
+можно посмотреть в [examples/basic](examples/basic/).

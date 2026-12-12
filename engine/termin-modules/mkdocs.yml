@@ -1,11 +1,30 @@
 site_name: termin-modules
-site_description: Система загрузки модулей для проектов termin
+site_description: Модули проекта Termin, зависимости, нативные библиотеки и перезагрузка Python.
+site_url: https://mirmik.github.io/termin/termin-modules/
+repo_url: https://github.com/mirmik/termin
+repo_name: mirmik/termin
+edit_uri: edit/master/engine/termin-modules/docs/
 theme:
   name: material
-
+  language: ru
+  features:
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+    - search.suggest
+    - search.highlight
+markdown_extensions:
+  - admonition
+  - pymdownx.highlight
+  - pymdownx.superfences
+  - toc:
+      permalink: true
 nav:
-  - Главная: index.md
+  - Модули проекта: index.md
   - Дескрипторы: descriptors.md
-  - Жизненный цикл: lifecycle.md
-  - Коллбеки: callbacks.md
-  - Python API: python-api.md
+  - Загрузка, замена и выгрузка: lifecycle.md
+  - Нативные библиотеки: native.md
+  - Пакеты Python: python.md
+  - Модуль и открытая сцена: callbacks.md
+  - Интерфейсы и команды: python-api.md
+  - К документации Termin: https://mirmik.github.io/termin/

@@ -55,6 +55,9 @@ nav:
       - Идентичность сущности: https://mirmik.github.io/termin/termin-scene/handles/
       - Иерархия и преобразования: https://mirmik.github.io/termin/termin-scene/transforms/
       - Интерфейсы сцены: https://mirmik.github.io/termin/termin-scene/api/
+      - Тип и экземпляр компонента: https://mirmik.github.io/termin/termin-scene/components/
+      - Жизненный цикл компонента: https://mirmik.github.io/termin/termin-scene/lifecycle/
+      - Модули проекта: https://mirmik.github.io/termin/termin-modules/
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:

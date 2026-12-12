@@ -35,8 +35,10 @@ Termin — 3D-движок и нативный редактор для инте�
 
 ### Собирать поведение из компонентов
 
-Entities получают данные и поведение через компоненты. В одном проекте могут
-сочетаться встроенные C++ components, Python-код и project-local C++ modules.
+В документе сцены записаны [имена типов и значения полей](https://mirmik.github.io/termin/termin-scene/components/).
+Код может находиться в самом SDK или [модуле проекта](https://mirmik.github.io/termin/termin-modules/).
+При [перезагрузке модуля](https://mirmik.github.io/termin/termin-modules/callbacks/) движок сохраняет
+состояние открытых объектов на время замены их реализации.
 
 ### Запускать симуляции
 

@@ -1,108 +1,131 @@
-# Python API
+# Интерфейсы и команды
 
-Python-пакет `termin_modules` реэкспортирует native nanobind-модуль:
+У модулей проекта есть два уровня управления из Python.
+`termin_modules.ModuleRuntime` предоставляет загрузчик и операции над
+его записями. `termin.project_modules.ProjectModulesRuntime` дополнительно
+настраивает SDK, окружение Python, связь с движком и обработку изменений.
+Разница видна даже у одноимённого метода `reload_module`.
+
+## Операции над проектом
+
+| Метод `ProjectModulesRuntime` | Смысл и результат |
+| --- | --- |
+| `discover_project(root)` | Завершить прежний сеанс, подготовить новый, обнаружить модули. Возвращает `bool` |
+| `load_project(root)` | Обнаружить и загрузить весь проект в новом сеансе. Возвращает `bool` |
+| `records()`, `find(id)` | Записи в данном сеансе. При промахе `find` возвращает `None` |
+| `runtime()` | Текущий низкоуровневый `ModuleRuntime`. При новом обнаружении он может смениться |
+| `load_module(id)`, `unload_module(id)` | Операция с одним модулем. Результат `bool` |
+| `reload_module(id)` | Заменить модуль **вместе с загруженными потребителями**. Низкоуровневый аналог — `reload_module_with_dependents` |
+| `mark_modules_dirty_for_path(path)` | Найти и отметить модули, которым принадлежит изменённый путь |
+| `dirty_modules()`, `changed_modules()` | Причины отмеченных изменений и более широкий список, включающий необходимость сборки и замены библиотек |
+| `prepare_changed_modules_for_play()` | Применить ожидающие изменения. При отказе затронутая группа остаётся отмеченной для повторной попытки |
+| `bind_native_library(id)` | Получить доступ к функциям [одного поколения](native.md) библиотеки |
+| `close()` | Завершить сеанс. При неудаче возвращает `False` и оставляет возможность повторить закрытие |
+
+У обёртки есть свойства `project_root`, `closed`, `last_error` и
+`sync_live_scenes`. Передача `scene_manager` при создании включает
+синхронизацию открытых сцен. Её можно менять методом
+`set_sync_live_scenes(enabled)`. Для наблюдения за операциями есть
+`add_listener` и `remove_listener`, для строк вывода сборки —
+`add_build_output_listener` и `remove_build_output_listener`.
+
+## Работа с записями
+
+В C++ для собственного `ModuleRuntime` настраивают `ModuleEnvironment`
+и подключают реализации через `register_backend`. В Python это
+`register_cpp_backend(CppModuleBackend())` и
+`register_python_backend(PythonModuleBackend())` из `termin_modules`.
+В полном проектном интерфейсе оба загрузчика уже подключены.
+
+`ModuleRuntime.list()` и `find(id)` дают доступ к записям текущего
+загрузчика. Их содержимое меняется в ходе работы. Для долгого хранения
+подходят скопированные имена и значения. После смены загрузчика
+или повторного обнаружения записи следует запросить заново.
+
+| Поля Python у `ModuleRecord` | Содержание |
+| --- | --- |
+| `id`, `kind`, `descriptor_path`, `dependencies`, `ignored` | Идентификатор, `ModuleKind.Cpp` или `ModuleKind.Python`, место описания, зависимости и признак пропуска |
+| `state`, `cleanup_phase` | [Состояние и незавершённый этап](lifecycle.md). Отсутствие этапа в Python обозначено `ModuleCleanupPhase.None_` |
+| `error_message`, `diagnostics` | Причина отказа и дополнительный вывод, например журнал компилятора |
+| `python_root`, `python_packages`, `python_requirements` | Окружение импорта |
+| `native_artifact_path`, `native_runtime_files`, `clean_command` | Основной файл библиотеки, соседние файлы и команда очистки |
+
+У `ModuleEvent` читаются `kind`, `module_id` и `message`. События
+`Loading` и `Loaded` относятся к разным моментам. Например, после
+`Loading` ещё возможен отказ фабрики или импорта. При расследовании
+`CleanupFailed` важна и фаза в записи самого модуля.
+
+## Выборочная загрузка на примере двух модулей
+
+Фрагмент рассчитан на полный SDK и копию [каталога project](https://github.com/mirmik/termin/tree/master/engine/termin-modules/examples/basic/project)
+в качестве текущего каталога. Нативный пример собирается в Linux
+с установленным CMake и совместимым компилятором. Пакету `python_demo`
+достаточно стандартного окружения, поэтому проектное `.venv` отключено.
 
 ```python
-import termin_modules
+from pathlib import Path
+from termin.project_modules import ProjectModulesRuntime
+
+project = Path.cwd()
+runtime = ProjectModulesRuntime(use_project_venv=False)
+try:
+    if not runtime.discover_project(project):
+        raise RuntimeError(runtime.last_error)
+    ordered = runtime.runtime().resolve_closure(["python_demo"])
+    for name in [record.id for record in ordered]:
+        if not runtime.load_module(name):
+            raise RuntimeError(runtime.last_error)
+        print(name, runtime.find(name).state.name)
+    if not runtime.reload_module("cpp_demo"):
+        raise RuntimeError(runtime.last_error)
+finally:
+    if not runtime.close():
+        raise RuntimeError(runtime.last_error)
 ```
 
-Минимальный пример:
+`resolve_closure` в Python возвращает упорядоченные записи или вызывает
+`RuntimeError` при ошибке графа. В этом примере печатаются
+`cpp_demo Loaded` и `python_demo Loaded`. Последующий запрос замены
+повторно импортирует `python_demo`. Тот же вызов `reload_module("cpp_demo")`
+непосредственно у `ModuleRuntime` завершился бы отказом из-за живого
+потребителя.
 
-```python
-import termin_modules
+## Командная строка
 
-runtime = termin_modules.ModuleRuntime()
-
-env = termin_modules.ModuleEnvironment()
-env.python_executable = "python3"
-env.sync_live_scenes = True
-# Optional host-controlled root for native shadow-load sessions. By default
-# termin-modules uses the system temporary directory.
-env.native_shadow_root = "/path/to/runtime-cache/native-modules"
-
-runtime.set_environment(env)
-runtime.register_cpp_backend(termin_modules.CppModuleBackend())
-runtime.register_python_backend(termin_modules.PythonModuleBackend())
-
-if not runtime.discover("/path/to/project"):
-    raise RuntimeError(runtime.last_error)
-runtime.load_all()
-
-# Explicitly release C++ libraries, Python imports and their search paths.
-# A failed shutdown retains the records/handles and can be retried.
-if not runtime.shutdown():
-    raise RuntimeError(runtime.last_error)
-```
-
-Доступные типы:
-
-- `ModuleRuntime`
-- `ModuleEnvironment`
-- `CppModuleBackend`
-- `PythonModuleBackend`
-- `ModuleKind`
-- `ModuleState`
-- `ModuleCleanupPhase`
-- `ModuleEvent`
-- `ModuleEventKind`
-- `ModuleRecord`
-
-`ModuleEnvironment.sync_live_scenes` управляет интеграцией module runtime с
-живыми сценами. По умолчанию значение `True`: editor/player callbacks
-деградируют module-owned компоненты в `UnknownComponent` перед unload и
-восстанавливают их после load/reload. Для консольных сценариев подготовки
-модулей без открытых сцен, например `termin modules warmup`, это поле следует
-выключать.
-
-Editor не выполняет build в live runtime worker thread. Для isolated artifact
-phase используется CLI:
+`termin modules` и `termin modules warmup` запускают одну и ту же операцию.
+В качестве проекта принимается файл `.terminproj` или каталог внутри
+проекта. По умолчанию поиск начинается с текущего каталога и идёт вверх.
+Для самостоятельного примера выше достаточно программного интерфейса.
+Команда CLI ожидает проект с `.terminproj`.
 
 ```bash
-termin_python -m termin.project_modules.warmup warmup --project /path/to/project --quiet
-termin_python -m termin.project_modules.warmup warmup --project /path/to/project --build-module gameplay
-termin_python -m termin.project_modules.warmup warmup --project /path/to/project --clean-module gameplay
-termin_python -m termin.project_modules.warmup warmup --project /path/to/project --rebuild-module gameplay
+termin modules --project Workshop.terminproj
+termin modules warmup --project Workshop.terminproj --module cpp_demo --module python_demo
 ```
 
-После успешного subprocess build editor выполняет load/reload commit через
-thread-neutral runtime API. CLI process не разделяет с editor CWD, interpreter
-или registries.
+Первая команда загружает весь проект в порядке зависимостей. Вторая
+явно задаёт порядок. Если оставить только `--module python_demo`,
+операция завершится с кодом 1 и сообщением
+`Dependency is not loaded: cpp_demo`. Параметр `--quiet` оставляет
+диагностику ошибок.
 
-## Вызовы функций проектного C++-модуля
+Прогрев может создать или дополнить проектное `.venv`, установить
+требования, вызвать команды сборки, импортировать пакеты и запустить
+инициализацию библиотек. Он исполняет код проекта в своём процессе
+с отключённой синхронизацией открытых сцен.
 
-Python-зависимость должна пользоваться уже загруженной runtime-копией
-библиотеки, а не открывать build artifact через `ctypes.CDLL`/`PyDLL`.
-Повторный `dlopen` обходит lifecycle и может удерживать старую библиотеку
-после reload (уничтожение Python `CDLL` не закрывает её OS handle).
+| Параметр CLI с идентификатором | Соответствующая операция |
+| --- | --- |
+| `--build-module` | `build_module` запускает сборку без загрузки результата |
+| `--clean-module` | `clean_module` запускает настроенную очистку. Для активного модуля прямой вызов отвергается |
+| `--rebuild-module` | `rebuild_module` при необходимости выгружает модуль, выполняет доступную очистку, затем сборку. Сам результат не загружает |
 
-```python
-import ctypes
-from termin.project_modules.runtime import get_project_modules_runtime
+Параметры можно повторять. При смешении групп сначала выполняются
+запросы `--module`, затем сборки, очистки и пересборки. Внутри группы
+сохраняется порядок аргументов. Для подготовки кода при открытой сцене
+есть [отдельный процесс сборки](callbacks.md).
 
-# В .pymodule: dependencies: [gameplay]
-api = get_project_modules_runtime().bind_native_library("gameplay")
-api.gameplay_count.argtypes = [ctypes.c_uint32, ctypes.c_uint32]
-api.gameplay_count.restype = ctypes.c_int
-count = api.gameplay_count(scene_index, scene_generation)
-```
-
-Низкоуровневый эквивалент для собственного `ModuleRuntime`:
-`NativeLibrary(runtime.native_symbols("gameplay"))`, где `NativeLibrary`
-импортируется из `termin_modules.native_library`.
-
-Биндинг принадлежит одной загрузке модуля и не удерживает native handle.
-Cascade reload сначала выгружает Python-зависимости, затем C++-модуль;
-после загрузки новой версии Python-пакет импортируется заново и создаёт новый
-биндинг. Сохранённая внешним кодом старая обёртка получает `RuntimeError` при
-вызове. Автоматической перепривязки старых обёрток нет. `api.valid` позволяет
-проверить актуальность; каждый вызов всё равно проверяется отдельно.
-
-Аргументы и результат описываются ctypes-типами; сигнатуру `argtypes` надо
-задать явно. Контракт предназначен для синхронных C ABI функций. Возвращаемые
-указатели и callback-и с жизнью дольше вызова требуют отдельного управления
-ресурсами и не защищены этим контрактом.
-
-На время native-вызова берётся guard. При активных вызовах backend отказывает
-в выгрузке с диагностикой, в том числе при free-threaded Python; после их
-завершения cleanup можно повторить. Guard освобождается и при ошибке конвертации
-аргументов. Native-функция не должна сама инициировать reload своего модуля.
+[Интерфейс C++](https://github.com/mirmik/termin/blob/master/engine/termin-modules/include/termin_modules/module_runtime.hpp) ·
+[Биндинги](https://github.com/mirmik/termin/blob/master/engine/termin-modules/python/bindings/termin_modules_module.cpp) ·
+[Проектная обёртка](https://github.com/mirmik/termin/blob/master/editor/termin-project-modules/python/termin/project_modules/runtime.py) ·
+[Реализация CLI](https://github.com/mirmik/termin/blob/master/editor/termin-project-modules/python/termin/project_modules/warmup.py)

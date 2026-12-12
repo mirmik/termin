@@ -4,9 +4,10 @@
 
 ## Точка продолжения
 
-Завершены 03 и часть 06 о компонентах. Дальше — **06 · Модули**.
-Сверить дескрипторы, сеанс Python, ABI, порядок загрузки, выгрузки
-и замены кода. Затем 07, 09 и 05.
+Завершены 03 и 06. Следующая тема — **07 · Мир и управление сценами**.
+Сверить ключи, роли, активность, контроллер мира, стек и сохранение
+неактивной сцены по коду и примеру с двумя комнатами. Затем ресурсы (09),
+префабы и рецепты (05), инфраструктура (20).
 
 ## Формулировка для запуска
 
@@ -51,7 +52,42 @@
 
 ## Записи
 
-### 2026-12-12 · 06 · Компоненты, активация и замена
+### 2026-12-12 · 06 · Модули проекта
+
+* [Модель](../../engine/termin-modules/docs/index.md),
+  [дескрипторы](../../engine/termin-modules/docs/descriptors.md) и
+  [порядок замены](../../engine/termin-modules/docs/lifecycle.md)
+  сверены с [разбором](../../engine/termin-modules/src/module_descriptor_parser.cpp)
+  и [загрузчиком](../../engine/termin-modules/src/module_runtime.cpp).
+  В копии примера Linux `--module python_demo` завершился с кодом 1
+  из-за незагруженного поставщика. После явного указания `cpp_demo`
+  первым загружены оба модуля, код 0.
+* [Библиотека и поколения](../../engine/termin-modules/docs/native.md).
+  [Проверка ABI](../../engine/termin-modules/src/native_module_abi.cpp)
+  через `termin_module_native_validator --inspect` подтвердила
+  `cpp_demo` и ABI 1. В отдельно собранной библиотеке `probe` пример
+  с `ctypes` получил 11, после замены старый вызов завершился с
+  ожидаемым `RuntimeError`, новый вернул 11.
+* [Пакеты Python](../../engine/termin-modules/docs/python.md) сверены с
+  [импортом](../../engine/termin-modules/src/module_python_backend.cpp)
+  и [учётом регистраций](../../engine/termin-modules/python/termin_modules/module_context.py).
+  В SDK без установки пакетов `termin-scene==9999.0` пропустил
+  установленную версию 0.5.8. Ограничение зарегистрировано в №4118.
+* [Открытая сцена](../../engine/termin-modules/docs/callbacks.md) и
+  [интерфейсы](../../engine/termin-modules/docs/python-api.md) сверены
+  с [интеграцией](../../engine/termin-engine/src/modules/term_modules_integration.cpp)
+  и [проектной обёрткой](../../editor/termin-project-modules/python/termin/project_modules/runtime.py).
+  Пример с `resolve_closure` выполнен в SDK. Старый [пример C++](../../engine/termin-modules/examples/basic/main.cpp)
+  игнорировал отказ при живом потребителе. После исправления `4ccc822fe`
+  программа, собранная с установленным SDK, успешно заменила пару.
+  На некорректном дескрипторе получены диагностика и код 1.
+* 52 теста `termin-project-modules` и 5 тестов `termin-stdlib` прошли
+  через `task test:python`. В готовой сборке пройдены
+  `termin_modules_runtime_test` и `termin_engine_cpp_module_hot_reload_test`.
+  Пять сайтов собраны, ссылки на 257 страницах проверены.
+  Ветвь загрузчика DLL сверена по коду, без запуска Windows.
+
+### 2026-12-12 · 06 · Компоненты, активация и замена · `42bda8906`
 
 * [Тип и экземпляр](../../engine/termin-scene/docs/components.md) сверены с
   [публикацией Python](../../engine/termin-scene/python/termin/scene/python_component.py)
