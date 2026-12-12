@@ -576,6 +576,11 @@ namespace termin {
         if (contract.vertex_input_count == 2 && contract_has_vertex_input(contract, "pick_id")) {
             return MaterialMeshVertexInput::PositionPickId;
         }
+        // Slang assigns compact input locations. A mesh's location 1 is
+        // normally the normal, even when the shader's second input is UV.
+        if (contract.vertex_input_count == 2 && has_uv && tc_shader_get_language(shader) == TC_SHADER_LANGUAGE_SLANG) {
+            return MaterialMeshVertexInput::PositionUv;
+        }
 
         // Compact predefined views are valid only for the standard material
         // semantics they enumerate. Authored inputs such as vertex color must
@@ -602,6 +607,8 @@ namespace termin {
             return ::termin::draw_tc_mesh(ctx, mesh, {"position"});
         case MaterialMeshVertexInput::PositionPickId:
             return ::termin::draw_tc_mesh(ctx, mesh, {"position", "pick_id"}, true);
+        case MaterialMeshVertexInput::PositionUv:
+            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "uv"}, true);
         case MaterialMeshVertexInput::PositionNormal:
             return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal"});
         case MaterialMeshVertexInput::SkinnedFullMaterial:
@@ -626,6 +633,8 @@ namespace termin {
             return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position"});
         case MaterialMeshVertexInput::PositionPickId:
             return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "pick_id"}, true);
+        case MaterialMeshVertexInput::PositionUv:
+            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "uv"}, true);
         case MaterialMeshVertexInput::PositionNormal:
             return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "normal"});
         case MaterialMeshVertexInput::SkinnedFullMaterial:

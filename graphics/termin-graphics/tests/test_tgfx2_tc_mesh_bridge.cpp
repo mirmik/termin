@@ -99,6 +99,21 @@ TEST_CASE("filter vertex layout by semantic names") {
     CHECK_EQ(filtered.attributes[2].semantic, tgfx::intern_vertex_semantic("weights"));
 }
 
+TEST_CASE("compact shader locations follow the requested semantics even for reordered storage") {
+    tgfx::VertexLayoutDesc layout;
+    layout.stride = 32;
+    layout.attribute_count = 3;
+    layout.attributes[0] = {2, tgfx::VertexFormat::Float2, 0, nullptr};
+    layout.attributes[1] = {0, tgfx::VertexFormat::Float3, 8, nullptr};
+    layout.attributes[2] = {1, tgfx::VertexFormat::Float3, 20, nullptr};
+    const auto filtered = tgfx::filter_vertex_layout_to_semantics(layout, {"position", "uv"}, true);
+    REQUIRE_EQ(filtered.attribute_count, 2u);
+    CHECK_EQ(filtered.attributes[0].offset, 8u);
+    CHECK_EQ(filtered.attributes[1].offset, 0u);
+    CHECK_EQ(filtered.attributes[1].location, 1u);
+    CHECK_EQ(tgfx::vertex_attribute_semantic(filtered.attributes[1]), "uv");
+}
+
 TEST_CASE("semantic filter falls back to standard locations") {
     tgfx::VertexLayoutDesc layout;
     layout.stride = 24;
