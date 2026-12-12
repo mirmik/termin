@@ -100,6 +100,14 @@ nav:
       - Шаг физического мира: physics/step.md
       - Физика в игровой сцене: physics/scene.md
       - Два мира свободного падения: physics/backend.md
+  - Навигация:
+      - Геометрия прохода: navigation/bake.md
+      - Файл навигации и его экземпляры: navigation/asset.md
+      - Запросы к одному тайлу Detour: navigation/detour.md
+      - Путь до цели и путь до края: navigation/path.md
+      - Стыки навигационных поверхностей: navigation/seams.md
+      - Можно ли пройти по поднятому мосту: navigation/drawbridge.md
+      - Сетки полигонов и агент Python: navigation/python.md
   - Анимация:
       - Клип, дорожка и время: animation/clip.md
       - Файл анимации .tanim: animation/file.md

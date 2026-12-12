@@ -590,7 +590,8 @@ navmesh_uuid = builder.bake_detour_asset(
 и сцену можно сразу сохранить со ссылками `DetourPathfindingWorldComponent.navmesh_uuid`
 и `NavMeshKeeperComponent.navmesh_uuid`. При следующем открытии проекта сканер
 находит файл по sidecar, а первый запрос пути загружает тайл. При ошибке
-геометрии запекание завершается до записи.
+геометрии запекание завершается до записи. Подробно об [устройстве
+файла Detour](navigation/asset.md) и [проверке пути](navigation/path.md).
 
 ### Другие форматы
 
@@ -601,5 +602,5 @@ navmesh_uuid = builder.bake_detour_asset(
 | Материал `.material` | `MaterialAsset.from_material(material).save_to_file(path)` записывает материал с UUID и возвращает `True` при успехе. [MaterialAsset](https://github.com/mirmik/termin/blob/master/engine/termin-default-assets/python/termin/default_assets/render/material_asset.py) |
 | Анимация `.tanim` | `termin.animation.save_animation_clip(clip, path)` сохраняет треки и ключи, `load_animation_clip(path)` читает их. При импорте проектный UUID берётся из `.meta`. [Формат клипа](https://github.com/mirmik/termin/blob/master/graphics/termin-animation/docs/index.md) |
 | Воксельная сетка `.voxels` | `VoxelPersistence.save(grid, path)` записывает сетку в локальных координатах с нулевым началом, `load(path)` возвращает `VoxelGrid`. [VoxelPersistence](https://github.com/mirmik/termin/blob/master/engine/termin-voxels/python/termin/voxels/persistence.py) |
-| Навигационная сетка `.navmesh` | `NavMeshPersistence.save(navmesh, path)` записывает полигоны и связи соседства, `load(path)` восстанавливает их. [NavMeshPersistence](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/python/termin/navmesh/persistence.py) |
+| [Сетка полигонов Python](navigation/python.md) `.navmesh` | `NavMeshPersistence.save(navmesh, path)` записывает полигоны и связи соседства, `load(path)` восстанавливает их. [NavMeshPersistence](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/python/termin/navmesh/persistence.py) |
 | Интерфейс `.uiscript` | Дерево виджетов можно описать в тексте. `termin.gui_native.UiScriptParser().parse(source)` разбирает описание, а `UIComponent.ui_layout` связывает сущность с этим ресурсом. [Пример HUD](https://github.com/mirmik/termin/blob/master/test-projects/fem-servo-load/UI/servo_hud.uiscript) |

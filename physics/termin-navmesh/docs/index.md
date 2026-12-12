@@ -1,64 +1,38 @@
-# termin-navmesh
+# Навигация
 
-`termin-navmesh` содержит NavMesh Python bindings и navigation utilities.
+В `termin-navmesh` живут два способа представить доступную для движения
+поверхность. По расширению `.navmesh` их не различить. Сначала стоит
+посмотреть, чем собран ресурс и какой объект ищет путь.
 
-Связанные документы:
+| | Recast и Detour | Полигоны Python |
+| --- | --- | --- |
+| Источник | [`RecastNavMeshBuilderComponent`](https://mirmik.github.io/termin/navigation/bake/) | [`NavMeshBuilderComponent`, `PolygonBuilder`](https://mirmik.github.io/termin/navigation/python/) |
+| Данные | [Тайл Detour в `termin.detour_navmesh`](https://mirmik.github.io/termin/navigation/asset/), ссылка `TcNavMesh` | `NavMesh` со списком `NavPolygon` |
+| Точка входа | [`PathfindingWorld.ensure_scene(scene)`](https://mirmik.github.io/termin/navigation/path/) | `PathfindingWorldComponent` на сущности |
+| Результат | Мировые точки, опоры и признаки полноты | Список точек для `NavMeshAgentComponent` или `None` |
 
-- [Module Map](../../docs/modules.md#termin-navmesh)
-- [Algorithm notes](../python/termin/navmesh/ALGORITHM.md)
+## Устройство пакета
 
-## Основные области
+* `termin_navmesh` содержит реестр ресурсов C и дескриптор
+  [`TcNavMesh`](../include/termin/navmesh/tc_navmesh_handle.hpp).
+  Загрузкой файлов проекта занимается
+  [`termin-default-assets`](../../../engine/termin-default-assets/python/termin/default_assets/navmesh/asset.py).
+  В Python для ссылки достаточно `from termin.navmesh import TcNavMesh`.
+* `termin_navmesh_components` собирает построение сетки, запросы
+  и компоненты сцены. Для одной площадки есть
+  [`DetourQuerySession`](https://mirmik.github.io/termin/navigation/detour/). По сцене в целом
+  маршрут ищется в [графе поверхностей](https://mirmik.github.io/termin/navigation/seams/).
+  Подробности численных методов и ограничений приведены в
+  [технической записке о швах](stitched-surfaces.md).
+* [`_navmesh_native`](../python/bindings/navmesh_module.cpp) даёт доступ
+  к этим объектам из Python. Верхний [импорт `termin.navmesh`](../python/termin/navmesh/__init__.py)
+  ленивый. Модули с [типами данных](../python/termin/navmesh/types.py)
+  и [алгоритмами построения полигонов](../python/termin/navmesh/ALGORITHM.md)
+  можно использовать независимо от запроса нативных классов.
+* [`build_line_ribbon`](../python/termin/navmesh/ribbon_geometry.py)
+  строит ленту вдоль отладочного контура. Компоненты вокселей могут
+  использовать её без обратной зависимости навигации от этих компонентов.
 
-- Python package в `python/termin/navmesh`.
-- Native package ownership:
-  - `termin_navmesh` - C registry for `TcNavMesh` assets.
-  - `termin_navmesh_components` - Recast/Detour-backed scene components.
-  - `termin.navmesh._navmesh_native` - Python bindings for the native
-    components and `TcNavMesh`.
-- Algorithm notes рядом с package-кодом.
-- Packaging metadata в `setup.py` / `pyproject.toml`.
-
-## Публичный API
-
-Python package: `termin.navmesh` через пакет `termin-navmesh`.
-
-Верхний импорт `import termin.navmesh` должен оставаться лёгким и не поднимать
-native Recast/app цепочку. Данные и алгоритмы (`NavMesh`, `NavMeshConfig`,
-`PolygonBuilder`) доступны через ленивые top-level экспорты, а native
-Recast/Detour компоненты загружаются только при обращении к соответствующим
-именам (`RecastNavMeshBuilderComponent`, `DetourPathfindingWorldComponent`,
-`TcNavMesh` и т.п.).
-
-Native Recast/Detour ownership больше не находится в `termin-app`: app-side
-код может подключать editor-specific визуализацию, но runtime/builder
-components и `_navmesh_native` собираются здесь.
-
-`PathfindingWorldComponent` переводит точки и лучи между world и
-local space через `Affine3d`. Обратное преобразование всегда
-checked: регион с singular или non-finite world affine логируется и
-не участвует в path queries/raycast вместо незаметной подстановки identity.
-
-Нейтральный helper `termin.navmesh.ribbon_geometry.build_line_ribbon`
-является публичной границей для построения debug-контуров. Navigation package
-не зависит от `termin-components-voxels`; voxelizer integration направлена в
-обратную сторону и объявляется самим `termin-components-voxels`.
-
-## Asset integration
-
-Navmesh asset ownership живет в `termin-default-assets`:
-
-- `termin.default_assets.navmesh.asset.NavMeshAsset`
-- `termin.default_assets.navmesh.asset_plugin.NavMeshImportPlugin`
-- `termin.default_assets.navmesh.asset_plugin.NavMeshRuntimePlugin`
-
-`TcNavMesh` is the canonical runtime identity. `NavMeshHandle` compatibility
-imports are aliases for `TcNavMesh`, not separate wrappers.
-
-Compatibility status:
-- Domain compatibility re-exports `termin.navmesh.asset`,
-  `termin.navmesh.asset_plugin`, `termin.navmesh.handle`, and
-  `termin.navmesh.navmesh_asset` were removed. Use
-  `termin.default_assets.navmesh.*` and `termin.navmesh.TcNavMesh` directly.
-- App compatibility modules `termin.assets.navmesh_asset`,
-  `termin.assets.navmesh_handle`, and `termin.assets.navmesh_plugin` were
-  removed. Use `termin.default_assets.navmesh.*` directly.
+[Две половины моста](https://mirmik.github.io/termin/navigation/drawbridge/) показывают, как из
+одного файла получаются две поверхности, где заканчивается частичный
+путь и почему на прямом отрезке иногда пять точек.

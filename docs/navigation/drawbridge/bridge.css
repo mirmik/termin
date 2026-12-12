@@ -1,0 +1,47 @@
+#termin-bridge:not([hidden]) {
+  display: grid;
+  grid-template-columns: minmax(0, 1.55fr) minmax(15rem, 1fr);
+  align-items: center;
+  padding: .8em;
+  gap: .85em;
+  margin: 1.3em 0;
+  color: #e4eff4;
+  background: #101f2a;
+  border-radius: .6em;
+  font-variant-numeric: tabular-nums;
+}
+#termin-bridge svg { width: 100%; background: #142a39; border-radius: .4em; display: block; }
+#termin-bridge .bridge-controls { font-size: .94em; }
+#termin-bridge label, #termin-bridge strong { display: block; }
+#termin-bridge #bridge-degrees { float: right; color: #ffcd84; }
+#termin-bridge input { accent-color: #ffcd84; cursor: pointer; }
+#termin-bridge input[type=range] { width: 100%; margin: .55em 0; cursor: ew-resize; }
+#termin-bridge .bridge-seam { display: flex; align-items: center; gap: .6em; margin: .22em 0 .85em; cursor: pointer; }
+#termin-bridge input[type=checkbox] { width: 1.16em; height: 1.16em; }
+#termin-bridge select {
+  display: block;
+  width: 100%;
+  margin: .25em 0 .8em;
+  padding: .44em;
+  border: 1px solid #678494;
+  background: #233d4d;
+  color: inherit;
+  font-size: inherit;
+  border-radius: .3em;
+  cursor: pointer;
+}
+#termin-bridge :focus-visible { outline: 2px solid #ffcd84; outline-offset: 3px; }
+#termin-bridge #bridge-result { color: #88edcf; }
+#termin-bridge #bridge-status { font: .94em/1.6 var(--md-code-font-family, monospace); }
+#termin-bridge #bridge-segments { padding-bottom: .4em; margin: .1em 0 .5em; border-bottom: 1px solid #345463; }
+#termin-bridge .bridge-measure { display: flex; justify-content: space-between; gap: .3em; font-size: .94em; }
+#termin-bridge #bridge-target { color: #ffcd84; }
+#termin-bridge #bridge-closest { color: #e5ebf5; }
+#termin-bridge #bridge-end { color: #88edcf; }
+@media (max-width: 46rem) {
+  #termin-bridge:not([hidden]) { grid-template-columns: minmax(0, 1fr); }
+}
+@media print {
+  #termin-bridge:not([hidden]) { break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  #termin-bridge input[type=range] { display: none; }
+}
