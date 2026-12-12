@@ -10,6 +10,20 @@
 // the scene's current activity after both hooks have completed.
 bool tc_scene_attach_entity_component(tc_scene_handle scene, tc_component* component);
 
+// Move a live row between distinct archetypes. Return the entity swapped into its old slot.
+tc_entity_id tc_archetype_move_row(tc_archetype* src,
+                                   uint32_t src_row,
+                                   tc_archetype* dst,
+                                   tc_entity_id dst_id,
+                                   uint32_t* dst_row,
+                                   const tc_soa_type_registry* reg);
+
+tc_archetype* tc_entity_pool_ensure_archetype(tc_entity_pool* pool, uint64_t mask);
+// Change a row's type set or transfer it to a new entity in another pool.
+// The destination must be the same entity or an empty slot. NULL target removes all values.
+void tc_entity_pool_move_soa(
+    tc_entity_pool* src, tc_entity_id src_id, tc_entity_pool* dst, tc_entity_id dst_id, tc_archetype* target);
+
 typedef tc_vec3 Vec3;
 typedef tc_quat Quat;
 

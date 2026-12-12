@@ -735,20 +735,8 @@ void tc_entity_pool_free(tc_entity_pool* pool, tc_entity_id id) {
     pool->names[idx] = NULL;
 
     // Remove from SoA archetype if present
-    if (pool->soa_archetype_ids[idx] != UINT32_MAX) {
-        uint32_t arch_id = pool->soa_archetype_ids[idx];
-        uint32_t row = pool->soa_archetype_rows[idx];
-        tc_archetype* arch = pool->archetypes[arch_id];
-
-        tc_entity_id swapped = tc_archetype_free_row(arch, row, tc_soa_global_registry());
-        if (tc_entity_id_valid(swapped)) {
-            pool->soa_archetype_rows[swapped.index] = row;
-        }
-
-        pool->soa_archetype_ids[idx] = UINT32_MAX;
-        pool->soa_archetype_rows[idx] = 0;
-        pool->soa_type_masks[idx] = 0;
-    }
+    if (pool->soa_type_masks[idx])
+        tc_entity_pool_move_soa(pool, id, pool, id, NULL);
 
     publish_structure_changed(pool, TC_SCENE_STRUCTURE_ENTITY_DESTROYED, id, old_parent_id, NULL);
 

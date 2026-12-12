@@ -639,6 +639,64 @@ static int test_query_api(void) {
 // Test: Destroy tracking (leak detection)
 // ============================================================================
 
+static int initialized_values;
+static int destroyed_values[8];
+
+static void init_tracked_value(void* ptr) {
+    *(int*)ptr = ++initialized_values;
+}
+
+static void destroy_tracked_value(void* ptr) {
+    int token = *(int*)ptr;
+    if (token > 0 && token < 8)
+        ++destroyed_values[token];
+    else
+        ++destroyed_values[0];
+}
+
+static int test_move_ownership(void) {
+    initialized_values = 0;
+    memset(destroyed_values, 0, sizeof(destroyed_values));
+    tc_entity_pool* pool = tc_entity_pool_create(2);
+    tc_soa_type_desc desc = {
+        .name = "TrackedA", .element_size = sizeof(int), .init = init_tracked_value, .destroy = destroy_tracked_value};
+    tc_soa_type_id a = tc_entity_pool_register_soa_type(pool, &desc);
+    desc.name = "TrackedB";
+    tc_soa_type_id b = tc_entity_pool_register_soa_type(pool, &desc);
+    tc_soa_type_id plain = tc_entity_pool_register_soa_type(
+        pool, &(tc_soa_type_desc){.name = "ZeroInitialized", .element_size = sizeof(int)});
+    tc_entity_id first = tc_entity_pool_alloc(pool, "first");
+    tc_entity_id second = tc_entity_pool_alloc(pool, "second");
+
+    tc_entity_pool_add_soa(pool, first, a);
+    tc_entity_pool_add_soa(pool, first, b);
+    TEST_ASSERT(initialized_values == 2, "adding B must not reinitialize A");
+    TEST_ASSERT(*(int*)tc_entity_pool_get_soa(pool, first, a) == 1, "A kept its identity");
+    tc_entity_pool_add_soa(pool, second, b);
+    tc_entity_pool_add_soa(pool, second, a);
+    TEST_ASSERT(initialized_values == 4, "inserting A before B only initializes A");
+
+    tc_entity_pool_remove_soa(pool, first, b);
+    TEST_ASSERT(destroyed_values[2] == 1 && destroyed_values[1] == 0, "only the removed B is destroyed");
+    TEST_ASSERT(*(int*)tc_entity_pool_get_soa(pool, first, a) == 1, "A survives the downgrade");
+    TEST_ASSERT(*(int*)tc_entity_pool_get_soa(pool, second, b) == 3, "swapped B remains accessible");
+    TEST_ASSERT(*(int*)tc_entity_pool_get_soa(pool, second, a) == 4, "swapped A remains accessible");
+    tc_entity_pool_remove_soa(pool, first, a);
+    TEST_ASSERT(destroyed_values[1] == 1, "last value destroyed on transition to empty");
+
+    tc_entity_pool_add_soa(pool, first, plain);
+    *(int*)tc_entity_pool_get_soa(pool, first, plain) = 42;
+    tc_entity_pool_remove_soa(pool, first, plain);
+    tc_entity_pool_add_soa(pool, first, plain);
+    TEST_ASSERT(*(int*)tc_entity_pool_get_soa(pool, first, plain) == 0, "reused slot is zero-initialized");
+    TEST_ASSERT(!destroyed_values[3] && !destroyed_values[4], "swap must not destroy moved values");
+    tc_entity_pool_destroy(pool);
+    TEST_ASSERT(initialized_values == 4 && !destroyed_values[0], "no spurious init or destroy callbacks");
+    for (int i = 1; i <= 4; ++i)
+        TEST_ASSERT(destroyed_values[i] == 1, "each initialized value destroyed exactly once");
+    return 0;
+}
+
 static int test_destroy_tracking(void) {
     printf("Testing Destroy Tracking...\n");
 
@@ -822,6 +880,7 @@ int main(void) {
     result |= test_query();
     result |= test_query_api();
     result |= test_destroy_tracking();
+    result |= test_move_ownership();
     result |= test_heavy_migration();
     result |= test_swap_remove_correctness();
 
