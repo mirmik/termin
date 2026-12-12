@@ -3,10 +3,18 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from pathlib import PurePosixPath
+from pathlib import PurePosixPath, PureWindowsPath
 
 
+DEFAULT_BUILD_OUTPUT_DIR = "dist"
 SERVICE_RESOURCE_IGNORE_PATHS: tuple[str, ...] = (".termin", ".venv")
+
+
+def normalize_build_output_dir(value: object, *, warning: Callable[[str], None]) -> str:
+    """Keep generated files in a project subdirectory excluded by the scanner."""
+    return normalize_project_resource_path(
+        value, field_name="build_output_dir", warning=warning
+    ) or DEFAULT_BUILD_OUTPUT_DIR
 
 
 def normalize_project_resource_paths(
@@ -54,11 +62,11 @@ def normalize_project_resource_path(
     normalized = value.strip().replace("\\", "/")
     relative_path = PurePosixPath(normalized)
     if (
-        normalized == ""
+        not relative_path.parts
         or relative_path.is_absolute()
-        or normalized == "."
+        or PureWindowsPath(normalized).drive
         or ".." in relative_path.parts
     ):
-        warning(f"{field_name} must be a relative path without dot segments, ignoring")
+        warning(f"{field_name} must be a nonempty relative path without a drive or '..', ignoring")
         return None
     return relative_path.as_posix()

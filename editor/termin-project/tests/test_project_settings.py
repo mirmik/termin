@@ -103,6 +103,21 @@ def test_project_ignored_roots_include_private_service_and_generated_paths(tmp_p
     )
 
 
+@pytest.mark.parametrize("value", ["./", "././", "C:/cache", "C:\\cache", "C:cache", "../outside"])
+def test_project_output_and_ignore_paths_cannot_designate_a_root_or_drive(value):
+    data = {"build_output_dir": value, "ignored_resource_paths": [value]}
+    for reader in (ProjectSettings, ProjectRuntimeSettings):
+        settings = reader.from_dict(data)
+        assert settings.build_output_dir == "dist"
+        assert not settings.ignored_resource_paths
+
+
+def test_project_output_directory_is_normalized_by_both_consumers():
+    data = {"build_output_dir": "  out\\./latest//assets/ "}
+    for reader in (ProjectSettings, ProjectRuntimeSettings):
+        assert reader.from_dict(data).build_output_dir == "out/latest/assets"
+
+
 def test_ignored_resource_path_contract_is_shared_by_editor_build_and_player(tmp_path) -> None:
     values = [
         "Assets",

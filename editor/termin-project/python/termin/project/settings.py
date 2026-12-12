@@ -32,7 +32,9 @@ from termin.render import (
     set_render_sync_mode as c_set_render_sync_mode,
 )
 from termin.project.resource_paths import (
+    DEFAULT_BUILD_OUTPUT_DIR,
     SERVICE_RESOURCE_IGNORE_PATHS as SERVICE_RESOURCE_IGNORE_PATHS,
+    normalize_build_output_dir,
     normalize_project_resource_paths,
 )
 from termin.project.world_controller_selection import (
@@ -141,7 +143,7 @@ class ProjectSettings:
     # Project-relative directory used by the build command. The editor
     # treats this directory as generated output and excludes it from asset
     # discovery and live file watching.
-    build_output_dir: str = "dist"
+    build_output_dir: str = DEFAULT_BUILD_OUTPUT_DIR
     # Project-relative files/directories excluded from resource discovery,
     # live file watching, and project build manifests.
     ignored_resource_paths: list[str] = field(default_factory=list)
@@ -215,10 +217,9 @@ class ProjectSettings:
             log.warning(f"[ProjectSettings] Unknown render_sync_mode '{sync_mode_str}', falling back to NONE")
             sync_mode = RenderSyncMode.NONE
 
-        build_output_dir = _normalize_project_relative_dir(
-            data.get("build_output_dir", "dist"),
-            fallback="dist",
-            field_name="build_output_dir",
+        build_output_dir = normalize_build_output_dir(
+            data.get("build_output_dir", DEFAULT_BUILD_OUTPUT_DIR),
+            warning=lambda message: log.warning(f"[ProjectSettings] {message}"),
         )
         ignored_resource_paths = _normalize_project_relative_paths(
             data.get("ignored_resource_paths", []),
@@ -379,10 +380,9 @@ class ProjectSettingsManager:
 
     def set_build_output_dir(self, value: str) -> None:
         """Set project-relative build output directory and save."""
-        self._settings.build_output_dir = _normalize_project_relative_dir(
+        self._settings.build_output_dir = normalize_build_output_dir(
             value,
-            fallback="dist",
-            field_name="build_output_dir",
+            warning=lambda message: log.warning(f"[ProjectSettings] {message}"),
         )
         self.save()
 
@@ -710,25 +710,6 @@ def _find_legacy_scene_by_suffix(project_root: Path, stored_path: str) -> Path |
         if candidate.is_file():
             return candidate
     return None
-
-
-def _normalize_project_relative_dir(value: object, *, fallback: str, field_name: str) -> str:
-    if type(value) is not str:
-        log.warning(f"[ProjectSettings] {field_name} must be a string, falling back to '{fallback}'")
-        return fallback
-
-    normalized = value.strip().replace("\\", "/")
-    rel_path = PurePosixPath(normalized)
-    if (
-        normalized == ""
-        or rel_path.is_absolute()
-        or normalized == "."
-        or ".." in rel_path.parts
-    ):
-        log.warning(f"[ProjectSettings] Invalid {field_name} '{value}', falling back to '{fallback}'")
-        return fallback
-
-    return rel_path.as_posix()
 
 
 def _normalize_render_phase_names(value: object) -> list[str]:

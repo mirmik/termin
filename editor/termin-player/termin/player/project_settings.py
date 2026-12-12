@@ -12,7 +12,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from termin.project.resource_paths import (
+    DEFAULT_BUILD_OUTPUT_DIR,
     SERVICE_RESOURCE_IGNORE_PATHS as SERVICE_RESOURCE_IGNORE_PATHS,
+    normalize_build_output_dir,
     normalize_project_resource_paths,
 )
 DEFAULT_PLAYER_WINDOW_WIDTH = 1280
@@ -63,7 +65,7 @@ class ProjectPlayerWindowSettings:
 
 @dataclass(frozen=True)
 class ProjectRuntimeSettings:
-    build_output_dir: str = "dist"
+    build_output_dir: str = DEFAULT_BUILD_OUTPUT_DIR
     ignored_resource_paths: tuple[str, ...] = field(default_factory=tuple)
     render_phase_names: tuple[str, ...] = field(
         default_factory=lambda: ("",) * PROJECT_RENDER_PHASE_CAPACITY
@@ -79,10 +81,9 @@ class ProjectRuntimeSettings:
     @staticmethod
     def from_dict(data: dict[str, object]) -> "ProjectRuntimeSettings":
         return ProjectRuntimeSettings(
-            build_output_dir=_project_relative_path(
-                data.get("build_output_dir"),
-                fallback="dist",
-                field_name="build_output_dir",
+            build_output_dir=normalize_build_output_dir(
+                data.get("build_output_dir", DEFAULT_BUILD_OUTPUT_DIR),
+                warning=lambda message: _log_warning(f"[PlayerProjectSettings] {message}"),
             ),
             ignored_resource_paths=tuple(
                 normalize_project_resource_paths(
@@ -163,21 +164,6 @@ def _bool_field(value: object, *, default: bool, field_name: str) -> bool:
         return value
     _log_warning(f"[PlayerProjectSettings] {field_name} must be a boolean, using {default}")
     return default
-
-
-def _project_relative_path(value: object, *, fallback: str, field_name: str) -> str:
-    """Normalize the single build-output directory setting."""
-    if not isinstance(value, str):
-        if value is not None:
-            _log_warning(f"[PlayerProjectSettings] {field_name} must be a relative path, using {fallback!r}")
-        return fallback
-
-    normalized = value.strip().replace("\\", "/")
-    path = Path(normalized)
-    if normalized in ("", ".", "..") or path.is_absolute() or ".." in path.parts:
-        _log_warning(f"[PlayerProjectSettings] {field_name} must stay inside project, using {fallback!r}")
-        return fallback
-    return normalized
 
 
 def _log_warning(message: str) -> None:
