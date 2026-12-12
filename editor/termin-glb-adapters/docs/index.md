@@ -1,5 +1,7 @@
 # termin-glb-adapters
 
+[Регистрация модели, создание экземпляров и ограничения повторного импорта](../../../docs/assets/glb.md)
+
 Termin-owned integration for the portable `termin-glb` domain.
 
 The distribution owns:

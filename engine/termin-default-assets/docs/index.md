@@ -1,9 +1,11 @@
 # termin-default-assets
 
+[Обнаружение файлов](../../../docs/assets/import.md) · [Меши](../../../docs/assets/meshes.md) · [Текстуры](../../../docs/assets/textures.md)
+
 Default asset adapters for Termin SDK.
 
 This package owns the standard `termin-assets` integrations for domain data
-packages. Domain packages such as `tmesh` should remain usable without the
+packages. Domain packages such as `termin-mesh` should remain usable without the
 project asset runtime.
 
 Runtime manager boundary:

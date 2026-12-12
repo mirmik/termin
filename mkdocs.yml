@@ -64,6 +64,9 @@ nav:
   - Ресурсы и состав объектов:
       - Ресурсы и ссылки: assets/index.md
       - Обнаружение и повторный импорт: assets/import.md
+      - От файла GLB до сцены: assets/glb.md
+      - Меш, поверхность и экземпляр: assets/meshes.md
+      - Изображение и текстура: assets/textures.md
   - Районы Termin:
       - Карта районов: districts/index.md
       - Core — нулевой этаж:

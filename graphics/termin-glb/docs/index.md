@@ -1,5 +1,7 @@
 # termin-glb
 
+[От файла GLB до сцены](../../../docs/assets/glb.md) · [Меши](../../../docs/assets/meshes.md)
+
 `termin-glb` owns portable GLB/glTF decoding and runtime resource publication.
 
 The package contains:

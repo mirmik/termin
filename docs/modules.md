@@ -101,19 +101,17 @@ handshake и reconnect, а bounded SPSC очередь принимает sessio
 
 ### termin-mesh / tmesh
 
-Source of truth: [termin-mesh docs](https://github.com/mirmik/termin/blob/master/graphics/termin-mesh/docs/index.md)
-
-Canonical mesh/data layer. `tc_mesh` относится к ядру данных движка, а не к legacy-слою.
-
-Код, который адаптирует mesh к конкретному renderer/device, должен жить выше: например в [termin-graphics](#termin-graphics--tgfx) как adapter к tgfx2 или в [termin-render](#termin-render), если он зависит от render framework.
+[Геометрия, части меша и запросы к поверхности](assets/meshes.md).
+`termin.mesh` содержит `Mesh3`, `TcMesh` и конструкторы примитивов.
+Загрузку на устройство выполняет [графический слой](#termin-graphics--tgfx).
+Привязкой к сущности занимается `termin-components-mesh`.
 
 ### termin-assets
 
-Source of truth: [plugin asset system plan](./plans/2026-05-13-plugin-asset-system.md)
+[Ресурсы и ссылки](assets/index.md) · [Импорт и обновление](assets/import.md)
 
-Shared asset runtime contracts: base asset classes, typed asset registries,
-preload/watch/reload core, and entry-point based plugin discovery. It should
-not own domain-specific asset classes.
+`termin_assets` хранит объекты по UUID, подключает типизированные реестры
+и обработчики файлов. За форматы отвечают плагины.
 
 ### termin-default-assets
 

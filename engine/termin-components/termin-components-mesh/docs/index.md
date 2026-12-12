@@ -1,21 +1,20 @@
 # termin-components-mesh
 
-Mesh component package for attaching mesh data to entities.
-
-Связанные документы:
-
-- [termin-components](../../docs/index.md)
-- [termin-mesh](../../../termin-mesh/docs/index.md)
-- [termin-scene](../../../termin-scene/docs/index.md)
+`MeshComponent` связывает геометрию с сущностью. Режимы публикации
+и запросы в координатах сцены разобраны в
+[статье о мешах](../../../../docs/assets/meshes.md).
 
 ## Основные области
 
-- Component headers in `components/`.
-- Build and packaging metadata in `CMakeLists.txt` / `setup.py`.
+* [Нативный компонент](../components/mesh_component.cpp) и [биндинг](../components/mesh_component_bindings.cpp).
+* [Поставщики геометрии и поиск края](../python/termin/mesh/components/).
+* [Геометрия](../../../../graphics/termin-mesh/docs/index.md) и [сцена](../../../termin-scene/docs/index.md).
 
 ## Публичный API
 
-Python package is installed as part of the Termin component packages. Canonical import naming is tracked in [canonical naming](../../../docs/architecture/2026-03-15-canonical-naming.md).
+Импорт в Python — `from termin.mesh.components import MeshComponent`.
+Процедурный и программный поставщики называются `ProceduralMeshComponent`
+и `ScriptMeshComponent`.
 
 ## Mesh publication contract
 
@@ -27,7 +26,7 @@ Python package is installed as part of the Termin component packages. Canonical 
 - после изменения данных существующего `TcMesh` in-place провайдер обязан
   вызвать `notify_mesh_changed()`.
 
-Каждая публикация увеличивает `mesh_revision` и отправляет scene-local событие
+Явный вызов этих методов увеличивает `mesh_revision` и отправляет scene-local событие
 `termin.mesh_component.changed`. Потребители CPU geometry, включая
 `ColliderComponent`, должны перестраивать производные данные по этому событию,
 а не полагаться на порядок `on_added()` или опрашивать mesh каждый кадр.

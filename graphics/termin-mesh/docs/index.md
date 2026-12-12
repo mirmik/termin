@@ -1,35 +1,28 @@
-# termin-mesh / tmesh
+# termin-mesh
 
-`termin-mesh` содержит canonical mesh/resource data layer и Python-пакет
-`tmesh`. Стандартная asset integration для standalone mesh files живет в
-`termin-default-assets`, чтобы mesh domain package не зависел от
-`termin-assets`.
-
-Связанные документы:
-
-- [Module Map](../../../docs/modules.md#termin-mesh--tmesh)
-- [termin-base](../../../core/termin-base/docs/index.md)
+Пакет хранит геометрию, управляет нативными ресурсами `tc_mesh`
+и выполняет запросы к поверхности. Описание интерфейсов, примеры
+и правила пересчёта координат приведены в статье
+[Меш, поверхность и экземпляр](../../../docs/assets/meshes.md).
+В Python используется `termin.mesh`. Имя `tmesh` встречается в CMake.
 
 ## Основные области
 
-- C/C++ headers в `include/tgfx/` для `tc_mesh`, `tc_texture` и resource registry primitives.
-- Реализация resource containers в `src/resources/`.
-- Python bindings в `python/bindings/`.
-- Python пакет `tmesh` в `python/tmesh/`.
-- Python package `termin.mesh` for mesh runtime handles and scene mesh
-  components. Канонические `MeshAsset`, `MeshSpec`, OBJ/STL loaders и mesh
-  import/runtime plugins находятся в `termin.default_assets.mesh`.
-- Tests в `tests/`.
+* [Публичные типы и реестры](../include/tgfx/).
+* [Геометрия и обработка запросов](../src/resources/tc_mesh.c).
+* [Биндинг](../python/bindings/mesh_bindings.cpp) и [пакет Python](../python/termin/mesh/).
+* [Тесты](../tests/).
+
+[Компонент сцены](../../../engine/termin-components/termin-components-mesh/docs/index.md)
+и [файловые адаптеры](../../../engine/termin-default-assets/docs/index.md)
+живут отдельно. Для геометрических запросов они не нужны.
 
 ## Публичный API
 
-Python:
+Для существующего `mesh` типа `TcMesh` в Python
 
 ```python
-import tmesh
 from termin.geombase import Ray3, Vec3
-from termin.default_assets.mesh.asset import MeshAsset
-from termin.default_assets.mesh.asset_plugin import register_mesh_import_plugin
 
 hit = mesh.raycast(
     Ray3(Vec3(0.25, 0.25, 1.0), Vec3.down()),
@@ -78,8 +71,7 @@ if edge is not None:
 `TcMesh.find_nearest_surface_edge(...)` возвращают read-only
 `TcMeshSurfaceEdgeHit` либо `None`. Его `point` представлен `Vec3`, `indices`
 — фиксированным `tuple[int, int]`, а `distance` и `side` — соответственно
-`float` и `int`. Тип доступен как из `tmesh`, так и из публичного
-`termin.mesh`.
+`float` и `int`. Тип доступен в `termin.mesh`.
 
 `point` и diagonal `metric` проходят проверяемое преобразование в packed
 float. Направления `normal`, `up` и `edge_direction` сначала нормализуются в
@@ -117,7 +109,7 @@ entity-адаптер передаёт обычную mesh-local нормаль 
 
 C/C++ API публикуется через installed headers из `include/`.
 
-`tc_mesh` и `tc_texture` считаются canonical engine resources. Renderer/device-specific upload и handle adapters должны оставаться отдельным слоем поверх этих типов.
+В [termin-graphics](../../termin-graphics/) находятся текстуры и код передачи геометрии на конкретное устройство.
 
 Compatibility status:
 - Domain compatibility re-exports `termin.mesh.asset`,
