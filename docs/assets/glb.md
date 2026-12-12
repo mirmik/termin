@@ -30,7 +30,7 @@
 | `document.build_mesh(i, mesh_uuid, name="", convert_to_z_up=True)` | Публикует один меш с заданным UUID в нативном реестре и возвращает `TcMesh`. Параметры после UUID именованные |
 | `document.build_mesh_with_diagnostics(…)` | Дополнительно возвращает размер и хеш полученных данных в `NativeMeshBuildDiagnostics` |
 
-В минимальной поставке `termin-glb-native` класс документа доступен
+В [минимальной поставке](../sdk-python-wheelhouse.md) `termin-glb-native` класс документа доступен
 через `from termin.glb.native import NativeGLBDocument`. Её хватает
 для просмотра состава файла и публикации меша. Загрузчик сцены,
 преобразование материалов, скелеты и анимация требуют также

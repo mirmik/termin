@@ -28,7 +28,7 @@
 | `task build:cpp` | — | Компиляция и установка нативных библиотек без полного цикла подготовки Python |
 | `task build:bindings` | — | Сборка нативного кода с [расширениями Python](../embedding/extension.md) |
 | `task build:csharp` | — | Генерация и установка [биндингов C#](../embedding/nuget.md) для готовой нативной сборки |
-| `task build:wheels` | Linux | Отдельные колёса Python для библиотек SDK. У [публичного дистрибутива Graphics](../embedding/graphics.md) свой состав |
+| `task build:wheels` | Linux | [Отдельные колёса](../sdk-python-wheelhouse.md#wheel-dir) Python для библиотек SDK. У [публичного дистрибутива Graphics](../embedding/graphics.md) свой состав |
 
 ## Инструменты и установка
 
