@@ -958,7 +958,7 @@ namespace termin::openxr {
         };
         void smoke_thread_main(void* java_vm, void* activity_or_context, OpenXRSmokeStartConfig start_config) {
             install_android_tc_log_callback_once();
-            log_info("OpenXR color smoke thread start");
+            log_info("OpenXR runtime thread start");
 
             const std::string& asset_root = start_config.asset_root;
             OpenXRRemoteProfilerSession remote_profiler;
@@ -1891,7 +1891,7 @@ namespace termin::openxr {
             xr.destroy_session(session);
             release_render_device();
             xr.destroy_instance(instance);
-            log_info("OpenXR color smoke thread stop");
+            log_info("OpenXR runtime thread stop");
         }
 #endif
 
@@ -1904,7 +1904,7 @@ namespace termin::openxr {
                                                                     const OpenXRAndroidStartConfig& config) {
             OpenXRAndroidStartResult result{};
             result.stage = "unsupported";
-            result.detail = "OpenXR color smoke is only available in Android builds with "
+            result.detail = "OpenXR runtime is only available in Android builds with "
                             "OpenXR headers";
 
 #if defined(TERMIN_OPENXR_HAS_HEADERS) && defined(__ANDROID__)
@@ -1926,7 +1926,7 @@ namespace termin::openxr {
             if (g_smoke.running.exchange(true)) {
                 result.started = true;
                 result.stage = "already-running";
-                result.detail = "OpenXR color smoke thread is already running";
+                result.detail = "OpenXR runtime thread is already running";
                 return result;
             }
             if (g_smoke.thread.joinable()) {
@@ -1945,13 +1945,13 @@ namespace termin::openxr {
             } catch (...) {
                 g_smoke.running.store(false);
                 result.stage = "thread";
-                result.detail = "failed to create OpenXR color smoke thread";
+                result.detail = "failed to create OpenXR runtime thread";
                 log_error(result.stage, result.detail);
                 return result;
             }
             result.started = true;
             result.stage = "started";
-            result.detail = "OpenXR color smoke thread started";
+            result.detail = "OpenXR runtime thread started";
 #else
             (void)java_vm;
             (void)activity_or_context;

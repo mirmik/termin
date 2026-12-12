@@ -107,8 +107,11 @@ namespace termin::openxr {
     }
 
     const char* runtime_intent() {
-        return "Quest/OpenXR runtime integration placeholder: create XrInstance/XrSession, render into XR swapchains, "
-               "then submit with xrEndFrame.";
+#if defined(TERMIN_OPENXR_HAS_HEADERS) && defined(__ANDROID__)
+        return "Quest/OpenXR on Android: render a runtime package or a color test into a Vulkan stereo swapchain.";
+#else
+        return "Quest/OpenXR execution requires an Android build with OpenXR headers.";
+#endif
     }
 
     OpenXRAndroidProbeResult probe_android_runtime(void* java_vm, void* activity_or_context) {
