@@ -64,7 +64,7 @@ artifact hash mismatch` относится к архиву CPython. Запуск
 [Общий граф CMake](https://github.com/mirmik/termin/blob/master/CMakeLists.txt) содержит цели C и C++, а вместе
 с ними и [расширения nanobind](embedding/extension.md). В полный
 профиль входят программы редактора и запуска. Тестовые цели включаются
-отдельно при [запуске тестов](smoke-checks.md).
+отдельно при [запуске тестов](building/tests.md).
 
 На [Linux](https://github.com/mirmik/termin/blob/master/scripts/build/bindings.sh) установка CMake сначала
 попадает в `sdk-install-staging` внутри дерева сборки. Оттуда

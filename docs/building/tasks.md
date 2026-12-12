@@ -49,17 +49,17 @@
 
 | Команда | Хост | Назначение |
 | --- | --- | --- |
-| `task test` | — | [Общая проверка](../smoke-checks.md). Ключ `--full` расширяет состав тестов |
-| `task test:cpp` | — | Сборка и запуск C/C++ тестов через CTest |
+| `task test` | — | [Общая проверка](tests.md). Ключ `--full` расширяет состав тестов, `--process-smoke-only` запускает [отдельные программы](../smoke-checks.md) |
+| `task test:cpp` | — | Сборка и запуск C/C++ тестов через [CTest](reports.md) |
 | `task test:python:setup` | — | Подготовка [инструментов и таблицы исходников](overlay.md) для выбранного SDK |
-| `task test:python` | — | Запуск наборов pytest по [манифесту](https://github.com/mirmik/termin/blob/master/build-system/test-suites.json) или выбранным путям |
+| `task test:python` | — | Запуск наборов pytest по [манифесту](https://github.com/mirmik/termin/blob/master/build-system/test-suites.json) или [выбранным путям](tests.md#glb) |
 | `task smoke` | — | Две независимые проверки потребителя с установленным и перенесённым SDK |
 | `task smoke:installed` | — | Сборка программ для Core с указанным SDK. По умолчанию `sdk/` |
 | `task smoke:installed:graphics` | Linux | Сборка графических примеров и отрисовка [галереи](../embedding/gallery.md). По умолчанию `sdk-graphics/` |
 | `task smoke:relocated` | — | Повторное подключение библиотек [после переноса](../embedding/move.md) |
 | `task smoke:avalonia-positioner` | Linux и Windows | Проверка [сцены с кареткой](../embedding/positioner.md) во внешнем приложении Avalonia |
 | `task smoke:wpf-scene` | Windows | Сборка [SceneApp](../embedding/wpf.md), вывод тридцати кадров в WPF через `D3DImage` |
-| `task smoke:present-order` | Linux | Показ нумерованных кадров. Порядок проверяют по внешней записи экрана |
+| `task smoke:present-order` | Linux | [Показ нумерованных кадров](../smoke-checks.md#present). Порядок проверяют по внешней записи экрана |
 | `task smoke:editor-idle` | Linux | Измерение загрузки CPU у бездействующего редактора, отклика на MCP и завершения процесса |
 
 ## Проверки исходного кода

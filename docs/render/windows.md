@@ -114,7 +114,8 @@ count = adapter.consume_pending_events(manager, handle, interceptor=intercept)
 
 У окна есть два свойства режима показа. `requested_presentation_mode`
 помнит, что просило приложение. `presentation_mode` сообщает, что
-получилось у платформы.
+получилось у платформы. Оба режима и наблюдаемый порядок кадров можно
+сопоставить на [окне со счётчиком](../smoke-checks.md#present).
 
 [Сеанс](https://github.com/mirmik/termin/blob/master/graphics/termin-window/src/backend_window.cpp) ·
 [Коллекция окон](https://github.com/mirmik/termin/blob/master/graphics/termin-window/src/window_manager.cpp) ·
