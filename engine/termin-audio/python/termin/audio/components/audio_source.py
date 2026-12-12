@@ -176,9 +176,9 @@ class AudioSource(PythonComponent):
             return
 
         engine = AudioEngine()
-        if not engine.is_initialized:
-            if not engine.initialize():
-                return
+        opening_engine = not engine.is_initialized
+        if opening_engine and not engine.initialize():
+            return
 
         if self._voice is not None:
             self.stop()
@@ -192,6 +192,12 @@ class AudioSource(PythonComponent):
         voice.pitch = self.pitch
         voice.set_spatialization(self.spatial_blend > 0.0)
         voice.set_distance_range(self.min_distance, self.max_distance)
+        if opening_engine or self.spatial_blend > 0.0:
+            listener = self._find_audio_listener()
+            if listener is not None:
+                listener._apply_to_engine(engine, force_volume=opening_engine)
+                if self.spatial_blend > 0.0:
+                    self._update_spatial_audio(listener, voice)
         if not voice.start():
             log.error(f"[AudioSource] Failed to start voice for clip '{self.clip.uuid}'")
             voice.destroy()
@@ -264,7 +270,7 @@ class AudioSource(PythonComponent):
         if listener is None:
             return
 
-        self._update_spatial_audio(listener, AudioEngine(), voice)
+        self._update_spatial_audio(listener, voice)
 
     def _find_audio_listener(self) -> "AudioListener | None":
         """Find the AudioListener in the scene."""
@@ -285,19 +291,14 @@ class AudioSource(PythonComponent):
     def _update_spatial_audio(
         self,
         listener: "AudioListener",
-        engine: AudioEngine,
         voice: TcAudioVoice,
     ) -> None:
         """Update 3D audio positioning based on listener."""
         if self.entity is None or listener.entity is None:
             return
 
-        source_pos = self.entity.world_transform.position
-        listener_pos = listener.entity.world_transform.position
-
-        listener_forward = listener.entity.world_transform.forward
-        engine.set_listener_position(listener_pos.x, listener_pos.y, listener_pos.z)
-        engine.set_listener_direction(listener_forward.x, listener_forward.y, listener_forward.z)
+        source_pos = self.entity.transform.global_position
+        listener_pos = listener.entity.transform.global_position
 
         blended_position = listener_pos + (source_pos - listener_pos) * self.spatial_blend
         voice.set_position(blended_position.x, blended_position.y, blended_position.z)

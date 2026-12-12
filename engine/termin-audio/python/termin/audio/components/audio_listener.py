@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from termin.audio.audio_engine import AudioEngine
 from termin.scene import PythonComponent
 from termin.inspect import InspectField
 
@@ -30,31 +31,29 @@ class AudioListener(PythonComponent):
     def __init__(self, volume: float = 1.0):
         super().__init__(enabled=True)
         self.volume: float = volume
-        self._last_volume: float = volume
+        self._last_volume: float | None = None
 
     def on_scene_active(self) -> None:
-        self._apply_volume()
+        self._apply_to_engine(AudioEngine(), force_volume=True)
 
     def start(self) -> None:
-        """Called before first update."""
         super().start()
-        self._apply_volume()
+        self._apply_to_engine(AudioEngine(), force_volume=True)
 
     def update(self, dt: float) -> None:
-        """Update master volume if changed."""
-        if self.volume != self._last_volume:
-            self._apply_volume()
-            self._last_volume = self.volume
+        self._apply_to_engine(AudioEngine())
 
-    def _apply_volume(self) -> None:
-        """Apply master volume to audio engine."""
-        from termin.audio.audio_engine import AudioEngine
-
-        engine = AudioEngine()
-        if engine.is_initialized:
+    def _apply_to_engine(self, engine: AudioEngine, *, force_volume: bool = False) -> None:
+        if not engine.is_initialized:
+            self._last_volume = None
+            return
+        if force_volume or self.volume != self._last_volume:
             engine.set_master_volume(self.volume)
-            if self.entity is not None:
-                position = self.entity.world_transform.position
-                forward = self.entity.world_transform.forward
-                engine.set_listener_position(position.x, position.y, position.z)
-                engine.set_listener_direction(forward.x, forward.y, forward.z)
+            self._last_volume = self.volume
+        if self.entity is None:
+            return
+        transform = self.entity.transform
+        position = transform.global_position
+        forward = transform.forward()
+        engine.set_listener_position(position.x, position.y, position.z)
+        engine.set_listener_direction(forward.x, forward.y, forward.z)

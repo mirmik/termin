@@ -77,7 +77,8 @@ class AudioEngine:
         offset_x = x - listener_x
         offset_y = y - listener_y
         offset_z = z - listener_z
-        angle = math.degrees(math.atan2(offset_z, offset_x)) % 360.0
+        # Azimuth in the horizontal plane of the scene, measured from +X.
+        angle = math.degrees(math.atan2(offset_y, offset_x)) % 360.0
         distance = math.sqrt(offset_x**2 + offset_y**2 + offset_z**2)
         return angle, distance
 

@@ -3,6 +3,7 @@
 
 #include "tc_audio_internal.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 #include <tcbase/tc_log.h>
@@ -14,12 +15,12 @@ typedef struct tc_audio_voice_slot {
     tc_audio_clip_handle clip;
     ma_audio_buffer_ref buffer;
     ma_sound sound;
-    bool buffer_initialized;
-    bool sound_initialized;
     bool paused;
 } tc_audio_voice_slot;
 
 static ma_engine g_audio_engine;
+// miniaudio retains pointers to both the sound and its data source. Only
+// their owning pointers may move when tc_pool grows.
 static tc_pool g_audio_voice_pool;
 static tc_pool_generation_epoch g_audio_voice_generation_epoch;
 static bool g_audio_engine_initialized = false;
@@ -47,7 +48,7 @@ static bool audio_voice_pool_init(void) {
     if (g_audio_voice_pool_initialized)
         return true;
     if (!tc_pool_init_rebootstrap(
-            &g_audio_voice_pool, sizeof(tc_audio_voice_slot), 32, &g_audio_voice_generation_epoch)) {
+            &g_audio_voice_pool, sizeof(tc_audio_voice_slot*), 32, &g_audio_voice_generation_epoch)) {
         tc_log_error("audio_voice_pool_init: failed to initialize voice pool");
         return false;
     }
@@ -58,7 +59,8 @@ static bool audio_voice_pool_init(void) {
 static tc_audio_voice_slot* audio_voice_get(tc_audio_voice_handle voice) {
     if (!g_audio_voice_pool_initialized)
         return NULL;
-    return (tc_audio_voice_slot*)tc_pool_get(&g_audio_voice_pool, voice);
+    tc_audio_voice_slot** entry = tc_pool_get(&g_audio_voice_pool, voice);
+    return entry ? *entry : NULL;
 }
 
 static void audio_voice_pool_shutdown(void) {
@@ -80,8 +82,8 @@ bool tc_audio_voice_pool_uses_clip(tc_audio_clip_handle clip) {
     for (uint32_t i = 0; i < g_audio_voice_pool.capacity; ++i) {
         if (g_audio_voice_pool.states[i] != TC_SLOT_OCCUPIED)
             continue;
-        tc_audio_voice_slot* voice = (tc_audio_voice_slot*)tc_pool_get_unchecked(&g_audio_voice_pool, i);
-        if (tc_audio_clip_handle_eq(voice->clip, clip))
+        tc_audio_voice_slot* voice = audio_voice_get(tc_audio_voice_at(i));
+        if (voice && tc_audio_clip_handle_eq(voice->clip, clip))
             return true;
     }
     return false;
@@ -117,6 +119,9 @@ bool tc_audio_engine_init(const tc_audio_engine_config* config) {
         return false;
     }
 
+    // Termin uses right-handed world coordinates, with +Y forward and +Z up.
+    ma_engine_listener_set_world_up(&g_audio_engine, 0, 0.0f, 0.0f, 1.0f);
+    ma_engine_listener_set_direction(&g_audio_engine, 0, 0.0f, 1.0f, 0.0f);
     g_audio_engine_initialized = true;
     g_audio_engine_has_device = !selected.no_device;
     tc_log_info("tc_audio_engine_init: initialized %u Hz, %u channels, device=%s",
@@ -236,27 +241,34 @@ tc_audio_voice_handle tc_audio_voice_create(tc_audio_clip_handle clip_handle) {
         tc_log_error("tc_audio_voice_create: voice pool allocation failed");
         return voice_handle;
     }
-    tc_audio_voice_slot* voice = audio_voice_get(voice_handle);
+    tc_audio_voice_slot* voice = calloc(1, sizeof(*voice));
+    if (!voice) {
+        tc_log_error("tc_audio_voice_create: failed to allocate voice");
+        tc_pool_free_slot(&g_audio_voice_pool, voice_handle);
+        return tc_audio_voice_handle_invalid();
+    }
     voice->clip = clip_handle;
 
     ma_result result =
         ma_audio_buffer_ref_init(format, clip->channels, clip->pcm_frames, clip->frame_count, &voice->buffer);
     if (result != MA_SUCCESS) {
         tc_log_error("tc_audio_voice_create: buffer init failed: %s", ma_result_description(result));
+        free(voice);
         tc_pool_free_slot(&g_audio_voice_pool, voice_handle);
         return tc_audio_voice_handle_invalid();
     }
     voice->buffer.sampleRate = clip->sample_rate;
-    voice->buffer_initialized = true;
 
     result = ma_sound_init_from_data_source(&g_audio_engine, (ma_data_source*)&voice->buffer, 0, NULL, &voice->sound);
     if (result != MA_SUCCESS) {
         tc_log_error("tc_audio_voice_create: sound init failed: %s", ma_result_description(result));
         ma_audio_buffer_ref_uninit(&voice->buffer);
+        free(voice);
         tc_pool_free_slot(&g_audio_voice_pool, voice_handle);
         return tc_audio_voice_handle_invalid();
     }
-    voice->sound_initialized = true;
+    tc_audio_voice_slot** entry = tc_pool_get(&g_audio_voice_pool, voice_handle);
+    *entry = voice;
     tc_audio_clip_add_ref(clip);
     return voice_handle;
 }
@@ -266,13 +278,11 @@ bool tc_audio_voice_destroy(tc_audio_voice_handle voice_handle) {
     if (!voice)
         return false;
     tc_audio_clip_handle clip_handle = voice->clip;
-    if (voice->sound_initialized)
-        ma_sound_uninit(&voice->sound);
-    if (voice->buffer_initialized)
-        ma_audio_buffer_ref_uninit(&voice->buffer);
-    voice->sound_initialized = false;
-    voice->buffer_initialized = false;
-    voice->clip = tc_audio_clip_handle_invalid();
+    ma_sound_uninit(&voice->sound);
+    ma_audio_buffer_ref_uninit(&voice->buffer);
+    tc_audio_voice_slot** entry = tc_pool_get(&g_audio_voice_pool, voice_handle);
+    *entry = NULL;
+    free(voice);
     if (!tc_pool_free_slot(&g_audio_voice_pool, voice_handle)) {
         tc_log_error("tc_audio_voice_destroy: failed to free voice slot");
         return false;

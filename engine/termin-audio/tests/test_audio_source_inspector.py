@@ -101,3 +101,57 @@ def test_audio_follows_execution_and_preserves_manual_pause():
         [sys.executable, "--termin-overlay", os.environ["TERMIN_PYTHON_OVERLAY"], "-c", program, str(fixture)],
         check=True,
     )
+
+
+def test_spatial_source_follows_world_transform_and_blends_distance():
+    program = textwrap.dedent("""
+        import math
+        import sys
+
+        from termin.audio import AudioEngine, AudioListener, AudioSource, TcAudioClip
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.engine import SceneMode
+        from termin.geombase import Vec3
+        from termin.scene import TcScene
+
+        bootstrap_player()
+        engine = AudioEngine()
+        scene = TcScene.create("spatial sound")
+        try:
+            assert engine.initialize(no_device=True)
+            observer = scene.create_entity("observer")
+            observer.transform.set_local_position(Vec3(1, 2, 1))
+            observer.add_component(AudioListener(volume=0.25))
+            carriage = scene.create_entity("carriage")
+            carriage.transform.set_local_position(Vec3(6, 8, 0))
+            bell = scene.create_entity("bell")
+            bell.set_parent(carriage)
+            bell.transform.set_local_position(Vec3(1, 2, 1))
+            clip = TcAudioClip.declare("spatial-tone", "tone", sys.argv[1])
+            source = AudioSource(clip=clip, loop=True, spatial_blend=0.5, play_on_awake=True)
+            bell.add_component(source)
+            scene.set_mode(SceneMode.PLAY)
+            scene.update(0.01)
+            assert source.is_playing
+            slot, = [i for i in range(engine.num_channels) if engine.is_channel_playing(i)]
+            angle, distance = engine.get_channel_position(slot)
+            assert math.isclose(distance, 5)
+            assert math.isclose(angle, math.degrees(math.atan2(4, 3)))
+            observer.transform.set_local_position(Vec3(7, 2, 1))
+            scene.update(0.01)
+            assert engine.get_channel_position(slot) == (90, 4)
+            source.spatial_blend = 1.0
+            carriage.transform.set_local_position(Vec3(6, 6, 8))
+            scene.update(0.01)
+            assert engine.get_channel_position(slot) == (90, 10)
+            assert engine.get_master_volume() == 0.25
+        finally:
+            scene.destroy()
+            engine.shutdown()
+            shutdown_player()
+    """)
+    fixture = Path(__file__).parent / "fixtures" / "tone.ogg"
+    subprocess.run(
+        [sys.executable, "--termin-overlay", os.environ["TERMIN_PYTHON_OVERLAY"], "-c", program, str(fixture)],
+        check=True,
+    )

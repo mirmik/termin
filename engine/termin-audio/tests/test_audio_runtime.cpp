@@ -136,4 +136,86 @@ TEST_CASE("malformed Ogg fails without publishing loaded PCM") {
     tc_audio_runtime_shutdown();
 }
 
+TEST_CASE("a source on the right stays on the right when the listener turns in the XY plane") {
+    tc_audio_runtime_init();
+    tc_audio_engine_config config = tc_audio_engine_config_default();
+    config.no_device = true;
+    REQUIRE(tc_audio_engine_init(&config));
+
+    tc_audio_clip_handle clip = tc_audio_clip_create("audio-azimuth");
+    REQUIRE(tc_audio_clip_is_valid(clip));
+    tc_audio_clip_add_ref(tc_audio_clip_get(clip));
+    std::array<float, 1024> mono{};
+    mono.fill(0.1f);
+    REQUIRE(tc_audio_clip_set_pcm(clip, mono.data(), mono.size(), 48000, 1, TC_AUDIO_SAMPLE_FORMAT_F32));
+
+    // Start with the engine's default orientation, then turn by a quarter turn.
+    const std::array<std::array<float, 2>, 4> forward = {{{0, 1}, {-1, 0}, {0, -1}, {1, 0}}};
+    for (size_t i = 0; i < forward.size(); ++i) {
+        const auto [x, y] = forward[i];
+        if (i != 0)
+            tc_audio_engine_set_listener_direction(x, y, 0);
+        const auto voice = tc_audio_voice_create(clip);
+        REQUIRE(tc_audio_voice_is_valid(voice));
+        tc_audio_voice_set_spatialization(voice, true);
+        tc_audio_voice_set_position(voice, x + y, y - x, 0);
+        REQUIRE(tc_audio_voice_start(voice));
+        std::array<float, 2048> output{};
+        REQUIRE(tc_audio_engine_render(output.data(), mono.size()));
+        double left = 0, right = 0;
+        for (size_t sample = 1024; sample < output.size(); sample += 2) {
+            left += output[sample] * output[sample];
+            right += output[sample + 1] * output[sample + 1];
+        }
+        CHECK(right > left);
+        REQUIRE(tc_audio_voice_destroy(voice));
+    }
+    REQUIRE(tc_audio_clip_release(tc_audio_clip_get(clip)));
+    tc_audio_runtime_shutdown();
+}
+
+TEST_CASE("growing the voice pool keeps the original sound and its PCM source connected") {
+    tc_audio_runtime_init();
+    tc_audio_engine_config config = tc_audio_engine_config_default();
+    config.no_device = true;
+    REQUIRE(tc_audio_engine_init(&config));
+
+    auto clip = tc_audio_clip_create("audio-many-voices");
+    REQUIRE(tc_audio_clip_is_valid(clip));
+    std::array<float, 4096> samples{};
+    samples.fill(0.25f);
+    REQUIRE(tc_audio_clip_set_pcm(clip, samples.data(), samples.size(), 48000, 1, TC_AUDIO_SAMPLE_FORMAT_F32));
+
+    const auto first = tc_audio_voice_create(clip);
+    REQUIRE(tc_audio_voice_is_valid(first));
+    tc_audio_voice_set_spatialization(first, false);
+    REQUIRE(tc_audio_voice_start(first));
+    std::array<float, 512> output{};
+    REQUIRE(tc_audio_engine_render(output.data(), 256));
+    CHECK(output.back() > 0);
+
+    const size_t initial_capacity = tc_audio_voice_capacity();
+    for (size_t i = 0; i < initial_capacity; ++i) {
+        const auto next = tc_audio_voice_create(clip);
+        REQUIRE(tc_audio_voice_is_valid(next));
+    }
+    CHECK(tc_audio_voice_count() == initial_capacity + 1);
+    CHECK(tc_audio_voice_capacity() > initial_capacity);
+    CHECK_FALSE(tc_audio_clip_unload(clip));
+    output.fill(0);
+    REQUIRE(tc_audio_engine_render(output.data(), 256));
+    CHECK(output.back() > 0);
+    REQUIRE(tc_audio_voice_pause(first));
+    REQUIRE(tc_audio_engine_render(output.data(), 256));
+    CHECK(output.back() == 0);
+    REQUIRE(tc_audio_voice_resume(first));
+    REQUIRE(tc_audio_engine_render(output.data(), 256));
+    CHECK(output.back() > 0);
+    REQUIRE(tc_audio_voice_destroy(first));
+    CHECK_FALSE(tc_audio_voice_is_valid(first));
+    tc_audio_engine_shutdown();
+    CHECK_FALSE(tc_audio_clip_is_valid(clip));
+    tc_audio_runtime_shutdown();
+}
+
 GUARD_TEST_MAIN();
