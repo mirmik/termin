@@ -153,7 +153,8 @@ def install(
         return executable.resolve(), version
     if require_installed:
         raise RuntimeError(
-            f"Slang {version} is not installed at {install_dir}; run setup-slang-toolchain.sh"
+            f"Slang {version} is not installed at {install_dir}. "
+            f'Run task toolchain:slang -- --install-root "{root}" --no-configure'
         )
     if install_dir.exists():
         raise RuntimeError(
