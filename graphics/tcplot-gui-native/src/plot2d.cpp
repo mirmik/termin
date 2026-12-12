@@ -354,24 +354,28 @@ namespace tcplot::gui_native {
             tc::Log::error("[Plot2D] failed to create data marker");
             return {};
         }
-        if (snap_line_index < impl_->data.lines.size()) {
-            impl_->annotations.set_snap_hook(*handle, [this, snap_line_index](const PlotPoint2D& candidate) {
-                const auto& line = impl_->data.lines[snap_line_index];
-                if (line.x.empty()) {
+        if (snap_line_index < impl_->line_handles.size()) {
+            // A marker can outlive clear_lines() and reuse of a numeric line index.
+            const auto series = impl_->line_handles[snap_line_index];
+            impl_->annotations.set_snap_hook(*handle, [this, series](const PlotPoint2D& candidate) {
+                const auto* line = resolve_plot_line_series_item2d(impl_->scene, series);
+                if (!line || line->x().empty()) {
                     return candidate;
                 }
+                const auto xs = line->x();
+                const auto ys = line->y();
                 std::size_t nearest = 0;
                 double distance = std::numeric_limits<double>::infinity();
-                for (std::size_t index = 0; index < line.x.size(); ++index) {
-                    const double dx = line.x[index] - candidate.x;
-                    const double dy = line.y[index] - candidate.y;
+                for (std::size_t index = 0; index < xs.size(); ++index) {
+                    const double dx = xs[index] - candidate.x;
+                    const double dy = ys[index] - candidate.y;
                     const double squared = dx * dx + dy * dy;
                     if (squared < distance) {
                         distance = squared;
                         nearest = index;
                     }
                 }
-                return PlotPoint2D{line.x[nearest], line.y[nearest]};
+                return PlotPoint2D{xs[nearest], ys[nearest]};
             });
         }
         impl_->annotations.project(impl_->frame, impl_->data);
