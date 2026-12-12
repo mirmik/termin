@@ -9,6 +9,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .local_wheel_artifacts import LocalWheelArtifactError, require_wheel_output_dir
 from .package_manifest import repo_root_from
 from .python_abi import PythonAbiError, PythonAbiIdentity
 from .python_toolchain import PythonToolchainError
@@ -566,9 +567,19 @@ def main(argv: list[str] | None = None) -> int:
 
     wheels_parser = subparsers.add_parser(
         "wheels",
+        allow_abbrev=False,
         help="Build SDK-backed Python wheels.",
     )
-    wheels_parser.add_argument("--build-type", default="Release")
+    wheels_parser.add_argument("--build-type", default="Release", choices=("Release", "Debug"))
+    wheels_parser.add_argument("--debug", "-d", action="store_const", const="Debug", dest="build_type")
+    wheels_parser.add_argument(
+        "--wheel-dir",
+        help="New or empty directory, or a previous Termin wheel set (default: WHEEL_DIR or SDK/wheels).",
+    )
+    wheels_parser.add_argument("--dry-run", action="store_true", help="Check the destination without building.")
+    # Older callers explicitly requested the default rebuild and serial mode.
+    wheels_parser.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
+    wheels_parser.add_argument("--no-parallel", action="store_true", help=argparse.SUPPRESS)
 
     verify_parser = subparsers.add_parser(
         "verify-sdk",
@@ -745,7 +756,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "wheels":
         build_dir = _build_dir(repo_root, args.build_type)
         sdk_prefix = _sdk_prefix(repo_root)
-        wheel_args = list(unknown_args)
+        if unknown_args:
+            wheels_parser.error("unrecognized arguments: " + " ".join(unknown_args))
+        value = args.wheel_dir if args.wheel_dir is not None else os.environ.get(
+            "WHEEL_DIR", str(sdk_prefix / "wheels")
+        )
+        if not value.strip():
+            wheels_parser.error("wheel output directory cannot be empty")
+        wheel_dir = Path(value).absolute()
+        try:
+            require_wheel_output_dir(wheel_dir)
+        except (LocalWheelArtifactError, OSError) as error:
+            print(f"ERROR: {error}", file=sys.stderr)
+            return 2
+        if args.dry_run:
+            print(f"SDK prefix: {sdk_prefix}")
+            print(f"Build dir:  {build_dir}")
+            print(f"Wheelhouse: {wheel_dir}")
+            return 0
         try:
             python_executable = prepare_pinned_python_build_environment(repo_root)
         except (
@@ -763,7 +791,7 @@ def main(argv: list[str] | None = None) -> int:
             repo_root=repo_root,
             sdk_prefix=sdk_prefix,
             build_dir=build_dir,
-            stage_args=wheel_args,
+            wheel_dir=wheel_dir,
             python_executable=python_executable,
         )
     if args.command == "verify-sdk":

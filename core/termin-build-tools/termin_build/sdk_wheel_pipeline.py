@@ -125,49 +125,17 @@ def prepare_locked_runtime_wheels(
     return wheel_dir
 
 
-def _parse_wheelhouse_args(
-    sdk_prefix: Path,
-    build_dir: Path,
-    stage_args: list[str],
-) -> tuple[Path, Path]:
-    wheel_dir_env = os.environ.get("WHEEL_DIR")
-    wheel_dir = Path(wheel_dir_env) if wheel_dir_env else sdk_prefix / "wheels"
-    effective_build_dir = build_dir
-
-    index = 0
-    while index < len(stage_args):
-        arg = stage_args[index]
-        if arg in ("--debug", "-d"):
-            if "BUILD_DIR" not in os.environ:
-                effective_build_dir = build_dir.parent / "Debug"
-        elif arg == "--wheel-dir":
-            index += 1
-            if index >= len(stage_args):
-                raise RuntimeError("--wheel-dir requires a directory")
-            wheel_dir = Path(stage_args[index])
-        elif arg.startswith("--wheel-dir="):
-            wheel_dir = Path(arg.split("=", 1)[1])
-        index += 1
-
-    return wheel_dir, effective_build_dir
-
-
 def build_wheelhouse(
     repo_root: Path,
     sdk_prefix: Path,
     build_dir: Path,
-    stage_args: list[str],
+    wheel_dir: Path,
     *,
     python_executable: Path | None = None,
 ) -> int:
     try:
-        wheel_dir, effective_build_dir = _parse_wheelhouse_args(
-            sdk_prefix,
-            build_dir,
-            stage_args,
-        )
         termin_sdk = _resolve_sdk_prefix(repo_root, sdk_prefix)
-        bindings_dir = _resolve_bindings_dir(repo_root, effective_build_dir)
+        bindings_dir = _resolve_bindings_dir(repo_root, build_dir)
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -262,7 +230,7 @@ def _build_local_package_wheels(
         repo_root=repo_root,
         sdk_prefix=termin_sdk,
         bindings_dir=bindings_dir,
-        wheel_dir=wheel_dir.resolve(),
+        wheel_dir=wheel_dir.absolute(),
         build_python=build_python,
         packages=packages,
         run=_run,

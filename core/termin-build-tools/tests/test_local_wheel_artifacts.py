@@ -196,6 +196,7 @@ def test_composition_replaces_previous_set_with_primary_and_input_wheels(
         )
     destination.mkdir()
     (destination / "stale-1-py3-none-any.whl").write_bytes(b"stale")
+    write_local_wheel_manifest(destination, sdk_prefix=sdk_prefix, expected_wheel_count=1)
 
     compose_local_wheel_artifact_set(
         primary,
@@ -235,3 +236,98 @@ def test_composition_rejects_wheel_filename_collisions(tmp_path: Path) -> None:
             sdk_prefix=sdk_prefix,
             expected_primary_wheel_count=1,
         )
+
+
+@pytest.mark.parametrize(
+    "kind",
+    ["unrelated", "appears_later", "directory", "symlink", "unexpected_wheel"],
+)
+def test_wheel_publication_preserves_unmanaged_files(tmp_path, kind, capsys):
+    sdk_prefix = tmp_path / "sdk"
+    _write_sdk_manifest(sdk_prefix)
+    destination = tmp_path / "output"
+    actual = destination
+    if kind == "symlink":
+        actual = tmp_path / "other"
+        actual.mkdir()
+        try:
+            destination.symlink_to(actual, target_is_directory=True)
+        except OSError as error:
+            pytest.skip(f"Cannot create symbolic links: {error}")
+    else:
+        actual.mkdir()
+    original = actual / "one-1-py3-none-any.whl"
+    original.write_bytes(b"old")
+    if kind not in ("unrelated", "directory"):
+        write_local_wheel_manifest(actual, sdk_prefix=sdk_prefix, expected_wheel_count=1)
+    marker = actual / "notes"
+    if kind == "unexpected_wheel":
+        marker = actual / "other-1-py3-none-any.whl"
+    if kind == "directory":
+        marker.mkdir()
+        marker = marker / "work.txt"
+    if kind not in ("appears_later", "symlink"):
+        marker.write_text("unrelated")
+    calls = []
+
+    def build(command, **kwargs):
+        calls.append("pip")
+        prepared = Path(command[command.index("--wheel-dir") + 1])
+        (prepared / original.name).write_bytes(b"new")
+        if kind == "appears_later":
+            marker.write_text("unrelated")
+        return 0
+
+    result = build_local_wheel_artifact_set(
+        repo_root=tmp_path,
+        sdk_prefix=sdk_prefix,
+        bindings_dir=tmp_path / "bindings",
+        wheel_dir=destination,
+        build_python=tmp_path / "python",
+        packages=_packages()[:1],
+        run=build,
+        clear_build_caches=lambda root: calls.append("clear"),
+    )
+    assert result != 0
+    assert "refusing to replace" in capsys.readouterr().err
+    assert original.read_bytes() == b"old"
+    if kind == "symlink":
+        assert destination.is_symlink()
+    else:
+        assert marker.read_text() == "unrelated"
+    assert calls == (["clear", "pip"] if kind == "appears_later" else [])
+
+
+@pytest.mark.parametrize("kind", ["extra", "modified", "invalid_metadata", "symlink"])
+def test_publisher_does_not_replace_a_folder_with_unrelated_contents(tmp_path, kind):
+    sdk_prefix = tmp_path / "sdk"
+    _write_sdk_manifest(sdk_prefix)
+    source = tmp_path / "built"
+    source.mkdir()
+    (source / "one-1-py3-none-any.whl").write_bytes(b"new")
+    write_local_wheel_manifest(source, sdk_prefix=sdk_prefix, expected_wheel_count=1)
+    destination = tmp_path / "old"
+    destination.mkdir()
+    original = destination / "one-1-py3-none-any.whl"
+    original.write_bytes(b"old")
+    write_local_wheel_manifest(destination, sdk_prefix=sdk_prefix, expected_wheel_count=1)
+    if kind == "extra":
+        (destination / "keep").write_text("unchanged")
+    elif kind == "modified":
+        original.write_bytes(b"edited")
+    elif kind == "invalid_metadata":
+        (destination / LOCAL_WHEEL_MANIFEST_NAME).write_bytes(b"\xff")
+    elif kind == "symlink":
+        saved = tmp_path / "saved"
+        original.rename(saved)
+        try:
+            original.symlink_to(saved)
+        except OSError as error:
+            pytest.skip(f"Cannot create symbolic links: {error}")
+    before = {path.name: path.read_bytes() for path in destination.iterdir()}
+    with pytest.raises(LocalWheelArtifactError, match="refusing to replace"):
+        publish_local_wheel_artifact_set(
+            source, destination, sdk_prefix=sdk_prefix, expected_wheel_count=1,
+        )
+    assert {path.name: path.read_bytes() for path in destination.iterdir()} == before
+    assert original.is_symlink() == (kind == "symlink")

@@ -8,7 +8,6 @@ from termin_build import (
     artifact_manifest,
     sdk,
     sdk_product_inputs,
-    sdk_wheel_pipeline,
 )
 from termin_build.application_payload import load_application_payloads
 from termin_build.package_manifest import load_manifest
@@ -397,18 +396,55 @@ def test_sdk_build_publishes_and_verifies_canonical_wheelhouse(
     assert calls == ["install", "manifest", "publish", "subset", "verify"]
 
 
-def test_wheelhouse_arg_parser_keeps_stage_args_but_extracts_wheel_options(tmp_path):
-    sdk_prefix = tmp_path / "sdk"
-    build_dir = tmp_path / "build" / "Release"
+def test_wheelhouse_cli_passes_selected_destination_and_profile_paths(tmp_path, monkeypatch):
+    collected = {}
+    monkeypatch.setattr(sdk, "prepare_pinned_python_build_environment", lambda root: Path("python"))
+    monkeypatch.setattr(sdk, "build_wheelhouse", lambda **kw: collected.update(kw) or 0)
+    monkeypatch.setenv("TERMIN_SDK_PROFILE", "graphics")
+    monkeypatch.setenv("WHEEL_DIR", str(tmp_path / "explicit default"))
+    assert sdk.main(["wheels", "--debug"]) == 0
+    assert collected["wheel_dir"] == tmp_path / "explicit default"
+    assert collected["build_dir"].name == "Debug-graphics"
+    assert sdk.main(["wheels", "--no-parallel", "--wheel-dir", str(tmp_path / "wheels"), "--force"]) == 0
+    assert collected["wheel_dir"] == tmp_path / "wheels"
+    assert collected["build_dir"].name == "Release-graphics"
 
-    wheel_dir, effective_build_dir = sdk_wheel_pipeline._parse_wheelhouse_args(
-        sdk_prefix,
-        build_dir,
-        ["--no-parallel", "--wheel-dir", str(tmp_path / "wheels"), "--force"],
+
+@pytest.mark.parametrize("options", [
+    ["--wheel-dir="], ["--wheel-dir", ""], ["--wheel-dir", "   "], ["--wheel-dir", "."],
+    ["--wheel-dir", ".."], ["--wheel-dir", "--force"], ["--dry-ru"], ["--unknown"],
+    ["--wheel-dir"], ["--force", "--wheel-dir", "project"], [],
+])
+def test_wheelhouse_cli_rejects_bad_destinations_before_build(
+    tmp_path, monkeypatch, options,
+):
+    monkeypatch.chdir(tmp_path)
+    root = tmp_path / "project"
+    root.mkdir()
+    marker = root / "notes"
+    marker.write_text("keep")
+    monkeypatch.setenv("WHEEL_DIR", str(tmp_path / "new") if options else "")
+    monkeypatch.setattr(
+        sdk, "prepare_pinned_python_build_environment",
+        lambda root: pytest.fail("invalid output must not start a build"),
     )
+    try:
+        result = sdk.main(["--repo-root", str(REPO_ROOT), "wheels", *options])
+    except SystemExit as error:
+        result = error.code
+    assert result == 2
+    assert marker.read_text() == "keep"
 
-    assert wheel_dir == tmp_path / "wheels"
-    assert effective_build_dir == build_dir
+
+def test_preview_wheels_does_not_create_outputs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(
+        sdk, "prepare_pinned_python_build_environment",
+        lambda root: pytest.fail("a preview must not start a build"),
+    )
+    wheel_dir = tmp_path / "sdk wheels"
+    assert sdk.main(["wheels", "--wheel-dir", str(wheel_dir), "--dry-run"]) == 0
+    assert str(wheel_dir) in capsys.readouterr().out
+    assert not wheel_dir.exists()
 
 
 def test_write_android_capabilities_records_placeholder_and_full_abis(tmp_path):

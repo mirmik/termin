@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import sys
 import tempfile
 import uuid
@@ -82,16 +83,18 @@ def write_local_wheel_manifest(
     return output
 
 
-def validate_local_wheel_artifact_set(
+def _read_local_wheel_set(
     wheel_dir: Path,
     *,
-    sdk_prefix: Path,
     expected_wheel_count: int | None = None,
-) -> dict[str, object]:
+) -> tuple[dict[str, object], PythonAbiIdentity]:
     manifest_path = wheel_dir / LOCAL_WHEEL_MANIFEST_NAME
     try:
+        for path in wheel_dir.iterdir():
+            if path.is_symlink() or not path.is_file():
+                raise LocalWheelArtifactError(f"unexpected entry in local wheel directory: {path}")
         payload = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, ValueError) as error:
         raise LocalWheelArtifactError(f"cannot read local wheel artifact manifest {manifest_path}: {error}") from error
     if not isinstance(payload, dict):
         raise LocalWheelArtifactError("local wheel artifact manifest must be an object")
@@ -99,21 +102,6 @@ def validate_local_wheel_artifact_set(
         raise LocalWheelArtifactError("unsupported local wheel artifact schema")
     if payload.get("manifest_kind") != LOCAL_WHEEL_MANIFEST_KIND:
         raise LocalWheelArtifactError("invalid local wheel artifact manifest kind")
-
-    artifact_manifest = _artifact_manifest(sdk_prefix)
-    if payload.get("native_build_id") != artifact_manifest.native_build_id:
-        raise LocalWheelArtifactError("local wheel artifact native_build_id does not match the SDK")
-    try:
-        wheel_abi = PythonAbiIdentity.from_mapping(
-            payload.get("python_abi"),
-            context="local wheel artifact Python ABI",
-        )
-        wheel_abi.require_matches(
-            artifact_manifest.python_abi,
-            context="local wheel artifact/SDK Python ABI",
-        )
-    except RuntimeError as error:
-        raise LocalWheelArtifactError(str(error)) from error
 
     declared = payload.get("wheels")
     if not isinstance(declared, list):
@@ -137,22 +125,75 @@ def validate_local_wheel_artifact_set(
         raise LocalWheelArtifactError(
             f"expected {expected_wheel_count} local wheels, found {len(actual_entries)} under {wheel_dir}"
         )
+    if not isinstance(payload.get("native_build_id"), str) or not payload["native_build_id"]:
+        raise LocalWheelArtifactError("missing local wheel artifact native_build_id")
+    try:
+        abi = PythonAbiIdentity.from_mapping(
+            payload.get("python_abi"),
+            context="local wheel artifact Python ABI",
+        )
+    except RuntimeError as error:
+        raise LocalWheelArtifactError(str(error)) from error
+    return payload, abi
+
+
+def validate_local_wheel_artifact_set(
+    wheel_dir: Path,
+    *,
+    sdk_prefix: Path,
+    expected_wheel_count: int | None = None,
+) -> dict[str, object]:
+    payload, wheel_abi = _read_local_wheel_set(wheel_dir, expected_wheel_count=expected_wheel_count)
+    artifact_manifest = _artifact_manifest(sdk_prefix)
+    if payload.get("native_build_id") != artifact_manifest.native_build_id:
+        raise LocalWheelArtifactError("local wheel artifact native_build_id does not match the SDK")
+    try:
+        wheel_abi.require_matches(
+            artifact_manifest.python_abi,
+            context="local wheel artifact/SDK Python ABI",
+        )
+    except RuntimeError as error:
+        raise LocalWheelArtifactError(str(error)) from error
+
     return payload
 
 
+def require_wheel_output_dir(destination: Path) -> None:
+    """Only replace empty directories or complete, possibly older, Termin sets."""
+    if destination.is_symlink() or destination.name == "..":
+        raise LocalWheelArtifactError(f"refusing to replace indirect path {destination}")
+    if Path.cwd().resolve().is_relative_to(destination.resolve()):
+        raise LocalWheelArtifactError(f"refusing to replace working directory or parent {destination}")
+    if not destination.exists():
+        return
+    if not destination.is_dir() or (
+        os.name == "nt" and destination.lstat().st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise LocalWheelArtifactError(f"refusing to replace non-directory or link {destination}")
+    if any(destination.iterdir()):
+        try:
+            _read_local_wheel_set(destination)
+        except LocalWheelArtifactError as error:
+            raise LocalWheelArtifactError(f"refusing to replace {destination}: {error}") from error
+
+
 def _replace_directory(prepared: Path, destination: Path) -> None:
+    # pip can take minutes. Check the directory again after the build.
+    require_wheel_output_dir(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
     backup = destination.with_name(f".{destination.name}.previous-{uuid.uuid4().hex}")
     had_destination = destination.exists()
     if had_destination:
         destination.replace(backup)
     try:
+        if had_destination:
+            require_wheel_output_dir(backup)
         prepared.replace(destination)
     except Exception:
         if had_destination and backup.exists():
             backup.replace(destination)
         raise
-    if backup.exists():
+    if had_destination:
         shutil.rmtree(backup)
 
 
@@ -169,6 +210,11 @@ def build_local_wheel_artifact_set(
     bundle_runtime_libraries: bool = False,
     package_version: str | None = None,
 ) -> int:
+    try:
+        require_wheel_output_dir(wheel_dir)
+    except (LocalWheelArtifactError, OSError) as error:
+        print(f"ERROR: {error}", file=sys.stderr)
+        return 1
     wheel_dir.parent.mkdir(parents=True, exist_ok=True)
     bundle_runtime_libraries_value = "1" if bundle_runtime_libraries else "0"
     env = os.environ.copy()
