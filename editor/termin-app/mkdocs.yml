@@ -1,34 +1,45 @@
-site_name: Termin Editor
-site_description: 3D-движок — ECS, физика, рендеринг, анимация, навигация
+site_name: Редактор Termin
+site_description: Проекты, документы сцен, инструменты редактора, автоматизация и сборка приложений.
 site_url: https://mirmik.github.io/termin/termin-app/
 repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/editor/termin-app/docs/
-docs_dir: docs
 theme:
   name: material
   language: ru
   features:
     - navigation.sections
     - navigation.top
+    - navigation.footer
+    - content.code.copy
     - search.suggest
     - search.highlight
 markdown_extensions:
   - admonition
-  - codehilite
+  - pymdownx.highlight
+  - pymdownx.superfences
   - toc:
       permalink: true
 nav:
-  - Главная: index.md
-  - Быстрый старт: getting-started.md
-  - Концепции: concepts.md
-  - Termin CLI: termin-cli.md
-  - Project build manifest: project-build-manifest.md
-  - API:
-    - Обзор: api/index.md
-    - C API: api/c-api.md
-  - Архитектура:
-    - Расширения сцены: scene_extensions_architecture.md
-    - Архитектура редактора: editor-architecture.md
-    - Flat Viewport/RenderTarget: rendering-flat-viewport-target-model.md
-    - Editor MCP diagnostics: editor-mcp.md
+  - Проект и редактор: index.md
+  - Проект:
+      - Что хранится в проекте: concepts.md
+      - Настройки проекта: project-settings.md
+      - Какая сцена откроется: scene-paths.md
+      - Слои и флаги: classification.md
+  - Редактор:
+      - Запуск редактора: getting-started.md
+      - Сеанс редактора: editor-architecture.md
+      - Расширения сцены: scene_extensions_architecture.md
+      - Камера редактора: editor-camera.md
+      - Куб ориентации: orientation-cube.md
+      - Карты тайлов: editor-tile-maps.md
+      - Область вывода и цель: rendering-flat-viewport-target-model.md
+  - Инструменты:
+      - Команды termin: termin-cli.md
+      - MCP редактора: editor-mcp.md
+      - Сборка приложения: project-build-manifest.md
+  - Интерфейсы:
+      - Обзор: api/index.md
+      - Интерфейс C: api/c-api.md
+  - К документации Termin: https://mirmik.github.io/termin/

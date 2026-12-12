@@ -1,31 +1,42 @@
-# Termin
+# Проект и редактор
 
-`termin-app` — основной application/editor слой монорепозитория Termin. Здесь живут редактор, project tooling и интеграция engine/domain-модулей в пользовательское приложение.
+В редакторе Termin можно открыть сцену, передвинуть куб, запустить
+игру и увидеть, как куб падает. После остановки он снова будет висеть
+над землёй. Чтобы объяснить, в каком положении куб окажется завтра,
+нужно знать, какой экземпляр сцены менялся и что попало на диск.
 
-Native UI является единственным frontend редактора. Старые tcgui и Qt/PyQt
-проекции и legacy toolkit удалены.
+## На диске
 
-## Актуальные документы
+[Проект](concepts.md) начинается с небольшого файла `.terminproj`.
+По соседству лежат документы сцен и [настройки](project-settings.md).
+Одни данные важны для игры, другие позволяют продолжить работу
+с того же места. В статье [«Какая сцена откроется»](scene-paths.md)
+у редактора и плеера разные ответы даже при двух одинаковых именах
+файлов.
 
-- [Архитектура редактора](editor-architecture.md)
-- [Навигационный куб viewport](orientation-cube.md)
-- [Project build manifest](project-build-manifest.md)
-- [Editor MCP diagnostics](editor-mcp.md)
-- [Плоская модель Viewport / RenderTarget](rendering-flat-viewport-target-model.md)
-- [Scene extensions architecture](scene_extensions_architecture.md)
+Некоторые свойства приобретают смысл только в пределах проекта.
+Так, номер слоя записан у каждой сущности, а [имя слоя](classification.md)
+общее для всех уровней. Выбор папки для результатов сборки одновременно
+меняет область поиска ресурсов.
 
-## Содержание
+## В памяти
 
-```{toctree}
-:maxdepth: 2
+[Запуск](getting-started.md) связывает процесс с проектом.
+[Сеанс редактора](editor-architecture.md) объединяет движок, документы,
+инструменты и окна. [Камера редактора](editor-camera.md) позволяет
+исследовать пространство уровня независимо от игровой камеры.
+[Область вывода](rendering-flat-viewport-target-model.md) определяет,
+где окажется готовое изображение.
 
-getting-started
-concepts
-editor-architecture
-orientation-cube
-project-build-manifest
-editor-mcp
-rendering-flat-viewport-target-model
-scene_extensions_architecture
-api/index
-```
+Устройство самих [сцен и сущностей](https://mirmik.github.io/termin/termin-scene/),
+[загружаемых модулей](https://mirmik.github.io/termin/termin-modules/) и
+[миров столкновений](https://mirmik.github.io/termin/termin-collision/) разобрано отдельно.
+
+## Из другой программы
+
+Команды [`termin`](termin-cli.md) позволяют обратиться к проекту
+на диске. Через [MCP редактора](editor-mcp.md) можно увидеть результат
+правки, которая ещё ни разу не сохранялась. Источник данных особенно
+важен при проверке того, что войдёт в [сборку](project-build-manifest.md).
+
+[Интерфейсы движка](api/index.md) · [Документация Termin](https://mirmik.github.io/termin/)
