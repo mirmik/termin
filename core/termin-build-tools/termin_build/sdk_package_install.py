@@ -171,7 +171,7 @@ def _print_install_failure_summary(
 
     print(
         "Close pytest, Python REPLs, and stale environment processes, "
-        "then rerun install-pip-packages.ps1 --editable --force.",
+        "then rerun task install:packages -- --editable --force.",
         file=sys.stderr,
     )
 

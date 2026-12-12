@@ -508,7 +508,7 @@ def test_editable_install_failure_reports_windows_native_lock_context(
     assert "Python package sync stopped" in captured.err
     assert str(native_artifact) in captured.err
     assert "python.exe 123" in captured.err
-    assert "install-pip-packages.ps1 --editable --force" in captured.err
+    assert "task install:packages -- --editable --force" in captured.err
 
 
 @pytest.mark.parametrize(

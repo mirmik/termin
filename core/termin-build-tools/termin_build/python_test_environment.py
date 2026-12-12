@@ -431,8 +431,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"ERROR: {error}", file=sys.stderr)
         if args.command == "validate":
             print(
-                "Run scripts/test/setup-python-env.sh "
-                "(or scripts\\test\\setup-python-env.ps1 on Windows) to rebuild it.",
+                "Run task test:python:setup with the same SDK profile to rebuild it.",
                 file=sys.stderr,
             )
         return 1

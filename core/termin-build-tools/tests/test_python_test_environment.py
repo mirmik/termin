@@ -243,3 +243,16 @@ def test_manifest_is_stable_json(tmp_path: Path) -> None:
     )
 
     assert json.loads(json.dumps(manifest)) == manifest
+
+
+def test_validate_reports_public_task_for_missing_environment(tmp_path: Path, capsys) -> None:
+    result = python_test_environment.main([
+        "validate",
+        "--environment-root", str(tmp_path / "absent"),
+        "--requirements", str(tmp_path / "requirements.txt"),
+    ])
+
+    assert result == 1
+    error = capsys.readouterr().err
+    assert "packages are missing" in error
+    assert "task test:python:setup" in error
