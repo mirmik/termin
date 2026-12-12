@@ -20,10 +20,10 @@ from termin.player.project_settings import (
     load_project_runtime_settings,
 )
 
-# Headless scenes still consume UI documents and CPU animation clips embedded in GLB containers.
+# Headless scenes consume CPU mesh geometry, UI documents and GLB animation clips.
 _RENDER_RESOURCE_TYPE_IDS = frozenset(
     {
-        "material", "mesh", "pipeline", "shader", "sprite_asset", "sprite_animation_clip",
+        "material", "pipeline", "shader", "sprite_asset", "sprite_animation_clip",
         "texture", "tile_map_asset", "tile_set_asset",
     }
 )
@@ -58,13 +58,14 @@ class SourceAssetIssue:
 def register_project_runtime_resources(*, include_render_resources: bool) -> None:
     """Register builtin resources needed before scene deserialization."""
     rm = DefaultResourceManager.instance()
+    # Builtin meshes are lazy. A collision query can request one without a GPU.
+    rm.register_builtin_meshes()
     if not include_render_resources:
         return
 
     rm.register_builtin_shaders()
     rm.register_builtin_textures()
     rm.register_builtin_materials()
-    rm.register_builtin_meshes()
     rm.register_builtin_pipelines()
 
 

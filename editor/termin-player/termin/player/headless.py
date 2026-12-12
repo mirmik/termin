@@ -18,7 +18,7 @@ from termin.scene.scene_file import read_scene_data
 
 _RENDER_SCENE_EXTENSION_KEYS = frozenset({"render_mount", "render_state"})
 _RENDER_ONLY_COMPONENT_TYPES = frozenset(
-    {"CameraComponent", "LightComponent", "MeshComponent", "MeshRenderer", "SpriteRenderer2D", "SpriteAnimator2D"}
+    {"CameraComponent", "LightComponent", "MeshRenderer", "SpriteRenderer2D", "SpriteAnimator2D"}
 )
 
 
@@ -383,6 +383,17 @@ def _prepare_headless_scene_data(
     return scene_data, ignored_extensions, tuple(sorted(set(ignored_components)))
 
 
+def _uses_entity_mesh(component: object) -> bool:
+    if not isinstance(component, dict) or component.get("type") != "ColliderComponent":
+        return False
+    data = component.get("data")
+    return (
+        isinstance(data, dict)
+        and data.get("collider_type") == "ConvexHull"
+        and data.get("convex_hull_mesh_source") == "MeshComponent"
+    )
+
+
 def _filter_headless_entity(entity: object, ignored_components: list[str]) -> object:
     if not isinstance(entity, dict):
         return entity
@@ -390,10 +401,13 @@ def _filter_headless_entity(entity: object, ignored_components: list[str]) -> ob
     filtered = dict(entity)
     components = entity.get("components")
     if isinstance(components, list):
+        # A hull reads the sibling's CPU geometry and local mesh offset.
+        # Determine this before filtering so component order is immaterial.
+        needs_mesh = any(_uses_entity_mesh(component) for component in components)
         retained_components = []
         for component in components:
             component_type = component.get("type") if isinstance(component, dict) else None
-            if component_type in _RENDER_ONLY_COMPONENT_TYPES:
+            if component_type in _RENDER_ONLY_COMPONENT_TYPES or (component_type == "MeshComponent" and not needs_mesh):
                 ignored_components.append(component_type)
                 continue
             retained_components.append(component)
