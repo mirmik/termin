@@ -174,3 +174,29 @@ def test_profiler_history_after_preserves_raw_timing_and_reports_gaps():
             profiler.end_frame()
         profiler.clear_history()
         profiler.enabled = previous_enabled
+
+
+def test_section_name_truncation_preserves_complete_utf8_code_points():
+    profiler = Profiler.instance()
+    previous_enabled = profiler.enabled
+    profiler.enabled = True
+    profiler.clear_history()
+    try:
+        cases = [
+            ("a" * 63, "a" * 63),
+            ("я" * 32, "я" * 31),
+            ("b" * 61 + "界", "b" * 61),
+            ("c" * 60 + "🌐", "c" * 60),
+            ("d" * 59 + "🌐!", "d" * 59 + "🌐"),
+        ]
+        profiler.begin_frame()
+        try:
+            for name, _ in cases:
+                with profiler.section(name):
+                    pass
+        finally:
+            profiler.end_frame()
+        assert list(profiler.last_complete_frame().sections) == [name for _, name in cases]
+    finally:
+        profiler.clear_history()
+        profiler.enabled = previous_enabled

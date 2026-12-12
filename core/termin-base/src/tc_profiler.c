@@ -444,15 +444,30 @@ static tc_section_lookup_entry* section_lookup_slot(
     }
 }
 
-static int find_or_create_section(const char* name, int parent_index) {
-    tc_frame_profile* frame = g_profiler.current_frame;
+static uint32_t hash_section_prefix(const char* name, size_t limit, int parent_index, size_t* length_out) {
     uint32_t hash = 2166136261u ^ (uint32_t)parent_index;
     size_t length = 0;
-    while (length < TC_PROFILER_MAX_NAME_LEN - 1u && name[length] != '\0') {
+    while (length < limit && name[length] != '\0') {
         hash = (hash ^ (unsigned char)name[length]) * 16777619u;
         ++length;
     }
+    *length_out = length;
+    return hash;
+}
+
+static int find_or_create_section(const char* name, int parent_index) {
+    tc_frame_profile* frame = g_profiler.current_frame;
+    size_t length;
+    uint32_t hash = hash_section_prefix(name, TC_PROFILER_MAX_NAME_LEN - 1u, parent_index, &length);
     const bool truncated = name[length] != '\0';
+    // Keep valid UTF-8 readable in Python and on the wire. If the first omitted
+    // byte continues a code point, exclude that entire code point from the key.
+    if (truncated && ((unsigned char)name[length] & 0xc0u) == 0x80u) {
+        size_t boundary = length;
+        while (boundary && ((unsigned char)name[boundary] & 0xc0u) == 0x80u)
+            --boundary;
+        hash = hash_section_prefix(name, boundary, parent_index, &length);
+    }
     const uint32_t epoch = g_profiler.section_lookup_epoch;
     const size_t capacity = g_profiler.section_lookup_capacity;
     tc_section_lookup_entry* entry = capacity ? section_lookup_slot(hash, name, length, parent_index) : NULL;
