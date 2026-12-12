@@ -223,8 +223,9 @@ namespace {
     int web_player_graphics_status = 0;
     std::string web_player_graphics_error;
     std::string web_host_error;
-    // A rejected probe is a synchronous caller error. The render loop separately
-    // monitors web_host_error for fatal simulation/render failures.
+    // Rejected scene commands are reported to the immediate caller. The render
+    // loop separately monitors web_host_error for fatal runtime failures.
+    std::string web_scene_error;
     std::string web_height_trace_error;
     std::string web_visual_scene_error;
     std::string web_chart_error;
@@ -262,6 +263,8 @@ namespace {
         stop_web_host_loop();
         web_player_graphics_status = 0;
         web_player_graphics_error.clear();
+        web_scene_error.clear();
+        web_height_trace_error.clear();
         web_headless_package.destroy();
         tgfx::set_builtin_shader_read_callback({});
         tgfx::set_builtin_shader_root(nullptr);
@@ -973,14 +976,18 @@ extern "C" EMSCRIPTEN_KEEPALIVE std::size_t termin_web_host_entity_count() {
                : 0;
 }
 
+extern "C" EMSCRIPTEN_KEEPALIVE const char* termin_web_host_scene_error() {
+    return web_scene_error.c_str();
+}
+
 extern "C" EMSCRIPTEN_KEEPALIVE const char* termin_web_host_pick_entity(float x, float y) {
     try {
         if (!web_player || !web_player->engine || !web_player->package.scene.valid())
             throw std::runtime_error("there is no active browser scene");
         return termin::web::pick_mesh_entity(web_player->presentation_display, x, y);
     } catch (const std::exception& e) {
-        web_host_error = e.what();
-        tc_log_error("TerminWebHost pick: %s", web_host_error.c_str());
+        web_scene_error = e.what();
+        tc_log_error("TerminWebHost pick: %s", web_scene_error.c_str());
         return nullptr;
     }
 }
@@ -999,8 +1006,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_set_light_enabled(const char
         web_player->engine->scene_manager.request_render();
         return 1;
     } catch (const std::exception& e) {
-        web_host_error = e.what();
-        tc_log_error("TerminWebHost set light: %s", web_host_error.c_str());
+        web_scene_error = e.what();
+        tc_log_error("TerminWebHost set light: %s", web_scene_error.c_str());
         return 0;
     }
 }
@@ -1011,8 +1018,8 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_reset_rigid_body(const char*
         web_player->engine->scene_manager.request_render();
         return 1;
     } catch (const std::exception& e) {
-        web_host_error = e.what();
-        tc_log_error("TerminWebHost reset rigid body '%s': %s", uuid ? uuid : "", web_host_error.c_str());
+        web_scene_error = e.what();
+        tc_log_error("TerminWebHost reset rigid body '%s': %s", uuid ? uuid : "", web_scene_error.c_str());
         return 0;
     }
 }

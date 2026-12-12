@@ -376,7 +376,7 @@ export class TerminWebHost {
     pickEntity(x, y) {
         if (!Number.isFinite(x) || !Number.isFinite(y)) throw new TypeError("Expected finite framebuffer coordinates");
         const pointer = this.module._termin_web_host_pick_entity(x, y);
-        if (!pointer) throw new Error(this.module.UTF8ToString(this.module._termin_web_host_error()) || "Scene picking failed");
+        if (!pointer) throw new Error(this.module.UTF8ToString(this.module._termin_web_host_scene_error()) || "Scene picking failed");
         return this.module.UTF8ToString(pointer) || null;
     }
 
@@ -386,13 +386,13 @@ export class TerminWebHost {
         }
         const success = this.module.ccall("termin_web_host_set_light_enabled", "number",
             ["string", "number"], [uuid, Number(enabled)]);
-        if (!success) throw new Error(this.module.UTF8ToString(this.module._termin_web_host_error()) || "Could not update light");
+        if (!success) throw new Error(this.module.UTF8ToString(this.module._termin_web_host_scene_error()) || "Could not update light");
     }
 
     resetRigidBody(uuid) {
         if (typeof uuid !== "string" || !uuid) throw new TypeError("Expected a rigid body entity UUID");
         const success = this.module.ccall("termin_web_host_reset_rigid_body", "number", ["string"], [uuid]);
-        if (!success) throw new Error(this.module.UTF8ToString(this.module._termin_web_host_error()) || "Could not reset rigid body");
+        if (!success) throw new Error(this.module.UTF8ToString(this.module._termin_web_host_scene_error()) || "Could not reset rigid body");
     }
 
     /** Sample the body's world-space centre-of-mass Z after each fixed physics step.

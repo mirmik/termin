@@ -284,6 +284,16 @@ assert.match(wasm.UTF8ToString(wasm._termin_web_host_error()), /root must not be
 await pendingHost.load(packageUrl, {autoStart: false});
 assert.equal(pendingHost.state, TerminWebHostState.Ready);
 assert.equal(pendingHost.entityCount(), 1);
+// A caller can handle a missing object. The render loop must never see a
+// rejected scene command as a fatal frame error on its next callback.
+for (const command of [
+    () => pendingHost.pickEntity(4, 5),
+    () => pendingHost.setLightEnabled("missing", true),
+    () => pendingHost.resetRigidBody("missing"),
+]) {
+    assert.throws(command, /no active browser scene/);
+    assert.equal(wasm.UTF8ToString(wasm._termin_web_host_error()), "");
+}
 await pendingHost.teardown();
 
 for (const [fixture, expected] of [
