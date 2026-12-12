@@ -1212,6 +1212,9 @@ namespace termin::physics_qopt {
             result.status = QpStatus::Optimal;
             result.diagnostic = DynamicsSystemDiagnostic::None;
             result.dynamics = first_dynamics;
+            result.position_projection = QpSolveResult::skipped();
+            result.velocity_projection = QpSolveResult::skipped();
+            result.friction_projection = QpSolveResult::skipped();
             result.unilateral_constraint_count = unilateral_constraint_count;
             result.friction_cone_facets = options.friction_cone_facets;
             QpSolveResult second_dynamics;
@@ -1658,9 +1661,6 @@ namespace termin::physics_qopt {
                 return failure;
             }
 
-            if (friction_contact_count == 0) {
-                result.friction_projection = QpSolveResult::skipped();
-            }
             impl_->commit_step();
             step_open = false;
             return result;

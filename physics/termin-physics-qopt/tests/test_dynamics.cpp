@@ -654,6 +654,7 @@ int main() {
     });
     TERMIN_QOPT_CHECK(system_step.ok());
     TERMIN_QOPT_CHECK(system_step.position_iterations == 1);
+    TERMIN_QOPT_CHECK(system_step.position_projection.diagnostic == QpDiagnostic::None);
     TERMIN_QOPT_CHECK(std::abs(scalar_state->position) < 1e-12);
     TERMIN_QOPT_CHECK(std::abs(scalar_state->velocity) < 1e-12);
     TERMIN_QOPT_CHECK(std::abs(scalar_state->acceleration) < 1e-12);
@@ -672,6 +673,8 @@ int main() {
     TERMIN_QOPT_CHECK(projected.ok());
     TERMIN_QOPT_CHECK(projected.unilateral_constraint_count == 2);
     TERMIN_QOPT_CHECK(projected.velocity_projection.status == QpStatus::Optimal);
+    TERMIN_QOPT_CHECK(projected.velocity_projection.diagnostic == QpDiagnostic::None);
+    TERMIN_QOPT_CHECK(projected.position_projection.diagnostic == QpDiagnostic::SolveSkipped);
     TERMIN_QOPT_CHECK(std::abs(transient_state->velocity) < 1e-12);
     TERMIN_QOPT_CHECK(std::abs(transient_state->reactions[0] - 3.0) < 1e-12);
     TERMIN_QOPT_CHECK(transient_state->reactions[1] >= 0.0);
@@ -717,6 +720,16 @@ int main() {
     TERMIN_QOPT_CHECK(zero_rows.ok());
     TERMIN_QOPT_CHECK(zero_rows.unilateral_constraint_count == 0);
     TERMIN_QOPT_CHECK(transient_state->registration_count == 3);
+    for (const auto& phase : {zero_rows.position_projection, zero_rows.velocity_projection,
+                              zero_rows.friction_projection}) {
+        TERMIN_QOPT_CHECK(phase.status == QpStatus::Optimal);
+        TERMIN_QOPT_CHECK(phase.diagnostic == QpDiagnostic::SolveSkipped);
+        TERMIN_QOPT_CHECK(std::isnan(phase.stationarity_linf));
+        TERMIN_QOPT_CHECK(std::isnan(phase.equality_linf));
+        TERMIN_QOPT_CHECK(std::isnan(phase.inequality_linf));
+        TERMIN_QOPT_CHECK(std::isnan(phase.dual_linf));
+        TERMIN_QOPT_CHECK(std::isnan(phase.complementarity_linf));
+    }
 
     return 0;
 }
