@@ -177,6 +177,18 @@ def test_project_settings_invalid_player_window_fields_use_defaults() -> None:
     assert settings.player_window == ProjectPlayerWindowSettings()
 
 
+@pytest.mark.parametrize(("name", "suffix"), [
+    ("_Port", "p_port"),
+    ("Port _West", "port.p_west"),
+    ("01 Harbor", "p01.harbor"),
+])
+def test_generated_application_id_is_valid_for_each_project_name_segment(name, suffix):
+    settings = ProjectSettings.for_project(name)
+    stored = ProjectSettings.from_dict(settings.to_dict())
+    assert stored.application.application_id == f"org.termin.builds.{suffix}"
+    assert stored.application.label == name
+
+
 def test_project_application_identity_defaults_and_round_trips() -> None:
     first = ProjectSettings.from_dict({}, project_name="First Game")
     second = ProjectSettings.from_dict({}, project_name="Second Game")

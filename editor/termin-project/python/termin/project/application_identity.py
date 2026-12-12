@@ -65,7 +65,7 @@ def default_project_application_identity(project_name: str) -> ProjectApplicatio
     for part in slug.split("."):
         if not part:
             continue
-        parts.append(f"p{part}" if part[0].isdigit() else part)
+        parts.append(part if part[0].isalpha() else f"p{part}")
     if not parts:
         parts = ["project"]
     return ProjectApplicationIdentity(
