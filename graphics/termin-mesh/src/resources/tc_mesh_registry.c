@@ -255,7 +255,7 @@ bool tc_mesh_register_uuid_alias(const char* uuid, tc_mesh_handle target) {
         tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: out of memory");
         return false;
     }
-    strcpy(alias->uuid, uuid);
+    tc_resource_copy_uuid(alias->uuid, sizeof(alias->uuid), uuid, "tc_mesh_register_uuid_alias");
     alias->target = target;
     alias->next = g_mesh_aliases;
     g_mesh_aliases = alias;
@@ -313,6 +313,10 @@ tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name) {
     tc_mesh_handle existing = tc_mesh_find(uuid);
     if (!tc_mesh_handle_is_invalid(existing)) {
         tc_mesh* mesh = tc_mesh_get(existing);
+        if (!mesh) {
+            tc_log(TC_LOG_ERROR, "tc_mesh_declare: stale mesh registration for '%s'", uuid);
+            return tc_mesh_handle_invalid();
+        }
         if (name && *name && strcmp(mesh->header.uuid, uuid) == 0)
             mesh->header.name = tc_intern_string(name);
         return existing;

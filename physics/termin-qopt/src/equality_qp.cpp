@@ -178,8 +178,7 @@ namespace termin::qopt {
                                                                             const Rhs& gradients,
                                                                             Rhs& responses,
                                                                             QpTolerance tolerance) {
-            responses = -gradients;
-            factor.solveInPlace(responses);
+            responses = factor.solve(-gradients);
             const Rhs hessian_times_x = hessian * responses;
             if (!responses.allFinite() || !hessian_times_x.allFinite()) {
                 return std::nullopt;

@@ -390,7 +390,7 @@ namespace termin {
                    v.filter == filter;
         });
         if (found == impl_->variants.end()) {
-            impl_->variants.push_back({scene, layer, category, filter, {}});
+            impl_->variants.push_back({scene, layer, category, filter, {}, {}});
             found = std::prev(impl_->variants.end());
         }
         auto& groups = impl_->work_groups;

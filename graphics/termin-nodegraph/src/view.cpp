@@ -585,7 +585,7 @@ namespace termin::nodegraph {
             is_closed = true;
             gui_native::SceneView* live_view = std::exchange(view, nullptr);
             const tc_widget_handle root = live_view && destroy_root ? live_view->handle() : tc_widget_handle_invalid();
-            if (document.valid() && tc_ui_document_is_alive(document.handle(), root)) {
+            if (live_view && document.valid() && tc_ui_document_is_alive(document.handle(), root)) {
                 live_view->set_pointer_handler({});
                 live_view->set_key_handler({});
                 live_view->clear_widget_portals();

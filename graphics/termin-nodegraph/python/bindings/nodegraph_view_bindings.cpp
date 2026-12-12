@@ -1,6 +1,7 @@
 #include "nodegraph_view_bindings.hpp"
 
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
 
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cmath>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 #include <termin/gui_native/python_widget_handle.hpp>
 #include <termin/gui_native/scene_view.hpp>
@@ -97,8 +99,8 @@ namespace termin::nodegraph::python_bindings {
                 descriptor.style = nb::cast<tc_ui_style_override>(value["style"]);
             if (value.contains("choices")) {
                 for (nb::handle choice : nb::cast<nb::iterable>(value["choices"])) {
-                    const auto pair = nb::cast<std::array<std::string, 2>>(choice);
-                    descriptor.choices.push_back({pair[0], pair[1]});
+                    auto [key, label] = nb::cast<std::pair<std::string, std::string>>(choice);
+                    descriptor.choices.push_back({std::move(key), std::move(label)});
                 }
             }
             return descriptor;

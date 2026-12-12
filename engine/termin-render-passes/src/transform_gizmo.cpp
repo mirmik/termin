@@ -254,10 +254,9 @@ namespace termin {
     }
 
     void TransformGizmo::draw_solid(SolidPrimitiveRenderer* renderer,
-                                    tgfx::RenderContext2* ctx2,
-                                    const Mat44f& view,
-                                    const Mat44f& proj) {
-        (void)ctx2;
+                                    tgfx::RenderContext2* /*ctx2*/,
+                                    const Mat44f& /*view*/,
+                                    const Mat44f& /*proj*/) {
         if (!visible || !_has_target())
             return;
 
@@ -312,10 +311,9 @@ namespace termin {
     }
 
     void TransformGizmo::draw_transparent_solid(SolidPrimitiveRenderer* renderer,
-                                                tgfx::RenderContext2* ctx2,
-                                                const Mat44f& view,
-                                                const Mat44f& proj) {
-        (void)ctx2;
+                                                tgfx::RenderContext2* /*ctx2*/,
+                                                const Mat44f& /*view*/,
+                                                const Mat44f& /*proj*/) {
         if (!visible || !_has_target())
             return;
 
@@ -522,7 +520,7 @@ namespace termin {
         }
     }
 
-    void TransformGizmo::on_drag(int collider_id, const Vec3f& position, const Vec3f& delta) {
+    void TransformGizmo::on_drag(int collider_id, const Vec3f& position, const Vec3f& /*delta*/) {
         if (!_has_target())
             return;
 
@@ -539,7 +537,7 @@ namespace termin {
         }
     }
 
-    void TransformGizmo::on_release(int collider_id) {
+    void TransformGizmo::on_release(int /*collider_id*/) {
         // Call drag end handler for undo support
         if (_drag_active && on_drag_end && _has_target() && _target->supports_transform_undo()) {
             GeneralPose3 end_pose = _target->local_pose_for_undo();
@@ -549,7 +547,7 @@ namespace termin {
         _reset_drag_state();
     }
 
-    void TransformGizmo::on_cancel(int collider_id) {
+    void TransformGizmo::on_cancel(int /*collider_id*/) {
         if (_drag_active && _has_target()) {
             _target->set_global_position(_drag_start_global_position);
             if (_target->supports_rotation())
@@ -575,7 +573,7 @@ namespace termin {
         _target->set_global_position(_constrain_position(new_position, _drag_start_global_position));
     }
 
-    void TransformGizmo::_apply_rotation(TransformElement element, const Vec3f& plane_hit) {
+    void TransformGizmo::_apply_rotation(TransformElement /*element*/, const Vec3f& plane_hit) {
         if (!_has_rot_vec0)
             return;
 

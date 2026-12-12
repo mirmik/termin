@@ -840,6 +840,8 @@ namespace termin::player {
                 return "reloading";
             case termin_modules::ModuleEventKind::Failed:
                 return "failed";
+            case termin_modules::ModuleEventKind::CleanupFailed:
+                return "cleanup-failed";
             }
             return "unknown";
         }
@@ -1194,9 +1196,12 @@ print(json.dumps({
                 modules_runtime.register_backend(std::make_shared<termin_modules::CppModuleBackend>());
                 modules_runtime.register_backend(std::make_shared<termin_modules::PythonModuleBackend>());
                 modules_runtime.set_event_callback([](const termin_modules::ModuleEvent& event) {
-                    if (event.kind == termin_modules::ModuleEventKind::Failed) {
-                        tc_log_error(
-                            "termin_player: module %s failed: %s", event.module_id.c_str(), event.message.c_str());
+                    if (event.kind == termin_modules::ModuleEventKind::Failed ||
+                        event.kind == termin_modules::ModuleEventKind::CleanupFailed) {
+                        tc_log_error("termin_player: module %s %s: %s",
+                                     event.module_id.c_str(),
+                                     module_event_name(event.kind).c_str(),
+                                     event.message.c_str());
                         return;
                     }
                     tc_log_info(
