@@ -228,6 +228,8 @@ internal sealed partial class PositionerScene : IDisposable
         var line = _scene!.Entities.CreateEntity("Default line smoke").AddComponentByName("LineRenderer");
         if (!line.IsValid)
             throw new InvalidOperationException("Termin could not create the default LineRenderer.");
+        if (!line.IsDrawable || line.IsInputHandler)
+            throw new InvalidOperationException("Unexpected capabilities for the default LineRenderer.");
         line.SetField("width", 0.07f);
         var points = TerminCore.ValueListNew();
         try

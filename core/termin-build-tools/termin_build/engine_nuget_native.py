@@ -31,6 +31,7 @@ _PINVOKE_ROOTS = (
     "termin_graphics2",
     "termin_gui_native",
     "termin_gui_native_document_renderer",
+    "termin_input",
     "termin_inspect",
     "termin_mesh",
     "termin_nodegraph_ui",

@@ -37,7 +37,8 @@ public readonly struct ComponentRef
     }
 
     /// <summary>
-    /// Check if component reference is valid.
+    /// True for a non-null pointer. This borrowed reference cannot detect
+    /// removal of its component or destruction of the owning scene.
     /// </summary>
     public bool IsValid => _ptr != IntPtr.Zero;
 
@@ -81,12 +82,12 @@ public readonly struct ComponentRef
     }
 
     /// <summary>
-    /// Check if this component is drawable (has drawable vtable).
+    /// True if the native drawable capability is attached, even while disabled.
     /// </summary>
     public bool IsDrawable => _ptr != IntPtr.Zero && TerminCore.ComponentGetIsDrawable(_ptr);
 
     /// <summary>
-    /// Check if this component handles input (has input vtable).
+    /// True if the native input capability is attached, even while disabled.
     /// </summary>
     public bool IsInputHandler => _ptr != IntPtr.Zero && TerminCore.ComponentGetIsInputHandler(_ptr);
 

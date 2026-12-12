@@ -30,6 +30,7 @@ public static class TerminCore
     const string GRAPHICS_DLL = NativeLibraryNames.Graphics;
     const string TGFX2_DLL = NativeLibraryNames.Graphics2;
     const string RENDER_DLL = "termin_render";
+    const string INPUT_DLL = "termin_input";
     const string DISPLAY_DLL = "termin_display";
     const string INSPECT_DLL = "termin_inspect";
     const string COLLISION_DLL = NativeLibraryNames.Collision;
@@ -602,11 +603,14 @@ public static class TerminCore
     [DllImport(SCENE_DLL, EntryPoint = "tc_component_set_active_in_editor")]
     public static extern void ComponentSetActiveInEditor(IntPtr component, [MarshalAs(UnmanagedType.U1)] bool active);
 
-    [DllImport(SCENE_DLL, EntryPoint = "tc_component_get_is_drawable")]
-    [return: MarshalAs(UnmanagedType.U1)]
-    public static extern bool ComponentGetIsDrawable(IntPtr component);
+    [DllImport(RENDER_DLL, EntryPoint = "tc_drawable_capability_get")]
+    private static extern IntPtr DrawableCapabilityGet(IntPtr component);
 
-    [DllImport(SCENE_DLL, EntryPoint = "tc_component_get_is_input_handler")]
+    // Same predicate as the native inline tc_component_is_drawable.
+    public static bool ComponentGetIsDrawable(IntPtr component) =>
+        component != IntPtr.Zero && DrawableCapabilityGet(component) != IntPtr.Zero;
+
+    [DllImport(INPUT_DLL, EntryPoint = "tc_component_get_is_input_handler")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool ComponentGetIsInputHandler(IntPtr component);
 

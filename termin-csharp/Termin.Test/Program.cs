@@ -135,6 +135,27 @@ try
     if (scene.IsActive || scene.IsPlaying)
         throw new InvalidOperationException("Parking a scene must leave its active lifecycle.");
 
+    var entity = scene.Entities.CreateEntity("Component capabilities");
+    foreach (var (type, drawable, handlesInput) in new[]
+    {
+        ("LineRenderer", true, false),
+        ("CameraComponent", false, false),
+        ("OrbitCameraController", false, true),
+    })
+    {
+        var component = entity.AddComponentByName(type);
+        if (!component.IsValid)
+            throw new InvalidOperationException($"Could not create {type}.");
+        if (component.IsDrawable != drawable || component.IsInputHandler != handlesInput)
+            throw new InvalidOperationException($"Incorrect capabilities for {type}.");
+        component.Enabled = false;
+        if (component.IsDrawable != drawable || component.IsInputHandler != handlesInput)
+            throw new InvalidOperationException($"Disabling {type} changed its capabilities.");
+    }
+    var empty = default(ComponentRef);
+    if (empty.IsDrawable || empty.IsInputHandler)
+        throw new InvalidOperationException("An empty component reference has capabilities.");
+
     var world = scene.CollisionWorldPtr;
     if (world == IntPtr.Zero || scene.CollisionWorldSize != 0 ||
         TerminCore.CollisionWorldGetScene(scene.Handle) != world || scene.CollisionWorldPtr != world)
