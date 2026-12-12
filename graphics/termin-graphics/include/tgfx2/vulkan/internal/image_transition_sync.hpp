@@ -49,4 +49,18 @@ namespace tgfx::vulkan_detail {
         return VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     }
 
+    // The subpass and every barrier recorded inside it must agree on
+    // dependency flags. A multiview pass orders each view independently.
+    inline constexpr VkSubpassDependency framebuffer_local_dependency(uint32_t view_mask) {
+        VkSubpassDependency dep{};
+        dep.srcSubpass = dep.dstSubpass = 0;
+        dep.srcStageMask = dep.dstStageMask =
+            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | depth_stencil_attachment_stages();
+        dep.srcAccessMask = dep.dstAccessMask = color_attachment_accesses() | depth_stencil_attachment_accesses();
+        dep.dependencyFlags = VK_DEPENDENCY_BY_REGION_BIT;
+        if (view_mask != 0)
+            dep.dependencyFlags |= VK_DEPENDENCY_VIEW_LOCAL_BIT;
+        return dep;
+    }
+
 } // namespace tgfx::vulkan_detail

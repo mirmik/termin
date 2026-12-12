@@ -17,6 +17,7 @@ namespace tgfx {
         VkCommandBuffer cmd_ = VK_NULL_HANDLE;
         VkPipelineLayout current_layout_ = VK_NULL_HANDLE;
         bool in_render_pass_ = false;
+        uint32_t current_view_mask_ = 0;
         std::vector<TextureHandle> current_pass_color_attachments_;
         MultiviewColorFinalState current_pass_color_final_state_ = MultiviewColorFinalState::ShaderRead;
         TextureHandle current_pass_depth_attachment_{};

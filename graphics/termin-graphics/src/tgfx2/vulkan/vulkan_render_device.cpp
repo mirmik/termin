@@ -1532,18 +1532,7 @@ namespace tgfx {
         dep.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | vulkan_detail::color_attachment_accesses() |
                             vulkan_detail::depth_stencil_attachment_accesses();
 
-        VkSubpassDependency self_dep{};
-        self_dep.srcSubpass = 0;
-        self_dep.dstSubpass = 0;
-        self_dep.srcStageMask =
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | vulkan_detail::depth_stencil_attachment_stages();
-        self_dep.dstStageMask = self_dep.srcStageMask;
-        self_dep.srcAccessMask =
-            vulkan_detail::color_attachment_accesses() | vulkan_detail::depth_stencil_attachment_accesses();
-        self_dep.dstAccessMask = self_dep.srcAccessMask;
-        self_dep.dependencyFlags =
-            VK_DEPENDENCY_BY_REGION_BIT | (view_mask != 0 ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0);
-
+        const auto self_dep = vulkan_detail::framebuffer_local_dependency(view_mask);
         const std::array<VkSubpassDependency, 2> dependencies{dep, self_dep};
 
         VkRenderPassCreateInfo rp_ci{};

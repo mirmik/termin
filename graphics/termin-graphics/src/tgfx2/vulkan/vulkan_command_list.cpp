@@ -20,14 +20,13 @@ namespace tgfx {
             tc::Log::error("VulkanCommandList::framebuffer_local_barrier requires an active render pass");
             return;
         }
-        const VkPipelineStageFlags stages =
-            VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT | vulkan_detail::depth_stencil_attachment_stages();
+        const auto dep = vulkan_detail::framebuffer_local_dependency(current_view_mask_);
         VkMemoryBarrier barrier{};
         barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        barrier.srcAccessMask =
-            vulkan_detail::color_attachment_accesses() | vulkan_detail::depth_stencil_attachment_accesses();
-        barrier.dstAccessMask = barrier.srcAccessMask;
-        vkCmdPipelineBarrier(cmd_, stages, stages, VK_DEPENDENCY_BY_REGION_BIT, 1, &barrier, 0, nullptr, 0, nullptr);
+        barrier.srcAccessMask = dep.srcAccessMask;
+        barrier.dstAccessMask = dep.dstAccessMask;
+        vkCmdPipelineBarrier(
+            cmd_, dep.srcStageMask, dep.dstStageMask, dep.dependencyFlags, 1, &barrier, 0, nullptr, 0, nullptr);
     }
 
     VulkanCommandList::VulkanCommandList(VulkanRenderDevice& device)
@@ -309,6 +308,7 @@ namespace tgfx {
         if (sample_count == 0)
             sample_count = 1;
 
+        const uint32_t view_mask = view_count > 1 ? ((1u << view_count) - 1u) : 0u;
         auto rp = device_.get_or_create_render_pass(color_fmts,
                                                     color_loads,
                                                     color_stores,
@@ -317,7 +317,7 @@ namespace tgfx {
                                                     sample_count,
                                                     depth_load,
                                                     pass.depth.store,
-                                                    view_count > 1 ? ((1u << view_count) - 1u) : 0u,
+                                                    view_mask,
                                                     color_resolve_mask);
         if (rp == VK_NULL_HANDLE) {
             tc::Log::error("VulkanCommandList::begin_render_pass: failed to resolve render-pass contract");
@@ -361,6 +361,7 @@ namespace tgfx {
             if ((mask & 1u) != 0)
                 vulkan_stats_increment(g_attachment_resolve_count);
         }
+        current_view_mask_ = view_mask;
         in_render_pass_ = true;
 
         // Auto-set viewport. No Y-flip trick here: it makes the render-pass
@@ -389,6 +390,7 @@ namespace tgfx {
     void VulkanCommandList::end_render_pass() {
         vkCmdEndRenderPass(cmd_);
         in_render_pass_ = false;
+        current_view_mask_ = 0;
 
         // Transition color attachments out of COLOR_ATTACHMENT_OPTIMAL and
         // into SHADER_READ_ONLY_OPTIMAL so a subsequent pass that samples

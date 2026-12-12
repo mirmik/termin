@@ -916,6 +916,9 @@ static bool render_color_resolve_smoke(tgfx::IRenderDevice& device, bool multivi
         pass.colors.push_back(color);
         cmd->begin_render_pass(pass);
     }
+    // With validation enabled this also checks the barrier against the
+    // subpass self-dependency, including VIEW_LOCAL for layered rendering.
+    cmd->framebuffer_local_barrier();
     cmd->end_render_pass();
     cmd->end();
     device.submit(*cmd);
