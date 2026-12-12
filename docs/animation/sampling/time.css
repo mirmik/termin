@@ -1,0 +1,94 @@
+#termin-clip-timeline {
+  margin: 1.1rem 0;
+  padding: clamp(.55rem, 2vw, 1rem);
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: .55rem;
+  font-size: .73rem;
+  font-variant-numeric: tabular-nums;
+}
+#termin-clip-timeline .sample-controls,
+#termin-clip-timeline .sample-results,
+#termin-clip-timeline label,
+#termin-clip-timeline .sample-results span {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+#termin-clip-timeline button,
+#termin-clip-timeline select {
+  font: inherit;
+  color: var(--md-default-fg-color);
+  background: var(--md-default-bg-color);
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .26rem;
+  padding: .3rem .44rem;
+  cursor: pointer;
+}
+#termin-clip-timeline button:disabled {
+  opacity: .46;
+  cursor: default;
+}
+#termin-clip-timeline button:enabled:hover,
+#termin-clip-timeline :focus-visible {
+  outline: 2px solid var(--md-accent-fg-color);
+  outline-offset: 2px;
+}
+#termin-clip-timeline svg {
+  display: block;
+  width: 100%;
+  margin: .55rem auto 0;
+}
+#termin-clip-timeline .sample-results {
+  padding: .25rem .55rem .48rem;
+  background: #102d36;
+  color: #e1edee;
+  border-radius: 0 0 .32rem .32rem;
+  margin-top: -.25rem;
+  gap: .16rem .6rem;
+}
+#termin-clip-timeline .sample-results i {
+  display: inline-block;
+  width: 1.3rem;
+  border-bottom: 3px solid #ffca78;
+}
+#termin-clip-timeline .sample-results span + span i {
+  border-bottom: 3px dashed #5fe4df;
+}
+#termin-clip-timeline output {
+  font-weight: 680;
+}
+#termin-clip-timeline .sample-slider {
+  margin: .55rem auto;
+}
+#termin-clip-timeline input {
+  cursor: pointer;
+  accent-color: var(--md-accent-fg-color);
+}
+#termin-clip-timeline input[type=range] {
+  flex: 0 0 100%;
+  width: 100%;
+  min-height: 1rem;
+}
+@media (max-width: 32rem) {
+  #termin-clip-timeline .sample-step {
+    font-size: .64rem;
+    gap: .25rem;
+  }
+  #termin-clip-timeline .sample-results span {
+    display: grid;
+    grid-template-columns: auto 1fr auto;
+    width: 100%;
+  }
+}
+@media print {
+  #termin-clip-timeline .sample-controls,
+  #termin-clip-timeline .sample-slider input {
+    display: none;
+  }
+  #termin-clip-timeline {
+    break-inside: avoid;
+    print-color-adjust: exact;
+  }
+}
