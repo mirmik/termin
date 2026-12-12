@@ -685,12 +685,17 @@ class PlayerRuntime:
 
     def _tick(self):
         """Single frame update."""
+        from termin.base import Key, Mods, log
+
         current_time = time.perf_counter()
         self.delta_time = current_time - self.last_time
         self.last_time = current_time
 
         if self.window is not None:
-            self.window.poll_events()
+            if self.window.poll_events_until_shortcut(Key.F12, Mods.CTRL.value | Mods.SHIFT.value):
+                log.info("[PlayerRuntime] Exit requested by Ctrl+Shift+F12")
+                self.request_quit()
+                return
             self._sync_surface_size()
 
         if self._mcp_executor is not None:

@@ -25,12 +25,21 @@ namespace termin {
     }
 
     void BackendWindow::poll_events() {
+        poll_events_until_shortcut(std::nullopt);
+    }
+
+    bool BackendWindow::poll_events_until_shortcut(std::optional<int32_t> key, uint32_t modifiers) {
         WindowEvent event;
         while (poll_event(event)) {
+            if (key && event.type == WindowEventType::KeyPressed && !event.key.repeat &&
+                window_key_code(event.key.key) == *key && event.key.modifiers == modifiers) {
+                return true;
+            }
             if (event_handler_) {
                 event_handler_(event);
             }
         }
+        return false;
     }
 
     void BackendWindow::set_event_handler(std::function<void(const WindowEvent&)> handler) {

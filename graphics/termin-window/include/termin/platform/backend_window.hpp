@@ -80,6 +80,9 @@ namespace termin {
         virtual void close() = 0;
         virtual bool poll_event(WindowEvent& out_event) = 0;
         void poll_events();
+        // Stop dispatch before a matching key press reaches the event handler.
+        // The key uses window_key_code(); an empty key disables the shortcut.
+        bool poll_events_until_shortcut(std::optional<int32_t> key, uint32_t modifiers = WindowModifierNone);
         void set_event_handler(std::function<void(const WindowEvent&)> handler);
         virtual std::pair<int, int> window_size() const = 0;
         virtual std::pair<int, int> framebuffer_size() const = 0;
