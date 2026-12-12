@@ -28,6 +28,8 @@ class Transform:
         return self._dirty
 
     def add_child(self, child: 'Transform'):
+        if child is self or self._has_ancestor(child):
+            raise ValueError("Cycle detected in Transform hierarchy")
         child._unparent()
         self.children.append(child)
         child.parent = self
@@ -95,12 +97,7 @@ class Transform:
         return False
 
     def set_parent(self, parent: 'Transform'):
-        if self._has_ancestor(parent):
-            raise ValueError("Cycle detected in Transform hierarchy")
-        self._unparent()
-        parent.children.append(self)
-        self.parent = parent
-        self._mark_dirty()
+        parent.add_child(self)
 
     def transform_point(self, point: Vec3) -> Vec3:
         """Transform a point from local to global coordinates."""

@@ -171,3 +171,27 @@ class TestTransform3(unittest.TestCase):
         }
         self.maxDiff = None
         _assert_trent_roundtrip(self, rotator, expected_dct)
+
+    def test_move_to_existing_ancestor_preserves_local_pose(self):
+        base = Transform3(Pose3.translation(1, 0, 0))
+        shoulder = Transform3(Pose3.translation(0, 2, 0), parent=base)
+        wrist = Transform3(Pose3.translation(0, 0, 3), parent=shoulder)
+        self.assertEqual(tuple(wrist.global_pose().lin), (1, 2, 3))
+        wrist.set_parent(base)
+        self.assertEqual(tuple(wrist.global_pose().lin), (1, 0, 3))
+        self.assertEqual(shoulder.children, [])
+        self.assertEqual(base.children.count(wrist), 1)
+
+    def test_reject_cycles_before_mutating_the_tree(self):
+        base = Transform3()
+        shoulder = Transform3(parent=base)
+        wrist = Transform3(parent=shoulder)
+        for parent in (wrist, base):
+            with self.assertRaisesRegex(ValueError, "Cycle"):
+                base.set_parent(parent)
+            with self.assertRaisesRegex(ValueError, "Cycle"):
+                parent.add_child(base)
+        self.assertIsNone(base.parent)
+        self.assertEqual(base.children, [shoulder])
+        self.assertEqual(shoulder.children, [wrist])
+        self.assertEqual(wrist.children, [])
