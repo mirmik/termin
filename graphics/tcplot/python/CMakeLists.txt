@@ -53,7 +53,7 @@ target_include_directories(_plot_native PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../i
 termin_set_rpath_pip(_plot_native)
 
 install(TARGETS _plot_native DESTINATION lib/python/termin/plot)
-install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/tcplot/
+install(DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/termin/plot/
     DESTINATION lib/python/termin/plot
     PATTERN "__pycache__" EXCLUDE
     PATTERN "*.pyc" EXCLUDE

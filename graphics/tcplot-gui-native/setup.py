@@ -24,7 +24,7 @@ setup(
     author_email="mirmikns@yandex.ru",
     python_requires=">=3.14",
     packages=["termin.plot.gui_native"],
-    package_dir={"termin.plot.gui_native": "python/tcplot_gui_native"},
+    package_dir={"termin.plot.gui_native": "python/termin/plot/gui_native"},
     install_requires=[
         "numpy",
         "termin-plot",

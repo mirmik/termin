@@ -98,8 +98,8 @@ if(TERMIN_BUILD_PYTHON)
     endif()
     install(TARGETS _plot_gui_native DESTINATION lib/python/termin/plot/gui_native)
     install(FILES
-        python/tcplot_gui_native/__init__.py
-        python/tcplot_gui_native/gallery.py
+        python/termin/plot/gui_native/__init__.py
+        python/termin/plot/gui_native/gallery.py
         DESTINATION lib/python/termin/plot/gui_native)
 endif()
 

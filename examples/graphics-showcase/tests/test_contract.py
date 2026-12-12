@@ -288,7 +288,9 @@ def test_restored_tcplot_example_entry_points_are_complete() -> None:
         / "graphics"
         / "tcplot-gui-native"
         / "python"
-        / "tcplot_gui_native"
+        / "termin"
+        / "plot"
+        / "gui_native"
         / "gallery.py"
     ).read_text(encoding="utf-8")
     for builder in (

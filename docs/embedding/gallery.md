@@ -84,7 +84,7 @@ GLB](https://github.com/mirmik/termin/blob/master/examples/graphics-showcase/gra
 Для проверки [деформации вершин](../animation/skeleton.md)
 на GPU нужна отрисовка самого меша.
 
-На странице 7 треугольников гораздо больше. В [примере с поверхностью](https://github.com/mirmik/termin/blob/master/graphics/tcplot-gui-native/python/tcplot_gui_native/gallery.py)
+На странице 7 треугольников гораздо больше. В [примере с поверхностью](https://github.com/mirmik/termin/blob/master/graphics/tcplot-gui-native/python/termin/plot/gui_native/gallery.py)
 дана сетка из 80 × 80 точек. Она образует 79 × 79 ячеек.
 При разбиении каждой ячейки надвое получается 12 482 треугольника.
 Те же координаты поданы второй раз для чёрной проволочной сетки.

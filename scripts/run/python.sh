@@ -7,14 +7,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 if (( $# == 1 )) && [[ "$1" == "--help" || "$1" == "-h" ]]; then
     cat <<'EOF'
-Usage: ./scripts/run/python.sh [python arguments ...]
+Usage: task run:python -- [python arguments ...]
 
 Runs bundled SDK Python with the checkout source overlay.
 
 Examples:
-  ./scripts/run/python.sh tcplot/examples/demo_sin.py
-  ./scripts/run/python.sh -m pytest tcplot/tests/python
-  ./scripts/run/python.sh -c "import tcplot; print(tcplot.__file__)"
+  task run:python -- -c "import termin.plot; print(termin.plot.__file__)"
+  task run:python -- -m pytest graphics/tcplot/tests/python/test_camera_vec3f.py
+  task run:python -- --termin-site graphics/tcplot/examples graphics/tcplot/examples/demo_sin.py
 EOF
     exit 0
 fi
@@ -25,12 +25,12 @@ OVERLAY_MANIFEST="${TERMIN_PYTHON_OVERLAY:-$SCRIPT_DIR/build/python-envs/test/ov
 
 if [[ ! -x "$PYTHON_BIN" ]]; then
     echo "ERROR: SDK Python launcher is missing: $PYTHON_BIN" >&2
-    echo "Run ./scripts/build/sdk.sh first." >&2
+    echo "Run task build first." >&2
     exit 1
 fi
 if [[ ! -f "$OVERLAY_MANIFEST" ]]; then
     echo "ERROR: checkout Python overlay is missing: $OVERLAY_MANIFEST" >&2
-    echo "Run ./scripts/test/setup-python-env.sh first." >&2
+    echo "Run task test:python:setup first." >&2
     exit 1
 fi
 

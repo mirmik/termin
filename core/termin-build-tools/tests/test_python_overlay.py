@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -12,6 +13,31 @@ from termin_build.artifact_manifest import (
     compute_native_build_id,
 )
 from termin_build.python_abi import PythonAbiIdentity
+
+
+def test_checkout_overlay_maps_the_installed_library_sources(tmp_path: Path) -> None:
+    """A relocated source package must not silently run the installed .py files."""
+    sdk = os.environ.get("TERMIN_SDK")
+    if not sdk:
+        pytest.skip("requires an installed SDK")
+    overlay = python_overlay.create_overlay_manifest(
+        Path(__file__).resolve().parents[3], Path(sdk), tmp_path / "overlay.json"
+    )
+    site = python_overlay._sdk_site_packages(Path(sdk))
+    distributions = python_overlay._distribution_index(site)
+    missing = []
+    for package in overlay["distributions"]:
+        distribution = distributions[python_overlay._normalized_distribution_name(package)]
+        for path in distribution.files or ():
+            if path.suffix != ".py" or ".." in path.parts or path.parts[0].endswith(".dist-info"):
+                continue
+            # The overlay deliberately leaves the root termin namespace to the SDK.
+            if path.as_posix() == "termin/__init__.py":
+                continue
+            parts = path.parent.parts if path.name == "__init__.py" else path.with_suffix("").parts
+            if ".".join(parts) not in overlay["mappings"]:
+                missing.append(f"{package}: {path}")
+    assert not missing, "Installed sources missing from checkout overlay: " + ", ".join(sorted(missing))
 
 
 def _write_empty_sdk_manifest(sdk_root: Path) -> None:

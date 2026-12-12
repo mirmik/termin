@@ -5,14 +5,14 @@ $ErrorActionPreference = "Stop"
 $ScriptDir = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $MyInvocation.MyCommand.Path))
 
 if ($args.Count -eq 1 -and ($args[0] -eq "--help" -or $args[0] -eq "-h")) {
-    Write-Host "Usage: .\scripts\run\python.ps1 [python arguments ...]"
+    Write-Host "Usage: task run:python -- [python arguments ...]"
     Write-Host ""
     Write-Host "Runs bundled SDK Python with the checkout source overlay."
     Write-Host ""
     Write-Host "Examples:"
-    Write-Host "  task run:python -- tcplot\examples\demo_sin.py"
-    Write-Host "  task run:python -- -m pytest tcplot\tests\python"
-    Write-Host "  task run:python -- -c `"import tcplot; print(tcplot.__file__)`""
+    Write-Host "  task run:python -- -c `"import termin.plot; print(termin.plot.__file__)`""
+    Write-Host "  task run:python -- -m pytest graphics/tcplot/tests/python/test_camera_vec3f.py"
+    Write-Host "  task run:python -- --termin-site graphics/tcplot/examples graphics/tcplot/examples/demo_sin.py"
     exit 0
 }
 
@@ -25,10 +25,10 @@ $OverlayManifest = if ($env:TERMIN_PYTHON_OVERLAY) {
 }
 
 if (-not (Test-Path $PythonBin -PathType Leaf)) {
-    throw "SDK Python launcher is missing: $PythonBin. Run .\scripts\build\sdk.ps1 first."
+    throw "SDK Python launcher is missing: $PythonBin. Run task build first."
 }
 if (-not (Test-Path $OverlayManifest -PathType Leaf)) {
-    throw "Checkout Python overlay is missing: $OverlayManifest. Run .\scripts\test\setup-python-env.ps1 first."
+    throw "Checkout Python overlay is missing: $OverlayManifest. Run task test:python:setup first."
 }
 
 $pathEntries = @(

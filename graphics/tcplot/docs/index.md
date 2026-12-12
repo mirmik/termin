@@ -23,7 +23,7 @@
 - Public C++ headers в `include/tcplot/`.
 - Implementation в `src/`.
 - Python bindings в `python/bindings/`.
-- Python package в `python/tcplot/`.
+- Пакет Python `termin.plot` в `python/termin/plot/`.
 
 ## C++ API
 

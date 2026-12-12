@@ -28,7 +28,7 @@ setup(
     author_email="mirmikns@yandex.ru",
     python_requires=">=3.14",
     packages=["termin.plot"],
-    package_dir={"termin.plot": "python/tcplot"},
+    package_dir={"termin.plot": "python/termin/plot"},
     install_requires=[
         "termin-base",
         "termin-mesh",
