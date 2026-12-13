@@ -139,6 +139,7 @@ nav:
       - Обработчики в сцене: interface/handlers.md
       - Документ, виджеты и фокус: interface/document.md
       - Откуда у кнопки цвет: interface/style.md
+      - Оформление редактора: ui/native-editor-ui-style-guide.md
       - UiScript и экземпляр интерфейса: interface/uiscript.md
       - Как виджеты делят место: interface/layout.md
       - Два экрана одного размера: interface/density.md
