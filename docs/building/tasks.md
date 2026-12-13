@@ -135,6 +135,7 @@
 | `task docs:graph` | Linux | Обновление [графа зависимостей](../library-dependencies.md) из исходников и манифестов. `-- --check` сверяет HTML, DOT и JS без записи |
 | `task docs:build` | Linux | Строгая сборка [всех публикуемых сайтов](../documentation-system.md) |
 | `task docs:offline` | Linux | Пять книг с локальными ссылками на код из рабочей копии. В `build/termin-handbook/` можно открыть `index.html` или забрать `Termin.zip` |
+| `task test:docs` | Linux | [Проверка книги в Chromium](../documentation-system.md#проверка-книги) с отключённой сетью. Принимает готовый архив или каталог сайта |
 | `task docs:serve` | — | Локальный сервер MkDocs для корневого сайта. В Linux использует окружение `docs:setup`, на Windows нужен установленный MkDocs с темой Material |
 
 ## Знак и логотип

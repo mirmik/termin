@@ -20,6 +20,13 @@ CATALOGUE = "document.currentScript.catalogue="
 BOOKMARKS = "build-system/docs-bookmarks.json"
 
 
+def read_catalogue(file: Path) -> list[dict]:
+    data = file.read_text(encoding="utf-8").strip()
+    if not data.startswith(CATALOGUE) or not data.endswith(";"):
+        raise ValueError(f"{file}: expected a search catalogue")
+    return json.loads(data[len(CATALOGUE):-1])["pages"]
+
+
 def local_link(page: str, target: str, query: str = "", fragment: str = "") -> str:
     relative = posixpath.relpath(target, posixpath.dirname(page))
     return urlunsplit(("", "", quote(relative), query, fragment))
@@ -184,22 +191,19 @@ class Publication:
             if page not in reached and posixpath.basename(page) != "404.html":
                 self.errors.setdefault("unreachable page " + page, "index.html")
 
-    def check_search(self, sites: list[str]) -> int:
+    def check_search(self, sites: list[str], documents: list[str]) -> int:
         indexed = set()
         entries = 0
         for directory in sites:
             name = posixpath.normpath(posixpath.join(directory, "search/reader.js"))
-            data = (self.root / name).read_text(encoding="utf-8").strip()
-            if not data.startswith(CATALOGUE) or not data.endswith(";"):
-                raise ValueError(f"{name}: expected a search catalogue")
-            for article in json.loads(data[len(CATALOGUE):-1])["pages"]:
+            for article in read_catalogue(self.root / name):
                 target = posixpath.normpath(posixpath.join(directory, article["path"], "index.html"))
                 indexed.add(target)
                 self.titles[target] = article["title"]
                 for anchor, *_ in article["entries"]:
                     self.record(name, target, anchor)
                     entries += 1
-        for page in self.files - indexed:
+        for page in set(documents) - indexed:
             if posixpath.basename(page) == "index.html":
                 self.errors.setdefault("not indexed " + page, "search")
         return entries
@@ -213,13 +217,18 @@ class Publication:
                 self.errors["missing file " + page] = BOOKMARKS
         for page in documents:
             Document(self, page).process()
+        entries = self.validate(sites, documents)
+        print(f"Checked {len(documents)} HTML documents, {self.links} URLs "
+              f"({len(self.repo_links)} in the repository), {entries} search entries")
+
+    def validate(self, sites: list[str], documents: list[str]) -> int:
+        """Check the collected targets, without changing any files."""
         self.check_navigation(documents)
-        entries = self.check_search(sites)
+        entries = self.check_search(sites, documents)
         for (page, fragment), origin in self.references.items():
             if fragment not in self.ids[page]:
                 self.errors.setdefault(f"unknown anchor {page}#{fragment}", origin)
         if self.errors:
             details = "\n".join(f"{page}: {error}" for error, page in sorted(self.errors.items())[:25])
             raise ValueError(f"{len(self.errors)} documentation link error(s):\n{details}")
-        print(f"Checked {len(documents)} HTML documents, {self.links} URLs "
-              f"({len(self.repo_links)} in the repository), {entries} search entries")
+        return entries

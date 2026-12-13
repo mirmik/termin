@@ -34,6 +34,12 @@ tasks:
     cmds:
       - '{{if eq OS "windows"}}powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/test/setup-python-env.ps1 {{.CLI_ARGS}}{{else}}./scripts/test/setup-python-env.sh {{.CLI_ARGS}}{{end}}'
 
+  test:docs:
+    desc: Check the published books in offline Chromium (default builds a fresh Termin.zip)
+    platforms: [linux]
+    cmds:
+      - python3 -I scripts/test/docs.py {{.CLI_ARGS}}
+
   test:web:
     desc: Run the Termin Web Node lifecycle smoke
     platforms: [linux]
