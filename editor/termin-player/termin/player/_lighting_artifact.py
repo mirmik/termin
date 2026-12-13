@@ -107,8 +107,7 @@ class Lighting:
         result = {"settings": self.settings, "grid": self.grid, "representation": self.representation,
                   "lights": light_counts(self.lights)}
         if self.lightmap is not None:
-            result["lightmap"] = self.lightmap.layout.summary(self.objects, self.settings["lightmap_density"],
-                                                              self.lightmap.texels)
+            result["lightmap"] = self.lightmap.summary(self.objects, self.settings["lightmap_density"])
         return result
 
     def __post_init__(self):

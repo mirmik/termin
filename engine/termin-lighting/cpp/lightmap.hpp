@@ -18,12 +18,26 @@ namespace termin::bake {
                                    std::span<const size_t> section_counts,
                                    double density);
 
-    size_t trace_lightmap(const StaticVisibility& visibility,
-                          const float* vertices,
-                          const float* uv,
-                          size_t width,
-                          size_t height,
-                          const StaticVisibility::TransportSettings& settings,
-                          float* pixels);
+    struct LightmapStats {
+        static constexpr size_t positions = 4;
+        size_t texels = 0;
+        size_t guarded = 0;
+        size_t recovered = 0;
+        size_t center_only = 0;
+        struct Recovery {
+            uint32_t face;
+            size_t texels, x, y;
+            Vec3 point;
+        };
+        std::vector<Recovery> examples;
+    };
+
+    LightmapStats trace_lightmap(const StaticVisibility& visibility,
+                                 const float* vertices,
+                                 const float* uv,
+                                 size_t width,
+                                 size_t height,
+                                 const StaticVisibility::TransportSettings& settings,
+                                 float* pixels);
 
 } // namespace termin::bake

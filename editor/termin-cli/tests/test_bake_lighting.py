@@ -346,6 +346,50 @@ def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
     assert artifact.read_bytes() == legacy
 
 
+def test_lightmap_recovery_report_and_legacy_sampling_upgrade(tmp_path):
+    _require_surface_bake()
+    (tmp_path / "Demo.terminproj").write_text('{"name":"Demo","version":1}', encoding="utf-8")
+    _run(tmp_path, "python", "-c", """
+from termin.player import open_authoring_project
+from termin.player.scene_builder import SceneBuilder
+
+with open_authoring_project("Demo.terminproj") as project:
+    b = SceneBuilder(project, "Scenes/Probe.scene", scene_uuid="seam")
+    b.mesh("Floor", position=(1, 0.5, -0.05), scale=(2, 1, 0.1), bake_static=True)
+    b.mesh("Trim", position=(0.88, 0.5, 0.004), scale=(0.021, 1, 0.009), bake_static=True)
+    b.save()
+""")
+    scene = tmp_path / "Scenes/Probe.scene"
+    artifact = scene.with_suffix(".scene.lighting")
+    report = _bake(scene, "--lightmap-density", "4", "--quality", "final")
+    sampling = report["lightmap"]["sampling"]
+    assert sampling["positions_per_texel"] == 4 and sampling["recovered_texels"] >= 4
+    floor = [item for item in sampling["recoveries"] if item["name"] == "Floor"]
+    assert sum(item["texels"] for item in floor) == 4
+    for item in floor:
+        assert item["uuid"] and item["section"] == 0 and item["triangle"] in (2, 3)
+        assert item["position"][0] == pytest.approx(0.875, abs=2e-5)
+    assert _bake(scene, "--check")["lightmap"]["sampling"] == sampling
+
+    # A revision-1 atlas can reuse its layout, but must not be a bake cache hit.
+    saved = artifact.read_bytes()
+    magic = b"TERMIN-LIGHTING 5\n"
+    header, data = saved[len(magic) + 32:].split(b"\n", 1)
+    info = json.loads(header)
+    del info["lightmap"]["sampling"]
+    header = json.dumps(info).encode() + b"\n"
+    legacy = magic + hashlib.sha256(header + zlib.decompress(data)).digest() + header + data
+    artifact.write_bytes(legacy)
+    check = _bake(scene, "--check", code=1)
+    assert check["status"] == "stale" and check["lightmap_layout_reused"]
+    assert "lightmap sampling changed" in check["diagnostics"][0]["message"]
+    assert artifact.read_bytes() == legacy
+    updated = _bake(scene)
+    assert updated["status"] == "baked" and updated["lightmap_layout_reused"]
+    assert updated["lightmap"] == report["lightmap"]
+    assert artifact.read_bytes() == saved
+
+
 def test_static_lightmaps_separate_instances_and_preserve_dynamic_probes(tmp_path):
     _require_surface_bake()
     project = tmp_path / "Demo.terminproj"

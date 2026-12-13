@@ -86,6 +86,10 @@ termin bake-lighting Scenes/Room.scene --check --lightmap-probe Floor 0 2 0.25 0
 The second command reads the actual texture under a point on the floor.
 See `lightmap_probes[0].diffuse_rgb`. The editor uses the same setting in
 **Scene → Bake Lighting…** and `lighting_bake.start(lightmap_density=16)`.
+Inspect `lightmap.sampling.recoveries` for locations where the baker found
+exposed surface beside a covered texel center. A check reporting
+`lightmap sampling changed` means the old atlas needs a normal bake.
+The existing layout can be reused.
 
 ## Connect the editor
 

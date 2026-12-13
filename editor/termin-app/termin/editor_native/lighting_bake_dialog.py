@@ -45,6 +45,14 @@ def _report(message: str, result: dict | None, live_changes: dict, saved: dict |
     lightmap = result.get("lightmap")
     if lightmap and lightmap != saved.get("lightmap"):
         lines.append(_lightmap_text(lightmap))
+    sampling = (lightmap or saved.get("lightmap") or {}).get("sampling")
+    if sampling:
+        lines.append(f'Lightmap sampling   {sampling["recovered_texels"]:,} recovered, '
+                     f'{sampling["guarded_texels"]:,} guarded, {sampling["center_only_texels"]:,} center only.')
+        for item in sampling["recoveries"][:3]:
+            point = [round(v, 3) for v in item["position"]]
+            lines.append(f'{item["name"]}   {item["texels"]:,} recovered on triangle '
+                         f'{item["section"]}/{item["triangle"]}, e.g. at {point} m.')
     changed = any(live_changes.get(key) for key in ("changed_entities", "changed_lights", "sky_changed"))
     changes = live_changes if changed else result
     if changes.get("sky_changed") and "Sky lighting changed." not in message:

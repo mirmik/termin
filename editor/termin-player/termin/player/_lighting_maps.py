@@ -7,6 +7,11 @@ from dataclasses import dataclass
 import numpy as np
 
 
+# Independent of the binary format and the chart layout. Revision 1 traced
+# from a single centre and did not store any sampling data.
+SAMPLING_REVISION = 2
+
+
 def _positive(value, maximum):
     if type(value) is not int or not 1 <= value <= maximum:
         raise ValueError(f"expected a lightmap count from 1 to {maximum}")
@@ -27,6 +32,40 @@ def _triangle_count(objects):
             raise ValueError("inconsistent lightmap section triangle counts")
         total += count
     return _positive(total, 4194304)
+
+
+def _validate_sampling(sampling, width, height, texels, triangles):
+    _positive(sampling["revision"], 65535)
+    _positive(sampling["positions_per_texel"], 65535)
+    counts = [sampling[key] for key in ("recovered_texels", "guarded_texels", "center_only_texels")]
+    if any(type(n) is not int or n < 0 for n in counts) or sum(counts) > texels:
+        raise ValueError("invalid lightmap sampling counters")
+    examples = sampling["recoveries"]
+    if not isinstance(examples, list) or len(examples) > 16:
+        raise ValueError("invalid lightmap recovery list")
+    for item in examples:
+        _positive(item["texels"], counts[0])
+        x, y = item["pixel"]
+        point = np.asarray(item["position"], dtype=float)
+        if (point.shape != (3,) or not np.isfinite(point).all() or
+                any(type(i) is not int or not 0 <= i < limit
+                    for i, limit in ((x, width), (y, height), (item["triangle"], triangles)))):
+            raise ValueError("invalid lightmap recovery location")
+
+
+def _locate_recovery(item, objects):
+    # Convert the BVH input index to the same address as --lightmap-probe.
+    triangle = item["triangle"]
+    for uid in sorted(objects):
+        obj = objects[uid]
+        if triangle >= obj["triangles"]:
+            triangle -= obj["triangles"]
+            continue
+        for section, slot, count in obj["sections"]:
+            if triangle < count:
+                return dict(item, uuid=uid, name=obj["name"], section=section, material_slot=slot, triangle=triangle)
+            triangle -= count
+    raise ValueError("unknown lightmap recovery triangle")
 
 
 @dataclass
@@ -76,6 +115,19 @@ class Lightmap:
     pixels: np.ndarray
     texels: int
     scale: np.ndarray | None = None
+    sampling: dict | None = None
+
+    @property
+    def needs_resampling(self):
+        return self.sampling is None or self.sampling["revision"] != SAMPLING_REVISION
+
+    def summary(self, objects, density):
+        result = self.layout.summary(objects, density, self.texels)
+        if self.sampling is not None:
+            result["sampling"] = {**self.sampling, "recoveries": [
+                _locate_recovery(item, objects) for item in self.sampling["recoveries"]
+            ]}
+        return result
 
     def __post_init__(self):
         if (self.pixels.shape != (self.layout.height, self.layout.width, 4)
@@ -93,8 +145,11 @@ class Lightmap:
         return np.divide(self.pixels, self.scale, out=np.empty(self.pixels.shape, dtype="<f2"))
 
     def header(self):
-        return {"size": [self.layout.width, self.layout.height], "charts": self.layout.charts,
-                "texels": self.texels, "scale": self.scale.tolist()}
+        header = {"size": [self.layout.width, self.layout.height], "charts": self.layout.charts,
+                  "texels": self.texels, "scale": self.scale.tolist()}
+        if self.sampling is not None:
+            header["sampling"] = self.sampling
+        return header
 
     @classmethod
     def read(cls, header, objects, payload, offset):
@@ -112,7 +167,10 @@ class Lightmap:
         if not np.isfinite(uv).all() or uv.min() < 0 or uv.max() > 1:
             raise ValueError("invalid lightmap UVs")
         samples = np.frombuffer(payload, dtype="<f2", offset=offset + n * 24).reshape(height, width, 4)
-        return cls(Layout(width, height, charts, uv), samples * scale, texels, scale)
+        sampling = header.get("sampling")
+        if sampling is not None:
+            _validate_sampling(sampling, width, height, texels, n)
+        return cls(Layout(width, height, charts, uv), samples * scale, texels, scale, sampling)
 
     def sample(self, objects, entity, section, triangle, u, v):
         """Read a specific triangle by UUID or unique name. Inputs u,v are barycentric."""

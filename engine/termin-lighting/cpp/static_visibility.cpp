@@ -1,4 +1,5 @@
 #include "static_visibility.hpp"
+#include "parallel_probes.hpp"
 
 #include <algorithm>
 #include <array>
@@ -9,7 +10,6 @@
 #include <numbers>
 #include <stdexcept>
 #include <string>
-#include <thread>
 
 namespace termin::bake {
     namespace {
@@ -224,12 +224,15 @@ namespace termin::bake {
                 sum[1 + axis] += radiance * (2 * direction[axis]);
         }
 
-        void check_points(const float* points, size_t count, double radius, double bias) {
+        void check_ray_limits(double radius, double bias) {
             if (!std::isfinite(radius) || radius <= 0)
                 throw std::invalid_argument("radius must be finite and positive");
             if (!std::isfinite(bias) || bias < 0)
                 throw std::invalid_argument("bias must be finite and non-negative");
+        }
 
+        void check_points(const float* points, size_t count, double radius, double bias) {
+            check_ray_limits(radius, bias);
             // Validate before starting worker threads so bad input is reported
             // to Python deterministically and no worker can throw.
             for (size_t i = 0; i < count; ++i) {
@@ -251,26 +254,6 @@ namespace termin::bake {
             const Vec3 normal = xyz(normals + 3 * i).to_double();
             // Squaring any nonzero float32 is safe in double.
             return normal / normal.norm();
-        }
-
-        template <class Query> void parallel_probes(size_t count, int samples, Query query) {
-            const size_t chunk = std::max(16, 4096 / samples);
-            const size_t workers = std::min<size_t>(std::thread::hardware_concurrency(), 1 + count / (4 * chunk));
-            std::atomic<size_t> next{0};
-            auto work = [&] {
-                for (;;) {
-                    const size_t first = next.fetch_add(chunk, std::memory_order_relaxed);
-                    if (first >= count)
-                        break;
-                    const size_t end = std::min(count, first + chunk);
-                    for (size_t i = first; i < end; ++i)
-                        query(i);
-                }
-            };
-            std::vector<std::jthread> threads;
-            for (size_t i = 1; i < workers; ++i)
-                threads.emplace_back(work);
-            work();
         }
 
         template <class Query>
@@ -540,6 +523,44 @@ namespace termin::bake {
             throw std::overflow_error("indirect radiance exceeds float32 range");
     }
 
+    StaticVisibility::SurfaceIntegrator::SurfaceIntegrator(const StaticVisibility& visibility,
+                                                           const TransportSettings& settings)
+        : visibility_(visibility),
+          settings_(settings) {
+        check_ray_limits(settings.radius, settings.bias);
+        check_transport(settings, visibility.triangle_count());
+        // Keep the spiral and per-path seeds coherent across batches and UV seams.
+        directions_ = cosine_samples(settings.samples, golden_angle * 0.5);
+    }
+
+    bool StaticVisibility::SurfaceIntegrator::evaluate(std::span<const Receiver> receivers, float* output) const {
+        const auto& settings = settings_;
+        const int count = static_cast<int>(receivers.size());
+        int sky_hits = 0;
+        Vec3 indirect{}, direct{};
+        for (int k = 0; k < count; ++k) {
+            const auto& [point, normal, face] = receivers[k];
+            const Vec3 origin = point + face * settings.bias;
+            const Vec3 u = tangent_to(normal);
+            const Vec3 v = normal.cross(u);
+            // Interleaving gives each origin the full radial range. Every path
+            // is evaluated exactly once, including for non-divisible budgets.
+            for (int j = k; j < settings.samples; j += count) {
+                const Vec3 d = directions_[j];
+                const Vec3 direction = u * d.x + v * d.y + normal * d.z;
+                if (direction.dot(face) <= 0)
+                    continue;
+                const auto hit = visibility_.trace_path(origin, direction, settings, (j + 1) * 0x85ebca6bu);
+                sky_hits += hit.direct_sky;
+                indirect += hit.indirect;
+            }
+            direct += visibility_.direct_diffuse(point, origin, normal, face, settings.baked, settings.radius);
+        }
+        const double sky = static_cast<double>(sky_hits) / settings.samples;
+        output[0] = static_cast<float>(sky);
+        return store_rgb(output + 1, settings.sky * sky + indirect / settings.samples + direct / count);
+    }
+
     void StaticVisibility::surface_light(const float* points,
                                          const float* normals,
                                          const float* geometric_normals,
@@ -550,36 +571,14 @@ namespace termin::bake {
         check_normals(normals, count, "normal");
         if (geometric_normals)
             check_normals(geometric_normals, count, "geometric normal");
-        check_transport(settings, triangles_.size());
-
-        // A shared spiral and shared per-path seeds keep neighboring texels
-        // coherent, even across batches and UV seams. Avoid starting on an axis.
-        const auto directions = cosine_samples(settings.samples, golden_angle * 0.5);
+        const SurfaceIntegrator integrator(*this, settings);
         std::atomic<bool> overflow{false};
         parallel_probes(count, settings.samples, [&](size_t i) {
             const Vec3 point = xyz(points + 3 * i).to_double();
             const Vec3 normal = unit_normal(normals, i);
             const Vec3 face = geometric_normals ? unit_normal(geometric_normals, i) : normal;
-            const Vec3 origin = point + face * settings.bias;
-            const Vec3 u = tangent_to(normal);
-            const Vec3 v = normal.cross(u);
-            int sky_hits = 0;
-            Vec3 indirect{};
-            for (int j = 0; j < settings.samples; ++j) {
-                const Vec3 d = directions[j];
-                const Vec3 direction = u * d.x + v * d.y + normal * d.z;
-                // Occluded samples retain zero contribution in the average.
-                if (direction.dot(face) <= 0)
-                    continue;
-                const auto hit = trace_path(origin, direction, settings, (j + 1) * 0x85ebca6bu);
-                sky_hits += hit.direct_sky;
-                indirect += hit.indirect;
-            }
-            const double sky = static_cast<double>(sky_hits) / settings.samples;
-            const Vec3 direct = direct_diffuse(point, origin, normal, face, settings.baked, settings.radius);
-            const Vec3 lighting = settings.sky * sky + indirect / settings.samples + direct;
-            output[4 * i] = static_cast<float>(sky);
-            if (!store_rgb(output.data() + 4 * i + 1, lighting))
+            const Receiver receiver{point, normal, face};
+            if (!integrator.evaluate({&receiver, 1}, output.data() + 4 * i))
                 overflow.store(true, std::memory_order_relaxed);
         });
         if (overflow.load(std::memory_order_relaxed))
@@ -662,7 +661,7 @@ namespace termin::bake {
                 for (size_t k = 0; k < forward.size(); ++k) {
                     const Vec3i q = p + forward[k];
                     // A non-unit ray parameterizes the closed segment [0, 1].
-                    if (inside(q) && trace(start, position(q) - start, 1, nullptr, true))
+                    if (inside(q) && this->blocked(start, position(q)))
                         mask |= 1u << k;
                 }
                 blocked[i] = mask;

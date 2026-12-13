@@ -89,6 +89,8 @@ termin bake-lighting Scenes/Room.scene --check --lightmap-probe Floor 0 2 0.25 0
 
 Read `lightmap_probes[0].diffuse_rgb` for the linear RGB before surface color and AO. Specify an entity UUID or unique name, zero-based submesh and triangle within that submesh, then barycentric weights for corners 1 and 2. Both must be nonnegative and sum to at most one. A world-space `--probe` reads the movable-object field. To remove the map while keeping that field set `--lightmap-density 0`. See `lightmap_guide` from `doctor` for limits and how to inspect changes.
 
+For seams or thin trim, inspect `lightmap.sampling` after baking or a successful `--check`. The baker distributes the path budget across up to four positions per texel. `recovered_texels` counts buried centers sampled on the exposed surface. `guarded_texels` counts footprints clipped by blockers. `center_only_texels` counts footprints without usable extra positions. These are diagnostics, and can be nonzero in a valid scene. Use `recoveries[]` to locate examples by UUID, section, triangle, world `position` and atlas `pixel`. If a check reports `lightmap sampling changed`, run a normal bake to update the old atlas and reuse its layout.
+
 ## Verify the result
 
 1. Run `termin validate <scene>`. Resolve unknown types, duplicate IDs and missing mesh/material references. Check `termin inspect <scene> --search CameraComponent` for camera-to-target wiring when Play is needed.

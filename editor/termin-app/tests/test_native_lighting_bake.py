@@ -76,6 +76,11 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
     if density:
         summary.return_value["lightmap"] = {
             "size": [256, 512], "density": density, "instances": 17, "sections": 20, "charts": 80, "texels": 9000,
+            "sampling": {
+                "recovered_texels": 4, "guarded_texels": 12, "center_only_texels": 3,
+                "recoveries": [{"name": "Floor", "section": 1, "triangle": 9, "texels": 4,
+                                "position": [1.22398, 3.5, 0.0]}],
+            },
         }
     monkeypatch.setattr(ui, "baked_summary", summary)
     controller = session.controller
@@ -96,6 +101,8 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         if density:
             assert dialog.lightmaps.text.startswith("Active   Lightmap 256 × 512 at 8.5 texels/m")
             assert "17 instances, 9,000 texels" in dialog.lightmaps.text
+            assert "4 recovered, 12 guarded, 3 center only" in dialog.report.text
+            assert "Floor" in dialog.report.text and "[1.224, 3.5, 0.0]" in dialog.report.text
         else:
             assert dialog.lightmaps.text == "No saved lightmaps."
         assert "1,440 probes (12 × 15 × 8) at 0.5 m" in dialog.probes.text

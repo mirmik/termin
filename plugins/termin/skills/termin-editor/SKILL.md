@@ -21,6 +21,8 @@ Use **Scene → Bake Lighting…** or `execute_python_script` with `print(lighti
 
 For shadows on fixed surfaces set **Lightmap (texels/m)** or call `lighting_bake.start(check=True, lightmap_density=16)`. Inspect `lighting_bake.result["lightmap"]` for the estimated size, then run `lighting_bake.start(lightmap_density=16)` to bake. The atlas and movable-object probes share one file. Omitted density inherits the saved setting. Set `lightmap_density=0` to keep only probes. Use `termin bake-lighting <scene> --check --lightmap-probe <UUID> <section> <triangle> <u> <v>` to inspect a mapped surface.
 
+After a successful bake or check, `lighting_bake.result["lightmap"]["sampling"]` reports recovered centers, guarded footprints and center-only texels. Inspect `recoveries` for example locations on thin trim by entity UUID, triangle, world position and atlas pixel. A stale report with `lightmap sampling changed` calls for a normal bake with the existing settings.
+
 ## Run and verify Play
 
 1. Read `get_editor_state` and check the active scene. Use `set_game_mode` with `enabled: true`, then poll state until `play_ready` is true. In CLI the corresponding commands are `editor-state` and `set-game-mode on`.

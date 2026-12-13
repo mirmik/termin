@@ -59,7 +59,8 @@ namespace {
                    int samples,
                    int bounces,
                    double radius,
-                   double bias) {
+                   double bias,
+                   bool return_diagnostics) {
         try {
             const size_t count = triangle_count(triangles);
             const auto [width, height] = size;
@@ -82,15 +83,33 @@ namespace {
                                                                mixed,
                                                                baked};
             std::unique_ptr<float[]> pixels;
-            size_t texels;
+            LightmapStats stats;
             {
                 nb::gil_scoped_release release;
                 pixels = std::make_unique<float[]>(width * height * 4);
-                texels =
+                stats =
                     trace_lightmap(visibility, aligned(triangles), aligned(uv), width, height, settings, pixels.get());
             }
             nb::capsule owner(pixels.get(), [](void* p) noexcept { delete[] static_cast<float*>(p); });
-            return nb::make_tuple(Output(pixels.release(), {height, width, 4}, owner), texels);
+            Output result(pixels.release(), {height, width, 4}, owner);
+            if (!return_diagnostics)
+                return nb::make_tuple(result, stats.texels);
+            nb::dict sampling;
+            sampling["positions_per_texel"] = LightmapStats::positions;
+            sampling["guarded_texels"] = stats.guarded;
+            sampling["recovered_texels"] = stats.recovered;
+            sampling["center_only_texels"] = stats.center_only;
+            nb::list examples;
+            for (const auto& recovery : stats.examples) {
+                nb::dict example;
+                example["triangle"] = recovery.face;
+                example["texels"] = recovery.texels;
+                example["pixel"] = std::array{recovery.x, recovery.y};
+                example["position"] = std::array{recovery.point.x, recovery.point.y, recovery.point.z};
+                examples.append(example);
+            }
+            sampling["recoveries"] = examples;
+            return nb::make_tuple(result, stats.texels, sampling);
         } catch (const std::exception& error) {
             tc::Log::error(error, "[Lightmap] Cannot trace atlas");
             throw;
@@ -105,21 +124,22 @@ void bind_lightmaps(nb::module_& module) {
                nb::arg("section_counts"),
                nb::arg("density"),
                "Pack coplanar charts per section. Return width, height, chart count and float32[N,3,2] corner UVs.");
-    module.def(
-        "trace_lightmap",
-        &bake,
-        nb::arg("visibility"),
-        nb::arg("triangles").noconvert(),
-        nb::arg("uv").noconvert(),
-        nb::arg("size"),
-        nb::arg("surfaces").noconvert(),
-        nb::arg("sky"),
-        nb::kw_only(),
-        nb::arg("mixed") = nb::tuple(),
-        nb::arg("baked") = nb::tuple(),
-        nb::arg("samples") = 32,
-        nb::arg("bounces") = 1,
-        nb::arg("radius") = 100.0,
-        nb::arg("bias") = 0.001,
-        "Use the same triangles as the visibility BVH. Return padded float32[H,W,4] and number of rays' origins.");
+    module.def("trace_lightmap",
+               &bake,
+               nb::arg("visibility"),
+               nb::arg("triangles").noconvert(),
+               nb::arg("uv").noconvert(),
+               nb::arg("size"),
+               nb::arg("surfaces").noconvert(),
+               nb::arg("sky"),
+               nb::kw_only(),
+               nb::arg("mixed") = nb::tuple(),
+               nb::arg("baked") = nb::tuple(),
+               nb::arg("samples") = 32,
+               nb::arg("bounces") = 1,
+               nb::arg("radius") = 100.0,
+               nb::arg("bias") = 0.001,
+               nb::arg("return_diagnostics") = false,
+               "Return padded float32[H,W,4] and traced texel count. With return_diagnostics=True also return "
+               "sampling statistics and recovered locations in BVH triangle order.");
 }

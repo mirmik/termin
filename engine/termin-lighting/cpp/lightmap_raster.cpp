@@ -1,30 +1,45 @@
 #include "lightmap.hpp"
+#include "parallel_probes.hpp"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace termin::bake {
     namespace {
 
-        struct Texel {
+        struct Sample {
             uint32_t face = UINT32_MAX;
             float u = 0, v = 0;
+        };
+
+        // Rotated grid. One position in each row and column of a 4x4 grid.
+        constexpr std::array<Vec3, LightmapStats::positions> offsets{
+            {{-0.375, -0.125, 0}, {0.125, -0.375, 0}, {0.375, 0.125, 0}, {-0.125, 0.375, 0}}};
+        using Footprint = std::array<Sample, offsets.size()>;
+
+        struct Texel : Sample {
             float distance2 = std::numeric_limits<float>::infinity();
         };
 
         // Work in pixel coordinates with centres at integer values. Retain the
         // nearest point of the chart out to the full 2x2 bilinear footprint.
         // On a shared diagonal an interior sample always wins over a border.
-        void rasterize(std::vector<Texel>& coverage, int width, int height, const float* uv, uint32_t face) {
+        void rasterize(std::vector<Texel>& coverage,
+                       std::span<Footprint> footprints,
+                       int width,
+                       int height,
+                       int first_row,
+                       int end_row,
+                       const float* uv,
+                       uint32_t face) {
             std::array<Vec3, 3> corner;
             std::array<Vec3, 3> bary{{{0, 0, 0}, {1, 0, 0}, {0, 1, 0}}};
             for (int i = 0; i < 3; ++i) {
                 const double u = uv[2 * i], v = uv[2 * i + 1];
-                if (!(u >= 0 && u <= 1 && v >= 0 && v <= 1))
-                    throw std::invalid_argument("lightmap UVs must be finite and normalized");
                 corner[i] = {u * width - 0.5, v * height - 0.5, 0};
             }
             const auto& [a, b, c] = corner;
@@ -33,15 +48,26 @@ namespace termin::bake {
             if (area == 0)
                 return;
             const int x0 = std::max(0, static_cast<int>(std::floor(std::min({a.x, b.x, c.x}))));
-            const int y0 = std::max(0, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
+            const int y0 = std::max(first_row, static_cast<int>(std::floor(std::min({a.y, b.y, c.y}))));
             const int x1 = std::min(width - 1, static_cast<int>(std::ceil(std::max({a.x, b.x, c.x}))));
-            const int y1 = std::min(height - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
+            const int y1 = std::min(end_row - 1, static_cast<int>(std::ceil(std::max({a.y, b.y, c.y}))));
             for (int y = y0; y <= y1; ++y) {
                 for (int x = x0; x <= x1; ++x) {
+                    const Vec3 p{double(x), double(y), 0};
+                    // Rasterize each origin independently. Adjacent triangles
+                    // can share a texel, but a different chart is a gutter away.
+                    auto& taps = footprints[(y - first_row) * width + x];
+                    for (size_t j = 0; j < taps.size(); ++j) {
+                        if (taps[j].face != UINT32_MAX)
+                            continue;
+                        const Vec3 d = p + offsets[j] - a;
+                        const double u = d.cross(ac).z / area, v = ab.cross(d).z / area;
+                        if (u >= 0 && v >= 0 && u + v <= 1)
+                            taps[j] = {face, static_cast<float>(u), static_cast<float>(v)};
+                    }
                     Texel& hit = coverage[y * width + x];
                     if (hit.distance2 == 0)
                         continue;
-                    const Vec3 p{double(x), double(y), 0};
                     const double u = (p - a).cross(ac).z / area, v = ab.cross(p - a).z / area;
                     if (u >= 0 && v >= 0 && u + v <= 1) {
                         hit = {face, static_cast<float>(u), static_cast<float>(v), 0};
@@ -82,82 +108,186 @@ namespace termin::bake {
             return best;
         }
 
-        void append(std::vector<float>& buffer, Vec3 point) {
-            for (int i = 0; i < 3; ++i)
-                buffer.push_back(static_cast<float>(point[i]));
-        }
+        using Receiver = StaticVisibility::Receiver;
+        using Settings = StaticVisibility::TransportSettings;
 
-    } // namespace
-
-    size_t trace_lightmap(const StaticVisibility& visibility,
-                          const float* vertices,
-                          const float* uv,
-                          size_t width,
-                          size_t height,
-                          const StaticVisibility::TransportSettings& settings,
-                          float* pixels) {
-        if (!width || !height || width > lightmap_limit || height > lightmap_limit ||
-            visibility.triangle_count() >= UINT32_MAX)
-            throw std::invalid_argument("invalid lightmap dimensions or triangle count");
-        std::vector<Texel> cover(width * height);
-        for (size_t i = 0; i < visibility.triangle_count(); ++i)
-            rasterize(cover, static_cast<int>(width), static_cast<int>(height), uv + 6 * i, static_cast<uint32_t>(i));
-
-        constexpr size_t block = 262144;
-        const size_t patch_size = settings.resolution * settings.resolution * StaticVisibility::surface_channels;
-        std::vector<float> positions, normals, faces, radiance;
-        std::vector<size_t> targets;
-        size_t count = 0;
-        const auto flush = [&]() {
-            if (targets.empty())
-                return;
-            radiance.resize(4 * targets.size());
-            visibility.surface_light(positions.data(), normals.data(), faces.data(), radiance, settings);
-            for (size_t j = 0; j < targets.size(); ++j)
-                std::copy_n(radiance.data() + 4 * j, 4, pixels + 4 * targets[j]);
-            count += targets.size();
-            targets.clear();
-            positions.clear();
-            normals.clear();
-            faces.clear();
-        };
-
-        for (size_t i = 0; i < cover.size(); ++i) {
-            const Texel& at = cover[i];
-            if (at.face == UINT32_MAX || (at.distance2 > 0 && padding_source(cover, i, width, height) != i))
-                continue;
-            const float* p = vertices + 9 * at.face;
+        Receiver receiver(const float* vertices, const Settings& settings, Sample sample) {
+            const float* p = vertices + 9 * size_t(sample.face);
             const Vec3 a{p[0], p[1], p[2]}, b{p[3], p[4], p[5]}, c{p[6], p[7], p[8]};
-            Vec3 face;
-            if (!(b - a).cross(c - a).try_normalized(face, 0))
-                throw std::invalid_argument("nonzero lightmap UV area for a collapsed triangle");
-            // Nudge exact edge hits into their own face before applying the
-            // geometric ray offset. This avoids starting inside a neighbour.
+            Vec3 face = (b - a).cross(c - a).normalized_or(Vec3::zero(), 0);
+            // Keep exact edge hits on their own face before applying the ray offset.
             constexpr double inset = 1e-5;
-            const double u = at.u * (1 - 3 * inset) + inset, v = at.v * (1 - 3 * inset) + inset;
-            const float* patch = settings.surfaces + patch_size * at.face;
+            const double u = sample.u * (1 - 3 * inset) + inset, v = sample.v * (1 - 3 * inset) + inset;
+            const size_t stride = settings.resolution * settings.resolution * StaticVisibility::surface_channels;
+            const auto* patch = settings.surfaces + stride * sample.face;
             const Vec3 normal =
                 StaticVisibility::surface_normal(patch, settings.resolution, u, v).normalized_or(face, 0);
             if (face.dot(normal) < 0)
                 face = -face;
-            append(positions, a + (b - a) * u + (c - a) * v);
-            append(normals, normal);
-            append(faces, face);
-            targets.push_back(i);
-            if (targets.size() == block)
-                flush();
+            return {a + (b - a) * u + (c - a) * v, normal, face};
         }
-        flush();
-        if (!count)
-            throw std::invalid_argument("no lightmap texels covered");
-        for (size_t i = 0; i < cover.size(); ++i) {
-            if (cover[i].face == UINT32_MAX || cover[i].distance2 == 0)
+
+        enum class Selection : uint8_t {
+            Open,
+            Guarded,
+            Recovered,
+            CenterOnly
+        };
+
+        // Test the actual biased origins. Reject taps across a wall, including
+        // open taps behind a very thin partition. A buried centre can escape
+        // a low trim only if it has a local cap, and the path over that cap
+        // and down to the candidate is clear. Never lift the lighting rays.
+        Selection select_origins(const StaticVisibility& visibility,
+                                 const Settings& settings,
+                                 const float* vertices,
+                                 const Receiver& center,
+                                 const Footprint& taps,
+                                 std::array<Receiver, offsets.size()>& out,
+                                 size_t& count) {
+            const Vec3 start = center.point + center.face * settings.bias;
+            std::array<Receiver, offsets.size()> recovered;
+            size_t outside = 0;
+            bool guarded = false;
+            for (const Sample& tap : taps) {
+                if (tap.face == UINT32_MAX)
+                    continue;
+                const Receiver candidate = receiver(vertices, settings, tap);
+                const Vec3 end = candidate.point + candidate.face * settings.bias;
+                if (!visibility.blocked(start, end)) {
+                    out[count++] = candidate;
+                    continue;
+                }
+                guarded = true;
+                const Vec3 lift = center.face * (end - start).norm();
+                if (visibility.blocked(start, start + lift) && !visibility.blocked(end, end + lift) &&
+                    !visibility.blocked(start + lift, end + lift))
+                    recovered[outside++] = candidate;
+            }
+            if (outside) {
+                count = outside;
+                std::copy_n(recovered.begin(), count, out.begin());
+                return Selection::Recovered;
+            }
+            if (!count) {
+                out[count++] = center;
+                return Selection::CenterOnly;
+            }
+            return guarded ? Selection::Guarded : Selection::Open;
+        }
+
+    } // namespace
+
+    LightmapStats trace_lightmap(const StaticVisibility& visibility,
+                                 const float* vertices,
+                                 const float* uv,
+                                 size_t width,
+                                 size_t height,
+                                 const Settings& settings,
+                                 float* pixels) {
+        if (!width || !height || width > lightmap_limit || height > lightmap_limit ||
+            visibility.triangle_count() >= UINT32_MAX)
+            throw std::invalid_argument("invalid lightmap dimensions or triangle count");
+        const StaticVisibility::SurfaceIntegrator integrator(visibility, settings);
+
+        // Only the centre coverage is atlas-sized. Bin triangles in horizontal
+        // strips so the four extra raster layers stay below 13 MiB at 4096².
+        constexpr size_t rows = 64;
+        std::vector<std::vector<uint32_t>> strips((height + rows - 1) / rows);
+        for (size_t i = 0; i < visibility.triangle_count(); ++i) {
+            const float* t = uv + 6 * i;
+            for (int j = 0; j < 6; ++j)
+                if (!(t[j] >= 0 && t[j] <= 1))
+                    throw std::invalid_argument("lightmap UVs must be finite and normalized");
+            const double area =
+                (double(t[2]) - t[0]) * (double(t[5]) - t[1]) - (double(t[4]) - t[0]) * (double(t[3]) - t[1]);
+            if (area == 0)
                 continue;
-            const auto src = padding_source(cover, i, width, height);
-            if (src != i)
-                std::copy_n(pixels + 4 * src, 4, pixels + 4 * i);
+            const float* p = vertices + 9 * i;
+            const Vec3 a{p[0], p[1], p[2]}, b{p[3], p[4], p[5]}, c{p[6], p[7], p[8]};
+            Vec3 normal;
+            if (!(b - a).cross(c - a).try_normalized(normal, 0))
+                throw std::invalid_argument("nonzero lightmap UV area for a collapsed triangle");
+            const double lo = std::min({t[1], t[3], t[5]}) * double(height) - 0.5;
+            const double hi = std::max({t[1], t[3], t[5]}) * double(height) - 0.5;
+            const size_t begin = static_cast<size_t>(std::max(0.0, std::floor(lo))) / rows;
+            const size_t last = std::min(height - 1, static_cast<size_t>(std::ceil(hi))) / rows;
+            for (size_t j = begin; j <= last; ++j)
+                strips[j].push_back(static_cast<uint32_t>(i));
         }
-        return count;
+
+        std::vector<Texel> cover(width * height);
+        LightmapStats stats;
+        std::unordered_map<uint32_t, LightmapStats::Recovery> recoveries;
+        std::atomic<bool> overflow{false};
+        for (size_t strip = 0; strip < strips.size(); ++strip) {
+            const size_t first = strip * rows, end = std::min(first + rows, height);
+            const size_t size = (end - first) * width;
+            std::vector<Footprint> footprints(size);
+            for (uint32_t face : strips[strip])
+                rasterize(cover, footprints, width, height, first, end, uv + 6 * size_t(face), face);
+
+            std::vector<Selection> selections(size);
+            parallel_probes(size, settings.samples, [&](size_t j) {
+                const size_t i = first * width + j;
+                if (cover[i].distance2 != 0)
+                    return;
+                const auto center = receiver(vertices, settings, cover[i]);
+                std::array<Receiver, offsets.size()> origins;
+                size_t count = 0;
+                selections[j] = select_origins(visibility, settings, vertices, center, footprints[j], origins, count);
+                if (!integrator.evaluate({origins.data(), count}, pixels + 4 * i))
+                    overflow.store(true, std::memory_order_relaxed);
+            });
+            // Merge in atlas order, independent of thread scheduling.
+            for (size_t j = 0; j < size; ++j) {
+                const size_t i = first * width + j;
+                if (cover[i].distance2 != 0)
+                    continue;
+                ++stats.texels;
+                stats.guarded += selections[j] == Selection::Guarded;
+                stats.center_only += selections[j] == Selection::CenterOnly;
+                if (selections[j] == Selection::Recovered) {
+                    ++stats.recovered;
+                    auto& example = recoveries[cover[i].face];
+                    if (!example.texels)
+                        example = {
+                            cover[i].face, 0, i % width, i / width, receiver(vertices, settings, cover[i]).point};
+                    ++example.texels;
+                }
+            }
+        }
+        // Padding can read across strip boundaries. Only ever copy interior
+        // pixels, so projected slivers and gutters can be processed in parallel.
+        std::atomic<size_t> projected{0};
+        parallel_probes(cover.size(), settings.samples, [&](size_t i) {
+            if (cover[i].face == UINT32_MAX || cover[i].distance2 == 0)
+                return;
+            const auto src = padding_source(cover, i, width, height);
+            if (src != i) {
+                std::copy_n(pixels + 4 * src, 4, pixels + 4 * i);
+                return;
+            }
+            const auto sample = receiver(vertices, settings, cover[i]);
+            if (!integrator.evaluate({&sample, 1}, pixels + 4 * i))
+                overflow.store(true, std::memory_order_relaxed);
+            projected.fetch_add(1, std::memory_order_relaxed);
+        });
+        if (overflow.load(std::memory_order_relaxed))
+            throw std::overflow_error("surface lighting exceeds float32 range");
+        stats.texels += projected;
+        if (!stats.texels)
+            throw std::invalid_argument("no lightmap texels covered");
+        for (const auto& [face, recovery] : recoveries)
+            stats.examples.push_back(recovery);
+        const size_t limit = std::min<size_t>(16, stats.examples.size());
+        std::partial_sort(
+            stats.examples.begin(),
+            stats.examples.begin() + limit,
+            stats.examples.end(),
+            [](const auto& a, const auto& b) { return a.texels != b.texels ? a.texels > b.texels : a.face < b.face; });
+        stats.examples.resize(limit);
+        return stats;
     }
 
 } // namespace termin::bake

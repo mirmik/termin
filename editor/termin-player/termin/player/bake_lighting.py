@@ -66,6 +66,8 @@ def apply_baked_lighting(scene, scene_path: str | Path, *, diagnostics: dict | N
                 names = ", ".join(item["name"] for item in changed[:4])
                 log.warn(f"[BakeLighting] Stale lighting in {path}. Changed inputs: {names or 'sky'}")
             else:
+                if atlas and atlas.needs_resampling:
+                    log.warn(f"[BakeLighting] Older lightmap sampling in {path}. Run termin bake-lighting to update it.")
                 state.set_sky_visibility(
                     lighting.grid["origin"], lighting.grid["spacing"], lighting.values, lighting.indirect, sh=lighting.sh,
                     lightmap=atlas.pixels if atlas else None,
@@ -138,6 +140,8 @@ def _prepare(report, scene, settings, previous, *, check, force):
             reasons.append("sky or ambient lighting changed")
         if settings != previous.settings:
             reasons.append("bake settings changed")
+        if density and previous.lightmap and previous.lightmap.needs_resampling:
+            reasons.append("lightmap sampling changed")
     triangles = layout = None
     if not reasons and not force:
         # A matching saved RGB field remains usable until the next bake.

@@ -6,7 +6,8 @@ import numpy as np
 import pytest
 
 from termin.geombase import Vec3
-from termin.lighting import Light, StaticVisibility, lightmap_layout, trace_lightmap
+from termin.lighting import Light, LightType, StaticVisibility, lightmap_layout, trace_lightmap
+from termin.lighting.visibility_example import square
 
 
 def quad():
@@ -18,6 +19,105 @@ def surfaces(triangles):
     table = np.zeros((len(triangles), 1, 1, 12), np.float32)
     table[..., 6] = 1
     return table
+
+
+def box(center, size):
+    sides = np.array(square(0, 0, 0.5, 0.5) + square(0, 0, -0.5, 0.5))
+    return np.concatenate([np.roll(sides, axis, axis=2) for axis in range(3)]) * size + center
+
+
+def floor_with(blocker, *, floor=None, density=4, sky=(1, 1, 1), **options):
+    # Keep the blockers in the BVH but only assign chart coordinates to the floor.
+    floor = quad() if floor is None else floor
+    w, h, _, coords = lightmap_layout(floor, [2], density)
+    triangles = np.concatenate([floor, blocker]).astype(np.float32)
+    uv = np.zeros((len(triangles), 3, 2), np.float32)
+    uv[:2] = coords
+    pixels, count, sampling = trace_lightmap(StaticVisibility(triangles), triangles, uv, (w, h),
+                                             surfaces(triangles), sky, return_diagnostics=True, **options)
+    assert count == (w - 2) * (h - 2)
+    return pixels[1:-1, 1:-1], sampling
+
+
+@pytest.mark.parametrize("samples", [32, 256])
+def test_thin_trim_does_not_blacken_a_whole_texel(samples):
+    # ColdRelayFrost. The biased centre (0.875, y, 0.001) is inside the first trim.
+    columns = []
+    for x in (0.88, 0.90):
+        trim = box((x, 0.5, 0.004), (0.021, 1, 0.009))
+        pixels, stats = floor_with(trim, samples=samples)
+        repeat, repeated_stats = floor_with(trim, samples=samples)
+        np.testing.assert_array_equal(pixels, repeat)
+        assert repeated_stats == stats
+        assert stats["positions_per_texel"] == 4 and stats["center_only_texels"] == 0
+        if x == 0.88:
+            assert stats["recovered_texels"] == 4 and stats["guarded_texels"] == 0
+            assert [item["triangle"] for item in stats["recoveries"]] == [0, 1]
+            assert sum(item["texels"] for item in stats["recoveries"]) == 4
+            for item in stats["recoveries"]:
+                assert item["pixel"][0] == 4
+                assert item["position"][0] == pytest.approx(0.875, abs=2e-5)
+        else:
+            assert stats["guarded_texels"] == 4 and stats["recovered_texels"] == 0
+            assert not stats["recoveries"]
+        columns.append(pixels[:, 3])
+    assert np.min(columns) > 0.85
+    np.testing.assert_allclose(*columns, atol=0.1)
+
+
+def test_subtexel_origins_do_not_cross_walls_or_brighten_enclosed_texels():
+    lamp = Light(type=LightType.POINT, position=Vec3(1.5, 0.5, 0.75), intensity=math.pi)
+    # The wall crosses the footprint of column 3, whose centre is on the unlit side.
+    # A thin wall can have open sample positions on *both* sides.
+    for x in (0.91, 0.875):
+        wall = box((x, 0.5, 0.5), (0.021, 2, 1.1))
+        pixels, stats = floor_with(wall, sky=(0, 0, 0), baked=[lamp], samples=256)
+        assert stats["recovered_texels"] == 0
+        np.testing.assert_array_equal(pixels[:, :4, 1:], 0)
+        assert np.min(pixels[:, 4:, 1:]) > 0
+    covered = box((0.875, 0.5, 0.004), (0.4, 2, 0.009))
+    pixels, _ = floor_with(covered, baked=[lamp])
+    np.testing.assert_array_equal(pixels[:, 3], 0)
+
+
+def test_recovery_next_to_wall_stays_on_dark_side():
+    trim = box((0.88, 0.5, 0.004), (0.021, 1, 0.009))
+    wall = box((0.94, 0.5, 0.5), (0.021, 2, 1.1))
+    lamp = Light(type=LightType.POINT, position=Vec3(1.5, 0.5, 0.75), intensity=math.pi)
+    pixels, stats = floor_with(np.concatenate([trim, wall]), sky=(0, 0, 0), baked=[lamp])
+    assert stats["recovered_texels"] == 4
+    np.testing.assert_array_equal(pixels[:, :4, 1:], 0)
+    assert np.min(pixels[:, 4:, 1:]) > 0
+
+
+def test_baked_shadow_samples_cross_the_quad_diagonal_but_not_the_chart_border():
+    # A triangular ceiling casts a diagonal shadow exactly on the shared edge.
+    ceiling = quad()[:1] + (0, 0, 1)
+    lamp = Light(direction=Vec3(0, 0, -1), intensity=math.pi)
+    vertices = quad()
+    vertices[:, :, 0] *= 0.5
+    ceiling[:, :, 0] *= 0.5
+    pixels, _ = floor_with(ceiling, floor=vertices, sky=(0, 0, 0), baked=[lamp], samples=256)
+    red = pixels[:, :, 1]
+    np.testing.assert_allclose(red.diagonal(), 0.5)
+    np.testing.assert_array_equal(red[np.triu_indices(4, 1)], 0)
+    np.testing.assert_array_equal(red[np.tril_indices(4, -1)], 1)
+
+
+def test_point_shadow_and_path_budget_across_raster_strips():
+    # A point above the shared diagonal projects that diagonal onto itself.
+    # Put a strip boundary through the quad and choose an odd path budget.
+    floor = quad()
+    floor[:, :, 0] *= 0.5
+    lamp = Light(type=LightType.POINT, position=Vec3(0.5, 0.5, 2), intensity=math.pi)
+    ceiling = floor[:1] + (0, 0, 1)
+    pixels, stats = floor_with(ceiling, floor=floor, density=70, samples=31, sky=(0, 0, 0), baked=[lamp])
+    assert stats["recovered_texels"] == stats["guarded_texels"] == stats["center_only_texels"] == 0
+    red = pixels[..., 1]
+    np.testing.assert_array_equal(red[np.triu_indices(70, 1)], 0)
+    assert np.min(red[np.tril_indices(70, -1)]) > 0.94
+    np.testing.assert_allclose(red.diagonal(), 0.5, atol=0.03)
+    np.testing.assert_allclose(pixels[..., 0] * 31, np.rint(pixels[..., 0] * 31), atol=1e-5)
 
 
 def test_coplanar_charts_preserve_density_and_respect_sections_and_gutters():

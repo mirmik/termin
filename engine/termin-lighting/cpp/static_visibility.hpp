@@ -31,6 +31,23 @@ namespace termin::bake {
             std::span<const Light> mixed, baked;
         };
 
+        struct Receiver {
+            Vec3 point, normal, face;
+        };
+
+        // Validate the scene and build one direction set for the whole atlas.
+        // A texel may distribute these paths over several surface positions.
+        class SurfaceIntegrator {
+        public:
+            SurfaceIntegrator(const StaticVisibility& visibility, const TransportSettings& settings);
+            bool evaluate(std::span<const Receiver> receivers, float* output) const;
+
+        private:
+            const StaticVisibility& visibility_;
+            const TransportSettings& settings_;
+            std::vector<Vec3> directions_;
+        };
+
         StaticVisibility(const float* vertices, size_t triangle_count);
 
         size_t triangle_count() const {
@@ -40,6 +57,10 @@ namespace termin::bake {
         // Interpolate the raw world-space shading normal of a single triangle.
         // The caller knows the face orientation and handles zero-length normals.
         static Vec3 surface_normal(const float* patch, size_t resolution, double u, double v);
+
+        bool blocked(Vec3 start, Vec3 end) const {
+            return trace(start, end - start, 1, nullptr, true);
+        }
 
         void hemisphere(const float* points,
                         const float* normals,
