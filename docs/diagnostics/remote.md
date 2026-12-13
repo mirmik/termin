@@ -138,7 +138,7 @@ GPU при наличии и 36 каждая секция. Один большо
 [Пример сборки пары клиент и цель](remote/CMakeLists.txt)
 использует файлы [клиента](https://github.com/mirmik/termin/blob/master/engine/termin-profiler-remote/tests/remote_smoke_client.cpp)
 и [цели](https://github.com/mirmik/termin/blob/master/engine/termin-profiler-remote/tests/remote_smoke_target.cpp)
-из репозитория. [Запуск двух процессов](https://github.com/mirmik/termin/blob/master/engine/termin-profiler-remote/docs/index.md#reciprocal-desktop-smoke)
+из репозитория. [Запуск двух процессов](https://github.com/mirmik/termin/blob/master/engine/termin-profiler-remote/docs/index.md#проверка-двух-процессов)
 проверяет обе записи, с секциями и без них, на рабочем месте.
 
 [Протокол](https://github.com/mirmik/termin/blob/master/engine/termin-profiler-remote/include/termin/profiler_remote/wire_codec.hpp) ·
