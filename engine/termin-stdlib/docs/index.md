@@ -1,22 +1,55 @@
-# termin-stdlib
+# Стандартные ресурсы проекта
 
-Termin standard library resources and deployment helpers.
+[`termin.stdlib`](../python/termin/stdlib/__init__.py) содержит
+материалы, описания шейдеров, модули Slang, графы проходов и документы
+интерфейса. У программы могут существовать две копии одного файла.
+Например, у `DeferredPrototype.pipeline` есть оригинал в SDK
+и рабочая копия в `stdlib/pipelines/` проекта. У них общий UUID,
+указанный в соседнем файле метаданных.
 
-[Синхронизация проекта и источники ресурсов](../../../docs/assets/import.md) ·
-[Интерфейс пакета](../python/termin/stdlib/__init__.py)
+## Что копирует синхронизация
 
-This package owns the SDK stdlib resource tree distributed into projects under
-`<project>/stdlib`. The tree includes standard materials, shader descriptors,
-Slang modules, UI scripts, and render pipeline graphs.
+`stdlib_root()` возвращает `Path` к каталогу `resources` рядом
+с установленным модулем. Искать его относительно `termin.__file__`
+нельзя. В общем пространстве имён `termin` живут десятки библиотек
+из разных каталогов. `iter_stdlib_files()` возвращает упорядоченный
+список файлов источника, включая файлы метаданных.
 
-Runtime/editor code should use `termin.stdlib.stdlib_root()` to locate the
-installed resource root and `termin.stdlib.sync_stdlib()` to deploy resources
-into a project. Other packages should not derive this path from the root
-`termin` namespace package.
+```python
+from pathlib import Path
+from termin.stdlib import sync_stdlib
 
-`pipelines/DeferredPrototype.pipeline` is synchronized with its UUID sidecar
-into the project's stdlib directory. The editor and source player discover it
-through the pipeline asset loader. Package export uses the project copy when
-present and can read the SDK stdlib source when building a clean checkout.
-The graph combines single-sample deferred lighting with forward opaque and
-transparent passes that share the G-buffer depth.
+plan = sync_stdlib(Path.cwd(), clean=True, dry_run=True)
+print(plan.source_root, plan.target_root, plan.copied, plan.removed)
+```
+
+Здесь корнем проекта служит текущий каталог. Место назначения всегда
+`project_root / "stdlib"`. При `dry_run=True` функция лишь считает,
+сколько файлов пришлось бы записать и удалить. Если нет исходного
+каталога, `sync_stdlib` поднимает `FileNotFoundError`.
+
+| Состояние файла назначения | Обычная синхронизация | `clean=True` |
+| --- | --- | --- |
+| Отсутствует | Копирует из SDK | Копирует из SDK |
+| Содержимое совпадает | Пропускает | Пропускает |
+| Содержимое отличается | Заменяет копией из SDK | Заменяет копией из SDK |
+| В SDK такого файла нет | Оставляет на месте | Удаляет, затем убирает опустевшие подкаталоги |
+
+`StdlibSyncResult.copied` включает и создание, и замену. При обычном
+вызове `removed` равен нулю. Поэтому выключенный `clean` сохранит
+добавленный шейдер, но не убережёт местную правку стандартного.
+Собственный вариант, которому предстоит жить отдельно, стоит вынести
+из дерева `stdlib` и дать ему [свой UUID](../../../docs/assets/index.md).
+
+## Кто читает копию
+
+Редактор и плеер исходного проекта находят графы через
+[загрузчики ресурсов](../../../docs/assets/import.md).
+[Экспортёр](https://mirmik.github.io/termin/termin-app/project-build-manifest/)
+может обратиться к стандартным данным SDK и в чистом проекте без
+развёрнутой копии. В собранном приложении источником становится
+[пакет](../../../docs/engine/package.md). Синхронизация исходного
+проекта сама по себе этот пакет не меняет.
+
+[Устройство конвейера DeferredPrototype](../../../docs/render/deferred.md) ·
+[Проверки синхронизации](../tests)

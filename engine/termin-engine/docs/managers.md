@@ -7,68 +7,37 @@
 и вывод во времени. Решение о смене текущей сцены принимается
 в [сеансе игры](../../../docs/engine/world.md).
 
-## Модель
-
-`SceneManager` хранит реестр, `RenderTopology` — привязки к выводу,
-[ViewportRenderState](viewport-render-state.md) — состояние графических
-ресурсов. Связь между ними устанавливается при подключении сцены.
-
 ## Сводка владения
 
-| Объект | Runtime owner |
-|--------|---------------|
-| Scene registry | `SceneManager` |
-| Scene handle memory | scene pool / scene-core |
-| Scene update policy | `SceneManager` |
-| Displays | host/editor создает, `RenderingManager` отслеживает |
-| Editor displays | `RenderingManager`, but not scene-detached |
-| Viewports created from scene configs | `RenderingManager` |
-| Managed render targets | `RenderingManager` |
-| Compiled scene pipelines | `RenderingManager` |
-| Render engine | `RenderingManager` лениво создает сам, если engine не был передан извне |
-| Цикл кадра | `EngineCore` |
+| Объект | Кто за него отвечает |
+| --- | --- |
+| Место в пуле сцен, сущности, списки обновления | [Библиотека сцены](../../termin-scene/docs/architecture.md) |
+| Реестр открытых сцен, роль и решение об обновлении | [SceneManager](../include/termin/scene/scene_manager.hpp). При закрытии он возвращает место в пул |
+| Окно, поверхность и дисплей | Приложение. Менеджер вывода ведёт списки дисплеев сцен и редактора, дисплей панели переживает закрытие сцены |
+| Соответствие между областью вывода, дисплеем и сценой | [RenderTopology](../src/render_topology.cpp). У связи есть признак `destroy_on_scene_detach` |
+| Цели и области вывода, созданные из настроек документа | [RenderingManager](../src/rendering_manager.cpp). Полное отключение снимает связи и освобождает объекты сцены |
+| Экземпляры графов сцены | `RenderTopology` хранит их по сцене и имени, оповещает участников и уничтожает графы |
+| Вспомогательные текстуры | [ViewportRenderState](viewport-render-state.md) в хранилище менеджера |
+| Исполнитель `RenderEngine` | Менеджер создаёт его по мере необходимости или использует переданный приложением |
+| Цикл приложения | [EngineCore](event-loop.md) вместе с обработчиками приложения |
 
-## Поток кадра
+## Когда изменения попадут в кадр
 
-```text
-poll UI/input events
-EngineCore.tick(dt) -> RuntimeSession, SceneManager.tick(dt)
-if render needed:
-  RenderingManager.render_pending(render_all_requested_this_tick)
-  SceneManager.after_render callback
-```
+В игре `tick(dt)` продвигает сеанс и часы сцен. В режиме `PLAY`
+у менеджера вывода каждый раз есть повод проверить выходы.
+При редактировании в `STOP` приложению стоит указать, какое изображение
+устарело. Например, изменение положения двери задевает все камеры
+в комнате, а изменение размера одного вида может коснуться лишь
+одной цели.
 
-Scene update идет до render и заканчивается стадией `late_update`.
-`RenderingManager` вызывает `prepare_render` участников `render_lifecycle`
-непосредственно перед первой фактической render job каждой сцены.
+В обоих случаях стадия `late_update` завершает шаг сцены. Затем
+`render_pending` выбирает работу по состоянию выходов. Обработчики
+`prepare_render` вызываются при подготовке первого востребованного
+выхода конкретной сцены. У скрытой сцены такого задания может не быть.
+По завершении `render_pending` движок вызывает `after_render`.
 
-## Типовые сценарии
-
-### Открыть сцену в редакторе
-
-```text
-SceneManager создает/регистрирует сцену
-RenderingManager подключает render topology сцены
-editor регистрирует editor displays/panels
-SceneManager mode = STOP
-UI changes вызывают request_render()
-EngineCore frame loop рендерит по запросу
-```
-
-### Запустить сцену
-
-```text
-SceneManager mode становится PLAY
-tick(dt) выполняет full simulation
-tick возвращает render-needed каждый кадр
-RenderingManager рендерит attached scene outputs
-```
-
-### Перезагрузить pipeline asset
-
-```text
-asset изменился
-RenderingManager находит live managed render targets / attached scene pipelines
-old pipeline handles заменяются или scene pipelines компилируются заново
-render-request callback просит pull-mode host запланировать еще один кадр
-```
+Обновление общего [ресурса графа](../../../docs/render/frame.md)
+может затронуть сразу несколько сцен. При перепривязке менеджер
+проходит по действующим целям и графам, а приложение получает запрос
+на кадр. Подробности отбора описаны в [разделе об обновлении
+выходов](rendering-manager.md#обновление-выходов).

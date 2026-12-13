@@ -1,52 +1,67 @@
-# Event-driven engine hosts
+# Ожидание событий
 
-`EngineCore::run()` supports two explicit host contracts. A three-callback
-`EngineLoopClient` is frame-driven (standalone player). A planned host supplies
-all of `plan_work(now)`, `wait_until(deadline)` and `wake()` in addition to
-`poll_events`, `should_continue` and `on_shutdown`. Partial planning contracts
-are rejected. SDL and other platform wait implementations belong to the host,
-not the engine.
+Пока на экране ничего не движется, приложение может обслужить очередь
+файлового наблюдателя и снова заснуть. Для такого пробуждения не нужны
+ни шаг симуляции, ни [кадр профайлера](../../../docs/diagnostics/sections.md).
+Эту границу проводят [EngineCore::run()](../src/engine_core.cpp) и
+[EngineLoopClient](../include/termin/engine/engine_core.hpp).
 
-`EngineLoopPlan` separates service backlog (`immediate_work`), a requested host
-frame (`frame_requested`), ongoing host animation (`continuous_update`) and the
-next service deadline (`next_deadline`, optional monotonic seconds). A service
-wake only polls work; it neither advances simulation nor creates a profiler
-frame. Service deadlines must be cleared or advanced when serviced. Pending
-bounded queues keep `immediate_work` set until drained.
+## Два договора с приложением
 
-The host handles events/queues in `poll_events`, advances camera animation in
-`before_frame(dt)` and composes requested UI in `after_frame()`. The engine
-rechecks scene demand after `before_frame`, so a camera mutation is rendered
-in that frame. `last_frame_rendered` distinguishes scene rendering from UI-only
-composition (for example, presenting the profiler itself).
+В покадровом режиме достаточно `poll_events`, `should_continue` и
+`on_shutdown`. В режиме ожидания к ним добавляются все три операции
+`plan_work(now)`, `wait_until(deadline)` и `wake()`. Если присутствует
+только часть тройки, подключение отклоняется. Реализация ожидания,
+включая вызовы SDL, принадлежит приложению.
 
-Frame limits apply only to requested work. Input and service queues can be
-serviced before the next permitted frame; they cannot bypass the frame limit.
-Unlimited permits immediate frames when there is demand and indefinite waiting
-otherwise. Host waits must preserve wake notifications across check-to-wait,
-handle all windows and release the Python GIL while blocking. `stop()`, pacing
-changes, scene invalidation and runtime scene-transition requests notify `wake`.
-Wake handles must remain safe through detach and shutdown.
+У [плана](../../../docs/engine/loop.md) есть четыре независимых поля.
+Очередь, из которой за один опрос забирают только часть работы, сохраняет
+`immediate_work` до опустошения. Срок `next_deadline` отсчитывается
+в секундах монотонных часов. Обслужив событие, его владелец убирает
+срок или переносит в будущее. В противном случае цикл будет просыпаться
+по уже истёкшему сроку.
 
-Scene scheduling is queried without consuming requests via
-`SceneManager::work_state()`. PLAY, enabled editor lifecycle callbacks, explicit
-`SceneUpdateRequest` owners and periodic extension callbacks keep updates
-active. Pending component starts and primary-scene transitions request a tick.
-Render invalidation is separate from continuous simulation demand. The
-`request_updates(scene)` Python method returns an owner with `close()`; its
-destruction also releases the request, including after scene destruction.
-Scene and render-target revisions survive this wakeup query and its consuming
-tick. The renderer uses them to select the outputs for the frame. See
-[RenderingManager](rendering-manager.md) for the scope of each request.
+`frame_requested` просит один кадр приложения, `continuous_update` —
+последовательность кадров. Ограничение частоты относится к кадрам.
+События можно принять и между ними. При снятом ограничении и пустых
+очередях допустимо бессрочное ожидание.
 
-Scene mutations and work queries remain on the scene owner thread. The single
-scene work callback is owned by its SceneManager and may only notify the host;
-it must not mutate scenes reentrantly. Detached scenes have that callback
-removed. Cross-thread producers enqueue owner-thread operations, rather than
-mutating scene state directly.
+## Как не потерять пробуждение
 
-After genuine inactivity the first resumed update has zero simulation delta.
-Sleeping wall time is not accumulated as fixed-update debt. Active simulation
-continues to receive elapsed time between due updates. Profiler frame cadence
-is reset after inactivity. `monotonic_time` is injectable for deterministic
-scheduler tests and must share the deadline domain used by `wait_until`.
+Поток приложения уже увидел пустую очередь, но пока не вошёл в
+`wait_until`. В этот момент рабочий поток публикует результат и вызывает
+`wake`. Если сигналу негде сохраниться, приложение может заснуть с готовой
+работой. Признак события должен дожить до проверки в ожидании. На практике
+им может быть само событие в очереди оконной системы.
+
+* Ожидание охватывает все окна. Если оно реализовано в расширении
+  Python с GIL, блокирующая операция должна отпустить GIL.
+* `stop()`, смена частоты, запрос рендеринга и переход между сценами
+  могут вызвать `wake`. Адресат должен пережить уже начатую отправку
+  даже при отключении клиента и завершении приложения.
+* Из другого потока передают задание владельцу сцены. Изменения сцены и
+  чтение `SceneManager::work_state()` выполняются на потоке владельца.
+  Одиночный обработчик работы сцены занимает менеджер. Он служит
+  для уведомлений. Входить из этого уведомления в изменение сцены опасно.
+
+## Два запроса на один кадр
+
+В `poll_events` приложение обслуживает очередь. В `before_frame(dt)`
+оно может сдвинуть камеру. Движок ещё раз проверяет потребности сцен,
+поэтому вызванное движением обновление попадает в тот же кадр.
+`after_frame()` даёт приложению возможность собрать интерфейс, даже
+если `last_frame_rendered` ложно.
+
+Непрерывная работа бывает нужна сцене в `PLAY`, редакторскому компоненту,
+периодическому обработчику расширения или владельцу `SceneUpdateRequest`.
+В Python результат `request_updates(scene)` можно отпустить через `close()`
+даже после уничтожения сцены. Ожидающий запуска компонент и смена основной
+сцены могут потребовать всего один шаг. Чтение плана сохраняет запросы.
+Даже когда шаг их погасит, у [планировщика вывода](rendering-manager.md)
+останутся ревизии для выбора изображений.
+
+После простоя у возобновлённого обновления `dt = 0`. При непрерывной
+работе берётся время между двумя шагами. История периодов кадров
+профайлера также начинает новый отсчёт. В [проверках цикла](../tests/test_engine_loop_client.cpp)
+можно подставить `monotonic_time`. Эти часы и `wait_until` должны
+пользоваться одной шкалой.

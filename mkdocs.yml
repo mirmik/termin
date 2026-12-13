@@ -293,6 +293,13 @@ nav:
           - Тысяча шагов и одна лишняя матрица: districts/physics/measurement.md
           - Physics в установленном SDK: districts/physics/sdk.md
           - Где кончается Physics: districts/physics/boundaries.md
+      - Engine:
+          - Когда сцена начинает жить: districts/engine/index.md
+          - Два метра за ноль секунд: districts/engine/cutters.md
+          - Почему в списке нет физического мира: districts/engine/registry.md
+          - Тридцать шесть пакетов Engine: districts/engine/toolbox.md
+          - Как запустить Engine в своей программе: districts/engine/sdk.md
+          - Где кончается Engine: districts/engine/boundaries.md
   - Разработка:
       - Указатель команд Task: building/tasks.md
       - Как собирается SDK: build-system.md
