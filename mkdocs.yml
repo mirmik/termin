@@ -286,6 +286,13 @@ nav:
           - Что нужно устройству от шейдера: districts/graphics/shaders-and-backends.md
           - Что установлено в Graphics SDK: districts/graphics/sdk.md
           - Где кончается Graphics: districts/graphics/boundaries.md
+      - Physics:
+          - Три вопроса к одной пристани: districts/physics/index.md
+          - Миллиметр у края сходней: districts/physics/gangway.md
+          - Одиннадцать пакетов Physics: districts/physics/toolbox.md
+          - Тысяча шагов и одна лишняя матрица: districts/physics/measurement.md
+          - Physics в установленном SDK: districts/physics/sdk.md
+          - Где кончается Physics: districts/physics/boundaries.md
   - Разработка:
       - Указатель команд Task: building/tasks.md
       - Как собирается SDK: build-system.md

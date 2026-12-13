@@ -107,6 +107,10 @@
   дают нулевой шаг в конфигурации Recast. `detail_sample_max_error`
   измеряется в шагах `cell_height`.
 
+Узкий проход может исчезнуть уже при смене размера ячейки.
+На [сходнях](../districts/physics/gangway.md) можно сопоставить три
+разрешения сетки при одинаковом радиусе агента.
+
 [Сбор из сущностей](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/src/recast_navmesh_entity_geometry.cpp) ·
 [Источники мешей и связей](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/src/navmesh_bake_source.cpp) ·
 [Вычитание препятствий](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/src/recast_navmesh_obstacles.cpp) ·

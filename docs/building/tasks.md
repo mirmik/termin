@@ -79,7 +79,7 @@
 | --- | --- | --- |
 | `task package:physics:mujoco` | Linux x86-64 | Сборка [модуля MuJoCo](../models/mujoco.md) из SDK и `TERMIN_MUJOCO_ROOT` |
 | `task test:physics:mujoco` | Linux x86-64 | Сборка того же модуля с тестами, проверка поведения мира и освобождения объектов |
-| `task benchmark:physics-small` | — | [Измерения](https://github.com/mirmik/termin/blob/master/scripts/benchmark-physics-small.py) малых механических систем на установленных библиотеках |
+| `task benchmark:physics-small` | — | [Измерения малых механических систем](../districts/physics/measurement.md) на установленных библиотеках |
 
 ## Android и Quest
 

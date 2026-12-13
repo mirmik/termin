@@ -5,7 +5,7 @@
 ## Точка продолжения
 
 Описаны все 20 тем. Путеводители по районам (№1635) готовы для
-Core и Graphics. Дальше Physics, Engine, Editor и Platform, общая карта, сверка всех пакетов,
+Core, Graphics и Physics. Дальше Engine, Editor и Platform, общая карта, сверка всех пакетов,
 точки входа, навигация и описание самой системы документации.
 
 Для графических проверок на этой машине использовать отдельный Xvfb
@@ -57,7 +57,44 @@ Core и Graphics. Дальше Physics, Engine, Editor и Platform, общая �
 
 ## Записи
 
-### 2026-12-13 · 09–12, 19 и 20 · Район Graphics
+### 2026-12-13 · 14–16 · Район Physics
+
+* [Три вопроса к одной пристани](../districts/physics/index.md),
+  [одиннадцать пакетов](../districts/physics/toolbox.md),
+  [границы с Engine](../districts/physics/boundaries.md).
+  Сверены дерево каталогов, импорты установленного SDK, цели CMake,
+  [маршрут](../../physics/termin-navmesh/src/surface_pathfinding_world.cpp),
+  [область расчёта](../../engine/termin-components/termin-components-physics-fem/src/components.cpp)
+  и [фабрика QOpt](../../physics/termin-physics-world-qopt/src/backend.cpp).
+  37 тестов CTest и 137 тестов в пяти наборах Python прошли.
+* [Миллиметр у края сходней](../districts/physics/gangway.md).
+  [Потребитель C++](../districts/physics/gangway/gangway.cpp)
+  повторно собрал 36 тайлов и файл для рисунка без единого отличия.
+  Сверены 108 запросов в Python, включая путь в две точки по кромке
+  и луч, остановившийся в вершине. Повторный расчёт через
+  `dtIntersectSegmentPoly2D` дал ребро 0 и разность долей 2⁻²⁵.
+  Chrome проверил кнопки, результаты и отрисовку в 324 состояниях
+  при двух размерах окна. Отдельно просмотрены общий план и стык
+  на экране шириной 390 пикселей.
+* [Physics в SDK](../districts/physics/sdk.md).
+  [Два экземпляра](../districts/physics/worlds/main.cpp) успешно
+  собраны вне дерева движка с установленными библиотеками.
+  Разные адреса, оба запроса дали `true`. Отдельные запуски
+  модуля MuJoCo см. ниже.
+* [Тысяча шагов и одна лишняя матрица](../districts/physics/measurement.md).
+  Обнаружена и исправлена №4217, `abdb5764b`. В
+  [повторе](../../benchmarks/physics-small/solver_replay.cpp) для 24 степеней
+  свободы на шаге с индексом 620 разность первой пары ускорений
+  в строке 3 была 1,89737·10⁻¹⁰. С двумя кэшами, как в
+  [шаге движка](../../physics/termin-physics-qopt/src/dynamics.cpp),
+  разность нулевая. Порча любого из двух применённых ускорений
+  в отдельной пробе по-прежнему обнаруживается. Проверены счётчики,
+  суммы и статистика JSON, 4 размера × 1000 шагов × 7 серий и
+  4 × 1 × 2, включая пробы выделений на Linux.
+* `task docs:build` прошла для пяти сайтов. В 477 страницах проверено
+  120311 адресов и 1388 ссылок в репозиторий.
+
+### 2026-12-13 · 09–12, 19 и 20 · Район Graphics · `556bae223`
 
 * [Карта 18 пакетов](../districts/graphics/toolbox.md). Сверены
   [районы](../../build-system/districts.json), цели в `sdk-graphics/lib/cmake`
