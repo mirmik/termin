@@ -32,7 +32,7 @@ class Document(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.book = book
         self.page = page
-        self.urls: dict[tuple[str, str], str] = {}
+        self.urls: dict[tuple[str, str, bool], str] = {}
         self.section = ""
         self.changes: list[tuple[int, int, str]] = []
         self.headings: dict[str, int] = {}
@@ -52,7 +52,7 @@ class Document(HTMLParser):
                 at = end
             chunks.append(text[at:])
             source.write_text("".join(chunks), encoding="utf-8")
-        self.book.links += len({url for url, _ in self.urls})
+        self.book.links += len({key[0] for key in self.urls})
 
     def restore_bookmarks(self) -> None:
         # An old #_5 belongs to the original heading even if another section
@@ -94,9 +94,11 @@ class Document(HTMLParser):
             if not address:
                 continue
             section = self.section if self.book.sources and address.startswith("https://github.com/") else ""
-            if (address, section) not in self.urls:
-                self.urls[address, section] = self.book.resolve(self.page, address, section)
-            changed = self.urls[address, section]
+            follow = tag in {"a", "area"} and attr[1].lower() == "href" and "download" not in values
+            key = address, section, follow
+            if key not in self.urls:
+                self.urls[key] = self.book.resolve(self.page, address, section, follow=follow)
+            changed = self.urls[key]
             # A hosted 404 is served at an unknown path and needs absolute URLs.
             if (address == changed or "canonical" in (values.get("rel") or "").split()
                     or (not self.book.sources and posixpath.basename(self.page) == "404.html")):
@@ -120,6 +122,7 @@ class Publication:
         self.references: dict[tuple[str, str], str] = {}
         self.links = 0
         self.repo_links: set[tuple[str, str]] = set()
+        self.navigation: dict[str, set[str]] = defaultdict(set)
         self.errors: dict[str, str] = {}
         self.bookmarks: dict[str, dict[str, str]] = {}
 
@@ -129,7 +132,7 @@ class Publication:
         elif fragment and target.endswith(".html"):
             self.references.setdefault((target, unquote(fragment)), page)
 
-    def resolve(self, page: str, address: str, section: str = "") -> str:
+    def resolve(self, page: str, address: str, section: str = "", *, follow: bool = False) -> str:
         url = urlsplit(urljoin(PORTAL + quote(page), address))
         path = unquote(url.path)
         if self.sources and address.rstrip("/") == "https://github.com/mirmik/termin":
@@ -161,9 +164,25 @@ class Publication:
             if index in self.files:
                 target = index
         self.record(page, target, url.fragment)
+        if follow and target.endswith(".html") and posixpath.basename(target) != "404.html":
+            self.navigation[page].add(target)
         if address.startswith(("#", "?")):
             return address
         return local_link(page, target, url.query, url.fragment)
+
+    def check_navigation(self, documents: list[str]) -> None:
+        """Only actual links count. Search entries and links from a 404 are not routes."""
+        reached = set()
+        todo = ["index.html"]
+        while todo:
+            page = todo.pop()
+            if page in reached:
+                continue
+            reached.add(page)
+            todo.extend(self.navigation.get(page, ()))
+        for page in documents:
+            if page not in reached and posixpath.basename(page) != "404.html":
+                self.errors.setdefault("unreachable page " + page, "index.html")
 
     def check_search(self, sites: list[str]) -> int:
         indexed = set()
@@ -194,6 +213,7 @@ class Publication:
                 self.errors["missing file " + page] = BOOKMARKS
         for page in documents:
             Document(self, page).process()
+        self.check_navigation(documents)
         entries = self.check_search(sites)
         for (page, fragment), origin in self.references.items():
             if fragment not in self.ids[page]:

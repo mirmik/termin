@@ -26,7 +26,7 @@ def catalogue(site: Path, page: str = "", anchor: str = ""):
 @pytest.fixture
 def book(tmp_path):
     site = tmp_path / "Две книги"
-    write(site / "index.html", '<h1 id="top">Порт</h1>')
+    write(site / "index.html", '<h1 id="top">Порт</h1><a href="module/a%20b/">Глава</a>')
     write(site / "module/a b/index.html", '<h1 id="маяк">Маяк</h1>')
     write(site / "module/sample.scene", "{}")
     catalogue(site)
@@ -91,6 +91,24 @@ def test_broken_target_fails_before_installation(book, tag, error):
     write(book / "other.html", tag)
     with pytest.raises(ValueError, match=error):
         assemble(book)
+
+
+def test_navigation_reaches_every_article_through_real_links(book):
+    # A cycle of pages, an entry in the search index and a link on the 404
+    # page still leave the article inaccessible from the handbook.
+    write(book / "404.html", '<a href="island.html">Остров</a>')
+    write(book / "island.html", '<a href="module/a%20b/">Маяк</a>')
+    write(book / "module/a b/index.html", '<a id="маяк" href="../../island.html">Остров</a>')
+    write(book / "index.html", """
+        <link rel="next" href="island.html">
+        <a href="island.html" download>Скачать</a>
+        <a href="404.html">Ошибка</a>""")
+    with pytest.raises(ValueError) as caught:
+        assemble(book)
+    assert "unreachable page island.html" in str(caught.value)
+    assert "unreachable page module/a b/index.html" in str(caught.value)
+    write(book / "index.html", '<link rel="next" href="island.html"><a href="island.html">Остров</a>')
+    assemble(book)
 
 
 def test_search_target_and_coverage_are_checked(book):

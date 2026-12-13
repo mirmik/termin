@@ -16,10 +16,11 @@
 {% endblock %}
 
 {% block content %}
-  {% if archived %}
+  {% if reference %}
     <aside class="termin-history">
-      Из истории разработки. В этой записи могут встречаться старые имена и проектные решения.
-      Действующие интерфейсы можно найти <a href="{{ 'modules/' | url }}">по названию пакета</a>.
+      <strong>Из истории разработки.</strong> В этой записи могут встречаться старые имена и проектные решения.
+      <div>В справочнике <a href="{{ reference.article | url | e }}">{{ reference.title | e }}</a></div>
+      <div>К записи в указателе <a href="{{ reference.index | url | e }}">{{ reference.group | e }}</a></div>
     </aside>
   {% endif %}
   {{ super() }}

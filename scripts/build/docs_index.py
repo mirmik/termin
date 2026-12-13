@@ -40,19 +40,7 @@ def inline_code(markup: str) -> str:
     return " ".join(dict.fromkeys(unescape(code) for code in re.findall(r"<code>(.*?)</code>", body)))
 
 
-def history(path: str) -> bool:
-    return (
-        path.startswith(("plans/", "analysis/", "architecture-council/", "tickets/", "longrun_logs/"))
-        or (path.startswith("architecture/") and path != "architecture/")
-        or path in {"development-tension-report/", "architecture_boundary_violations_audit/"}
-    )
-
-
-def on_page_context(context, *, page, config, nav):
-    context["archived"] = history(page.url)
-
-
-def articles(rows: list[dict], sections: dict[str, str]) -> list[dict]:
+def articles(rows: list[dict], sections: dict[str, str], history: dict) -> list[dict]:
     pages = {}
     for row in rows:
         path, _, anchor = row["location"].partition("#")
@@ -60,7 +48,7 @@ def articles(rows: list[dict], sections: dict[str, str]) -> list[dict]:
         if not anchor:
             pages[path] = {
                 "path": path, "title": title, "section": sections.get(path, ""),
-                "archive": history(path), "boost": row.get("boost", 1), "entries": [],
+                "archive": path in history, "boost": row.get("boost", 1), "entries": [],
             }
         entry = [anchor, title if anchor else "", plain(row["text"])]
         if symbols := inline_code(row["text"]):
@@ -73,7 +61,7 @@ def articles(rows: list[dict], sections: dict[str, str]) -> list[dict]:
 def on_post_build(*, config):
     folder = Path(config.site_dir) / "search"
     index = json.loads((folder / "search_index.json").read_bytes())
-    pages = articles(index["docs"], config.extra["article_sections"])
+    pages = articles(index["docs"], config.extra["article_sections"], config.extra.get("historical_references", {}))
     data = json.dumps({"site": config.site_name, "pages": pages}, ensure_ascii=False, separators=(",", ":"))
     # Classic scripts from adjacent folders work on file: URLs without fetch or workers.
     (folder / "reader.js").write_text("document.currentScript.catalogue=" + data + ";\n", encoding="utf-8")

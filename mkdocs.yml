@@ -12,6 +12,7 @@ theme:
   custom_dir: build-system/docs-theme
 hooks:
   - scripts/build/docs_index.py
+  - scripts/build/docs_history.py
   - scripts/build/docs_shaders.py
 markdown_extensions:
   - admonition
@@ -355,7 +356,8 @@ nav:
       - Система документации: documentation-system.md
       - Как писать о Termin: writing-guide.md
   - Архитектура:
-      - Обзор: architecture/index.md
+      - Архитектурные решения: architecture/index.md
+      - Архитектурный совет: architecture-council/index.md
       - Планы и миграции: plans/index.md
-      - Architecture Council: architecture-council/index.md
+      - Разборы и измерения: analysis/index.md
 copyright: Termin · Город сложных машин

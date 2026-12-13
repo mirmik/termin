@@ -286,3 +286,61 @@ body {
   font-size: .73rem;
   line-height: 1.55;
 }
+
+.md-typeset .termin-history div { margin-top: .3rem; }
+.md-typeset .termin-history a {
+  display: inline-block;
+  max-width: 100%;
+  margin-inline-start: .12em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.md-typeset .termin-history a::before { content: "→ "; }
+.md-typeset .history-note { scroll-margin-block-start: 5rem; }
+.md-typeset .history-note:target {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.md-typeset tr:has(.history-note:target) {
+  background: color-mix(in srgb, var(--md-typeset-a-color) 9%, transparent);
+}
+
+@media screen and (max-width: 32rem) {
+  .md-typeset .md-typeset__table:has(.history-note),
+  .md-typeset table:has(.history-note),
+  .md-typeset table:has(.history-note) tbody {
+    display: block;
+    width: 100%;
+  }
+  .md-typeset table:has(.history-note) thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .md-typeset tr:has(.history-note) {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    font-size: .71rem;
+  }
+  .md-typeset table:not([class]) tr:has(.history-note) td {
+    min-width: 0;
+    padding: .5rem .4rem .24rem;
+    overflow-wrap: anywhere;
+  }
+  .md-typeset tr:has(.history-note) td:first-child {
+    grid-row: span 2;
+    color: var(--md-default-fg-color--light);
+  }
+  .md-typeset table:not([class]) tr:has(.history-note) td:last-child {
+    padding-block: .14rem .5rem;
+    border: 0;
+    font-size: .67rem;
+  }
+  .md-typeset tr:has(.history-note) td:last-child::before {
+    content: "В справочнике → ";
+    color: var(--md-default-fg-color--light);
+  }
+}

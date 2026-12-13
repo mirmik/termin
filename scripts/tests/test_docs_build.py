@@ -47,6 +47,7 @@ case "$*" in
         if [ -f broken ]; then echo '<a href="missing.png">link</a>' >> "$2/index.html"; fi
         case "$2" in
             */library) if [ -f fail ]; then exit 67; fi ;;
+            *) if [ ! -f orphan ]; then echo '<a href="library/">Library</a>' >> "$2/index.html"; fi ;;
         esac ;;
     *"-m mkdocs serve"*) printf 'served %s\\n' "$*" ;;
     *) echo "Unexpected command: $*" >&2; exit 92 ;;
@@ -128,14 +129,18 @@ def test_second_site_failure_keeps_the_previous_build(checkout):
     assert not list(checkout.glob(".termin-docs-*-*"))
 
 
-def test_broken_link_keeps_the_previous_build(checkout):
+@pytest.mark.parametrize("failure,expected", [
+    ("broken", "missing file missing.png"),
+    ("orphan", "unreachable page library/index.html"),
+])
+def test_broken_link_keeps_the_previous_build(checkout, failure, expected):
     result = run(checkout, "build")
     assert result.returncode == 0, result
     old = checkout / "_site/index.html"
     old.write_text("previous", encoding="utf-8")
-    (checkout / "broken").touch()
+    (checkout / failure).touch()
     result = run(checkout, "build")
-    assert result.returncode and "missing file missing.png" in result.stderr, result
+    assert result.returncode and expected in result.stderr, result
     assert old.read_text(encoding="utf-8") == "previous"
 
 
