@@ -1,4 +1,10 @@
 {
+  "longrun_logs/2026-06-26-bug-batch/index.html": {
+    "47-qopt-effective-dynamic-system_1": "47-qopt-effective-dynamic-system",
+    "81100-nanobind-leak-reports_1": "81100-nanobind-leak-reports",
+    "7734119-player-shutdownfinalization_1": "7734119-player-shutdownfinalization",
+    "48-fast-math-and-infinity-semantics_1": "48-fast-math-and-infinity-semantics"
+  },
   "termin-app/agent/index.html": {
     "_1": "помощник-агента",
     "_2": "что-известно-до-подключения",

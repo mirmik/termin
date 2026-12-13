@@ -54,6 +54,7 @@
     h3 { font-size: 1.12rem; margin: 24px 0 8px; }
     p { margin: 8px 0 13px; }
     a { color: var(--accent); text-decoration-thickness: .08em; text-underline-offset: .16em; }
+    code { overflow-wrap: anywhere; }
     code, .formula {
       background: var(--code);
       border-radius: 5px;
@@ -110,7 +111,9 @@
       header, section, nav { padding: 18px 16px; border-radius: 10px; }
       nav ol { columns: 1; }
       .two-col { grid-template-columns: 1fr; }
-      table { display: block; overflow-x: auto; white-space: nowrap; }
+      table { display: block; overflow-x: auto; }
+      th { min-width: 11em; }
+      td code { overflow-wrap: normal; }
     }
     @media print {
       body { background: #fff; color: #111; }

@@ -12,6 +12,7 @@ hooks:
 markdown_extensions:
   - admonition
   - pymdownx.highlight
+  - pymdownx.saneheaders
   - pymdownx.superfences
   - attr_list
   - toc:
