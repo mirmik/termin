@@ -7,6 +7,8 @@ from pathlib import Path
 
 import pytest
 
+from shaderc_test_helpers import _resolve_slangc
+
 
 def _repo_root() -> Path:
     return Path(__file__).resolve().parents[4]
@@ -32,16 +34,6 @@ def _termin_shaderc() -> Path:
         if candidate.exists():
             return candidate
     pytest.skip("termin_shaderc binary is not available in this test environment")
-
-
-def _resolve_slangc() -> Path:
-    explicit = os.environ.get("TERMIN_SLANGC")
-    if explicit and Path(explicit).exists():
-        return Path(explicit)
-    found = shutil.which("slangc")
-    if found:
-        return Path(found)
-    pytest.skip("slangc is not available")
 
 
 def _resolve_fxc() -> Path:

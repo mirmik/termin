@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 import struct
 from pathlib import Path
@@ -6,8 +8,27 @@ from pathlib import Path
 import pytest
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+def _shader_tool(variable: str, installed: Path, *, search_path: bool = False) -> Path:
+    explicit = os.environ.get(variable)
+    if explicit:
+        path = Path(explicit)
+    elif search_path and (found := shutil.which(installed.name)):
+        path = Path(found)
+    else:
+        path = installed
+        if not path.is_file():
+            pytest.skip(f"shader tool is not installed: {path}")
+    if not path.is_file() or not os.access(path, os.X_OK):
+        pytest.fail(f"{variable} is not an executable file: {path}")
+    return path.resolve()
+
+
+def _resolve_slangc(*, search_path: bool = True) -> Path:
+    root = Path(__file__).resolve().parents[4]
+    lock = json.loads((root / "build-system/slang-toolchain-lock.json").read_text(encoding="utf-8"))
+    executable = "slangc.exe" if os.name == "nt" else "slangc"
+    installed = root / "build/toolchains" / f"slang-{lock['version']}" / "bin" / executable
+    return _shader_tool("TERMIN_SLANGC", installed, search_path=search_path)
 
 
 def _termin_shaderc() -> Path:

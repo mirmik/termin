@@ -4,9 +4,7 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
-
-from shaderc_test_helpers import _run_shaderc
+from shaderc_test_helpers import _resolve_slangc, _run_shaderc, _shader_tool
 
 
 def _write_fake_webgpu_slangc(path: Path) -> Path:
@@ -232,28 +230,15 @@ def test_webgpu_target_removes_artifacts_when_validation_fails(tmp_path: Path) -
     assert not Path(f"{output}.layout.json").exists()
 
 
-def _webgpu_tool(variable: str, installed: Path) -> Path:
-    explicit = os.environ.get(variable)
-    if explicit:
-        path = Path(explicit).resolve()
-        if not path.is_file() or not os.access(path, os.X_OK):
-            pytest.fail(f"{variable} is not an executable file: {path}")
-        return path
-    if not installed.is_file():
-        pytest.skip(f"pinned WebGPU shader tool is not installed: {installed}")
-    return installed
-
-
 def _pinned_webgpu_tools() -> tuple[Path, Path]:
     root = Path(__file__).resolve().parents[4]
     tools = root / "build/toolchains"
     locks = root / "build-system"
-    slang = json.loads((locks / "slang-toolchain-lock.json").read_text(encoding="utf-8"))
     web = json.loads((locks / "web-shader-toolchain-lock.json").read_text(encoding="utf-8"))
     suffix = ".exe" if os.name == "nt" else ""
     return (
-        _webgpu_tool("TERMIN_SLANGC", tools / f"slang-{slang['version']}/bin/slangc{suffix}"),
-        _webgpu_tool(
+        _resolve_slangc(search_path=False),
+        _shader_tool(
             "TERMIN_WGSL_VALIDATOR",
             tools / f"naga-{web['naga_cli']['version']}/bin/naga{suffix}",
         ),

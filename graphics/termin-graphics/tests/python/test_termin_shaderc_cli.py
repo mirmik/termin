@@ -1,18 +1,42 @@
 import json
-import os
 from pathlib import Path
 import re
-import shutil
 
 import pytest
 
 from shaderc_test_helpers import (
+    _resolve_slangc,
     _run_shaderc,
+    _shader_tool,
     _spirv_decoration_value,
     _spirv_fixture,
     _write_fake_fxc,
     _write_fake_slangc,
 )
+
+
+def test_slangc_selection_preserves_overrides_and_finds_the_sdk_tool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for folder in ("toolchain", "external", "custom"):
+        (tmp_path / folder).mkdir()
+    tool = "slangc.exe"
+    local, external, custom = (
+        _write_fake_slangc(tmp_path / folder / tool) for folder in ("toolchain", "external", "custom")
+    )
+
+    monkeypatch.delenv("TERMIN_SLANGC", raising=False)
+    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
+    assert _shader_tool("TERMIN_SLANGC", local, search_path=True) == local
+    monkeypatch.setenv("PATH", str(external.parent))
+    assert _shader_tool("TERMIN_SLANGC", local, search_path=True) == external
+    assert _shader_tool("TERMIN_SLANGC", local) == local
+
+    monkeypatch.setenv("TERMIN_SLANGC", str(custom))
+    assert _shader_tool("TERMIN_SLANGC", local, search_path=True) == custom
+    monkeypatch.setenv("TERMIN_SLANGC", str(tmp_path / "missing"))
+    with pytest.raises(pytest.fail.Exception, match="TERMIN_SLANGC"):
+        _shader_tool("TERMIN_SLANGC", local, search_path=True)
 
 
 def test_termin_shaderc_help_describes_compile_debug_options() -> None:
@@ -209,9 +233,7 @@ def test_termin_shaderc_invokes_fake_slangc_for_vulkan(tmp_path: Path) -> None:
 
 
 def test_builtin_shadow_helper_compiles_with_filtering_and_cascades(tmp_path: Path) -> None:
-    slangc_value = os.environ.get("TERMIN_SLANGC") or shutil.which("slangc")
-    if not slangc_value or not Path(slangc_value).is_file():
-        pytest.skip("slangc is not available")
+    slangc = _resolve_slangc()
 
     source_root = (
         Path(__file__).resolve().parents[3]
@@ -248,7 +270,7 @@ def test_builtin_shadow_helper_compiles_with_filtering_and_cascades(tmp_path: Pa
             "--output",
             str(output),
             "--slangc",
-            str(slangc_value),
+            str(slangc),
             "--include-dir",
             str(source_root),
         ]
@@ -263,9 +285,7 @@ def test_builtin_shadow_helper_compiles_with_filtering_and_cascades(tmp_path: Pa
 def test_gl_shadow_array_and_ibl_share_program_texture_units(
     tmp_path: Path, target: str, shadow_count: int
 ) -> None:
-    slangc_value = os.environ.get("TERMIN_SLANGC") or shutil.which("slangc")
-    if not slangc_value or not Path(slangc_value).is_file():
-        pytest.skip("slangc is not available")
+    slangc = _resolve_slangc()
 
     source_root = (
         Path(__file__).resolve().parents[3]
@@ -308,7 +328,7 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
         result = _run_shaderc([
             "compile", "--language", "slang", "--target", target,
             "--stage", stage, "--entry", entry, "--input", str(source), "--output", str(output),
-            "--slangc", str(slangc_value), "--include-dir", str(source_root),
+            "--slangc", str(slangc), "--include-dir", str(source_root),
             "--program-source", str(fragment), "--program-source", str(vertex),
         ])
         assert result.returncode == 0, result.stderr
@@ -356,9 +376,7 @@ def test_constrained_gl_targets_cross_compile_real_slang(
     version_line: str,
     expects_clip_remap: bool,
 ) -> None:
-    slangc_value = os.environ.get("TERMIN_SLANGC") or shutil.which("slangc")
-    if not slangc_value or not Path(slangc_value).is_file():
-        pytest.skip("slangc is not available")
+    slangc = _resolve_slangc()
 
     source_root = (
         Path(__file__).resolve().parents[3]
@@ -383,7 +401,7 @@ def test_constrained_gl_targets_cross_compile_real_slang(
             "--output",
             str(output),
             "--slangc",
-            str(slangc_value),
+            str(slangc),
             "--include-dir",
             str(source_root),
         ]
@@ -405,9 +423,7 @@ def test_constrained_gl_targets_cross_compile_real_slang(
 
 
 def test_opengl330_cross_stage_varying_names_match(tmp_path: Path) -> None:
-    slangc_value = os.environ.get("TERMIN_SLANGC") or shutil.which("slangc")
-    if not slangc_value or not Path(slangc_value).is_file():
-        pytest.skip("slangc is not available")
+    slangc = _resolve_slangc()
 
     source_root = Path(__file__).resolve().parents[3] / "termin-graphics" / "resources" / "builtin_shaders"
     source = source_root / "termin-engine-canvas2d-texture.slang"
@@ -430,7 +446,7 @@ def test_opengl330_cross_stage_varying_names_match(tmp_path: Path) -> None:
                 "--output",
                 str(output),
                 "--slangc",
-                str(slangc_value),
+                str(slangc),
                 "--include-dir",
                 str(source_root),
             ]
@@ -447,9 +463,7 @@ def test_opengl330_cross_stage_varying_names_match(tmp_path: Path) -> None:
 def test_constrained_gl_program_resources_share_one_binding_universe(
     tmp_path: Path, target: str
 ) -> None:
-    slangc_value = os.environ.get("TERMIN_SLANGC") or shutil.which("slangc")
-    if not slangc_value or not Path(slangc_value).is_file():
-        pytest.skip("slangc is not available")
+    slangc = _resolve_slangc()
 
     vertex = tmp_path / "program.vert.slang"
     fragment = tmp_path / "program.frag.slang"
@@ -497,7 +511,7 @@ def test_constrained_gl_program_resources_share_one_binding_universe(
                 "--output",
                 str(output),
                 "--slangc",
-                str(slangc_value),
+                str(slangc),
                 "--include-dir",
                 str(source_root),
                 "--program-source",
