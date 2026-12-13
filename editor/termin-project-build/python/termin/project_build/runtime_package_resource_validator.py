@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import struct
 from dataclasses import dataclass
 from graphlib import CycleError, TopologicalSorter
@@ -923,6 +924,10 @@ def _decode_pipeline_template(payload: bytes) -> dict[str, Any]:
                 f"resource '{resource_name}' has unknown initialization flags "
                 f"0x{initialization_flags:x}"
             )
+        if initialization_flags & 0x01 and not all(math.isfinite(channel) for channel in clear_color):
+            raise ValueError(f"resource '{resource_name}' has non-finite clear color")
+        if initialization_flags & 0x02 and not math.isfinite(clear_depth):
+            raise ValueError(f"resource '{resource_name}' has non-finite clear depth")
         resource_names.add(resource_name)
         resources.append(
             {
