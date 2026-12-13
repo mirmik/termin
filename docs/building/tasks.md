@@ -146,7 +146,7 @@
 | `task branding:t-volume` | — | Воспроизведение буквы T с объёмной задней частью в Blender |
 
 </div>
-<script src="tasks.js" defer></script>
+<script src="../../javascripts/lookup.js" defer></script>
 
 ## Поиск из терминала
 

@@ -271,6 +271,7 @@ nav:
       - MCP и главный поток: core/mcp.md
   - Районы Termin:
       - Карта районов: districts/index.md
+      - Пакеты по назначению: modules.md
       - Откуда взялась зависимость: library-dependencies.md
       - Core:
           - Нулевой этаж: districts/core/index.md
@@ -332,7 +333,6 @@ nav:
       - Проверка Python: python-linting.md
       - Поля и методы класса: cpp-style.md
       - Как читать отчёт о повторах: code-duplication.md
-      - Карта модулей: modules.md
       - Система документации: documentation-system.md
       - Как писать о Termin: writing-guide.md
   - Архитектура:

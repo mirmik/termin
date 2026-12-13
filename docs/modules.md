@@ -1,524 +1,184 @@
-# Module Capability Map
-
-Эта карта группирует packages по возможностям и фиксирует их локальные
-контракты. Она не является реестром физического ownership: один semantic
-раздел может содержать packages из нескольких districts. Канонический владелец
-определяется [картой районов](districts/index.md) и
-`build-system/districts.json`.
-
-Локальные документы в `<district>/<package>/docs/` остаются source of truth для
-API и lifecycle. Эта страница отвечает на вопрос «с какими механизмами связан
-модуль», а district guide — «кто имеет право им владеть».
-
-Связанные документы:
-
-- [Documentation System](documentation-system.md)
-- [Districts and ownership](districts/index.md)
-- [Library Dependencies](library-dependencies.md)
-- [Build System](build-system.md)
-
-## Foundations, Data And Infrastructure
-
-### termin-nanobind-sdk
-
-Source of truth: [termin-nanobind-sdk docs](https://github.com/mirmik/termin/blob/master/core/termin-nanobind-sdk/docs/index.md)
-
-Отвечает за общую nanobind-инфраструктуру Python bindings: runtime preload, build helpers, упаковку native extension modules.
-
-Если build/runtime helper начинает знать про конкретный domain-модуль, это повод держать его рядом с этим модулем, а не в nanobind SDK.
-
-### termin-build-tools
-
-Source of truth: [termin-build-tools docs](https://github.com/mirmik/termin/blob/master/core/termin-build-tools/docs/index.md)
-
-Build-time helpers для Python packages с CMake/nanobind extensions.
-
-### termin-base / tcbase
-
-Source of truth: [termin-base docs](https://github.com/mirmik/termin/blob/master/core/termin-base/docs/index.md)
-
-Базовые типы и инфраструктура, на которую могут опираться остальные модули.
-
-Кандидаты на перенос сюда: малые общие value-типы и utilities без знания graphics/render/scene.
-
-### termin-dispatch
-
-Source of truth: [termin-dispatch docs](https://github.com/mirmik/termin/blob/master/core/termin-dispatch/docs/index.md)
-
-Optional language-neutral deferred-execution primitive для application
-composition. Канонический C ABI, C++ wrapper и Python binding используют одну
-native очередь. Модуль не создаёт потоков, не назначает owner thread и
-исполняет callbacks только при явном `drain` вызывающей программой.
-
-`termin-dispatch` не является engine scheduler, UI host или window event loop и
-не интегрируется автоматически в приложения Termin. Host-specific wakeup и
-выбор фазы обслуживания остаются ответственностью embedding application.
-
-### termin-profiler-remote
-
-Source of truth: [remote profiler architecture](analysis/2026-07-30-remote-profiler-network-android.md)
-
-Опциональный нативный слой удалённого профайлера над `termin-base`. Владеет
-версионированным endian-independent wire protocol, общими жёсткими лимитами и
-target-side транспортом. Codec не знает о сокетах, editor, Android host и
-process-global profiler singleton; эти зависимости появляются только в
-отдельных service/host adapters.
-
-Editor-side источник и UI остаются в `termin-app`, а включение listener и его
-security policy принадлежат конкретному host. `termin-runtime` не получает
-обязательный diagnostics server.
-
-### termin-framegraph-remote
-
-Source of truth: [termin-framegraph-remote docs](https://github.com/mirmik/termin/blob/master/engine/termin-framegraph-remote/docs/index.md)
-
-Опциональный нативный versioned contract сетевого Framegraph Debugger. Модуль
-описывает topology revisions, session-scoped target/pass identity, команды
-Snapshot/Live Preview/Burst, hard limits и chunked capture blobs. Codec не
-зависит от editor, Python, sockets, RenderingManager или graphics backend;
-target/client services подключаются отдельными слоями.
-
-### termin-framegraph-remote-target
-
-Source of truth: [remote Framegraph target service](https://github.com/mirmik/termin/blob/master/engine/termin-framegraph-remote-target/docs/index.md)
-
-Опциональный native target-side слой над `termin-framegraph-remote` и
-`termin-engine`. Сетевой поток владеет loopback TCP transport и handshake, а
-render-thread pump — единственный код сервиса, который обращается к
-`FrameGraphDebugger`. Между ними находятся bounded очереди команд и immutable
-topology/status сообщений. Process-scoped host может держать loopback listener
-при пересоздании render runtime и явно attach/detach новый debugger; detached
-состояние публикуется как новая пустая topology без удержания GPU objects.
-
-### termin-framegraph-remote-client
-
-Source of truth: [remote Framegraph client](https://github.com/mirmik/termin/blob/master/engine/termin-framegraph-remote-client/docs/index.md)
-
-Опциональный desktop transport над `termin-framegraph-remote`, не зависящий от
-editor, Python, engine или GPU. Network thread обслуживает loopback TCP,
-handshake и reconnect, а bounded SPSC очередь принимает session-scoped команды
-с editor thread и отбрасывает их при разрыве соединения.
-
-### termin-mesh / tmesh
-
-[Геометрия, части меша и запросы к поверхности](assets/meshes.md).
-`termin.mesh` содержит `Mesh3`, `TcMesh` и конструкторы примитивов.
-Загрузку на устройство выполняет [графический слой](#termin-graphics--tgfx).
-Привязкой к сущности занимается `termin-components-mesh`.
-
-### termin-assets
-
-[Ресурсы и ссылки](assets/index.md) · [Импорт и обновление](assets/import.md)
-
-`termin_assets` хранит объекты по UUID, подключает типизированные реестры
-и обработчики файлов. За форматы отвечают плагины.
-
-### termin-default-assets
-
-Source of truth: [termin-default-assets docs](https://github.com/mirmik/termin/blob/master/engine/termin-default-assets/docs/index.md)
-
-Default asset adapters that connect `termin-assets` to domain packages without
-making those domain packages depend on the asset runtime. Standard mesh,
-navmesh, voxel, audio, render, and UI asset adapters belong here; domain
-packages stay focused on runtime/data APIs.
-
-### termin-prefab
-
-Source of truth: [termin-prefab docs](https://github.com/mirmik/termin/blob/master/engine/termin-prefab/docs/index.md)
-
-Owns prefab runtime and `.prefab` asset integration: native `PrefabDocument`,
-`PrefabInstantiator`, `PrefabInstanceState` and the versioned tagged
-`PrefabOverrideValue` codec, scene-owned live-instance queries, the
-authoring-side `PrefabAsset`, property override paths, and prefab import/runtime
-plugins. The package is separate from `termin-default-assets`
-because prefab behavior is scene-composition runtime, not a thin default
-adapter over a lower-level domain package.
-
-### termin-glb
-
-Source of truth: [termin-glb docs](https://github.com/mirmik/termin/blob/master/graphics/termin-glb/docs/index.md)
-
-The `termin-glb-native` distribution owns the minimal `termin.glb.native`
-cgltf document and `build_mesh` API. It depends only on the native mesh/runtime
-binding layer and can be installed without the asset system, default assets, or
-legacy GUI packages.
-
-The high-level `termin-glb` distribution owns portable Python GLB/glTF parsing,
-scene data, loading and extraction helpers. It may publish mesh,
-texture/material, skeleton and animation data without acquiring the Engine
-asset runtime or ECS.
-
-`editor/termin-glb-adapters` owns `GLBAsset`, resource plugins, Entity
-instantiation and serialized-scene repair for Termin projects. These adapters
-must not leak back into the portable Graphics package.
-
-Editor drag/drop, inspectors, and project-browser commands stay in
-`termin-app`; they call the explicit GLB adapter surface instead of owning
-portable decoding logic.
-
-## Graphics And Rendering
-
-### termin-graphics / tgfx
-
-Source of truth: [termin-graphics docs](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/docs/index.md)
-
-Отвечает за backend-neutral GPU API, tgfx2 context/device/runtime, render targets, texture pools, canvas renderer facade и низкоуровневые GPU utilities. Это канонический GPU substrate для render framework; использование `tgfx`/`tgfx2` типов в render-facing API само по себе не является нарушением границы.
-
-Ключевая граница важна из-за миграции renderer facades: generic GPU utilities
-без знания frame graph относятся сюда. Scene-neutral frame graph execution
-остаётся render-policy слоем над `termin-graphics` и с #1364 физически живёт в
-`termin_render_core`, а не в GPU substrate.
-
-### termin-graphics-mcp
-
-Source of truth: `termin-graphics-mcp/`.
-
-Graphics-owned MCP adapters for backend-neutral surface/texture readback and
-PNG screenshot production. The package extends the Core-owned `termin-mcp`
-transport but owns all dependencies on `tgfx`, `termin-image` and NumPy.
-Editor and player select their domain surfaces; this package performs only the
-graphics operation.
-
-### termin-visual-scene
-
-Source of truth: [termin-visual-scene docs](https://github.com/mirmik/termin/blob/master/graphics/termin-visual-scene/docs/index.md)
-
-Отвечает за retained 2D visual identity, generation-checked item handles,
-topology, transforms, hit preparation и pointer interaction. Модуль зависит от
-канонических geometry/path/draw values в `termin-base` и `termin-graphics`, но
-не владеет GPU context, widget tree, plot data или world/entity semantics.
-Обратной зависимости из `termin-graphics` нет.
-
-### termin-render
-
-Source of truth: [termin-render docs](https://github.com/mirmik/termin/blob/master/engine/termin-render/docs/index.md)
-
-Render framework разделён на два физических target. `termin_render_core`
-владеет render engine, runtime frame graph/pipeline, generic resources,
-immutable snapshots, `RenderItemSource`, task planning и draw encoder registry;
-его transitive interface не содержит `termin_scene` или `termin_lighting`.
-`termin_render` зависит от core и владеет `tc_scene` adapter, component
-capabilities, scene render mount/state helpers и graph authoring policy. Scene
-path через `TcSceneRenderItemSource` заранее публикует snapshots/services и
-вызывает тот же core executor.
-
-`termin-render` не обязан инкапсулировать `termin-graphics` как implementation detail. Публичная зависимость от `tgfx`/`tgfx2` допустима для API, которые непосредственно описывают GPU execution, frame graph, render contexts, texture handles или bridge к graphics device. Граница проходит не по факту include-а `tgfx`, а по смыслу контракта: scene/asset/build/editor policy не должны случайно зависеть от backend-specific деталей, если они не являются render-facing API.
-
-Здесь должны оставаться части, которые знают про frame graph, pass interfaces, engine views, render scene mount config (`ViewportConfig`, `RenderTargetConfig`, scene pipeline templates), render-state accessors и legacy render-state/mount migration helpers. Python bindings для `ViewportConfig` и `RenderTargetConfig` также принадлежат `termin.render`. Glue, который напрямую вызывает `termin-engine` `RenderingManager`, пока не относится к `termin-render`, чтобы не создавать обратную зависимость.
-
-Кандидаты на вынос в [termin-graphics](#termin-graphics--tgfx):
-
-- generic fullscreen texture presentation;
-- generic `tc_texture` / `tc_mesh` to tgfx2 adapters, если они не знают о frame graph/pass contracts;
-- общие allocation/cache helpers, не знающие о frame graph.
-
-### termin-render-passes
-
-Source of truth: [termin-render-passes docs](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/docs/index.md)
-
-Отвечает за concrete render pass implementations поверх `termin-render`, `termin-graphics`, `termin-materials`, render components и debug/editor pass integrations.
-
-На 2026-07-30 сюда перенесены standard/scene/postprocess/debug passes:
-`PresentToScreenPass`, `DebugTrianglePass`, `GroundGridPass`,
-`DebugGeometryPass`, `ImmediateDepthPass`, `UnifiedGizmoPass`,
-`GrayscalePass`, `TonemapPass`, `BloomPass`, `ColorPass`, `ShadowPass`,
-`SkyBoxPass`, `IdPass` и единый native `UIWidgetPass` для desktop, Android и
-OpenXR. Модуль также владеет `ShadowMapArrayResource` и регистрацией его
-framegraph factory/sampled preview, picking RGB/id cache helper, shadow camera
-helpers, shader skinning injection, material UBO apply helper и Python API
-`termin.render_passes`.
-
-Цветовое преобразование физического выхода не является authored render pass:
-`PipelineColorExport` задаёт семантику результата, а render executor выбирает
-копирование либо общий programmable output transform с transfer-функцией и
-дизерингом под формат caller-owned target.
-
-`SolidPrimitiveRenderer` сейчас живет в editor-private native surface `termin.editor._editor_native`; публичные render-pass helpers импортируются из `termin.render_passes`.
-
-### termin-display
-
-Source of truth: [termin-display docs](https://github.com/mirmik/termin/blob/master/engine/termin-display/docs/index.md)
-
-Отвечает за logical displays, viewport layout, display-level input routing и
-backend-neutral offscreen output surfaces. Целевой `tc_render_surface` является
-узким C ABI для texture output одного `tc_display`; window, event polling,
-presentation и OpenGL context operations в этот контракт не входят. Миграция
-описана в [Display render surface contract](architecture/2026-07-19-display-render-surface-contract.md).
-
-### termin-window
-
-Source of truth: [termin-window docs](https://github.com/mirmik/termin/blob/master/graphics/termin-window/docs/index.md)
-
-Lightweight boundary для native windows, portable window events и физической
-презентации tgfx texture. Concrete implementation `SDLBackendWindow` живёт
-здесь. Модуль не зависит от scene, engine display/input routing, render или
-materials.
-
-Framework-neutral `WindowManager` владеет коллекцией `BackendWindow`,
-generational handles, единым process-global event pump, per-window event
-batches и deterministic close order. Он не хранит UI objects/controllers, не
-задаёт main/secondary роли, render scheduling или application-exit policy.
-Application composition связывает `WindowHandle` с выбранным UI framework,
-raw renderer или другим содержимым. Целевой контракт описан в
-[Framework-neutral window management](architecture/2026-07-23-framework-neutral-window-management.md).
-
-## UI And Tools
-
-### termin-gui-native
-
-Source of truth: [termin-gui-native README](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/README.md)
-
-`termin-gui-native` — единственный поддерживаемый retained UI toolkit Termin.
-Он владеет C ABI/C++ document и widget core, layout, input routing, dialogs,
-canvas/viewport widgets и Python-проекцией тех же native handles. Удалённый
-Python toolkit `termin-gui`/`tcgui` не является compatibility dependency.
-
-Рендеринг виджетов использует facade из [termin-graphics](#termin-graphics--tgfx),
-а не дублирует низкоуровневые GPU primitives.
-
-Native widget/document core не владеет OS windows, `WindowedGraphicsSession`,
-application loop или main/secondary policy. Необязательный leaf adapter может
-зависеть от `termin-window` для перевода `WindowEvent`, clipboard/cursor/text
-input и presentation integration; обратной зависимости из `termin-window` в
-UI нет. Headless composition использует document/rendering primitives без
-`termin-window`.
-
-### tcplot
-
-Source of truth: [tcplot docs](https://github.com/mirmik/termin/blob/master/graphics/tcplot/docs/index.md)
-
-Toolkit-neutral plotting library поверх tgfx. Переиспользует GPU abstractions из
-[termin-graphics](#termin-graphics--tgfx), scene-neutral framegraph/execution из
-`termin_render_core` и host/window infrastructure из
-[termin-display](#termin-display), не заводя собственный низкоуровневый GPU
-слой. `PlotScene3DRenderItemSource` публикует retained 3D identities в общий
-render core без зависимости на `termin_scene` или `termin_lighting`.
-
-Маркеры, подписи, callouts, legends и интерактивные handles графиков живут как
-retained plot annotation model внутри `tcplot`, а не в UI toolkit; см.
-[UI storage and plot annotations](architecture/2026-07-07-ui-storage-and-plot-annotations.md).
-
-Целевая C#-композиция chart описана в
-[C# Retained Chart Composition](architecture/2026-07-30-csharp-retained-chart-composition.md).
-Plot-domain data, projection, ticks и оптимизированные series items остаются в
-`tcplot`, но реализуют общий `tc_graphic_item` contract и собираются managed
-кодом в одну `TcVisualScene`. `termin-visual-scene` не должен приобретать
-знание о series, axes, data ranges или chart layout.
-
-Необязательный leaf-модуль `tcplot-gui-native` зависит одновременно от
-`tcplot` и `termin-gui-native` и предоставляет готовый runtime-виджет
-`termin.gui.Plot2D`, а также интерактивный texture-backed
-`termin.gui.Plot3D`. Последний оборачивает `RetainedChart3D` и поддерживает
-обычную widget-tree и portal-композицию, в том числе внутри nodegraph body. Эти
-виджеты нужны там, где полная ручная композиция chart parts не оправдана.
-Обратных зависимостей из plot и UI core на этот bridge нет.
-
-### termin-nodegraph
-
-Source of truth: [termin-nodegraph docs](https://github.com/mirmik/termin/blob/master/graphics/termin-nodegraph/docs/index.md)
-
-Нативное ядро nodegraph зависит от `termin-base`. Нативное представление
-использует `termin-visual-scene` и `termin-gui-native`. Python-адаптер
-`CppNodeGraphView` импортирует `termin.gui_native`, а граф, снимки и JSON
-доступны через нативные биндинги Python.
-
-## Runtime Domains
-
-### termin-scene
-
-Source of truth: [termin-scene docs](https://github.com/mirmik/termin/blob/master/engine/termin-scene/docs/index.md)
-
-Отвечает за scene/ECS ownership, handles, lifecycle и component storage.
-
-Renderer/UI integration описывается на уровне render/component/application modules.
-
-### termin-inspect
-
-Source of truth: [termin-inspect docs](https://github.com/mirmik/termin/blob/master/core/termin-inspect/docs/index.md)
-
-Отвечает за kind/type metadata, inspection dispatch, field metadata, Python bridge.
-
-Связанные scene/render/application сценарии используют inspect metadata, но policy остается в соответствующих domain modules.
-
-### termin-modules
-
-Source of truth: [termin-modules docs](https://github.com/mirmik/termin/blob/master/engine/termin-modules/docs/index.md)
-
-Отвечает за descriptors, lifecycle, callbacks и plugin/module loading contracts.
-
-### termin-collision
-
-Source of truth: [termin-collision docs](https://github.com/mirmik/termin/blob/master/physics/termin-collision/docs/index.md)
-
-Отвечает за collision world, colliders, algorithms и C/Python API коллизий.
-
-### termin-physics
-
-Source of truth: [termin-physics docs](https://github.com/mirmik/termin/blob/master/physics/termin-physics/docs/index.md)
-
-C++ rigid-body physics layer. Collision primitives должны оставаться в [termin-collision](#termin-collision), если они не требуют physics simulation state. Contribution-based FEM scene integration живёт в [termin-physics-fem](https://github.com/mirmik/termin/blob/master/physics/termin-physics-fem/docs/index.md), not in `termin.physics`.
-
-### termin-physics-fem
-
-Source of truth: [termin-physics-fem docs](https://github.com/mirmik/termin/blob/master/physics/termin-physics-fem/docs/index.md)
-
-Native scene integration over the contribution-based `termin-qopt` dynamics
-API. Runtime components link the C++ solver/model and do not require NumPy or a
-project Python module. The bundled `termin.physics_fem` package remains a
-reference-only projection of the former experimental API; `termin-physics`
-must stay independent from both stacks.
-
-### termin-input
-
-Source of truth: [termin-input docs](https://github.com/mirmik/termin/blob/master/engine/termin-input/docs/index.md)
-
-Input abstraction. UI event routing принадлежит
-[termin-gui-native](#termin-gui-native), platform windowing —
-[termin-display](#termin-display).
-
-### termin-engine
-
-Source of truth: [termin-engine docs](https://github.com/mirmik/termin/blob/master/engine/termin-engine/docs/index.md)
-
-Engine-level orchestration поверх scene/render/input/domain modules. Владеет runtime managers, scene render lifecycle helpers, builtin scene extension registration включая collision runtime, и интеграцией project modules с live scenes (`TermModulesIntegration`).
-
-> **termin-entity** был удалён — ECS-биндинги перенесены в `termin-scene`.
-ECS-типы (`Entity`, `Component`, `ComponentRegistry`, `TcScene`) импортируются из `termin.scene`.
-
-### termin-lighting
-
-Source of truth: [termin-lighting docs](https://github.com/mirmik/termin/blob/master/engine/termin-lighting/docs/index.md)
-
-Lighting primitives and lighting-domain Python bindings.
-
-### termin-skeleton
-
-Source of truth: [termin-skeleton docs](https://github.com/mirmik/termin/blob/master/graphics/termin-skeleton/docs/index.md)
-
-Skeleton-domain API and bindings.
-
-### termin-animation
-
-Source of truth: [termin-animation docs](https://github.com/mirmik/termin/blob/master/graphics/termin-animation/docs/index.md)
-
-Animation-domain API and bindings.
-
-### termin-navmesh
-
-Source of truth: [termin-navmesh docs](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/docs/index.md)
-
-NavMesh C registry, Recast/Detour-backed scene components, `_navmesh_native`
-bindings, and navigation utilities.
-
-### termin-tween
-
-Source of truth: [termin-tween docs](https://github.com/mirmik/termin/blob/master/graphics/termin-tween/docs/index.md)
-
-Чистое ядро твининга: easing-функции, tween-классы и `TweenManager`.
-
-Scene-компонент живёт выше, в [termin-components-tween](#component-libraries), чтобы
-`termin-tween` не зависел от `termin-scene` и editor/UI-слоя.
-
-### termin-voxels
-
-Source of truth: [termin-voxels docs](https://github.com/mirmik/termin/blob/master/engine/termin-voxels/docs/index.md)
-
-Voxel grid runtime API, persistence, mesh voxelization helpers and
-`termin.voxels._voxels_native`.
-
-Scene/render components live in [termin-components-voxels](#component-libraries);
-the native CMake target is owned and built by `termin-voxels`.
-
-## Component Libraries
-
-Source of truth: [termin-components docs](https://github.com/mirmik/termin/blob/master/engine/termin-components/docs/index.md)
-
-Component packages attach domain behavior/data to scene/entity objects:
-
-- [termin-components-collision](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-collision/docs/index.md)
-- [termin-components-render](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/docs/index.md)
-- [termin-components-mesh](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-mesh/docs/index.md)
-- [termin-components-kinematic](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-kinematic/docs/index.md)
-- [termin-components-physics](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-physics/docs/index.md)
-- [termin-components-skeleton](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-skeleton/docs/index.md)
-- [termin-components-animation](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-animation/docs/index.md)
-- [termin-components-tween](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-tween/docs/index.md)
-- [termin-components-ui](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-ui/docs/index.md)
-- [termin-components-voxels](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-voxels/docs/index.md)
-
-## Language Bindings
-
-### termin-csharp
-
-Source of truth: [termin-csharp docs](https://github.com/mirmik/termin/blob/master/termin-csharp/docs/index.md)
-
-C# bindings/runtime packaging for Termin native libraries.
-
-## Tooling And Application Layer
-
-### termin-shader-runtime
-
-Source of truth: `termin-shader-runtime/`.
-
-Shared shader tool resolution and source-project shader runtime helpers consumed by build tooling, editor and player.
-
-### termin-mcp
-
-Source of truth: `termin-mcp/`.
-
-Shared MCP transport/executor helpers consumed by editor and player. Process-specific MCP tools live in their owning application packages.
-
-### termin-player
-
-Source of truth: `termin-player/`.
-
-Standalone/source/headless player runtime and native `termin_player` executable. `termin-app` may consume player commands/APIs, but player code must not depend on `termin-app`.
-
-### termin-model-viewer
-
-Source of truth: `editor/termin-model-viewer/`.
-
-Projectless static GLB viewer used by `termin show`. It composes portable GLB
-data into the retained 3D graphics scene and owns the native window and orbit
-camera interaction without depending on editor or project runtime state. Its
-native toolbar switches flat/smooth shading and wireframe presentation, and
-can place the preview key light from the current camera direction.
-
-### termin-cli
-
-Source of truth: `termin-cli/`.
-
-SDK command entrypoint layer. Owns native command wrappers such as `termin`,
-`termin_builder`, `termin_runner`, `termin_modules_cli`, and `termin_stdlib`.
-Domain behavior remains in the owning packages (`termin-project-build`,
-`termin-player`, `termin-model-viewer`, `termin-project-modules`,
-`termin-stdlib`); `termin-cli`
-only resolves profiles, configures the SDK Python environment, and dispatches
-to the owning package entrypoints.
-
-### termin-app
-
-Source of truth: [termin-app docs](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/index.md), [editor architecture](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/editor-architecture.md), [flat viewport target model](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/rendering-flat-viewport-target-model.md).
-
-Основное приложение/редактор. Архитектурно это C++ executable product и
-application composition root, а не independently installable Python library.
-Editor-specific Python modules и `termin.editor._editor_native` являются
-внутренним payload приложения. Их явные source roots задаёт
-`build-system/application-python-payloads.json`; Stage 3 устанавливает их в SDK
-после library wheels и проверяет отдельно от distribution metadata. У
-`termin-app` больше нет `setup.py`, wheel или записи в общем package manifest.
-Host-derived bundle pipeline также удалён в #681: проверенное SDK tree является
-единственным editor runtime artifact, а его переносимость проверяет общий
-Linux/Windows relocated-SDK smoke. Граница зафиксирована в
-[протоколе архитектурного совета](architecture-council/2026-07-19-termin-app-product-boundary.md).
-
-Native UI является единственным поддерживаемым UI редактора, scene UI, CSG,
-nodegraph и внешних toolkit consumers. Старые tcgui и Qt/PyQt
-frontend-проекции, Python `UIComponent`, Python `UIWidgetPass` и пакет
-`termin-gui` удалены.
-
-Application-level code не должен протекать вниз в graphics/render/scene. Старые app-level compatibility reexports для доменных API разбираются в пользу canonical imports из owning packages; новые re-export слои в `termin-app` добавлять не следует.
-
-### diffusion-editor
-
-Внешний consumer в отдельном репозитории. Он подключается к Termin через SDK и wheelhouse (`sdk/wheels`) без установки editor application и остаётся обязательным smoke-test публичности API. `tcbase`, `tgfx`, `termin-display`, `termin-gui-native` и другие осмысленные library subsets сохраняют самостоятельные distributions и правдивую dependency closure. Если diffusion-editor вынужден устанавливать `termin-app` или лезть во внутренности Termin, граница модуля описана или реализована плохо.
+# Пакеты по назначению
+
+В файле GLB у трёх тумб один меш. [Кто его прочитал, кто показал
+тумбы и кто создал сущности сцены?](modules.md?find=GLB)
+У этих операций разные исполнители.
+
+В указателе **84 пакета** [шести районов](districts/index.md), биндинги C#
+и пример Graphics. Имя ведёт к исходникам, «Связи» — к
+[потребителям и зависимостям](library-dependencies.md).
+<span id="component-libraries"></span>У [всех библиотек компонентов](modules.md?find=termin-components-)
+общее начало имени, `termin-components-`. У [целей CMake](embedding/catalog.md)
+свой указатель.
+
+<link rel="stylesheet" href="../stylesheets/lookup.css">
+<link rel="stylesheet" href="../stylesheets/packages.css">
+<div class="tcatalog" id="termin-packages" markdown="1">
+<div class="tcatalog-tools" hidden>
+<label>Поиск по пакетам, именам и описаниям<input type="search" placeholder="GLB, шарнир, MeshRenderer" autocomplete="off"></label>
+<label>Район<select><option value="all">Все</option><option>Core</option><option>Graphics</option><option>Physics</option><option>Engine</option><option>Editor</option><option>Platform</option><option>Вне районов</option></select></label>
+<output aria-live="polite"></output>
+<span>Пробел сужает поиск. Дефис и подчёркивание равнозначны.</span>
+</div>
+
+## Значения и связь с программой {#foundations-data-and-infrastructure}
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-base"></span><span id="termin-base--tcbase"></span>[`termin-base`](https://github.com/mirmik/termin/tree/master/core/termin-base)<br>[Связи](library-dependencies.html?module=termin-base){aria-label="Связи termin-base"} | [Core](districts/core/toolbox.md) | [Геометрия](core/geometry.md), [дескрипторы](core/storage.md), дерево `tc_value`, `tc_tensor`, журнал и часы. В CMake — `tcbase` |
+| <span id="termin-inspect"></span>[`termin-inspect`](https://github.com/mirmik/termin/tree/master/core/termin-inspect)<br>[Связи](library-dependencies.html?module=termin-inspect){aria-label="Связи termin-inspect"} | [Core](districts/core/toolbox.md) | [Описание полей](core/inspection.md) и [реестр типов](core/registry.md). `InspectRegistry` и `KindRegistry` связывают имена со способами чтения и записи |
+| <span id="termin-dispatch"></span>[`termin-dispatch`](https://github.com/mirmik/termin/tree/master/core/termin-dispatch)<br>[Связи](library-dependencies.html?module=termin-dispatch){aria-label="Связи termin-dispatch"} | [Core](districts/core/toolbox.md) | [Очередь вызовов](core/events.md), отмена по билету и предел одной выборки |
+| <span id="termin-mcp"></span>[`termin-mcp`](https://github.com/mirmik/termin/tree/master/core/termin-mcp)<br>[Связи](library-dependencies.html?module=termin-mcp){aria-label="Связи termin-mcp"} | [Core](districts/core/toolbox.md) | [Сеанс MCP и разбор запросов](core/mcp.md) на потоке приложения. `PythonScriptExecutor` |
+| <span id="termin-python-host"></span>[`termin-python-host`](https://github.com/mirmik/termin/tree/master/core/termin-python-host)<br>[Связи](library-dependencies.html?module=termin-python-host){aria-label="Связи termin-python-host"} | [Core](districts/core/toolbox.md) | [Запуск и присоединение к CPython](embedding/python-host.md) из нативной программы. Параметры интерпретатора и время его жизни |
+| <span id="termin-nanobind-sdk"></span>[`termin-nanobind-sdk`](https://github.com/mirmik/termin/tree/master/core/termin-nanobind-sdk)<br>[Связи](library-dependencies.html?module=termin-nanobind-sdk){aria-label="Связи termin-nanobind-sdk"} | [Core](districts/core/toolbox.md) | [Общая библиотека расширений](embedding/extension.md) для привязок C++ в Python. Импорт `termin_nanobind`, дистрибутив `termin-nanobind` |
+| <span id="termin-build-tools"></span>[`termin-build-tools`](https://github.com/mirmik/termin/tree/master/core/termin-build-tools)<br>[Связи](library-dependencies.html?module=termin-build-tools){aria-label="Связи termin-build-tools"} | [Core](districts/core/toolbox.md) | [План сборки SDK](build-system.md), описи файлов, проверка установки и [выбор тестов](building/tests.md). В Python — `termin_build` |
+
+## Проект и его файлы {#tooling-and-application-layer}
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-project"></span>[`termin-project`](https://github.com/mirmik/termin/tree/master/editor/termin-project)<br>[Связи](library-dependencies.html?module=termin-project){aria-label="Связи termin-project"} | [Editor](districts/editor/toolbox.md) | [Корень проекта, пути и UUID сцен](https://mirmik.github.io/termin/termin-app/scene-paths/). Настройки в `.terminproj` |
+| <span id="termin-project-modules"></span>[`termin-project-modules`](https://github.com/mirmik/termin/tree/master/editor/termin-project-modules)<br>[Связи](library-dependencies.html?module=termin-project-modules){aria-label="Связи termin-project-modules"} | [Editor](districts/editor/toolbox.md) | [Модули проекта в рабочем сеансе](https://mirmik.github.io/termin/termin-modules/python-api/). `ProjectModulesRuntime` отслеживает изменения файлов |
+| <span id="termin-assets"></span>[`termin-assets`](https://github.com/mirmik/termin/tree/master/engine/termin-assets)<br>[Связи](library-dependencies.html?module=termin-assets){aria-label="Связи termin-assets"} | [Engine](districts/engine/toolbox.md) | [Каталог ресурсов и ссылки](assets/index.md). `termin_assets` хранит реестры и сообщает об изменениях |
+| <span id="termin-default-assets"></span>[`termin-default-assets`](https://github.com/mirmik/termin/tree/master/engine/termin-default-assets)<br>[Связи](library-dependencies.html?module=termin-default-assets){aria-label="Связи termin-default-assets"} | [Engine](districts/engine/toolbox.md) | [Обнаружение файлов и повторный импорт](assets/import.md). Штатные поставщики ресурсов, в том числе мешей из GLB |
+| <span id="termin-stdlib"></span>[`termin-stdlib`](https://github.com/mirmik/termin/tree/master/engine/termin-stdlib)<br>[Связи](library-dependencies.html?module=termin-stdlib){aria-label="Связи termin-stdlib"} | [Engine](districts/engine/toolbox.md) | [Установка материалов, шейдеров и графов](assets/import.md#что-попадает-в-stdlib) из SDK в проект. `termin.stdlib.sync_stdlib` |
+| <span id="termin-prefab"></span>[`termin-prefab`](https://github.com/mirmik/termin/tree/master/engine/termin-prefab)<br>[Связи](library-dependencies.html?module=termin-prefab){aria-label="Связи termin-prefab"} | [Engine](districts/engine/toolbox.md) | [Определение и экземпляры префаба](assets/prefabs.md). Привязка по `source_id`, [местные переопределения](assets/overrides.md) |
+| <span id="termin-scene-recipe"></span>[`termin-scene-recipe`](https://github.com/mirmik/termin/tree/master/editor/termin-scene-recipe)<br>[Связи](library-dependencies.html?module=termin-scene-recipe){aria-label="Связи termin-scene-recipe"} | [Editor](districts/editor/toolbox.md) | [Согласование рецепта с ручными правками](assets/recipes.md). `SceneRecipeService` обращается к работающему редактору |
+
+## Сцена и ход времени {#runtime-domains}
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-scene"></span>[`termin-scene`](https://github.com/mirmik/termin/tree/master/engine/termin-scene)<br>[Связи](library-dependencies.html?module=termin-scene){aria-label="Связи termin-scene"} | [Engine](districts/engine/toolbox.md) | [Сущности и дескрипторы](https://mirmik.github.io/termin/termin-scene/handles/), преобразования, [жизненный цикл компонента](https://mirmik.github.io/termin/termin-scene/lifecycle/). `termin.scene` |
+| <span id="termin-modules"></span>[`termin-modules`](https://github.com/mirmik/termin/tree/master/engine/termin-modules)<br>[Связи](library-dependencies.html?module=termin-modules){aria-label="Связи termin-modules"} | [Engine](districts/engine/toolbox.md) | [Загрузка кода и перезагрузка](https://mirmik.github.io/termin/termin-modules/lifecycle/). Зависимости модулей, регистрация и освобождение принадлежащих им типов |
+| <span id="termin-bootstrap"></span>[`termin-bootstrap`](https://github.com/mirmik/termin/tree/master/engine/termin-bootstrap)<br>[Связи](library-dependencies.html?module=termin-bootstrap){aria-label="Связи termin-bootstrap"} | [Engine](districts/engine/toolbox.md) | [Подготовка реестров процесса](districts/engine/registry.md) и их закрытие. `bootstrap_runtime`, `bootstrap_player`, `bootstrap_editor` |
+| <span id="termin-engine"></span>[`termin-engine`](https://github.com/mirmik/termin/tree/master/engine/termin-engine)<br>[Связи](library-dependencies.html?module=termin-engine){aria-label="Связи termin-engine"} | [Engine](districts/engine/toolbox.md) | [Цикл EngineCore](engine/loop.md), [открытые сцены](engine/scene-manager.md) и [смена комнат](engine/world.md). `SceneManager`, `RenderingManager` |
+| <span id="termin-audio"></span>[`termin-audio`](https://github.com/mirmik/termin/tree/master/engine/termin-audio)<br>[Связи](library-dependencies.html?module=termin-audio){aria-label="Связи termin-audio"} | [Engine](districts/engine/toolbox.md) | [Клип и голос](audio/clip.md). Микшер, [источник и слушатель](audio/source.md) в пространстве сцены |
+
+## От файла модели до изображения
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-image"></span>[`termin-image`](https://github.com/mirmik/termin/tree/master/graphics/termin-image)<br>[Связи](library-dependencies.html?module=termin-image){aria-label="Связи termin-image"} | [Graphics](districts/graphics/toolbox.md) | [Декодирование рисунка](assets/textures.md) в массив RGBA, запись PNG. `termin.image` |
+| <span id="termin-mesh"></span><span id="termin-mesh--tmesh"></span>[`termin-mesh`](https://github.com/mirmik/termin/tree/master/graphics/termin-mesh)<br>[Связи](library-dependencies.html?module=termin-mesh){aria-label="Связи termin-mesh"} | [Graphics](districts/graphics/toolbox.md) | [Вершины, индексы и части сетки](assets/meshes.md). Библиотека `tmesh`, модуль `termin.mesh` |
+| <span id="termin-components-mesh"></span>[`termin-components-mesh`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-mesh)<br>[Связи](library-dependencies.html?module=termin-components-mesh){aria-label="Связи termin-components-mesh"} | [Engine](districts/engine/toolbox.md) | [Геометрия узла](assets/meshes.md) в `MeshComponent` и [построение по параметрам](geometry/procedural.md) в `ProceduralMeshComponent` |
+| <span id="termin-glb"></span>[`termin-glb`](https://github.com/mirmik/termin/tree/master/graphics/termin-glb)<br>[Связи](library-dependencies.html?module=termin-glb){aria-label="Связи termin-glb"} | [Graphics](districts/graphics/toolbox.md) | [Модель glTF или GLB в Python](assets/glb.md). `load_glb_file`, массивы, узлы, связи и преобразование осей |
+| <span id="termin-glb-native"></span>[`termin-glb-native`](https://github.com/mirmik/termin/tree/master/graphics/termin-glb-native)<br>[Связи](library-dependencies.html?module=termin-glb-native){aria-label="Связи termin-glb-native"} | [Graphics](districts/graphics/toolbox.md) | [Нативный документ GLB](assets/glb.md), `NativeGLBDocument` в `termin.glb.native`. Байты изображения и публикация меша |
+| <span id="termin-model-viewer"></span>[`termin-model-viewer`](https://github.com/mirmik/termin/tree/master/editor/termin-model-viewer)<br>[Связи](library-dependencies.html?module=termin-model-viewer){aria-label="Связи termin-model-viewer"} | [Editor](districts/editor/toolbox.md) | [Просмотр GLB без сцены движка](https://mirmik.github.io/termin/termin-app/models/). `termin show` открывает `VisualModel` в отдельном окне |
+| <span id="termin-glb-adapters"></span>[`termin-glb-adapters`](https://github.com/mirmik/termin/tree/master/editor/termin-glb-adapters)<br>[Связи](library-dependencies.html?module=termin-glb-adapters){aria-label="Связи termin-glb-adapters"} | [Editor](districts/editor/toolbox.md) | [Модель GLB в проекте и её экземпляр в сцене](assets/glb.md). `GLBAsset`, `instantiate_glb` и восстановление адресов дорожек |
+
+## Анимация и скелет
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-animation"></span>[`termin-animation`](https://github.com/mirmik/termin/tree/master/graphics/termin-animation)<br>[Связи](library-dependencies.html?module=termin-animation){aria-label="Связи termin-animation"} | [Graphics](districts/graphics/toolbox.md) | [Клип и дорожки](animation/clip.md). Выборка ключей, интерполяция и [запись файла](animation/file.md) |
+| <span id="termin-components-animation"></span>[`termin-components-animation`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-animation)<br>[Связи](library-dependencies.html?module=termin-components-animation){aria-label="Связи termin-components-animation"} | [Engine](districts/engine/toolbox.md) | [Проигрывание в сцене](animation/player.md). `AnimationPlayer` находит получателей по адресам дорожек |
+| <span id="termin-skeleton"></span>[`termin-skeleton`](https://github.com/mirmik/termin/tree/master/graphics/termin-skeleton)<br>[Связи](library-dependencies.html?module=termin-skeleton){aria-label="Связи termin-skeleton"} | [Graphics](districts/graphics/toolbox.md) | [Иерархия костей](animation/skeleton.md), исходная поза и преобразования для деформации меша. `termin.skeleton` |
+| <span id="termin-components-skeleton"></span>[`termin-components-skeleton`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-skeleton)<br>[Связи](library-dependencies.html?module=termin-components-skeleton){aria-label="Связи termin-components-skeleton"} | [Engine](districts/engine/toolbox.md) | [Связь костей с сущностями](animation/skeleton.md) через `SkeletonController` |
+| <span id="termin-tween"></span>[`termin-tween`](https://github.com/mirmik/termin/tree/master/graphics/termin-tween)<br>[Связи](library-dependencies.html?module=termin-tween){aria-label="Связи termin-tween"} | [Graphics](districts/graphics/toolbox.md) | [Переход между двумя значениями](animation/tween.md). Кривая `Ease`, ход времени и `TweenManager` |
+| <span id="termin-components-tween"></span>[`termin-components-tween`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-tween)<br>[Связи](library-dependencies.html?module=termin-components-tween){aria-label="Связи termin-components-tween"} | [Engine](districts/engine/toolbox.md) | [Обновление переходов вместе со сценой](animation/tween.md). `TweenManagerComponent` в `termin.tween_components` |
+
+## Камера, свет и отрисовка {#graphics-and-rendering}
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-graphics"></span><span id="termin-graphics--tgfx"></span>[`termin-graphics`](https://github.com/mirmik/termin/tree/master/graphics/termin-graphics)<br>[Связи](library-dependencies.html?module=termin-graphics){aria-label="Связи termin-graphics"} | [Graphics](districts/graphics/toolbox.md) | [Устройство и команды GPU](render/devices.md). Текстуры и программы. `tgfx`, `termin.graphics`, колесо SDK `termin-graphics-core` |
+| <span id="termin-materials"></span>[`termin-materials`](https://github.com/mirmik/termin/tree/master/graphics/termin-materials)<br>[Связи](library-dependencies.html?module=termin-materials){aria-label="Связи termin-materials"} | [Graphics](districts/graphics/toolbox.md) | [Параметры материала](render/materials.md), [шейдеры и фазы](render/shaders.md). `termin.materials` |
+| <span id="termin-shader-runtime"></span>[`termin-shader-runtime`](https://github.com/mirmik/termin/tree/master/graphics/termin-shader-runtime)<br>[Связи](library-dependencies.html?module=termin-shader-runtime){aria-label="Связи termin-shader-runtime"} | [Graphics](districts/graphics/toolbox.md) | [Поиск компилятора и результатов компиляции](render/artifacts.md). `termin.shader_runtime` |
+| <span id="termin-lighting"></span>[`termin-lighting`](https://github.com/mirmik/termin/tree/master/engine/termin-lighting)<br>[Связи](library-dependencies.html?module=termin-lighting){aria-label="Связи termin-lighting"} | [Engine](districts/engine/toolbox.md) | [Источники света и параметры освещения](render/lighting.md) сцены. `termin.lighting` |
+| <span id="termin-components-render"></span>[`termin-components-render`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-render)<br>[Связи](library-dependencies.html?module=termin-components-render){aria-label="Связи termin-components-render"} | [Engine](districts/engine/toolbox.md) | [Камера](render/camera.md), свет, `MeshRenderer`, [линии и надписи](render/annotations.md) на сущностях |
+| <span id="termin-render"></span>[`termin-render`](https://github.com/mirmik/termin/tree/master/engine/termin-render)<br>[Связи](library-dependencies.html?module=termin-render){aria-label="Связи termin-render"} | [Engine](districts/engine/toolbox.md) | [Отбор объектов](render/visibility.md) и [подготовка команд рисования](render/items.md) по данным сцены |
+| <span id="termin-render-core"></span>[`termin-render-core`](https://github.com/mirmik/termin/tree/master/graphics/termin-render-core)<br>[Связи](library-dependencies.html?module=termin-render-core){aria-label="Связи termin-render-core"} | [Graphics](districts/graphics/toolbox.md) | [Снимок и исполнение графа](districts/graphics/rendering.md). Планирование проходов без обращения к сущностям |
+| <span id="termin-render-passes"></span>[`termin-render-passes`](https://github.com/mirmik/termin/tree/master/engine/termin-render-passes)<br>[Связи](library-dependencies.html?module=termin-render-passes){aria-label="Связи termin-render-passes"} | [Engine](districts/engine/toolbox.md) | [Штатные проходы](render/pipelines.md), [тени](render/shadows.md) и [отложенное освещение](render/deferred.md) |
+| <span id="termin-display"></span>[`termin-display`](https://github.com/mirmik/termin/tree/master/engine/termin-display)<br>[Связи](library-dependencies.html?module=termin-display){aria-label="Связи termin-display"} | [Engine](districts/engine/toolbox.md) | [Дисплей и область вывода](render/viewports.md). Где на поверхности лежит прямоугольник `Viewport` |
+| <span id="termin-window"></span>[`termin-window`](https://github.com/mirmik/termin/tree/master/graphics/termin-window)<br>[Связи](library-dependencies.html?module=termin-window){aria-label="Связи termin-window"} | [Graphics](districts/graphics/toolbox.md) | [Окно и его события](render/windows.md). Показ готовой текстуры. `termin.window` |
+
+## Интерфейс, ввод и графики {#ui-and-tools}
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-input"></span>[`termin-input`](https://github.com/mirmik/termin/tree/master/engine/termin-input)<br>[Связи](library-dependencies.html?module=termin-input){aria-label="Связи termin-input"} | [Engine](districts/engine/toolbox.md) | [Маршрут события](interface/routing.md), [обработчики](interface/handlers.md) и устройства. `termin.input` |
+| <span id="termin-visual-scene"></span>[`termin-visual-scene`](https://github.com/mirmik/termin/tree/master/graphics/termin-visual-scene)<br>[Связи](library-dependencies.html?module=termin-visual-scene){aria-label="Связи termin-visual-scene"} | [Graphics](districts/graphics/toolbox.md) | [Деревья визуальных элементов](render/visual-scene.md), преобразования и проверка попадания в рисунок. `termin.visual_scene` |
+| <span id="termin-gui-native"></span>[`termin-gui-native`](https://github.com/mirmik/termin/tree/master/graphics/termin-gui-native)<br>[Связи](library-dependencies.html?module=termin-gui-native){aria-label="Связи termin-gui-native"} | [Graphics](districts/graphics/toolbox.md) | [Документ интерфейса](interface/document.md), [раскладка](interface/layout.md) и отрисовка виджетов. `termin.gui_native` |
+| <span id="termin-components-ui"></span>[`termin-components-ui`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-ui)<br>[Связи](library-dependencies.html?module=termin-components-ui){aria-label="Связи termin-components-ui"} | [Engine](districts/engine/toolbox.md) | [Панель поверх кадра](interface/screen.md) и [панель в мире](interface/world-panel.md). `UIComponent`, `WorldUiSurfaceComponent` |
+| <span id="termin-nodegraph"></span>[`termin-nodegraph`](https://github.com/mirmik/termin/tree/master/graphics/termin-nodegraph)<br>[Связи](library-dependencies.html?module=termin-nodegraph){aria-label="Связи termin-nodegraph"} | [Graphics](districts/graphics/toolbox.md) | [Узлы, разъёмы и соединения](interface/nodes.md). `Graph`, `GraphController`, редактор графа |
+| <span id="tcplot"></span>[`tcplot`](https://github.com/mirmik/termin/tree/master/graphics/tcplot)<br>[Связи](library-dependencies.html?module=tcplot){aria-label="Связи tcplot"} | [Graphics](districts/graphics/toolbox.md) | [Оси, ряды и метки](interface/plots.md), [трёхмерные поверхности](interface/plots3d.md). `termin.plot`, дистрибутив `termin-plot` |
+| <span id="tcplot-gui-native"></span>[`tcplot-gui-native`](https://github.com/mirmik/termin/tree/master/graphics/tcplot-gui-native)<br>[Связи](library-dependencies.html?module=tcplot-gui-native){aria-label="Связи tcplot-gui-native"} | [Graphics](districts/graphics/toolbox.md) | [Виджеты графиков](interface/plots3d.md) `Plot2D` и `Plot3D`. `termin.plot.gui_native`, дистрибутив `termin-plot-gui-native` |
+
+## Геометрия и местность
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-csg"></span>[`termin-csg`](https://github.com/mirmik/termin/tree/master/engine/termin-csg)<br>[Связи](library-dependencies.html?module=termin-csg){aria-label="Связи termin-csg"} | [Engine](districts/engine/toolbox.md) | [Булевы операции над телами](geometry/solids.md), [эскизы и выдавливание](geometry/document.md). `Solid` и история построения |
+| <span id="termin-voxels"></span>[`termin-voxels`](https://github.com/mirmik/termin/tree/master/engine/termin-voxels)<br>[Связи](library-dependencies.html?module=termin-voxels){aria-label="Связи termin-voxels"} | [Engine](districts/engine/toolbox.md) | [Адрес ячейки в решётке](geometry/grid.md), `VoxelGrid` и [формат файла `.voxels`](geometry/voxel-file.md) |
+| <span id="termin-components-voxels"></span>[`termin-components-voxels`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-voxels)<br>[Связи](library-dependencies.html?module=termin-components-voxels){aria-label="Связи termin-components-voxels"} | [Engine](districts/engine/toolbox.md) | [Превращение меша в воксели](geometry/voxelize.md) и [отображение среза](geometry/voxel-display.md). `VoxelizerComponent`, `VoxelDisplayComponent` |
+| <span id="termin-components-foliage"></span>[`termin-components-foliage`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-foliage)<br>[Связи](library-dependencies.html?module=termin-components-foliage){aria-label="Связи termin-components-foliage"} | [Engine](districts/engine/toolbox.md) | [Экземпляры растительности](geometry/foliage.md), [посадка кистью](geometry/planting.md) и [движение на ветру](geometry/wind.md). `FoliageLayerComponent` |
+| <span id="termin-navmesh"></span>[`termin-navmesh`](https://github.com/mirmik/termin/tree/master/physics/termin-navmesh)<br>[Связи](library-dependencies.html?module=termin-navmesh){aria-label="Связи termin-navmesh"} | [Physics](districts/physics/toolbox.md) | [Построение навигационной сетки](navigation/bake.md) и [поиск пути](navigation/path.md). Recast, Detour и `TcNavMesh` |
+
+## Столкновения и игровая физика
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-collision"></span>[`termin-collision`](https://github.com/mirmik/termin/tree/master/physics/termin-collision)<br>[Связи](library-dependencies.html?module=termin-collision){aria-label="Связи termin-collision"} | [Physics](districts/physics/toolbox.md) | [Пара форм](https://mirmik.github.io/termin/termin-collision/algorithms/), [лучи](https://mirmik.github.io/termin/termin-collision/rays/) и [пространственный индекс](https://mirmik.github.io/termin/termin-collision/collision-world/). `CollisionWorld` |
+| <span id="termin-components-collision"></span>[`termin-components-collision`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-collision)<br>[Связи](library-dependencies.html?module=termin-components-collision){aria-label="Связи termin-components-collision"} | [Engine](districts/engine/toolbox.md) | [Коллайдер в сцене](physics/collider.md). `ColliderComponent` передаёт объекту форму и связывает её с преобразованием сущности |
+| <span id="termin-physics"></span>[`termin-physics`](https://github.com/mirmik/termin/tree/master/physics/termin-physics)<br>[Связи](library-dependencies.html?module=termin-physics){aria-label="Связи termin-physics"} | [Physics](districts/physics/toolbox.md) | [Твёрдое тело](physics/body.md) `RigidBody` и [мир](physics/world.md) `PhysicsWorld`. Контакт, импульс и следующий шаг |
+| <span id="termin-components-physics"></span>[`termin-components-physics`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-physics)<br>[Связи](library-dependencies.html?module=termin-components-physics){aria-label="Связи termin-components-physics"} | [Engine](districts/engine/toolbox.md) | [Игровые тела и мир на сущностях](physics/scene.md). `RigidBodyComponent` и `PhysicsWorldComponent` |
+
+## Механизмы и расчётные модели
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-robotics"></span>[`termin-robotics`](https://github.com/mirmik/termin/tree/master/physics/termin-robotics)<br>[Связи](library-dependencies.html?module=termin-robotics){aria-label="Связи termin-robotics"} | [Physics](districts/physics/toolbox.md) | [Кинематика дерева](models/articulation.md), инерция и [задачи управления](models/tasks.md). `Articulation3D` |
+| <span id="termin-components-kinematic"></span>[`termin-components-kinematic`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-kinematic)<br>[Связи](library-dependencies.html?module=termin-components-kinematic){aria-label="Связи termin-components-kinematic"} | [Engine](districts/engine/toolbox.md) | [Шарниры и перемещения](models/frames.md) в сцене. `ArticulationComponent` и [кинематическая цепь](models/chain.md) |
+| <span id="termin-qopt"></span>[`termin-qopt`](https://github.com/mirmik/termin/tree/master/physics/termin-qopt)<br>[Связи](library-dependencies.html?module=termin-qopt){aria-label="Связи termin-qopt"} | [Physics](districts/physics/toolbox.md) | [Квадратичная оптимизация в C++](models/qp.md), [расчётные библиотеки Python](models/python.md), в том числе [конечные элементы](models/finite-elements.md) в `termin.fem` |
+| <span id="termin-pga"></span>[`termin-pga`](https://github.com/mirmik/termin/tree/master/physics/termin-pga)<br>[Связи](library-dependencies.html?module=termin-pga){aria-label="Связи termin-pga"} | [Physics](districts/physics/toolbox.md) | [Проективная геометрия на плоскости](models/plane.md). Точка `termin.ga201.point.Point2` и прямая |
+| <span id="termin-physics-qopt"></span>[`termin-physics-qopt`](https://github.com/mirmik/termin/tree/master/physics/termin-physics-qopt)<br>[Связи](library-dependencies.html?module=termin-physics-qopt){aria-label="Связи termin-physics-qopt"} | [Physics](districts/physics/toolbox.md) | [Общий шаг для тел и механизмов](models/dynamics.md). `DynamicsSystem`, инерция и ограничения |
+| <span id="termin-physics-world"></span>[`termin-physics-world`](https://github.com/mirmik/termin/tree/master/physics/termin-physics-world)<br>[Связи](library-dependencies.html?module=termin-physics-world){aria-label="Связи termin-physics-world"} | [Physics](districts/physics/toolbox.md) | [Интерфейс расчётного мира](physics/backend.md) `WorldBackend` и реестр фабрик. Тело, шарнир, привод и состояние |
+| <span id="termin-physics-world-qopt"></span>[`termin-physics-world-qopt`](https://github.com/mirmik/termin/tree/master/physics/termin-physics-world-qopt)<br>[Связи](library-dependencies.html?module=termin-physics-world-qopt){aria-label="Связи termin-physics-world-qopt"} | [Physics](districts/physics/toolbox.md) | Реализация `termin.qopt` во встроенном мире. [Передача контактов сцены](models/patches.md) в расчёт |
+| <span id="termin-physics-world-mujoco"></span>[`termin-physics-world-mujoco`](https://github.com/mirmik/termin/tree/master/physics/termin-physics-world-mujoco)<br>[Связи](library-dependencies.html?module=termin-physics-world-mujoco){aria-label="Связи termin-physics-world-mujoco"} | [Physics](districts/physics/toolbox.md) | [Загружаемый модуль MuJoCo](models/mujoco.md). Построение собственной модели по описанию мира |
+| <span id="termin-components-physics-fem"></span>[`termin-components-physics-fem`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-physics-fem)<br>[Связи](library-dependencies.html?module=termin-components-physics-fem){aria-label="Связи termin-components-physics-fem"} | [Engine](districts/engine/toolbox.md) | [Расчётный мир на сущности](models/world.md). `FEMPhysicsWorldComponent`, связи, тела и [приводы](models/motor.md) |
+| <span id="termin-physics-fem"></span>[`termin-physics-fem`](https://github.com/mirmik/termin/tree/master/physics/termin-physics-fem)<br>[Связи](library-dependencies.html?module=termin-physics-fem){aria-label="Связи termin-physics-fem"} | [Physics](districts/physics/toolbox.md) | [Доступ из Python](models/telemetry.md) к нативным компонентам расчёта. `termin.physics_fem`, чтение `world.telemetry` |
+| <span id="termin-components-physics-fem-ui"></span>[`termin-components-physics-fem-ui`](https://github.com/mirmik/termin/tree/master/engine/termin-components/termin-components-physics-fem-ui)<br>[Связи](library-dependencies.html?module=termin-components-physics-fem-ui){aria-label="Связи termin-components-physics-fem-ui"} | [Engine](districts/engine/toolbox.md) | [Панель измерений](models/telemetry.md). `FEMPhysicsHudComponent` показывает состояние и передаёт команды группе приводов |
+
+## Процесс и кадр под наблюдением
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-profiler"></span>[`termin-profiler`](https://github.com/mirmik/termin/tree/master/engine/termin-profiler)<br>[Связи](library-dependencies.html?module=termin-profiler){aria-label="Связи termin-profiler"} | [Engine](districts/engine/toolbox.md) | [Отдельное окно профайлера](diagnostics/remote.md) и [запись отчёта](diagnostics/quest.md) из `termin_profiler_cli` |
+| <span id="termin-profiler-remote"></span>[`termin-profiler-remote`](https://github.com/mirmik/termin/tree/master/engine/termin-profiler-remote)<br>[Связи](library-dependencies.html?module=termin-profiler-remote){aria-label="Связи termin-profiler-remote"} | [Engine](districts/engine/toolbox.md) | [Передача измерений и команд](diagnostics/remote.md). `RemoteProfilerTarget` и `RemoteProfilerClient` |
+| <span id="termin-frame-profiler"></span>[`termin-frame-profiler`](https://github.com/mirmik/termin/tree/master/engine/termin-frame-profiler)<br>[Связи](library-dependencies.html?module=termin-frame-profiler){aria-label="Связи termin-frame-profiler"} | [Engine](districts/engine/toolbox.md) | [Модель панели времени кадра](diagnostics/panels.md). `FrameProfilerController` и источники измерений |
+| <span id="termin-framegraph-remote"></span>[`termin-framegraph-remote`](https://github.com/mirmik/termin/tree/master/engine/termin-framegraph-remote)<br>[Связи](library-dependencies.html?module=termin-framegraph-remote){aria-label="Связи termin-framegraph-remote"} | [Engine](districts/engine/toolbox.md) | [Обмен описаниями и частями снимка](diagnostics/graph-remote.md) в отладчике графа. `CaptureMetadata`, `BlobChunk` |
+| <span id="termin-framegraph-remote-target"></span>[`termin-framegraph-remote-target`](https://github.com/mirmik/termin/tree/master/engine/termin-framegraph-remote-target)<br>[Связи](library-dependencies.html?module=termin-framegraph-remote-target){aria-label="Связи termin-framegraph-remote-target"} | [Engine](districts/engine/toolbox.md) | [Обслуживание запросов на потоке отрисовки](diagnostics/graph-remote.md). `RemoteFrameGraphTarget` читает текстуры приложения |
+| <span id="termin-framegraph-remote-client"></span>[`termin-framegraph-remote-client`](https://github.com/mirmik/termin/tree/master/engine/termin-framegraph-remote-client)<br>[Связи](library-dependencies.html?module=termin-framegraph-remote-client){aria-label="Связи termin-framegraph-remote-client"} | [Engine](districts/engine/toolbox.md) | [Приём снимков и управление захватом](diagnostics/graph-remote.md). `RemoteFrameGraphClient` на рабочем месте |
+| <span id="termin-graphics-mcp"></span>[`termin-graphics-mcp`](https://github.com/mirmik/termin/tree/master/graphics/termin-graphics-mcp)<br>[Связи](library-dependencies.html?module=termin-graphics-mcp){aria-label="Связи termin-graphics-mcp"} | [Graphics](districts/graphics/toolbox.md) | [Снимок текстуры для ответа MCP](diagnostics/screenshot.md). Перевод цвета, размер и PNG в `capture_texture_screenshot` |
+
+## Приложения и поставка
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-app"></span>[`termin-app`](https://github.com/mirmik/termin/tree/master/editor/termin-app)<br>[Связи](library-dependencies.html?module=termin-app){aria-label="Связи termin-app"} | [Editor](districts/editor/toolbox.md) | [Редактор и его сеанс](https://mirmik.github.io/termin/termin-app/editor-architecture/), [документ](https://mirmik.github.io/termin/termin-app/document/), [отмена действий](https://mirmik.github.io/termin/termin-app/history/) и [редакторский MCP](https://mirmik.github.io/termin/termin-app/editor-mcp/) |
+| <span id="termin-cli"></span>[`termin-cli`](https://github.com/mirmik/termin/tree/master/editor/termin-cli)<br>[Связи](library-dependencies.html?module=termin-cli){aria-label="Связи termin-cli"} | [Editor](districts/editor/toolbox.md) | [Команда `termin`](https://mirmik.github.io/termin/termin-app/termin-cli/). Выбор программы по имени действия, вызов из установленного SDK |
+| <span id="termin-project-build"></span>[`termin-project-build`](https://github.com/mirmik/termin/tree/master/editor/termin-project-build)<br>[Связи](library-dependencies.html?module=termin-project-build){aria-label="Связи termin-project-build"} | [Editor](districts/editor/toolbox.md) | [Профиль сборки приложения](https://mirmik.github.io/termin/termin-app/build-profiles/) и [отбор ресурсов](https://mirmik.github.io/termin/termin-app/build-checks/). `BuildProfileStore`, экспорт сцены и пакета |
+| <span id="termin-player"></span>[`termin-player`](https://github.com/mirmik/termin/tree/master/editor/termin-player)<br>[Связи](library-dependencies.html?module=termin-player){aria-label="Связи termin-player"} | [Editor](districts/editor/toolbox.md) | [Запуск проекта](https://mirmik.github.io/termin/termin-app/source-player/) и [игра без изображения](engine/headless.md). `termin_player`, `PlayerRuntime` и `HeadlessRuntime` |
+| <span id="termin-runtime"></span>[`termin-runtime`](https://github.com/mirmik/termin/tree/master/engine/termin-runtime)<br>[Связи](library-dependencies.html?module=termin-runtime){aria-label="Связи termin-runtime"} | [Engine](districts/engine/toolbox.md) | [Загрузка готового пакета](engine/package.md) из каталога или [потока байтов](engine/reader.md). `RuntimePackageReader`, `RuntimePackageLoader` |
+| <span id="termin-android"></span>[`termin-android`](https://github.com/mirmik/termin/tree/master/platform/termin-android)<br>[Связи](library-dependencies.html?module=termin-android){aria-label="Связи termin-android"} | [Platform](districts/platform/toolbox.md) | [Поверхность Android и кадр Vulkan](platform/android.md). `TerminActivity`, JNI и [события касания](platform/android-input.md) |
+| <span id="termin-openxr"></span>[`termin-openxr`](https://github.com/mirmik/termin/tree/master/platform/termin-openxr)<br>[Связи](library-dependencies.html?module=termin-openxr){aria-label="Связи termin-openxr"} | [Platform](districts/platform/toolbox.md) | [Сеанс OpenXR на Quest](platform/quest.md), [две проекции](platform/xr-frame.md), координаты и [контроллеры](platform/xr-input.md) |
+| <span id="termin-web-core"></span>[`termin-web-core`](https://github.com/mirmik/termin/tree/master/platform/termin-web-core)<br>[Связи](library-dependencies.html?module=termin-web-core){aria-label="Связи termin-web-core"} | [Platform](districts/platform/toolbox.md) | [Сцена на странице](platform/web-host.md), `TerminWebHost`, WebAssembly, WebGPU и WebGL2. [Сборка одного HTML](platform/web-package.md) |
+
+## Два потребителя SDK {#language-bindings}
+
+| Пакет | Район | Механизм и интерфейс |
+| --- | --- | --- |
+| <span id="termin-csharp"></span>[`termin-csharp`](https://github.com/mirmik/termin/tree/master/termin-csharp)<br>[Связи](library-dependencies.html?module=termin-csharp){aria-label="Связи termin-csharp"} | Вне районов | [Сцена в C#](embedding/csharp.md), [компонент .NET](embedding/managed.md), пакеты NuGet и [окно WPF](embedding/wpf.md) |
+| <span id="graphics-showcase"></span>[`graphics-showcase`](https://github.com/mirmik/termin/tree/master/examples/graphics-showcase)<br>[Связи](library-dependencies.html?module=graphics-showcase){aria-label="Связи graphics-showcase"} | Вне районов | [Двенадцать примеров на одном листе](embedding/gallery.md). Проверка установленного Graphics SDK из Python |
+
+</div>
+<script src="../javascripts/lookup.js" defer></script>
+
+## Внешние приложения {#diffusion-editor}
+
+У [выпуска SDK](building/release.md) есть связь ещё с одним проектом,
+`diffusion-editor`. Ему можно передать уведомление о новой сборке.
+Само приложение живёт в другом репозитории. Для такого потребителя
+важно, какие [библиотеки и файлы](embedding/profiles.md) уехали
+вместе с SDK и что [найдёт загрузчик](building/chain.md) на другой машине.
