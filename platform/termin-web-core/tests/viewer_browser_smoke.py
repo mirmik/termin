@@ -3,51 +3,23 @@
 import argparse
 from contextlib import contextmanager
 from pathlib import Path
-import subprocess
-import sys
-import tempfile
 
 from browser_smoke import (
-    DevToolsSocket, available_port, chart_screenshot, console_diagnostics, decode_png,
-    find_browser, offline_page, wait_for_page, wait_for_viewer,
+    DevToolsSocket, chart_screenshot, chromium_page, console_diagnostics,
+    decode_png, offline_page, wait_for_viewer,
 )
 
 
 @contextmanager
 def viewer_browser():
-    with tempfile.TemporaryDirectory(prefix="termin-viewer-") as profile, tempfile.TemporaryFile() as logs:
-        port = available_port()
-        with subprocess.Popen([
-            find_browser(), "--no-first-run", "--window-size=1280,900", "--force-device-scale-factor=1",
-            "--ozone-platform=x11", "--disable-background-networking", "--disable-sync",
-            "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader", "--use-webgpu-adapter=swiftshader",
-            "--use-gpu-in-tests", f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
-            "about:blank",
-        ], stdout=logs, stderr=subprocess.STDOUT) as browser:
-            try:
-                try:
-                    page = wait_for_page(port, "about:blank")
-                except RuntimeError:
-                    logs.seek(0)
-                    print(logs.read().decode(errors="replace")[-8192:], file=sys.stderr)
-                    raise
-                devtools = DevToolsSocket(page["webSocketDebuggerUrl"])
-                try:
-                    for domain in ("Page", "Runtime", "Log"):
-                        devtools.call(domain + ".enable")
-                    devtools.call("Emulation.setDeviceMetricsOverride", {
-                        "width": 960, "height": 540, "deviceScaleFactor": 1, "mobile": False,
-                    })
-                    yield devtools
-                finally:
-                    devtools.close()
-            finally:
-                browser.terminate()
-                try:
-                    browser.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    browser.kill()
-                    browser.wait(timeout=5)
+    with chromium_page(
+        "--ozone-platform=x11", "--enable-unsafe-webgpu", "--enable-unsafe-swiftshader",
+        "--use-webgpu-adapter=swiftshader", "--use-gpu-in-tests",
+    ) as devtools:
+        devtools.call("Emulation.setDeviceMetricsOverride", {
+            "width": 960, "height": 540, "deviceScaleFactor": 1, "mobile": False,
+        })
+        yield devtools
 
 
 def check_viewer(devtools: DevToolsSocket, artifact: Path, backend: str, captures: Path | None):
