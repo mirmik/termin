@@ -7,6 +7,12 @@ tasks:
     cmds:
       - ./scripts/build/setup-docs-env.sh {{.CLI_ARGS}}
 
+  docs:graph:
+    desc: Rebuild the dependency map and its standalone HTML from the repository catalog
+    platforms: [linux]
+    cmds:
+      - python3 -I scripts/gen-dependency-graph.py {{.CLI_ARGS}}
+
   docs:build:
     desc: Build the documentation site
     platforms: [linux]

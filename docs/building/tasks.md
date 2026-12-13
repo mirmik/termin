@@ -132,6 +132,7 @@
 | Команда | Хост | Назначение |
 | --- | --- | --- |
 | `task docs:setup` | Linux | Подготовка окружения по [фиксированным версиям](https://github.com/mirmik/termin/blob/master/build-system/python-docs-lock.txt) |
+| `task docs:graph` | Linux | Обновление [графа зависимостей](../library-dependencies.md) из исходников и манифестов. `-- --check` сверяет HTML и DOT без записи |
 | `task docs:build` | Linux | Строгая сборка [всех публикуемых сайтов](../documentation-system.md) |
 | `task docs:serve` | — | Локальный сервер MkDocs с обновлением при правках. Обслуживает корневой сайт |
 

@@ -271,6 +271,7 @@ nav:
       - MCP и главный поток: core/mcp.md
   - Районы Termin:
       - Карта районов: districts/index.md
+      - Откуда взялась зависимость: library-dependencies.md
       - Core:
           - Нулевой этаж: districts/core/index.md
           - За какой огонь держится камера: districts/core/getting-started.md
