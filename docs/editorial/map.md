@@ -141,13 +141,16 @@
 При переносе материала сначала найдите страницу, которая уже отвечает
 на вопрос. Сверьте её с кодом и сохраните входящие ссылки.
 
-Уже существуют обзоры [Core](../districts/core/index.md)
-и [Graphics](../districts/graphics/index.md). Обзорам Engine, Editor, Physics
-и Platform отведено место на [карте районов](../districts/index.md).
-Для каждого укажите границу ответственности, пример взаимодействия
-с соседним районом, ограничение и проверку. Эта работа связана с карточкой
-Termin №1635. У шести районов сейчас три [профиля SDK](../../build-system/sdk-profiles.json)
-— `full`, `core` и `graphics`.
+На [карте районов](../districts/index.md) доступны путеводители
+[Core](../districts/core/index.md), [Graphics](../districts/graphics/index.md),
+[Physics](../districts/physics/index.md), [Engine](../districts/engine/index.md),
+[Editor](../districts/editor/index.md) и [Platform](../districts/platform/index.md).
+В каждом есть граница ответственности, пример взаимодействия с соседним
+районом, ограничения и способ проверки. [Указатель по назначению](../modules.md)
+связывает пакет с исходниками, районом, [графом зависимостей](../library-dependencies.md)
+и предметными статьями. Его [проверка](../../scripts/tests/test_package_reference.py)
+входит в набор тестов инструментов сборки. У шести районов сейчас три
+[профиля SDK](../../build-system/sdk-profiles.json) — `full`, `core` и `graphics`.
 
 Отдельно проверьте сквозные части. В 04 входят команды [плагина](../../plugins/termin/README.md)
 и выбор проекта. В 08 — граница [плеера и встраиваемой библиотеки](../architecture/2026-07-15-player-and-runtime-boundary.md).

@@ -69,6 +69,17 @@ class CMakeDependencyParserTests(unittest.TestCase):
 
 
 class InteractiveDocumentTests(unittest.TestCase):
+    def test_published_district_table_and_viewer_have_the_same_graph(self):
+        docs = GRAPH.ROOT / "docs"
+        prefix = '<script id="graph-data" type="application/json">'
+        viewer = (docs / "library-dependencies.html").read_text(encoding="utf-8")
+        data = json.loads(viewer.split(prefix, 1)[1].split("</script>", 1)[0])
+        table = (docs / "library-dependencies.js").read_text(encoding="utf-8")
+        self.assertEqual(json.loads(table.split("const terminModuleMap = ", 1)[1].strip().removesuffix(";")), data)
+        groups, paths = GRAPH.catalog(GRAPH.ROOT)
+        self.assertEqual({node["id"]: node["path"] for node in data["nodes"]}, paths)
+        self.assertEqual({node["id"]: node["group"] for node in data["nodes"]}, groups)
+
     def test_embeds_direct_graph_without_external_data_file(self):
         html = GRAPH.render_interactive_html(
             {"consumer", "dependency"},
