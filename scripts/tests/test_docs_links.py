@@ -100,3 +100,38 @@ def test_search_target_and_coverage_are_checked(book):
         assemble(book)
     assert "module/a b/index.html#нет" in str(caught.value)
     assert "not indexed omitted/index.html" in str(caught.value)
+
+
+def bookmarks(site, targets):
+    write(site.parent / "build-system/docs-bookmarks.json", json.dumps(targets, ensure_ascii=False))
+
+
+def test_old_bookmarks_follow_heading_names_even_after_reordering(book):
+    page = "module/a b/index.html"
+    write(book / "index.html", '<a href="module/a%20b/#_2">Старый адрес</a>')
+    write(book / page, """<h1 id="маяк">Маяк</h1>
+<h2 id="новая-глава">Новая глава</h2>
+<h2 class="example" id="причал">Причал<a href="#причал">¶</a></h2>
+<script>const tag = '<h2 id="причал">';</script>""")
+    bookmarks(book, {page: {"_2": "причал", "pier": "причал"}})
+    assemble(book)
+    raw = (book / page).read_text(encoding="utf-8")
+    assert raw.count('id="_2"') == raw.count('id="pier"') == 1
+    assert raw.index('id="причал"') < raw.index('id="_2"') < raw.index('Причал')
+    assert '<a href="#причал">' in raw
+    assert "const tag = '<h2 id=\"причал\">';" in raw
+
+
+@pytest.mark.parametrize(("targets", "reason"), [
+    ({"lost/index.html": {"_1": "маяк"}}, "missing file lost/index.html"),
+    ({"index.html": {"_1": "нет"}}, "missing bookmark heading index.html#нет"),
+    ({"index.html": {"_1": "пример"}}, "missing bookmark heading index.html#пример"),
+    ({"index.html": {"_2": "top"}}, "bookmark already in use index.html#_2"),
+    ({"index.html": {"top": "top"}}, "bookmark already in use index.html#top"),
+])
+def test_broken_bookmark_fails_before_installation(book, targets, reason):
+    write(book / "index.html", '<h1 id="top">Порт</h1><p id="пример">…</p><p id="_2">…</p>')
+    bookmarks(book, targets)
+    with pytest.raises(ValueError) as caught:
+        assemble(book)
+    assert reason in str(caught.value)

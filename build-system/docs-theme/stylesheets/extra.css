@@ -88,6 +88,11 @@ body {
   line-height: 1.7;
 }
 
+/* A historical fragment should align with the heading, not its text baseline. */
+.md-typeset :is(h1, h2, h3, h4, h5, h6) > span[id]:empty:target {
+  display: block;
+}
+
 .md-typeset h1,
 .md-typeset h2,
 .md-typeset h3 {

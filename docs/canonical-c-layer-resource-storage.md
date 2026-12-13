@@ -225,7 +225,7 @@ stale resource handle dereference: type=tc_mesh index=59 generation=1 current_ge
 * [Дисплей](https://github.com/mirmik/termin/blob/master/engine/termin-display/src/tc_display.c) принимает
   `tc_render_surface`. При замене принятой поверхности прежнюю
   освобождает дисплей.
-* У [компонента сущности](https://mirmik.github.io/termin/termin-scene/ownership/)
+* У [компонента сущности](https://mirmik.github.io/termin/termin-scene/ownership/#кто-удерживает-компонент)
   владелец удерживает ссылку. При отсоединении он её отпускает.
   Если у компонента осталась внешняя ссылка, сам объект ещё можно
   увидеть из Python. У него уже нет сущности.

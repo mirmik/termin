@@ -17,6 +17,7 @@ BASE = urlsplit(PORTAL)
 REPOSITORY = re.compile(r"^/mirmik/termin/(blob|tree|edit)/(?:master|main)/(.+)$")
 ATTRIBUTE = re.compile(r"""\s([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>]+))""")
 CATALOGUE = "document.currentScript.catalogue="
+BOOKMARKS = "build-system/docs-bookmarks.json"
 
 
 def local_link(page: str, target: str, query: str = "", fragment: str = "") -> str:
@@ -34,6 +35,7 @@ class Document(HTMLParser):
         self.urls: dict[tuple[str, str], str] = {}
         self.section = ""
         self.changes: list[tuple[int, int, str]] = []
+        self.headings: dict[str, int] = {}
 
     def process(self) -> None:
         source = self.book.root / self.page
@@ -41,15 +43,30 @@ class Document(HTMLParser):
         self.starts = [0, *(m.end() for m in re.finditer("\n", text))]
         self.feed(text)
         self.close()
+        self.restore_bookmarks()
         if self.changes:
             chunks = []
             at = 0
-            for start, end, value in self.changes:
+            for start, end, value in sorted(self.changes):
                 chunks.extend((text[at:start], value))
                 at = end
             chunks.append(text[at:])
             source.write_text("".join(chunks), encoding="utf-8")
         self.book.links += len({url for url, _ in self.urls})
+
+    def restore_bookmarks(self) -> None:
+        # An old #_5 belongs to the original heading even if another section
+        # has since been inserted before it. Never recalculate it from order.
+        used = self.book.ids[self.page]
+        for old, heading in self.book.bookmarks.get(self.page, {}).items():
+            if old in used:
+                self.book.errors[f"bookmark already in use {self.page}#{old}"] = BOOKMARKS
+            elif heading not in self.headings:
+                self.book.errors[f"missing bookmark heading {self.page}#{heading}"] = BOOKMARKS
+            else:
+                pos = self.headings[heading]
+                self.changes.append((pos, pos, f'<span id="{escape(old, quote=True)}"></span>'))
+                used.add(old)
 
     def handle_starttag(self, tag, attrs):
         if tag == "html" and self.book.sources:
@@ -61,6 +78,9 @@ class Document(HTMLParser):
         anchor = values.get("id") or (tag == "a" and values.get("name"))
         if anchor:
             self.book.ids[self.page].add(anchor)
+            if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                line, column = self.getpos()
+                self.headings[anchor] = self.starts[line - 1] + column + len(self.get_starttag_text())
             if tag in {"h2", "h3", "h4"}:
                 self.section = anchor
         if not (values.get("href") or values.get("src")):
@@ -101,6 +121,7 @@ class Publication:
         self.links = 0
         self.repo_links: set[tuple[str, str]] = set()
         self.errors: dict[str, str] = {}
+        self.bookmarks: dict[str, dict[str, str]] = {}
 
     def record(self, page: str, target: str, fragment: str) -> None:
         if target not in self.files:
@@ -166,6 +187,11 @@ class Publication:
 
     def assemble(self, sites: list[str]) -> None:
         documents = sorted(path for path in self.files if path.endswith(".html"))
+        bookmarks = self.repository / BOOKMARKS
+        if bookmarks.is_file():
+            self.bookmarks = json.loads(bookmarks.read_bytes())
+            for page in self.bookmarks.keys() - set(documents):
+                self.errors["missing file " + page] = BOOKMARKS
         for page in documents:
             Document(self, page).process()
         entries = self.check_search(sites)
