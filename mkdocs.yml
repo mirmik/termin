@@ -118,6 +118,7 @@ nav:
       - Из чего складывается кадр: render/frame.md
       - Граф проходов: render/frame-graph.md
       - Конвейер и его результат: render/pipelines.md
+      - Куда делся UUID конвейера: render/packet.md
       - Тень появляется раньше куба: render/deferred.md
       - От компонента до команды рисования: render/items.md
       - Границы видимости и объединение мешей: render/visibility.md
