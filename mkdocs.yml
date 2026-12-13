@@ -141,6 +141,7 @@ nav:
       - UiScript и экземпляр интерфейса: interface/uiscript.md
       - Как виджеты делят место: interface/layout.md
       - Два экрана одного размера: interface/density.md
+      - Проверка адаптивной раскладки: adaptive-ui-regression-matrix.md
       - Экранный слой в сцене: interface/screen.md
       - Кнопка в трёхмерном мире: interface/world-panel.md
       - Интерфейс без сцены: interface/host.md
