@@ -64,3 +64,33 @@ def test_python_index_follows_the_installation_order_and_profile_selection() -> 
             assert quoted == f"`{name}`" and all(part.isidentifier() for part in name.split("."))
             assert name not in seen, name
             seen.add(name)
+
+
+def test_editorial_map_connects_each_district_package_to_documented_subjects() -> None:
+    districts = json.loads((ROOT / "build-system/districts.json").read_bytes())["districts"]
+    expected = Counter(
+        (district["id"], Path(package).name)
+        for district in districts for package in district["packages"]
+    )
+    path = ROOT / "docs/editorial/map.md"
+    topics: set[str] = set()
+    used: set[str] = set()
+    packages = Counter()
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.startswith("| "):
+            continue
+        cells = [part.strip() for part in line.strip("|").split("|")]
+        if cells[0].isdecimal():
+            number, title, description, _ = cells
+            assert number not in topics, line
+            topics.add(number)
+            assert re.fullmatch(r"\[[^]]+\]\([^)]+\.md(?:#[^)]+)?\)", title), title
+            for article in re.findall(r"\]\(([^)#]+)", title + description):
+                assert (path.parent / article).is_file(), (number, article)
+        elif len(cells) == 3 and cells[1][:1].isdigit():
+            district, references, names = cells
+            used.update(part.strip() for part in references.split(","))
+            for package in re.findall(r"`([\w-]+)`", names):
+                packages[district.lower(), package] += 1
+    assert topics == used
+    assert packages == expected
