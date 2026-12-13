@@ -1827,9 +1827,7 @@ namespace termin_shaderc::internal {
             // Slang reflection is stage-local, so resources from separate vertex
             // and fragment compiles can collide. Normalize both the sidecar and
             // SPIR-V descriptor decorations to the same scope-first placement.
-            wrote_layout = strip_slang_vulkan_spirv_source_metadata(options) &&
-                           filter_slang_vulkan_resources_for_spirv(options, resources) &&
-                           patch_slang_vulkan_spirv_descriptor_decorations(options, resources) &&
+            wrote_layout = postprocess_slang_vulkan_spirv(options, resources) &&
                            write_resource_layout_sidecar(options, resources);
         } else if (options.target == "opengl") {
             annotate_slang_glsl_symbols(resources, source);

@@ -1,225 +1,168 @@
 # RenderingManager
 
-`EngineCore` владеет `RenderTopology` и `RenderingManager`. `RenderTopology`
-хранит scene-keyed live pipelines, render targets и viewport attachments;
-`RenderingManager` исполняет рендер, управляет displays, GPU output state и
-presentation.
+Две открытые сцены могут обе назвать своё изображение `MainTarget`.
+Чтобы найти нужную цель, движку потребуется ещё и дескриптор сцены.
+В [RenderTopology](../include/termin/render/render_topology.hpp)
+под этим дескриптором собраны цели, экземпляры конвейеров и привязки
+областей к дисплеям. [RenderingManager](../include/termin/render/rendering_manager.hpp)
+по этим сведениям строит изображения и показывает их на экранах.
 
-Исходники:
+## Где искать работающую цель
 
-- `include/termin/render/rendering_manager.hpp`
-- `include/termin/render/render_topology.hpp`
-- `src/rendering_manager.cpp` - публичный фасад и orchestration.
-- `src/render_display_registry.cpp` - scene/editor display списки и display input routers.
-- `src/render_frame_planner.cpp` - обновление viewport rects и план render target на offscreen-кадр.
-- `src/render_state_store.cpp` - runtime GPU output state helpers.
-- `src/render_target_context_builder.cpp` - сбор `RenderTargetContext` для 2D и provider-backed render target.
-- `src/render_topology.cpp` - attached scenes, compiled pipelines, scene-owned render targets и viewport attachments.
-- `src/display_presenter.cpp` - presentation/blit display surfaces.
-- `src/default_pipeline_factory.cpp` - builtin default pipeline.
-- `src/scene_light_collector.cpp` - сбор light data через capability system.
-- `bindings/rendering_manager_bindings.cpp`
+В общем пуле дескрипторов могут лежать и цель другого движка,
+и временное изображение для инструмента редактора. Набор, которым
+распоряжается этот движок, задаёт `RenderTopology::managed_render_targets()`.
+Из него менеджер берёт цели для кадра, перепривязки ресурса конвейера
+и освобождения при отключении сцены.
 
-## Роль
-
-`RenderingManager` отвечает на главный вопрос: куда и как рендерить currently attached scenes?
-
-`RenderTopology` отслеживает:
-
-- attached scenes;
-- managed render targets, индексированные по сцене;
-- compiled scene pipelines и их target names;
-- связь каждого участвующего в рендере viewport с его scene и display.
-
-`RenderingManager` отслеживает и исполняет:
-
-- scene displays;
-- editor displays;
-- render output state;
-- display/pipeline factories и host integration callbacks.
-
-Display и его surface остаются host-owned. `ViewportAttachment` хранит только
-non-owning ссылку на display и признак teardown policy. Scene-created viewport
-удаляется при обычном scene detach; host-created editor viewport остаётся жив,
-пока host явно не удалит его или не запросит forced teardown при закрытии
-сцены/движка.
-
-## Managed Render Targets
-
-Самая важная граница владения — `RenderTopology::managed_render_targets()`.
-
-В engine есть global pools для handles, но `RenderingManager` никогда не должен использовать global pool как источник владения или как способ найти “свои” render targets. В global pools могут лежать объекты, к которым `RenderingManager` вообще не имеет отношения: editor-owned, game-owned, временные, stale или duplicate handles.
-
-Authoritative render-target set для одного `EngineCore` — только его
-`RenderTopology`. Этот список определяет:
-
-- какие render targets рендерятся;
-- какие render targets освобождаются при detach;
-- какие render targets участвуют в rebinding pipeline assets.
-
-Практическое правило: если runtime-код хочет найти render target для render,
-detach, cleanup или pipeline rebinding, он должен идти через scene-qualified
-`RenderTopology`, а не сканировать global pool.
+У [списка дисплеев](../src/render_display_registry.cpp) другая задача.
+Он хранит дисплеи сцен и редактора, помогает направлять ввод.
+Сами дисплеи и поверхности принадлежат приложению. Запись
+`ViewportAttachment` связывает область с дисплеем без передачи владения
+дисплеем. Для участия в плане кадра область должна быть зарегистрирована
+в топологии. Одного присутствия в списке областей окна недостаточно.
 
 ## Подключение сцены
 
-Attach scene восстанавливает live render topology из persistent scene render data.
+В [интерфейсе менеджера](../src/rendering_manager.cpp) есть похожие
+по имени операции разного объёма.
 
-Концептуально он делает следующее:
+| Вызов | Что получит приложение |
+| --- | --- |
+| `attach_scene_render_targets(scene)` | Цели из сохранённых настроек, привязки камер и конвейеров отдельных целей. Уже подключённая сцена отклоняется |
+| `attach_scene_full(scene)` | Полное подключение с созданием целей, размещением областей по дисплеям и применением конвейеров сцены. Возвращает список созданных областей |
+| `attach_scene(scene)` | Подключение конвейеров сцены к имеющейся топологии. Допускает замену прежнего набора |
 
-1. создает live render targets из render target configs;
-2. создает viewports из viewport configs;
-3. размещает viewports на displays;
-4. связывает viewports с render targets;
-5. компилирует scene pipeline templates;
-6. помечает viewports как управляемые scene pipelines.
+При полном подключении имя отсутствующей цели в описании области
+даёт предупреждение. На экране останется область без изображения.
+Если создать дисплей или область не удалось, не прошла регистрация
+области либо не получилось применить конвейеры, менеджер снимает
+созданные привязки и возвращает пустой список. У сцены без описаний
+областей этот список пуст и при успехе. Состояние подключения проверяет
+`RenderTopology::is_attached`.
 
-Получающаяся модель плоская:
+При [замене конвейеров](../src/render_topology.cpp) сначала строится весь
+новый набор. Повтор имени и недействительный шаблон оставляют действующую
+привязку на месте. Только после успешной сборки участники получают
+`on_render_detach` для прежней привязки, старые экземпляры освобождаются,
+а для новой вызывается `on_render_attach`.
 
-```text
-RenderTarget = что рендерим
-Viewport     = где показываем
-Display      = поверхность презентации
-Pipeline     = как рендерим
-```
+## Область действия обработчика
 
-Обычный `texture_2d` render target получает одну `CameraComponent` и строит один
-`RenderTargetContext`. `xr_stereo` target не переиспользует camera slot как
-скрытый rig: он ссылается на `XrOriginComponent`, а OpenXR runtime каждый кадр
-создает per-eye `RenderCamera` из transform этого origin и позы OpenXR view.
+[Участники вывода](../../termin-render/src/tc_render_lifecycle.c)
+получают `RenderAttachmentContext`. Он открывает доступ к своей сцене,
+её действующим целям, цели конкретной камеры и конвейеру сцены по имени.
+Во время `on_render_detach` эти объекты ещё доступны. После возврата
+недействительны и все сохранённые копии контекста.
 
-Перед исполнением scene pipeline `RenderingManager` передаёт нейтральные target
-contexts в scene adapter. Adapter использует `TcSceneRenderItemSource` для
-публикации immutable `RenderItemSnapshot`, создаёт `SceneRenderServices` для
-каждого target, после чего вызывает единственный
-`RenderEngine::execute_pipeline()`. Generic executor и общий
-`RenderItemSource` contract не обходят `tc_scene` и не владеют entity/light
-semantics.
+`detach_scene(scene)` снимает привязку конвейеров и уничтожает их
+экземпляры. `clear_scene_pipelines(scene)` также оповещает участников
+перед освобождением. Полное отключение `detach_scene_full(scene)`
+дополнительно снимает созданные из документа области и освобождает
+управляемые цели, их конвейеры и [сопутствующее состояние](viewport-render-state.md).
 
-Viewport ссылается на render target; он не является доменным владельцем этого render target.
-Любой viewport, участвующий в кадре, должен быть явно зарегистрирован в
-`RenderTopology`. Display list больше не используется как второй неявный индекс
-для планирования кадра.
+Область панели редактора может пережить документ. Это задаёт признак
+`destroy_on_scene_detach`. Аргумент `include_host_viewports=true`
+распространяет отключение и на такие области приложения.
+Само окно при этом остаётся у приложения.
 
-## Отключение сцены
+## От описания к изображению
 
-Detach scene должен быть зеркалом attach:
+[Планировщик](../src/render_frame_planner.cpp) берёт связи из
+`viewport_attachments()`, пересчитывает прямоугольники по размеру
+поверхности и подстраивает разрешение динамических целей. Для
+`render_display(display)` он отбирает области одного дисплея.
+Даже в таком кадре для изображения может понадобиться работа камеры
+на другом экране.
 
-1. вызвать `on_render_detach(context)`, пока targets и pipelines ещё живы;
-2. уничтожить compiled scene pipelines;
-3. убрать scene-owned viewports с их displays согласно topology teardown policy;
-4. очистить GPU output state;
-5. освободить managed render targets, принадлежащие этой сцене.
+При подготовке первого востребованного выхода отдельной сцены
+менеджер вызывает `prepare_render`. Затем [строитель контекста](../src/render_target_context_builder.cpp)
+получает для обычной `texture_2d` вид от одной камеры. У `xr_stereo`
+сцена задаёт начало отсчёта `XrOriginComponent`. Поставщик OpenXR
+каждый кадр получает виды для глаз с учётом этого начала и поз
+в гарнитуре.
 
-Editor displays отслеживаются отдельно и не удаляются при scene detach.
+До исполнения конвейера адаптер сцены собирает [снимок команд](../../../docs/render/items.md)
+через `TcSceneRenderItemSource` и [источники света](../src/scene_light_collector.cpp).
+По каждому выходу доступны `SceneRenderServices`. В `RenderEngine::execute_pipeline()`
+поступают уже подготовленные данные. Сам исполнитель обходить дерево
+сущностей не обязан.
 
-Render lifecycle capability должен получать сбалансированные переходы:
-
-- повторный `attach_scene()` сначала вызывает `on_render_detach` для старой
-  topology, затем `on_render_attach` для новой;
-- `detach_scene()` вызывает `on_render_detach` один раз и затем уничтожает
-  compiled pipelines;
-- публичный `clear_scene_pipelines()` сохраняет поведение cleanup API и
-  вызывает `on_render_detach` перед уничтожением pipeline-ов.
-
-Attach/detach callbacks получают attachment-scoped `RenderAttachmentContext`,
-а не `RenderingManager`. Через него доступны только текущая сцена, её live
-render targets, target для конкретной камеры и scene pipeline по имени. Копии
-context остаются валидны до начала detach teardown и становятся невалидны после
-возврата из `on_render_detach`.
-
-## Кадр рендера
-
-Текущая rendering model - offscreen-first:
-
-```text
-render_all()
-  render_all_offscreen()
-  present_all()
-```
-
-Это значит, что render outputs сначала создаются в textures, а потом презентуются на displays.
-
-Почему такая форма важна:
-
-- scene pipelines могут target-ить несколько viewports/displays;
-- render target output может стать pipeline input;
-- editor displays и scene displays могут использовать один presentation path;
-- presentation остается отдельным шагом, не смешанным со scene rendering.
-
-Порядок кадра:
-
-1. обновить viewport pixel rects по размерам display surfaces;
-2. синхронизировать dynamic-resolution render targets с viewport sizes;
-3. отрендерить managed render targets;
-4. выполнить scene pipelines для attached scenes;
-5. отрендерить unmanaged viewports;
-6. презентовать outputs на displays.
-
-Шаги 1-5 строятся по `RenderTopology::viewport_attachments()`. Вариант
-`render_display(display)` фильтрует тот же topology snapshot по конкретному
-display; отдельного сканирования display viewport lists для offscreen-плана нет.
+Сначала конвейеры рисуют в текстуры. Одна текстура может стать входом
+другого конвейера или занять несколько разных прямоугольников на экранах.
+[Показ](../src/display_presenter.cpp) переносит результаты на поверхности.
+`render_all(present=true)` объединяет обе стадии. При раздельной работе
+есть `render_all_offscreen()` и `present_all()`.
 
 ## Обновление выходов
 
-`EngineCore` вызывает `RenderingManager::render_pending()` для обычного кадра.
-`SceneManager` отвечает за пробуждение и гасит флаги запроса при `tick`.
-Ревизии сцены и цели сохраняются, поэтому потребность скрытого выхода в
-обновлении переживает этот кадр.
+[EngineCore](engine-core.md) вызывает `render_pending()` для обычного
+кадра. [SceneManager](scene-manager.md) гасит запросы при `tick`.
+Ревизии сцены и цели сохраняются. Так потребность скрытого выхода
+в обновлении переживает кадр, в котором его никто не показывал.
 
-- `tc_scene_request_render` обновляет все выходы этой сцены. Цели сцены в
-  `PLAY` обновляются на каждом её кадре. Для данных сцены, трансформов и
-  материалов в `STOP` вызывающий код запрашивает обновление сцены.
-- `tc_render_target_request_render` обновляет одну цель. Настройки цели,
-  размер и редакторская камера используют этот запрос. Смена геометрии
-  вьюпорта и размера поверхности планирует кадр для пересчёта размера цели
-  и композиции. Вьюпорт с фиксированным разрешением переиспользует текстуру.
-- `SceneManager::request_render()` сбрасывает кэш всех выходов. Этим путём
-  пользуются запуск и обновление общих ресурсов. `request_frame()` будит
-  цикл для уже известных запросов, например захвата FrameGraph Debugger.
-- Явные `render_all()` и `render_display()` по-прежнему позволяют хосту
-  синхронно принудительно обновить выходы. Picking и debugger могут явно
-  запрашивать кадр выбранной цели.
+| Что изменилось | Кого попросить обновиться |
+| --- | --- |
+| В `STOP` сдвинули объект или изменили его материал | `tc_scene_request_render` отмечает выходы этой сцены. Цели в `PLAY` обновляются каждый кадр |
+| Изменили отдельную цель, её размер или редакторскую камеру | `tc_render_target_request_render` отмечает одну цель |
+| Изменили раскладку или поверхность | Нужен кадр для пересчёта размеров и композиции. У цели фиксированного размера может подойти прежняя текстура |
+| Заменили общий ресурс | `SceneManager::request_render()` запрашивает принудительное обновление всех выходов |
+| Задание уже известно, например запрошен захват отладчиком | `SceneManager::request_frame()` будит цикл |
 
-Планировщик начинает с включённых вьюпортов и явных запросов. Он хранит
-зависимости последнего успешно отрисованного задания. Обновившийся producer
-делает зависимых consumers устаревшими, включая скрытые. При обходе новый
-consumer использует готовый producer, если у него есть актуальная текстура.
-При холодном старте и после инвалидации producer выполняется первым.
-Один pipeline с несколькими именованными выходами выполняется как одно
-задание. Обход внешних render targets и привязка параметров pipeline берут
-используемые ресурсы из расписания этого задания. Debugger добавляет корень
-до обхода зависимостей. Кадр захвата публикует результат, а при следующем
-обычном кадре список зависимостей строится заново. Ревизия pipeline сохраняет
-инвалидацию, даже если debugger уже пересобрал статический граф.
+При необходимости синхронного пересчёта приложение может вызвать
+`render_all()` или `render_display()`. Для выбора объекта и захвата
+отладчиком возможен запрос конкретной цели.
 
-Дисплей композитится заново при изменении текстур, состава или
-раскладки вьюпортов. Отдельный repaint UI обслуживает хост.
+## Зависимости и повторное использование
 
-Менеджер записывает внеэкранные задания в порядке зависимостей.
+У [плана кадра](../../../docs/render/frame.md) есть корни — включённые
+области и явные запросы. Для каждого успешно исполненного задания
+сохраняются зависимости. Если обновилось изображение с камеры,
+устареют и кадры, в которых его использовали, в том числе скрытые.
+Если изображение уже есть и остаётся актуальным, новое зеркало может
+взять его сразу. При первом запуске или после изменения данных камера,
+снабжающая зеркало, получит работу раньше.
+
+Конвейер с несколькими именованными выходами исполняется как одно
+задание. Список используемых ресурсов для обхода внешних целей и
+привязки параметров берётся из расписания этого задания.
+[Отладчик графа](../../../docs/diagnostics/graph.md) добавляет корень
+до обхода зависимостей. После захвата следующий обычный кадр заново
+строит список чтений. Изменение ревизии конвейера учитывается, даже
+если отладчик уже пересобрал статический граф.
+
+Композицию дисплея приходится обновлять при смене текстур, состава
+или раскладки областей. Интерфейс приложения может запросить собственную
+перерисовку независимо.
+
+## Отправка команд и диагностика
+
 На Vulkan очистка поверхности и копирование изображений на дисплеи
-попадают в конец того же списка команд. Поэтому после `render_all()`
-хост может дождаться работы устройства и прочесть текущую текстуру
-дисплея. При раздельных вызовах `render_all_offscreen()` и `present_all()`
-менеджер может отправить два списка. На других устройствах композиция
-выполняется прямыми операциями после завершения собственного кадра.
+попадают в конец того же списка команд, что и внеэкранные задания.
+После `render_all()` приложение может дождаться работы устройства и
+прочесть текстуру дисплея. При раздельных вызовах менеджер может
+отправить два списка. На других устройствах композиция выполняется
+прямыми операциями после завершения собственного кадра.
 
-Если хост уже открыл кадр, он же его и завершает. При вызове
-`render_pending(false)` неизменные цели и дисплеи вообще не требуют
+Если приложение уже открыло кадр устройства, оно его и завершает.
+`render_pending(false)` при неизменных целях и дисплеях обходится без
 нового списка команд. Обновление одной только композиции на Vulkan
-открывает его даже при пустом списке заданий камер.
+открывает список даже без заданий камер.
 
 Ошибка отправки собственного кадра сбрасывает сохранённые результаты
 заданий и композиции. Наблюдатели получают результат захвата после
 попытки отправки. При её неудаче данные захвата недоступны.
 
-В профайлере `Offscreen backend batch` охватывает запись и завершение
-пакета. Внутри видны `RenderAll Offscreen` и при запросе показа
-`RenderAll Present`. `RenderContext2::begin_frame` отмечает открытие
-списка команд, `RenderContext2::submit` — передачу списка устройству. `TGFX2_VULKAN_STATS=1`
-показывает число Vulkan submits и command buffers, включая вспомогательные
-буферы transfer и timestamp.
+* В профайлере `Offscreen backend batch` охватывает запись и завершение
+  пакета. Внутри видны `RenderAll Offscreen` и при запросе показа
+  `RenderAll Present`. `RenderContext2::begin_frame` отмечает открытие
+  списка команд, `RenderContext2::submit` — передачу списка устройству.
+* `TGFX2_VULKAN_STATS=1` позволяет увидеть число отправок и командных
+  буферов Vulkan, включая вспомогательные буферы передачи и меток времени.
+* Присутствие `TERMIN_TRACE_RENDER_SCHEDULER` в окружении включает журнал
+  выбранных заданий и причин их запуска. Чтобы выключить его, переменную
+  нужно удалить до запуска программы.
 
-`TERMIN_TRACE_RENDER_SCHEDULER=1` пишет выбранные задания и причины их
-запуска в лог. При требовании повторного кадра из собственного pass или
-провайдера используйте scene/target invalidation после изменения данных.
+[Вызовы из Python](../bindings/rendering_manager_bindings.cpp) ·
+[Проверки привязок](../tests/test_render_topology.cpp) ·
+[Фабрика стандартного конвейера](../src/default_pipeline_factory.cpp)

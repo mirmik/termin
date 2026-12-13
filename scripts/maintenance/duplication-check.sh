@@ -16,6 +16,7 @@ REPORTERS="${JSCPD_REPORTERS:-console,json,html}"
 OUTPUT_DIR="${JSCPD_OUTPUT_DIR:-/tmp/jscpd-termin-report-own}"
 THRESHOLD=""
 INCLUDE_THIRDPARTY=0
+ABSOLUTE=0
 SILENT=0
 
 TARGETS=()
@@ -57,7 +58,8 @@ print_usage() {
         "  --min-lines N           Minimum duplicate length in lines (default: $MIN_LINES)" \
         "  --min-tokens N          Minimum duplicate length in tokens (default: $MIN_TOKENS)" \
         "  --reporters LIST        jscpd reporters (default: $REPORTERS)" \
-        "  --threshold PERCENT     Fail when duplicated lines reach the threshold" \
+        "  --threshold PERCENT     Set the duplicated line percentage limit" \
+        "  --absolute              Disambiguate files from different roots with full paths" \
         "  --silent                Suppress detailed jscpd console output" \
         "  --include-thirdparty    Include termin-app/third and termin-thirdparty" \
         "  --list-default-targets  Print manifest-derived default paths and exit" \
@@ -132,6 +134,10 @@ while (($# > 0)); do
             INCLUDE_THIRDPARTY=1
             shift
             ;;
+        --absolute)
+            ABSOLUTE=1
+            shift
+            ;;
         --silent)
             SILENT=1
             shift
@@ -203,7 +209,6 @@ ARGS=(
     --min-tokens "$MIN_TOKENS"
     --reporters "$REPORTERS"
     --output "$OUTPUT_DIR"
-    --no-tips
 )
 
 IGNORE_PATTERN="${IGNORES[0]}"
@@ -212,10 +217,13 @@ for ignore in "${IGNORES[@]:1}"; do
 done
 ARGS+=(--ignore "$IGNORE_PATTERN")
 
+# Both jscpd 4 and 5 report matches without failing by default.
+# Keep the common CLI so a threshold still propagates the tool's status.
 if [[ -n "$THRESHOLD" ]]; then
     ARGS+=(--threshold "$THRESHOLD")
-else
-    ARGS+=(--exit-code 0)
+fi
+if [[ "$ABSOLUTE" -eq 1 ]]; then
+    ARGS+=(--absolute)
 fi
 if [[ "$SILENT" -eq 1 ]]; then
     ARGS+=(--silent)

@@ -1,40 +1,118 @@
-# Architecture Notes
+# Архитектурные решения {#architecture-notes}
 
-Этот раздел хранит cross-module архитектурные заметки и правила, которые не принадлежат одному конкретному модулю.
+13 августа в проекте обсуждали вынос Core и Graphics в самостоятельные
+репозитории. 14 августа у тех же библиотек появилось другое будущее.
+Они остались соседями в одном дереве, а границу между ними теперь можно
+[проследить до строки кода](../library-dependencies.md). По этим двум
+записям видно, зачем одному репозиторию понадобилось несколько
+самостоятельных поставок.
 
-Для module-local архитектуры используйте `<module>/docs/`. Для исторических планов и чеклистов используйте [plans](../plans/index.md).
+Здесь собраны решения, предложения и заменённые варианты. Дата в
+таблицах относится к записи за 2026 год. Прочерк означает, что у файла
+нет даты в имени. Слева можно узнать, какие варианты рассматривались
+и что решили, справа — как устроена соответствующая часть Termin сегодня.
+Упомянутый в записи статус относится ко времени её составления.
 
-## Current Notes
+## Границы системы {#current-notes}
 
-- [Сменные движки физических миров](physics-world-backends.md) — границы миров, общий контракт и выделение QOpt из компонентов сцены.
-- [Numeric types and precision](2026-08-21-numeric-types-and-precision.md) - double для долгоживущего изменяемого состояния, float на transient render boundary и семантические `Vec`/`Rect`/`AABB` вместо плоских списков координат.
-- [WorldController and EngineCore RuntimeSession](2026-08-20-game-application.md) - проектный world-level controller, минимальная per-run session, transient scene context и синхронная смена primary scene в safe point движка.
-- [District monorepo](2026-08-14-district-monorepo.md) - принятая схема единого репозитория с корневыми `core`, `graphics`, `physics`, `engine`, `editor` и `platform`, общим build orchestration и независимыми SDK-профилями.
-- [Shared 2D composition](2026-08-11-shared-2d-composition.md) - отдельные Widget и GraphicItem semantic trees поверх общего affine/clip/bounds evaluation и канонического `DrawList2D`, с невладеющими handle-based projections между ними.
-- [Articulation3D as a chain of moving frames](2026-08-04-articulation3d-moving-frame-chain.md) - `Articulation3D` как unit-only дерево подвижных выходных фреймов без runtime-разделения на joint/link, включая инерцию, контакты и границу scene authoring.
-- [Canonical naming](2026-03-15-canonical-naming.md) - канонические Python namespace'ы и правила импортов.
-- [Architecture TODO](2026-03-16-architecture-todo.md) - открытые архитектурные вопросы.
-- [Scene rendering lifecycle](2026-05-07-scene-rendering-lifecycle.md) - заметки по lifecycle scene rendering.
-- [Clip space policy](2026-06-26-clip-space-policy.md) - целевая политика `TerminClip -> NativeClip` и план миграции 3D render paths.
-- [UI storage and plot annotations](2026-07-07-ui-storage-and-plot-annotations.md) - целевая модель владения UI-виджетами и границы plot annotations.
-- [Retained visual scene 2D](2026-07-27-retained-visual-scene-2d.md) - отдельный handle-based модуль `termin-visual-scene` поверх `termin-graphics` для GUI tool scenes и plot annotation projection; не дублирует renderer и не относится к world-space 2D games.
-- [Multilanguage component/pass/widget/graphic-item lifetime model](2026-07-09-multilanguage-component-lifetime-model.md) - единая C-side модель владения, vtable, языкового body и deleter для `tc_component`, `tc_pass`, `tc_widget` и `tc_graphic_item`.
-- [Native prefab runtime](2026-07-15-native-prefab-runtime.md) - Python-free prefab runtime, stable source identity, native instance reconciliation and editor/tooling boundaries.
-- [Player host and embeddable runtime boundary](2026-07-15-player-and-runtime-boundary.md) - `termin-player` as an editor-adjacent CLI/Play Mode host versus `termin-runtime` as an editor-free embeddable native library.
-- [Build profiles and product composition](2026-07-16-build-profiles-and-product-composition.md) - project-owned product recipes, typed target variants, explicit scene/module roots and the boundary between portable intent, local toolchains, resolved requests and artifact manifests.
-- [Display render surface contract](2026-07-19-display-render-surface-contract.md) - целевая граница между `tc_display`, backend-neutral offscreen texture output, display-owned input routing и native window presentation.
-- [Framework-neutral window management](2026-07-23-framework-neutral-window-management.md) - целевая граница `termin-window::WindowManager`, application-owned window content, optional UI adapters и независимой headless document composition.
-- [No owner-thread restrictions](2026-07-24-no-owner-thread-restrictions.md) - обязательный запрет creator/owner/UI/render-thread affinity в engine API и правила замены таких ограничений внутренней синхронизацией и транзакционными границами.
-- [Language-neutral deferred dispatcher](2026-07-24-language-neutral-deferred-dispatcher.md) - optional caller-driven `termin-dispatch` с каноническим C ABI, C++/Python projections и без автоматической интеграции в Termin applications.
-- [Centralized frame memory](2026-07-21-centralized-frame-memory.md) - архитектурный набросок общей CPU frame arena, scoped scratch-регионов, telemetry и политики миграции hot-path allocations.
-- [Graphics host and window session](2026-07-21-graphics-host-and-window-session.md) - каноническое владение application graphics domain через `GraphicsHost` и композиционный lifetime `WindowedGraphicsSession`.
-- [Extensible material surface contracts](2026-07-28-extensible-material-surface-contracts.md) - versioned shader-side surface producer/consumer contracts, standard PBR v1 и граница plugin-owned G-buffer/deferred pipelines.
-- [Backend-neutral MRT contract](2026-07-28-backend-neutral-mrt-contract.md) - pass-local ordered color attachments из независимых framegraph textures, pipeline identity, validation и cross-backend semantics.
-- [Backend-neutral layered shadow pool](2026-08-04-layered-shadow-pool.md) - целевая общая модель array textures и subresource views в tgfx2, renderer-owned `ShadowPool`, layer allocations и отображение shadow sampling на WebGPU, Vulkan, D3D11 и OpenGL.
-- [Graded world transform](2026-07-29-graded-world-transform.md) - accepted graded `Rigid -> Similarity -> AxisScaled -> Affine` world cache, exact hierarchical composition and separate logical quaternion orientation.
+[Матрица районов](../districts/index.md) показывает, по каким связям
+библиотека попадает в чужую поставку. [Пакеты](../modules.md) дают
+обратный путь от имени библиотеки к её владельцу.
 
-## Historical Notes
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 14.08 | [Общий репозиторий и шесть районов](2026-08-14-district-monorepo.md) | [Карта районов](../districts/index.md) |
+| 15.03 | [Канонические имена и пути импорта](2026-03-15-canonical-naming.md) | [Имена пакетов Python](../python-package-naming.md) |
+| 21.08 | [Точность чисел и смысл координат](2026-08-21-numeric-types-and-precision.md) | [Векторы, позы и матрицы](../core/geometry.md) |
+| 24.07 | [Интерпретатор Python и потоки](2026-07-24-python-runtime-contract.md) | [Какой Python запускает SDK](../embedding/python.md) |
+| 24.07 | [Вызовы из разных потоков и последовательный доступ](2026-07-24-no-owner-thread-restrictions.md) | [События и отложенные вызовы](../core/events.md) |
+| 24.07 | [Отложенные вызовы через границу языков](2026-07-24-language-neutral-deferred-dispatcher.md) | [События и отложенные вызовы](../core/events.md) |
+| 09.07 | [Владение компонентом, проходом, виджетом и объектом рисунка](2026-07-09-multilanguage-component-lifetime-model.md) | [Владение и удаление](https://mirmik.github.io/termin/termin-scene/ownership/) |
 
-- [Core SDK and domain repository boundary](2026-08-13-core-domain-repositories.md) - отменённый эксперимент с независимыми domain-репозиториями; сохранён как анализ пакетных границ.
-- [Native GUI application host](2026-07-23-native-gui-application-host.md) - историческая промежуточная ownership-модель, удалённая после перехода на framework-neutral window adapter.
-- [Native GUI windowed and headless host](2026-07-23-native-gui-windowed-headless-host.md) - промежуточное выделение presentation/input/offscreen mechanics через общий host; механика сохраняется, ownership-модель заменена.
+## Жизнь приложения
+
+[Сеанс редактора](https://mirmik.github.io/termin/termin-app/editor-architecture/) может пережить
+несколько запусков игры, сеанс игры — несколько смен сцены.
+В этих записях границы сеансов рассматриваются с разных сторон.
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 20.08 | [Мир вне сцен, WorldController и RuntimeSession](2026-08-20-game-application.md) | [Мир между двумя комнатами](../engine/world.md) |
+| 15.07 | [Задачи плеера и встраиваемой библиотеки](2026-07-15-player-and-runtime-boundary.md) | [Как запустить Engine в своей программе](../districts/engine/sdk.md) |
+| 16.07 | [Профили и состав продукта](2026-07-16-build-profiles-and-product-composition.md) | [Профили сборки](https://mirmik.github.io/termin/termin-app/build-profiles/) |
+| 15.07 | [Общий код префабов в редакторе и плеере](2026-07-15-native-prefab-runtime.md) | [Префаб и его экземпляры](../assets/prefabs.md) |
+| 29.07 | [Полный базис и ориентация в иерархии](2026-07-29-graded-world-transform.md) | [Иерархия и преобразования](https://mirmik.github.io/termin/termin-scene/transforms/) |
+| 04.09 | [Поставка Termin.Graphics для .NET и WPF](2026-09-04-graphics-nuget-product.md) | [От текстуры D3D11 к окну WPF](../embedding/wpf.md) |
+| 25.11 | [Поставка Termin.Engine для двух ОС](2026-11-25-engine-nuget-product.md) | [Что везёт с собой программа .NET](../embedding/nuget.md) |
+
+## Окно и кадр
+
+На пути от камеры до экрана есть два разных владельца. Дисплей отвечает
+за результат композиции, платформа за его показ. [Обсуждение этой границы](../architecture-council/2026-07-19-display-render-surface-boundary.md)
+сохранилось отдельно.
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 07.05 | [Жизненный цикл отрисовки сцены](2026-05-07-scene-rendering-lifecycle.md) | [Из чего складывается кадр](../render/frame.md) |
+| 19.07 | [Дисплей и поверхность вывода](2026-07-19-display-render-surface-contract.md) | [От камеры до экрана](../render/viewports.md) |
+| 21.07 | [Хозяин графического устройства и оконный сеанс](2026-07-21-graphics-host-and-window-session.md) | [Окно и показ изображения](../render/windows.md) |
+| 23.07 | [Управление окнами независимо от библиотеки виджетов](2026-07-23-framework-neutral-window-management.md) | [Интерфейс без сцены](../interface/host.md) |
+| 26.06 | [Координаты отсечения и соглашения графических API](2026-06-26-clip-space-policy.md) | [Точка на экране и луч в сцене](../render/projection.md) |
+| 28.07 | [Несколько цветовых выходов одного прохода](2026-07-28-backend-neutral-mrt-contract.md) | [Граф проходов](../render/frame-graph.md) |
+| 28.07 | [Как материал описывает поверхность для прохода](2026-07-28-extensible-material-surface-contracts.md) | [Материал и его фазы](../render/materials.md) |
+| 10.07 | [Владелец состояния отладчика графа](2026-07-10-native-framegraph-debugger.md) | [Что видит отладчик графа](../diagnostics/graph.md) |
+| — | [Два вида за один проход в OpenXR](xr-multiview-rendering.md) | [Кадр для двух глаз](../platform/xr-frame.md) |
+
+## Интерфейс и рисунок
+
+У кнопки есть фокус, у линии графика — положение в системе координат
+данных. Для обеих при выводе нужны преобразования и отсечение. Отсюда
+в проекте два дерева объектов и общие средства рисования.
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 07.07 | [Хранение виджетов и пометок на графике](2026-07-07-ui-storage-and-plot-annotations.md) | [График и его данные](../interface/plots.md) |
+| 27.07 | [Визуальная сцена и идентичность элементов](2026-07-27-retained-visual-scene-2d.md) | [Визуальные сцены и выбор объекта](../render/visual-scene.md) |
+| 10.07 | [Виджет SceneView и вложенный вид](2026-07-10-native-scene-view-bridge.md) | [Граф узлов и его представление](../interface/nodes.md) |
+| 11.08 | [Редактор графа узлов на C++](2026-08-11-native-nodegraph.md) | [Граф узлов и его представление](../interface/nodes.md) |
+| 11.08 | [Общая композиция двух разных деревьев](2026-08-11-shared-2d-composition.md) | [Что получает рисовальщик](../districts/graphics/rendering.md) |
+
+## Расчётные модели
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 04.08 | [Механизм как дерево подвижных систем координат](2026-08-04-articulation3d-moving-frame-chain.md) | [Координаты и движение точки](../models/articulation.md) |
+| — | [Сборка многозвенного механизма в сцене](hierarchical-multibody-authoring.md) | [Механизм в дереве сцены](../models/frames.md) |
+| — | [Сменные движки физических миров](physics-world-backends.md) | [Два мира свободного падения](../physics/backend.md) |
+
+## Открытые вопросы и предложения
+
+Проект общей памяти кадра и схема послойного хранения теней описывают
+предлагаемое устройство. Применимость интерфейса к конкретной версии
+можно проверить по ссылкам справа.
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 16.03 | [Вопросы к архитектуре весной 2026 года](2026-03-16-architecture-todo.md) | [Пакеты по назначению](../modules.md) |
+| 21.07 | [Эскиз общей памяти кадра](2026-07-21-centralized-frame-memory.md) | [От компонента до команды рисования](../render/items.md) |
+| 04.08 | [Предложение о послойном пуле карт теней](2026-08-04-layered-shadow-pool.md) | [Карты теней и каскады](../render/shadows.md) |
+
+## Заменённые варианты {#historical-notes}
+
+Три записи о графическом интерфейсе хорошо читать в порядке изменения
+владельца окна. Сначала им занимался редактор, затем появилась общая
+оболочка графического приложения. Итоговое разделение ролей видно
+в [статье об окне](../render/windows.md).
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 10.07 | [Первый переход редактора с tcgui на нативные виджеты](2026-07-10-native-editor-migration-host.md) | [Сеанс редактора](https://mirmik.github.io/termin/termin-app/editor-architecture/) |
+| 23.07 | [Общая оконная оболочка интерфейса](2026-07-23-native-gui-application-host.md) | [Интерфейс без сцены](../interface/host.md) |
+| 23.07 | [Промежуточное разделение оконного и внеэкранного вывода](2026-07-23-native-gui-windowed-headless-host.md) | [Окно и показ изображения](../render/windows.md) |
+| 30.07 | [Ранняя реализация сборки графиков в C#](2026-07-30-csharp-retained-chart-composition.md) | [Графики и документы в WPF](../embedding/wpf-charts.md) |
+| 13.08 | [Эксперимент с отдельными репозиториями](2026-08-13-core-domain-repositories.md) | [Состав SDK](../embedding/profiles.md) |
+
+[Протоколы обсуждений](../architecture-council/index.md) ·
+[Планы переходов](../plans/index.md) ·
+[Отчёты и измерения](../analysis/index.md) ·
+[Как устроена документация](../documentation-system.md)

@@ -1,104 +1,99 @@
-# Контракт Core SDK
+# Что установлено в Core SDK
 
-Главный внешний продукт Core — не build directory и не набор `.so` рядом с
-исходниками. Это установленный `sdk-core/`, который знает собственную
-идентичность и не знает, где его собрали.
+Одну и ту же библиотеку часто ищут под четырьмя именами.
+На диске с исходниками это `core/termin-base`. Внешний проект просит
+у CMake пакет `termin_base`, затем связывает программу с целью
+`tcbase::termin_base`. Для импорта из Python нужны `termin.base`
+и `termin.geombase`.
 
-Внутри монорепозитория районы соединяет единый root CMake graph. За его
-пределами действует только установленная граница: CMake packages, headers,
-libraries, bundled Python и manifests. Два режима не надо смешивать в третий
-режим «давайте на всякий случай посмотрим в соседнюю папку».
+## Библиотеки для C и C++
 
-## CMake contract
+Внешний проект указывает один корень установки в `CMAKE_PREFIX_PATH`.
+Простейший [пример на C](../../embedding/cmake.md) читает версию.
+[Программа с тремя огнями](getting-started.md) на C++ пользуется тем
+же пакетом, хотя берёт из него совсем другие типы.
 
-Передайте корень SDK через `CMAKE_PREFIX_PATH` и находите установленные
-packages:
+| Пакет CMake | Цель | Для чего нужна |
+| --- | --- | --- |
+| `termin` | `termin::termin` | Базовая библиотека и подсказки для поиска Python установлены конфигурацией пакета |
+| `termin_base` | `tcbase::termin_base` | Геометрия, значения, строки, настройки и журнал |
+| `termin_dispatch` | `termin_dispatch::termin_dispatch` | Очередь для отложенных вызовов |
+| `termin_inspect` | `termin_inspect::termin_inspect` | Общий реестр и доступ к полям |
+| `termin_inspect` | `termin_inspect::termin_inspect_python` | Связь реестра с Python |
+| `termin_python_host` | `termin_python_host::termin_python_host` | Управление интерпретатором внутри приложения |
+| `nanobind` | `nanobind::nanobind-ft` | Общая библиотека для расширений |
+
+У `termin::termin` в `INTERFACE_LINK_LIBRARIES` только
+`tcbase::termin_base`. Если программе нужны диспетчер и инспекция,
+эти две зависимости объявляют отдельно. В сборке с Python у инспекции
+есть зависимость от nanobind. Ниже фрагмент для такой конфигурации.
 
 ```cmake
-find_package(termin_base CONFIG REQUIRED)
+find_package(termin CONFIG REQUIRED)
+find_package(Python 3.14 EXACT REQUIRED
+             COMPONENTS Interpreter Development.Module Development.Embed)
 find_package(termin_dispatch CONFIG REQUIRED)
 find_package(termin_inspect CONFIG REQUIRED)
-find_package(termin_python_host CONFIG REQUIRED)
+
+add_executable(port main.cpp)
+target_compile_features(port PRIVATE cxx_std_20)
+target_link_libraries(port PRIVATE
+    tcbase::termin_base
+    termin_dispatch::termin_dispatch
+    termin_inspect::termin_inspect)
 ```
 
-Основные targets:
+В качестве `main.cpp` подходит
+[небольшая программа из проверки установки](https://github.com/mirmik/termin/blob/master/tests/installed-core-consumers/native_consumer.cpp).
+Она запрашивает версию, ставит в очередь один вызов и проверяет
+число типов в реестре до их регистрации.
 
-| Package | Target |
-|---|---|
-| `termin_base` | `tcbase::termin_base` |
-| `termin_dispatch` | `termin_dispatch::termin_dispatch` |
-| `termin_inspect` | `termin_inspect::termin_inspect` |
-| `termin_python_host` | `termin_python_host::termin_python_host` |
+## Где искать модуль Python
 
-Конкретные packages лучше aggregate target: dependency graph должен говорить,
-чем программа действительно пользуется, а не сообщать следствию «каким-то
-Core».
+В `sdk-core/bin` лежит `termin_python` (на Windows `termin_python.exe`).
+В поставке Linux у него стандартная библиотека в `lib/python3.14t/`
+и установленные пакеты в её `site-packages/`. Проверить собственную
+установку можно через `sdk-core/bin/termin_python --termin-info`.
 
-## Python contract
+```python
+import termin.base
+import termin.dispatch
+import termin.geombase
+import termin.inspect
+import termin.mcp
 
-Код запускается через `sdk-core/bin/termin_python`. Launcher знает layout SDK
-и изолирует процесс от случайного `PYTHONPATH`, user site и системных packages.
-
-```console
-/opt/termin/sdk-core/bin/termin_python -I tool.py
+print(termin.base.__file__)
+print(termin.geombase.Vec3(3, 4, 0).norm())
 ```
 
-Профиль содержит, среди прочего, следующие публичные imports:
+В первом ответе будет путь внутри выбранного SDK. Во втором — `5.0`.
+Имя `tcbase` сохранилось в заголовках и у цели CMake. В изолированной
+установке `import tcbase` завершается с `ModuleNotFoundError`.
 
-- `tcbase`;
-- `termin.dispatch`;
-- `termin.inspect`;
-- `termin.mcp`.
+В проверенном комплекте Linux для семи пакетов района оказалось шесть
+местных колёс. Три содержат нативные расширения. У `termin_base`
+их сразу два, для базовых операций и для геометрии. Ещё по одному
+у `termin_dispatch` и `termin_inspect`. Остальные три колеса —
+`termin_mcp`, `termin_build_tools` и `termin_nanobind`. Встраивание
+через [`termin-python-host`](../../embedding/python-host.md) доступно
+как нативная библиотека.
 
-Нельзя взять native extension из одного SDK, интерпретатор из второго и
-`libnanobind-ft` из третьего. Такая конструкция способна прожить достаточно
-долго, чтобы испортить вечер, поэтому manifests и import gates не дают ей
-сойти за продукт.
+При подключении своего [расширения](../../embedding/extension.md)
+важны не только цифры 3.14 в номере Python. Нужен совместимый
+свободнопоточный ABI и та же библиотека nanobind. Путь до каждой
+части удобно проверять от [выбранного SDK](../../building/installation.md).
 
-## Identity вместо надежды
+## Как установить происхождение
 
-Установленный SDK записывает:
+| Откуда сведения | Что проверить |
+| --- | --- |
+| `sdk-product.json` | Профиль `core`, вид поставки `standalone`, списки обязательных импортов |
+| `termin-artifacts.json` | Номер нативной сборки и контрольные суммы установленных файлов из описи |
+| `python-runtime-manifest.json` | Совпадение номера с нативной частью, ABI, дистрибутивы и контрольные суммы описания продукта и перечня зависимостей |
+| `wheels/termin-local-wheel-artifacts.json` | От какой установки получены [колёса](../../sdk-python-wheelhouse.md) и сохранились ли они без изменений |
 
-- выбранный профиль и Python ABI;
-- content-derived `native_build_id`;
-- перечень и hashes native artifacts;
-- runtime и wheel provenance;
-- связь Python runtime с `sdk-product.json`.
-
-Это не рекламная листовка. Consumer может проверить, что libraries, Python и
-wheels принадлежат одной сборке, прежде чем несовпадение выразит мнение через
-segmentation fault.
-
-## Relocation как исполняемое доказательство
-
-CI-проверка Core делает больше, чем `import tcbase` в родном checkout:
-
-1. копирует SDK во временное место;
-2. очищает пути, через которые могли просочиться исходники;
-3. намеренно прячет `termin_dispatch` CMake package и требует, чтобы
-   конфигурация упала;
-4. возвращает package и собирает C++ executable, embedded-Python host и
-   nanobind extension;
-5. запускает их против перемещённого SDK;
-6. проверяет изолированные Python imports.
-
-Отрицательная стадия здесь важнее торжественного `OK`: если consumer способен
-найти удалённый package где-то в системе или checkout, переносимость уже
-сфальсифицирована.
-
-Исполняемый fixture находится в
-[`tests/installed-core-consumers`](https://github.com/mirmik/termin/tree/master/tests/installed-core-consumers).
-Это repository gate, а не второй публичный build interface.
-
-## Что должен делать внешний consumer
-
-- принимать явный путь к установленному SDK;
-- использовать CMake packages и публичные headers;
-- запускать bundled Python для native distributions;
-- не добавлять sibling-checkout fallback;
-- не копировать исходники Core в своё дерево;
-- проверять хотя бы один installed consumer в CI.
-
-Строгость окупается быстро: граф зависимостей остаётся правдой на другой
-машине, в другой ветке и после того, как исходный checkout исчез из поля
-зрения.
+В [разборе подмены файлов](../../building/artifacts.md) видно,
+почему проверки одного из этих перечней недостаточно. В [опыте
+с переездом](../../embedding/move.md) проверяется другое свойство —
+способность загрузчика действительно найти тот файл, который мы
+только что сверили с описью.

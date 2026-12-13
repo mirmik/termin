@@ -1,0 +1,130 @@
+/* This replaces the per-site search drawer, including its mobile toggle. */
+.md-header .md-header__button[for="__search"] { display: none; }
+#reader-open:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: .45rem;
+  padding: .23rem .42rem;
+  margin: 0 .24rem;
+  font: inherit;
+  font-size: .71rem;
+  color: inherit;
+  background: var(--md-code-bg-color);
+  border-radius: .22rem;
+  cursor: pointer;
+}
+#reader-open kbd {
+  padding: 0 .32rem;
+  margin-left: .6rem;
+  border-radius: .15rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+}
+#reader-open:hover, #reader-open:focus-visible, #reader :focus-visible {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 1px;
+}
+@media (max-width: 59.99em) {
+  #reader-open :is(kbd, span:not(.md-icon)) { display: none; }
+  #reader-open:not([hidden]) { background: transparent; padding: .36rem; }
+}
+
+html:has(#reader[open]) { overflow: hidden; }
+#reader {
+  position: fixed;
+  inset: 0;
+  margin: min(7vh, 3.8rem) auto auto;
+  width: min(42rem, 96vw);
+  max-width: none;
+  padding: 0;
+  max-height: 85vh;
+  max-height: 85dvh;
+  border-radius: .42rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+  box-shadow: 0 .7rem 2rem #100d0936;
+  font: .76rem/1.53 var(--termin-body-font);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+#reader::backdrop { background: rgba(15, 17, 21, .56); }
+#reader[open] { display: flex; flex-direction: column; }
+#reader button, #reader select { color: inherit; font: inherit; cursor: pointer; }
+#reader button { border-radius: .24rem; }
+.reader-tools, .reader-options {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .32rem;
+  padding: .52rem .9rem;
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+}
+.reader-tools { color: var(--md-typeset-a-color); }
+.reader-tools button { padding: .25rem; }
+#reader input {
+  flex: 1;
+  min-width: 0;
+  color: var(--md-default-fg-color);
+  background: transparent;
+  padding: .25rem;
+  font: inherit;
+  font-size: max(.88rem, 16px);
+  outline-offset: 0;
+}
+#reader input::placeholder { color: var(--md-default-fg-color--light); }
+.reader-options {
+  font-size: .68rem;
+  padding-block: .35rem;
+  background: var(--md-code-bg-color);
+}
+#reader select {
+  appearance: auto;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .2rem;
+  padding: .18rem .3rem;
+  background: var(--md-default-bg-color);
+}
+.reader-scroll { overflow-y: auto; overscroll-behavior: contain; }
+.reader-tips:not(:empty) { padding: .5rem .95rem .9rem; }
+.reader-tips p { margin: .4rem 0; }
+.reader-tips p:not(:first-child) { font-size: .7rem; color: var(--md-default-fg-color--light); }
+.reader-tips button, .reader-more {
+  margin: .25rem .25rem .25rem 0;
+  padding: .24rem .52rem;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  background: var(--md-code-bg-color);
+}
+#reader .reader-tips button { color: var(--md-typeset-a-color); }
+#reader .reader-more { width: calc(100% - 1.8rem); margin: .6rem .9rem; }
+#reader :is(button, a):hover { background-color: var(--md-code-bg-color); }
+#reader button:hover { border-color: var(--md-typeset-a-color); }
+#reader ol { list-style: none; margin: 0; padding: 0; }
+#reader li + li { border-top: 1px solid var(--md-default-fg-color--lightest); }
+#reader a {
+  display: block;
+  padding: .64rem .9rem .8rem;
+  color: inherit;
+  outline-offset: -3px;
+}
+#reader a:focus-visible { background: var(--md-code-bg-color); }
+#reader small { display: block; color: var(--md-default-fg-color--light); font-size: .66rem; }
+#reader strong { display: block; margin: .08rem 0; font-size: .88rem; color: var(--md-typeset-a-color); }
+#reader strong span { font-weight: 500; }
+#reader p { margin-block: .22rem 0; }
+#reader mark { color: inherit; background: color-mix(in srgb, currentColor 14%, transparent); }
+@media (max-width: 32em) {
+  #reader {
+    margin-top: .3rem;
+    max-height: 95vh;
+    max-height: 95dvh;
+  }
+  .reader-tools, .reader-options, #reader a { padding-inline: .5rem; }
+  #reader input { font-size: 16px; }
+  .reader-tools > span { display: none; }
+  #reader small, .reader-options { font-size: .7rem; }
+  #reader select, #reader .reader-tips button, #reader .reader-more { min-height: 2rem; }
+}
+@media print {
+  #reader-open:not([hidden]), #reader[open] { display: none; }
+}

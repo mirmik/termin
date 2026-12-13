@@ -44,7 +44,6 @@ __all__ = [
     "ScaleTween",
     # Manager
     "TweenManager",
-    "TweenManagerComponent",
 ]
 
 

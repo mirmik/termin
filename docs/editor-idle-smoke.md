@@ -1,176 +1,193 @@
-# Editor idle and wake verification
+# Пока редактор ждёт
 
-## Verified Linux run (2026-11-10)
+Мы четырежды открыли одну сцену и каждый раз на 15 секунд оставляли
+редактор в покое. За эту минуту Linux насчитал редактору 10 мс
+процессорного времени. В последнем опыте мы сняли ограничение частоты
+кадров и отключили вертикальную синхронизацию. Счётчик за все пятнадцать
+секунд не сдвинулся ни на один тик.
 
-SDK native build `b2164e838d8e35597bf0`, private Xvfb, Vulkan lavapipe,
-`tests/fixtures/windows-d3d11-scene`; 3-second warmup after the owner-thread
-startup handshake, then 15-second measurements. Command:
+В таком измерении есть ловушка. Столь же экономно ведёт себя программа,
+которая уснула и больше ничего не слышит. Чтобы отличить её от рабочего
+редактора, надо изменить что-нибудь снаружи, убрать руки с клавиатуры
+и дождаться ответа. Даже безобидный вопрос «ну как там?» способен
+разбудить главный поток и скрыть ошибку.
 
-```sh
+## У кого есть работа
+
+В [плане главного цикла](engine/loop.md) есть четыре независимые
+причины продолжить работу. [Редактор](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/event_loop.py)
+заполняет его после обслуживания событий.
+
+| Что изменилось | Что попало в план |
+| --- | --- |
+| В очереди MCP осталась команда или в журнале есть непрочитанные записи | `immediate_work`. Ещё раз разобрать очередь |
+| Окно нуждается в обновлении и может принять изображение | `frame_requested`. Подготовить кадр |
+| Камера движется к другому ракурсу | `continuous_update`. Продолжать обновления, пока они нужны камере |
+| В каталоге проекта меняются файлы | `next_deadline`. Вернуться к наблюдателю, когда пройдёт интервал объединения изменений |
+
+Движок добавляет работу самих сцен. В отсутствие задач и ближайшего
+срока [менеджер окон](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/ui_host.py)
+может ждать события без тайм-аута. Предел 60 кадров в секунду
+ограничивает частоту готовых кадров. При одном лишь включении этого
+предела у редактора нет причины просыпаться каждые 16,7 мс.
+
+Сигнал на пробуждение могут подать исполнитель команд, наблюдатель
+проекта, перехватчик журнала и SpaceMouse. Если открыта
+[удалённая диагностика](diagnostics/remote.md), появляется ещё один
+срок опроса с интервалом 0,1 с. Локальный профилировщик получает
+обновление после работы над сценой. Перерисовка его собственной панели
+не порождает следующую порцию данных для неё.
+
+## Откуда берутся проценты
+
+[Измеритель](https://github.com/mirmik/termin/blob/master/scripts/smoke-editor-idle) запускает установленный
+редактор на отдельной копии [небольшого проекта](https://github.com/mirmik/termin/tree/master/tests/fixtures/windows-d3d11-scene).
+В его [стартовой сцене](https://github.com/mirmik/termin/blob/master/tests/fixtures/windows-d3d11-scene/Main.scene)
+стоит куб `D3D11 Smoke Cube`.
+У каждого запуска свои настройки, порт и файл сеанса MCP. Появление
+файла означает, что к редактору уже можно обратиться. Инициализация
+графики ещё может продолжаться. Отсчёт прогрева начинается с ответа
+на первую команду, исполненную **на главном потоке**.
+
+Затем внешний процесс читает из `/proc/<pid>/stat` сумму времени
+приложения и ядра для всех потоков редактора. За те же секунды
+измеряется ход монотонных часов. Деление первого приращения на второе
+даёт долю одного ядра. При параллельной работе нескольких потоков
+значение может превысить 100 %. Нагрузка оконного сервера в это число
+не входит.
+
+```bash
 task smoke:editor-idle -- --xvfb --software-vulkan --matrix --functional --warmup 3 --duration 15
 ```
 
-| FPS limit | VSync | Idle CPU (% of one core) | With both diagnostic windows open |
-| --- | --- | ---: | ---: |
-| 60 | On | 0.000 | 0.000 |
-| 60 | Off | 0.000 | 0.000 |
-| Unlimited | On | 0.067 | 0.000 |
-| Unlimited | Off | 0.067 | 0.000 |
+В одном таком запуске на Linux x64 с Mesa lavapipe, X11 и полным SDK
+`975b6bda88442c8960c5` получились следующие числа. На каждую из двух
+колонок CPU отводилось по 15 секунд в каждом процессе. Во второй были
+открыты ещё и окна профилировщика и отладчика графа.
 
-All four cases passed file-watcher wake (about 302 ms, including debounce),
-worker-log capture drain (about 10 ms at the probe's sampling resolution),
-camera transition, PLAY/STOP and SIGINT shutdown with exit code zero.
-MCP dispatch-to-owner was 405–504 ms **including CLI startup and transport**.
-Zero CPU here means no additional process CPU ticks during the measurement,
-not a claim of zero cost for processing events. Main-thread samples showed
-blocking waits. The previous Unlimited reproduction consumed about one core.
+| Предел | VSync | CPU, % | С двумя окнами, % | До выполнения команды MCP, мс |
+| --- | --- | ---: | ---: | ---: |
+| 60 | Вкл. | 0,000 | 0,000 | 328 |
+| 60 | Выкл. | 0,000 | 0,000 | 327 |
+| Снят | Вкл. | 0,067 | 0,000 | 326 |
+| Снят | Выкл. | 0,000 | 0,000 | 344 |
 
-The run's detailed report is `/tmp/termin-editor-idle-yrnlydpp/report.json`
-(temporary evidence; the table and reproduction command above are durable).
-`task build` succeeded with `TERMIN_PYTHON_RUNTIME_OFFLINE=1`; the expanded
-`task test -- --window-tests` passed under Xvfb/lavapipe (292 C/C++ tests and
-the working Python suites). Native tests cover hidden/restored and zero-size
-windows; socket-backed tests cover SpaceMouse readiness and disconnect.
-Physical GPU, a real SpaceMouse, and Windows verification remain outstanding.
-The actual window-manager minimize/restore check was subsequently performed as
-described below.
+На этой машине `SC_CLK_TCK` равен 100. Один тик за три секунды дал
+0,33 % в отдельном отсчёте. Он же за все 15 секунд дал единственные
+0,067 % в таблице. Ноль означает неизменную сумму тиков между двумя
+чтениями. В `main_thread_wait_channel` при этом наблюдалось
+`poll_schedule_timeout.constprop.0`. Это место ожидания **в момент
+опроса**. По нему одному нельзя судить о занятиях между отсчётами.
 
-## Verified window-manager run (2026-11-10)
+Последний столбец включает запуск клиента командной строки и транспорт.
+В `mcp_dispatch_to_owner_s` интервал заканчивается на отметке времени,
+поставленной [исполнителем](core/mcp.md) внутри редактора. В
+`mcp_round_trip_s` входит и возвращение ответа.
 
-Private Xvfb with xfwm4 (compositing disabled), private D-Bus session, Vulkan
-lavapipe, the same SDK native build `b2164e838d8e35597bf0`, and checkout
-`99c727639`. Command:
+## Как дождаться ответа, не подсказывая
 
-```sh
+С ключом `--functional` программа ставит в редактор свой обработчик
+расширения `.idleprobe`. Через секунду другой процесс пишет файл
+`external.idleprobe`. Получив событие, обработчик записывает время
+в соседний с проектом каталог. Туда измеритель может заглядывать
+сколько угодно. В проекте от этих чтений ничего не меняется.
+
+Во всех четырёх случаях между началом записи и реакцией прошло около 302 мс.
+В измерение входит ожидание, пока стихнет поток изменений файла.
+Проверен сам путь извещения. Успешная замена, скажем, текстуры
+в открытой сцене зависит ещё и от обработчика её формата.
+
+Второй сигнал приходит из рабочего потока внутри процесса. Он пишет
+сообщение через нативную библиотеку и раз в 10 мс смотрит, опустела ли
+очередь [перехвата журнала](core/log.md). Здесь хватило первой проверки
+после паузы. Уточнить по этим данным, сколько из десяти миллисекунд
+заняла работа, уже нельзя.
+
+Тот же режим проверяет завершение перехода камеры, вход в
+[Play и возврат в редактор](https://mirmik.github.io/termin/termin-app/play/) и повторное ожидание
+с открытыми окнами диагностики. В конце каждого запуска измеритель
+посылает `SIGINT`. У всех четырёх процессов между сигналом и выходом
+с кодом ноль прошло около 0,61 с.
+
+## Кадр для свёрнутого окна {#restored}
+
+```bash
 task smoke:editor-idle -- --xvfb --software-vulkan --window-manager --matrix --warmup 2 --duration 15
 ```
 
-All four FPS/VSync cases passed for **both main and secondary windows**: WM
-state changed to Iconic; a new repaint remained requested but was not runnable;
-15 seconds of minimized idle did not render; an external X11 restore caused a
-successful natural render before any subsequent MCP request. The retained
-repaint was then consumed, and orderly SIGINT shutdown returned zero.
+Здесь в отдельном Xvfb работает ещё и `xfwm4`. Он запущен через
+`dbus-run-session` с отключённой композицией. Состояние окна проверяет
+`xprop`. Ключ `--window-manager` требует `--xvfb`.
 
-| FPS limit | VSync | Main minimized CPU (%) | Secondary minimized CPU (%) |
-| --- | --- | ---: | ---: |
-| 60 | On | 0.067 | 0.000 |
-| 60 | Off | 0.000 | 0.000 |
-| Unlimited | On | 0.000 | 0.000 |
-| Unlimited | Off | 0.000 | 0.000 |
+После перехода окна в состояние `Iconic` проверка запрашивает
+перерисовку. В этот момент `render_requested` истинен, а `render_ready`
+ложен. Забыть запрос нельзя. Если же включить его в план немедленного
+рисования, цикл будет пытаться рисовать в [свёрнутое окно](render/windows.md)
+снова и снова.
 
-External restore to completed render took 10–19 ms in this run. Main-thread
-samples were blocked in `poll_schedule_timeout.constprop.0`. Detailed evidence
-is `/tmp/termin-editor-idle-60qouauj/report.json`, with before/restored PNGs,
-WM properties and successful-render receipts in each case's `IdleSmokeMain`
-and `IdleSmokeSecondary` directories. These temporary files supplement the
-durable reproduction command and table. This closes the virtual-display **real
-window-manager** check, not the outstanding physical-GPU check.
+Поэтому проверка ждёт все 15 секунд с таким запросом, затем извне
+возвращает окно в состояние `Normal`. Обёртка вокруг `render()`
+оставляет файл `restored-render.json` после первого успешного рисования.
+Всё это время измеритель молчит. Лишь прочитав файл, он обращается
+к редактору и узнаёт, снят ли запрос.
 
-## Reproduction procedure
+В восьми таких опытах по 15 секунд свёрнутое окно ни разу не
+рисовало. В шести измерениях счётчик CPU остался на месте, в двух
+сдвинулся на один тик. От внешней команды восстановления до завершения
+`render()` для главного окна прошло 15–16 мс, для окна профилировщика
+20–25 мс. Это время до ответа приложения. Задержка до физического
+показа на мониторе в него не входит.
 
-Build the installed SDK with `task build` before running these checks. The harness
-uses installed bindings, copies the small scene fixture into a unique temporary
-directory, isolates editor settings/cache, and uses a private MCP session. It
-does not attach to or terminate an existing editor. Logs and JSON measurements
-remain in the printed artifact directory; the bearer-token session file is
-removed after the owned editor process tree is stopped.
+## Настройки и файлы
 
-```sh
-# One Unlimited/VSync-on case, private virtual display, software Vulkan.
-task smoke:editor-idle -- --xvfb --software-vulkan
+Проверке нужен полный SDK от `task build`. Без `--xvfb` откроется
+окно на текущем дисплее. `--software-vulkan` выбирает драйвер lavapipe
+для Vulkan. Реальный графический интерфейс и устройство видны в
+`editor.log`. Параметры одного опыта можно передать после
+`task smoke:editor-idle --`.
 
-# All four 60/Unlimited × VSync-on/off cases.
-task smoke:editor-idle -- --xvfb --software-vulkan --matrix
+| Ключи | Значение при пропуске и назначение |
+| --- | --- |
+| `--sdk`, `--project` | `sdk` и каталог проекта из примера. В копируемом каталоге должен быть ровно один файл `.terminproj` |
+| `--fps`, `--vsync` | `0` (без предела) и `on`. Допустимо `off`. Ключ `--matrix` заменяет оба значения четырьмя сочетаниями из таблицы |
+| `--warmup`, `--duration`, `--interval` | Прогрев 15 с, наблюдение 15 с, одно чтение каждые 3 с |
+| `--max-cpu` | 5 % одного ядра. Порог применён к среднему за каждое полное измерение |
+| `--startup-timeout`, `--wake-timeout`, `--shutdown-timeout` | Ожидание запуска, ответа и завершения. По умолчанию 60, 5 и 10 секунд |
+| `--output` | Для отчёта создаётся новый каталог. Если путь не указан, программа напечатает имя временного каталога |
+| `--probe-script` | Дополнительный файл Python для исполнения в редакторе перед ещё одним прогревом и измерением |
 
-# Include producer wakes, camera, PLAY/STOP and open diagnostic windows.
-task smoke:editor-idle -- --xvfb --software-vulkan --functional
+В `report.json` записаны версия рабочей копии, идентификатор сборки
+SDK и массив `cases`. У каждого случая есть свой `result.json`,
+копия проекта и журнал. Внутри `IdleSmokeMain` и `IdleSmokeSecondary`
+остаются свойства окон, снимки до и после, отметки о рисовании.
+Файл сеанса с ключом доступа удаляется при выходе. Сам проект остаётся
+в отчёте. Это стоит учитывать, если передавать свой `--project`.
 
-# Exercise actual WM minimize/restore of dirty main and secondary windows.
-task smoke:editor-idle -- --xvfb --software-vulkan --window-manager --matrix
+В дополнительном скрипте доступны имена обычного сеанса редактора.
+Например, такой файл проверит исходный режим и оставит открытым окно
+профилировщика. Вывод окажется в `probe.log`, измерение в `post_probe_idle`.
 
-# Repeat on the real desktop/GPU with the normal display environment.
-task smoke:editor-idle -- --matrix
+```python
+from pathlib import Path
+
+assert not game_mode_controller.model.is_game_mode
+print(Path(project_path).name)
+frame_profiler.show()
 ```
 
-Each case waits for an owner-thread MCP response, warms up for 15 seconds, then
-samples 15 seconds without MCP calls or user input. CPU is the difference in
-Linux process user+system CPU time divided by wall time: 100% means one core,
-not the whole machine. The default maximum is 5%; `--max-cpu` changes that
-environment-specific threshold. Per-interval main-thread `wchan` samples help
-diagnose whether the thread waits, but do not replace deterministic scheduler
-tests or prove that every background thread is idle. Startup is reported
-separately. The report includes the checkout revision and SDK native build ID;
-these are separate identities, not a claim that the SDK matches the checkout.
+## Что остаётся проверить на машине пользователя
 
-After idle, an MCP script reports its owner-thread timestamp. The measured
-dispatch-to-owner and round-trip durations include client startup and transport;
-they are not isolated executor queue latency. SIGINT then tests shutdown from
-idle, with a timeout. Forced cleanup after failure does not count as passing
-shutdown.
+Виртуальный дисплей позволяет проверить протокол между окном и циклом.
+Плавность обзора при удержании клавиши, подключение реального SpaceMouse,
+композиция рабочего стола и момент [показа кадра](diagnostics/order.md)
+требуют отдельных наблюдений. После долгой паузы полезно проверить
+[первый шаг симуляции](engine/loop.md) и историю профилировщика.
 
-`--functional` installs a temporary `.idleprobe` processor in the copied project
-and changes a file from the harness process. The processor writes an owner-thread
-receipt outside the project; the harness waits for that file without issuing MCP
-requests. A separate delayed Python worker emits through the native logging
-binding and records when capture has been drained, also before any subsequent
-MCP request. Thus an unrelated MCP wake cannot mask missing file/log wakes. This
-exercises the native logging path from a Python worker, not a dedicated C++ test
-thread, and checks drain rather than the console's visual contents.
-
-It also advances a camera transition, enters and leaves PLAY, and repeats idle
-CPU sampling with local Frame Profiler and Framegraph Debugger windows open.
-These assertions do not replace checking animation smoothness, simulation
-correctness, or physical window minimize/restore behavior. Functional checks run
-for each matrix case when both flags are supplied.
-
-`--window-manager` requires `--xvfb`, `xfwm4`, `dbus-run-session`, `xprop`, and
-`libX11`. It starts xfwm4 without compositing on the newly allocated private
-display and a private D-Bus session with isolated configuration. It never replaces
-or controls the user's desktop window manager. The harness identifies only X11
-clients whose `_NET_WM_PID` matches the editor process it launched.
-
-For both the main window and a Frame Profiler secondary window, it requests
-minimization externally through X11, verifies the WM's `Iconic` state, marks the
-window dirty, and asserts `render_requested=True` but `render_ready=False`.
-It then samples idle CPU while the window remains minimized. A temporary wrapper
-around that content's `render()` writes an external receipt only after successful
-rendering; there must be no receipt while minimized. Restoration is another X11
-request. The harness waits for the successful-render receipt **without MCP**,
-then checks that the retained repaint was consumed. This proves that restore
-itself wakes and renders the window; a later screenshot cannot mask missing
-repaint or wake behavior. The wrapper is restored before screenshot capture.
-`before.png`, `restored.png`, WM properties and render receipts remain in each
-window's evidence directory under the case. These are real WM lifecycle checks
-on a virtual display with software rendering, not a physical-GPU verification.
-
-`--probe-script /absolute/path/probe.py` runs additional Python against the
-isolated editor after the first idle measurement, then repeats warmup and idle.
-Assertions in that script fail the case. The script has the ordinary editor MCP
-namespace and can exercise camera transitions, PLAY/STOP, diagnostic windows,
-or resource updates. Only use the temporary project passed as `project_path`.
-
-The CPU harness alone does **not** close the full #3761 acceptance. Record these
-additional checks using deterministic tests or a physical desktop smoke:
-
-- A file changed externally reloads after debounce without mouse/keyboard input.
-- Native worker-thread logs appear without unrelated input; a burst exceeding
-  one drain batch is fully consumed.
-- Camera transitions complete, held navigation remains smooth, and stopping
-  movement returns to idle. Test SpaceMouse on a connected device.
-- PLAY remains continuous; STOP returns to idle. After a long inactive interval,
-  resuming does not cause fixed-update catch-up or a false profiler hitch.
-- Secondary windows receive input/repaint. Minimize a dirty window, confirm no
-  CPU spin, then restore it and verify the requested image is presented.
-- Open profiler/debug windows receive new data but do not generate an endless
-  stream of their own empty frames.
-
-For Windows, build and run `task test` with the supported backend configuration
-(WPF/D3D11 builds use `--no-sdl --no-vulkan --no-opengl`). Open a copy of the same
-fixture using `sdk/bin/termin_editor.exe`; use an isolated settings location and
-`TERMIN_EDITOR_MCP_SESSION_FILE` in a fresh temporary directory. Repeat the four
-settings combinations, waiting 15 seconds after load and measuring 15–30 seconds
-of idle. PowerShell's `(Get-Process -Id $EditorPid).CPU` provides cumulative CPU
-seconds: compute `100 * delta_CPU / delta_wall_seconds`. Record PID, SDK build,
-backend, window state, CPU, wake checks above, and orderly close. The Linux
-`/proc` harness is not a Windows automation implementation; leave that platform
-check explicitly outstanding until performed.
+Под Windows автоматический замер через `/proc` недоступен. Для сравнения
+можно открыть установленным `termin_editor.exe` копию того же проекта
+с отдельными настройками, повторить четыре сочетания из таблицы и
+после 15 секунд прогрева снять два значения
+`(Get-Process -Id $EditorPid).CPU` с интервалом в 15–30 секунд.
+Они уже в секундах. Процент одного ядра равен
+`100 × ΔCPU / Δt`. В отчёте важны также сборка SDK, графический
+интерфейс, состояние окон, отклик на события и штатное закрытие.

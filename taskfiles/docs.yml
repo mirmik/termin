@@ -5,15 +5,27 @@ tasks:
     desc: Prepare the pinned documentation environment
     platforms: [linux]
     cmds:
-      - ./scripts/build/setup-docs-env.sh {{.CLI_ARGS}}
+      - ./scripts/build/docs.sh setup {{.CLI_ARGS}}
+
+  docs:graph:
+    desc: Rebuild the dependency map and its standalone HTML from the repository catalog
+    platforms: [linux]
+    cmds:
+      - python3 -I scripts/gen-dependency-graph.py {{.CLI_ARGS}}
 
   docs:build:
     desc: Build the documentation site
     platforms: [linux]
     cmds:
-      - ./scripts/build/docs.sh {{.CLI_ARGS}}
+      - ./scripts/build/docs.sh build {{.CLI_ARGS}}
+
+  docs:offline:
+    desc: Build a portable handbook with local source references and a verified ZIP
+    platforms: [linux]
+    cmds:
+      - ./scripts/build/docs.sh offline {{.CLI_ARGS}}
 
   docs:serve:
     desc: Serve the root documentation site with live reload
     cmds:
-      - '{{if eq OS "windows"}}python -m mkdocs serve{{else}}python3 -m mkdocs serve{{end}}'
+      - '{{if eq OS "windows"}}python -m mkdocs serve{{else}}./scripts/build/docs.sh serve{{end}} {{.CLI_ARGS}}'

@@ -5,6 +5,7 @@ from shaderc_test_helpers import (
     _expected_scoped_binding,
     _expected_scoped_bindings,
     _run_shaderc,
+    _spirv_fixture,
     _spirv_decoration_value,
     _spirv_opcodes,
 )
@@ -117,6 +118,44 @@ def test_termin_shaderc_writes_slang_resource_layout_sidecar(tmp_path: Path) -> 
     ]
 
 
+def test_termin_shaderc_rejects_truncated_spirv_before_writing_a_layout(tmp_path: Path) -> None:
+    shader = tmp_path / "test.slang"
+    shader.write_text(
+        '[shader("fragment")] float4 main() : SV_Target0 { return float4(1); }\n',
+        encoding="utf-8",
+    )
+    compiler = tmp_path / "short_output.py"
+    compiler.write_text(
+        "#!/usr/bin/env python3\n"
+        "import pathlib, sys\n"
+        "pathlib.Path(sys.argv[sys.argv.index('-o') + 1]).write_bytes("
+        "pathlib.Path(__file__).with_suffix('.bin').read_bytes())\n"
+        "pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1]).write_text("
+        "'{\"parameters\": []}', encoding='utf-8')\n",
+        encoding="utf-8",
+    )
+    compiler.chmod(0o755)
+    header = bytes.fromhex("03022307 00050100 00000000 20000000 00000000")
+    for marker, data in (
+        ("header", b""),
+        ("header", header[:4]),
+        ("header", header[:16]),
+        ("magic", bytes(20)),
+        ("word", header + b"\x00"),
+        ("instruction", header + bytes.fromhex("03000300 0b000000")),
+    ):
+        compiler.with_suffix(".bin").write_bytes(data)
+        output = tmp_path / f"{marker}-{len(data)}.spv"
+        result = _run_shaderc([
+            "compile", "--language", "slang", "--target", "vulkan", "--stage", "fragment",
+            "--input", str(shader), "--output", str(output), "--slangc", str(compiler),
+        ])
+        assert result.returncode == 1, (len(data), result.stderr)
+        assert "SPIR-V" in result.stderr and marker in result.stderr, result.stderr
+        assert not output.with_suffix(".spv.layout.json").exists()
+        assert not output.with_suffix(".spv.reflection.json").exists()
+
+
 def test_termin_shaderc_rejects_glsl_bone_block_without_explicit_scope(tmp_path: Path) -> None:
     shader = tmp_path / "skinned.vert.glsl"
     shader.write_text(
@@ -173,7 +212,7 @@ def test_termin_shaderc_rejects_shader_abi_scope_mismatch(tmp_path: Path) -> Non
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('draw_data')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -266,7 +305,7 @@ def test_termin_shaderc_rejects_shader_abi_resources_without_explicit_scope(tmp_
             "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
             "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
             "out.parent.mkdir(parents=True, exist_ok=True)\n"
-            "out.write_bytes(b'FAKE-spirv')\n"
+            f"out.write_bytes({_spirv_fixture(resource_name)!r})\n"
             "reflection.write_text(json.dumps({\n"
             "    'parameters': [\n"
             + parameter
@@ -516,7 +555,7 @@ def test_termin_shaderc_marks_missing_scope_as_unscoped(tmp_path: Path) -> None:
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('custom_params', 'albedo_texture')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -583,7 +622,7 @@ def test_termin_shaderc_default_scope_material_resolves_unscoped_resources(tmp_p
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('custom_params', 'albedo_texture')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -655,7 +694,7 @@ def test_termin_shaderc_rejects_invalid_slang_scope_user_attribute(tmp_path: Pat
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('material')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [{\n"
         "        'name': 'material',\n"
@@ -722,7 +761,7 @@ def test_termin_shaderc_normalizes_slang_engine_constant_buffer_reflection_place
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('per_frame', 'draw_data')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -816,7 +855,7 @@ def test_termin_shaderc_writes_slang_texture_resources_from_reflection(tmp_path:
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('albedo_texture')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -885,7 +924,7 @@ def test_termin_shaderc_default_scope_transient_resolves_framebuffer_inputs(tmp_
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('u_input_tex', 'u_depth_texture', 'u_fov', 'u_normal_texture')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {'name': 'u_input_tex', 'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
@@ -960,7 +999,7 @@ def test_termin_shaderc_does_not_infer_framebuffer_inputs_from_names(tmp_path: P
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('u_input_tex', 'u_depth_texture')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {'name': 'u_input_tex', 'binding': {'kind': 'descriptorTableSlot', 'index': 1},\n"
@@ -1020,7 +1059,7 @@ def test_termin_shaderc_separates_slang_transient_textures_from_material_ubo(tmp
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('material', 'u_input_tex')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -1093,7 +1132,7 @@ def test_termin_shaderc_keeps_standalone_normal_texture_material_scoped(tmp_path
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('u_normal_texture')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {'name': 'u_normal_texture', 'binding': {'kind': 'descriptorTableSlot', 'index': 9},\n"
@@ -1352,7 +1391,7 @@ def test_termin_shaderc_normalizes_slang_material_texture_reflection_placement(t
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('material', 'albedo_texture')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -1429,7 +1468,7 @@ def test_termin_shaderc_normalizes_slang_pass_shadow_texture_reflection_placemen
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('shadow_maps')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"

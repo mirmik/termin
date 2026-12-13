@@ -1,25 +1,25 @@
-site_name: termin-scene
+INHERIT: ../../build-system/docs-theme.yml
+site_name: Сцена и сущности Termin
 site_description: Сцена и сущности в Termin. Устройство, время жизни и интерфейсы C, C++ и Python.
 site_url: https://mirmik.github.io/termin/termin-scene/
 repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/engine/termin-scene/docs/
 theme:
-  name: material
-  language: ru
-  features:
-    - navigation.sections
-    - navigation.top
-    - navigation.footer
-    - content.code.copy
-    - search.suggest
-    - search.highlight
+  custom_dir: ../../build-system/docs-theme
+hooks:
+  - ../../scripts/build/docs_index.py
 markdown_extensions:
   - admonition
   - pymdownx.highlight
+  - pymdownx.saneheaders
   - pymdownx.superfences
+  - attr_list
   - toc:
       permalink: true
+      slugify: !!python/object/apply:pymdownx.slugs.slugify
+        kwds:
+          case: lower
 nav:
   - Сцена и сущности: index.md
   - Модель сцены:

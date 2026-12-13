@@ -70,6 +70,9 @@ NB_MODULE(_window_native, m) {
         .def("set_clipboard_text", &BackendWindow::set_clipboard_text, nb::arg("text"))
         .def("close", &BackendWindow::close)
         .def("poll_events", &BackendWindow::poll_events)
+        .def("poll_events_until_shortcut", &BackendWindow::poll_events_until_shortcut,
+             nb::arg("key"), nb::arg("modifiers"),
+             "Dispatch events until a fresh press matches the key code and modifiers. Consume that press.")
         .def("window_size", &BackendWindow::window_size)
         .def("framebuffer_size", &BackendWindow::framebuffer_size)
         .def_prop_ro("content_scale", &BackendWindow::content_scale)

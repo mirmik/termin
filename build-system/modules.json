@@ -93,6 +93,11 @@
       ]
     },
     {
+      "id": "termin-web-core",
+      "path": "platform/termin-web-core",
+      "kinds": ["cmake", "platform"]
+    },
+    {
       "id": "termin-physics-world",
       "path": "physics/termin-physics-world",
       "kinds": ["cmake"]

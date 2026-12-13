@@ -1,5 +1,6 @@
 #include <stdexcept>
 #include <type_traits>
+#include <vector>
 
 #include "termin/platform/backend_window.hpp"
 #include "termin/window/window_manager.hpp"
@@ -18,6 +19,8 @@ namespace {
 
     class FakeWindow final : public termin::BackendWindow {
     public:
+        explicit FakeWindow(std::vector<termin::WindowEvent> events) : events_(std::move(events)) {}
+
         tgfx::BackendType backend_type() const override {
             return {};
         }
@@ -49,11 +52,9 @@ namespace {
         }
         void close() override {}
         bool poll_event(termin::WindowEvent& event) override {
-            if (emitted_)
+            if (next_event_ == events_.size())
                 return false;
-            emitted_ = true;
-            event.type = termin::WindowEventType::KeyPressed;
-            event.key.key = termin::WindowKey::A;
+            event = events_[next_event_++];
             return true;
         }
         std::pair<int, int> window_size() const override {
@@ -68,7 +69,8 @@ namespace {
         void present(tgfx::TextureHandle) override {}
 
     private:
-        bool emitted_ = false;
+        std::vector<termin::WindowEvent> events_;
+        size_t next_event_ = 0;
         std::string clipboard_;
     };
 
@@ -94,13 +96,25 @@ int main() {
     if (termin::WindowHandleHash{}({1, 2}) != termin::WindowHandleHash{}({1, 2})) {
         return 1;
     }
-    FakeWindow window;
-    bool handled = false;
-    window.set_event_handler([&handled](const termin::WindowEvent& event) {
-        handled = event.type == termin::WindowEventType::KeyPressed && event.key.key == termin::WindowKey::A;
+    using termin::WindowEventType;
+    using termin::WindowKey;
+    constexpr auto modifiers = termin::WindowModifierControl | termin::WindowModifierShift;
+    FakeWindow window({
+        {.type = WindowEventType::KeyPressed, .key = {.key = WindowKey::A, .modifiers = modifiers}},
+        {.type = WindowEventType::KeyPressed, .key = {.key = WindowKey::F12}},
+        {.type = WindowEventType::KeyPressed, .key = {.key = WindowKey::F12, .modifiers = modifiers | termin::WindowModifierAlt}},
+        {.type = WindowEventType::KeyReleased, .key = {.key = WindowKey::F12, .modifiers = modifiers}},
+        {.type = WindowEventType::KeyPressed, .key = {.key = WindowKey::F12, .modifiers = modifiers, .repeat = true}},
+        {.type = WindowEventType::KeyPressed, .key = {.key = WindowKey::F12, .modifiers = modifiers}},
+        {.type = WindowEventType::KeyPressed, .key = {.key = WindowKey::F12, .modifiers = modifiers}},
     });
+    size_t handled = 0;
+    window.set_event_handler([&handled](const termin::WindowEvent&) { ++handled; });
+    if (!window.poll_events_until_shortcut(termin::window_key_code(WindowKey::F12), modifiers) || handled != 5)
+        return 1;
+
     window.poll_events();
-    if (!handled)
+    if (handled != 6 || window.poll_events_until_shortcut(termin::window_key_code(WindowKey::F12), modifiers))
         return 1;
     return 0;
 }

@@ -1,4 +1,3 @@
-from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
 import gc
 import weakref
 
@@ -8,7 +7,11 @@ from termin.editor_native.spacemouse_settings_dialog import (
     build_native_spacemouse_settings_dialog,
 )
 from termin.editor_native.metrics import EDITOR_UI_METRICS
-from termin.gui_native import Rect
+from termin.editor_native.ui_host import resolve_native_ui_font
+from termin.gui_native import (
+    Constraints, DrawListRenderer, PresentationMetrics, Rect, Size,
+    tc_ui_document_create, tc_ui_document_destroy,
+)
 
 
 def test_native_spacemouse_settings_applies_reopens_and_releases():
@@ -47,3 +50,35 @@ def test_native_spacemouse_settings_applies_reopens_and_releases():
     assert reference() is None
     assert renders
     tc_ui_document_destroy(document)
+
+
+def test_spacemouse_labels_fit_their_column(monkeypatch):
+    monkeypatch.delenv("TERMIN_UI_FONT", raising=False)
+    document = tc_ui_document_create()
+    try:
+        renderer = DrawListRenderer()
+        assert renderer.set_default_font_path(str(resolve_native_ui_font()), 15)
+        renderer.bind_text_measurer(document)
+        dialog = build_native_spacemouse_settings_dialog(
+            document,
+            SpaceMouseSettingsController(SpaceMouseController()),
+            viewport=lambda: Rect(0.0, 0.0, 800.0, 680.0),
+            request_render=lambda: None,
+        )
+        try:
+            for density in (1.0, 1.5, 2.0):
+                document.presentation_metrics = PresentationMetrics(
+                    density, 1.0, Size(800 * density, 680 * density)
+                )
+                assert dialog.show()
+                content = dialog.dialog.widget.children[0]
+                rows = [row for row in content.children if row.children]
+                assert len(rows) == 7 + len(dialog.inversions)
+                for row in rows:
+                    label = row.children[0]
+                    assert label.measure(Constraints()).width <= label.bounds.width, row.debug_name
+                dialog.dialog.close()
+        finally:
+            dialog.close()
+    finally:
+        tc_ui_document_destroy(document)

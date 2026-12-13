@@ -1,0 +1,66 @@
+.md-typeset .cutters {
+  margin: 1.15rem 0 1.3rem;
+  font-size: .73rem;
+  font-variant-numeric: tabular-nums;
+  background: #102b38;
+  color: #e6f4f4;
+  line-height: 1.35;
+  border-radius: .65rem;
+  overflow: hidden;
+}
+.cutters svg {width: 100%; display: block}
+.cutters .cut-table {
+  display: grid;
+  padding: .76rem .94rem;
+  gap: .3rem .5rem;
+  grid-template-columns: repeat(5, auto);
+  text-align: right;
+  align-items: end;
+}
+.cut-table > span {color: #bfd2d9; font-size: .92em}
+.cut-table > :nth-child(5n+1) {text-align: left}
+.cut-table .cut-north {color: #ffb677}
+.cut-table .cut-south {color: #5aede0}
+.cut-table > strong {font-weight: 600}
+.cutters .cut-buttons:not([hidden]) {
+  display:flex;
+  align-items: end;
+  flex-wrap: wrap;
+  gap: .58rem;
+  justify-content: space-between;
+  padding: .72rem .94rem .9rem;
+  border-top: 1px solid #345160;
+}
+.cut-buttons .cut-pick {display: grid; gap: .3rem; font-size: .95em}
+.cut-buttons .cut-pick label, .cut-buttons .cut-pick span {color: #d3e2e8}
+.cut-buttons .cut-line {display: flex; gap: .22rem}
+.cutters .cut-buttons :is(button,select) {
+  color: inherit;
+  background: #1c3e4d;
+  border: 1px solid #52717c;
+  border-radius: .26rem;
+  cursor: pointer;
+  height: 1.81rem;
+  padding: 0 .45rem;
+  font-size: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.cutters .cut-buttons [data-dt] {background: #e8f4e8; color: #153747; font-weight: 600; border-color: #e8f4e8}
+.cutters .cut-buttons :is(button,select):hover:enabled {background: #ffd894; border-color: #ffd894; color: #1d3440}
+.cutters .cut-buttons :focus-visible {outline: 2px solid #ffd894; outline-offset: 2px}
+.cutters .cut-buttons button:disabled {opacity: .43; cursor: default}
+@media (max-width: 46em) {
+  .md-typeset .cutters {font-size: .68rem}
+  .cutters .cut-buttons:not([hidden]), .cutters .cut-table {padding: .64rem .66rem}
+  .cutters .cut-table {gap: .26rem .14rem}
+  .cut-table > span {font-size: .89em}
+  .cut-buttons .cut-pick:first-child {
+    width: 100%; display: flex; align-items: center; justify-content: space-between;
+  }
+}
+@media (max-width: 24em) {
+  .md-typeset .cutters {font-size: .62rem}
+  .cutters .cut-buttons:not([hidden]), .cutters .cut-table {padding: .6rem .45rem}
+  .cutters .cut-buttons :is(button,select) {padding: 0 .28rem}
+}
+@media print {.cutters .cut-buttons {display:none !important}}

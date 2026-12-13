@@ -283,6 +283,17 @@ if ($TerminEnableVulkan -eq "ON") {
 }
 & (Join-Path $ScriptDir "scripts\Ensure-ThirdpartySubmodules.ps1") -RepoRoot $ScriptDir -RequiredPaths $requiredSubmodules
 
+# Match CMake's external tools first, then use the SDK build's local copy.
+if ($TerminBuildBuiltinShaderArtifacts -eq "ON" -and -not $env:TERMIN_SLANGC -and
+    -not ($env:VULKAN_SDK -and (Test-Path (Join-Path $env:VULKAN_SDK "Bin\slangc.exe") -PathType Leaf)) -and
+    -not (Get-Command slangc -CommandType Application -ErrorAction SilentlyContinue)) {
+    $LocalSlang = & $PythonForCMake (Join-Path $ScriptDir "scripts\install_slang_toolchain.py") `
+        --install-root (Join-Path $ScriptDir "build\toolchains") --require-installed --no-configure --print-path
+    if ($LASTEXITCODE -ne 0) { throw "Cannot use the SDK build's Slang compiler" }
+    $env:TERMIN_SLANGC = $LocalSlang
+    Write-Host "Slang:       $env:TERMIN_SLANGC"
+}
+
 $cmakeArgs = @("-S", $ScriptDir, "-B", $BuildDir)
 if ($PythonMode -eq "on") { $cmakeArgs += "-DTERMIN_BUILD_PYTHON=ON" }
 if ($PythonMode -eq "off") { $cmakeArgs += "-DTERMIN_BUILD_PYTHON=OFF" }

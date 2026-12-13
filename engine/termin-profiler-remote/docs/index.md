@@ -1,72 +1,88 @@
-# termin-profiler-remote
+# Передача профиля кадра
 
 [Профиль другого процесса](../../../docs/diagnostics/remote.md) ·
 [Мост ADB](../../../docs/diagnostics/quest.md) ·
 [Экспорт отчёта](../../../docs/diagnostics/report.md)
 
-`termin-profiler-remote` is the optional native remote-profiler protocol and
-target transport layer above `termin-base`.
+У профайлера есть два вполне разных ограничения на объём записи.
+Одно определяет, сколько кадров приложение помнит у себя. Другое —
+сколько данных оно может передать за раз. Подробный кадр может
+сохраниться целиком в приложении и оставить в удалённом отчёте
+пробел длиной ровно в один кадр.
 
-The public codec in `termin/profiler_remote/wire_codec.hpp` owns protocol
-version 2, its fixed 32-byte big-endian envelope, typed payload schemas and all
-hard allocation limits. It deliberately has no socket, editor, Android or
-profiler-singleton dependency. Known message layouts accept newer minor
-versions because minor revisions are additive; a different major version and
-unknown message types are rejected.
+## Сколько места занимает дерево секций
 
-Detailed frames have no independent 256-section limit. Every section occupies
-36 wire bytes; a frame occupies 58 bytes plus eight when a GPU duration is
-present, and a batch starts with a four-byte frame count. The existing 1 MiB
-payload budget therefore determines the advertised section capacity (29,125
-for a single frame), and batches split by bytes as well as by frame count.
-Decoding checks claimed section counts against remaining bytes before reserving
-memory. These transport bounds do not limit the complete native profile retained
-locally. The independent session dictionary bound of 4,096 names is unchanged;
-new names beyond it use the documented overflow entry.
+[Кодек](../include/termin/profiler_remote/wire_codec.hpp) описывает
+протокол `TPRF` версии 2.0. В 32-байтовом заголовке старший байт
+идёт первым. За сигнатурой и версией идут тип, флаги, длина данных,
+порядковый номер сообщения и идентификатор сеанса. Для известных
+сообщений допустима более новая младшая версия. Иная основная версия,
+неизвестный тип и хвост лишних данных отвергаются. Во второй версии
+в кадре появилось необязательное время GPU.
 
-The target honors smaller peer-advertised payload, frame and section limits
-without changing the v2 schema. A complete frame that cannot fit a negotiated
-receiver budget is rejected with an error and a source gap; its section tree is
-never partially truncated. Frames that exceed the local payload budget are
-dropped before enqueueing and included in the next producer drop report.
+`FrameBatch` вмещает до 256 кадров и до 1 МиБ полезных данных.
+Оба ограничения действуют одновременно. При расчёте места
+понадобятся размеры полей в протоколе. `sizeof(WireFrame)` здесь
+мало что скажет о длине дерева внутри `std::vector`.
 
-See [the architecture decision](../../../docs/analysis/2026-07-30-remote-profiler-network-android.md)
-for transport ownership, backpressure and Android connection policy.
+| Запись | Байт | Состав |
+| --- | ---: | --- |
+| На всю группу | 4 | Число кадров |
+| На каждый кадр | 58 | Номер, пять временных величин, число пропущенных интервалов, признаки записи секций и времени GPU, число секций |
+| Если время GPU известно | 8 | Длительность в миллисекундах |
+| На каждую секцию | 36 | Номер имени в словаре, время самой секции и детей, число вызовов, индексы родителя, первого ребёнка и следующего соседа |
 
-`RemoteProfilerTarget` is the bounded target-side service. Its lifecycle and
-`pump_frame_thread()` run on the profiler frame thread; the owned I/O thread
-owns all sockets and communicates through fixed-capacity SPSC queues. A full
-outbound queue rejects one complete newest batch and reports the accumulated
-loss before the next successfully queued batch. A stopped service clears its
-capture and both queues, so restart begins from a deterministic idle state.
+На один кадр с отметкой GPU и 29 125 секциями уходит
+`4 + 58 + 8 + 29 125 × 36 = 1 048 570` байт. Свободно ещё шесть.
+Даже самый короткий следующий кадр начнёт другую группу.
+При чтении число секций сверяют с оставшимися байтами до выделения
+памяти. У словаря имён свой предел, 4096 записей на сеанс. Для новых
+имён после заполнения словаря остаётся общая подпись
+`<section-name-limit>`.
 
-The listener accepts only `127.0.0.1` and requires a per-launch token in the
-`ClientHello`. Android clients are expected to reach it through an explicit
-ADB port forward; the service never exposes a device-network listener.
+## Обязанности двух потоков
 
-`RemoteProfilerClient` is the matching workstation-side transport. It owns a
-background socket thread, accepts only `127.0.0.1`, reconnects with a fresh
-authenticated handshake, and sends controls through a bounded SPSC queue.
-Queued controls are session-scoped and are discarded on disconnect rather than
-being replayed against a new process. Decoded messages are projected by the
-editor's `RemoteFrameProfilerSource`; socket callbacks never mutate UI models.
+[RemoteProfilerTarget](../include/termin/profiler_remote/target_service.hpp)
+создают, запускают, обслуживают через `pump_frame_thread()` и
+останавливают в потоке профайлера. По умолчанию подписка вмещает
+512 кадров, в одну группу попадают до 16. На очереди команд отведено
+64 места, на очереди исходящих пакетов — 16. У каждой один пишущий
+и один читающий поток. Сокеты принадлежат потоку ввода-вывода.
+`status()` доступен в обоих потоках.
 
-For an Android target listening on port `46051`, establish the explicit tunnel
-before connecting the Frame Profiler window:
+Причину пропуска можно различить по ответу.
 
-```bash
-adb forward tcp:46051 tcp:46051
-```
+* Слишком большой даже для местного лимита кадр пропускают до помещения
+  в очередь. Потеря попадает в очередной отчёт отправителя.
+* Если очередь полна, отклоняется вся новая группа. В следующий
+  успешно поставленный пакет включают сведения о накопившихся потерях.
+* Если у клиента меньше места, служба заново разбивает группы
+  по его ограничениям. Когда не помещается отдельный кадр, клиент
+  получает `ErrorEvent` с кодом 413 и `GapEvent` с номером этого кадра.
+  Частичное дерево не передаётся.
 
-Enter `46051` and the target's per-launch token in the window. The editor keeps
-the last bounded remote history visible across a disconnect, marks the gap, and
-can switch back to the still-live local source with **Use local**.
+Остановка службы очищает подписку и обе очереди.
+[Реализация отправителя](../src/target_service.cpp) использует
+`termin-base`. Кодек можно вызвать без сокетов, Android и запущенного
+профайлера.
 
-## Reciprocal desktop smoke
+[RemoteProfilerClient](../include/termin/profiler_remote/client.hpp)
+принимает команды через `send_control`. Сетевой поток устанавливает
+соединение и передаёт сообщения обработчику.
+[RemoteFrameProfilerSource](../../termin-frame-profiler/src/remote_frame_profiler_source.cpp)
+связывает номера имён со словарём сеанса и готовит историю для окна.
+После обрыва видна последняя история с отметкой пропуска. По умолчанию
+клиент пробует подключиться снова. У нового сеанса своё рукопожатие
+и свой словарь. Команды, оставшиеся в очереди, заново не исполняются.
+Кнопка **Use local** возвращает окно к местному профайлеру.
 
-The [standalone CMake example](../../../docs/diagnostics/remote/CMakeLists.txt)
-builds the paired test programs against an installed SDK. With a single-config
-CMake generator, run from the root of this checkout after `task build`.
+<a id="reciprocal-desktop-smoke"></a>
+
+## Проверка двух процессов
+
+[Пример сборки](../../../docs/diagnostics/remote/CMakeLists.txt)
+использует установленный полный SDK. Из корня репозитория после
+`task build` с одноконфигурационным генератором CMake можно выполнить
 
 ```bash
 cmake -S docs/diagnostics/remote -B build/profiler-pair \
@@ -74,50 +90,62 @@ cmake -S docs/diagnostics/remote -B build/profiler-pair \
 cmake --build build/profiler-pair
 ```
 
-Use the same fresh, disposable test token in two terminals. The test tools
-take the token as a command-line argument, so keep it separate from other
-sessions. Start the target first and wait for `READY`.
+В двух терминалах задают один и тот же одноразовый `TEST_TOKEN`.
+Обе тестовые программы передают его в аргументах процесса.
+В первом терминале [цель](../tests/remote_smoke_target.cpp)
+открывает локальный порт и печатает `READY`.
 
 ```bash
 build/profiler-pair/termin_profiler_remote_smoke_target 46123 "${TEST_TOKEN:?}"
 ```
 
-In the second terminal, start the client before the 30 second timeout.
+В течение 30 секунд во втором терминале запускают
+[клиента](../tests/remote_smoke_client.cpp).
 
 ```bash
 build/profiler-pair/termin_profiler_remote_smoke_client 46123 "${TEST_TOKEN:?}"
 ```
 
-The client starts and pauses a cadence capture, then repeats the sequence
-with section profiling enabled. The target prints `COMPLETE` after the client
-disconnects. A timeout or protocol failure produces a non-zero exit status.
+Клиент начинает и приостанавливает запись ритма кадров, затем
+повторяет опыт с секциями. После отключения клиента цель печатает
+`COMPLETE`. Успех требует нулевого кода выхода у обеих программ.
 
-## Desktop editor and player target
+<a id="desktop-editor-and-player-target"></a>
 
-`termin_editor` and `termin_player` can expose their real host frames through
-the same loopback-only target. The listener is disabled unless the explicit
-opt-in flag is present. Configure one process launch with:
+## Редактор и проигрыватель
+
+Для обычного запуска редактора и проигрывателя слушатель выключен.
+Включение задаётся для конкретного процесса. В примере для Bash
+`SESSION_TOKEN` содержит ключ этого запуска.
 
 ```bash
 TERMIN_REMOTE_PROFILER=1 \
 TERMIN_REMOTE_PROFILER_ADDRESS=127.0.0.1 \
 TERMIN_REMOTE_PROFILER_PORT=46123 \
-TERMIN_REMOTE_PROFILER_TOKEN='per-launch-secret' \
+TERMIN_REMOTE_PROFILER_TOKEN="${SESSION_TOKEN:?}" \
 ./sdk/bin/termin_editor /path/to/Project.terminproj
 ```
 
-The address variable is optional and defaults to `127.0.0.1`; non-loopback
-addresses are rejected. Port and token are mandatory whenever the opt-in flag
-is enabled. Leaving `TERMIN_REMOTE_PROFILER` unset creates no listener.
+Для `./sdk/bin/termin_player` действуют те же переменные.
+Порт и ключ обязательны при включении. Адрес можно опустить,
+единственный допустимый адрес — `127.0.0.1`. После закрытия
+`EngineHostFrameScope` в запись попадает полный кадр приложения
+вместе с работой вне отрисовки.
 
-For the player, apply the same variables to `./sdk/bin/termin_player`. To
-inspect a process on another desktop machine, preserve the loopback boundary
-with an SSH local forward from the workstation running Frame Profiler:
+Для другого компьютера можно перенаправить порт по SSH и указать
+в **Frame Profiler** местный порт 46124 с тем же ключом.
 
 ```bash
-ssh -N -L 46124:127.0.0.1:46123 user@target-machine
+ssh -N -L 127.0.0.1:46124:127.0.0.1:46123 user@target-machine
 ```
 
-Connect Frame Profiler to local port `46124` with the same token. The target is
-pumped after the complete `EngineHostFrameScope` closes, so cadence and section
-data cover the editor/player host frame rather than only render callbacks.
+Для Android-приложения, которое уже слушает порт 46051, перенаправление
+на такой же порт рабочей станции выглядит так.
+
+```bash
+adb forward tcp:46051 tcp:46051
+```
+
+[Параметры запуска](../src/desktop_target.cpp) ·
+[Проверки кодека](../tests/test_wire_codec.cpp) ·
+[История выбора транспорта](../../../docs/analysis/2026-07-30-remote-profiler-network-android.md)

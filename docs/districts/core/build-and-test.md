@@ -1,61 +1,77 @@
-# Сборка и проверка
+# Сборка и проверка Core
 
-Core владеет пакетами, но не собственной строительной компанией. Сборка,
-tests, CI, toolchains, third-party и документационный портал принадлежат корню
-репозитория. `core/CMakeLists.txt` только компонует нижний слой в общий граф.
+Для проверки Core полезны два разных положения наблюдателя.
+Из дерева исходников видны отдельные случаи, вплоть до того,
+что будет с [пулом](../../core/storage.md) при отказе выделить
+второй из нескольких массивов. Внешнему проекту видна ровно та
+часть библиотеки, которую удалось установить. Пропущенного заголовка
+хватит, чтобы его сборка остановилась ещё до первого теста.
 
-## Публичные команды
+## Из исходников
 
-| Команда | Результат |
-|---|---|
-| `task build:core` | Core profile в `sdk-core/` |
-| `task build:graphics` | Кумулятивный Core + Graphics в `sdk-graphics/` |
-| `task build` | Полный editor product в `sdk/` |
-| `task test` | Центральный native, Python и process-smoke прогон |
-| `task docs:build` | Все public docs sites в `_site/` |
+`core/` входит в общий репозиторий Termin. Его [файл CMake](https://github.com/mirmik/termin/blob/master/core/CMakeLists.txt)
+соединяет пакеты. Версии инструментов, выбор [профиля](../../embedding/profiles.md)
+и порядок установки задаются в корне. Оттуда же запускаются команды.
 
-Полная форма Core profile тоже допустима:
-
-```console
-task build -- --profile core
+```bash
+task build:core
+task test -- --profile core --full --python
 ```
 
-Для обычной работы предпочтительнее `task build:core`: имя задачи явно
-показывает намерение, а `Taskfile.yml` остаётся единственной публичной
-командной поверхностью. Пути в `scripts/` — детали реализации.
+Первая команда эквивалентна `task build -- --profile core`. По умолчанию
+на Linux сборка Release остаётся в `build/Release-core/`, а установка —
+в `sdk-core/`. При первом запуске понадобятся [инструменты и архивы
+для Python](../../building/tools.md). У полного и графического профилей
+свои каталоги, можно держать все три рядом.
 
-## Что строится
+Во второй команде `--full` относится к [выбору проверок](../../building/tests.md).
+Профиль по-прежнему `core`. В отчёте CTest стоит искать имена
+нативных тестов, в выводе наборов Python — файлы и варианты тестов.
+Число строк двух отчётов напрямую не сопоставимо.
 
-Профиль использует общий build frontend и тот же exact runtime lock, что
-остальные продукты. Он:
+Для работы над одним свойством можно подготовить
+[связь с исходниками](../../building/overlay.md) и запускать выбранный файл.
 
-1. готовит канонический CPython 3.14t toolchain;
-2. конфигурирует Core closure в корневом CMake graph;
-3. устанавливает native libraries, headers и CMake configs;
-4. собирает и устанавливает Core Python distributions;
-5. публикует wheelhouse и manifests;
-6. проверяет профиль, ABI и import boundary.
+```bash
+task test:python:setup -- --profile core
+task test:python -- --profile core core/termin-base/tests/python/test_orbit_camera.py
+```
 
-Build directory получает профильный suffix, а установленный prefix по
-умолчанию равен `sdk-core/`. Полный `sdk/` при этом не перезаписывается.
+Таблица подстановки записана в `build/python-envs/test-core/overlay.json`.
+После правки исходника Python повторяют вторую команду. После изменений
+в нативной части нужно сначала обновить сам SDK и при изменении его
+отпечатка заново подготовить окружение тестов.
 
-## Что тестируется
+## Из другой директории
 
-`task test` — репозиторный, а не Core-only entry point. Он нужен перед
-интеграцией изменений в нижнем слое: поломка Core часто обнаруживает себя
-выше, где договорённостью уже пользуются Graphics, Engine и Editor.
+```bash
+SDK_PREFIX="$PWD/sdk-core" task smoke:installed
+```
 
-Отдельные Core suites и installed-consumer fixtures существуют внутри
-центрального test plan, но прямой запуск их scripts не является публичным
-workflow. Это намеренное ограничение: одна команда должна оставаться правдой
-на Linux, Windows и CI.
+Без `SDK_PREFIX` берётся `sdk/`. Успех с ним говорит о доступности
+Core в полном комплекте. Отдельная поставка в этом случае могла
+вообще не собираться.
 
-## Desktop и platform builds
+[Проверка](https://github.com/mirmik/termin/blob/master/scripts/smoke-installed-core-consumers) переносит
+копию SDK и [исходники потребителей](https://github.com/mirmik/termin/tree/master/tests/installed-core-consumers)
+во временный каталог. Из окружения удаляются прежние подсказки для CMake,
+Python и Termin. В путь поиска библиотек в начало ставятся `bin/` и
+`lib/` копии.
 
-Standalone profile `core` — host desktop product. Android, Web и OpenXR
-строятся корневыми platform tasks и выбирают нужную closure нескольких
-районов. Они не являются «Core SDK для другой платформы» и не должны
-документироваться как независимая сборка каталога `core/`.
+Затем из копии на время убирают каталог `lib/cmake/termin_dispatch/`.
+CMake обязан отказать. Если проект всё-таки настроился, диспетчер
+нашёлся ещё где-то и опыт с переездом теряет смысл. Сообщение CMake
+об отсутствии этого пакета в первой попытке ожидаемо. После возвращения
+каталога выполняется новая конфигурация с чистым кэшем.
 
-Полное устройство оркестратора описано в общей
-[системе сборки](../../build-system.md).
+| Что запускают | Что проверяют |
+| --- | --- |
+| [Программа на C++](https://github.com/mirmik/termin/blob/master/tests/installed-core-consumers/native_consumer.cpp) | Непустую версию, один отложенный вызов, исходное состояние реестра |
+| [Программа со встроенным Python](https://github.com/mirmik/termin/blob/master/tests/installed-core-consumers/python_host_consumer.cpp) | Возможность [инициализировать интерпретатор](../../embedding/python-host.md) из копии SDK |
+| [Расширение](https://github.com/mirmik/termin/blob/master/tests/installed-core-consumers/extension.cpp) | Изолированный Python загружает собранный модуль. `core_fixture.probe()` возвращает версию и число 42 |
+| Отдельный процесс `termin_python -I` | Доступность `termin.base`, `termin.dispatch`, `termin.inspect`, `termin.mcp` |
+
+Заключительная строка успешной проверки — `Installed relocated Core consumers: OK`.
+При разборе своего проекта на этом месте пригодятся [имена целей
+CMake](sdk.md) и [способы установить происхождение загруженного файла](../../embedding/move.md).
+Проверки приложений полного SDK описаны [отдельно](../../smoke-checks.md).

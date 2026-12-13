@@ -1,31 +1,46 @@
 # ViewportRenderState
 
-`ViewportRenderState` - это небольшой internal GPU output state helper, который `RenderingManager` использует там, где runtime output textures не принадлежат persistent scene configuration.
+У области вывода может быть прямоугольник на дисплее и при этом ни одной
+собственной текстуры. Обычный кадр поступает от [цели рендеринга](../../../docs/render/viewports.md).
+В `render_pending` наличие изображения проверяется по
+`tc_render_target_get_color_texture(target)`. Создание записи
+`ViewportRenderState` само по себе ничего не покажет.
 
-Исходник:
+## Вспомогательная пара текстур
 
-- `include/termin/render/viewport_render_state.hpp`
+[ViewportRenderState](../include/termin/render/viewport_render_state.hpp)
+позволяет коду на C++ завести для своей работы цвет и глубину.
+В [реализации](../src/viewport_render_state.cpp) короткий вызов
+`ensure_output_textures(device, width, height)` выбирает `RGBA8_UNorm`
+и `D24_UNorm`. Длинная форма принимает оба формата явно.
+У [обычной цели](../../termin-render/src/tc_render_target.c) начальная
+пара другая — `TC_TEXTURE_RGBA16F` и `TC_TEXTURE_DEPTH32F`.
 
-## Роль
+Дескриптор цвета, размер, оба формата и адрес устройства участвуют
+в проверке повторного использования. При совпадении нового выделения
+нет. При изменении любого параметра старая пара освобождается
+**до** запроса новой. Размеры в пикселях следует проверить заранее.
+`has_output()` проверяет только дескриптор цвета. По нему нельзя судить
+о наличии глубины или об успехе отрисовки.
 
-Этот класс намеренно маленький: он владеет final output textures в конкретном размере и формате.
+Перемещение объекта передаёт пару и запоминает то же устройство.
+У исходного объекта остаются пустые дескрипторы. `clear_all()` и
+деструктор освобождают текстуры через создавшее их устройство,
+поэтому устройство должно пережить состояние.
+[Тест](../tests/test_viewport_render_state.cpp) считает выделения и
+освобождения при изменении размера, переносе и смене устройства.
 
-Он отслеживает:
+## Пока запись есть в хранилище
 
-- output color texture;
-- output depth texture;
-- output width/height;
-- output color/depth formats;
-- owning `IRenderDevice`.
+Внутри [RenderStateStore](../src/render_state_store.cpp) для областей и
+для целей есть две таблицы. В старших 32 битах ключа лежит индекс,
+в младших — поколение. Повторно занявший тот же индекс объект получит
+другой ключ.
 
-## Жизненный цикл
-
-State владеет GPU textures. Когда меняется size, format или device, старые textures освобождаются и создаются новые. При уничтожении state textures освобождаются через owning render device.
-
-Так lifetime GPU output привязан к runtime object, которому этот output действительно нужен, а не к persistent scene configuration.
-
-Viewport без `RenderTarget` не является владельцем output textures. Это пустой presentation slot: он может существовать в display layout, но ничего не рендерит и не презентит, пока ему явно не назначен `tc_render_target`.
-
-## Связь с RenderingManager
-
-`RenderingManager` хранит эти states в maps для runtime-owned output. Удаление viewport, detach scene или освобождение managed render target должны очищать соответствующий state.
+[Интерфейс Python](../bindings/rendering_manager_bindings.cpp) выдаёт
+ссылку на запись. `get_viewport_state` при отсутствии возвращает `None`,
+`get_or_create_viewport_state` может создать пустую запись.
+`remove_viewport_state` освобождает её. После удаления записи, снятия
+связи с выводом или завершения работы менеджера пользоваться прежней
+ссылкой нельзя. Если область ещё существует, состояние запрашивают
+заново.

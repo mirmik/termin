@@ -5,6 +5,7 @@
 [графические API](../../../docs/render/artifacts.md) без участия мира Termin.
 
 * [Кадр из одного пикселя на C++](../../../docs/render/one-pixel.md)
+* [Холст, наложение фигур и альфа-канал](../../../docs/districts/graphics/getting-started.md)
 * [Системы координат](../../../docs/coord_system.md)
 * [Окно и показ изображения](../../../docs/render/windows.md)
 * [Устройство библиотеки](architecture/index.md)

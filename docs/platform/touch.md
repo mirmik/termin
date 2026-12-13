@@ -113,6 +113,7 @@ tc_display_dispatch_pointer(display, 7, TC_POINTER_DEVICE_TOUCH,
 способом измерить нельзя.
 
 [Касания в Activity](android-input.md) ·
+[Та же кнопка при смене шрифта](../adaptive-ui-regression-matrix.md) ·
 [Обработка нажатия](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/src/icon_button.cpp) ·
 [Захват в сцене](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-ui/src/ui_component.cpp) ·
 [Камера](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/orbit_camera_controller.cpp)

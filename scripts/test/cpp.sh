@@ -254,6 +254,15 @@ if [[ "$SDK_PROFILE" != "core" && "$TERMIN_ENABLE_OPENGL" == "ON" ]]; then
     TEST_SHADER_ARTIFACT_TARGETS="${TEST_SHADER_ARTIFACT_TARGETS:+${TEST_SHADER_ARTIFACT_TARGETS};}opengl330"
 fi
 
+# task build keeps the pinned Slang toolchain in the checkout.
+if [[ "$TEST_SHADER_ARTIFACTS" == "ON" && -z "${TERMIN_SLANGC:-}" ]] &&
+        ! command -v slangc >/dev/null && [[ -z "${VULKAN_SDK:-}" || ! -x "$VULKAN_SDK/Bin/slangc" ]]; then
+    TERMIN_SLANGC="$("$PY_EXEC" "$SCRIPT_DIR/scripts/install_slang_toolchain.py" \
+        --install-root "$SCRIPT_DIR/build/toolchains" --require-installed --no-configure --print-path)" || exit 1
+    export TERMIN_SLANGC
+    echo "Slang:       $TERMIN_SLANGC"
+fi
+
 if ! cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" "${cmake_args[@]}" \
     -DCMAKE_BUILD_TYPE="$BUILD_TYPE" \
     -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \

@@ -135,4 +135,6 @@
 [процессом предварительного просмотра](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/scene_preview/_worker.py)
 и [расчётом ракурса](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/scene_preview/_camera.py).
 В [примере с маяком](../first-camera/index.md) игровой ракурс и пробный
-снимок можно сравнить на одной сцене.
+снимок можно сравнить на одной сцене. В [серии из 45 кадров](../districts/editor/gap.md)
+камера поднимается на доли пикселя. Даже при точном задании ширины
+зазора на надёжную оценку по цвету одного пикселя рассчитывать трудно.

@@ -712,7 +712,7 @@ namespace termin {
         for (tc_scene_handle scene : attached_scenes) {
             rendering_manager.detach_scene_full(scene, true);
         }
-        scene_manager.close_all_scenes();
+        scene_manager.shutdown();
         rendering_manager.shutdown();
         _shutdown = true;
         tc_log(TC_LOG_INFO, "[EngineCore] Shutdown complete");

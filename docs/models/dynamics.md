@@ -91,6 +91,8 @@
 может повторно использоваться и [разложение матрицы](assembly.md).
 Числа `endpoint_equality_factorizations` и
 `endpoint_equality_factorization_reuses` относятся к шагу системы.
+Откуда в этих счётчиках разные числа при одинаковом количестве
+вычислений матрицы, видно на [четырёх свободных цепочках](../districts/physics/measurement.md).
 
 ## Принятие и отмена шага
 

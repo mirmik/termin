@@ -1,49 +1,84 @@
-# Python Linting
+# Проверка Python
 
-Python linting is provided by Ruff and configured at the repository root in
-`ruff.toml`.
+В редакторе три кнопки. Подписи верны, нажатие на любую включает
+одну и ту же камеру. Код, который устанавливает обработчики, может
+выглядеть вполне правдоподобно.
 
-Run it with:
-
-```bash
-task lint:python --
+```python
+def views(cameras):
+    buttons = []
+    for camera in cameras:
+        buttons.append(lambda: camera)
+    return buttons
 ```
 
-The default `task test:python --` flow also runs the repo-wide Ruff check
-after pytest. Explicit pytest-target runs skip the repo-wide lint pass so
-focused test commands stay focused.
+Положим `buttons = views(["Вход", "Пульт", "Мачта"])`. Если опросить
+обработчики как `[read() for read in buttons]`, трижды получится
+«Мачта». Все замыкания читают одну переменную `camera`. К моменту
+вызова в ней осталось последнее имя. Ruff укажет на чтение `camera`
+внутри `lambda` и выдаст `B023` ещё до открытия окна.
 
-Specific paths can be checked during focused work:
+Если кнопке нужен именно тот объект, который был у неё при создании,
+его можно запомнить в значении аргумента по умолчанию.
 
-```bash
-task lint:python -- termin-csg termin-app/tests
+```python
+buttons.append(lambda selected=camera: selected)
 ```
 
-`task test:python:setup --` installs Ruff into the checkout-local
-`build/python-envs/test` tools layer. Ruff is launched by the isolated SDK
-Python with the same source overlay as pytest. Use `--system-python` only for an
-explicit diagnostic run outside that environment; `--no-venv` remains a
-temporary alias for compatibility.
+Здесь сохраняется ссылка. Если передать настоящий объект камеры
+и затем повернуть его, обработчик вернёт уже повёрнутую камеру.
+Чтобы запомнить ракурс, нужны копии соответствующих величин.
+Срок действия ссылки на [сущность сцены](https://mirmik.github.io/termin/termin-scene/handles/)
+тоже придётся учитывать отдельно.
 
-## Current Baseline
+## Где запускается Ruff
 
-The current rule set focuses on likely defects and avoids broad style churn:
+```bash
+task test:python:setup
+task lint:python
+task lint:python -- engine/termin-csg editor/termin-app/tests
+```
 
-- `B` for Bugbear checks that catch likely runtime bugs and ambiguous behavior:
-  mutable defaults, function calls in defaults, late-bound loop variables in
-  closures, missing exception chaining, non-explicit `zip()` strictness, and
-  related hazards.
-- `F` for the full Pyflakes rule family: undefined names, unresolved exports,
-  unused imports, ambiguous star imports, unused local variables, duplicate
-  arguments, and related correctness checks.
-- Ruff parser diagnostics for syntax and parser-level failures. These are
-  emitted before rule selection and are therefore active even though the
-  resolved `E9` lint rule is currently only `E902`.
-- `E902` for I/O errors while reading Python sources.
+[Задача Linux](https://github.com/mirmik/termin/blob/master/scripts/test/lint-python.sh) использует
+`sdk/bin/termin_python` и описание окружения в
+`build/python-envs/test/overlay.json`. После смены SDK описание
+стоит [обновить](building/tests.md). Без аргументов проверяется
+корень репозитория. С путями проверяются указанные файлы и каталоги.
+Указывать каталог можно и тогда, когда для него нет набора в плане
+pytest. Это независимый способ отбора исходников.
 
-Forward reference annotations should be backed by `TYPE_CHECKING` imports when
-the referenced type is intentionally type-only. Avoid runtime imports that
-introduce circular dependencies just to satisfy the linter.
+В плановом `task test:python` проверка следует **за** pytest.
+При передаче конкретных путей или отдельных тестов общего прохода
+Ruff в конце нет. У [CI](https://github.com/mirmik/termin/blob/master/.github/workflows/ci.yml) есть также
+самостоятельная задача `lint-python`. Она вызывает проверку с
+`--no-venv`, ещё одним именем ключа `--system-python`.
 
-Formatting is also not enabled yet. A repository-wide format pass should be a
-separate mechanical change after the lint baseline is stable.
+При `--system-python` берётся `PYTHON_BIN`, а при его отсутствии `python3`
+или `python`. У выбранного интерпретатора должен быть свой модуль
+`ruff`. Версия может отличаться от установленной в тестовое окружение.
+Синтаксис команд у двух задач различен. Попытка передать тот же
+`--no-venv` задаче `test:python` закончится ошибкой.
+
+## Какие сообщения ждать
+
+[Конфигурация репозитория](https://github.com/mirmik/termin/blob/master/ruff.toml) задаёт `target-version = "py310"`
+и группы `B`, `E9`, `F`. Первая настройка описывает целевую версию
+языка для анализа. В проверенном окружении сам Ruff работал через
+Python из SDK.
+
+| Диагностика | Как её читать |
+| --- | --- |
+| `B006` | Изменяемое значение аргумента по умолчанию разделяют несколько вызовов. У двух окон может оказаться один список сообщений |
+| `B023` | Замыкание в цикле обращается к переменной, которую цикл изменит до вызова |
+| `F401` | В файле не найдено применения импортированного имени. В фасаде пакета нужно отдельно разобраться, входит ли оно в публичный интерфейс |
+| `F821` | Не найдено определение имени. Для аннотации полезно проверить импорты в ветке `TYPE_CHECKING` и момент вычисления аннотаций |
+| `E902` | Не удалось прочитать файл. Сначала стоит проверить путь и права доступа |
+
+Неизвестное имя и синтаксическая ошибка могут находиться на одной
+строке. Пока файл нельзя разобрать, об остальных ошибках в нём можно
+ничего не узнать. После исправления синтаксиса полезен повторный
+запуск на том же пути.
+
+Проверка выполняет `ruff check`. Она не форматирует исходники и не
+применяет автоматических исправлений. В частности, параметр
+`line-length = 120` сам по себе не включает правило `E501`.

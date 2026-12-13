@@ -1,107 +1,181 @@
-# Native Editor UI Style Guide
+# Оформление редактора {#native-editor-ui-style-guide}
 
-This document defines the visual contract for `termin-gui-native`. It is the
-reference for widget defaults and editor composition; screenshots of the legacy
-editor are inspiration, not an API to reproduce pixel-for-pixel.
+У флажка `Invert X` три размера. Он просит 18 × 18, рисует квадрат
+28 × 28, а щёлкнуть по нему можно в любом месте прямоугольника 320 × 28.
+Между левым краем прямоугольника и самим квадратом достаточно места
+ещё для пяти таких квадратов.
 
-## Direction
+## Где кончается подпись {#direction}
 
-The editor is a dense professional tool. Its chrome should recede behind scene
-content and data. Structure comes primarily from spacing, surface tone and
-typography. Borders are reserved for focus, editable fields and boundaries that
-would otherwise be ambiguous.
+На снимке показано настоящее окно настроек SpaceMouse в Termin.
+Щелчок в точке (174, 335) переключил флажок, хотя до ближайшего края
+квадрата оставалось 144 единицы по горизонтали. На снимке можно выбрать
+точку и посмотреть, кому она принадлежит. Переключатель под показаниями
+показывает результат того самого щелчка при любом положении отметки.
 
-The target character is compact, quiet and contemporary:
+<link rel="stylesheet" href="measure.css">
+<div id="editor-measures">
+<div class="em-layout">
+<div class="em-picture">
+<img src="before.png" width="540" height="680" alt="Диалог SpaceMouse. У строки Invert X квадрат стоит посередине правого столбца.">
+<img hidden src="after.png" width="540" height="680" alt="После щелчка в строке Invert X появилась галочка.">
+<div class="em-box" hidden></div>
+<div class="em-point" hidden></div>
+</div>
+<div class="em-panel" hidden>
+<div class="em-coords" role="group" aria-label="Номер пикселя">
+<label>X <input type="number" min="0" max="539" required></label>
+<label>Y <input type="number" min="0" max="679" required></label>
+</div>
+<div class="em-presets" role="group" aria-label="Выбрать точку">
+<button type="button" value="142 347">Подпись</button>
+<button type="button" value="170 347">Зазор</button>
+<button type="button" value="174 335">Щелчок</button>
+<button type="button" value="332 347">Квадрат</button>
+<button type="button" value="480 640">Close</button>
+</div>
+<div class="em-read" aria-live="polite" aria-atomic="true"></div>
+<label class="em-compare"><input type="checkbox"> После щелчка в (174, 335)</label>
+</div>
+</div>
+</div>
+<script src="bounds.js"></script>
+<script src="measure.js" defer></script>
 
-- neutral dark surfaces, with one cool-blue interaction accent;
-- 28 px compact controls and 18 px checkboxes;
-- soft 3–4 px corner radii, never fully pill-shaped editor controls;
-- one-pixel low-contrast borders where a border is necessary;
-- filled selection and hover states instead of boxes around every item;
-- colour communicates state; it is not decoration.
+[Окно](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/spacemouse_settings_dialog.py#L104)
+занимает часть изображения 540 × 680 при плотности 1. Внутри диалога
+460 единиц по ширине. После двух отступов по 8 остаётся 444. Подпись
+занимает 120, зазор ещё 4, остальное получает [флажок](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/src/checkbox.cpp#L24).
+При высоте ряда 28 он рисует квадрат по меньшей стороне и центрирует
+его. Видны и края, и отметка. При обработке нажатия он проверяет весь
+свой прямоугольник.
 
-## Tokens
+По строке `Invert X` хорошо различаются три соседних области.
 
-### Surfaces and colour
+| Пиксели по X при Y = 347 | Результат `doc.hit_test` |
+| --- | --- |
+| 48…167 | Подпись `Label` |
+| 168…171 | Сам горизонтальный ряд `HStack` |
+| 172…491 | `Checkbox`. Видимый квадрат занимает участок 318…345 |
 
-Use a small elevation ladder. Adjacent surfaces need only enough contrast to
-remain legible: workspace, panel, inset/editor field, raised control, overlay.
-Avoid alternating unrelated greys in the same hierarchy.
+В подписи к снимку `preferred_size` — собственное пожелание виджета.
+В ходе [измерения](../interface/layout.md) он может уточнить его
+по тексту и ограничениям. Окончательный прямоугольник назначает
+контейнер. У программы есть доступ и к запрошенному размеру,
+и к `bounds_in_document`. У стиля свои поля `min_width` и `min_height`.
+Одного взгляда на таблицу стилей для определения места щелчка мало.
 
-Text has three strengths: primary content, secondary labels and disabled/hint.
-Pure white is not normal body text. Blue is for focus, primary action and
-selection. Green is for success or enabled state, including a checked checkbox;
-it must not be used as a generic outline.
+[Программа измерения](native-editor-ui-style-guide/measure.py) открывает
+[диалог без окна ОС](../interface/host.md), снимает дерево через
+`inspect_snapshot()` и вызывает `hit_test` в центре каждого пикселя.
+На обоих кадрах расположение всех 43 виджетов и результаты поиска
+совпадают. Для переключения оси подаются обычные события `Down` и `Up`.
+Меняются состояние виджета и значение `invert_x` у контроллера.
+Подключение к физическому манипулятору здесь не требуется.
 
-### Geometry
+## Общие размеры {#tokens}
 
-The base spacing unit is 4 px. Common gaps are 4, 8, 12 and 16 px. Arbitrary
-one-off gaps should be exceptional.
+В модуле [`termin.editor_native.metrics`](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/metrics.py)
+описан неизменяемый `EditorUiMetrics`. Экземпляр `EDITOR_UI_METRICS`
+задаёт размеры для сборки панелей редактора. Все числа выражены
+в [логических единицах](../interface/density.md). При плотности 2
+полоса инструментов высотой 32 займёт в буфере окна 64 пикселя.
 
-The style-level `corner_radius` token is authoritative. Defaults are 4 px for
-buttons and overlays and 3 px for fields and checkboxes. Widgets must not embed
-a private radius when their shape is theme-controlled.
+### Панели и строки {#geometry}
 
-Compact controls have a 28 px minimum height. Text fields may use 30–34 px when
-editing comfort requires it. A checkbox's visual box is 18 px; its surrounding
-row provides the larger pointer target.
+| Назначение | Поля и значения |
+| --- | --- |
+| Расстояния между элементами | `compact_spacing` 2, `dense_spacing` 3, `spacing` 4, `dialog_spacing` 6 |
+| Отступ от края панели | `embedded_panel_padding` 2, `collection_padding` 4, `panel_padding` 6, `dialog_padding` 8 |
+| Высота строки | `compact_row` 28, `field_row` 30, `section_row` 24, `action_row` 34 |
+| Строка состояния | `compact_status_row` 22, `status_row` 24 |
+| Полоса инструментов | `toolbar` 32, `prefab_toolbar` 30 |
+| Ширина подписи | `inspector_label` 112, `form_label` 120 |
 
-Editor composition consumes the shared `EditorUiMetrics` contract from
-`termin.editor_native.metrics`. The production baseline is:
+Свойства `panel_insets`, `collection_insets`, `dialog_insets` и
+`embedded_panel_insets` возвращают `EdgeInsets` с одинаковыми отступами
+с четырёх сторон. Пример двух разных плотностей размещения дают
+[вложенная панель инструмента](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/tool_inspector.py#L63)
+и [форма настроек проекта](https://github.com/mirmik/termin/blob/master/editor/termin-app/termin/editor_native/project_settings_dialog.py#L164).
+Панель начинается в двух единицах от края, форма оставляет восемь.
 
-| Metric | Value | Use |
-|---|---:|---|
-| spacing | 4 px | gaps between adjacent rows and controls |
-| panel padding | 6 px | inspectors and debug panels |
-| collection padding | 4 px | trees, grids and list-oriented panels |
-| compact row | 28 px | ordinary inspector/property rows |
-| field row | 30 px | text, combo and numeric editing rows |
-| section/status row | 24 px | captions, breadcrumbs and status summaries |
-| toolbar | 32 px | panel and workspace command strips |
-| inspector label column | 112 px | Entity, Material, Rendering and resource inspectors |
+Для редактора обычный шаг между элементами равен четырём.
+Уместны кратные ему промежутки 8, 12 и 16. У поля ввода и подписи
+общая сетка. Поля соседних строк стоит выравнивать по левому краю.
+Собственные размеры нужны содержимому, например области предварительного
+просмотра или графику. При совпадении назначения с существующей
+метрикой лучше взять её по имени.
 
-Local dimensions are still appropriate for genuinely different content such
-as image previews and graphs. They must not restate one of these shared metrics
-under a panel-specific number.
+### Цвет и форма {#surfaces-and-colour}
 
-### Borders and separators
+В тёмном рабочем пространстве редактора соседние поверхности немного
+различаются по светлоте. Поле ввода темнее панели, обычная кнопка
+светлее. Подписи могут отступать на второй план, недоступные действия
+и подсказки ещё на ступень бледнее. Сплошной белый для всего текста
+разрушил бы это различие.
 
-Default buttons have no visible border. Editable fields use at most a subtle
-1 px border. Focus changes the border colour without changing its width, so
-layout and perceived weight remain stable. Container outlines are a last resort;
-prefer an inset surface or a single separator between regions.
+Холодный синий отмечает выбор, фокус и основное действие.
+Зелёный сообщает, что условие выполнено или опция включена.
+Стандартная кнопка нейтральна. В диалоге цветом можно выделить
+подтверждение. Для опасного действия полезны собственная окраска
+и ясное название.
 
-Splitters separate interaction geometry from visual weight. Their resize hit
-area may be comfortably wide, while the visible divider remains a centered 1 px
-line. Hover and drag use the interaction accent and a 2 px line without changing
-panel layout.
+У кнопки в исходной теме радиус скругления 4, у поля ввода и флажка 3.
+У нового виджета это свойство обычно читается из `corner_radius`.
+[Справочник темы](../interface/style.md) показывает цвета и размеры
+всех одиннадцати ролей, в том числе в сочетаниях состояний.
 
-## Interaction states
+### Границы и разделители {#borders-and-separators}
 
-Every interactive primitive must define default, hovered, pressed, focused and
-disabled appearances. Toggle controls additionally define checked. State changes
-must not resize the control. Hover is a small surface lift; press is a darker or
-accented fill; keyboard focus is the only routinely bright outline.
+Между двумя соседними областями часто достаточно одного разделителя.
+У [`Splitter`](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/include/termin/gui_native/splitter.hpp#L13)
+в исходной конфигурации для него оставлена полоса шириной 4.
+Полоса захвата занимает 10. У видимой линии толщина 1, при наведении
+и перетаскивании 2. Она [остаётся посередине](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/src/splitter.cpp#L204),
+поэтому при наведении панели не сдвигаются.
 
-Primary action styling is contextual. A generic `Button` is neutral. Dialogs may
-mark one affirmative action with the accent colour; destructive actions require
-their own semantic colour. A dialog full of blue buttons has no hierarchy.
+У обычной кнопки исходная ширина рамки нулевая. При фокусе тема
+добавляет контур толщиной 1. У флажка в этих двух состояниях
+получается 1 и 2. Добавление рамки не должно вызывать скачка строки.
 
-## Composition rules
+## Состояния {#interaction-states}
 
-- Align labels and controls to a shared grid inside inspector rows.
-- Do not draw both a panel border and borders on every child row.
-- Prefer whitespace and a section label over a framed group box.
-- Selection is one filled row or tile, not simultaneous fill plus multiple
-  outlines.
-- Dialogs are raised surfaces with modest rounding; their content and footer
-  establish hierarchy through spacing.
-- Custom widgets should consume theme tokens before introducing local constants.
+Указатель, нажатие, фокус с клавиатуры и недоступность должны
+читаться по отдельности. У переключателя к ним добавляется отметка.
+При наведении достаточно немного осветлить поверхность. У нажатия
+меняется заливка, отчётливый контур удобно оставить фокусу.
+В коллекциях выбранная строка или плитка выделяется заливкой.
 
-## Review checklist
+Если кнопка перестала реагировать цветом на наведение, стоит проверить
+маску `style_override.fields` у неё и у её родителей. Унаследованный
+`Background` [перекрывает](../interface/style.md) поправку наведения
+из темы даже у кнопки, которая получает все события.
 
-When adding or porting a widget, verify it at 100% and high-DPI scaling, with
-short and long text, in every interaction state, beside existing controls, and
-inside the actual editor rather than only the showcase. A migration is visually
-complete only when it removes redundant separators and local styling constants,
-not merely when all controls are present.
+## Сборка панели {#composition-rules}
+
+Соседние свойства удобно объединять промежутком и названием раздела.
+Пока эта группировка видна, рамки у каждой строки можно убрать.
+Для списка полезна одна непрерывная поверхность. У диалога
+заголовок, содержимое и нижняя полоса действий различаются
+отступами и тоном фона. Эти правила сохраняют место для самой
+сцены и облегчают чтение длинных инспекторов.
+
+## Проверка в редакторе {#review-checklist}
+
+У панели важно проверить короткие и длинные подписи, смену фокуса,
+выбор, блокировку и поведение в тесном окне. При плотности 1 и
+на экране с высоким DPI сравнивают границы соседних контролов
+и место нажатия. Последняя проверка проводится в том окне редактора,
+где будет работать панель. У него свои размеры, наследование стиля
+и соседи.
+
+Например, у второй оси исходное `Invert Y (Forward/Backward)`
+требовало почти 165 единиц в столбце шириной 120. Вариант
+`Invert Y (Fwd/Back)` занимает около 111.
+[Тест диалога](https://github.com/mirmik/termin/blob/master/editor/termin-app/tests/test_native_spacemouse_settings_dialog.py)
+измеряет все 13 подписей со шрифтом SDK при плотностях 1, 1,5 и 2.
+Проверять ширину по количеству знаков здесь было бы ненадёжно.
+
+[Тест инспектора](https://github.com/mirmik/termin/blob/master/editor/termin-app/tests/test_native_tool_inspector.py) ·
+[Тест настроек проекта](https://github.com/mirmik/termin/blob/master/editor/termin-app/tests/test_native_project_settings_dialog.py) ·
+[Проверка смены плотности](../adaptive-ui-regression-matrix.md)

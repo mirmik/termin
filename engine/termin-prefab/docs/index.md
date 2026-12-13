@@ -1,68 +1,118 @@
-# termin-prefab
+# Префаб, размещение и состояние экземпляра
 
-[Префаб и его экземпляры](../../../docs/assets/prefabs.md) ·
+[Формат префаба](../../../docs/assets/prefabs.md) ·
 [Переопределения и обновление](../../../docs/assets/overrides.md) ·
 [Рецепты сцены](../../../docs/assets/recipes.md)
 
-`termin-prefab` owns Termin's prefab runtime and `.prefab` asset integration.
+На восточной и западной станциях висят часы из одного префаба.
+У часов в файле один UUID. В сцене у них два разных UUID.
+На какой из циферблатов указывает ссылка внутри здания, решается
+в момент размещения. Чтобы и после загрузки сцены восточные часы
+оставались восточными, у корня каждой станции хранится своя таблица
+соответствий.
 
-The package contains:
+## От файла до сцены
 
-- `termin.prefab.asset.PrefabAsset` for serialized entity hierarchy documents.
-- `termin.prefab.asset_plugin` import/runtime plugins for asset discovery and hot reload.
-- native `PrefabDocument` v3 for strict source parsing, validation and capture.
-- native `PrefabInstanceState` for serialized source-to-runtime identity on an
-  instantiated root and its typed property override set.
-- native `PrefabOverrideValue`, a strict versioned tagged tree over `tc_value`.
-  It preserves scalar types, list/tuple identity, dictionaries, dense-array
-  dtype/shape, registered inspect kinds and typed UUID resource references.
-  Ordinary numeric lists are never guessed to be vectors or arrays.
-- scene-owned live-instance queries backed by the scene's exact component-type
-  index; no Python registry or wrapper retention is involved.
-- checked native override clearing against the current `PrefabDocument`.
-  Successful fields are restored before metadata is erased; failed batch
-  entries remain present with structured diagnostics.
-- native structural and property reconciliation for existing instances. Stable
-  source mappings distinguish source-owned structure from unrelated local
-  additions. The transaction creates/removes/reparents/reorders source-owned
-  entities and components, applies tombstone/placement intent, refreshes
-  non-overridden fields, reapplies typed overrides, and advances the source
-  revision only after a completely successful pass. `PrefabAsset` hot reload is
-  a thin caller of this native transaction.
-- editor undo commands capture typed property changes, source tombstones and
-  source placements atomically with their live mutations. Undo/Redo restores
-  both metadata and live state, including mapping rebind after refresh. The
-  entity inspector reports prefab ownership, override counts and invalid state.
-- `termin.prefab.property_path.PropertyPath` for slash-separated live hierarchy paths.
-  Stored overrides use source identity and a field path such as `transform.position`.
+| Участник | Что ему принадлежит |
+| --- | --- |
+| [PrefabDocument](../include/termin/prefab/prefab_document.hpp) | Документ версии 3. Чтение, проверка и захват исходной иерархии со стабильными идентификаторами узлов и компонентов |
+| [PrefabAsset](../python/termin/prefab/asset.py) | Ресурс в Python. Обеспечивает загрузку данных, создаёт экземпляры и передаёт им обновления |
+| [Плагины импорта и исполнения](../python/termin/prefab/asset_plugin.py) | `PrefabImportPlugin` читает файл и извлекает UUID. `PrefabRuntimePlugin` регистрирует ресурс и при повторном чтении обновляет уже загруженный объект |
+| [PrefabInstanceState](../include/termin/prefab/prefab_instance_state.hpp) | Сохраняемый компонент на корне экземпляра. Содержит UUID ресурса, редакцию источника, соответствия и местные изменения |
 
-For scripted generation, pass `placement_key` to `PrefabAsset.instantiate` or
-set `PrefabInstantiateOptions::placement_key` when instantiating a
-`PrefabDocument`. By default the target scene's persistent UUID scopes the key.
-Callers with a persistent namespace can supply `placement_namespace` together
-with the key, including for a scene without a UUID. The selected scope and key
-determine the instance root UUID. Each key must be unique within its scope
-across prefab assets and parents in the same scene. Descendant UUIDs also use the prefab asset
-and source entity UUIDs. Renaming, moving, and reordering placement calls
-preserve these identities. The same mapping resolves internal references when
-the instance is created and after the scene is reloaded. Omitting the key
-generates fresh entity UUIDs.
+Тип `Entity` доступен в `termin.scene`, классы префаба —
+в `termin.prefab`. `PrefabDocument.materialize_source(scene)` служит
+для открытия исходного дерева с его собственными идентификаторами.
+`PrefabAsset.instantiate` размещает в целевой сцене новое дерево.
+Внутренние ссылки в полях `entity` и `list[entity]` переводятся
+по таблице соответствий. Случайная строка с записанным в ней UUID
+от этого не меняется.
 
-Current boundary note: `Entity` is imported from `termin.scene`. Resource
-reference capture in Python uses registered inspect-kind serializers. Native
-callers applying a tagged resource `PrefabOverrideValue` supply an explicit
-`PrefabOverrideResourceResolver`; the Python binding supplies a canonical
-UUID-payload adapter and leaves actual resolution to the registered target
-kind. Restoring a source value during clear uses the registered native handle
-kind and rejects unresolved non-empty UUIDs;
-UUID names are diagnostic only and are never a lookup fallback. The application
-`ResourceManager` still provides concrete editor-side lookup methods until
-those facades move to a non-editor package.
+`find_live_instances(asset.uuid)` и `count_live_instances(asset.uuid)`
+опираются на индекс точных типов компонентов в сценах. Удерживать
+обёртки Python или вести отдельный список станций ради обновления
+не требуется.
 
-Mapped entities/components are source-owned; unmapped entities/components are
-local and survive reconciliation. Tombstones suppress source targets while
-retaining dormant property intent. Placement records override canonical source
-parent/order. Source removal splices local children into a surviving parent and
-demotes an entity carrying local components to a local shell. Structural
-operations are checked, deterministic best effort: a failure retains the old
-revision and the next pass continues from a coherent partial mapping.
+## Что определяет UUID
+
+Без ключа каждое размещение получает новые UUID. Для повторяемой
+генерации нужен `placement_key` в `PrefabAsset.instantiate`
+или `PrefabInstantiateOptions`. В расчёт UUID корня входят ключ
+и UUID целевой сцены. Вместо последнего можно передать явное
+`placement_namespace` вместе с ключом, в том числе в сцене без UUID.
+
+В пределах одной сцены один ключ в одной области имён занят сразу
+для всех префабов и всех родителей. Если на этом месте уже есть здание,
+повторный вызов завершится ошибкой. Смена имени, координат, родителя
+или порядка вызовов при генерации сцены с нуля на UUID не влияет.
+
+Для потомка к UUID размещения добавляются UUID префаба и исходного узла.
+Поэтому при замене здания другим префабом на том же месте в заново
+собранной сцене адрес корня сохранится, а адрес часов изменится.
+Для устойчивых ссылок на детали важно сохранять и исходные
+идентификаторы в файле.
+
+[Сравнение четырёх размещений](../../../docs/assets/prefabs.md#здание-сменилось-адрес-остался) ·
+[Назначение UUID в C++](../src/prefab_instantiator.cpp) ·
+[Генерация моста из двух секций](../../../docs/scene-generation.md#загрузка-сцены-и-размещение-префаба)
+
+## Изменить часы в одном здании
+
+`PropertyPath` задаёт путь по живому дереву. Если часы сейчас первый
+ребёнок станции, `children/0/name` приведёт к их имени. Стоит поставить
+перед часами табло, и по этому пути окажется другая надпись.
+У сохранённого переопределения свой адрес — исходные идентификаторы
+сущности и компонента и путь поля, например `transform.position`.
+Для свойства сущности идентификатор компонента пуст.
+
+[PrefabOverrideValue](../include/termin/prefab/prefab_override_value.hpp)
+сохраняет тип каждого узла дерева `tc_value`. Различаются скаляры,
+списки и кортежи, словари, плотные массивы с формой и типом элементов,
+зарегистрированные типы инспекции и ссылки на ресурсы. Список из трёх
+чисел остаётся списком. В Python захват ссылки использует сериализатор
+зарегистрированного типа. Для применения такой ссылки в C++ нужен
+`PrefabOverrideResourceResolver`. [Биндинг](../cpp/bindings/prefab_module.cpp)
+готовит данные с UUID, окончательный поиск выполняет тип поля.
+Восстановление исходного значения по неизвестному непустому UUID даёт
+ошибку. Имя ресурса пригодится для диагностики. В редакторе конкретные
+методы поиска предоставляет `ResourceManager` приложения.
+
+[Команды редактора](../../../editor/termin-app/termin/editor_core/prefab_override_capture.py)
+связывают правку объекта с изменением записей о полях, подавлении
+и размещении. Отмена и повтор восстанавливают обе стороны изменения.
+После обновления префаба объект может потребоваться найти заново
+по исходному идентификатору. В инспекторе видны принадлежность
+к префабу, число переопределений и ошибки состояния.
+
+## Что может измениться при обновлении
+
+`PrefabAsset.update_from` обходит живые экземпляры одного ресурса.
+`apply_to_instance(root)` ограничивает работу одним корнем.
+Согласование выполняет `state.reconcile(document)`.
+
+1. Проверяются документ, UUID ресурса и состояние экземпляра.
+2. [Согласование структуры](../src/prefab_structure_reconcile.cpp)
+   добавляет, убирает, перемещает и упорядочивает исходные узлы
+   и компоненты. Учитываются правила подавления и местный порядок.
+3. [Применение полей](../src/prefab_override_restore.cpp) обновляет
+   свойства из источника и восстанавливает местные переопределения.
+   Для подавленных целей они сохраняются до снятия подавления.
+4. Номер редакции меняется только при полном успехе. При ошибке
+   предыдущие операции уже могут быть видны. В `failures` указаны
+   фаза и адрес проблемы. После её устранения повторное согласование
+   продолжит работу с сохранившейся таблицей соответствий.
+
+Граница между исходным и местным проходит по этой таблице.
+Если из префаба исчезли часы, местное украшение под ними переедет
+к сохранившемуся предку. Если же к самим часам добавили местный
+компонент, для него останется местная сущность.
+
+`clear_property_override` восстанавливает значение из переданного
+документа и только после успеха удаляет запись. При групповом
+`clear_all_property_overrides` неудачные записи остаются в состоянии
+экземпляра. `discard_property_override` удаляет одну запись без
+восстановления поля. Это различие важно при ремонте данных.
+
+[Пути по дереву](../python/termin/prefab/property_path.py) ·
+[Проверки на C++](../tests/test_prefab_instantiator.cpp) ·
+[Повторная генерация в Python](../tests/test_prefab_asset_plugin.py)

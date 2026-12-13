@@ -1,0 +1,346 @@
+:root {
+  --termin-display-font: "Iowan Old Style", "Palatino Linotype", Palatino,
+    "Book Antiqua", Georgia, serif;
+  --termin-body-font: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont,
+    "Segoe UI", sans-serif;
+}
+
+[data-md-color-scheme="default"] {
+  --md-primary-fg-color: #f5f0e6;
+  --md-primary-fg-color--light: #faf7f0;
+  --md-primary-fg-color--dark: #e9e1d3;
+  --md-accent-fg-color: #ad4125;
+  --md-default-fg-color: #292724;
+  --md-default-fg-color--light: #66615a;
+  --md-default-fg-color--lighter: #918a80;
+  --md-default-fg-color--lightest: #d8d0c3;
+  --md-default-bg-color: #f5f0e6;
+  --md-code-fg-color: #332f2b;
+  --md-code-bg-color: #e9e1d3;
+  --md-typeset-a-color: #a43c22;
+}
+
+[data-md-color-scheme="slate"] {
+  --md-hue: 25;
+  --md-primary-fg-color: #191b1e;
+  --md-primary-fg-color--light: #25282c;
+  --md-primary-fg-color--dark: #111315;
+  --md-accent-fg-color: #ff8a64;
+  --md-default-fg-color: hsla(38, 26%, 92%, 0.96);
+  --md-default-fg-color--light: hsla(38, 18%, 82%, 0.72);
+  --md-default-fg-color--lighter: hsla(38, 14%, 76%, 0.42);
+  --md-default-fg-color--lightest: hsla(38, 12%, 70%, 0.14);
+  --md-default-bg-color: #191b1e;
+  --md-code-fg-color: #eee8dd;
+  --md-code-bg-color: #25282c;
+  --md-typeset-a-color: #ff9a76;
+}
+
+body {
+  font-family: var(--termin-body-font);
+}
+
+.md-header {
+  border-bottom: 1px solid var(--md-default-fg-color--lightest);
+  box-shadow: none;
+  color: var(--md-default-fg-color);
+}
+
+.md-header__title {
+  font-weight: 720;
+  letter-spacing: -0.015em;
+}
+
+[data-md-color-scheme="default"] .md-header {
+  background: rgba(245, 240, 230, 0.96);
+}
+
+[data-md-color-scheme="slate"] .md-header {
+  background: rgba(25, 27, 30, 0.96);
+}
+
+.md-header .md-header__button,
+.md-header .md-source {
+  color: var(--md-default-fg-color);
+}
+
+.md-main {
+  background:
+    radial-gradient(
+      circle at 52% 0%,
+      color-mix(in srgb, var(--md-accent-fg-color) 5%, transparent),
+      transparent 31rem
+    ),
+    var(--md-default-bg-color);
+}
+
+.md-grid {
+  max-width: 72rem;
+}
+
+.md-content__inner {
+  max-width: 47rem;
+  padding-bottom: 4rem;
+}
+
+.md-typeset {
+  font-size: 0.79rem;
+  line-height: 1.7;
+}
+
+/* A historical fragment should align with the heading, not its text baseline. */
+.md-typeset :is(h1, h2, h3, h4, h5, h6) > span[id]:empty:target {
+  display: block;
+}
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+  color: var(--md-default-fg-color);
+  font-family: var(--termin-display-font);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
+}
+
+.md-typeset h1 {
+  margin: 0 0 1.2rem;
+  font-size: clamp(2rem, 4vw, 2.7rem);
+  font-weight: 700;
+  letter-spacing: -0.035em;
+  line-height: 1.03;
+}
+
+.md-typeset h2 {
+  margin-top: 2.5em;
+  padding-top: 0.48em;
+  border-top: 1px solid var(--md-default-fg-color--lightest);
+  font-size: 1.42rem;
+  font-weight: 650;
+  letter-spacing: -0.02em;
+}
+
+.md-typeset h3 {
+  font-size: 1.18rem;
+  font-weight: 650;
+}
+
+.md-typeset .termin-routes p {
+  display: flex;
+  gap: .38rem;
+  flex-wrap: wrap;
+  margin: 1.1rem 0;
+}
+.md-typeset .termin-routes a {
+  flex: 1 1 auto;
+  padding: .36rem .55rem;
+  text-align: center;
+  font-weight: 580;
+  font-size: .73rem;
+  line-height: 1.55;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .24rem;
+}
+.md-typeset .termin-routes a:first-child {
+  color: var(--md-default-bg-color);
+  background: var(--md-typeset-a-color);
+  border-color: var(--md-typeset-a-color);
+}
+.md-typeset .termin-routes a:hover,
+.md-typeset .termin-routes a:focus-visible {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 1px;
+}
+@media (max-width: 32em) {
+  .md-typeset .termin-routes p {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .md-typeset .termin-routes a:first-child {
+    grid-column: 1 / -1;
+  }
+}
+
+.md-typeset a {
+  text-decoration-color: color-mix(
+    in srgb,
+    var(--md-typeset-a-color) 45%,
+    transparent
+  );
+  text-decoration-thickness: 0.06em;
+  text-underline-offset: 0.16em;
+}
+
+.md-typeset a:hover {
+  text-decoration-line: underline;
+  text-decoration-color: currentColor;
+}
+
+.md-typeset code {
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: 0.2rem;
+}
+
+.md-typeset pre > code {
+  border: 0;
+}
+
+.md-typeset blockquote {
+  color: var(--md-default-fg-color--light);
+  border-left-color: var(--md-accent-fg-color);
+}
+
+.md-typeset table:not([class]) {
+  border-color: var(--md-default-fg-color--lightest);
+  background: color-mix(
+    in srgb,
+    var(--md-code-bg-color) 42%,
+    var(--md-default-bg-color)
+  );
+}
+
+.md-nav__link--active {
+  font-weight: 680;
+}
+
+.md-footer-meta {
+  border-top: 1px solid var(--md-default-fg-color--lightest);
+  background: var(--md-footer-bg-color--dark);
+}
+.md-typeset .headerlink { white-space: nowrap; }
+.md-header .md-header__title { text-overflow: ellipsis; }
+.md-nav--primary > .md-nav__list > .md-nav__item--nested > .md-nav__link {
+  font-weight: 500;
+}
+
+@media screen and (max-width: 44.984375em) {
+  .md-typeset {
+    font-size: 0.77rem;
+  }
+  .md-content__inner {
+    padding-top: 0;
+    margin-top: .6rem;
+  }
+}
+
+/* Stages of a process, with complete figures in print and without JavaScript. */
+.md-typeset .termin-plates {
+  margin: 1.2rem 0;
+}
+.md-typeset .termin-plates figure {
+  display: block;
+  margin: .55rem 0 0;
+  width: 100%;
+}
+.md-typeset .termin-plates figure[hidden] { display: none; }
+.md-typeset .termin-plates figure p { margin: 0; }
+.md-typeset .termin-plates img {
+  display: block;
+  width: 100%;
+  border-radius: .26rem;
+}
+.md-typeset .termin-plates figcaption {
+  margin: .55rem auto 0;
+  max-width: 39rem;
+  font-size: .73rem;
+  line-height: 1.5;
+}
+.termin-plates-controls {
+  display: flex;
+  gap: .3rem;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.termin-plates-controls button {
+  color: var(--md-default-fg-color);
+  flex: 1 1 auto;
+  font: inherit;
+  font-size: .74rem;
+  font-weight: 580;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .25rem;
+  padding: .3rem .6rem;
+  cursor: pointer;
+}
+.termin-plates-controls button:hover,
+.termin-plates-controls button:focus-visible {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 1px;
+}
+.termin-plates-controls button[aria-pressed="true"] {
+  border-color: var(--md-typeset-a-color);
+  background: var(--md-typeset-a-color);
+  color: var(--md-default-bg-color);
+}
+@media print {
+  .md-typeset .termin-plates .termin-plates-controls { display: none; }
+  .md-typeset .termin-plates figure[hidden] { display: block; }
+  .md-typeset .termin-plates figure { break-inside: avoid; }
+}
+
+.md-typeset .termin-history {
+  margin-bottom: 1.3rem;
+  padding: .5rem .85rem;
+  border-left: .14rem solid var(--md-typeset-a-color);
+  color: var(--md-default-fg-color--light);
+  background: var(--md-code-bg-color);
+  font-size: .73rem;
+  line-height: 1.55;
+}
+
+.md-typeset .termin-history div { margin-top: .3rem; }
+.md-typeset .termin-history a {
+  display: inline-block;
+  max-width: 100%;
+  margin-inline-start: .12em;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+.md-typeset .termin-history a::before { content: "→ "; }
+.md-typeset .history-note { scroll-margin-block-start: 5rem; }
+.md-typeset .history-note:target {
+  font-weight: 700;
+  text-decoration: underline;
+  text-underline-offset: .15em;
+}
+.md-typeset tr:has(.history-note:target) {
+  background: color-mix(in srgb, var(--md-typeset-a-color) 9%, transparent);
+}
+
+@media screen and (max-width: 32rem) {
+  .md-typeset .md-typeset__table:has(.history-note),
+  .md-typeset table:has(.history-note),
+  .md-typeset table:has(.history-note) tbody {
+    display: block;
+    width: 100%;
+  }
+  .md-typeset table:has(.history-note) thead {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+  .md-typeset tr:has(.history-note) {
+    display: grid;
+    grid-template-columns: 3rem 1fr;
+    font-size: .71rem;
+  }
+  .md-typeset table:not([class]) tr:has(.history-note) td {
+    min-width: 0;
+    padding: .5rem .4rem .24rem;
+    overflow-wrap: anywhere;
+  }
+  .md-typeset tr:has(.history-note) td:first-child {
+    grid-row: span 2;
+    color: var(--md-default-fg-color--light);
+  }
+  .md-typeset table:not([class]) tr:has(.history-note) td:last-child {
+    padding-block: .14rem .5rem;
+    border: 0;
+    font-size: .67rem;
+  }
+  .md-typeset tr:has(.history-note) td:last-child::before {
+    content: "В справочнике → ";
+    color: var(--md-default-fg-color--light);
+  }
+}

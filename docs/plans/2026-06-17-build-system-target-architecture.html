@@ -40,6 +40,7 @@
 
     body {
       margin: 0;
+      overflow-wrap: anywhere;
       background:
         linear-gradient(90deg, rgba(23, 122, 117, 0.07) 0 1px, transparent 1px 100%),
         linear-gradient(0deg, rgba(51, 78, 138, 0.055) 0 1px, transparent 1px 100%),
@@ -222,7 +223,7 @@
       color: #2d3a43;
       font-size: 13px;
       font-weight: 700;
-      white-space: nowrap;
+      max-width: 100%;
     }
 
     .thesis {
@@ -461,8 +462,14 @@
       padding-left: 18px;
     }
 
+    .matrix-scroll {
+      overflow-x: auto;
+    }
+
     .matrix {
       width: 100%;
+      min-width: 36rem;
+      overflow-wrap: normal;
       border-collapse: collapse;
       border: 1px solid var(--line);
       border-radius: var(--radius);
@@ -953,42 +960,44 @@ termin-app/
           </p>
         </div>
 
-        <table class="matrix">
-          <thead>
-            <tr>
-              <th>Фаза</th>
-              <th>Ответственность</th>
-              <th>Выход</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td><strong>0. Preflight</strong></td>
-              <td>Проверка schema, entry scene, output dir, SDK capability manifest, shaderc, Gradle/Android SDK/NDK, OpenXR, Python runtime.</td>
-              <td><code>BuildContext</code> или fatal diagnostics.</td>
-            </tr>
-            <tr>
-              <td><strong>1. Graph Analysis</strong></td>
-              <td>Загрузка <code>.terminproj</code>, parse scenes без side effects, resolution handles, include rules, module descriptors, duplicate UUID/name checks.</td>
-              <td><code>build/graph.json</code>, <code>build/diagnostics.json</code>.</td>
-            </tr>
-            <tr>
-              <td><strong>2. Resource Compilation</strong></td>
-              <td>Compilation scenes, meshes, materials, shaders, pipelines, textures, fonts, audio, navmesh, voxels, foliage, Python modules.</td>
-              <td><code>package/</code> с runtime artifacts.</td>
-            </tr>
-            <tr>
-              <td><strong>3. Package Validation</strong></td>
-              <td>Schema version, relative paths, resource existence, shader matrix, duplicate UUIDs, material phases, scene refs, platform capabilities.</td>
-              <td>Validated runtime package или structured errors.</td>
-            </tr>
-            <tr>
-              <td><strong>4. Target Packaging</strong></td>
-              <td>Desktop bundle, Android APK, Quest/OpenXR APK. Runtime host получает уже проверенный package.</td>
-              <td>Deployable artifact, logs, dependency report.</td>
-            </tr>
-          </tbody>
-        </table>
+        <div class="matrix-scroll" role="region" aria-label="Ответственность и результаты фаз сборки">
+          <table class="matrix">
+            <thead>
+              <tr>
+                <th>Фаза</th>
+                <th>Ответственность</th>
+                <th>Выход</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>0. Preflight</strong></td>
+                <td>Проверка schema, entry scene, output dir, SDK capability manifest, shaderc, Gradle/Android SDK/NDK, OpenXR, Python runtime.</td>
+                <td><code>BuildContext</code> или fatal diagnostics.</td>
+              </tr>
+              <tr>
+                <td><strong>1. Graph Analysis</strong></td>
+                <td>Загрузка <code>.terminproj</code>, parse scenes без side effects, resolution handles, include rules, module descriptors, duplicate UUID/name checks.</td>
+                <td><code>build/graph.json</code>, <code>build/diagnostics.json</code>.</td>
+              </tr>
+              <tr>
+                <td><strong>2. Resource Compilation</strong></td>
+                <td>Compilation scenes, meshes, materials, shaders, pipelines, textures, fonts, audio, navmesh, voxels, foliage, Python modules.</td>
+                <td><code>package/</code> с runtime artifacts.</td>
+              </tr>
+              <tr>
+                <td><strong>3. Package Validation</strong></td>
+                <td>Schema version, relative paths, resource existence, shader matrix, duplicate UUIDs, material phases, scene refs, platform capabilities.</td>
+                <td>Validated runtime package или structured errors.</td>
+              </tr>
+              <tr>
+                <td><strong>4. Target Packaging</strong></td>
+                <td>Desktop bundle, Android APK, Quest/OpenXR APK. Runtime host получает уже проверенный package.</td>
+                <td>Deployable artifact, logs, dependency report.</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
 
       <section id="targets">

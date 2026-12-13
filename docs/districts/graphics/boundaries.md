@@ -1,82 +1,103 @@
-# Санитарный кордон
+# Где кончается Graphics
 
-Graphics легко превратить в свалку всего видимого. У сущности есть mesh —
-тащим сущность вниз. Редактор показывает texture — тащим editor selection.
-График стоит в widget — пусть plot знает GUI. Через месяц район уже владеет
-всем, кроме квитанций за электричество.
+У [трёх швартовных тумб](https://mirmik.github.io/termin/termin-app/models/) один меш.
+Во сколько библиотек Termin придётся заглянуть, чтобы найти остальные
+две? Для начала достаточно одной. Даже без просмотрщика и открытого
+проекта в файле можно увидеть все три ссылки на нулевой меш.
 
-Граница нужна раньше.
+## Документ, рисунок и уровень
 
-## Что принадлежит Graphics
+Этот фрагмент рассчитан на запуск из корня репозитория в
+`sdk-graphics/bin/termin_python -I`. [Исходная модель](https://mirmik.github.io/termin/termin-app/model/Bollards.glb)
+занимает около четырёх килобайт.
 
-Хороший кандидат:
+```python
+from termin.glb import load_glb_file
 
-- существует без engine scene и editor project;
-- описывает visual data, GPU execution, presentation primitive или
-  scene-neutral retained composition;
-- принимает explicit host/target/capabilities;
-- имеет installed CMake или Python contract;
-- тестируется headless либо маленьким window host;
-- зависит только от Core и других осмысленных Graphics packages.
+model = load_glb_file("editor/termin-app/docs/model/Bollards.glb")
+print(len(model.meshes), len(model.nodes))
+print([node.mesh_index for node in model.nodes])
+print(model.meshes[0].indices.size // 3)
+```
 
-## Что остаётся выше
+Получится `1 4`, затем `[None, 0, 0, 0]` и `264`. У первого узла
+нет собственной сетки. Следующие три ссылаются на одну и ту же.
+В массиве индексов достаточно места для 264 треугольников.
 
-Graphics не владеет:
+В [просмотрщике](https://github.com/mirmik/termin/blob/master/editor/termin-model-viewer/python/termin/model_viewer/model.py)
+у каждой тумбы своё положение. По трём экземплярам можно определить
+общие границы для камеры. Для самой [визуальной сцены](../../render/visual-scene.md)
+по-прежнему достаточно Graphics. А вот решение о том, какие объекты
+взять из документа и что писать в заголовке окна, принадлежит уже
+программе `termin show`.
 
-- `termin-assets`, asset databases, reload policy и default asset adapters;
-- `tc_scene`, ECS, entities и components;
-- physics integration;
-- authored engine render pipelines и lighting policy;
-- project management, player и editor bootstrap;
-- Android/OpenXR/Web application hosts.
+При [импорте модели в проект](../../assets/glb.md) появляются
+долговременные имена ресурсов, записи в метаданных и возможность
+создать [сущности уровня](https://mirmik.github.io/termin/termin-scene/). Нужны
+[каталог проекта](../../assets/index.md) и
+[адаптеры импорта](https://github.com/mirmik/termin/tree/master/editor/termin-glb-adapters).
+Простое чтение файла в первом примере этого за собой не влечёт.
 
-## Типовые пограничные дела
+## Движение без часов
 
-### GLB
+У некоторых библиотек граница проходит внутри одной строки.
+В выражении `manager.move(entity.transform, target, 2.0)`
+сущность знает, где хранится положение. Менеджер знает, как изменить
+его за две секунды. Ни один из них по этой записи не знает, сколько
+времени уже прошло.
 
-Portable parsing, encoded images, mesh/skeleton/animation data и transactional
-publication принадлежат `termin-glb`. `GLBAsset`, resource plugins, Entity
-instantiation и serialized-scene repair принадлежат
-`editor/termin-glb-adapters` или другим верхним adapters.
+Поднимем флаг на восемь единиц. В месте, где у сущности обычно
+находится трансформация, будет объект, умеющий только выдать
+локальную позу и принять другую.
 
-### Mesh, skeleton и animation
+```python
+from termin.geombase import GeneralPose3
+from termin.tween import Ease, TweenManager
 
-Data structures и runtime sampling находятся в Graphics. `MeshComponent`,
-`SkeletonComponent` и playback на Entity находятся в Engine component
-packages. Низкий тип не должен зависеть от сцены ради удобного метода
-`attach_to_entity()`.
+class Flag:
+    def __init__(self):
+        self.pose = GeneralPose3()
 
-### Tween
+    def local_pose(self):
+        return self.pose.copy()
 
-Easing, tween values и manager core принадлежат `termin-tween`.
-`TweenManagerComponent` — Engine adapter. Новый Graphics guide использует
-чистые primitives и не рекламирует compatibility re-export как архитектуру.
+    def relocate(self, pose):
+        self.pose = pose.copy()
 
-### Visual Scene и UI
+flag = Flag()
+clock = TweenManager()
+clock.move(flag, (0, 0, 8), 2.0, ease=Ease.OUT_QUAD)
+clock.update(1.0)
+print(flag.local_pose().lin.z)
+clock.update(1.0)
+print(flag.local_pose().lin.z, clock.count)
+```
 
-`termin-visual-scene` — маленькое retained дерево визуальных объектов, не ECS.
-`termin-gui-native` — widget/document model, не window manager и не application
-loop. `termin-window` — events и presentation, не UI policy.
+За первую секунду флаг пройдёт шесть единиц, за вторую — оставшиеся
+две. На выходе будут `6.0` и `8.0 0`. Последний ноль означает,
+что у менеджера закончились движения. Для квадратичного замедления
+`OUT_QUAD` к середине срока пройдено три четверти пути.
 
-### Plot и nodegraph
+У [перехода](../../animation/tween.md) время пришло от двух явных
+вызовов `update`. В полном SDK `TweenManagerComponent` из
+`termin.tween_components` берёт на себя вызовы в такт движку.
+При `from termin.tween import *` в обоих профилях доступны семь
+имён самого пакета. Явный прежний импорт компонента из `termin.tween`
+в полной установке поддержан для совместимости.
 
-`tcplot` остаётся toolkit-neutral; готовые widgets живут в
-`tcplot-gui-native`. Nodegraph mutations проходят через `GraphController`, а
-Python node/edge objects являются snapshots. UI projection не получает право
-обходить native mutation contract.
+## Что именно рисует приложение
 
-## Вопросы перед переездом
+| Задача | Что доступно в Graphics | Что добавляет приложение |
+| --- | --- | --- |
+| Повернуть руль по клипу | [Дорожка](../../animation/clip.md) выдаёт поворот по времени | [Проигрыватель](../../animation/player.md) находит сущность по номеру узла |
+| Показать кадр уровня | [Снимок и граф проходов](rendering.md) | [Обход компонентов](../../render/items.md), выбор источников света и конвейера |
+| Вывести вид из рубки | [Окно и показ текстуры](../../render/windows.md) | [Камера, область вывода](../../render/viewports.md) и связь с активной сценой |
+| Открыть панель приборов | [Документ](../../interface/document.md), [графики](../../interface/plots.md), [передача событий](../../interface/routing.md) | Связь со скоростью яхты, назначение фокуса относительно игры и редактора |
+| Соединить два прибора | [`GraphController`](../../interface/nodes.md) проверяет разъёмы и изменяет связи | Значение сигнала и порядок расчёта показаний |
+| Передать PNG по запросу | [Чтение и кодирование текстуры](../../diagnostics/screenshot.md) | Доступ к устройству, выбор объекта съёмки, передача вызова в [поток приложения](../../core/mcp.md) |
 
-1. Сможет ли код работать в headless Graphics showcase без Engine?
-2. Принимает ли он device/target/context явно, или ищет process-global мир?
-3. Это visual/runtime data или adapter к scene/assets/components?
-4. Владелец lifetime и shutdown назван в API?
-5. Решение опирается на capability или на строку backend-а?
-6. Installed consumer способен проверить контракт без исходников?
-
-Если ответы указывают вверх, оставьте код наверху. Близость к пикселю ещё не
-делает объект частью Graphics — как близость к электростанции не делает
-прохожего турбиной.
-
-Нормативная граница всего города описана в
-[District monorepo ADR](../../architecture/2026-08-14-district-monorepo.md).
+Простой способ найти эту границу в собственном коде — посмотреть,
+что ему пришлось передать. Мешу хватило документа, движению — позы
+и времени, снимку — готовой текстуры. Решение о том, какой файл
+считать частью проекта, чья поза меняется и из какого окна можно
+брать изображение, осталось у владельца этих объектов.

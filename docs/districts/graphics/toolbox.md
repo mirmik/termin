@@ -1,81 +1,71 @@
-# Карта механизмов
+# Восемнадцать пакетов Graphics
 
-Graphics состоит из восемнадцати пакетов. Это не восемнадцать способов
-нарисовать треугольник: часть хранит переносимые данные, часть разговаривает с
-GPU, часть строит retained composition, а несколько модулей существуют ровно
-для того, чтобы соседние слои не начали знать друг о друге лишнее.
+В [перечне района](https://github.com/mirmik/termin/blob/master/build-system/districts.json) `termin-glb-native`
+и `termin-glb` занимают две строки. В меню импорта модели виден один
+пункт. А в [списке целей CMake](../../embedding/catalog.md) на всю
+работу с GLB приходится одна цель `termin_glb::termin_glb`. У каждого
+списка своё назначение. Ниже за единицу принята библиотека или пакет
+исходного дерева. Последний столбец помогает обратиться к нему
+из установленного [SDK](sdk.md).
 
-Канонический roster задаёт
-[`build-system/districts.json`](https://github.com/mirmik/termin/blob/master/build-system/districts.json).
+## Данные из файла
 
-## Переносимые данные и импорт
+| Пакет | Что можно получить отдельно от проекта | Имена в SDK |
+| --- | --- | --- |
+| `termin-image` | [Массив RGBA и его размеры](../../assets/textures.md), закодированный PNG | `termin.image`, `termin_image::termin_image` |
+| `termin-mesh` | [Вершины, индексы и части сетки](../../assets/meshes.md) | `termin.mesh`, `tmesh::termin_mesh` |
+| `termin-glb-native` | [Состав документа GLB](../../assets/glb.md), байты изображения, публикацию выбранного меша | `termin.glb.native` |
+| `termin-glb` | Массивы и связи [модели glTF или GLB](../../assets/glb.md), варианты преобразования осей | `termin.glb`, `termin_glb::termin_glb` |
 
-| Package | Ответственность | Публичная поверхность |
-|---|---|---|
-| `termin-image` | Decode, encode и image values | `termin.image`, `termin_image::termin_image` |
-| `termin-tween` | Чистые easing и tween primitives | `termin.tween` |
-| `termin-mesh` | Canonical mesh/resource data | `termin.mesh`, `tmesh::termin_mesh` |
-| `termin-skeleton` | Skeleton hierarchy и bulk publication | `termin.skeleton`, `termin_skeleton::termin_skeleton` |
-| `termin-animation` | Clips, tracks, sampling и serialization | `termin.animation`, `termin_animation::termin_animation` |
-| `termin-glb-native` | Компактный cgltf-backed document boundary | `termin.glb.native` |
-| `termin-glb` | Portable GLB/glTF data и loading | `termin.glb`, `termin_glb::termin_glb` |
+Имена в файле и имена типов Termin могут совпадать лишь отчасти.
+В частности, `scene` в загруженной модели ещё не означает открытую
+сцену движка. [Следующий шаг](boundaries.md) зависит от того, будет
+ли это просмотр, импорт в проект или создание экземпляра.
 
-Эти пакеты не должны приобретать Entity или AssetManager только потому, что
-данные однажды окажутся в сцене. Engine adapters живут выше.
+## Движение
 
-Animation runtime уверенно обрабатывает LINEAR и STEP TRS tracks. CUBICSPLINE
-и morph-weight tracks сохраняются и проходят round trip, но их sampling пока
-завершается явной ошибкой. Документация предпочитает честный отказ
-воображаемой поддержке.
+| Пакет | Где хранятся исходные данные | Имена в SDK |
+| --- | --- | --- |
+| `termin-skeleton` | В [иерархии костей](../../animation/skeleton.md) с исходными преобразованиями | `termin.skeleton`, `termin_skeleton::termin_skeleton` |
+| `termin-animation` | В [дорожках](../../animation/clip.md) со своими ключами и способом интерполяции | `termin.animation`, `termin_animation::termin_animation` |
+| `termin-tween` | В [описании перехода](../../animation/tween.md). Начальное значение можно взять у адресата в момент старта | `termin.tween` |
 
-## GPU и render execution
+В клипе можно сохранить больше, чем умеет воспроизвести его
+`sample_track`. Линейные и ступенчатые дорожки перемещения, поворота
+и масштаба читаются во времени. У кубических кривых и весов изменения
+формы такой вызов пока даст `RuntimeError`. Для [файла анимации](../../animation/file.md)
+возможность сохранить эти данные имеет самостоятельную ценность.
 
-| Package | Ответственность | Публичная поверхность |
-|---|---|---|
-| `termin-graphics` | GPU API, device/context, resources, `GraphicsHost` | `tgfx`, `tgfx::termin_graphics2` |
-| `termin-shader-runtime` | Поиск shader tools и source-project runtime config | `termin.shader_runtime`, `termin.shader_tools` |
-| `termin-materials` | Shader, material и surface contracts | `termin.materials`, `termin_materials::termin_materials` |
-| `termin-render-core` | Framegraph, pipelines, snapshots и task planning | `termin_render_core::termin_render_core` |
-| `termin-graphics-mcp` | Texture readback и PNG screenshot helpers | `termin.graphics.mcp` |
+## Команда и результат
 
-`termin-graphics` всё ещё содержит legacy resource surface рядом с современным
-tgfx2 API. Для нового native GPU-кода предпочтителен target
-`tgfx::termin_graphics2`; существование старого target не является приглашением
-строить новый compatibility layer.
+| Пакет | Операция | Имена в SDK |
+| --- | --- | --- |
+| `termin-graphics` | Создать [устройство](../../render/devices.md), записать команды, получить текстуру | `termin.graphics`, `tgfx::termin_graphics2`, для ресурсов также `tgfx::termin_graphics` |
+| `termin-materials` | Разобрать [программу](../../render/shaders.md), назначить фазы и [параметры](../../render/materials.md) | `termin.materials`, `termin_materials::termin_materials` |
+| `termin-shader-runtime` | Найти [инструменты](../../render/artifacts.md) и задать пути к результатам компиляции | `termin.shader_runtime`, `termin.shader_tools` |
+| `termin-render-core` | Опубликовать [снимок](rendering.md), составить расписание проходов и исполнить их | `termin_render_core::termin_render_core` |
+| `termin-graphics-mcp` | Считать текстуру и [оформить снимок](../../diagnostics/screenshot.md) для ответа | `termin.graphics.mcp` |
 
-`termin-render-core` намеренно не имеет Python package. Его контракт —
-scene-neutral C/C++ execution, а не второй high-level renderer binding.
+У `termin-render-core` нет самостоятельной привязки Python. Его
+[структуры C и классы C++](https://github.com/mirmik/termin/tree/master/graphics/termin-render-core/include)
+можно использовать без `termin-render` из района Engine.
+Для вывода двумерного рисунка можно обойтись и без самого ядра
+рендеринга. Пример [с двумя парусами](getting-started.md) использует
+только устройство с холстом, кодировщик изображений и Core.
 
-## Presentation и инструменты
+## Представление и ввод
 
-| Package | Ответственность | Публичная поверхность |
-|---|---|---|
-| `termin-window` | Native windows, events и texture presentation | `termin.window`, `termin_window::termin_window` |
-| `termin-visual-scene` | Retained 2D/3D object trees и interaction | `termin.visual_scene`, `termin_visual_scene::termin_visual_scene` |
-| `termin-gui-native` | Retained widget/document core и offscreen UI | `termin.gui_native`, `termin_gui_native::termin_gui_native` |
-| `termin-nodegraph` | Headless graph core и optional UI projection | `termin.nodegraph`, `termin_nodegraph::core` |
-| `termin-plot` (`tcplot` source) | Toolkit-neutral 2D/3D plotting | `termin.plot`, `tcplot::tcplot` |
-| `termin-plot-gui-native` (`tcplot-gui-native` source) | Leaf bridge: готовые Plot widgets для native GUI | `termin.plot.gui_native`, `tcplot_gui_native::tcplot_gui_native` |
+| Пакет | Собственные объекты | Имена в SDK |
+| --- | --- | --- |
+| `termin-window` | [Окно, события и показ текстуры](../../render/windows.md) | `termin.window`, `termin_window::termin_window` |
+| `termin-visual-scene` | [Деревья визуальных элементов](../../render/visual-scene.md), преобразования, проверка попадания | `termin.visual_scene`, `termin_visual_scene::termin_visual_scene` |
+| `termin-gui-native` | [Документы](../../interface/document.md), [раскладка](../../interface/layout.md), [получатель ввода](../../interface/routing.md) | `termin.gui_native`, `termin_gui_native::termin_gui_native` |
+| `termin-nodegraph` | [Узлы, разъёмы и соединения](../../interface/nodes.md), отдельно их представление | `termin.nodegraph`, `termin_nodegraph::core`, `termin_nodegraph::ui` |
+| `tcplot` | [Оси, ряды и метки](../../interface/plots.md), [поверхности](../../interface/plots3d.md) | `termin.plot`, `tcplot::tcplot` |
+| `tcplot-gui-native` | Виджеты `Plot2D` и `Plot3D` для документа | `termin.plot.gui_native`, `tcplot_gui_native::tcplot_gui_native` |
 
-`termin-window` включается для SDL-enabled desktop usage. Headless document
-composition использует GUI offscreen targets без окна.
-
-`tcplot` не зависит от GUI. Готовый `Plot2D` или `Plot3D` появляется только в
-leaf bridge `tcplot-gui-native`; обратная зависимость из plot core запрещена.
-
-## Детальные паспорта
-
-- [termin-graphics](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/docs/index.md)
-- [termin-render-core](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/docs/index.md)
-- [termin-visual-scene](https://github.com/mirmik/termin/blob/master/graphics/termin-visual-scene/docs/index.md)
-- [termin-window](https://github.com/mirmik/termin/blob/master/graphics/termin-window/docs/index.md)
-- [termin-gui-native](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/README.md)
-- [termin-nodegraph](https://github.com/mirmik/termin/blob/master/graphics/termin-nodegraph/docs/index.md)
-- [tcplot](https://github.com/mirmik/termin/blob/master/graphics/tcplot/docs/index.md)
-- [termin-mesh](https://github.com/mirmik/termin/blob/master/graphics/termin-mesh/docs/index.md)
-- [termin-glb](https://github.com/mirmik/termin/blob/master/graphics/termin-glb/docs/index.md)
-- [termin-skeleton](https://github.com/mirmik/termin/blob/master/graphics/termin-skeleton/docs/index.md)
-- [termin-animation](https://github.com/mirmik/termin/blob/master/graphics/termin-animation/docs/index.md)
-
-Package passports описывают детали. Эта страница отвечает на другой вопрос:
-почему они находятся в одном районе и где между ними должна проходить стена.
+У графика может быть несколько представлений. Место, где библиотека
+включена в набор виджетов, легче всего найти по `Plot2D`. Место,
+где задаётся интервал значений, — по самой оси. На двух соседних
+страницах [галереи](../../embedding/gallery.md) видно, как подменяется
+содержимое узлов при прежней структуре графа.

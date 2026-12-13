@@ -1,4 +1,6 @@
+import json
 import os
+import shutil
 import subprocess
 import struct
 from pathlib import Path
@@ -6,8 +8,27 @@ from pathlib import Path
 import pytest
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+def _shader_tool(variable: str, installed: Path, *, search_path: bool = False) -> Path:
+    explicit = os.environ.get(variable)
+    if explicit:
+        path = Path(explicit)
+    elif search_path and (found := shutil.which(installed.name)):
+        path = Path(found)
+    else:
+        path = installed
+        if not path.is_file():
+            pytest.skip(f"shader tool is not installed: {path}")
+    if not path.is_file() or not os.access(path, os.X_OK):
+        pytest.fail(f"{variable} is not an executable file: {path}")
+    return path.resolve()
+
+
+def _resolve_slangc(*, search_path: bool = True) -> Path:
+    root = Path(__file__).resolve().parents[4]
+    lock = json.loads((root / "build-system/slang-toolchain-lock.json").read_text(encoding="utf-8"))
+    executable = "slangc.exe" if os.name == "nt" else "slangc"
+    installed = root / "build/toolchains" / f"slang-{lock['version']}" / "bin" / executable
+    return _shader_tool("TERMIN_SLANGC", installed, search_path=search_path)
 
 
 def _termin_shaderc() -> Path:
@@ -20,7 +41,22 @@ def _termin_shaderc() -> Path:
     return compiler
 
 
-def _write_fake_slangc(path: Path, *, exit_code: int = 0) -> Path:
+def _spirv_fixture(*names: str) -> bytes:
+    """Instruction stream for structural checks, with one active descriptor per name."""
+    words = [0x07230203, 0x00010500, 0, len(names) + 1, 0]
+    for resource_id, name in enumerate(names, 1):
+        raw = name.encode("utf-8") + b"\0"
+        raw += b"\0" * (-len(raw) % 4)
+        label = struct.unpack(f"<{len(raw) // 4}I", raw)
+        words += [((len(label) + 2) << 16) | 5, resource_id, *label]  # OpName
+        words += [(4 << 16) | 71, resource_id, 33, resource_id - 1]  # Binding
+        words += [(4 << 16) | 71, resource_id, 34, 0]  # DescriptorSet
+    return struct.pack(f"<{len(words)}I", *words)
+
+
+def _write_fake_slangc(
+    path: Path, *, exit_code: int = 0, spirv_resources: tuple[str, ...] = ()
+) -> Path:
     path.write_text(
         "#!/usr/bin/env python3\n"
         "import json, os, pathlib, sys\n"
@@ -34,7 +70,7 @@ def _write_fake_slangc(path: Path, *, exit_code: int = 0) -> Path:
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "target = sys.argv[sys.argv.index('-target') + 1]\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(('FAKE-' + target).encode('ascii'))\n",
+        f"out.write_bytes({_spirv_fixture(*spirv_resources)!r} if target == 'spirv' else ('FAKE-' + target).encode('ascii'))\n",
         encoding="utf-8",
     )
     path.chmod(0o755)

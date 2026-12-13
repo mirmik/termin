@@ -184,3 +184,64 @@ TEST_CASE("SceneManager elevation is explicit, validated and recursion-safe") {
     });
     CHECK_FALSE(tc_scene_handle_valid(manager.elevate_scene(recursive)));
 }
+
+TEST_CASE("SceneManager group close visits only original bindings even after a rehash") {
+    using namespace termin;
+    for (bool all : {false, true}) {
+        const SceneKey a("a", SceneRole::Runtime);
+        const SceneKey b("b", SceneRole::Runtime);
+        tc_scene_handle replacement = TC_SCENE_HANDLE_INVALID;
+        int visits = 0;
+        SceneManager manager;
+        const auto first = manager.create_scene(a);
+        const auto second = manager.create_scene(b);
+        REQUIRE(tc_scene_alive(first));
+        REQUIRE(tc_scene_alive(second));
+        manager.set_on_before_scene_close([&](const SceneKey& key) {
+            if (++visits != 1) return;
+            const auto& peer = key == a ? b : a;
+            CHECK(manager.close_scene(peer));
+            replacement = manager.create_scene(peer);
+            for (int i = 0; i < 32; ++i) {
+                CHECK(tc_scene_alive(manager.create_scene(SceneKey(std::to_string(i), SceneRole::Runtime))));
+            }
+            CHECK(manager.has_scene(key));
+        });
+        if (all) manager.close_all_scenes();
+        else manager.close_scenes(SceneRole::Runtime);
+        manager.set_on_before_scene_close({});
+        CHECK_EQ(visits, 2);
+        CHECK_FALSE(tc_scene_alive(first));
+        CHECK_FALSE(tc_scene_alive(second));
+        CHECK(manager.is_registered(replacement));
+        CHECK_EQ(manager.scene_entries().size(), 33u);
+    }
+}
+
+TEST_CASE("SceneManager keeps a closing binding stable through both callbacks") {
+    using namespace termin;
+    const SceneKey original("a", SceneRole::Runtime);
+    const SceneKey renamed("b", SceneRole::Runtime);
+    int visits = 0;
+    SceneManager manager;
+    const auto scene = manager.create_scene(original);
+    REQUIRE(tc_scene_alive(scene));
+    manager.set_on_before_scene_close([&](const SceneKey& key) {
+        if (++visits != 1) return;
+        CHECK(manager.is_registered(scene));
+        CHECK_FALSE(manager.close_scene(key));
+        CHECK_FALSE(manager.unregister_scene(key));
+        CHECK_FALSE(manager.rekey_scene(key, renamed));
+        manager.close_all_scenes();
+    });
+    manager.set_before_scene_destroy_guard([&](tc_scene_handle handle) {
+        ++visits;
+        CHECK(tc_scene_handle_eq(handle, scene));
+        CHECK_FALSE(manager.unregister_scene(original));
+        CHECK(manager.has_scene(original));
+    });
+    CHECK(manager.close_scene(scene));
+    CHECK_EQ(visits, 2);
+    CHECK_FALSE(tc_scene_alive(scene));
+    CHECK(manager.scene_entries().empty());
+}

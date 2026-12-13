@@ -67,6 +67,26 @@
 в C++ вызов `window.poll_events()` выбирает события этого окна и вызывает
 обработчик, установленный через `set_event_handler`.
 
+Опрос можно остановить на определённом сочетании клавиш.
+В [оконном плеере проекта](https://mirmik.github.io/termin/termin-app/source-player/) этот вызов
+выглядит так.
+
+```python
+from termin.base import Key, Mods
+
+quit_requested = window.poll_events_until_shortcut(
+    Key.F12, Mods.CTRL.value | Mods.SHIFT.value
+)
+```
+
+До совпадения события идут обычным путём. Для остановки нужно новое
+нажатие F12 с точно указанными модификаторами. Автоповтор, отпускание
+клавиши и нажатие с дополнительным Alt пройдут к обработчику.
+Само совпавшее нажатие [окно](https://github.com/mirmik/termin/blob/master/graphics/termin-window/src/backend_window.cpp)
+заберёт себе и вернёт `True`. Следующие сообщения останутся в очереди.
+Если совпадения не было, результат — `False`. Поэтому игру можно закрыть
+по **Ctrl+Shift+F12**, даже когда у сцены свой обработчик клавиатуры.
+
 Для коллекции окон `manager.pump_events()` собирает сообщения и возвращает
 число добавленных событий. В C++ `take_events(handle)` забирает накопленное
 для одного окна с сохранением порядка. В Python у менеджера доступны
@@ -102,7 +122,7 @@ count = adapter.consume_pending_events(manager, handle, interceptor=intercept)
 У скрытого или свёрнутого окна SDL оно тоже ложно. В GUI готовность
 к рисованию `adapter.render_ready` учитывает ещё и потребность в обновлении.
 Если документ изменился у свёрнутого окна, потребность сохраняется
-до восстановления.
+до [восстановления окна](../editor-idle-smoke.md#restored).
 
 `window.present(color_tex)` принимает изображение с линейными значениями
 цвета, уже подготовленное для дисплея. Физическое кодирование для
@@ -115,7 +135,7 @@ count = adapter.consume_pending_events(manager, handle, interceptor=intercept)
 У окна есть два свойства режима показа. `requested_presentation_mode`
 помнит, что просило приложение. `presentation_mode` сообщает, что
 получилось у платформы. Оба режима и наблюдаемый порядок кадров можно
-сопоставить на [окне со счётчиком](../smoke-checks.md#present).
+сопоставить на [записи окна со счётчиком](../diagnostics/order.md).
 
 [Сеанс](https://github.com/mirmik/termin/blob/master/graphics/termin-window/src/backend_window.cpp) ·
 [Коллекция окон](https://github.com/mirmik/termin/blob/master/graphics/termin-window/src/window_manager.cpp) ·

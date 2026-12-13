@@ -1,84 +1,100 @@
-# Shader artifact runtime
+# Как устройство находит программу шейдера {#shader-artifact-runtime}
 
-Shader artifact resolution is scoped to a `tgfx::GraphicsHost` and its render
-device. `termin::ShaderArtifactResolver` carries the artifact root, writable
-cache root, compiler path and dev-compile policy. `RenderEngine` accepts this
-configuration before or after lazy tgfx2 initialization and applies it to the
-runtime device.
+Для одного и того же `ColorPass` на двух устройствах могут понадобиться
+разные программы. Более того, оба устройства могут сообщить, что
+работают через OpenGL. Точный вариант задаёт ответ на
+`device.shader_artifact_target()`. Местоположение файла и возможность
+собрать его на месте определяет
+[ShaderArtifactResolver](../include/tgfx2/shader_artifact_resolver.hpp)
+этого устройства.
 
-The primary artifact root is writable when development compilation is enabled.
-Resolvers may also carry ordered immutable fallback roots. Resolution checks
-the writable root first and then the installed roots, while newly compiled
-artifacts are written only to the primary root. This lets a packaged
-application reuse engine artifacts from an installed wheel and compile its own
-Slang shaders into a user cache without modifying `site-packages` or copying
-the complete engine artifact tree.
+## Имя и содержимое
 
-The Graphics wheel provides `termin_shaderc`, not the Slang backend compiler.
-Runtime Slang compilation is an explicit development mode and still resolves
-an external `slangc` through `TERMIN_SLANGC`, Termin settings, or `PATH`.
+По [точной цели](../include/tgfx2/shader_artifact_target.hpp) устройство
+выбирает каталог, стадию и расширение. У `OpenGL450` имя в диагностике
+`opengl450`, но ключ компилятора и имя каталога остались `opengl`.
+Для `OpenGL330` и `WebGL2` служат отдельные `opengl330` и `webgl2`.
 
-Each resolver remembers a failed development compilation for the shader's
-current source/version, dependencies, compiler identity, stage, exact artifact
-target and resolver configuration. Repeated draws reuse that failure instead
-of starting the external compiler again. The first failure is logged; callers
-can distinguish a repeated failure through `ShaderArtifactLoadStatus`.
-An available current primary artifact or immutable fallback is still checked
-before the remembered failure.
+[Компилятор](../tools/termin_shaderc.cpp) получает из Slang для этих
+двух целей промежуточный SPIR-V 1.3. SPIRV-Cross собирает пары
+изображений и сэмплеров и выдаёт GLSL 330 core либо GLSL ES 300.
+Перевод выполняется при компиляции. Устройство не переделывает
+уже установленный GLSL 450. При ошибке преобразования компиляция
+завершается неудачей. Рядом с готовой стадией сохраняется
+[описание раскладки](../../../docs/render/layout.md).
 
-Changing the inputs permits another attempt. `configure()` and changed settings
-clear remembered failures; setting the same value preserves them. An explicit
-retry calls `device.shader_artifact_resolver().clear_failed_compilations()`.
-Use this retry after changing an external backend compiler such as `slangc`
-without changing the `termin_shaderc` executable or resolver configuration.
-Copies of a resolver retain configuration and start with independent empty
-failure caches. Destroying a registered tc shader clears its device resolver's
-failures even when that shader never produced a GPU handle.
+[Указатель стадий](../../../docs/render/stages.md) позволяет найти
+исходник по готовому имени файла. Остальные цели и параметры команды
+описаны в [справочнике компилятора](../../../docs/render/artifacts.md).
 
-Concurrent CPU artifact loads with immutable inputs serialize development
-compilation within one resolver. Diagnostics and artifact read callbacks run
-outside that lock, so they can request a retry. Concurrent source or resolver
-configuration changes remain outside this contract, as do GPU device calls.
+## Кто выбирает каталоги
 
-Runtime package loading is transactional with respect to shader resolution:
-`RuntimePackageLoader` validates and loads a package, then returns a
-`ShaderRuntimeConfiguration` in its result. The player, Android and OpenXR
-composition roots explicitly apply that configuration to their `RenderEngine`.
-The Python player follows the same rule. A failed package load therefore does
-not mutate another runtime's artifact resolver.
+`tgfx::GraphicsHost` передаёт настройку устройству.
+[RenderEngine](../../termin-render-core/src/render_engine.cpp)
+может принять её и до создания устройства. Загрузчик пакета возвращает
+`ShaderRuntimeConfiguration` вместе с результатом успешной загрузки.
+[Плеер](../../../editor/termin-player/src/player_runtime_host.cpp),
+[Android](../../../platform/termin-android/src/bootstrap.cpp) и
+[OpenXR](../../../platform/termin-openxr/src/openxr_android_runtime_smoke.cpp)
+применяют её к своему экземпляру. Неудачная попытка открыть пакет
+оставляет настройки действующего устройства на месте.
+Возможность читать по запросу через `ReadCallback` нужна в том числе
+[пакету в памяти](../../../docs/engine/reader.md).
 
-Backend shader caches remain device-owned because compiled shader handles are
-device resources. Every cache entry records the resolver revision. Reconfiguring
-one device increments its resolver revision, so an old entry is discarded on
-the next use instead of reusing a shader compiled from the previous root.
+Сначала проверяется основной `artifact_root`, затем по порядку
+`fallback_artifact_roots`. При разрешённой компиляции новый результат
+пишется только в основной каталог, промежуточные файлы — в `cache_root`.
+Поэтому приложение может использовать установленные программы Graphics
+и дописывать собственные в личный каталог, оставляя `site-packages`
+без изменений.
 
-Artifact identity is selected with `tgfx::ShaderArtifactTarget`, independently
-from `BackendType`. This matters for the GL family: modern desktop OpenGL keeps
-the compatible `shaders/opengl/` layout, while OpenGL 3.3 and WebGL2 use the
-distinct `shaders/opengl330/` and `shaders/webgl2/` roots. The modern desktop
-profile is reported as `opengl450`, while its compiler/package key and retained
-artifact root remain `opengl`. A render device may
-therefore report the OpenGL backend while selecting the exact offline shader
-profile through its capabilities. Generation of those constrained artifacts is
-a separate build-pipeline concern; the runtime must never rewrite modern GLSL
-into an older dialect. `termin_shaderc` generates both constrained profiles
-from Slang SPIR-V through the repository-pinned SPIRV-Cross dependency:
+У самостоятельного приложения C++ есть
+[tgfx::configure_default_standalone_shader_runtime](../src/tgfx2/standalone_shader_runtime.cpp).
+Ему нужны открытый `GraphicsHost`, непустая метка каталога, `termin_shaderc`
+и `slangc`. Для метки подходят латинские буквы, цифры и `.`, `_`, `-`.
+Одиночная и двойная точка запрещены. Если задан
+`TERMIN_SDK_SHADER_CACHE_ROOT`, метка становится подкаталогом этого
+корня. В нём создаются `artifacts/` и `cache/`. В отсутствие переменной
+используется пользовательский каталог кэша платформы.
 
-```text
-Slang source -> SPIR-V 1.3 -> GLSL 330 core
-                           -> GLSL ES 300
-```
+Пути к программам можно указать через `TERMIN_SHADERC` и `TERMIN_SLANGC`.
+При автоматическом поиске участвуют также настройки, SDK, дерево сборки
+и `PATH`. В [колесе Graphics](../../../docs/embedding/graphics.md)
+есть `termin_shaderc`, а для компиляции Slang при исполнении нужен ещё
+доступный извне `slangc`. Старые общие настройки tgfx2 для всего процесса
+остались у самостоятельных инструментов и тестов без `RenderEngine`.
 
-SPIRV-Cross owns language lowering and combined image/sampler generation. The
-compiler rejects cross-compilation failures and still emits the ordinary
-reflection layout sidecar beside every artifact.
+## Две причины не начинать работу сначала
 
-Standalone C++ applications that create a `GraphicsHost` directly can call
-`tgfx::configure_default_standalone_shader_runtime`. It discovers
-`termin_shaderc` and `slangc` from explicit environment settings, the active
-SDK/build tree, or `PATH`, then configures a host-scoped resolver backed by the
-platform user cache. `TERMIN_SDK_SHADER_CACHE_ROOT` overrides that cache base.
+Готовая программа GPU принадлежит устройству. Её запись в кэше
+содержит номер ревизии настроек. При следующем обращении после
+смены каталога прежняя запись устареет, даже если исходный текст
+не менялся.
 
-The old process-global tgfx2 setters remain as a compatibility boundary for
-standalone graphics tools and tests that do not own a `RenderEngine`. Engine,
-editor and packaged runtime paths must not use them.
+Второй случай обратный. Программы ещё нет, но неудачная попытка
+скомпилировать её уже была. [Код загрузки](../src/tgfx2/tc_shader_bridge.cpp)
+проверяет доступные готовые файлы и только после этого может вернуть
+`ShaderArtifactLoadStatus::CachedFailure`. Иначе один неверный символ
+в программе заново запускал бы компилятор на каждом кадре.
+
+Имеют значение исходник и его версия, зависимости, идентичность
+компилятора, точная цель, стадия и настройки. Первая неудача попадает
+в журнал. Изменение входа разрешает новую попытку. Важны четыре
+частности.
+
+* Повторная установка того же значения отдельным методом `set_*`
+  сохраняет ревизию и запомненную ошибку. `configure()` заменяет
+  настройки целиком, включая функцию чтения, и начинает новую ревизию.
+* После замены внешнего `slangc` при прежнем `termin_shaderc` можно
+  вызвать `device.shader_artifact_resolver().clear_failed_compilations()`.
+* Копия получает настройки и собственный пустой кэш. Удаление
+  зарегистрированного шейдера очищает его записи, даже если до
+  создания объекта GPU дело не дошло.
+* При неизменных входах один экземпляр последовательно проводит
+  параллельные запросы на компиляцию. Диагностика и чтение через
+  обратный вызов происходят вне блокировки компиляции. Эти гарантии
+  не распространяются на одновременную смену исходников, изменение
+  конфигурации или обращения к самому GPU.
+
+[Проверки повторов, копирования и конкурентных обращений](../tests/test_tgfx2_device_factory.cpp) ·
+[Настройки и номер ревизии](../src/tgfx2/shader_artifact_resolver.cpp)

@@ -1,3 +1,4 @@
+INHERIT: build-system/docs-theme.yml
 site_name: Termin
 site_description: 3D-движок и редактор для интерактивных приложений и физического моделирования
 site_url: https://mirmik.github.io/termin/
@@ -5,32 +6,12 @@ repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/docs/
 docs_dir: docs
-exclude_docs: |
-  /editorial/
 theme:
-  name: material
-  language: ru
-  icon:
-    logo: material/city-variant-outline
-  features:
-    - navigation.sections
-    - navigation.indexes
-    - navigation.top
-    - navigation.footer
-    - content.code.copy
-    - search.suggest
-    - search.highlight
-  palette:
-    - media: "(prefers-color-scheme: light)"
-      scheme: default
-      toggle:
-        icon: material/weather-night
-        name: Переключить на тёмную сторону
-    - media: "(prefers-color-scheme: dark)"
-      scheme: slate
-      toggle:
-        icon: material/weather-sunny
-        name: Вернуться к дневному свету
+  custom_dir: build-system/docs-theme
+hooks:
+  - scripts/build/docs_index.py
+  - scripts/build/docs_history.py
+  - scripts/build/docs_shaders.py
 markdown_extensions:
   - admonition
   - md_in_html
@@ -42,42 +23,59 @@ markdown_extensions:
   - attr_list
   - pymdownx.highlight:
       anchor_linenums: true
+  - pymdownx.saneheaders
   - pymdownx.superfences
-extra_css:
-  - stylesheets/extra.css
 extra_javascript:
   - javascripts/plates.js
 nav:
   - Главная: index.md
   - Первые шаги: getting-started.md
-  - Камера в коде: first-camera/index.md
-  - Генерация сцен, префабов и ресурсов: scene-generation.md
+  - Пакеты по назначению: modules.md
+  - Указатель команд Task: building/tasks.md
+  - Проект и редактор:
+      - Проект и редактор: https://mirmik.github.io/termin/termin-app/
+      - Что хранится в проекте: https://mirmik.github.io/termin/termin-app/concepts/
+      - Какая сцена откроется: https://mirmik.github.io/termin/termin-app/scene-paths/
+      - Открытие документа: https://mirmik.github.io/termin/termin-app/document/
+      - Дерево и история правок: https://mirmik.github.io/termin/termin-app/history/
+      - Play, пауза и остановка: https://mirmik.github.io/termin/termin-app/play/
+      - Камера редактора: https://mirmik.github.io/termin/termin-app/editor-camera/
+      - Куб ориентации: https://mirmik.github.io/termin/termin-app/orientation-cube/
+      - Просмотр моделей: https://mirmik.github.io/termin/termin-app/models/
+      - Плеер исходного проекта: https://mirmik.github.io/termin/termin-app/source-player/
+      - Окно и выбор монитора: https://mirmik.github.io/termin/termin-app/monitor/
+  - Сборка сцены из кода:
+      - Генерация сцен и префабов: scene-generation.md
+      - Камера в коде: first-camera/index.md
+      - Обложка из 43 кубов: port/index.md
+      - Команды SDK: https://mirmik.github.io/termin/termin-app/termin-cli/
+      - Содержимое файла и каталог проекта: https://mirmik.github.io/termin/termin-app/inspect/
+      - Проверка ссылок: https://mirmik.github.io/termin/termin-app/validation/
+      - Помощник агента: https://mirmik.github.io/termin/termin-app/agent/
+      - MCP редактора: https://mirmik.github.io/termin/termin-app/editor-mcp/
+      - Python в редакторе: https://mirmik.github.io/termin/termin-app/editor-python/
+      - Игровой ввод через MCP: https://mirmik.github.io/termin/termin-app/editor-input/
+      - Как нажать на огонь маяка: https://mirmik.github.io/termin/termin-app/lamp/
+      - Запрос, ответ и плеер: https://mirmik.github.io/termin/termin-app/mcp-transport/
   - Сцена и исполнение:
       - Сцена и сущности: https://mirmik.github.io/termin/termin-scene/
       - Идентичность сущности: https://mirmik.github.io/termin/termin-scene/handles/
       - Иерархия и преобразования: https://mirmik.github.io/termin/termin-scene/transforms/
+      - Владение и удаление: https://mirmik.github.io/termin/termin-scene/ownership/
       - Интерфейсы сцены: https://mirmik.github.io/termin/termin-scene/api/
       - Тип и экземпляр компонента: https://mirmik.github.io/termin/termin-scene/components/
       - Жизненный цикл компонента: https://mirmik.github.io/termin/termin-scene/lifecycle/
       - Модули проекта: https://mirmik.github.io/termin/termin-modules/
+      - Замена кода в открытой сцене: https://mirmik.github.io/termin/termin-modules/callbacks/
+      - Компонент без реализации: https://mirmik.github.io/termin/termin-scene/unknown/
       - Открытые сцены и файлы: engine/scene-manager.md
       - Мир между двумя комнатами: engine/world.md
       - Когда движок делает кадр: engine/loop.md
       - Игра без изображения: engine/headless.md
       - Что успевает случиться за ноль кадров: engine/clock.md
-  - Сборка приложения:
-      - Профили сборки: https://mirmik.github.io/termin/termin-app/build-profiles/
-      - Что проверяет сборщик: https://mirmik.github.io/termin/termin-app/build-checks/
-      - Сборка из редактора: https://mirmik.github.io/termin/termin-app/build-editor/
-      - Пакет приложения: https://mirmik.github.io/termin/termin-app/project-build-manifest/
-      - Две описи пристани: https://mirmik.github.io/termin/termin-app/inventory/
-      - Настольная поставка: https://mirmik.github.io/termin/termin-app/desktop-package/
-      - Запуск готового приложения: https://mirmik.github.io/termin/termin-app/app-run/
-      - Загрузка пакета из C++: engine/package.md
-      - Где в пакете лежит сцена: engine/reader.md
-      - Открытка из первого кадра: engine/postcard.md
   - Ресурсы и состав объектов:
       - Ресурсы и ссылки: assets/index.md
+      - Ресурсы ядра: canonical-c-layer-resource-storage.md
       - Обнаружение и повторный импорт: assets/import.md
       - От файла GLB до сцены: assets/glb.md
       - Меш, поверхность и экземпляр: assets/meshes.md
@@ -100,6 +98,64 @@ nav:
       - Слой растительности: geometry/foliage.md
       - Кисть и файл расстановки: geometry/planting.md
       - Ветер и прикосновение: geometry/wind.md
+  - Анимация:
+      - Клип, дорожка и время: animation/clip.md
+      - Файл анимации .tanim: animation/file.md
+      - Проигрыватель и адресация узлов: animation/player.md
+      - Куда делся последний ключ: animation/sampling.md
+      - Скелет, поза и матрицы: animation/skeleton.md
+      - Плавные переходы: animation/tween.md
+      - Покадровая анимация: animation/sprites.md
+  - Камера и изображение:
+      - Камера в сцене: render/camera.md
+      - Точка на экране и луч в сцене: render/projection.md
+      - Поле зрения в числах: render/field-of-view.md
+      - Системы координат: coord_system.md
+      - От камеры до экрана: render/viewports.md
+      - Рабочий вид и превью: render/editor-camera.md
+  - Рендеринг:
+      - Из чего складывается кадр: render/frame.md
+      - Граф проходов: render/frame-graph.md
+      - Конвейер и его результат: render/pipelines.md
+      - Куда делся UUID конвейера: render/packet.md
+      - Тень появляется раньше куба: render/deferred.md
+      - От компонента до команды рисования: render/items.md
+      - Границы видимости и объединение мешей: render/visibility.md
+      - Метка фазы и выбор программы: render-phase-semantics.md
+      - Материал и его фазы: render/materials.md
+      - Один силуэт, два положения блика: render/normals.md
+      - Что описывает файл .shader: render/shaders.md
+      - Встроенные программы движка: builtin-shader-catalog.md
+      - Указатель шейдеров и точек входа: render/stages.md
+      - Компиляция для устройства: render/artifacts.md
+      - Как данные попадают в шейдер: gpu-pipeline-layout.md
+      - Что лежит по смещению 2064: render/layout.md
+      - Свет в сцене и в точке: render/lighting.md
+      - Карты теней и каскады: render/shadows.md
+      - Линии и надписи в мире: render/annotations.md
+      - Спрайт в пространстве сцены: render/world2d.md
+      - Карта из отдельных плиток: render/tiles.md
+  - Ввод и интерфейс:
+      - В какую область приходит ввод: interface/routing.md
+      - Обработчики в сцене: interface/handlers.md
+      - Документ, виджеты и фокус: interface/document.md
+      - Откуда у кнопки цвет: interface/style.md
+      - Оформление редактора: ui/native-editor-ui-style-guide.md
+      - UiScript и экземпляр интерфейса: interface/uiscript.md
+      - Как виджеты делят место: interface/layout.md
+      - Два экрана одного размера: interface/density.md
+      - Проверка адаптивной раскладки: adaptive-ui-regression-matrix.md
+      - Экранный слой в сцене: interface/screen.md
+      - Кнопка в трёхмерном мире: interface/world-panel.md
+      - Интерфейс без сцены: interface/host.md
+      - Граф узлов и его представление: interface/nodes.md
+      - График и его данные: interface/plots.md
+      - Пространственные графики: interface/plots3d.md
+      - Куда приехала кабина: interface/cabins.md
+  - Звук:
+      - Звуковой клип и голос: audio/clip.md
+      - Источник и слушатель: audio/source.md
+      - Три звонка: audio/bells.md
   - Столкновения и динамика:
       - Форма, мир и сцена: https://mirmik.github.io/termin/termin-collision/
       - Размеры коллайдеров: https://mirmik.github.io/termin/termin-collision/colliders/
@@ -140,6 +196,7 @@ nav:
       - Расчётный мир в сцене: models/world.md
       - Один маятник, две траектории: models/pendulum.md
       - Команда двигателя и обратная связь: models/motor.md
+      - Откуда взялся момент на втором валу: models/rotors.md
       - Что измеряет физическая панель: models/telemetry.md
       - Какая точка коснулась пола: models/patches.md
       - Мир MuJoCo: models/mujoco.md
@@ -148,77 +205,21 @@ nav:
       - Закреплённый конец стержня: models/finite-elements.md
       - Ротор и электрическая цепь: models/rotor.md
       - Куда уходит точка пересечения: models/plane.md
-  - Анимация:
-      - Клип, дорожка и время: animation/clip.md
-      - Файл анимации .tanim: animation/file.md
-      - Проигрыватель и адресация узлов: animation/player.md
-      - Куда делся последний ключ: animation/sampling.md
-      - Скелет, поза и матрицы: animation/skeleton.md
-      - Плавные переходы: animation/tween.md
-      - Покадровая анимация: animation/sprites.md
-  - Камера и изображение:
-      - Камера в сцене: render/camera.md
-      - Точка на экране и луч в сцене: render/projection.md
-      - Поле зрения в числах: render/field-of-view.md
-      - Системы координат: coord_system.md
-      - От камеры до экрана: render/viewports.md
-      - Рабочий вид и превью: render/editor-camera.md
-  - Рендеринг:
-      - Из чего складывается кадр: render/frame.md
-      - Граф проходов: render/frame-graph.md
-      - Конвейер и его результат: render/pipelines.md
-      - Тень появляется раньше куба: render/deferred.md
-      - От компонента до команды рисования: render/items.md
-      - Границы видимости и объединение мешей: render/visibility.md
-      - Материал и его фазы: render/materials.md
-      - Один силуэт, два положения блика: render/normals.md
-      - Что описывает файл .shader: render/shaders.md
-      - Компиляция для устройства: render/artifacts.md
-      - Свет в сцене и в точке: render/lighting.md
-      - Карты теней и каскады: render/shadows.md
-      - Линии и надписи в мире: render/annotations.md
-      - Спрайт в пространстве сцены: render/world2d.md
-      - Карта из отдельных плиток: render/tiles.md
-  - Диагностика кадра:
-      - Сколько длился кадр: diagnostics/cadence.md
-      - Куда пропали 26 миллисекунд: diagnostics/photo.md
-      - Дерево секций: diagnostics/sections.md
-      - Кому принадлежит запись: diagnostics/capture.md
-      - Сводка и история в редакторе: diagnostics/panels.md
-      - Профиль другого процесса: diagnostics/remote.md
-      - Запись с Quest: diagnostics/quest.md
-      - Семь кадров и одна длинная пауза: diagnostics/report.md
-      - Что видит отладчик графа: diagnostics/graph.md
-      - Два разных синих по 255: diagnostics/pixels.md
-      - От текстуры до PNG: diagnostics/screenshot.md
-      - Удалённый граф и цена снимка: diagnostics/graph-remote.md
-  - Самостоятельная графика:
-      - Устройство, контекст и команды GPU: render/devices.md
-      - Кадр из одного пикселя: render/one-pixel.md
-      - Почему сетка тяжелее поверхности: render/surface.md
-      - Окно и показ изображения: render/windows.md
-      - Визуальные сцены и выбор объекта: render/visual-scene.md
-  - Ввод и интерфейс:
-      - В какую область приходит ввод: interface/routing.md
-      - Обработчики в сцене: interface/handlers.md
-      - Документ, виджеты и фокус: interface/document.md
-      - UiScript и экземпляр интерфейса: interface/uiscript.md
-      - Как виджеты делят место: interface/layout.md
-      - Два экрана одного размера: interface/density.md
-      - Экранный слой в сцене: interface/screen.md
-      - Кнопка в трёхмерном мире: interface/world-panel.md
-      - Интерфейс без сцены: interface/host.md
-      - Граф узлов и его представление: interface/nodes.md
-      - График и его данные: interface/plots.md
-      - Пространственные графики: interface/plots3d.md
-      - Куда приехала кабина: interface/cabins.md
-  - Звук:
-      - Звуковой клип и голос: audio/clip.md
-      - Источник и слушатель: audio/source.md
-      - Три звонка: audio/bells.md
+  - Сборка приложения:
+      - Профили сборки: https://mirmik.github.io/termin/termin-app/build-profiles/
+      - Что проверяет сборщик: https://mirmik.github.io/termin/termin-app/build-checks/
+      - Сборка из редактора: https://mirmik.github.io/termin/termin-app/build-editor/
+      - Пакет приложения: https://mirmik.github.io/termin/termin-app/project-build-manifest/
+      - Две описи пристани: https://mirmik.github.io/termin/termin-app/inventory/
+      - Настольная поставка: https://mirmik.github.io/termin/termin-app/desktop-package/
+      - Запуск готового приложения: https://mirmik.github.io/termin/termin-app/app-run/
+      - Загрузка пакета из C++: engine/package.md
+      - Где в пакете лежит сцена: engine/reader.md
+      - Открытка из первого кадра: engine/postcard.md
   - Платформы:
       - Сборка для Android и Quest: platform/android-build.md
       - Одна сцена в двух APK: platform/apk.md
+      - Сто двадцатый кадр на эмуляторе: android-emulator-vulkan.md
       - Поверхность и срок жизни игры: platform/android.md
       - Касания на Android: platform/android-input.md
       - Один пиксель до поворота: platform/touch.md
@@ -237,6 +238,27 @@ nav:
       - Кому принадлежит пиксель на краю ленты: platform/band.md
       - График в отдельном холсте: platform/web-charts.md
       - Проверки и демонстрации Web: web-runtime-browser-gate.md
+  - Диагностика кадра:
+      - Пока редактор ждёт: editor-idle-smoke.md
+      - Сколько длился кадр: diagnostics/cadence.md
+      - Куда пропали 26 миллисекунд: diagnostics/photo.md
+      - Дерево секций: diagnostics/sections.md
+      - Кому принадлежит запись: diagnostics/capture.md
+      - Сводка и история в редакторе: diagnostics/panels.md
+      - Профиль другого процесса: diagnostics/remote.md
+      - Запись с Quest: diagnostics/quest.md
+      - Семь кадров и одна длинная пауза: diagnostics/report.md
+      - Что видит отладчик графа: diagnostics/graph.md
+      - Два разных синих по 255: diagnostics/pixels.md
+      - От текстуры до PNG: diagnostics/screenshot.md
+      - После 255 снова ноль: diagnostics/order.md
+      - Удалённый граф и цена снимка: diagnostics/graph-remote.md
+  - Самостоятельная графика:
+      - Устройство, контекст и команды GPU: render/devices.md
+      - Кадр из одного пикселя: render/one-pixel.md
+      - Почему сетка тяжелее поверхности: render/surface.md
+      - Окно и показ изображения: render/windows.md
+      - Визуальные сцены и выбор объекта: render/visual-scene.md
   - SDK и встраивание:
       - Состав SDK: embedding/profiles.md
       - Как CMake находит Termin: embedding/cmake.md
@@ -244,6 +266,7 @@ nav:
       - Какой Python запускает SDK: embedding/python.md
       - Кому принадлежит интерпретатор: embedding/python-host.md
       - Один Vec3 для двух модулей: embedding/extension.md
+      - Двадцать девять обращений к загрузчику: embedding/loading.md
       - Где в воде отразится маяк: embedding/glint.md
       - Программа меняет адрес: embedding/move.md
       - Graphics в окружении Python: embedding/graphics.md
@@ -268,23 +291,49 @@ nav:
       - MCP и главный поток: core/mcp.md
   - Районы Termin:
       - Карта районов: districts/index.md
-      - Core — нулевой этаж:
-          - Вход: districts/core/index.md
-          - Первый спуск: districts/core/getting-started.md
-          - Инженерные службы: districts/core/toolbox.md
-          - Контракт SDK: districts/core/sdk.md
-          - Пограничная служба: districts/core/boundaries.md
+      - Откуда взялась зависимость: library-dependencies.md
+      - Core:
+          - Нулевой этаж: districts/core/index.md
+          - За какой огонь держится камера: districts/core/getting-started.md
+          - Семь пакетов Core: districts/core/toolbox.md
+          - Что установлено в Core SDK: districts/core/sdk.md
+          - Где кончается Core: districts/core/boundaries.md
           - Сборка и проверка: districts/core/build-and-test.md
-      - Graphics — машинное отделение:
-          - Вход: districts/graphics/index.md
-          - Первый кадр: districts/graphics/getting-started.md
-          - Карта механизмов: districts/graphics/toolbox.md
-          - Рендер без сцены: districts/graphics/rendering.md
-          - Шейдеры и backend-ы: districts/graphics/shaders-and-backends.md
-          - Контракт SDK: districts/graphics/sdk.md
-          - Санитарный кордон: districts/graphics/boundaries.md
+      - Graphics:
+          - От рисунка до текстуры: districts/graphics/index.md
+          - Сколько солнца видно сквозь два паруса: districts/graphics/getting-started.md
+          - Восемнадцать пакетов Graphics: districts/graphics/toolbox.md
+          - Что получает рисовальщик: districts/graphics/rendering.md
+          - Что нужно устройству от шейдера: districts/graphics/shaders-and-backends.md
+          - Что установлено в Graphics SDK: districts/graphics/sdk.md
+          - Где кончается Graphics: districts/graphics/boundaries.md
+      - Physics:
+          - Три вопроса к одной пристани: districts/physics/index.md
+          - Миллиметр у края сходней: districts/physics/gangway.md
+          - Одиннадцать пакетов Physics: districts/physics/toolbox.md
+          - Тысяча шагов и одна лишняя матрица: districts/physics/measurement.md
+          - Physics в установленном SDK: districts/physics/sdk.md
+          - Где кончается Physics: districts/physics/boundaries.md
+      - Engine:
+          - Когда сцена начинает жить: districts/engine/index.md
+          - Два метра за ноль секунд: districts/engine/cutters.md
+          - Почему в списке нет физического мира: districts/engine/registry.md
+          - Тридцать шесть пакетов Engine: districts/engine/toolbox.md
+          - Как запустить Engine в своей программе: districts/engine/sdk.md
+          - Где кончается Engine: districts/engine/boundaries.md
+      - Editor:
+          - Одна сцена в нескольких местах: districts/editor/index.md
+          - На чём держится маяк: districts/editor/gap.md
+          - Девять пакетов Editor: districts/editor/toolbox.md
+          - Проект в установленном SDK: districts/editor/sdk.md
+          - Где кончается Editor: districts/editor/boundaries.md
+      - Platform:
+          - Чей ход рисовать кадр: districts/platform/index.md
+          - Кто погасил маяк: districts/platform/signal.md
+          - Три пакета Platform: districts/platform/toolbox.md
+          - Где собирается приложение: districts/platform/sdk.md
+          - Где кончается Platform: districts/platform/boundaries.md
   - Разработка:
-      - Указатель команд Task: building/tasks.md
       - Как собирается SDK: build-system.md
       - Откуда берутся Python и Slang: building/tools.md
       - Две сборки, один редактор: building/plan.md
@@ -292,19 +341,24 @@ nav:
       - Сто тридцать два разных байта: building/bytes.md
       - Откуда в физике взялся Vulkan: building/chain.md
       - Выбор и установка SDK: building/installation.md
+      - Из какой ревизии этот SDK: building/release.md
+      - Имена пакетов Python: python-package-naming.md
       - Что установил pip: sdk-python-wheelhouse.md
       - Откуда Python взял этот файл: building/overlay.md
       - Что проверил task test: building/tests.md
       - Дважды по сто процентов: building/reports.md
       - Smoke-проверки: smoke-checks.md
-      - Карта модулей: modules.md
+      - Что видит статический анализ: linting.md
+      - Проверка Python: python-linting.md
+      - Поля и методы класса: cpp-style.md
+      - Как читать отчёт о повторах: code-duplication.md
+      - Доска задач: taskboard-tool.md
+      - Как ведётся доска: taskboard-guidelines.md
       - Система документации: documentation-system.md
       - Как писать о Termin: writing-guide.md
-      - Linting: linting.md
-      - Python linting: python-linting.md
-      - C++ style: cpp-style.md
   - Архитектура:
-      - Обзор: architecture/index.md
+      - Архитектурные решения: architecture/index.md
+      - Архитектурный совет: architecture-council/index.md
       - Планы и миграции: plans/index.md
-      - Architecture Council: architecture-council/index.md
-copyright: Termin — город сложных машин, документация к которым обязана оставаться живой.
+      - Разборы и измерения: analysis/index.md
+copyright: Termin · Город сложных машин

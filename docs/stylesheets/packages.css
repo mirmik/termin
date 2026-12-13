@@ -1,0 +1,25 @@
+#termin-packages th:first-child {width: 32%}
+#termin-packages th:nth-child(2) {width: 16%}
+#termin-packages td:first-child code {
+  background: none;
+  padding: 0;
+  white-space: normal;
+  font-weight: 650;
+}
+#termin-packages td:first-child a:last-child {font-size: .64rem}
+:is(#termin-packages, #termin-distributions) td span[id] {scroll-margin-top: 5rem}
+:is(#termin-packages, #termin-distributions) tr:has(:target) {background: var(--md-accent-fg-color--transparent)}
+@media (max-width: 52rem) {
+  #termin-packages td:first-child br {display: none}
+  #termin-packages td:first-child a:last-child {display: inline-block; margin-left: .5rem}
+  #termin-packages td:nth-child(2) {font-size: .66rem}
+}
+
+#termin-distributions th:first-child {width: 42%}
+#termin-distributions th:nth-child(2) {width: 16%}
+#termin-distributions td:first-child code {background: none; padding: 0; font-weight: 650}
+#termin-distributions td:first-child a, #termin-distributions td:nth-child(2) {font-size: .64rem}
+#termin-distributions td code {white-space: normal}
+@media (max-width: 52rem) {
+  #termin-distributions td:nth-child(2)::before {content: "SDK · "}
+}

@@ -125,13 +125,14 @@ BUILD_DIR="$PWD/build/other/cmake" SDK_PREFIX="$PWD/build/other/sdk" \
 | --- | --- |
 | Linux, `build` или `build:bindings` | `vulkan` при включённом Vulkan, `opengl` и `opengl330` при включённом OpenGL |
 | Linux, `build:cpp` | По умолчанию `opengl330` при включённом OpenGL. Без него остаются исходники |
+| Linux, [`test:cpp`](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L247) | `vulkan` при включённом Vulkan, `opengl330` при включённом OpenGL |
 | Windows, [PowerShell](https://github.com/mirmik/termin/blob/master/scripts/build/bindings.ps1) | `d3d11`, а с OpenGL ещё `opengl330` |
 
 Для нативной стадии Linux можно выбрать цели отдельно, например
 `task build:cpp -- --shader-artifacts=vulkan`. Для нескольких целей
 передаётся одна строка в кавычках с разделителем `;`.
 Состав каталога `share` и этапы подготовки шейдеров описаны
-[в статье об артефактах](../render/artifacts.md). Таблица относится
+[в статье об артефактах](../render/artifacts.md#куда-делись-109-стадий). Таблица относится
 к целям, у которых есть такие шейдеры. Профиль Core от выбора
 графических параметров не приобретает рендерер.
 

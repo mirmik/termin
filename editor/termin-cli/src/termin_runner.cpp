@@ -82,6 +82,7 @@ namespace {
             << "\n"
             << "  Example: termin play Scenes/Main.scene -- --title Demo\n"
             << "  Arguments following -- are passed directly to the player.\n"
+            << "  Press Ctrl+Shift+F12 in a source player window to exit.\n"
             << "\n"
             << "Run-only options:\n"
             << "  --profiles <file>         Override project_settings/build_profiles.json.\n"

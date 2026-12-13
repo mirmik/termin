@@ -1,45 +1,56 @@
-# Termin Docs
+# Документация Termin
 
-Короткий вход в документацию репозитория для Obsidian, обычного Markdown и тех
-случаев, когда браузер ещё не открыт, а вопрос уже вооружён.
+[Главная страница](docs/index.md) · [Первые шаги](docs/getting-started.md) ·
+[Пакеты по назначению](docs/modules.md) · [Указатель команд Task](docs/building/tasks.md)
 
-## Главные маршруты
+## Сцена и проект
 
-- [Портал документации](docs/index.md) — верхнеуровневый вход в GitHub Pages.
-- [Карта районов](docs/districts/index.md) — кто за что отвечает и где проходят
-  границы архитектурной санитарной зоны.
-- [Core](docs/districts/core/index.md) — базовые типы, диспетчеризация, инспекция,
-  Python-host, MCP и инструменты сборки.
-- [Graphics](docs/districts/graphics/index.md) — данные изображения и геометрии,
-  GPU-контракты, рендер, окна, UI, графы и plotting без Engine и редактора.
+* [Редактор](editor/termin-app/docs/index.md) — файл проекта, работа
+  с документами, [Play](editor/termin-app/docs/play.md),
+  [команды SDK](editor/termin-app/docs/termin-cli.md) и
+  [сборка приложения](editor/termin-app/docs/build-profiles.md).
+* [Сцена и сущности](engine/termin-scene/docs/index.md) — идентичность,
+  [иерархия и координаты](engine/termin-scene/docs/transforms.md),
+  компоненты и [интерфейсы C, C++ и Python](engine/termin-scene/docs/api.md).
+* [Модули проекта](engine/termin-modules/docs/index.md) — как
+  загружается код и что происходит с открытыми объектами при его замене.
+* [Столкновения](physics/termin-collision/docs/index.md) — формы,
+  запросы и контакты. [Динамика](docs/physics/scene.md) отвечает за
+  движение тел в сцене.
 
-## Работа над документацией
+Для работы из кода есть [справочник по генерации](docs/scene-generation.md),
+[команды проверки](editor/termin-app/docs/validation.md) и
+[инструменты агента](plugins/termin/README.md).
 
-- [Карта документации](docs/editorial/map.md) — подсистемы, их взаимосвязи и источники для сверки.
-- [Как писать о Termin](docs/writing-guide.md) — редакционные правила.
-- [Иерархия и пространственные преобразования](engine/termin-scene/docs/transforms.md) — образец описания механизма.
-- [Журнал работы](docs/editorial/progress.md) — с какого места продолжать и что уже проверено.
+## Шесть районов
 
-## Инженерные карты
+| Район | Материал | Вопрос к одной пристани |
+| --- | --- | --- |
+| [Core](docs/districts/core/index.md) | Значения, позы, типы и вызовы | [За какой огонь держится камера?](docs/districts/core/getting-started.md) |
+| [Graphics](docs/districts/graphics/index.md) | Модели, изображение, устройство и окно | [Сколько солнца видно сквозь два паруса?](docs/districts/graphics/getting-started.md) |
+| [Physics](docs/districts/physics/index.md) | Столкновения, движение и навигация | [Какой ширины должны быть сходни?](docs/districts/physics/gangway.md) |
+| [Engine](docs/districts/engine/index.md) | Время сцены, переходы и исполнение игры | [Как пройти два метра за ноль секунд?](docs/districts/engine/cutters.md) |
+| [Editor](docs/districts/editor/index.md) | Проект и его инструменты | [На чём держится маяк?](docs/districts/editor/gap.md) |
+| [Platform](docs/districts/platform/index.md) | Android, OpenXR и браузер | [Кто погасил огонь?](docs/districts/platform/signal.md) |
 
-- [Система документации](docs/documentation-system.md) — где живёт источник истины
-  и как материал попадает в Pages.
-- [Система сборки](docs/build-system.md) — профили, SDK-префиксы и package graph.
-- [Карта возможностей модулей](docs/modules.md) — семантический срез библиотек;
-  это не карта владения.
-- [Архитектурные заметки](docs/architecture/index.md) — решения, границы и долги,
-  которые ещё способны укусить.
-- [Граф библиотечных зависимостей](docs/library-dependencies.md) — машинная анатомия
-  без обезболивающего.
+На [карте районов](docs/districts/index.md) видны связи между частями
+движка. [Граф библиотек](docs/library-dependencies.md) доводит их до
+конкретного пакета. Для внешней программы важны [состав установки](docs/embedding/profiles.md),
+[цели CMake](docs/embedding/catalog.md) и доступные
+[интерфейсы .NET](docs/embedding/csharp.md).
 
-## Специализированные сайты
+## Сборка и сопровождение
 
-- [Editor](editor/termin-app/docs/index.md) — приложение редактора, CLI и его
-  архитектурные контракты.
-- [Collision](physics/termin-collision/docs/index.md) — столкновения и запросы.
-- [Scene](engine/termin-scene/docs/index.md) — ECS, handles и lifecycle.
-- [Modules](engine/termin-modules/docs/index.md) — дескрипторы и жизненный цикл
-  модулей.
+* [Как собирается SDK](docs/build-system.md) и [как его проверяют](docs/building/tests.md).
+* [Как устроена документация](docs/documentation-system.md) и [как писать о Termin](docs/writing-guide.md).
+* [Предметная карта](docs/editorial/map.md), [итоги проверки](docs/editorial/verification.md)
+  и [журнал по статьям](docs/editorial/progress.md).
+* [Заметки об архитектуре](docs/architecture/index.md),
+  [протоколы](docs/architecture-council/index.md) и [история миграций](docs/plans/index.md).
 
-Временные миграционные документы лежат в [планах](docs/plans/index.md). Они могут
-быть полезны как история болезни, но не должны подменять текущие контракты.
+На Linux `task docs:build` собирает все пять книг в `_site/`.
+В `index.html` есть общий поиск по `/`. Задача `task docs:offline`
+добавляет к статьям исходники. В `build/termin-handbook/` можно открыть
+книгу на месте или взять с собой `Termin.zip`.
+[Обложка и её исходники](docs/port/index.md) показывают, что у шести
+свай и буквы T общего больше, чем кажется.

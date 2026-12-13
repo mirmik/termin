@@ -1,0 +1,81 @@
+.md-typeset .light-study {
+  --night: #112837;
+  --frost: #c2d7dc;
+  --amber: #ffda7d;
+  color: #f4fbfa;
+  background: var(--night);
+  font-size: .73rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.43;
+  border-radius: .6rem;
+  overflow: hidden;
+  margin: 1.25rem 0;
+}
+.light-study [hidden], .md-typeset .light-study[hidden] {display: none}
+.light-reference {position: relative}
+.md-typeset .light-reference p, .md-typeset .light-reference img {display: block; width: 100%; margin: 0}
+.light-reference img {aspect-ratio: 16/9}
+.light-blind, .light-detail {display: none; pointer-events: none; position: absolute}
+.ready .light-blind {display: block; left: 0; width: 100%; background: #0c202ed1; height: var(--blind)}
+.ready .light-detail {display: block; outline: 2px solid #fff4ad; box-shadow: 0 0 0 3px #371702bc}
+.light-above {top: 0}
+.light-below {bottom: 0}
+.light-study .light-state {padding: 0 1rem}
+.light-bar, .light-step, .light-inspect, .light-legend {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .44rem;
+}
+.light-bar {padding: .77rem .88rem .6rem}
+.light-bar label {color: var(--frost)}
+.light-bar strong, .light-legend b {color: var(--amber); margin-left: .3rem}
+.light-modes, .light-presets, .light-dpr {display: flex; gap: .2rem}
+.md-typeset .light-study button {
+  font: inherit;
+  color: #edf5f5;
+  background: #213e4e;
+  border: 1px solid #416174;
+  border-radius: .29rem;
+  padding: .25rem .55rem;
+  min-height: 1.74rem;
+  cursor: pointer;
+}
+.light-study button:not(:disabled):hover {border-color: var(--amber)}
+.md-typeset .light-study button[aria-pressed=true] {
+  background: var(--amber);
+  color: #192d36;
+  border-color: var(--amber);
+}
+.light-study button:disabled {opacity: .45; cursor: default}
+.light-study :is(button,input):focus-visible {outline: 2px solid #faf9e3; outline-offset: 2px}
+.light-step {display: grid; grid-template-columns: 2rem 1fr 2rem; padding: 0 .88rem .7rem}
+.light-step input {width: 100%; min-width: 0; cursor: ew-resize}
+.light-study input {accent-color: var(--amber)}
+.light-inspect {padding: .65rem .88rem 0; border-top: 1px solid #365160}
+.light-inspect label {cursor: pointer}
+.light-inspect input {vertical-align: middle; height: .83rem; width: .83rem}
+.light-optics {display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: .36rem; padding: .63rem .88rem .26rem}
+.light-optics > div {text-align: center; display: flex; flex-direction: column; gap: .27rem}
+.light-optics strong {font-weight: 500; color: var(--frost)}
+.light-optics canvas {display: block; width: 100%; image-rendering: pixelated; border: 1px solid #849199}
+.light-optics output {color: var(--amber); font-weight: 650; font-size: 1.14em}
+.light-legend {color: var(--frost); font-size: .92em; padding: 0 .88rem .78rem}
+#port-density svg {width: calc(100% - 1.76rem); display: block; margin: .16rem .88rem}
+#port-density .light-legend {padding-bottom: .2rem}
+#port-density .light-reading {padding: .1rem .88rem .8rem; color: var(--amber); text-align: center}
+@media (max-width: 35em) {
+  .md-typeset .light-study {font-size: .68rem}
+  .light-bar, .light-inspect, .light-step, .light-optics, .light-legend {
+    padding-left: .54rem;
+    padding-right: .54rem;
+  }
+  .light-bar, .light-inspect {row-gap: .55rem}
+  .light-modes, .light-presets {width: 100%}
+  .light-modes button, .light-presets button {flex-grow: 1}
+  .md-typeset .light-study button {padding: .28rem .34rem}
+  .light-inspect label {padding: .1rem 0}
+  .light-optics {gap: .2rem}
+  .light-dpr button {min-width: 1.7rem}
+}

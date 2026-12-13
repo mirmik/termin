@@ -1,236 +1,65 @@
 #!/usr/bin/env python3
-"""Generate the repository library dependency graph.
-
-Parses:
-- C/C++ deps from termin_require_package(), find_package(), and
-  target_link_libraries() in CMakeLists.txt
-- Python deps from install_requires in setup.py
-- Python deps from imports for selected namespace packages
-
-Outputs docs/library-dependencies.dot, .png, .svg, and standalone .html
-"""
+"""Build a source-level library map from the repository catalog, without importing the SDK."""
+from __future__ import annotations
 
 import argparse
+import ast
+from collections import defaultdict
+from importlib.util import resolve_name
 import json
-import os
+from pathlib import Path
 import re
 import subprocess
+import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-HTML_TEMPLATE = os.path.join(ROOT, "scripts", "dependency-graph-template.html")
+if sys.version_info >= (3, 11):
+    import tomllib
+else:
+    import tomli as tomllib
 
-# Map CMake target namespaces to directory names
-CMAKE_TARGET_TO_DIR = {
+ROOT = Path(__file__).resolve().parents[1]
+HTML_TEMPLATE = ROOT / "scripts/dependency-graph-template.html"
+sys.path.insert(0, str(ROOT / "core/termin-build-tools"))
+
+from termin_build.application_payload import load_application_payloads
+from termin_build.package_manifest import load_manifest, setup_install_requires
+from termin_build.repository_control import load_modules
+
+
+def catalog(root):
+    """Match paths, not basenames: an organizational group is not a package."""
+    source = json.loads((root / "build-system/districts.json").read_text(encoding="utf-8"))
+    owners = {(Path(d["root"]) / p).as_posix(): d["id"].capitalize()
+              for d in source["districts"] for p in d["packages"]}
+    paths, groups = {}, {}
+    for module in load_modules(root):
+        if "group" in module.kinds:
+            continue
+        if module.id in paths:
+            raise ValueError(f"duplicate module id {module.id}")
+        paths[module.id] = module.path
+        groups[module.id] = owners.pop(module.path, "Вне районов")
+    if owners:
+        raise ValueError(f"district packages absent from the module catalog: {sorted(owners)}")
+    return groups, paths
+
+
+# Most package names follow termin_foo -> termin-foo. Some installed
+# namespaces use a short name; distinct local targets are indexed below.
+ALIASES = {
     "tcbase": "termin-base",
-    "termin_base": "termin-base",
     "tgfx": "termin-graphics",
-    "termin_graphics": "termin-graphics",
-    "termin_mesh": "termin-mesh",
-    "termin_scene": "termin-scene",
-    "termin_lighting": "termin-lighting",
-    "termin_render": "termin-render",
-    "termin_render_passes": "termin-render-passes",
-    "termin_display": "termin-display",
-    "termin_window": "termin-window",
-    "termin_input": "termin-input",
-    "termin_inspect": "termin-inspect",
-    "termin_collision": "termin-collision",
-    "termin_engine": "termin-engine",
-    "termin_physics": "termin-physics",
-    "termin_skeleton": "termin-skeleton",
-    "termin_animation": "termin-animation",
-    "termin_modules": "termin-modules",
-    "termin_components_render": "termin-components-render",
-    "termin_components_ui": "termin-components-ui",
-    "termin_components_mesh": "termin-components-mesh",
-    "termin_components_collision": "termin-components-collision",
-    "termin_components_kinematic": "termin-components-kinematic",
-    "termin_components_physics": "termin-components-physics",
-    "termin_components_skeleton": "termin-components-skeleton",
-    "termin_components_animation": "termin-components-animation",
-    "tcplot": "tcplot",
-    # The installed CMake package `termin` is produced from termin-app/cpp.
-    # On the high-level diagram route those native bundle dependencies to
-    # termin-app; the `termin` node itself is only the Python namespace root.
-    "termin": "termin-app",
+    "tmesh": "termin-mesh",
+    "termin_graphics2": "termin-graphics",
 }
-
-# Map Python package names to directory names
-PYTHON_PKG_TO_DIR = {
-    "termin-mesh": "termin-mesh",
-    "termin-graphics": "termin-graphics",
-    "termin-nodegraph": "termin-nodegraph",
-    "termin_modules": "termin-modules",
-    "termin-plot": "tcplot",
-    "termin": "termin",
-    "termin-app": "termin-app",
-    "termin-player": "termin-player",
-    "termin-project": "termin-project",
-    "termin-project-build": "termin-project-build",
-    "termin-project-modules": "termin-project-modules",
-    "termin-stdlib": "termin-stdlib",
-    "termin-mcp": "termin-mcp",
-    "termin-shader-runtime": "termin-shader-runtime",
-    "termin-base": "termin-base",
-    "termin-assets": "termin-assets",
-    "termin-tween": "termin-tween",
-    "termin-voxels": "termin-voxels",
-    "termin-components-tween": "termin-components-tween",
-    "termin-components-voxels": "termin-components-voxels",
-    "termin-components-physics": "termin-components-physics",
-    "termin-physics-fem": "termin-physics-fem",
-    "termin-components-ui": "termin-components-ui",
-    "termin-inspect": "termin-inspect",
-    "termin-qopt": "termin-qopt",
-    "termin-scene": "termin-scene",
-    "termin-nanobind": "termin-nanobind-sdk",
-    "termin-csg": "termin-csg",
-    "termin-lighting": "termin-lighting",
-    "termin-render-passes": "termin-render-passes",
-    # "termin-entity": "termin-entity",  # удалён, мигрирован в termin-app
-    "termin-navmesh": "termin-navmesh",
-}
-
-# External deps to skip
-EXTERNAL_PKGS = {
-    "numpy", "scipy", "glfw", "pyassimp",
-    "PyYAML",
-}
-
-# Map Python import paths to directory names.
-# Longer prefixes are matched first (most specific wins).
-PYTHON_IMPORT_TO_DIR = {
-    # Standalone packages
-    "termin.base": "termin-base",
-    "termin.graphics": "termin-graphics",
-    "termin.mesh": "termin-mesh",
-    "termin.nodegraph": "termin-nodegraph",
-    "termin_modules": "termin-modules",
-    "termin_nanobind": "termin-nanobind-sdk",
-    "termin_assets": "termin-assets",
-    "termin.plot": "tcplot",
-    # termin.* submodules → actual library
-    "termin.editor_core": "termin-app",
-    "termin.project_build": "termin-project-build",
-    "termin.project_modules": "termin-project-modules",
-    "termin.project": "termin-project",
-    "termin.stdlib": "termin-stdlib",
-    "termin.glb.native": "termin-glb-native",
-    "termin.glb._glb_native": "termin-glb-native",
-    "termin.glb": "termin-glb",
-    "termin.player": "termin-player",
-    "termin.mcp": "termin-mcp",
-    "termin.shader_runtime": "termin-shader-runtime",
-    "termin.shader_tools": "termin-shader-runtime",
-    "termin.csg": "termin-csg",
-    "termin.geombase": "termin-base",
-    "termin.collision": "termin-collision",
-    "termin.colliders": "termin-components-collision",
-    "termin.fem": "termin-qopt",
-    "termin.linalg": "termin-qopt",
-    "termin.physics_fem": "termin-physics-fem",
-    "termin.physics": "termin-physics",
-    "termin.physics_components": "termin-components-physics",
-    # "termin.entity" был удалён — ECS API мигрирован в termin.scene
-    "termin.scene": "termin-scene",
-    "termin.inspect": "termin-inspect",
-    "termin.render_components": "termin-components-render",
-    "termin.ui_components": "termin-components-ui",
-    "termin.render_framework": "termin-render",
-    "termin.render_passes": "termin-render-passes",
-    "termin.lighting": "termin-lighting",
-    "termin.viewport": "termin-render",
-    "termin.engine": "termin-engine",
-    "termin.input": "termin-input",
-    "termin.display": "termin-display",
-    "termin.skeleton": "termin-skeleton",
-    "termin.animation": "termin-animation",
-    "termin.animation_components": "termin-components-animation",
-    "termin.skeleton_components": "termin-components-skeleton",
-    "termin.kinematic": "termin-components-kinematic",
-    "termin.robot": "termin-qopt",
-    "termin.navmesh": "termin-navmesh",
-    "termin.tween_components": "termin-components-tween",
-    "termin.tween": "termin-tween",
-    "termin.voxels.component": "termin-components-voxels",
-    "termin.voxels.display_component": "termin-components-voxels",
-    "termin.voxels.visualization": "termin-components-voxels",
-    "termin.voxels.voxelizer_component": "termin-components-voxels",
-    "termin.voxels": "termin-voxels",
-    # Fallback: bare `import termin` touches only the namespace root.
-    "termin": "termin",
-}
-
-# Repository packages are owned by districts, while the root CMake graph owns
-# orchestration.  Keep this discovery list explicit so generated architecture
-# documentation cannot silently regress to the retired flat layout.
-DISTRICTS = ("core", "graphics", "engine", "editor", "physics")
-PACKAGE_DIRS = {}
-for district in DISTRICTS:
-    district_path = os.path.join(ROOT, district)
-    if not os.path.isdir(district_path):
-        continue
-    for current_root, directory_names, _file_names in os.walk(district_path):
-        directory_names[:] = [
-            name for name in directory_names
-            if name not in {"build", "install", "sdk", ".git", "__pycache__"}
-        ]
-        package_name = os.path.basename(current_root)
-        if package_name.startswith("termin-") or package_name.startswith("tcplot"):
-            PACKAGE_DIRS.setdefault(package_name, current_root)
-
-CMAKE_DIRS = []
-for package_name, package_path in sorted(PACKAGE_DIRS.items()):
-    cmake = os.path.join(package_path, "CMakeLists.txt")
-    if os.path.exists(cmake) and package_name != "termin-nanobind-sdk":
-        CMAKE_DIRS.append((package_name, cmake))
-
-# Main native/core bundle exported as the CMake package `termin`.
-# It is an implementation detail of termin-app on this high-level diagram.
-termin_native_cmake = os.path.join(ROOT, "editor", "termin-app", "cpp", "CMakeLists.txt")
-if os.path.exists(termin_native_cmake):
-    CMAKE_DIRS.append(("termin-app", termin_native_cmake))
-
-# Pure-Python packages (no CMakeLists.txt) — will be scanned via import analysis.
-PYTHON_ONLY_DIRS = {
-    "termin-shader-runtime": os.path.join(
-        ROOT, "graphics", "termin-shader-runtime", "termin"
-    ),
-    "termin-stdlib": os.path.join(ROOT, "engine", "termin-stdlib", "python", "termin"),
-}
-
-# Dependencies that are structural but not reliably visible from setup.py or
-# CMake parsing. `termin` is the namespace root; packages extending termin.*
-# conceptually sit on top of it, but it does not depend on engine libraries.
-MANUAL_DEPS = {
-    "termin-app": {"termin"},
-    "termin-player": {"termin"},
-    "termin-shader-runtime": {"termin"},
-    "termin-stdlib": {"termin"},
-    # "termin-entity": {"termin"},  # удалён, мигрирован в termin-app
-    "termin-navmesh": {"termin"},
-    "termin-tween": {"termin"},
-    "termin-components-tween": {"termin-tween"},
-    "termin-voxels": {"termin"},
-    "termin-components-voxels": {"termin-voxels"},
-}
+CMAKE_INPUTS = ("CMakeLists.txt", "cpp/CMakeLists.txt", "python/CMakeLists.txt",
+                "platform/app/src/main/cpp/CMakeLists.txt")
 
 
-def resolve_cmake_dependency(name):
-    """Resolve a CMake package/target name to a repository module.
-
-    Most package names follow the mechanical ``termin_foo`` -> ``termin-foo``
-    convention.  CMAKE_TARGET_TO_DIR only contains the historical aliases that
-    cannot be inferred that way (tcbase, tgfx, tmesh, ...).
-    """
-    explicit = CMAKE_TARGET_TO_DIR.get(name)
-    if explicit:
-        return explicit
-
-    candidate = name.replace("_", "-")
-    if candidate in PACKAGE_DIRS:
-        return candidate
-    return None
+def target_owners(paths):
+    result = {name.replace("-", "_"): name for name in paths}
+    result.update({k: v for k, v in ALIASES.items() if v in paths})
+    return result
 
 
 def strip_cmake_comments(content):
@@ -323,398 +152,279 @@ def first_cmake_argument(body):
     return next((group for group in match.groups() if group is not None), match.group(0))
 
 
-def parse_cmake_deps(cmake_path):
-    """Extract declared module dependencies from a CMakeLists.txt.
+def local_targets(cmake, targets):
+    """Index literal local target names, including GUI adapters and bindings."""
+    for module, files in cmake.items():
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            for _, body in iter_cmake_commands(text, {"add_library", "add_executable"}):
+                name = first_cmake_argument(body)
+                if (name and re.fullmatch(r"(?:termin_|tcplot|tgfx)\w+", name)
+                        and not re.search(r"\b(?:ALIAS|IMPORTED)\b", body)):
+                    old = targets.setdefault(name, module)
+                    if old != module:
+                        raise ValueError(f"ambiguous CMake target {name}: {old}, {module}")
 
-    Package declarations are authoritative even when a dependency is selected
-    only by one build profile.  Link declarations complement them for local or
-    otherwise implicit dependencies.  Test and binding targets are omitted
-    because this is a graph of repository modules, not build-only targets.
-    """
-    with open(cmake_path, encoding="utf-8") as f:
-        content = f.read()
 
-    deps = set()
-
-    package_commands = {"termin_require_package", "termin_csharp_require_package"}
-    for _, body in iter_cmake_commands(content, package_commands):
-        package = first_cmake_argument(body)
-        if package:
-            dir_name = resolve_cmake_dependency(package)
-            if dir_name:
-                deps.add(dir_name)
-
-    for _, body in iter_cmake_commands(content, {"target_link_libraries"}):
-        target_name = first_cmake_argument(body) or ""
-        build_only_markers = (
-            "_test", "_smoke", "_example", "_benchmark", "_bench", "_validator",
-        )
-        if "_native" in target_name or any(
-            marker in target_name for marker in build_only_markers
-        ):
+def parse_cmake_deps(cmake_path, targets=None):
+    """Extract literal package requests and link names in any condition."""
+    if targets is None:
+        targets = target_owners(catalog(ROOT)[1])
+    text = Path(cmake_path).read_text(encoding="utf-8")
+    commands = {"termin_require_package", "termin_csharp_require_package",
+                "find_package", "target_link_libraries"}
+    dependencies = set()
+    for command, body in iter_cmake_commands(text, commands):
+        name = first_cmake_argument(body)
+        if not name:
             continue
-
-        for dep_match in re.finditer(r'(\w+)::(\w+)', body):
-            ns = dep_match.group(1)
-            tgt = dep_match.group(2)
-            dir_name = resolve_cmake_dependency(ns) or resolve_cmake_dependency(tgt)
-            if dir_name:
-                deps.add(dir_name)
-
-    for _, body in iter_cmake_commands(content, {"find_package"}):
-        pkg = first_cmake_argument(body)
-        if pkg in ("Python", "nanobind", "GTest", "Threads", "OpenGL",
-                    "SDL2", "PkgConfig", "Qt5", "Qt6"):
-            continue
-        dir_name = resolve_cmake_dependency(pkg) if pkg else None
-        if dir_name:
-            deps.add(dir_name)
-
-    return deps
-
-
-def parse_python_deps(setup_path):
-    """Extract install_requires from setup.py."""
-    with open(setup_path, encoding="utf-8") as f:
-        content = f.read()
-
-    deps = set()
-    # Find install_requires=[...] block
-    match = re.search(r'install_requires\s*=\s*\[(.*?)\]', content, re.DOTALL)
-    if not match:
-        return deps
-
-    for pkg_match in re.finditer(r'"([^">=<\[]+)', match.group(1)):
-        pkg = pkg_match.group(1).strip()
-        if pkg in EXTERNAL_PKGS:
-            continue
-        dir_name = PYTHON_PKG_TO_DIR.get(pkg)
-        if dir_name:
-            deps.add(dir_name)
-
-    return deps
-
-
-def _resolve_import(import_path):
-    """Map a Python import path to a library dir using longest prefix match."""
-    # Sort keys by length descending for longest-prefix-first matching
-    for prefix in sorted(PYTHON_IMPORT_TO_DIR, key=len, reverse=True):
-        if import_path == prefix or import_path.startswith(prefix + "."):
-            return PYTHON_IMPORT_TO_DIR[prefix]
-    return None
-
-
-def parse_python_imports(python_dir):
-    """Scan .py files for imports and map to library dirs."""
-    deps = set()
-    if not os.path.isdir(python_dir):
-        return deps
-
-    for dirpath, _, filenames in os.walk(python_dir):
-        for fname in filenames:
-            if not fname.endswith(".py"):
+        if command == "target_link_libraries":
+            if re.search(r"_(?:tests?|smoke|examples?|benchmark|bench|validator)(?:_|$)", name):
                 continue
-            filepath = os.path.join(dirpath, fname)
-            try:
-                with open(filepath, encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        m = re.match(r'(?:from|import)\s+([\w.]+)', line)
-                        if not m:
-                            continue
-                        import_path = m.group(1)
-                        dir_name = _resolve_import(import_path)
-                        if dir_name:
-                            deps.add(dir_name)
-            except (OSError, UnicodeDecodeError):
+            # Ignore paths and ordinary variable references. A link can be
+            # target, namespace::target, or wrapped in a generator expression.
+            tail = body.split(name, 1)[1]
+            for ns, target in re.findall(r"(?<![\w{/])\b(\w+)(?:::(\w+))?\b(?![/}])", tail):
+                owner = targets.get(ns) or targets.get(target)
+                if owner:
+                    dependencies.add(owner)
+        elif name in targets:
+            dependencies.add(targets[name])
+    return dependencies
+
+
+def python_sources(root, paths, packages):
+    """Index source modules and declared extensions without running project code."""
+    owners, sources = {}, []
+
+    def export(name, module):
+        if not name or name == "termin":
+            return
+        previous = owners.setdefault(name, module)
+        if previous != module:
+            raise ValueError(f"ambiguous Python module {name}: {previous}, {module}")
+
+    def scan(directory, base, module, prefix=""):
+        files = [directory] if directory.is_file() else directory.rglob("*.py")
+        for file in sorted(files):
+            parts = file.relative_to(base).with_suffix("").parts
+            if set(parts) & {"tests", "build", "__pycache__", "examples"}:
                 continue
+            parent = ".".join(parts[:-1])
+            name = parent if file.name == "__init__.py" else ".".join(parts)
+            export(prefix + name, module)
+            sources.append((file, (prefix + parent).rstrip("."), module))
 
-    return deps
+    modules = {path: name for name, path in paths.items()}
+    for package in packages:
+        module = modules[package.path]
+        path = root / package.path
+        for ext in package.native_extensions:
+            export(ext.extension, module)
+        for directory in sorted(path.iterdir()):
+            if not directory.is_dir():
+                continue
+            if directory.name == "python":
+                scan(directory, directory, module)
+            elif re.fullmatch(r"termin(?:_\w+)?", directory.name):
+                scan(directory, path, module)
+
+    # The editor owns an application payload, not a wheel.
+    for payload in load_application_payloads(root):
+        module, = [name for name, path in paths.items()
+                   if Path(payload.source_root).is_relative_to(path)]
+        base = root / payload.source_root
+        prefix = payload.destination_root.replace("/", ".") + "."
+        for name in payload.paths:
+            scan(base / name, base, module, prefix)
+        for ext in payload.native_extensions:
+            export(ext.extension, module)
+
+    example = root / paths["graphics-showcase"]
+    scan(example / "main.py", example, "graphics-showcase")
+    scan(example / "graphics_showcase", example, "graphics-showcase")
+    return owners, sources
 
 
-def render_interactive_html(all_nodes, direct_edges, node_to_group):
-    """Render a standalone focused-graph document with embedded direct edges."""
-    html_data = {
+def python_imports(file, package, owners):
+    """Find static imports, including optional and function-local imports."""
+    tree = ast.parse(file.read_text(encoding="utf-8-sig"), filename=str(file))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            names = [item.name for item in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            base = resolve_name("." * node.level + (node.module or ""), package)
+            names = [f"{base}.{item.name}" for item in node.names]
+        else:
+            continue
+        for name in names:
+            while name:
+                if name in owners:
+                    yield owners[name], node.lineno
+                    break
+                name = name.rpartition(".")[0]
+
+
+def build_graph(root=ROOT, show_namespace=False):
+    """Return labels, paths and one reproducible source per kind of edge."""
+    groups, paths = catalog(root)
+    evidence = defaultdict(dict)
+
+    def record(src, dst, kind, file, line=None):
+        if src == dst:
+            return
+        location = file.relative_to(root).as_posix()
+        if line is not None:
+            location += f"#L{line}"
+        evidence[src, dst].setdefault(kind, location)
+
+    cmake = {module: [base / fname for fname in CMAKE_INPUTS if (base / fname).is_file()]
+             for module, base in ((m, root / p) for m, p in paths.items())}
+    targets = target_owners(paths)
+    local_targets(cmake, targets)
+    for module, files in cmake.items():
+        for path in files:
+            for dep in parse_cmake_deps(path, targets):
+                record(module, dep, "cmake", path)
+
+    packages = load_manifest(root)
+    names = {path: name for name, path in paths.items()}
+    distributions = {p.distribution: names[p.path] for p in packages}
+    for module, path in paths.items():
+        base = root / path
+        for dep in setup_install_requires(base):
+            if dep in distributions:
+                record(module, distributions[dep], "requires", base / "setup.py")
+        project = base / "pyproject.toml"
+        if project.is_file():
+            info = tomllib.loads(project.read_text(encoding="utf-8"))
+            for entry in info.get("project", {}).get("dependencies", []):
+                name = re.match(r"[\w.-]+", entry.strip())
+                if name:
+                    dep = re.sub(r"[-_.]+", "-", name.group()).lower()
+                    if dep in distributions:
+                        record(module, distributions[dep], "requires", project)
+
+    owners, sources = python_sources(root, paths, packages)
+    for file, package, module in sources:
+        for dep, line in python_imports(file, package, owners):
+            record(module, dep, "import", file, line)
+    if show_namespace:
+        groups["termin"] = "Пространство имён"
+        paths["termin"] = ""
+        for name, module in sorted(owners.items()):
+            if name.startswith("termin."):
+                evidence[module, "termin"]["namespace"] = name
+    return groups, paths, dict(evidence)
+
+
+def reduce_edges(edges):
+    """Remove redundant edges one at a time, retaining reachability even in cycles."""
+    outgoing = defaultdict(set)
+    for src, dst in edges:
+        outgoing[src].add(dst)
+    for src, dst in sorted(edges):
+        outgoing[src].remove(dst)
+        seen = {src}
+        todo = list(outgoing[src])
+        while todo:
+            node = todo.pop()
+            if node == dst:
+                break
+            if node not in seen:
+                seen.add(node)
+                todo.extend(outgoing[node] - seen)
+        else:
+            outgoing[src].add(dst)
+    return {(src, dst) for src, targets in outgoing.items() for dst in targets}
+
+
+def graph_json(all_nodes, direct_edges, node_to_group, *, paths=None, evidence=None):
+    """Serialize the same evidence for the district table and standalone viewer."""
+    graph = {
         "nodes": [
-            {"id": node, "group": node_to_group.get(node, "Other")}
+            {"id": node, "group": node_to_group.get(node, "Вне районов"), "path": (paths or {}).get(node, "")}
             for node in sorted(all_nodes)
         ],
         "edges": [
-            {"source": source, "target": dependency}
-            for source, dependency in sorted(direct_edges)
+            {"source": src, "target": dst, "proof": (evidence or {}).get((src, dst), {})}
+            for src, dst in sorted(direct_edges)
         ],
     }
-    with open(HTML_TEMPLATE, encoding="utf-8") as f:
-        html = f.read()
-    encoded_data = json.dumps(html_data, ensure_ascii=False, separators=(",", ":"))
-    return html.replace(
-        "__DEPENDENCY_GRAPH_DATA__",
-        encoded_data.replace("<", "\\u003c"),
+    return json.dumps(graph, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
+
+
+def render_interactive_html(all_nodes, direct_edges, node_to_group, *, paths=None, evidence=None):
+    """Render a standalone focused graph with the direct edges and their sources."""
+    data = graph_json(all_nodes, direct_edges, node_to_group, paths=paths, evidence=evidence)
+    return HTML_TEMPLATE.read_text(encoding="utf-8").replace(
+        "__DEPENDENCY_GRAPH_DATA__", data
     )
 
 
-def parse_args():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--show-namespace",
-        action="store_true",
-        help="include the structural 'termin' Python namespace node",
-    )
-    parser.add_argument(
-        "--all-direct",
-        action="store_true",
-        help="show every declared direct edge instead of the reduced overview",
-    )
-    parser.add_argument(
-        "--no-render",
-        action="store_true",
-        help="skip Graphviz PNG/SVG rendering (DOT and HTML are still written)",
-    )
-    return parser.parse_args()
+def render_dot(groups, edges):
+    """Printable overview grouped by the package owner."""
+    colors = {"Core": "#dff0e7", "Graphics": "#e6e5fa", "Physics": "#fce9d5",
+              "Engine": "#dceef5", "Editor": "#f8e5e9", "Platform": "#feefb8"}
+    lines = [
+        "digraph termin_dependencies {",
+        '  graph [bgcolor="white", nodesep=.34, pad=.18, rankdir=LR, ranksep=.72, newrank=true];',
+        '  node [color="#496577", fontcolor="#0f2a3a", fontname="DejaVu Sans", fontsize=11,',
+        '        height=.36, margin=".12,.06", shape=box, style="rounded,filled"];',
+        '  edge [arrowsize=.7, color="#5f7587"];',
+    ]
+    for i, group in enumerate(sorted(set(groups.values()))):
+        lines.extend([
+            f"  subgraph cluster_{i} {{",
+            f'    label="{group}"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";',
+            f'    node [fillcolor="{colors.get(group, "#f5f4ec")}"];',
+        ])
+        for name in sorted(name for name, owner in groups.items() if owner == group):
+            lines.append(f'    "{name}";')
+        lines.append('  }')
+    for src, dst in sorted(edges):
+        lines.append(f'  "{src}" -> "{dst}";')
+    return "\n".join([*lines, "}", ""])
 
 
 def main():
-    args = parse_args()
-    # Collect edges as (consumer, dependency), matching the rendered arrow.
-    edges = set()
-    all_nodes = set()
-
-    for dir_name, cmake_path in CMAKE_DIRS:
-        all_nodes.add(dir_name)
-        cmake_deps = parse_cmake_deps(cmake_path)
-        for dep in cmake_deps:
-            if dep != dir_name:  # no self-loops
-                edges.add((dir_name, dep))
-                all_nodes.add(dep)
-
-    # Python deps from setup.py — auto-discover all directories with setup.py
-    python_dirs = []
-    for name in os.listdir(ROOT):
-        path = os.path.join(ROOT, name)
-        if os.path.isdir(path) and os.path.exists(os.path.join(path, "setup.py")):
-            python_dirs.append((name, name))
-        if name == "termin-components":
-            for sub in os.listdir(path):
-                subpath = os.path.join(path, sub)
-                setup_path = os.path.join(subpath, "setup.py")
-                if os.path.isdir(subpath) and os.path.exists(setup_path):
-                    python_dirs.append((sub, os.path.join(name, sub)))
-
-    for dir_name, subdir in python_dirs:
-        setup_path = os.path.join(ROOT, subdir, "setup.py")
-        if not os.path.exists(setup_path):
-            continue
-        all_nodes.add(dir_name)
-        py_deps = parse_python_deps(setup_path)
-        for dep in py_deps:
-            if dep != dir_name:
-                edges.add((dir_name, dep))
-                all_nodes.add(dep)
-
-    # Python import scanning for packages that have no CMake/setup.py deps,
-    # plus termin/termin/ itself (top-level package depends on everything).
-    dirs_with_edges = set()
-    for consumer, _ in edges:
-        dirs_with_edges.add(consumer)
-
-    scan_targets = []
-
-    # Packages with no edges yet — scan their python/ dirs
-    for dir_name, _ in CMAKE_DIRS:
-        if dir_name in dirs_with_edges:
-            continue
-        for candidate in [
-            os.path.join(ROOT, dir_name, "python"),
-            os.path.join(ROOT, "termin-components", dir_name, "python"),
-        ]:
-            if os.path.isdir(candidate):
-                scan_targets.append((dir_name, candidate))
-
-    # Always scan termin-app/termin/ for Python-level deps. termin-app owns the
-    # root `termin` namespace and composes editor/player/runtime packages.
-    termin_app_py = os.path.join(ROOT, "termin-app", "termin")
-    if os.path.isdir(termin_app_py):
-        scan_targets.append(("termin-app", termin_app_py))
-
-    # Pure-Python packages (no CMake)
-    for dir_name, py_dir in PYTHON_ONLY_DIRS.items():
-        if os.path.isdir(py_dir):
-            scan_targets.append((dir_name, py_dir))
-
-    for dir_name, py_dir in scan_targets:
-        all_nodes.add(dir_name)
-        import_deps = parse_python_imports(py_dir)
-        for dep in import_deps:
-            if dep != dir_name:
-                edges.add((dir_name, dep))
-                all_nodes.add(dep)
-
-    manual_edges = set()
-    for dst, deps in MANUAL_DEPS.items():
-        all_nodes.add(dst)
-        for dep in deps:
-            if dep != dst:
-                edge = (dst, dep)
-                edges.add(edge)
-                manual_edges.add(edge)
-                all_nodes.add(dep)
-
-    if not args.show_namespace:
-        all_nodes.discard("termin")
-        edges = {edge for edge in edges if "termin" not in edge}
-
-    # The interactive document always needs the truthful direct graph.  Its UI
-    # applies depth and direction filters without regenerating the artifact.
-    direct_edges = set(edges)
-
-    # Default presentation-only transitive reduction.  --all-direct retains
-    # every declaration in the static overview for architectural audits.
-    def reachable_without_direct(src, dst, edges_set):
-        """Check if dst is reachable from src without using the direct edge."""
-        visited = set()
-        stack = []
-        # Start from all neighbors of src except dst
-        for (a, b) in edges_set:
-            if a == src and b != dst:
-                stack.append(b)
-        while stack:
-            node = stack.pop()
-            if node == dst:
-                return True
-            if node in visited:
-                continue
-            visited.add(node)
-            for (a, b) in edges_set:
-                if a == node and b not in visited:
-                    stack.append(b)
-        return False
-
-    if not args.all_direct:
-        reduced_edges = set()
-        for edge in edges:
-            src, dst = edge
-            if edge in manual_edges or not reachable_without_direct(src, dst, edges):
-                reduced_edges.add(edge)
-
-        print(f"  Transitive reduction: {len(edges)} -> {len(reduced_edges)} edges")
-        edges = reduced_edges
-
-    # Node groups (rendered as subgraph clusters with border)
-    GROUPS = {
-        "UI": ["termin-gui-native", "termin-nodegraph", "tcplot-gui-native"],
-        "Application": ["termin-app"],
-        "Namespace": ["termin"],
-        "Native Interop": ["termin-csharp"],
-        "Python Support": ["termin-assets", "termin-nanobind-sdk"],
-        "Render Stack": [
-            "termin-graphics", "termin-lighting", "termin-render",
-            "termin-display", "termin-components-render",
-        ],
-        "Runtime": ["termin-engine"],
-        "Foundation": [
-            "termin-base", "termin-mesh", "termin-inspect", "termin-modules",
-            "termin-scene", "termin-skeleton", "termin-collision", "termin-input",
-            "termin-animation", "termin-physics", "termin-qopt", "termin-csg",
-            "termin-navmesh", "termin-tween", "termin-voxels",
-        ],
-        "Other Components": [
-            "termin-components-skeleton", "termin-components-animation",
-            "termin-components-collision", "termin-components-physics",
-            "termin-physics-fem",
-            "termin-components-kinematic", "termin-components-mesh",
-            "termin-components-tween", "termin-components-voxels",
-            "termin-components-ui",
-        ],
-        "Thin Facades": [],  # termin-entity удалён
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--show-namespace", action="store_true", help="include the termin namespace")
+    parser.add_argument("--all-direct", action="store_true", help="retain every edge in DOT and images")
+    parser.add_argument("--no-render", action="store_true", help="only generate DOT, HTML and the data script")
+    parser.add_argument("--output-dir", type=Path, default=ROOT / "docs", help="destination for library-dependencies.*")
+    parser.add_argument("--check", action="store_true", help="verify DOT, HTML and JS without writing files")
+    args = parser.parse_args()
+    groups, paths, evidence = build_graph(show_namespace=args.show_namespace)
+    direct = set(evidence)
+    edges = direct if args.all_direct else reduce_edges(direct)
+    print(f"{len(paths)} nodes, {len(direct)} direct edges, {len(edges)} in DOT")
+    dest = args.output_dir
+    texts = {
+        dest / "library-dependencies.dot": render_dot(groups, edges),
+        dest / "library-dependencies.js": (
+            "// Generated by task docs:graph. This data file also works from file://.\n"
+            "const terminModuleMap = " + graph_json(paths, direct, groups, paths=paths, evidence=evidence) + ";\n"
+        ),
+        dest / "library-dependencies.html": render_interactive_html(
+            paths, direct, groups, paths=paths, evidence=evidence
+        ),
     }
-
-    # Build reverse map: node → group name
-    node_to_group = {}
-    for group_name, members in GROUPS.items():
-        for m in members:
-            node_to_group[m] = group_name
-
-    # Generate .dot
-    lines = []
-    lines.append('digraph termin_dependencies {')
-    lines.append('\tgraph [bgcolor=white,')
-    lines.append('\t\tconcentrate=true,')
-    lines.append('\t\tnodesep=0.45,')
-    lines.append('\t\toverlap=false,')
-    lines.append('\t\tpad=0.2,')
-    lines.append('\t\trankdir=LR,')
-    lines.append('\t\tranksep=0.9,')
-    lines.append('\t\tsplines=true')
-    lines.append('\t];')
-    lines.append('\tnode [color="#444444",')
-    lines.append('\t\tfillcolor="#f7f7f7",')
-    lines.append('\t\tfontname="DejaVu Sans",')
-    lines.append('\t\tfontsize=11,')
-    lines.append('\t\tmargin="0.10,0.06",')
-    lines.append('\t\tshape=box,')
-    lines.append('\t\tstyle="rounded,filled"')
-    lines.append('\t];')
-    lines.append('\tedge [arrowsize=0.7,')
-    lines.append('\t\tcolor="#666666",')
-    lines.append('\t\tpenwidth=1.1')
-    lines.append('\t];')
-    lines.append('')
-
-    # Grouped nodes (inside subgraph clusters)
-    for group_name, members in sorted(GROUPS.items()):
-        visible_members = sorted(node for node in members if node in all_nodes)
-        if not visible_members:
-            continue
-        lines.append(f'\tsubgraph cluster_{group_name.lower().replace(" ", "_")} {{')
-        lines.append(f'\t\tlabel="{group_name}";')
-        lines.append('\t\tstyle=dashed;')
-        lines.append('\t\tcolor="#999999";')
-        lines.append('\t\tfontname="DejaVu Sans";')
-        lines.append('\t\tfontsize=12;')
-        for node in visible_members:
-            lines.append(f'\t\t"{node}";')
-        lines.append('\t}')
-        lines.append('')
-
-    # Ungrouped nodes
-    for node in sorted(all_nodes):
-        if node not in node_to_group:
-            lines.append(f'\t"{node}";')
-
-    lines.append('')
-
-    # Edges
-    for src, dst in sorted(edges):
-        lines.append(f'\t"{src}" -> "{dst}";')
-
-    lines.append('}')
-
-    dot_path = os.path.join(ROOT, "docs", "library-dependencies.dot")
-    with open(dot_path, "w") as f:
-        f.write("\n".join(lines) + "\n")
-
-    print(f"Written {dot_path}")
-    print(f"  {len(all_nodes)} nodes, {len(edges)} edges")
-
-    html_path = os.path.join(ROOT, "docs", "library-dependencies.html")
-    with open(html_path, "w") as f:
-        f.write(render_interactive_html(all_nodes, direct_edges, node_to_group))
-    print(f"Written {html_path}")
-
-    if args.no_render:
+    if args.check:
+        stale = [p for p, content in texts.items() if not p.is_file() or p.read_text(encoding="utf-8") != content]
+        if stale:
+            parser.error("missing or stale files: " + ", ".join(map(str, stale)))
         return
-
-    # Render if dot is available
-    try:
-        png_path = dot_path.replace(".dot", ".png")
-        svg_path = dot_path.replace(".dot", ".svg")
-        subprocess.run(["dot", "-Tpng", dot_path, "-o", png_path], check=True)
-        subprocess.run(["dot", "-Tsvg", dot_path, "-o", svg_path], check=True)
-        print(f"  Rendered {png_path}")
-        print(f"  Rendered {svg_path}")
-    except FileNotFoundError:
-        print("  Warning: 'dot' not found, skipping PNG/SVG render")
-        print("  Install graphviz: sudo apt install graphviz")
+    dest.mkdir(parents=True, exist_ok=True)
+    for path, content in texts.items():
+        path.write_text(content, encoding="utf-8", newline="\n")
+        print(f"Written {path}")
+    if not args.no_render:
+        dot = dest / "library-dependencies.dot"
+        for fmt in ("png", "svg"):
+            output = dot.with_suffix("." + fmt)
+            subprocess.run(["dot", "-T" + fmt, str(dot), "-o", str(output)], check=True)
+            print(f"Rendered {output}")
 
 
 if __name__ == "__main__":

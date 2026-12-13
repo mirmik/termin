@@ -4,9 +4,7 @@ import re
 import subprocess
 from pathlib import Path
 
-import pytest
-
-from shaderc_test_helpers import _run_shaderc
+from shaderc_test_helpers import _resolve_slangc, _run_shaderc, _shader_tool
 
 
 def _write_fake_webgpu_slangc(path: Path) -> Path:
@@ -234,18 +232,17 @@ def test_webgpu_target_removes_artifacts_when_validation_fails(tmp_path: Path) -
 
 def _pinned_webgpu_tools() -> tuple[Path, Path]:
     root = Path(__file__).resolve().parents[4]
-    web_lock = json.loads(
-        (root / "build-system/web-shader-toolchain-lock.json").read_text(
-            encoding="utf-8"
-        )
+    tools = root / "build/toolchains"
+    locks = root / "build-system"
+    web = json.loads((locks / "web-shader-toolchain-lock.json").read_text(encoding="utf-8"))
+    suffix = ".exe" if os.name == "nt" else ""
+    return (
+        _resolve_slangc(search_path=False),
+        _shader_tool(
+            "TERMIN_WGSL_VALIDATOR",
+            tools / f"naga-{web['naga_cli']['version']}/bin/naga{suffix}",
+        ),
     )
-    from termin.base import Settings
-
-    slangc = Path(Settings("termin").get("Shader/slangCompiler", ""))
-    naga = root / "build/toolchains" / f"naga-{web_lock['naga_cli']['version']}" / "bin/naga"
-    if not slangc.is_file() or not naga.is_file():
-        pytest.skip("pinned WebGPU shader tools are not installed")
-    return slangc, naga
 
 
 def test_builtin_catalog_compiles_to_validated_webgpu_artifacts(tmp_path: Path) -> None:

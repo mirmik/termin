@@ -142,6 +142,22 @@ task toolchain:slang -- --install-root "$PWD/build/toolchains" \
   --require-installed --no-configure --print-path
 ```
 
+В проверках C++ путь к Slang нужен уже при настройке CMake.
+Если в окружении нет `TERMIN_SLANGC` и компилятор не найден
+в `PATH` или в `VULKAN_SDK/Bin`, [Linux](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh)
+и [Windows](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.ps1) запрашивают установленный
+в `build/toolchains` экземпляр с теми же тремя ключами.
+Версия проверяется, скачивания и записи в настройки нет. В Core
+и при выключенной сборке встроенных шейдеров этот шаг пропускается.
+
+У [проверок компилятора на Python](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/tests/python/shaderc_test_helpers.py)
+`TERMIN_SHADERC` указывает на программу из выбранного SDK,
+`TERMIN_SLANGC` — на внешний компилятор Slang. Без второго
+переопределения обычные тесты ищут `slangc` в `PATH`, затем
+в `build/toolchains`. У [проверки WebGPU](../builtin-shader-catalog.md)
+без явных переопределений оба инструмента, Slang и Naga, берутся
+из `build/toolchains` по версиям, закреплённым в репозитории.
+
 ## Что значит «без сети»
 
 Каждая из двух переменных с окончанием `OFFLINE` относится к своему

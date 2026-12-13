@@ -20,22 +20,23 @@ using namespace termin::framegraph_remote_client;
 
 namespace {
 
-    struct PendingBlob {
-        CaptureMetadata metadata;
-        std::uint64_t received_bytes = 0;
+    struct BurstProgress {
+        std::uint16_t requested;
+        std::uint16_t received = 0;
     };
 
     struct ObservedState {
         std::mutex mutex;
         std::condition_variable changed;
         std::optional<TargetHello> hello;
+        std::uint64_t session_id = 0;
         std::optional<TopologySnapshot> topology;
         std::map<std::uint64_t, Status> statuses;
         std::map<std::uint64_t, std::set<StatusCode>> status_codes;
-        std::map<std::uint64_t, PendingBlob> blobs;
+        std::map<std::uint64_t, BlobAssembler> blobs;
         std::set<std::uint64_t> completed_snapshot_requests;
         std::set<std::uint64_t> completed_preview_requests;
-        std::map<std::uint64_t, std::set<std::uint16_t>> completed_burst_indices;
+        std::map<std::uint64_t, BurstProgress> bursts;
         std::uint64_t drop_events = 0;
         std::string error;
         std::string disconnect_detail;
@@ -54,7 +55,15 @@ namespace {
 
     bool wait_for(ObservedState& state, const auto& predicate, std::chrono::milliseconds timeout = 8s) {
         std::unique_lock lock(state.mutex);
-        return state.changed.wait_for(lock, timeout, predicate);
+        const bool ready = state.changed.wait_for(
+            lock, timeout, [&] { return !state.error.empty() || !state.disconnect_detail.empty() || predicate(); });
+        if (!state.error.empty() || !state.disconnect_detail.empty()) {
+            std::cerr << (state.error.empty() ? state.disconnect_detail : state.error) << '\n';
+            return false;
+        }
+        if (!ready)
+            std::cerr << "Timed out waiting for a framegraph response\n";
+        return ready;
     }
 
     bool status_is(const ObservedState& state, std::uint64_t request_id, StatusCode code) {
@@ -83,39 +92,60 @@ namespace {
         std::lock_guard lock(observed.mutex);
         if (const auto* hello = std::get_if<TargetHello>(&decoded.message)) {
             observed.hello = *hello;
+            observed.session_id = decoded.envelope.session_id;
         } else if (const auto* topology = std::get_if<TopologySnapshot>(&decoded.message)) {
             observed.topology = *topology;
         } else if (const auto* status = std::get_if<Status>(&decoded.message)) {
             observed.statuses[status->request_id] = *status;
             observed.status_codes[status->request_id].insert(status->code);
         } else if (const auto* metadata = std::get_if<CaptureMetadata>(&decoded.message)) {
-            observed.blobs[metadata->blob_id] = {*metadata, 0};
+            if (!observed.blobs.try_emplace(metadata->blob_id, *metadata).second)
+                observed.error = "duplicate blob metadata";
         } else if (const auto* chunk = std::get_if<BlobChunk>(&decoded.message)) {
             const auto found = observed.blobs.find(chunk->blob_id);
             if (found == observed.blobs.end()) {
                 observed.error = "blob chunk arrived before metadata";
-            } else {
-                found->second.received_bytes += chunk->bytes.size();
-                if (found->second.received_bytes == found->second.metadata.byte_count) {
-                    const CaptureMetadata metadata = found->second.metadata;
-                    if (metadata.kind == CaptureKind::snapshot) {
-                        observed.completed_snapshot_requests.insert(metadata.request_id);
-                    } else if (metadata.kind == CaptureKind::preview) {
-                        observed.completed_preview_requests.insert(metadata.request_id);
-                    } else if (metadata.kind == CaptureKind::burst) {
-                        observed.completed_burst_indices[metadata.request_id].insert(metadata.burst_index);
+            } else if (const auto result = found->second.append(*chunk); !result) {
+                observed.error = result.detail;
+            } else if (result.complete) {
+                const auto& capture = found->second.metadata();
+                if (capture.kind == CaptureKind::snapshot) {
+                    observed.completed_snapshot_requests.insert(capture.request_id);
+                } else if (capture.kind == CaptureKind::preview) {
+                    observed.completed_preview_requests.insert(capture.request_id);
+                } else if (capture.kind == CaptureKind::burst) {
+                    const auto burst = observed.bursts.find(capture.request_id);
+                    if (burst == observed.bursts.end() || burst->second.requested != capture.burst_count ||
+                        burst->second.received != capture.burst_index) {
+                        observed.error = "unexpected burst request, length or frame order";
+                    } else {
+                        ++burst->second.received;
                     }
-                    observed.blobs.erase(found);
-                } else if (found->second.received_bytes > found->second.metadata.byte_count) {
-                    observed.error = "blob exceeds advertised byte count";
                 }
+                observed.blobs.erase(found);
             }
         } else if (const auto* drop = std::get_if<DropEvent>(&decoded.message)) {
             observed.drop_events += drop->dropped_items;
         } else if (const auto* error = std::get_if<ErrorEvent>(&decoded.message)) {
-            observed.error = error->detail;
+            observed.error = "framegraph target error: " + error->detail;
         }
         observed.changed.notify_all();
+    }
+
+    auto on_disconnect(ObservedState& observed) {
+        return [&observed](std::string detail) {
+            std::lock_guard lock(observed.mutex);
+            observed.disconnect_detail = std::move(detail);
+            observed.changed.notify_all();
+        };
+    }
+
+    bool send(RemoteFrameGraphClient& client, ObservedState& observed, const Command& command) {
+        if (command.kind == CommandKind::capture_burst) {
+            std::lock_guard lock(observed.mutex);
+            observed.bursts.emplace(command.request_id, BurstProgress{command.burst_frames});
+        }
+        return client.send_command(command);
     }
 
     bool send_and_wait(RemoteFrameGraphClient& client,
@@ -123,13 +153,8 @@ namespace {
                        const Command& command,
                        StatusCode code,
                        std::chrono::milliseconds timeout = 8s) {
-        if (!client.send_command(command)) {
-            return false;
-        }
-        return wait_for(
-            observed,
-            [&] { return status_is(observed, command.request_id, code) || !observed.error.empty(); },
-            timeout);
+        return send(client, observed, command) &&
+               wait_for(observed, [&] { return status_is(observed, command.request_id, code); }, timeout);
     }
 
     int run_client(std::uint16_t port, const std::string& token) {
@@ -141,15 +166,10 @@ namespace {
         RemoteFrameGraphClient client(
             config,
             [&](const DecodedMessage& decoded) { observe_message(observed, decoded); },
-            [&](std::string detail) {
-                std::lock_guard lock(observed.mutex);
-                observed.disconnect_detail = std::move(detail);
-                observed.changed.notify_all();
-            });
+            on_disconnect(observed));
 
-        if (!client.start() ||
-            !wait_for(observed, [&] { return observed.hello.has_value() || !observed.error.empty(); })) {
-            std::cerr << "Remote target handshake timed out\n";
+        if (!client.start() || !wait_for(observed, [&] { return observed.hello.has_value(); })) {
+            std::cerr << "Remote target handshake failed\n";
             client.stop();
             return 1;
         }
@@ -158,32 +178,29 @@ namespace {
         refresh.request_id = 1;
         refresh.kind = CommandKind::refresh_topology;
         if (!client.send_command(refresh) || !wait_for(observed, [&] {
-                return (observed.topology.has_value() && status_is(observed, 1, StatusCode::completed)) ||
-                       !observed.error.empty();
+                return observed.topology.has_value() && status_is(observed, 1, StatusCode::completed);
             })) {
-            std::cerr << "Topology refresh timed out\n";
+            std::cerr << "Topology refresh failed\n";
             client.stop();
             return 1;
         }
 
         TopologySnapshot topology;
-        std::uint64_t first_session = 0;
         {
             std::lock_guard lock(observed.mutex);
             topology = *observed.topology;
-            if (!observed.error.empty() || topology.targets.empty() || topology.passes.empty() ||
-                topology.resources.empty() || topology.selected_target_id == 0) {
-                std::cerr << "Target returned an incomplete topology: " << observed.error << '\n';
-                client.stop();
-                return 1;
-            }
-            first_session = client.status().sessions;
+        }
+        if (topology.targets.empty() || topology.passes.empty() || topology.resources.empty() ||
+            topology.selected_target_id == 0) {
+            std::cerr << "Target returned an incomplete topology\n";
+            client.stop();
+            return 1;
         }
 
         Command stale = topology_command(2, CommandKind::select_target, topology);
         stale.graph_revision += 1;
         if (!send_and_wait(client, observed, stale, StatusCode::stale_revision)) {
-            std::cerr << "Stale revision check timed out\n";
+            std::cerr << "Stale revision check failed\n";
             client.stop();
             return 1;
         }
@@ -191,13 +208,12 @@ namespace {
         Command snapshot = topology_command(3, CommandKind::capture_snapshot, topology);
         snapshot.encoding = CaptureEncoding::native_pixels;
         if (!send_and_wait(client, observed, snapshot, StatusCode::accepted) || !wait_for(observed, [&] {
-                return (observed.completed_snapshot_requests.contains(3) &&
-                        status_is(observed, 3, StatusCode::completed)) ||
-                       !observed.error.empty();
+                return observed.completed_snapshot_requests.contains(3) &&
+                       status_is(observed, 3, StatusCode::completed);
             })) {
             {
                 std::lock_guard lock(observed.mutex);
-                std::cerr << "Exact snapshot timed out: error='" << observed.error
+                std::cerr << "Exact snapshot failed: error='" << observed.error
                           << "' pending_blobs=" << observed.blobs.size()
                           << " completed=" << observed.completed_snapshot_requests.contains(3);
                 const auto found = observed.status_codes.find(3);
@@ -221,16 +237,15 @@ namespace {
         stream.encoding = CaptureEncoding::rgba8;
         stream.max_preview_millifps = 20'000;
         stream.max_preview_long_edge = 256;
-        if (!send_and_wait(client, observed, stream, StatusCode::accepted) || !wait_for(observed, [&] {
-                return observed.completed_preview_requests.contains(4) || !observed.error.empty();
-            })) {
-            std::cerr << "Live preview timed out\n";
+        if (!send_and_wait(client, observed, stream, StatusCode::accepted) ||
+            !wait_for(observed, [&] { return observed.completed_preview_requests.contains(4); })) {
+            std::cerr << "Live preview failed\n";
             client.stop();
             return 1;
         }
         Command stop = topology_command(5, CommandKind::stop_stream, topology);
         if (!send_and_wait(client, observed, stop, StatusCode::completed)) {
-            std::cerr << "Live preview stop timed out\n";
+            std::cerr << "Live preview stop failed\n";
             client.stop();
             return 1;
         }
@@ -242,13 +257,11 @@ namespace {
             !wait_for(
                 observed,
                 [&] {
-                    const auto found = observed.completed_burst_indices.find(6);
-                    return (found != observed.completed_burst_indices.end() && found->second.size() == 3 &&
-                            status_is(observed, 6, StatusCode::completed)) ||
-                           !observed.error.empty();
+                    return observed.bursts.at(burst.request_id).received == burst.burst_frames &&
+                           status_is(observed, burst.request_id, StatusCode::completed);
                 },
                 12s)) {
-            std::cerr << "Burst capture timed out\n";
+            std::cerr << "Burst capture failed\n";
             client.stop();
             return 1;
         }
@@ -259,12 +272,10 @@ namespace {
         Command cancel;
         cancel.request_id = 8;
         cancel.kind = CommandKind::cancel;
-        if (!client.send_command(cancelled) || !client.send_command(cancel) || !wait_for(observed, [&] {
-                return (status_is(observed, 7, StatusCode::cancelled) &&
-                        status_is(observed, 8, StatusCode::cancelled)) ||
-                       !observed.error.empty();
+        if (!send(client, observed, cancelled) || !client.send_command(cancel) || !wait_for(observed, [&] {
+                return status_is(observed, 7, StatusCode::cancelled) && status_is(observed, 8, StatusCode::cancelled);
             })) {
-            std::cerr << "Capture cancellation timed out\n";
+            std::cerr << "Capture cancellation failed\n";
             client.stop();
             return 1;
         }
@@ -276,20 +287,20 @@ namespace {
         observed.slow_receiver = true;
         if (!send_and_wait(client, observed, slow_stream, StatusCode::accepted)) {
             observed.slow_receiver = false;
-            std::cerr << "Slow receiver stream start timed out\n";
+            std::cerr << "Slow receiver stream start failed\n";
             client.stop();
             return 1;
         }
         std::this_thread::sleep_for(4s);
         observed.slow_receiver = false;
-        if (!wait_for(observed, [&] { return observed.drop_events > 0 || !observed.error.empty(); }, 12s)) {
+        if (!wait_for(observed, [&] { return observed.drop_events > 0; }, 12s)) {
             std::cerr << "Slow receiver did not observe bounded drops\n";
             client.stop();
             return 1;
         }
         Command slow_stop = topology_command(10, CommandKind::stop_stream, topology);
         if (!send_and_wait(client, observed, slow_stop, StatusCode::completed)) {
-            std::cerr << "Slow receiver stream stop timed out\n";
+            std::cerr << "Slow receiver stream stop failed\n";
             client.stop();
             return 1;
         }
@@ -297,11 +308,12 @@ namespace {
         client.stop();
 
         ObservedState reconnected;
-        RemoteFrameGraphClient second(std::move(config),
-                                      [&](const DecodedMessage& decoded) { observe_message(reconnected, decoded); });
-        if (!second.start() ||
-            !wait_for(reconnected, [&] { return reconnected.hello.has_value() || !reconnected.error.empty(); })) {
-            std::cerr << "Reconnect handshake timed out\n";
+        RemoteFrameGraphClient second(
+            std::move(config),
+            [&](const DecodedMessage& decoded) { observe_message(reconnected, decoded); },
+            on_disconnect(reconnected));
+        if (!second.start() || !wait_for(reconnected, [&] { return reconnected.hello.has_value(); })) {
+            std::cerr << "Reconnect handshake failed\n";
             second.stop();
             return 1;
         }
@@ -309,29 +321,30 @@ namespace {
         second_refresh.request_id = 12;
         second_refresh.kind = CommandKind::refresh_topology;
         if (!second.send_command(second_refresh) || !wait_for(reconnected, [&] {
-                return (reconnected.topology.has_value() && status_is(reconnected, 12, StatusCode::completed)) ||
-                       !reconnected.error.empty();
+                return reconnected.topology.has_value() && status_is(reconnected, 12, StatusCode::completed);
             })) {
-            std::cerr << "Reconnect topology refresh timed out\n";
+            std::cerr << "Reconnect topology refresh failed\n";
             second.stop();
             return 1;
         }
         second.stop();
 
-        std::uint64_t drops = 0;
-        {
-            std::lock_guard lock(observed.mutex);
-            if (!observed.error.empty()) {
-                std::cerr << observed.error << '\n';
-                return 1;
-            }
-            drops = observed.drop_events;
+        if (!observed.error.empty() || !reconnected.error.empty()) {
+            std::cerr << observed.error << reconnected.error << '\n';
+            return 1;
+        }
+        if (observed.session_id == reconnected.session_id) {
+            std::cerr << "Target reused the first session id on reconnect\n";
+            return 1;
         }
         const auto hello = *observed.hello;
         std::cout << "target=" << hello.platform << '/' << hello.abi << " pid=" << hello.process_id
                   << " topology_revision=" << topology.graph_revision << " targets=" << topology.targets.size()
                   << " passes=" << topology.passes.size() << " resources=" << topology.resources.size()
-                  << " drops=" << drops << " reconnect_sessions=" << first_session + 1 << '\n';
+                  << " burst_received=" << observed.bursts.at(burst.request_id).received
+                  << " before_cancel=" << observed.bursts.at(cancelled.request_id).received
+                  << " drops=" << observed.drop_events
+                  << " reconnect_sessions=" << client.status().sessions + second.status().sessions << '\n';
         return 0;
     }
 

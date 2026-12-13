@@ -5,6 +5,11 @@ if(NOT DEFINED GRAPHICS_SDK_ROOT OR NOT IS_ABSOLUTE "${GRAPHICS_SDK_ROOT}")
     message(FATAL_ERROR "GRAPHICS_SDK_ROOT must name the absolute relocated Graphics SDK")
 endif()
 
+# This scene header depends on the ECS and must only come from termin-scene.
+if(EXISTS "${GRAPHICS_SDK_ROOT}/include/termin/entity/cmp_ref.hpp")
+    message(FATAL_ERROR "The standalone Graphics SDK unexpectedly exports the engine CmpRef header")
+endif()
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_FIND_PACKAGE_NO_PACKAGE_REGISTRY ON)
