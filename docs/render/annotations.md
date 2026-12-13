@@ -127,7 +127,7 @@ label.text = f"{distance:.2f}".replace(".", ",")
 Изначально надпись участвует в фазе `transparent`. Проверка глубины
 включена, запись глубины выключена, смешивание включено. Эти параметры
 доступны через `phase_mark`, `depth_test`, `depth_write` и `blend`.
-Для собственной фазы требуется её [регистрация и соответствующий проход](materials.md).
+Для собственной фазы требуется её [регистрация и соответствующий проход](../render-phase-semantics.md#debug-and-editor).
 У пустой строки маска фаз равна нулю.
 
 [Ломаная](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/line_renderer.cpp) ·

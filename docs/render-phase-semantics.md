@@ -1,149 +1,177 @@
-# Render Phase Semantics
+# Метка фазы и выбор программы {#render-phase-semantics}
 
-Related board items: #184, #185.
+Надпись «Причал 5» можно видеть сквозь стекло и выбирать щелчком мыши.
+В первом случае от неё нужны буквы с полупрозрачными краями. Во втором
+нужен номер объекта под указателем. Один `WorldTextComponent` участвует
+в обеих операциях. У непустой строки в обычной настройке маска фаз
+равна **18**. Это сумма битов `transparent` (2) и `id` (16).
 
-This document defines the live meaning of `phase_mark` in Termin render code.
-Migration history and implementation notes live in
-`docs/plans/2026-07-04-phase-contract-decoupling-plan.md`; this page is the
-stable contract new render code should follow.
+## Что обозначает phase_mark {#definition}
 
-## Definition
+Метка фазы сообщает, **какое представление объекта запрашивает проход**.
+У меша с материалом это может быть одна из фаз материала. У текста,
+линии или специального компонента редактора может быть свой способ
+подготовить геометрию для данного прохода.
 
-`phase_mark` is a drawable-facing render representation label.
+В файлах проекта фаза записана по имени. В работающем движке
+[реестр](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/resources/tc_phase.cpp)
+сопоставляет имени один бит. Компонент возвращает маску всех своих
+представлений. Таким образом, число 18 у надписи даёт ответ на два
+отдельных запроса. У самой фазы со значением 18 нет имени.
 
-A render pass uses it to ask a drawable for the representation that should
-participate in that pass. For material-backed drawables the same label normally
-selects matching `tc_material_phase` entries. For direct-draw or custom
-drawables it may select another representation such as shadow casters, picking
-geometry, editor/debug primitives, transparent text, or a project-owned custom
-surface.
+## Встроенные имена {#built-in-labels}
 
-The label is mandatory at geometry pass boundaries. A pass must not use an
-empty phase mark as an implicit "all geometry" request. If a future pass needs
-all-geometry routing, it should add an explicit routing policy instead of
-overloading the empty string.
+| Метка | Бит | Значение | Где встречается |
+| --- | ---: | ---: | --- |
+| `opaque` | 0 | 1 | Основной цвет непрозрачной поверхности, исходная настройка `ColorPass` |
+| `transparent` | 1 | 2 | Полупрозрачные материалы и [текст в мире](render/annotations.md) |
+| `normal` | 2 | 4 | `NormalPass`, изображение нормалей |
+| `depth` | 3 | 8 | `DepthPass` и `DepthOnlyPass` |
+| `id` | 4 | 16 | [`IdPass`](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/include/termin/render/id_pass.hpp), выбор объекта |
+| `shadow` | 5 | 32 | Геометрия, отбрасывающая [тень](render/shadows.md) |
+| `ui` | 6 | 64 | Представление интерфейса |
+| `editor` | 7 | 128 | Представление для редактора |
+| `editor_debug` | 8 | 256 | Отладочная геометрия редактора |
+| `editor_debug_transparent` | 9 | 512 | Полупрозрачная отладочная геометрия |
 
-## Allowed Responsibilities
+Биты 10–15 оставлены в запасе, 16–63 отданы [фазам проекта](render/items.md#фазы-проекта).
+Числа в таблице определены в [`tc_phase.h`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/include/tgfx/resources/tc_phase.h).
+`tc_phase_find("id")` возвращает `TC_PHASE_ID`. У `tc_phase_find("pick")`
+в пустом проекте результат равен нулю. Имя `pick` свободно. Если занять
+им третью позицию в проекте, получится новая фаза со значением 262144.
+`IdPass` по-прежнему будет запрашивать `id`.
 
-Code may use `phase_mark` for:
+## Какие решения зависят от метки {#allowed-responsibilities}
 
-- drawable participation and representation lookup;
-- material phase filtering and material phase shader source selection;
-- phase-specific mesh/submesh or direct-draw geometry selection;
-- render queue or representation names such as `opaque`, `transparent`,
-  `shadow`, `pick`, `depth`, `normal`, `editor`, or project-owned labels;
-- diagnostics, inspector fields, and editor/debug visibility.
+По метке проход находит участников, выбирает среди предложенных
+материалом фаз, может получить особую геометрию части меша или
+взять программу выбранной фазы за исходную. Например, у двери
+в [снимке сцены](render/items.md#снимок-и-выбор-прохода) есть
+два материала и две части. По запросу `opaque` одна часть даст
+окрашенную поверхность, другая — латунную. При запросе `shadow`
+сборщик найдёт по теневой фазе каждого из двух материалов.
 
-`phase_mark` values are conventions, not an engine-wide enum. Custom render
-passes may use project-owned labels without modifying shared material pipeline
-or shader assembly code.
+[`tc_phase_mask_contains(mask, phase)`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/resources/tc_phase.cpp)
+проверяет один бит. Вызов с парой `(18, 16)` истинен, с `(18, 18)`
+ложен. `tc_phase_is_single` проверяет наличие ровно одного бита
+даже у пока безымянной фазы. `tc_phase_name` для нуля, нескольких
+битов или свободной позиции возвращает `NULL`.
 
-## Forbidden Responsibilities
+## Что определяет сам проход {#forbidden-responsibilities}
 
-Code must not use `phase_mark` to infer:
+Из имени `id` нельзя узнать, где в буфере лежит номер объекта.
+Для [обычного вызова](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/id_pass.cpp)
+проход передаёт матрицу модели в `id_model` и цвет номера в `id_pick`.
+При [объединении геометрии](render/visibility.md#когда-несколько-предметов-стали-одним)
+у вершин могут быть разные номера. Во входах появляется `a_pick_id`
+с семантикой `TEXCOORD7`. Метка остаётся прежней.
 
-- vertex input layout;
-- static, skinned, foliage, line, or other vertex transform templates;
-- draw-scope resource names such as `draw_data`, `shadow_draw`, `depth_draw`,
-  `normal_draw`, `id_model`, or `id_pick`;
-- whether a pass consumes material fragment code;
-- fragment interface requirements;
-- pass output semantics such as depth, normal, object id, or shadow map;
-- backend descriptor/resource layout.
+Формат вершин, преобразования для статических и скелетных мешей
+или растительности, имена ресурсов, входы фрагментной программы
+и назначение выходов описываются отдельно. Проход также решает,
+нужен ли ему фрагментный код материала. Выбор регистров, наборов
+дескрипторов и других мест привязки зависит от [целевого устройства](render/artifacts.md).
 
-Those decisions belong to the pass-owned shader contract, represented in C++ by
-`MaterialPipelinePassContract` and the vertex transform contracts it carries.
-The `RenderItem -> RenderTask` planner receives that contract and is the
-authoritative shader ABI and material-pipeline variant boundary.
+## Как фаза доходит до кадра {#current-consumers}
 
-## Built-In Labels
+### У материала {#material-routing}
 
-Current built-in labels are compatibility and default configuration
-conventions:
+В [файле программы](render/shaders.md#программа-фаза-и-стадия)
+`@phase` открывает одну фазу. Список после `@phases` позволяет
+одной фазе выступать под разными метками. Если первая запись в
+`material.phases` оказалась теневой, выбирать цветную по индексу 0
+уже нельзя. Для самого материала важны также [приоритет и состояние
+смешивания](render/materials.md#прозрачность-и-метки-фаз).
 
-| Label | Owner/Use |
-| --- | --- |
-| `opaque` | Default `ColorPass` material/drawable representation. |
-| `transparent` | Transparent material/text representation. |
-| `shadow` | Shadow caster representation and optional material shadow phase. |
-| `pick` | `IdPass` drawable representation for object picking. |
-| `depth` | Default `DepthPass`/`DepthOnlyPass` representation and material shader source label. |
-| `normal` | Default `NormalPass` representation and material shader source label. |
-| `editor` | Editor/debug representations used by editor-facing components. |
+### У прохода {#pass-routing}
 
-The names above do not select shader layout by themselves. For example,
-`DepthPass` uses the default label `depth` and separately declares a depth pass
-contract. A custom pass may request `phase_mark = "actor_attribute"` while
-declaring either a full material/world-position contract or a compact
-position-only contract.
+`ColorPass`, `DepthPass`, `DepthOnlyPass` и `NormalPass` дают менять
+`phase_mark`. Смена строки у `DepthPass` меняет выбор участников.
+Проход по-прежнему строит глубину.
+[`GeometryPassBase`](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/geometry_pass_base.cpp)
+проверяет имя и при сборе программ для поставки, и при сборе геометрии.
+Пустая строка и незарегистрированное имя прерывают сбор с ошибкой.
+Для отбора всей геометрии нужна отдельная политика прохода.
 
-`pick` is the canonical public phase label for object picking. `id` is
-resource/pass/debug terminology, not a built-in picking phase alias. Material
-authors may still create a custom material phase named `id`, but engine
-drawable APIs must not treat it as a second public picking representation
-unless a separate pass really owns that representation.
+### У планировщика {#shader-contracts}
 
-## Current Consumers
+У `RenderItemTaskPlanningContract` есть поле `phase`. По соседству
+раздельно заданы необходимость фазы материала, допустимые виды
+преобразования вершин, обязательные данные и то, что предоставляет
+проход. Поле `shader_contract` указывает на `MaterialPipelinePassContract`
+с требованиями к программе. Эта ссылка нужна только на время планирования.
 
-### Material Routing
+[Планировщик](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/include/termin/render/render_item_submission.hpp)
+сопоставляет требования с возможностями обработчика данного типа
+`RenderItem`. Обработчик выбирает окончательный вариант программы.
+Готовая задача `RenderTask` уходит на исполнение. Если подходящий
+вариант отсутствует, в [диагностике](render/items.md#что-проверяется-перед-рисованием)
+можно различить отказ в самой фазе и отсутствие конкретного входа.
 
-`MeshRenderer`, `SkinnedMeshRenderer`, `LineRenderer`, `WorldTextComponent`,
-foliage, and voxel debug/display components expose phase marks and filter
-material phases by label. This is the primary and intended use of
-`phase_mark`.
+### У компонента {#drawable-abi}
 
-### Pass Routing
+В [`tc_drawable_vtable`](https://github.com/mirmik/termin/blob/master/engine/termin-render/include/core/tc_drawable_protocol.h)
+есть три операции. `phase_mask` сообщает о возможных представлениях,
+`collect_materials` перечисляет выбранные материалы, а
+`collect_render_items` передаёт записи о геометрии. Для смены конечной
+программы расширяют планирование соответствующего типа записи.
+Компонент не отправляет команды графическому устройству через эту таблицу.
 
-`ColorPass`, `ShadowPass`, `IdPass`, `DepthPass`, `DepthOnlyPass`, and
-`NormalPass` provide explicit phase labels when collecting draw calls or shader
-usage. `GeometryPassBase` treats an empty phase label as an error and stops
-collection.
+### В инспекторе и коде {#debug-and-editor}
 
-### Shader Contracts
+Поле `Phase Mark` позволяет сверить имя с проектом. Для проверки
+собственного имени у [компонента надписи](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/world_text_component.cpp)
+достаточно отдельного процесса `termin_python` после `bootstrap_player()`.
+В открытом редакторе такую проверку проводить нельзя без учёта текущих
+настроек. `configure_project_render_phases` заменяет разом все 48 имён.
 
-Passes declare shader/layout intent through `MaterialPipelinePassContract`.
-Registered RenderItem encoder planners consume that contract when selecting the
-final shader and enumerating shader usages; drawables do not own shader
-selection.
+```python
+from termin.render import configure_project_render_phases, find_render_phase
+from termin.render_components import WorldTextComponent
 
-### Drawable ABI
+names = [""] * 48
+names[2] = "pier.sign"
+configure_project_render_phases(names)
+try:
+    sign = WorldTextComponent()
+    sign.phase_mark = "pier.sign"
+    print(sign.phase_mask)
+    sign.text = "Причал 5"
+    print(sign.phase_mask)
+    print(find_render_phase("pier.sign"), find_render_phase("id"))
+    del sign
+finally:
+    configure_project_render_phases([""] * 48)
+```
 
-The C drawable ABI exposes participation and typed RenderItem collection only.
-It has no shader override or shader-usage callbacks. C, C++, and Python
-components publish the same typed RenderItems and therefore reach the same
-pass-owned task shader planner.
+Сначала напечатается `0`. Пустая надпись не участвует в выборе.
+После присваивания текста получится `262160`. Последняя строка
+покажет слагаемые `262144 16`. У надписи пустое значение `phase_mark`
+восстанавливает `transparent`. Это правило самого компонента.
 
-### Debug And Editor
+**Длина имени.** Для своих фаз используйте до 31 знака из латинских
+букв, цифр, `_`, `-` и точки. В [настройках проекта](https://github.com/mirmik/termin/blob/master/editor/termin-project/python/termin/project/settings.py)
+и реестре можно встретить более длинное имя. Поле фазы
+[в материале](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/include/tgfx/resources/tc_material.h)
+вмещает 32 байта вместе с завершающим нулём. Надпись оставит первые
+31 байт ещё до поиска. Если такое короткое имя уже занято, надпись
+попадёт в чужую фазу. В противном случае в маске может остаться
+только `id`.
 
-Inspector fields expose pass phase labels because users need to configure which
-drawable/material representation a pass requests. Debugger and editor tooling
-may display phase names, but should not treat them as a complete description of
-shader ABI or backend resource layout.
+## Добавление нового представления {#rules-for-new-code}
 
-## Rules For New Code
+У нового прохода следует отдельно задать непустую метку запрашиваемого
+представления и требования к программе. Для нового вида геометрии нужен
+обработчик, чьи возможности согласуются с маской компонента. Все варианты
+программ, которые он может построить в кадре, должны быть учтены при
+[подготовке поставки](render/artifacts.md).
 
-When adding a render pass:
+Хорошая проверка независимости этих решений — дать тому же проходу
+собственную метку проекта. Отбор должен измениться, а требования к
+данным остаться в силе. Полезно проверить и обратный случай, когда
+два прохода запрашивают одинаковое представление, но требуют разные
+выходы. Отдельно проверяются [регистрация битов](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/tests/tests_phase.cpp),
+[конфигурация компонентов](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/tests/python/test_render_components_api.py)
+и [принятие задачи](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/tests/test_render_item_submission.cpp).
 
-- expose a non-empty `phase_mark` if the pass asks drawables for geometry;
-- document the default label as a representation/material routing convention;
-- declare shader ABI, vertex transform, resources, and fragment requirements
-  through a pass contract;
-- use material phase shaders only as an explicit shader source policy, not as a
-  second hidden phase system;
-- add tests that use a custom phase label when the pass contract must be
-  independent from well-known built-in labels.
-
-When adding a drawable:
-
-- return only the registered phase bits the drawable actually supports from
-  `get_phase_mask()`/`phase_mask`;
-- submit renderable work through RenderItems from `collect_render_items()`;
-- submit actual draw work through RenderItems and registered encoders, not
-  drawable-owned backend draw calls;
-- implement shader variants in the item kind's task-planning hook using the
-  pass-owned `MaterialPipelinePassContract`;
-- enumerate every runtime shader produced by that planner for build/export.
-
-If a behavior cannot be expressed without reading semantic shader meaning from
-a phase label, the missing concept should become an explicit contract field or
-pass policy.
+[История отделения фаз от требований к шейдеру](plans/2026-07-04-phase-contract-decoupling-plan.md)
