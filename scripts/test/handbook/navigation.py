@@ -39,9 +39,10 @@ def history(reader: Reader) -> None:
             reader.open(path)
             rows = reader.probe("history")
             count += len(rows)
-            bookmark, current = rows[3 * len(rows) // 4]
+            row = rows[3 * len(rows) // 4]
+            bookmark = row["bookmark"]
             reader.follow("#" + bookmark)
-            check(reader.target(".termin-history a") == current, f"Wrong modern article for {bookmark}")
+            check(reader.target(".termin-history a") == row["current"], f"Wrong modern article for {bookmark}")
             reader.follow(".termin-history div:last-child a", path)
             selected = reader.js("""(() => {
                 const link = document.querySelector(':target');

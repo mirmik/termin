@@ -154,4 +154,6 @@ def offline_reader(root: Path):
             yield reader
             reader.verify()
         except Exception as error:
-            raise RuntimeError(f"{reader.page} at {reader.width}px: {error}") from error
+            # Keep long, URL-escaped extraction paths out of failures about a book-local link.
+            reason = str(error).replace(reader.base, "")
+            raise RuntimeError(f"{reader.page} at {reader.width}px: {reason}") from error

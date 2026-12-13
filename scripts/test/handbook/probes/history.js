@@ -7,5 +7,6 @@ return rows.map(link => {
     check(box.width > 0 && box.left >= -1 && box.right <= innerWidth + 1,
           "History link outside the viewport: " + cell.textContent);
   }
-  return [link.id, article.href];
+  check(link.id && all("#" + CSS.escape(link.id)).length === 1, "Missing or repeated bookmark " + link.id);
+  return {bookmark: link.id, note: link.href, current: article.href, title: article.textContent};
 });

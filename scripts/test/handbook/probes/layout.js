@@ -25,9 +25,20 @@ for (const child of article.children) {
 }
 check(article.scrollWidth <= article.clientWidth + gutter, "Article overflow " + (article.scrollWidth - article.clientWidth));
 
+const notices = all("aside.termin-history");
+check(notices.length === (params.route ? 1 : 0), "History notice disagrees with search");
+if (params.route) {
+  const links = all("a", notices[0]);
+  const {current, back, title} = params.route;
+  check(links.length === 2 && links[0].href === current && links[0].textContent === title,
+        "Expected a link to " + title + " (" + current + ")");
+  check(links[1].href === back, "Expected to return to " + back + ", got " + links[1].href);
+}
+
 for (const [old, id] of Object.entries(params.aliases)) {
   const alias = document.getElementById(old), heading = document.getElementById(id);
-  check(heading && heading.contains(alias), "Wrong legacy target #" + old + " for #" + id);
+  check(heading && heading.contains(alias) && all("#" + CSS.escape(old)).length === 1,
+        "Missing, misplaced or repeated bookmark #" + old + " for #" + id);
   check(decodeURIComponent(get("a.headerlink", heading).hash.slice(1)) === id, "Wrong permalink for #" + id);
   check(Math.abs(heading.getBoundingClientRect().top - alias.getBoundingClientRect().top) < 24,
         "Bookmark displaced from #" + id);
