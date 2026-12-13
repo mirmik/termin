@@ -177,6 +177,21 @@ shaders/vulkan/termin-engine-bloom-downsample.frag.spv.layout.json
 использования результата он сверяет контрольные суммы файла и описания
 ресурсов. Повреждение одного из них приводит к пересборке пары.
 
+В [проверке WebGPU](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/tests/python/test_termin_shaderc_webgpu_cli.py)
+считаются только стадии с `language: slang`. У текущего каталога их 107.
+Полная [сборка артефактов](render/stages.md) добавляет две стадии
+неба, всего 109. Проверка вызывает Slang и валидатор Naga из
+`build/toolchains` по версиям, закреплённым в репозитории. Путь
+к каждому из них можно указать через `TERMIN_SLANGC` и
+`TERMIN_WGSL_VALIDATOR` соответственно. Если инструмента по умолчанию
+нет, тест пропускается. Ошибочный явный путь приводит к отказу.
+
+У [проверки выхода вершины](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/tests/python/test_clip_space_policy.py)
+другая область охвата. Она находит в тексте файла поля с семантикой
+`SV_Position` и ищет прямые присваивания таким полям, в том числе
+во вспомогательных функциях. Кроме встроенных программ Graphics
+в неё входят файлы `.slang` и `.shader` из `termin-stdlib`.
+
 При переносе SDK важно сохранить дерево `share/termin`. Например,
 [`ShaderRuntime` в C#](https://github.com/mirmik/termin/blob/master/termin-csharp/Termin.Native/ShaderRuntime.cs)
 при выборе корня D3D11 проверяет одновременно наличие исходного каталога
