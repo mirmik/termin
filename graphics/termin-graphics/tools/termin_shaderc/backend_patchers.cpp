@@ -973,24 +973,6 @@ namespace termin_shaderc::internal {
         return write_text_file(options.output, glsl);
     }
 
-    static bool read_spirv_words(const std::filesystem::path& path, std::vector<uint32_t>& out) {
-        std::ifstream in(path, std::ios::binary | std::ios::ate);
-        if (!in) {
-            std::cerr << "termin_shaderc: failed to open SPIR-V artifact: " << path << "\n";
-            return false;
-        }
-        const std::streamsize bytes = in.tellg();
-        if (bytes < 0 || (bytes % 4) != 0) {
-            return false;
-        }
-        in.seekg(0, std::ios::beg);
-        out.resize(static_cast<size_t>(bytes) / sizeof(uint32_t));
-        if (!out.empty()) {
-            in.read(reinterpret_cast<char*>(out.data()), bytes);
-        }
-        return static_cast<bool>(in);
-    }
-
     static std::string spirv_string_operand(const std::vector<uint32_t>& words, size_t begin, size_t end) {
         std::string out;
         for (size_t i = begin; i < end; ++i) {
@@ -1009,7 +991,7 @@ namespace termin_shaderc::internal {
     static bool
     spirv_resource_id_for_name(const std::vector<uint32_t>& words, const std::string& name, uint32_t& out_id) {
         constexpr uint16_t OP_NAME = 5;
-        for (size_t i = 5; i < words.size();) {
+        for (size_t i = SPIRV_HEADER_WORDS; i < words.size();) {
             const uint32_t instruction = words[i];
             const uint16_t word_count = static_cast<uint16_t>(instruction >> 16);
             const uint16_t opcode = static_cast<uint16_t>(instruction & 0xffffu);
@@ -1035,7 +1017,7 @@ namespace termin_shaderc::internal {
 
         bool has_binding = false;
         bool has_set = false;
-        for (size_t i = 5; i < words.size();) {
+        for (size_t i = SPIRV_HEADER_WORDS; i < words.size();) {
             const uint32_t instruction = words[i];
             const uint16_t word_count = static_cast<uint16_t>(instruction >> 16);
             const uint16_t opcode = static_cast<uint16_t>(instruction & 0xffffu);
@@ -1054,17 +1036,7 @@ namespace termin_shaderc::internal {
         return has_binding && has_set;
     }
 
-    bool strip_slang_vulkan_spirv_source_metadata(const CompileOptions& options) {
-        std::vector<uint32_t> words;
-        if (!read_spirv_words(options.output, words)) {
-            // Fake/offline compiler tests may produce placeholder bytes.
-            return true;
-        }
-        constexpr uint32_t SPIRV_MAGIC = 0x07230203u;
-        if (words.empty() || words[0] != SPIRV_MAGIC) {
-            return true;
-        }
-
+    static bool strip_slang_vulkan_spirv_source_metadata(std::vector<uint32_t>& words, bool& changed) {
         // OpSource is debug metadata and has no effect on shader execution. Slang
         // uses source-language values newer than the parser bundled with older
         // Android Emulator SwiftShader releases, which reject the otherwise valid
@@ -1073,9 +1045,8 @@ namespace termin_shaderc::internal {
         constexpr uint16_t OP_SOURCE = 3;
         std::vector<uint32_t> filtered;
         filtered.reserve(words.size());
-        filtered.insert(filtered.end(), words.begin(), words.begin() + 5);
-        bool changed = false;
-        for (size_t i = 5; i < words.size();) {
+        filtered.insert(filtered.end(), words.begin(), words.begin() + SPIRV_HEADER_WORDS);
+        for (size_t i = SPIRV_HEADER_WORDS; i < words.size();) {
             const uint32_t instruction = words[i];
             const uint16_t word_count = static_cast<uint16_t>(instruction >> 16);
             const uint16_t opcode = static_cast<uint16_t>(instruction & 0xffffu);
@@ -1092,24 +1063,14 @@ namespace termin_shaderc::internal {
             i += word_count;
         }
 
-        return !changed || write_spirv(options.output, filtered);
+        if (changed) {
+            words.swap(filtered);
+        }
+        return true;
     }
 
-    bool filter_slang_vulkan_resources_for_spirv(const CompileOptions& options,
-                                                 std::vector<ShaderResourceBinding>& resources) {
-        std::vector<uint32_t> words;
-        if (!read_spirv_words(options.output, words)) {
-            // Fake/offline compiler tests may produce placeholder bytes while still
-            // exercising reflection-sidecar generation.
-            return true;
-        }
-        constexpr uint32_t SPIRV_MAGIC = 0x07230203u;
-        if (words.empty() || words[0] != SPIRV_MAGIC) {
-            // Fake compiler tests use placeholder bytes; there is nothing to
-            // stage-filter.
-            return true;
-        }
-
+    static void filter_slang_vulkan_resources_for_spirv(const std::vector<uint32_t>& words,
+                                                        std::vector<ShaderResourceBinding>& resources) {
         std::vector<ShaderResourceBinding> active;
         active.reserve(resources.size());
         for (const ShaderResourceBinding& resource : resources) {
@@ -1124,27 +1085,15 @@ namespace termin_shaderc::internal {
         }
 
         resources = std::move(active);
-        return true;
     }
 
-    bool patch_slang_vulkan_spirv_descriptor_decorations(const CompileOptions& options,
-                                                         const std::vector<ShaderResourceBinding>& resources) {
-        std::vector<uint32_t> words;
-        if (!read_spirv_words(options.output, words)) {
-            // Fake/offline compiler tests may produce placeholder bytes while still
-            // exercising reflection-sidecar generation.
-            return true;
-        }
-        constexpr uint32_t SPIRV_MAGIC = 0x07230203u;
-        if (words.empty() || words[0] != SPIRV_MAGIC) {
-            return true;
-        }
-
+    static bool patch_slang_vulkan_spirv_descriptor_decorations(std::vector<uint32_t>& words,
+                                                                const std::vector<ShaderResourceBinding>& resources,
+                                                                bool& changed) {
         constexpr uint16_t OP_DECORATE = 71;
         constexpr uint32_t DECORATION_BINDING = 33;
         constexpr uint32_t DECORATION_DESCRIPTOR_SET = 34;
 
-        bool changed = false;
         for (const ShaderResourceBinding& resource : resources) {
             uint32_t resource_id = 0;
             if (!spirv_resource_id_for_name(words, resource.name, resource_id)) {
@@ -1155,7 +1104,7 @@ namespace termin_shaderc::internal {
 
             bool patched_binding = false;
             bool patched_set = false;
-            for (size_t i = 5; i < words.size();) {
+            for (size_t i = SPIRV_HEADER_WORDS; i < words.size();) {
                 const uint32_t instruction = words[i];
                 const uint16_t word_count = static_cast<uint16_t>(instruction >> 16);
                 const uint16_t opcode = static_cast<uint16_t>(instruction & 0xffffu);
@@ -1189,10 +1138,28 @@ namespace termin_shaderc::internal {
             }
         }
 
-        if (!changed) {
-            return true;
+        return true;
+    }
+
+    bool postprocess_slang_vulkan_spirv(const CompileOptions& options, std::vector<ShaderResourceBinding>& resources) {
+        std::vector<uint32_t> words;
+        std::string error;
+        if (!read_spirv(options.output, words, error)) {
+            std::cerr << "termin_shaderc: " << error << "\n";
+            return false;
         }
-        return write_spirv(options.output, words);
+
+        // All three steps operate on the same checked module. Defer the only
+        // write until both the instruction stream and descriptor updates succeed.
+        bool changed = false;
+        if (!strip_slang_vulkan_spirv_source_metadata(words, changed)) {
+            return false;
+        }
+        filter_slang_vulkan_resources_for_spirv(words, resources);
+        if (!patch_slang_vulkan_spirv_descriptor_decorations(words, resources, changed)) {
+            return false;
+        }
+        return !changed || write_spirv(options.output, words);
     }
 
 } // namespace termin_shaderc::internal

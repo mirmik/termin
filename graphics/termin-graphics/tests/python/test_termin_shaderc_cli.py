@@ -8,6 +8,8 @@ import pytest
 
 from shaderc_test_helpers import (
     _run_shaderc,
+    _spirv_decoration_value,
+    _spirv_fixture,
     _write_fake_fxc,
     _write_fake_slangc,
 )
@@ -185,7 +187,7 @@ def test_termin_shaderc_invokes_fake_slangc_for_vulkan(tmp_path: Path) -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert output.read_bytes() == b"FAKE-spirv"
+    assert output.read_bytes() == _spirv_fixture()
     assert not (tmp_path / "out.spv.reflection.json").exists()
     slang_args = json.loads(args_path.read_text(encoding="utf-8"))
     assert slang_args[0] == str(shader)
@@ -535,7 +537,7 @@ def test_termin_shaderc_rejects_split_slang_texture_resources_for_vulkan(tmp_pat
         "out = pathlib.Path(sys.argv[sys.argv.index('-o') + 1])\n"
         "reflection = pathlib.Path(sys.argv[sys.argv.index('-reflection-json') + 1])\n"
         "out.parent.mkdir(parents=True, exist_ok=True)\n"
-        "out.write_bytes(b'FAKE-spirv')\n"
+        f"out.write_bytes({_spirv_fixture('albedo_texture', 'linear_sampler')!r})\n"
         "reflection.write_text(json.dumps({\n"
         "    'parameters': [\n"
         "        {\n"
@@ -589,7 +591,7 @@ def test_termin_shaderc_normalizes_slang_sampler2d_register_resource_layout(tmp_
         encoding="utf-8",
     )
     output = tmp_path / "out.spv"
-    fake_slangc = _write_fake_slangc(tmp_path / "fake_slangc.py")
+    fake_slangc = _write_fake_slangc(tmp_path / "fake_slangc.py", spirv_resources=("albedo_texture",))
 
     result = _run_shaderc(
         [
@@ -612,6 +614,7 @@ def test_termin_shaderc_normalizes_slang_sampler2d_register_resource_layout(tmp_
     )
 
     assert result.returncode == 0, result.stderr
+    assert _spirv_decoration_value(output, 1, 33) == 7
     layout = json.loads((tmp_path / "out.spv.layout.json").read_text(encoding="utf-8"))
     assert layout["resources"] == [
         {
