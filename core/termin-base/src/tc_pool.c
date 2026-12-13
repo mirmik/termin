@@ -1,8 +1,8 @@
 // tc_pool.c - Generic object pool implementation
+#include "tc_pool_internal.h"
 #include <stdint.h>
 #include <string.h>
 #include <tcbase/tc_log.h>
-#include <tcbase/tc_pool.h>
 
 // ============================================================================
 // Internal helpers
@@ -80,11 +80,10 @@ static void pool_release(tc_pool* pool, bool advance_epoch) {
     memset(pool, 0, sizeof(*pool));
 }
 
-static bool pool_grow(tc_pool* pool, uint32_t requested_capacity) {
+static const char* pool_grow(tc_pool* pool, uint32_t requested_capacity) {
     const uint32_t old_capacity = pool->capacity;
     if (old_capacity >= pool->max_capacity) {
-        tc_log_error("[%s] max capacity reached (%u)", pool_name(pool), pool->max_capacity);
-        return false;
+        return "max capacity reached";
     }
 
     uint32_t new_capacity = requested_capacity;
@@ -99,8 +98,7 @@ static bool pool_grow(tc_pool* pool, uint32_t requested_capacity) {
     if (new_capacity > pool->max_capacity)
         new_capacity = pool->max_capacity;
     if (new_capacity <= old_capacity || !allocation_size_valid(new_capacity, pool->item_size)) {
-        tc_log_error("[%s] invalid pool growth capacity", pool_name(pool));
-        return false;
+        return "invalid pool growth capacity";
     }
 
     void* data = pool->allocate((size_t)new_capacity * pool->item_size, pool->allocator_user_data);
@@ -109,9 +107,8 @@ static bool pool_grow(tc_pool* pool, uint32_t requested_capacity) {
     uint8_t* states = (uint8_t*)pool->allocate((size_t)new_capacity * sizeof(uint8_t), pool->allocator_user_data);
     uint32_t* free_list = (uint32_t*)pool->allocate((size_t)new_capacity * sizeof(uint32_t), pool->allocator_user_data);
     if (!data || !generations || !states || !free_list) {
-        tc_log_error("[%s] grow allocation failed", pool_name(pool));
         pool_release_arrays(pool->deallocate, pool->allocator_user_data, data, generations, states, free_list);
-        return false;
+        return "grow allocation failed";
     }
 
     if (old_capacity != 0) {
@@ -138,7 +135,7 @@ static bool pool_grow(tc_pool* pool, uint32_t requested_capacity) {
     pool->free_list = free_list;
     pool->capacity = new_capacity;
     pool->free_count = free_count;
-    return true;
+    return NULL;
 }
 
 // ============================================================================
@@ -216,7 +213,9 @@ bool tc_pool_init_ex(tc_pool* pool, size_t item_size, uint32_t initial_capacity,
 
     if (initial_capacity == 0)
         return true;
-    if (!pool_grow(pool, initial_capacity)) {
+    const char* error = pool_grow(pool, initial_capacity);
+    if (error) {
+        tc_log_error("[%s] %s", pool_name(pool), error);
         pool_release(pool, false);
         return false;
     }
@@ -260,12 +259,22 @@ void tc_pool_clear(tc_pool* pool) {
 // ============================================================================
 
 tc_handle tc_pool_alloc(tc_pool* pool) {
+    const char* error;
+    tc_handle h = tc_pool_try_alloc(pool, &error);
+    if (error)
+        tc_log_error("[%s] %s (capacity=%u)", pool_name(pool), error, pool->capacity);
+    return h;
+}
+
+tc_handle tc_pool_try_alloc(tc_pool* pool, const char** error) {
+    *error = NULL;
     if (!pool)
         return TC_HANDLE_INVALID;
 
     // Grow if no free slots
     if (pool->free_count == 0) {
-        if (!pool_grow(pool, 0)) {
+        *error = pool_grow(pool, 0);
+        if (*error) {
             return TC_HANDLE_INVALID;
         }
     }
@@ -285,6 +294,13 @@ tc_handle tc_pool_alloc(tc_pool* pool) {
 }
 
 bool tc_pool_free_slot(tc_pool* pool, tc_handle h) {
+    const bool freed = tc_pool_try_free_slot(pool, h);
+    if (freed && h.generation == UINT32_MAX)
+        tc_log_error("[%s] retired slot %u after handle generation exhaustion", pool_name(pool), h.index);
+    return freed;
+}
+
+bool tc_pool_try_free_slot(tc_pool* pool, tc_handle h) {
     if (!pool)
         return false;
     if (h.index >= pool->capacity)
@@ -296,7 +312,6 @@ bool tc_pool_free_slot(tc_pool* pool, tc_handle h) {
 
     if (pool->generations[h.index] == UINT32_MAX) {
         pool->states[h.index] = TC_SLOT_RETIRED;
-        tc_log_error("[%s] retired slot %u after handle generation exhaustion", pool_name(pool), h.index);
     } else {
         pool->states[h.index] = TC_SLOT_FREE;
         pool->generations[h.index]++;
