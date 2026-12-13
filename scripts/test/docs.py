@@ -14,16 +14,24 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / path) for path in ("scripts/test", "scripts/build", "platform/termin-web-core/tests")]
 
 from handbook.browser import offline_reader
-from handbook.edition import edition, fresh_archive
-from handbook.layout import layout
-from handbook.figures import figures
 from handbook.catalogues import catalogues
+from handbook.edition import edition, fresh_archive
+from handbook.figures import figures
+from handbook.inspectors import inspectors
+from handbook.layout import layout
 from handbook.links import links
 from handbook.navigation import navigation
 from handbook.search import search
 
 
-BROWSER_SUITES = {"search": search, "navigation": navigation, "catalogues": catalogues, "figures": figures, "layout": layout}
+BROWSER_SUITES = {
+    "search": search,
+    "navigation": navigation,
+    "catalogues": catalogues,
+    "figures": figures,
+    "inspectors": inspectors,
+    "layout": layout,
+}
 
 
 def main() -> None:
