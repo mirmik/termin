@@ -215,6 +215,17 @@ int main() {
     require(reaches(graph, nearest(graph, 0, step_start), nearest(graph, 0, step_end)) &&
                 !reaches(graph, nearest(graph, 0, step_end), nearest(graph, 0, step_start)),
             "native riser must retain directed adjacency");
+    // A direction from the higher-index face must survive canonical pair ordering.
+    // Repeated links must not produce duplicate risers.
+    auto reverse = stepped;
+    reverse.polygons[0].links.clear();
+    reverse.polygons[1].links = {link(1, {1, 0, .2f}, {3, 0, .2f}), link(1, {1, 0, .2f}, {3, 0, .2f})};
+    const auto downhill = bake_surface_graph(reverse);
+    require(downhill.graph.faces.size() == 5 && downhill.graph.portals.size() == graph.portals.size(),
+            "reverse-only step must have one riser");
+    require(!reaches(downhill.graph, nearest(downhill.graph, 0, step_start), nearest(downhill.graph, 0, step_end)) &&
+                reaches(downhill.graph, nearest(downhill.graph, 0, step_end), nearest(downhill.graph, 0, step_start)),
+            "reverse-only step changed direction");
     stepped.walkable_climb = .1f;
     graph = build_surface_graph({{&stepped, {}}}, {});
     require(!reaches(graph, nearest(graph, 0, step_start), nearest(graph, 0, step_end)),

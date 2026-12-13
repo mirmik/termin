@@ -30,6 +30,12 @@ static uint32_t navmesh_unpack_index(void* ptr) {
 static void navmesh_free_data(tc_navmesh* navmesh) {
     if (!navmesh)
         return;
+    if (navmesh->surface) {
+        navmesh->free_surface(navmesh->surface);
+        navmesh->surface = NULL;
+        navmesh->surface_bytes = 0;
+        navmesh->free_surface = NULL;
+    }
     if (navmesh->tiles) {
         for (size_t i = 0; i < navmesh->tile_count; ++i) {
             free(navmesh->tiles[i].data);
@@ -347,7 +353,7 @@ static bool collect_navmesh_info(tc_navmesh_handle h, tc_navmesh* navmesh, void*
     info->ref_count = navmesh->ref_count;
     info->version = navmesh->version;
     info->tile_count = navmesh->tile_count;
-    info->memory_bytes = 0;
+    info->memory_bytes = navmesh->surface_bytes;
     for (size_t i = 0; i < navmesh->tile_count; ++i) {
         info->memory_bytes += navmesh->tiles[i].data_size;
     }

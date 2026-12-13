@@ -9,6 +9,7 @@
 #include "termin/navmesh/pathfinding_world.hpp"
 #include "termin/navmesh/recast_navmesh_builder_component.hpp"
 #include "termin/navmesh/tc_navmesh_handle.hpp"
+#include "termin/navmesh/surface_graph_resource.hpp"
 #include "termin/navmesh/world_navmesh_link_component.hpp"
 #include "termin/navmesh/world_navmesh_seam_component.hpp"
 #include <inspect/tc_inspect_python.hpp>
@@ -209,30 +210,38 @@ namespace termin {
                const std::string& name,
                const std::string& agent_type,
                const std::string& coordinate_system,
-               nb::sequence tiles) {
+               nb::sequence tiles,
+               std::optional<nb::bytes> surface_graph) {
                 TcNavMesh navmesh = TcNavMesh::declare(uuid, name);
                 tc_navmesh* raw = navmesh.get();
                 if (!raw) {
                     return false;
                 }
 
-                tc_navmesh_set_metadata(raw,
-                                        name.empty() ? nullptr : name.c_str(),
-                                        agent_type.empty() ? nullptr : agent_type.c_str(),
-                                        coordinate_system.empty() ? nullptr : coordinate_system.c_str());
-
                 std::vector<tc_navmesh_tile> c_tiles;
                 c_tiles.reserve(static_cast<size_t>(nb::len(tiles)));
                 for (nb::handle tile : tiles) {
                     c_tiles.push_back(tile_from_python(tile));
                 }
-                return tc_navmesh_set_tiles(raw, c_tiles.data(), c_tiles.size());
+                if (surface_graph) {
+                    if (c_tiles.size() != 1)
+                        throw std::runtime_error("A baked surface graph requires exactly one Detour tile");
+                    const auto data = bytes_to_vector(*surface_graph);
+                    set_baked_navmesh_tile(*raw, c_tiles.front(), data);
+                } else if (!tc_navmesh_set_tiles(raw, c_tiles.data(), c_tiles.size())) {
+                    return false;
+                }
+                return tc_navmesh_set_metadata(raw,
+                                               name.empty() ? nullptr : name.c_str(),
+                                               agent_type.empty() ? nullptr : agent_type.c_str(),
+                                               coordinate_system.empty() ? nullptr : coordinate_system.c_str());
             },
             nb::arg("uuid"),
             nb::arg("name"),
             nb::arg("agent_type"),
             nb::arg("coordinate_system"),
-            nb::arg("tiles"));
+            nb::arg("tiles"),
+            nb::arg("surface_graph") = nb::none());
 
         // MeshSource enum
         nb::enum_<MeshSource>(m, "MeshSource")

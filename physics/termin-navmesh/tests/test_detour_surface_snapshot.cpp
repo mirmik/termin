@@ -222,14 +222,18 @@ namespace {
             set_resource(handle, data);
             const auto* mesh = component.surface_snapshot();
             require(mesh != nullptr && component.is_ready(), "resource creation must recover failed-load cache");
-            const auto generation = mesh->generation;
             require_point(polygon(*mesh, 0).vertices[0], {0, 0, 0}, "initial resource geometry wrong");
+            const auto initial_graph = component.surface_graph();
+            require(initial_graph && component.rebuild() && initial_graph == component.surface_graph(),
+                    "raw tile graph must survive a session rebuild");
+            const auto generation = component.generation();
             data = make_tile(2);
             set_resource(handle, data);
             require(!component.is_ready(), "same UUID with changed payload must invalidate readiness");
             mesh = component.surface_snapshot();
             require(mesh != nullptr && mesh->generation > generation, "resource update must refresh snapshot");
             require_point(polygon(*mesh, 0).vertices[0], {0, 0, 2}, "same UUID reload kept stale geometry");
+            require(component.surface_graph() != initial_graph, "replacement raw tile must invalidate old graph");
             const auto updated = mesh->generation;
             const auto updated_version = tc_navmesh_get(handle)->version;
             require(component.surface_snapshot()->generation == updated, "unchanged resource must retain generation");
