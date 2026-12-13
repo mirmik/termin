@@ -16,11 +16,10 @@ namespace tgfx {
     //       mat4 u_model;  // example per-object payload
     //   };
     //
-    // On Vulkan this slot is unused; push constants there go through
-    // VkPushConstantRange / vkCmdPushConstants and the `binding=14`
-    // qualifier is ignored (the glsl source is pre-processed to replace
-    // the UBO block with `layout(push_constant)` when the Vulkan backend
-    // compiles the shader — not implemented yet, Vulkan backend TBD).
+    // Vulkan uses a VkPushConstantRange at offset zero and records
+    // vkCmdPushConstants for all graphics stages. WebGPU rejects this
+    // operation. A named draw-scope constant buffer has its own reflected
+    // placement and is independent of these constants.
     //
     // Maximum push constant payload is intentionally capped at 128 bytes
     // to stay within the Vulkan minimum guaranteed push constant size

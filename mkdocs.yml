@@ -127,6 +127,8 @@ nav:
       - Встроенные программы движка: builtin-shader-catalog.md
       - Указатель шейдеров и точек входа: render/stages.md
       - Компиляция для устройства: render/artifacts.md
+      - Как данные попадают в шейдер: gpu-pipeline-layout.md
+      - Что лежит по смещению 2064: render/layout.md
       - Свет в сцене и в точке: render/lighting.md
       - Карты теней и каскады: render/shadows.md
       - Линии и надписи в мире: render/annotations.md
