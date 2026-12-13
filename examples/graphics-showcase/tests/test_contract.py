@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import ast
+from importlib import metadata
 from pathlib import Path
 import sys
+import tomllib
 
 import pytest
 
@@ -30,6 +32,13 @@ def _graphics_profile_example_sources() -> list[Path]:
         for path in root.rglob("*.py")
         if "__pycache__" not in path.parts
     )
+
+
+def test_showcase_dependencies_are_available_as_individual_sdk_distributions() -> None:
+    with (SHOWCASE_ROOT / "pyproject.toml").open("rb") as stream:
+        dependencies = tomllib.load(stream)["project"]["dependencies"]
+    installed = {dist.name for dist in metadata.distributions()}
+    assert set(dependencies) <= installed
 
 
 def test_graphics_showcase_has_one_artifact_section_and_documented_registry() -> None:
