@@ -113,8 +113,9 @@ class SceneBuilder:
         return matches[0]
 
     def mesh(
-        self, key: str, mesh: str = "Cube", *, material: str = "NormalizedPBR",
-        color: tuple[float, float, float] | None = None, **transform,
+        self, key: str, mesh: str = "Cube", *, material: str = "CookTorrancePBR",
+        color: tuple[float, float, float] | None = None, bake_static: bool = False,
+        visible_in_camera: bool = True, **transform,
     ) -> Entity:
         """Add a mesh and renderer. Optional sRGB color affects only this renderer."""
         geometry = self.asset("mesh", mesh)
@@ -126,7 +127,10 @@ class SceneBuilder:
                 raise RuntimeError(f"cannot load material {surface.name!r} for a color override")
         entity = self.entity(key, **transform)
         self.component(entity, "MeshComponent", mesh=geometry.declare_runtime_mesh())
-        ref = self.component(entity, "MeshRenderer", material=surface.declare_runtime_material())
+        ref = self.component(
+            entity, "MeshRenderer", material=surface.declare_runtime_material(),
+            bake_static=bake_static, visible_in_camera=visible_in_camera,
+        )
         if color is not None:
             renderer = ref.to_python()
             renderer.set_override_material(True)

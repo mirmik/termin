@@ -41,6 +41,7 @@ class NativeEditorEventLoop:
         frame_limit: int,
         editor_viewport,
         engine,
+        lighting_bake=None,
     ) -> None:
         self._terminal_interrupt = terminal_interrupt
         self._capture_profiler = capture_profiler
@@ -60,6 +61,7 @@ class NativeEditorEventLoop:
         self._frame_count = 0
         self._editor_viewport = editor_viewport
         self._engine = engine
+        self._lighting_bake = lighting_bake
         self._diagnostics_due = False
         self._next_debug_poll: float | None = None
 
@@ -86,6 +88,7 @@ class NativeEditorEventLoop:
             self._next_debug_poll = None
         deadlines = [deadline for deadline in (
             self._project_file_watcher.next_deadline, self._next_debug_poll,
+            self._lighting_bake.next_deadline if self._lighting_bake is not None else None,
         ) if deadline is not None]
         return EngineLoopPlan(
             immediate_work=bool(self._window_manager.has_pending_events
@@ -115,6 +118,8 @@ class NativeEditorEventLoop:
             executed = self._executor.process_pending()
             if executed > 0:
                 self._host.request_render_update()
+            if self._lighting_bake is not None and self._lighting_bake.next_deadline is not None:
+                self._lighting_bake.poll()
         with self._capture_profiler.section("Project Watch"):
             self._project_file_watcher.poll()
         with self._capture_profiler.section("Observers & Input"):
@@ -175,6 +180,7 @@ def attach_native_editor_event_loop(
     window,
     editor_viewport,
     frame_limit: int | None = None,
+    lighting_bake=None,
 ) -> None:
     """Attach the native frontend loop and register its ordered teardown."""
     from termin.engine import EngineLoopClient
@@ -203,6 +209,7 @@ def attach_native_editor_event_loop(
             game_mode_controller=game_mode_controller,
             window=window,
             editor_viewport=editor_viewport,
+            lighting_bake=lighting_bake,
             frame_limit=_smoke_frame_limit() if frame_limit is None else frame_limit,
             engine=engine,
         ),

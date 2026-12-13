@@ -39,6 +39,28 @@ the generator and the editor protocol. The
 [scene skill](skills/termin-scene-authoring/SKILL.md) includes a short script
 for a new level and instructions for editing existing scenes.
 
+## Bake lighting
+
+`doctor` reports a `lighting_guide` and a runnable `lighting_example`.
+Run the [canopy generator](skills/termin-scene-authoring/scripts/generate_lighting.py)
+in a scratch project using `termin_python <lighting_example> Probe.terminproj`.
+The generated scene has a hidden roof and two movable spheres.
+
+```sh
+termin bake-lighting Scenes/Probe.scene --spacing 0.5
+termin bake-lighting Scenes/Probe.scene --check --probe -3 0 1 --probe 3 0 1
+```
+
+The first point should see less sky than the second. For other scenes, mark
+fixed opaque geometry with `MeshRenderer.bake_static` and save before baking.
+For colored light from emissive panels and diffuse sky reflections use
+`termin_python <indirect_example> Probe.terminproj` and run
+`termin bake-lighting Scenes/Gallery.scene --bounces 2 --spacing 0.25 --probe -3.9 0.2 1.48 --probe 3.9 0.2 1.48`.
+The first probe should be warm and the second blue. Check `indirect_rgb`
+in the JSON. Baking new surface data needs Vulkan and Slang.
+See the [lighting guide](../../docs/render/bake-lighting.md) for the JSON
+report, editor workflow and supported materials.
+
 ## Connect the editor
 
 Enable the local MCP server in the editor settings or start it with `TERMIN_EDITOR_MCP=1`. From the project directory:

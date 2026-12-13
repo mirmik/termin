@@ -38,6 +38,8 @@ namespace termin {
                 return TC_SHADER_ABI_RESOURCE_IBL_BRDF_LUT;
             case ShaderAbiResourceId::SingleShadowMap:
                 return TC_SHADER_ABI_RESOURCE_SINGLE_SHADOW_MAP;
+            case ShaderAbiResourceId::SkyVisibility:
+                return TC_SHADER_ABI_RESOURCE_SKY_VISIBILITY;
             }
             return UINT32_MAX;
         }
@@ -80,6 +82,7 @@ namespace termin {
             make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_IBL_PREFILTERED_SPECULAR)),
             make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_IBL_BRDF_LUT)),
             make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_SINGLE_SHADOW_MAP)),
+            make_cpp_decl(*tc_shader_abi_resource(TC_SHADER_ABI_RESOURCE_SKY_VISIBILITY)),
         };
 
         const uint32_t c_id = shader_abi_c_id(id);

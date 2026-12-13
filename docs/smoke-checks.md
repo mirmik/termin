@@ -72,7 +72,7 @@ env -u DISPLAY -u WAYLAND_DISPLAY -u WAYLAND_SOCKET -u XAUTHORITY \
 | Вопрос | Проверка |
 | --- | --- |
 | Скомпилируется ли внешний потребитель Core | `task smoke:installed`. По умолчанию берётся `sdk/`. Для отдельной установки на Linux — `SDK_PREFIX="$PWD/sdk-core" task smoke:installed` |
-| Подключается ли отдельная графическая поставка | `task smoke:installed:graphics` на Linux. По умолчанию берётся `sdk-graphics/`. В проверку входят CMake, Python, шейдеры и [отрисовка](embedding/gallery.md) |
+| Подключается ли отдельная графическая поставка | `task smoke:installed:graphics` на Linux. По умолчанию берётся `sdk-graphics/`. В проверку входят CMake, Python, шейдеры и [отрисовка галереи](embedding/gallery.md) через [scripts/smoke-graphics-showcase](https://github.com/mirmik/termin/blob/master/scripts/smoke-graphics-showcase) |
 | Откуда загрузятся библиотеки после копирования каталога | `task smoke:relocated`. Проверяются состав поставки и [пути загруженных библиотек](embedding/move.md#origins) |
 | Устанавливаются ли пакеты Graphics в чистый Python | `task package:graphics:python`. Создаёт и проверяет [свои дистрибутивы](embedding/graphics.md) для двух ABI. У этой операции есть собственные каталоги сборки и результата |
 | Работает ли приложение .NET со сценой | `task smoke:avalonia-positioner`. [Модель каретки](embedding/positioner.md) и её отражение в элементах управления |

@@ -173,9 +173,16 @@ namespace termin {
             shadow_settings.softness = lighting.shadow_softness;
             shadow_settings.bias = lighting.shadow_bias;
         }
+        if (device_ != &device) {
+            destroy();
+            device_ = &device;
+        }
+        if (!sky_visibility_.prepare(device, tc_scene_get_sky_visibility(scene), false)) {
+            return;
+        }
         LightingUBO lighting;
         lighting.update_from_lights(services->lights, ambient_color, ambient_intensity, camera->get_position(),
-                                    shadow_settings, false);
+                                    shadow_settings, false, sky_visibility_.params());
 
         auto shader_handle = tgfx::register_builtin_shader_from_catalog(DEFERRED_LIGHTING_SHADER_UUID);
         auto* shader = tc_shader_get(shader_handle);
@@ -186,10 +193,6 @@ namespace termin {
             return;
         }
 
-        if (device_ != &device) {
-            destroy();
-            device_ = &device;
-        }
         if (!nearest_sampler_) {
             tgfx::SamplerDesc sampler;
             sampler.min_filter = tgfx::FilterMode::Nearest;
@@ -223,6 +226,7 @@ namespace termin {
         render.use_shader_resource_layout(shader);
         render.bind_uniform_data("u_deferred_params", inverse.data, sizeof(inverse.data));
         render.bind_uniform_data("lighting", &lighting.data, sizeof(lighting.data));
+        render.bind_texture("sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler());
         for (const auto& input : inputs) {
             const bool load_depth = input.depth && device.backend_type() == tgfx::BackendType::WebGPU;
             render.bind_texture(input.uniform, input.texture, load_depth ? tgfx::SamplerHandle{} : nearest_sampler_);
@@ -238,6 +242,7 @@ namespace termin {
     }
 
     void StandardDeferredLightingPass::destroy() {
+        sky_visibility_.destroy();
         if (device_) {
             if (nearest_sampler_) {
                 device_->destroy(nearest_sampler_);

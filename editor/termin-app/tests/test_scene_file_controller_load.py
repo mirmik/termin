@@ -6,6 +6,7 @@ from termin.editor_core import scene_file_controller as scene_file_controller_mo
 from termin.editor_core.editor_state_io import EditorStateIO
 from termin.editor_core.scene_file_controller import SceneFileController
 from termin.glb_adapters import scene_animation_repair
+from termin.player import bake_lighting
 from termin.project.settings import ProjectSettingsManager
 from termin.project_modules import runtime as project_modules_runtime
 from termin.engine import SceneKey, SceneManager, SceneRole
@@ -102,6 +103,11 @@ def _build_controller(
             scene_file_controller_module,
             "default_scene_extensions",
             lambda: (11, 12),
+        )
+        monkeypatch.setattr(
+            bake_lighting,
+            "apply_baked_lighting",
+            lambda scene, path: calls.append(("baked-lighting", scene, path)) or False,
         )
     monkeypatch.setattr(
         ProjectSettingsManager,
@@ -427,7 +433,8 @@ def test_successful_load_commits_staged_scene_once(monkeypatch, tmp_path) -> Non
         for index, call in enumerate(calls)
         if isinstance(call, tuple) and call[0] == "deserialize"
     )
-    assert deserialize_index < detach_editor_index
+    lighting_index = calls.index(("baked-lighting", staged_scene, path))
+    assert deserialize_index < calls.index(("upgrade", staged_scene)) < lighting_index < detach_editor_index
     assert calls.count(("register", _authoring_key("loaded.scene"), staged_scene)) == 1
     assert ("stage", "loaded", "", (11, 12)) in calls
     assert (
@@ -489,6 +496,7 @@ def test_successful_load_logs_realtime_stage_boundaries(monkeypatch, tmp_path) -
         "deserialize",
         "editor-start",
         "unknown-component-upgrade",
+        "baked-lighting",
         "editor-state",
         "commit",
         "commit-detach-editor",

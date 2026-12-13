@@ -95,6 +95,7 @@ class NativeEditorShell:
     scene_properties_command: int
     entity_classification_command: int
     shadow_settings_command: int
+    bake_lighting_command: int
     agent_types_command: int
     navmesh_areas_command: int
     settings_command: int
@@ -223,6 +224,7 @@ def build_native_editor_shell(document: TcDocument) -> NativeEditorShell:
     scene_properties_command = commands[("Scene", "Scene Properties...")]
     entity_classification_command = commands[("Edit", "Entity Layers & Flags...")]
     shadow_settings_command = commands[("Scene", "Shadow Settings...")]
+    bake_lighting_command = commands[("Scene", "Bake Lighting...")]
     pipeline_editor_command = commands[("Scene", "Pipeline Editor...")]
     agent_types_command = commands[("Navigation", "Agent Types...")]
     navmesh_areas_command = commands[("Navigation", "NavMesh Areas...")]
@@ -427,6 +429,7 @@ def build_native_editor_shell(document: TcDocument) -> NativeEditorShell:
         scene_properties_command=scene_properties_command,
         entity_classification_command=entity_classification_command,
         shadow_settings_command=shadow_settings_command,
+        bake_lighting_command=bake_lighting_command,
         agent_types_command=agent_types_command,
         navmesh_areas_command=navmesh_areas_command,
         settings_command=settings_command,

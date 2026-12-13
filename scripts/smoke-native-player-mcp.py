@@ -295,7 +295,7 @@ def _find_bundle(project_root: Path) -> tuple[Path, Path]:
     required_resources = {
         ("mesh", "00000000-0000-0000-0003-000000000001"),
         ("mesh", "00000000-0000-0000-0003-000000000003"),
-        ("material", "00000000-0001-0000-0001-000000000003"),
+        ("material", "00000000-0001-0000-0001-000000000001"),
     }
     missing_resources = required_resources - packaged_resources
     if missing_resources:

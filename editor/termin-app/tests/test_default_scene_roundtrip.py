@@ -22,7 +22,7 @@ def test_default_scene_mesh_and_material_refs_survive_editor_roundtrip() -> None
                 from termin.render_components import MeshRenderer
                 from termin.scene import TcScene
 
-                material_uuid = "00000000-0001-0000-0001-000000000003"
+                material_uuid = "00000000-0001-0000-0001-000000000001"
                 expected_meshes = {
                     "Cube": "00000000-0000-0000-0003-000000000001",
                     "Ground": "00000000-0000-0000-0003-000000000003",
@@ -31,8 +31,8 @@ def test_default_scene_mesh_and_material_refs_survive_editor_roundtrip() -> None
                 bootstrap_editor()
                 resource_manager = DefaultResourceManager.instance()
                 resource_manager.register_builtin_meshes()
-                material = TcMaterial.create("NormalizedPBR", material_uuid)
-                resource_manager.register_material("NormalizedPBR", material)
+                material = TcMaterial.create("CookTorrancePBR", material_uuid)
+                resource_manager.register_material("CookTorrancePBR", material)
 
                 source = TcScene.create("default-scene-source")
                 restored = TcScene.create("default-scene-restored")
@@ -66,7 +66,7 @@ def test_default_scene_mesh_and_material_refs_survive_editor_roundtrip() -> None
                         assert "mesh" not in components["MeshRenderer"]
                         assert components["MeshRenderer"]["material"] == {
                             "uuid": material_uuid,
-                            "name": "NormalizedPBR",
+                            "name": "CookTorrancePBR",
                             "type": "uuid",
                             "kind": "tc_material",
                         }

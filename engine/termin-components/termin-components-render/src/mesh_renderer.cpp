@@ -59,7 +59,9 @@ namespace termin {
 
             tc_value layout = tc_value_list_new();
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("material"));
+            tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("visible_in_camera"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("cast_shadow"));
+            tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("bake_static"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("static_batching"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_section("Material Override"));
             tc_value_list_push(&layout, make_mesh_renderer_inspector_layout_field("_override_material"));
@@ -114,6 +116,14 @@ namespace termin {
             if (!inspect.find_field("MeshRenderer", "cast_shadow")) {
                 tc::stage_inspect_field(
                     inspect, &MeshRenderer::cast_shadow, "MeshRenderer", "cast_shadow", "Cast Shadow", "bool");
+            }
+            if (!inspect.find_field("MeshRenderer", "visible_in_camera")) {
+                tc::stage_inspect_field(inspect, &MeshRenderer::visible_in_camera,
+                    "MeshRenderer", "visible_in_camera", "Visible in Camera", "bool");
+            }
+            if (!inspect.find_field("MeshRenderer", "bake_static")) {
+                tc::stage_inspect_field(inspect, &MeshRenderer::bake_static,
+                    "MeshRenderer", "bake_static", "Bake Static Lighting", "bool");
             }
             if (!inspect.find_field("MeshRenderer", "static_batching")) {
                 tc::stage_inspect_field(inspect, &MeshRenderer::static_batching,
@@ -591,6 +601,9 @@ namespace termin {
     }
 
     tc_phase_mask MeshRenderer::get_phase_mask() const {
+        if (!visible_in_camera) {
+            return cast_shadow ? TC_PHASE_SHADOW : TC_PHASE_NONE;
+        }
         tc_phase_mask mask = TC_PHASE_NONE;
         auto add_material = [&mask](const tc_material* material) {
             if (!material)
@@ -641,7 +654,8 @@ namespace termin {
 
     template <typename Visit>
     bool MeshRenderer::visit_material_phases(const tc_render_item_collect_context& context, Visit&& visit) {
-        if (context.phase == TC_PHASE_SHADOW && !cast_shadow) {
+        if ((!visible_in_camera && !cast_shadow) ||
+            (context.phase != TC_PHASE_NONE && !allows_phase(context.phase))) {
             return true;
         }
         const tc_mesh_handle mesh_handle = current_mesh_handle();
@@ -692,13 +706,16 @@ namespace termin {
                     phases[i] = &mat->phases[i];
                 }
             }
-            if (count == 0 && (context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) != 0u) {
+            // Phase-less geometry is a camera fallback in a full scene snapshot.
+            // The shadow pass only consumes explicit shadow phases from that snapshot.
+            if (count == 0 && allows_phase(context.phase) &&
+                (context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) != 0u) {
                 if (!visit(submesh_index, material_ref, nullptr)) {
                     return false;
                 }
             }
             for (size_t i = 0; i < count; ++i) {
-                if (phases[i]->phase == TC_PHASE_SHADOW && !cast_shadow) {
+                if (!allows_phase(phases[i]->phase)) {
                     continue;
                 }
                 if (!visit(submesh_index, material_ref, phases[i])) {
@@ -756,6 +773,9 @@ namespace termin {
 
     std::vector<tc_material_phase*> MeshRenderer::get_phases_for_mark(const std::string& phase_mark) {
         std::vector<tc_material_phase*> result;
+        if (!allows_phase(tc_phase_find(phase_mark.c_str()))) {
+            return result;
+        }
         tc_material* mat = get_material_ptr();
         if (!mat)
             return result;

@@ -4,7 +4,9 @@
 #include "core/tc_scene_extension.h"
 #include "tc_value.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
+#include <string.h>
 #include <tcbase/tc_log.h>
 #include <tgfx/resources/tc_material.h>
 #include <tgfx/resources/tc_material_registry.h>
@@ -133,6 +135,11 @@ static void* render_state_create(tc_scene_handle scene, void* type_userdata) {
     return state;
 }
 
+static void release_sky_visibility(tc_sky_visibility* field) {
+    free((void*)field->values);
+    free((void*)field->indirect);
+}
+
 static void render_state_destroy(void* ext, void* type_userdata) {
     (void)type_userdata;
     if (!ext)
@@ -140,6 +147,7 @@ static void render_state_destroy(void* ext, void* type_userdata) {
 
     tc_scene_render_state* state = (tc_scene_render_state*)ext;
     tc_scene_skybox_free(&state->skybox);
+    release_sky_visibility(&state->sky_visibility);
     free(state);
 }
 
@@ -335,6 +343,59 @@ bool tc_scene_render_state_ensure(tc_scene_handle scene) {
     if (tc_scene_ext_has(scene, TC_SCENE_EXT_TYPE_RENDER_STATE))
         return true;
     return tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_RENDER_STATE);
+}
+
+const tc_sky_visibility* tc_scene_get_sky_visibility(tc_scene_handle h) {
+    const tc_scene_render_state* state = tc_scene_render_state_get(h);
+    return state && state->sky_visibility.values ? &state->sky_visibility : NULL;
+}
+
+bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* field) {
+    static atomic_uint_fast64_t next_revision = 1;
+    if (!tc_scene_alive(h) || !tc_scene_render_state_ensure(h)) {
+        tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: scene render state unavailable");
+        return false;
+    }
+    tc_scene_render_state* state = tc_scene_render_state_get(h);
+    tc_sky_visibility next = {0};
+    if (field) {
+        // The standard consumers tile the XY layers into a single 2D texture.
+        if (!field->values || !field->size_x || !field->size_y || !field->size_z ||
+            field->size_z > (4096u / field->size_x) * (4096u / field->size_y) ||
+            !isfinite(field->spacing) || field->spacing <= 0 ||
+            !isfinite(field->origin[0]) || !isfinite(field->origin[1]) || !isfinite(field->origin[2])) {
+            tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: invalid grid dimensions, origin or spacing");
+            return false;
+        }
+        // The atlas limit bounds count by 4096^2 even on 32-bit platforms.
+        const size_t count = (size_t)field->size_x * field->size_y * field->size_z;
+        if (field->indirect) {
+            for (size_t i = 0; i < count * 3; ++i) {
+                if (!isfinite(field->indirect[i]) || field->indirect[i] < 0.0f) {
+                    tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: invalid indirect light at RGB index %zu", i);
+                    return false;
+                }
+            }
+        }
+        uint8_t* values = (uint8_t*)malloc(count);
+        float* indirect = field->indirect ? (float*)malloc(count * 3 * sizeof(float)) : NULL;
+        if (!values || (field->indirect && !indirect)) {
+            free(indirect);
+            free(values);
+            tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: cannot allocate probe grid");
+            return false;
+        }
+        memcpy(values, field->values, count);
+        if (indirect)
+            memcpy(indirect, field->indirect, count * 3 * sizeof(float));
+        next = *field;
+        next.values = values;
+        next.indirect = indirect;
+        next.revision = atomic_fetch_add_explicit(&next_revision, 1, memory_order_relaxed);
+    }
+    release_sky_visibility(&state->sky_visibility);
+    state->sky_visibility = next;
+    return true;
 }
 
 void tc_scene_set_background_srgb_color(tc_scene_handle h, tc_srgb_color color) {

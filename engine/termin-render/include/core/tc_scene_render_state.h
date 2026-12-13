@@ -7,15 +7,30 @@
 #include "core/tc_scene_pool.h"
 #include "core/tc_scene_skybox.h"
 #include <geom/tc_color.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+// Derived lighting is owned by the scene, separate from the authored settings.
+// Sky visibility is UNORM8, x contiguous, then y, then z. Origin is the first probe.
+// Optional indirect light is linear, non-negative finite RGB per probe in the
+// same order. It includes the Lambertian 1/pi, before receiver albedo and AO.
+typedef struct tc_sky_visibility {
+    const uint8_t* values;
+    uint32_t size_x, size_y, size_z;
+    float origin[3];
+    float spacing;
+    uint64_t revision;
+    const float* indirect;
+} tc_sky_visibility;
+
 typedef struct tc_scene_render_state {
     tc_scene_lighting lighting;
     tc_scene_skybox skybox;
     tc_srgb_color background_color;
+    tc_sky_visibility sky_visibility;
 } tc_scene_render_state;
 
 // Register builtin render-state extension type in scene-extension registry.
@@ -27,6 +42,11 @@ TC_API tc_scene_render_state* tc_scene_render_state_get(tc_scene_handle scene);
 
 // Ensure render-state extension is attached to scene.
 TC_API bool tc_scene_render_state_ensure(tc_scene_handle scene);
+
+// Getter borrows until scene destruction or replacement. Setter copies the field
+// and assigns a process-wide revision. Pass NULL to detach a previous bake.
+TC_API const tc_sky_visibility* tc_scene_get_sky_visibility(tc_scene_handle h);
+TC_API bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* field);
 
 // Render-state scene API (moved from tc_scene.h)
 TC_API void tc_scene_set_background_srgb_color(tc_scene_handle h, tc_srgb_color color);

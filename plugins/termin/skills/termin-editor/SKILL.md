@@ -15,6 +15,10 @@ Resolve `../../scripts/termin_agent.py` relative to this skill's directory. Run 
 
 On Linux with Vulkan, append `--headless --offscreen-backend vulkan --offscreen-size 1600x1000 --frames 1000000` to keep an offscreen editor available for MCP. The default headless run ends after **one frame**. In a disposable session in Edit mode, open a generated project scene with `exec 'scene_file_controller.load_scene_from_file("/absolute/project/Scenes/Demo.scene")'`. Verify `active_scene.identity` with `editor-state`. Changing scenes replaces the open graph. Preserve unsaved user work.
 
+## Bake lighting in an open project
+
+Use **Scene → Bake Lighting…** or `execute_python_script` with `print(lighting_bake.start(quality="preview", spacing=0.5, bounces=2))`. Use 0 for sky visibility alone or 1–4 for diffuse light from sky and emissive PBR surfaces. The operation reads the saved scene. Save intended edits first. Poll in separate calls with `print(lighting_bake.running, lighting_bake.message, lighting_bake.result)`. A loop inside the editor blocks completion. Use `lighting_bake.start(check=True)` for a check and `lighting_bake.live_changes` for unsaved differences. The scene authoring skill covers static mesh flags, the equivalent `termin bake-lighting` command and two runnable demos.
+
 ## Run and verify Play
 
 1. Read `get_editor_state` and check the active scene. Use `set_game_mode` with `enabled: true`, then poll state until `play_ready` is true. In CLI the corresponding commands are `editor-state` and `set-game-mode on`.

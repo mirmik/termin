@@ -1288,6 +1288,15 @@
       ]
     },
     {
+      "id": "termin-lighting-tests-python",
+      "module": "termin-lighting",
+      "sdk_profiles": ["full"],
+      "executor": "pytest",
+      "roots": [
+        "engine/termin-lighting/tests/python"
+      ]
+    },
+    {
       "id": "tcplot-tests-python",
       "module": "tcplot",
       "sdk_profiles": ["full", "graphics"],

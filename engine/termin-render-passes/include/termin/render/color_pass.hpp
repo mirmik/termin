@@ -119,11 +119,7 @@ namespace termin {
     private:
         // Lighting UBO for efficient uniform uploads
         LightingUBO lighting_ubo_;
-
-        // Depth-compare sampler used for `sampler2DShadow u_shadow_map[]` in
-        // shaders. Backends attach the compare state through their native
-        // sampler object; the default sampler has compare disabled.
-        tgfx::SamplerHandle shadow_sampler_{};
+        SkyVisibilityAtlas sky_visibility_;
 
         // Cached draw calls vector (reused between frames to avoid allocations)
         std::vector<PhaseDrawCall> cached_draw_calls_;
@@ -203,6 +199,7 @@ namespace termin {
 
         // Override from CxxFramePass
         void execute(ExecuteContext& ctx) override;
+        void destroy() override;
         bool get_raster_contract(ExecuteContext& ctx, tc_raster_pass_contract& out_contract) const override;
         bool record_raster(ExecuteContext& ctx) override;
         void collect_scene_shader_usages(tc_scene_handle scene,

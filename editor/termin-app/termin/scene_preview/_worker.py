@@ -57,6 +57,9 @@ def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup:
     scene_manager.set_scene_path(key, str(source))
     scene.load_from_data(data, context=None, update_settings=True)
     upgrade_scene_unknown_components(scene)
+    from termin.player.bake_lighting import apply_baked_lighting
+
+    apply_baked_lighting(scene, source)
     scene_manager.set_mode(key, SceneMode.STOP)
     return scene
 

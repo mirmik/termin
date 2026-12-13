@@ -322,6 +322,10 @@ class HeadlessRuntime:
                 from termin.project_modules.runtime import upgrade_scene_unknown_components
 
                 upgrade_scene_unknown_components(scene)
+                if self.include_render_resources:
+                    from termin.player.bake_lighting import apply_baked_lighting
+
+                    apply_baked_lighting(scene, scene_path)
         except BaseException:
             if scene.is_alive():
                 if bound:

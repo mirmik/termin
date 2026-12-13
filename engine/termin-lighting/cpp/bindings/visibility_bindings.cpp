@@ -1,0 +1,181 @@
+#include "../static_visibility.hpp"
+
+#include <array>
+#include <limits>
+#include <memory>
+#include <stdexcept>
+
+#include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
+#include <tcbase/tc_log.hpp>
+
+namespace nb = nanobind;
+using termin::bake::StaticVisibility;
+
+namespace {
+    using Input = nb::ndarray<nb::numpy, const float, nb::c_contig, nb::device::cpu>;
+    using Output = nb::ndarray<nb::numpy, float, nb::ndim<1>, nb::c_contig>;
+    using Colors = nb::ndarray<nb::numpy, float, nb::ndim<2>, nb::c_contig>;
+    using Grid = nb::ndarray<nb::numpy, float, nb::ndim<4>, nb::c_contig>;
+
+    const float* aligned_data(const Input& array) {
+        if (reinterpret_cast<uintptr_t>(array.data()) % alignof(float) != 0)
+            throw std::invalid_argument("visibility arrays must be aligned for float32");
+        return array.data();
+    }
+
+    template <class Query> Output sample(const Input& points, const Input& normals, Query query) {
+        try {
+            if (points.ndim() != 2 || points.shape(1) != 3)
+                throw std::invalid_argument("points must have shape (N, 3)");
+            const size_t count = points.shape(0);
+            if (normals.ndim() != 2 || normals.shape(1) != 3 || normals.shape(0) != count)
+                throw std::invalid_argument("normals must have the same (N, 3) shape as points");
+            auto values = std::make_unique_for_overwrite<float[]>(count);
+            {
+                nb::gil_scoped_release release;
+                query(aligned_data(points), aligned_data(normals), std::span<float>(values.get(), count));
+            }
+            nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
+            return Output(values.release(), {count}, owner);
+        } catch (const std::exception& error) {
+            tc::Log::error(error, "[StaticVisibility] Cannot sample visibility");
+            throw;
+        }
+    }
+
+    Colors indirect(const StaticVisibility& self,
+                    const Input& points,
+                    const Input& surfaces,
+                    const std::array<double, 3>& sky,
+                    int samples,
+                    int bounces,
+                    double radius,
+                    double bias) {
+        try {
+            if (points.ndim() != 2 || points.shape(1) != 3)
+                throw std::invalid_argument("points must have shape (N, 3)");
+            if (surfaces.ndim() != 4 || surfaces.shape(0) != self.triangle_count() ||
+                surfaces.shape(1) != surfaces.shape(2) || surfaces.shape(1) < 1 || surfaces.shape(1) > 32 ||
+                surfaces.shape(3) != StaticVisibility::surface_channels)
+                throw std::invalid_argument("surfaces must have shape (triangle_count, R, R, 12) with R in [1, 32]");
+
+            const size_t count = points.shape(0);
+            auto values = std::make_unique_for_overwrite<float[]>(count * 3);
+            const StaticVisibility::IndirectSettings settings{
+                aligned_data(surfaces), surfaces.shape(1), {sky[0], sky[1], sky[2]}, samples, bounces, radius, bias};
+            {
+                nb::gil_scoped_release release;
+                self.indirect(aligned_data(points), {values.get(), count * 3}, settings);
+            }
+            nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
+            return Colors(values.release(), {count, 3}, owner);
+        } catch (const std::exception& error) {
+            tc::Log::error(error, "[StaticVisibility] Cannot sample indirect light");
+            throw;
+        }
+    }
+
+    Grid filter_indirect(const StaticVisibility& self,
+                         const Input& rgb,
+                         const std::array<double, 3>& origin,
+                         float spacing,
+                         float bias) {
+        try {
+            if (rgb.ndim() != 4 || rgb.shape(3) != 3)
+                throw std::invalid_argument("rgb must have shape (nz, ny, nx, 3)");
+            termin::Vec3i shape;
+            for (int k = 0; k < 3; ++k) {
+                const size_t size = rgb.shape(2 - k);
+                if (!size || size > std::numeric_limits<int>::max())
+                    throw std::invalid_argument("rgb must have nonempty axes of representable size");
+                shape[k] = static_cast<int>(size);
+            }
+            auto values = std::make_unique_for_overwrite<float[]>(rgb.size());
+            {
+                nb::gil_scoped_release release;
+                self.filter_indirect(
+                    aligned_data(rgb), values.get(), shape, {origin[0], origin[1], origin[2]}, spacing, bias);
+            }
+            nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
+            return Grid(values.release(), {rgb.shape(0), rgb.shape(1), rgb.shape(2), 3}, owner);
+        } catch (const std::exception& error) {
+            tc::Log::error(error, "[StaticVisibility] Cannot filter indirect light");
+            throw;
+        }
+    }
+} // namespace
+
+void bind_static_visibility(nb::module_& module) {
+    nb::class_<StaticVisibility>(module, "StaticVisibility", "Offline visibility of two-sided world-space triangles.")
+        .def(
+            "__init__",
+            [](StaticVisibility* self, const Input& triangles) {
+                try {
+                    if (triangles.ndim() != 3 || triangles.shape(1) != 3 || triangles.shape(2) != 3)
+                        throw std::invalid_argument("triangles must have shape (N, 3, 3)");
+                    nb::gil_scoped_release release;
+                    new (self) StaticVisibility(aligned_data(triangles), triangles.shape(0));
+                } catch (const std::exception& error) {
+                    tc::Log::error(error, "[StaticVisibility] Cannot prepare triangles");
+                    throw;
+                }
+            },
+            nb::arg("triangles").noconvert(),
+            "Copy a C-contiguous float32 (N, 3, 3) array and build a reusable BVH.")
+        .def(
+            "hemisphere",
+            [](const StaticVisibility& self,
+               const Input& points,
+               const Input& normals,
+               int samples,
+               double radius,
+               double bias) {
+                return sample(points, normals, [&](const float* p, const float* n, std::span<float> out) {
+                    self.hemisphere(p, n, out, samples, radius, bias);
+                });
+            },
+            nb::arg("points").noconvert(),
+            nb::arg("normals").noconvert(),
+            nb::arg("samples") = 64,
+            nb::arg("radius") = 100.0,
+            nb::arg("bias") = 0.001,
+            "Cosine-weighted open fraction above each normal. Positions, radius and normal bias use scene units.")
+        .def(
+            "directional",
+            [](const StaticVisibility& self,
+               const Input& points,
+               const Input& normals,
+               const std::array<double, 3>& direction,
+               double radius,
+               double bias) {
+                return sample(points, normals, [&](const float* p, const float* n, std::span<float> out) {
+                    self.directional(p, n, out, {direction[0], direction[1], direction[2]}, radius, bias);
+                });
+            },
+            nb::arg("points").noconvert(),
+            nb::arg("normals").noconvert(),
+            nb::arg("direction"),
+            nb::arg("radius") = 100.0,
+            nb::arg("bias") = 0.001,
+            "One if the ray towards direction is clear, zero if blocked. No cosine term or light intensity.")
+        .def("indirect",
+             &indirect,
+             nb::arg("points").noconvert(),
+             nb::arg("surfaces").noconvert(),
+             nb::arg("sky"),
+             nb::kw_only(),
+             nb::arg("samples") = 32,
+             nb::arg("bounces") = 1,
+             nb::arg("radius") = 100.0,
+             nb::arg("bias") = 0.001,
+             "Mean linear RGB from emission and diffuse paths at isotropic probes, excluding the direct sky.")
+        .def("filter_indirect",
+             &filter_indirect,
+             nb::arg("rgb").noconvert(),
+             nb::arg("origin"),
+             nb::arg("spacing"),
+             nb::arg("bias") = 0.001,
+             "Normalize a 3x3x3 RGB kernel over visible neighbors. The grid is ZYX, origin is XYZ before Z bias.");
+}

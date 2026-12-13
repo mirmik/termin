@@ -42,7 +42,7 @@ def test_installed_termin_init_routes_to_project_backend(tmp_path):
 def test_starter_scene_runs_headless_with_builtin_render_references(tmp_path):
     subprocess.run([str(TERMIN), "init", "--name", "Demo"], cwd=tmp_path, check=True)
     scene = (tmp_path / "scene.scene").read_text(encoding="utf-8")
-    for name in ("Cube", "Plane", "NormalizedPBR"):
+    for name in ("Cube", "Plane", "CookTorrancePBR"):
         assert name in scene
     result = subprocess.run(
         [str(TERMIN), "play", "--headless", "--frames", "3"],

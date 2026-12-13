@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "termin/lighting/shadow.hpp"
+#include "termin/lighting/sky_visibility.hpp"
 #include "tgfx2/descriptors.hpp"
 #include "tgfx2/handles.hpp"
 #include "tgfx2/i_render_device.hpp"
@@ -60,7 +61,7 @@ namespace termin {
     static_assert(offsetof(LightDataStd140, inner_angle) == 60);
 
     // Full lighting UBO data in std140 layout.
-    // Total: 688 bytes (640 + 16 + 16 + 16)
+    // Total: 736 bytes (640 + 16 + 16 + 16 + 48)
     struct alignas(16) LightingUBOData {
         // 8 lights x 80 bytes = 640 bytes
         LightDataStd140 lights[UBO_MAX_LIGHTS];
@@ -78,9 +79,11 @@ namespace termin {
         float shadow_softness;
         float shadow_bias;
         float environment_lighting_enabled;
+        SkyVisibilityStd140 sky_visibility;
     };
 
-    static_assert(sizeof(LightingUBOData) == 688, "LightingUBOData must be 688 bytes");
+    static_assert(sizeof(LightingUBOData) == 736, "LightingUBOData must be 736 bytes");
+    static_assert(offsetof(LightingUBOData, sky_visibility) == 688);
     static_assert(offsetof(LightingUBOData, ambient_color) == 640);
     static_assert(offsetof(LightingUBOData, ambient_intensity) == 652);
     static_assert(offsetof(LightingUBOData, camera_position) == 656);
@@ -118,7 +121,8 @@ namespace termin {
                                 float ambient_intensity,
                                 const Vec3& camera_position,
                                 const ShadowSettings& shadow_settings,
-                                bool environment_lighting_enabled);
+                                bool environment_lighting_enabled,
+                                const SkyVisibilityStd140& sky_visibility = {});
 
         // Upload data to GPU (buffer must be create()'d first).
         void upload();

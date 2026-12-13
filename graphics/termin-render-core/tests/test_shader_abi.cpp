@@ -50,6 +50,12 @@ TEST_CASE("shader ABI exposes canonical resource contracts") {
     CHECK(single_shadow->kind == TC_SHADER_RESOURCE_TEXTURE);
     CHECK(single_shadow->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
 
+    const auto* sky = find_shader_abi_resource("sky_visibility");
+    REQUIRE(sky != nullptr);
+    CHECK(sky->id == ShaderAbiResourceId::SkyVisibility);
+    CHECK(sky->kind == TC_SHADER_RESOURCE_TEXTURE);
+    CHECK(sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
+
     for (ShaderAbiResourceId id : {ShaderAbiResourceId::IblDiffuseIrradiance,
                                    ShaderAbiResourceId::IblPrefilteredSpecular,
                                    ShaderAbiResourceId::IblBrdfLut}) {

@@ -80,6 +80,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
     StandardPbrLighting surface = prepare_standard_pbr_lighting(
         material_surface.base_color, material_surface.normal_world, material_surface.metallic,
         material_surface.perceptual_roughness, material_surface.occlusion, input.world_pos);
+    float4 baked = sample_forward_baked_lighting(input.world_pos);
     float3 ambient;
     if (has_environment_lighting()) {
         float3 ibl_fresnel = standard_pbr_fresnel_roughness(surface);
@@ -94,14 +95,15 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         float2 environment_brdf = sample_ibl_brdf(surface.normal_dot_view, surface.roughness);
         float3 specular_ibl = prefiltered_radiance *
             (surface.reflectance_zero * environment_brdf.x + environment_brdf.y);
-        ambient = (ibl_diffuse_weight * diffuse_ibl + specular_ibl) * surface.occlusion;
+        ambient = (ibl_diffuse_weight * diffuse_ibl * baked.r + specular_ibl) * surface.occlusion;
     } else {
-        ambient = standard_pbr_scene_ambient(surface);
+        ambient = standard_pbr_scene_ambient(surface) * baked.r;
     }
 
+    float3 indirect = standard_pbr_baked_diffuse(surface, baked.gba);
     float3 direct = standard_pbr_direct_lighting(surface, input.world_pos);
     FragmentOutput output;
-    output.color = float4(ambient + direct + material_surface.emission, saturate(material_surface.opacity));
+    output.color = float4(ambient + indirect + direct + material_surface.emission, saturate(material_surface.opacity));
     return output;
 }
 )slang";
@@ -199,7 +201,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             };
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v2";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v4";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,
@@ -220,6 +222,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
                                                     MaterialPipelineResourceOwner::Pass),
                 material_pipeline_abi_resource_decl(
                     ShaderAbiResourceId::IblBrdfLut, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass),
+                material_pipeline_abi_resource_decl(
+                    ShaderAbiResourceId::SkyVisibility, TC_SHADER_STAGE_FRAGMENT, MaterialPipelineResourceOwner::Pass),
             };
             contract.surface_consumer = std::move(consumer);
             return contract;
@@ -719,6 +723,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         sorted_draw_calls_.clear();
         sorted_draw_calls_.reserve(cached_draw_calls_.size());
         size_t source_draw_index = 0;
+        const auto* sky = tc_scene_get_sky_visibility(data.scene);
+        bool forward_surface = false;
         for (PhaseDrawCall& dc : cached_draw_calls_) {
             tc_material_phase* phase = dc.resolve_phase();
             const tc_render_item* item = scene_items->item(dc.item_index);
@@ -749,6 +755,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             ++source_draw_index;
             if (!planning_result.accepted()) {
                 continue;
+            }
+            if (sky && !forward_surface) {
+                forward_surface = tc_shader_has_surface_producer(tc_shader_get(planning_request.candidate_shader));
             }
 
             ColorTaskExtension& extension = render_tasks.emplace_extension<ColorTaskExtension>();
@@ -813,13 +822,20 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         tgfx::BufferHandle lighting_ubo_tgfx2{};
         const bool environment_lighting_ready = data.environment_lighting && data.environment_lighting->ready();
         if (!cached_draw_calls_.empty()) {
+            if (!sky_visibility_.prepare(device, sky, forward_surface)) {
+                if (!raster_scope_already_open) {
+                    ctx2->end_pass();
+                }
+                return;
+            }
             lighting_ubo_.create(device);
             lighting_ubo_.update_from_lights(data.lights,
                                              data.ambient_color,
                                              data.ambient_intensity,
                                              data.camera_position,
                                              data.shadow_settings,
-                                             environment_lighting_ready);
+                                             environment_lighting_ready,
+                                             sky_visibility_.params());
             lighting_ubo_.upload();
             lighting_ubo_tgfx2 = lighting_ubo_.buffer;
         }
@@ -876,7 +892,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         material_resources.material_texture_sources = ctx.material_texture_sources;
 
         std::vector<RenderItemNamedTextureBinding> extra_texture_bindings;
-        extra_texture_bindings.reserve(extra_textures.size() + 3u);
+        extra_texture_bindings.reserve(extra_textures.size() + 4u);
+        if (sky_visibility_.texture()) {
+            extra_texture_bindings.push_back(RenderItemNamedTextureBinding{
+                "sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler(), true});
+        }
         if (environment_lighting_ready) {
             extra_texture_bindings.push_back(
                 RenderItemNamedTextureBinding{"ibl_diffuse_irradiance",
@@ -907,10 +927,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             entity_names.push_back(task->debug_name);
         }
 
-        if (!render_tasks.empty() && !shadow_sampler_) {
-            shadow_sampler_ = device.create_sampler(shadow_comparison_sampler_desc());
+        if (!render_tasks.empty()) {
+            material_resources.shadow_sampler = device.ensure_sampler(shadow_comparison_sampler_desc());
         }
-        material_resources.shadow_sampler = shadow_sampler_;
 
         for (RenderTask& task : render_tasks) {
             auto& extension = *static_cast<ColorTaskExtension*>(task.extension);
@@ -978,6 +997,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
 
     void ColorPass::execute(ExecuteContext& ctx) {
         execute_impl(ctx, false);
+    }
+
+    void ColorPass::destroy() {
+        sky_visibility_.destroy();
+        lighting_ubo_.destroy();
     }
 
     bool ColorPass::get_raster_contract(ExecuteContext& ctx, tc_raster_pass_contract& out_contract) const {

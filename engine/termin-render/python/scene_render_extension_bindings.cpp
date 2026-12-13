@@ -1,8 +1,12 @@
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
+#include <nanobind/stl/array.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 
+#include <optional>
 #include <stdexcept>
 
 #include <termin/geom/color.hpp>
@@ -134,7 +138,42 @@ namespace termin {
                          "Shadow rendering settings")
             .def("valid", &TcSceneLighting::valid, "Check if this lighting view is valid");
 
+        using IndirectGrid = nb::ndarray<const float, nb::ndim<4>, nb::c_contig, nb::device::cpu>;
         nb::class_<SceneRenderState>(m, "SceneRenderState")
+            .def("set_sky_visibility",
+                 [](SceneRenderState& self, const std::array<float, 3>& origin, float spacing,
+                    nb::ndarray<const uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> values,
+                    const std::optional<IndirectGrid>& indirect) {
+                     if (values.shape(2) > UINT32_MAX || values.shape(1) > UINT32_MAX || values.shape(0) > UINT32_MAX)
+                         throw nb::value_error("sky visibility grid is too large");
+                     if (indirect && (indirect->shape(0) != values.shape(0) || indirect->shape(1) != values.shape(1) ||
+                                      indirect->shape(2) != values.shape(2) || indirect->shape(3) != 3))
+                         throw nb::value_error("indirect light must match the [z, y, x, 3] sky grid");
+                     tc_sky_visibility field{values.data(),
+                                             static_cast<uint32_t>(values.shape(2)),
+                                             static_cast<uint32_t>(values.shape(1)),
+                                             static_cast<uint32_t>(values.shape(0)),
+                                             {origin[0], origin[1], origin[2]}, spacing, 0,
+                                             indirect ? indirect->data() : nullptr};
+                     if (!tc_scene_set_sky_visibility(self.handle(), &field))
+                         throw nb::value_error("Cannot set sky grid. Check dimensions, origin, spacing and "
+                                               "finite non-negative indirect light.");
+                 },
+                 nb::arg("origin"), nb::arg("spacing"), nb::arg("values").noconvert(),
+                 nb::arg("indirect").noconvert() = nb::none(),
+                 "Copy C-contiguous uint8 [z,y,x] sky visibility and optional float32 [z,y,x,3] linear diffuse "
+                 "indirect light (including 1/pi) into the scene.")
+            .def("clear_sky_visibility", [](SceneRenderState& self) {
+                if (!tc_scene_set_sky_visibility(self.handle(), nullptr))
+                    throw std::runtime_error("cannot clear scene sky visibility");
+            })
+            .def_prop_ro("has_sky_visibility", [](const SceneRenderState& self) {
+                return tc_scene_get_sky_visibility(self.handle()) != nullptr;
+            })
+            .def_prop_ro("has_indirect_lighting", [](const SceneRenderState& self) {
+                const auto* field = tc_scene_get_sky_visibility(self.handle());
+                return field && field->indirect;
+            })
             .def_prop_rw(
                 "background_srgb_color",
                 [](const SceneRenderState& self) -> SrgbColor { return scene_background_srgb_color(TcSceneRef(self.handle())); },

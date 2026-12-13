@@ -62,6 +62,17 @@ namespace tgfx_bindings {
             .def_prop_ro("transpose", &TcTexture::transpose)
             .def_prop_ro("source_path", &TcTexture::source_path)
             .def_prop_ro("data_size", &TcTexture::data_size)
+            .def("source_pixels", [](const TcTexture& self) -> nb::object {
+                const tc_texture* raw = self.get();
+                if (!raw || !raw->data)
+                    return nb::none();
+                const size_t size = tc_texture_data_size(raw);
+                if (!size) {
+                    tc_log_error("TcTexture source_pixels requires valid CPU pixel data");
+                    throw nb::value_error("invalid texture payload");
+                }
+                return nb::make_tuple(static_cast<int>(raw->format), nb::bytes(raw->data, size));
+            }, "Return the storage format ID and a byte copy of the original CPU pixels, including float textures.")
             .def_prop_ro("min_filter", &TcTexture::min_filter)
             .def_prop_ro("mag_filter", &TcTexture::mag_filter)
             .def_prop_ro("mip_filter", &TcTexture::mip_filter)

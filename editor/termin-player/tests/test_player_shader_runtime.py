@@ -234,7 +234,8 @@ def test_python_player_rejects_mcp_in_headless_mode_before_sync(
 def test_python_player_cli_syncs_stdlib_before_source_run(monkeypatch, tmp_path: Path) -> None:
     _run_headless_player_cli(monkeypatch, tmp_path)
 
-    assert (tmp_path / "stdlib" / "materials" / "NormalizedPBR.material").is_file()
+    for name in ("CookTorrancePBR", "NormalizedPBR"):
+        assert (tmp_path / "stdlib" / "materials" / f"{name}.material").is_file()
 
 
 def test_python_player_cli_can_skip_stdlib_sync(monkeypatch, tmp_path: Path) -> None:

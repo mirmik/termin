@@ -1,7 +1,20 @@
 import termin_lighting;
 import termin_shadows;
+#if TERMIN_MAX_SHADOW_SAMPLERS != 8
+import termin_sky_visibility;
+#endif
 
 public static const float TERMIN_STANDARD_PBR_PI = 3.14159265359;
+
+public float4 sample_forward_baked_lighting(float3 world_pos) {
+#if TERMIN_MAX_SHADOW_SAMPLERS == 8
+    // GL 3.3 and WebGL2 spend all 16 guaranteed fragment texture units
+    // on eight shadow maps, five material textures and three IBL textures.
+    return float4(1.0, 0.0, 0.0, 0.0);
+#else
+    return sample_baked_lighting(world_pos);
+#endif
+}
 
 public struct StandardPbrLighting {
     public float3 base_color;
@@ -61,6 +74,10 @@ public float3 standard_pbr_fresnel_roughness(StandardPbrLighting surface) {
 
 public float3 standard_pbr_scene_ambient(StandardPbrLighting surface) {
     return get_ambient_color() * get_ambient_intensity() * surface.base_color * surface.occlusion;
+}
+
+public float3 standard_pbr_baked_diffuse(StandardPbrLighting surface, float3 indirect) {
+    return indirect * surface.base_color * (1.0 - surface.metallic) * surface.occlusion;
 }
 
 public float3 standard_pbr_direct_lighting(StandardPbrLighting surface, float3 world_pos) {

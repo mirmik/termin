@@ -122,11 +122,14 @@ def test_default_mesh_entities_use_canonical_typed_resource_components(
     }
     assert "mesh" not in renderer_data
     assert renderer_data["material"] == {
-        "uuid": "00000000-0001-0000-0001-000000000003",
-        "name": "NormalizedPBR",
+        "uuid": "00000000-0001-0000-0001-000000000001",
+        "name": "CookTorrancePBR",
         "type": "uuid",
         "kind": "tc_material",
     }
+    for uniforms in renderer_data["_overridden_material_data"]["phases_uniforms"]:
+        assert "u_color" in uniforms
+        assert {"u_subsurface", "u_diffuse_mul"}.isdisjoint(uniforms)
 
 
 @pytest.mark.parametrize(

@@ -52,6 +52,7 @@ class ViewMenuActions:
 class SceneMenuActions:
     scene_properties: VoidCallback
     shadow_settings: VoidCallback
+    bake_lighting: VoidCallback
     pipeline_editor: VoidCallback
 
 
@@ -274,6 +275,7 @@ def build_editor_menu_spec(config: EditorMenuSpecConfig) -> list[MenuSpec]:
             items=[
                 MenuItemSpec("Scene Properties...", actions.scene.scene_properties),
                 MenuItemSpec("Shadow Settings...", actions.scene.shadow_settings),
+                MenuItemSpec("Bake Lighting...", actions.scene.bake_lighting),
                 None,
                 MenuItemSpec("Pipeline Editor...", actions.scene.pipeline_editor),
             ],
@@ -332,7 +334,7 @@ def build_editor_menu_inventory() -> list[MenuSpec]:
                 file=FileMenuActions(*([noop] * 8)),
                 edit=EditMenuActions(*([noop] * 5)),
                 view=ViewMenuActions(*([noop] * 2)),
-                scene=SceneMenuActions(*([noop] * 3)),
+                scene=SceneMenuActions(*([noop] * 4)),
                 navigation=NavigationMenuActions(noop, noop),
                 game=GameMenuActions(*([noop] * 6)),
                 debug=DebugMenuActions(*([noop] * 8), show_frame_profiler=noop),

@@ -27,6 +27,7 @@ from ._materials_native import (
     parse_shader_text,
     tc_material_count,
     tc_material_get_all_info,
+    validate_bake_surface,
 )
 from termin.materials.unknown_material import (
     UnknownMaterial,
@@ -62,4 +63,5 @@ __all__ = [
     "parse_shader_text",
     "tc_material_count",
     "tc_material_get_all_info",
+    "validate_bake_surface",
 ]

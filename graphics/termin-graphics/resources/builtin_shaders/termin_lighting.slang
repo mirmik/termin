@@ -18,6 +18,9 @@ public struct LightingBlock {
     float4 u_ambient_data;
     float4 u_camera_light_count;
     float4 u_shadow_settings;
+    float4 u_sky_origin_spacing;
+    float4 u_sky_size_columns;
+    float4 u_indirect_scale;
 };
 
 [[TerminScope("pass")]]
@@ -40,6 +43,9 @@ public int get_shadow_method() { return int(lighting.u_shadow_settings.x); }
 public float get_shadow_softness() { return lighting.u_shadow_settings.y; }
 public float get_shadow_bias() { return lighting.u_shadow_settings.z; }
 public bool has_environment_lighting() { return lighting.u_shadow_settings.w > 0.5; }
+public float4 get_sky_origin_spacing() { return lighting.u_sky_origin_spacing; }
+public float4 get_sky_size_columns() { return lighting.u_sky_size_columns; }
+public float3 get_indirect_scale() { return lighting.u_indirect_scale.rgb; }
 public int get_light_cascade_count(int i) { return int(lighting.u_lights[i].outer_cascade.y); }
 public bool get_light_cascade_blend(int i) { return lighting.u_lights[i].outer_cascade.z > 0.5; }
 public float get_light_blend_distance(int i) { return lighting.u_lights[i].outer_cascade.w; }

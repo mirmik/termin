@@ -257,6 +257,9 @@ namespace {
         const auto* lighting = tc_shader_find_resource_binding(shader, "lighting");
         require(lighting && lighting->scope == TC_SHADER_RESOURCE_SCOPE_PASS,
                 "Deferred lights must use the pass-owned lighting block");
+        const auto* sky = tc_shader_find_resource_binding(shader, "sky_visibility");
+        require(sky && sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS && sky->kind == TC_SHADER_RESOURCE_TEXTURE,
+                "Deferred sky visibility must use a pass-owned texture");
         const auto* resources = tc_shader_resource_bindings(shader);
         for (uint32_t i = 0; i < tc_shader_resource_binding_count(shader); ++i) {
             require(resources[i].scope != TC_SHADER_RESOURCE_SCOPE_MATERIAL,
@@ -352,6 +355,18 @@ namespace {
         }
         check_shader_contract();
 
+        // Occluding the whole sky must not attenuate the directional light,
+        // the point light, their specular response or the HDR emission.
+        const std::array<uint8_t, 18> closed{};
+        const tc_sky_visibility enclosed{closed.data(), 3, 3, 2, {-1, -1, 0}, 1.0f, 0, nullptr};
+        require(tc_scene_set_sky_visibility(scene.handle(), &enclosed), "Failed to attach a closed probe volume");
+        tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 1.0f);
+        for (float metallic : {0.0f, 1.0f}) {
+            render_lighting(metallic);
+            check_pixels(pixels, metallic);
+        }
+        require(tc_scene_set_sky_visibility(scene.handle(), nullptr), "Failed to clear the probe volume");
+
         scene_services.lights = {};
         shadows.clear();
         constexpr float AMBIENT_INTENSITY = 0.4f;
@@ -364,6 +379,68 @@ namespace {
                     near(ambient[1], EMISSION[1] + BASE_AO.g * ambient_weight) &&
                     near(ambient[2], EMISSION[2] + BASE_AO.b * ambient_weight),
                 "Ambient and emission did not survive an empty light and shadow list");
+
+        // Just the probe at (1, 1, 1) sees the sky. At pixel (26,11) its
+        // trilinear weight is the product of the three local coordinates.
+        std::array<uint8_t, 12> grid{};
+        grid[9] = 255;
+        tc_sky_visibility field{grid.data(), 2, 3, 2, {0.375f, -1, 0}, 1.0f, 0, nullptr};
+        require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to replace the probe volume");
+        const float x = ((26.5f / WIDTH * 2 - 1) + 0.8f) * 0.5f - field.origin[0];
+        const float y = 11.5f / HEIGHT * 2;
+        const float visibility = x * y * 0.65f;
+        for (int frame = 0; frame < 2; ++frame) {
+            render_lighting(0.0f);
+            const Pixel sampled = pixel_at(pixels, 26, 11);
+            print_pixel("interpolated sky and emission", sampled);
+            require(near(sampled[0], EMISSION[0] + BASE_AO.r * ambient_weight * visibility) &&
+                        near(sampled[1], EMISSION[1] + BASE_AO.g * ambient_weight * visibility) &&
+                        near(sampled[2], EMISSION[2] + BASE_AO.b * ambient_weight * visibility),
+                    "Deferred lighting did not interpolate the sky grid in world space");
+            require(near(pixel_at(pixels, 13, 7)[0], ambient[0]), "Sky occlusion leaked beyond the probe volume");
+        }
+        // The same corner supplies diffuse HDR light. Its weight is applied
+        // once, independently of sky visibility and ambient intensity.
+        std::array<float, 36> indirect{};
+        constexpr std::array bounce{2.0f, 0.5f, 4.0f};
+        constexpr std::array albedo{BASE_AO.r, BASE_AO.g, BASE_AO.b};
+        for (size_t c = 0; c < 3; ++c)
+            indirect[9 * 3 + c] = bounce[c];
+        field.indirect = indirect.data();
+        require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to attach indirect light");
+        indirect.fill(0.0f); // The scene owns the copy used by the first GPU upload.
+        for (float metallic : {0.0f, 0.5f, 1.0f}) {
+            render_lighting(metallic);
+            const Pixel sampled = pixel_at(pixels, 26, 11);
+            print_pixel("interpolated sky, indirect and emission", sampled);
+            for (size_t c = 0; c < 3; ++c) {
+                const float diffuse = bounce[c] * BASE_AO.a * (1.0f - metallic);
+                require(near(sampled[c], EMISSION[c] + albedo[c] * visibility * (ambient_weight + diffuse)),
+                        "Indirect light must interpolate independently and respect receiver AO, albedo and metallic");
+                require(near(pixel_at(pixels, 13, 7)[c], ambient[c]), "Indirect light leaked outside the grid");
+            }
+        }
+        // Use the exactly representable green albedo and AO (both 0.5).
+        // This isolates HDR rescaling from the backend's rounding of the
+        // G-buffer and output to binary16. The probe itself exceeds 65504.
+        constexpr float bright = 98304.0f;
+        for (size_t i = 0; i < grid.size(); ++i)
+            indirect[i * 3 + 1] = bright;
+        require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to attach bright indirect light");
+        render_lighting(0.0f);
+        print_pixel("bright HDR indirect light", pixel_at(pixels, 26, 11));
+        require(near(pixel_at(pixels, 26, 11)[1], bright * BASE_AO.g * BASE_AO.a),
+                "HDR probe scale corrupted a bright value");
+        field.indirect = nullptr;
+        require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to restore visibility-only probes");
+        render_lighting(0.0f);
+        const Pixel restored = pixel_at(pixels, 26, 11);
+        for (size_t c = 0; c < 3; ++c)
+            require(near(restored[c], EMISSION[c] + albedo[c] * ambient_weight * visibility),
+                    "Replacing an RGBA16F grid with R8 retained indirect light");
+        require(tc_scene_set_sky_visibility(scene.handle(), nullptr), "Failed to detach the probe volume");
+        render_lighting(0.0f);
+        require(near(pixel_at(pixels, 26, 11)[0], ambient[0]), "Detached probes continued to shade the scene");
 
         pass.destroy();
         scene.destroy();

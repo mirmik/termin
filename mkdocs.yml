@@ -175,6 +175,7 @@ nav:
       - Что описывает файл .shader: render/shaders.md
       - Компиляция для устройства: render/artifacts.md
       - Свет в сцене и в точке: render/lighting.md
+      - Запекание освещения: render/bake-lighting.md
       - Карты теней и каскады: render/shadows.md
       - Линии и надписи в мире: render/annotations.md
       - Спрайт в пространстве сцены: render/world2d.md

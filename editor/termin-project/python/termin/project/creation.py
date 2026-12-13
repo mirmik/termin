@@ -121,8 +121,8 @@ def _default_mesh_components(mesh_uuid: str, mesh_name: str, color: list[float])
             "data": {
                 "enabled": True,
                 "material": _uuid_resource_ref(
-                    "00000000-0001-0000-0001-000000000003",
-                    "NormalizedPBR",
+                    "00000000-0001-0000-0001-000000000001",
+                    "CookTorrancePBR",
                     "tc_material",
                 ),
                 "cast_shadow": True,
@@ -130,15 +130,12 @@ def _default_mesh_components(mesh_uuid: str, mesh_name: str, color: list[float])
                 "_overridden_material_data": {
                     "phases_uniforms": [
                         {
-                            "u_diffuse_mul": 3.14,
                             "u_color": list(color),
                         },
                         {
                             "u_color": list(color),
                             "u_metallic": 0.0,
                             "u_roughness": 0.5,
-                            "u_subsurface": 0.0,
-                            "u_diffuse_mul": 3.14,
                             "u_emission_color": [0.0, 0.0, 0.0, 1.0],
                             "u_emission_intensity": 0.0,
                             "u_normal_strength": 1.0,

@@ -22,6 +22,8 @@ namespace termin {
         std::vector<TcMaterial> materials;
         bool cast_shadow = true;
         bool static_batching = false;
+        bool visible_in_camera = true;
+        bool bake_static = false;
         bool _override_material = false;
         TcMaterial _overridden_material;
         tc_value _pending_override_data = {TC_VALUE_NIL, {}};
@@ -34,6 +36,9 @@ namespace termin {
         tc_mesh_handle current_mesh_handle() const;
         void ensure_override_material_ready();
         void apply_pending_override_data();
+        bool allows_phase(tc_phase_mask phase) const {
+            return phase == TC_PHASE_SHADOW ? cast_shadow : visible_in_camera;
+        }
         template <typename Visit>
         bool visit_material_phases(const tc_render_item_collect_context& context, Visit&& visit);
 

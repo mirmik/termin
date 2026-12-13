@@ -2,8 +2,6 @@
 
 from termin_nanobind.runtime import preload_sdk_libs
 
-# _lighting_native wraps header-only lighting primitives and links only
-# against SDK support libraries needed by the binding layer.
 preload_sdk_libs()
 
 from termin.lighting._lighting_native import (
@@ -13,6 +11,7 @@ from termin.lighting._lighting_native import (
     LightShadowParams,
     LightType,
     ShadowSettings,
+    StaticVisibility,
     light_type_from_value,
 )
 
@@ -23,5 +22,6 @@ __all__ = [
     "LightShadowParams",
     "LightType",
     "ShadowSettings",
+    "StaticVisibility",
     "light_type_from_value",
 ]

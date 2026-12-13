@@ -48,12 +48,18 @@ else()
     find_package(termin_scene REQUIRED)
 endif()
 
-    nanobind_add_module(_lighting_native NB_SHARED
+    # The offline visibility kernel is CPU-bound. Keep the toolchain's normal
+    # Release optimizations rather than nanobind's default size optimization.
+    find_package(Threads REQUIRED)
+    nanobind_add_module(_lighting_native NB_SHARED NOMINSIZE
         cpp/bindings/lighting_bindings.cpp
+        cpp/bindings/visibility_bindings.cpp
+        cpp/static_visibility.cpp
     )
     target_link_libraries(_lighting_native PRIVATE
         termin_lighting::termin_lighting
         termin_scene::termin_scene
+        Threads::Threads
     )
     termin_set_rpath_python(_lighting_native)
     install(TARGETS _lighting_native DESTINATION lib/python/termin/lighting)

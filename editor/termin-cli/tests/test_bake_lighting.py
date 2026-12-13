@@ -1,0 +1,289 @@
+"""Exercise the agent workflow with an installed SDK and no running editor."""
+
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+
+import pytest
+
+
+_ROOT = Path(__file__).resolve().parents[3]
+_TERMIN = _ROOT / "sdk" / "bin" / ("termin.exe" if os.name == "nt" else "termin")
+_GENERATOR = _ROOT / "plugins/termin/skills/termin-scene-authoring/scripts/generate_lighting.py"
+
+
+def _run(cwd, *args, code=0):
+    env = os.environ.copy()
+    env.pop("DISPLAY", None)
+    env.pop("WAYLAND_DISPLAY", None)
+    result = subprocess.run([_TERMIN, *args], cwd=cwd, env=env, text=True, capture_output=True, timeout=60)
+    assert result.returncode == code, result.stdout + result.stderr
+    return result.stdout
+
+
+@pytest.fixture
+def scene(tmp_path):
+    project = tmp_path / "Canopy demo"
+    project.mkdir()
+    project_file = project / "Probe.terminproj"
+    project_file.write_text('{"name":"Probe","version":1}', encoding="utf-8")
+    _run(project, "python", _GENERATOR, project_file)
+    return project / "Scenes/Probe.scene"
+
+
+def _bake(scene, *args, code=0):
+    return json.loads(_run(scene.parents[1], "bake-lighting", "Scenes/Probe.scene", *args, code=code))
+
+
+def test_bake_is_reproducible_and_tracks_only_static_inputs(scene):
+    artifact = scene.with_suffix(".scene.lighting")
+    before = scene.read_bytes()
+    assert _bake(scene, "--check", code=1)["status"] == "missing"
+    assert not artifact.exists()
+    points = ("--probe", "-3", "0", "1", "--probe", "3", "0", "1", "--probe", "100", "0", "1")
+    report = _bake(scene, "--spacing", "0.5", *points)
+    assert report["status"] == "baked" and report["ok"]
+    assert report["static_meshes"] == 6 and report["triangles"] == 72
+    assert report["grid"]["size"] == [31, 19, 10]
+    assert report["file"] == str(scene) and report["artifact"] == str(artifact)
+    inside, outside, distant = report["probes"]
+    assert inside["sky_visibility"] < 0.3 and outside["sky_visibility"] > 0.8
+    assert not distant["inside"] and distant["sky_visibility"] == 1
+    assert scene.read_bytes() == before
+    baked = artifact.read_bytes()
+    stamp = artifact.stat().st_mtime_ns
+    assert _bake(scene)["status"] == "current"
+    assert artifact.stat().st_mtime_ns == stamp
+    assert _bake(scene, "--force")["status"] == "baked"
+    assert artifact.read_bytes() == baked
+    assert _bake(scene, "--quality", "final", "--check", code=1)["status"] == "stale"
+
+    data = json.loads(before)
+    roots = {item["name"]: item for item in data["scene"]["entities"]}
+    roots["Sun"]["components"][0]["data"]["intensity"] = 2.5
+    roots["outdoor"]["pose"]["position"][0] = 4
+    roof = roots["Canopy"]["children"][0]
+    roof["components"][1]["data"]["visible_in_camera"] = True
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    assert _bake(scene, "--check")["status"] == "current"
+    roots["Canopy"]["pose"]["position"][0] = 3
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert stale["status"] == "stale" and not stale["ok"]
+    assert len(stale["changed_entities"]) == 5
+    assert {"name": "Roof", "uuid": roof["uuid"], "change": "modified"} in stale["changed_entities"]
+    assert stale["affected_bounds"]["min"][0] == -6 and stale["affected_bounds"]["max"][0] == 6
+    assert artifact.read_bytes() == baked
+    new = _bake(scene, "--quality", "final", *points)
+    assert new["status"] == "baked" and new["settings"]["spacing"] == 0.5
+    assert new["probes"][0]["sky_visibility"] > 0.8
+    assert new["probes"][1]["sky_visibility"] < 0.3
+    assert _bake(scene, "--check")["settings"] == new["settings"]
+
+
+def test_bad_bake_inputs_and_corrupt_data_never_replace_the_last_good_result(scene):
+    artifact = scene.with_suffix(".scene.lighting")
+    _bake(scene)
+    original = artifact.read_bytes()
+    for spacing in ("nan", "0", "0.00001"):
+        error = _bake(scene, "--spacing", spacing, code=2)
+        assert not error["ok"] and "spacing" in error["diagnostics"][0]["message"]
+    assert artifact.read_bytes() == original
+    artifact.write_bytes(original[:-1])
+    error = _bake(scene, "--check", code=2)
+    assert error["diagnostics"][0]["code"] == "invalid_artifact"
+    assert artifact.read_bytes() == original[:-1]
+    assert _bake(scene, "--force")["status"] == "baked"
+    assert artifact.read_bytes() == original
+
+    data = json.loads(scene.read_bytes())
+    data["scene"]["entities"] = [e for e in data["scene"]["entities"] if e["name"] not in ("Floor", "Canopy")]
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert all(item["change"] == "removed" for item in stale["changed_entities"])
+    assert _bake(scene, code=2)["diagnostics"][0]["code"] == "no_static_meshes"
+    assert artifact.read_bytes() == original
+
+
+def test_scene_reopen_apply_and_detach_on_live_edits(scene):
+    _bake(scene)
+    _run(scene.parents[1], "python", "-c", """
+from termin.engine import SceneKey, SceneRole
+from termin.geombase import Vec3
+from termin.player import open_authoring_project
+from termin.player.bake_lighting import apply_baked_lighting, static_layout
+from termin.render import scene_render_state
+
+with open_authoring_project("Probe.terminproj") as project:
+    path = "Scenes/Probe.scene"
+    scene = project.scene_manager.load_scene(SceneKey(path, SceneRole.AUTHORING), path)
+    state = scene_render_state(scene)
+    assert not state.has_sky_visibility
+    assert apply_baked_lighting(scene, path) and state.has_sky_visibility
+    layout = static_layout(scene)
+    scene.find_entity_by_name("outdoor").transform.set_local_position(Vec3(1, 0, 0))
+    assert static_layout(scene) == layout
+    canopy = scene.find_entity_by_name("Canopy")
+    canopy.transform.set_local_position(Vec3(2, 0, 0))
+    assert static_layout(scene) != layout
+    assert not apply_baked_lighting(scene, path) and not state.has_sky_visibility
+    canopy.transform.set_local_position(Vec3(-3, 0, 0))
+    assert apply_baked_lighting(scene, path) and state.has_sky_visibility
+    assert not apply_baked_lighting(scene, "Other.scene") and not state.has_sky_visibility
+    scene.uuid = "another-scene"
+    assert not apply_baked_lighting(scene, path) and not state.has_sky_visibility
+""")
+
+
+def _require_surface_bake():
+    from termin.render_passes import SurfaceBakePass
+    from termin.shader_runtime import resolve_slangc, resolve_termin_shaderc
+
+    if resolve_slangc() is None or resolve_termin_shaderc() is None:
+        pytest.skip("surface bake requires slangc and termin_shaderc")
+    try:
+        SurfaceBakePass()
+    except RuntimeError as error:
+        if str(error).startswith((
+            "Vulkan backend not compiled", "Failed to create Vulkan instance", "No Vulkan-capable GPU found",
+        )):
+            pytest.skip(str(error))
+        raise
+
+
+def test_rgb_bake_reuses_surfaces_and_tracks_actual_lighting_inputs(scene):
+    _require_surface_bake()
+    project = scene.parents[1]
+    cache = project / ".termin" / "lighting-cache"
+    artifact = scene.with_suffix(".scene.lighting")
+    data = json.loads(scene.read_bytes())
+    roots = {item["name"]: item for item in data["scene"]["entities"]}
+    floor = roots["Floor"]["components"][1]["data"]["_overridden_material_data"]
+    for phase in floor["phases_uniforms"]:
+        phase["u_emission_color"]["value"] = [1, 0, 0, 1]
+        phase["u_emission_intensity"] = 4.0
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    probes = ("--probe", "0", "0", "1", "--probe", "100", "0", "0")
+    assert _bake(scene, "--bounces", "2", "--check", code=1)["status"] == "missing"
+    assert not cache.exists()
+    red = _bake(scene, "--bounces", "2", *probes)
+    assert red["surface_batches"] == 6 and red["surface_cache_hits"] == 0
+    assert red["probes"][0]["indirect_rgb"][0] > 0.8
+    assert red["probes"][1]["indirect_rgb"] == [0, 0, 0]
+    original = artifact.read_bytes()
+    assert _bake(scene, "--check", *probes)["probes"] == red["probes"]
+    assert _bake(scene, "--force")["surface_cache_hits"] == 0
+    assert artifact.read_bytes() == original
+    assert "bounces" in _bake(scene, "--bounces", "5", code=2)["diagnostics"][0]["message"]
+    assert artifact.read_bytes() == original
+
+    _run(project, "python", "-c", """
+from termin.engine import SceneKey, SceneRole
+from termin.player import open_authoring_project
+from termin.player.bake_lighting import apply_baked_lighting, static_layout
+from termin.render import scene_render_state
+
+with open_authoring_project("Probe.terminproj") as project:
+    path = "Scenes/Probe.scene"
+    scene = project.scene_manager.load_scene(SceneKey(path, SceneRole.AUTHORING), path)
+    state = scene_render_state(scene)
+    assert apply_baked_lighting(scene, path) and state.has_indirect_lighting
+    previous = static_layout(scene, include_materials=True)
+    state.ambient_intensity = 0.2
+    assert previous != static_layout(scene, include_materials=True)
+    reason = {}
+    assert not apply_baked_lighting(scene, path, diagnostics=reason)
+    assert reason["sky_changed"] and not reason["changed_entities"]
+    assert not state.has_indirect_lighting and not state.has_sky_visibility
+""")
+    roots["Sun"]["components"][0]["data"]["intensity"] = 3.0
+    roots["indoor"]["pose"]["position"][0] = 4.0
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    assert _bake(scene, "--check")["status"] == "current"
+    for phase in floor["phases_uniforms"]:
+        phase["u_emission_color"]["value"] = [0, 0, 1, 1]
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert [(obj["name"], obj["reason"]) for obj in stale["changed_entities"]] == [("Floor", "surface")]
+    blue = _bake(scene, *probes)
+    assert blue["surface_cache_hits"] == 5 and blue["settings"]["bounces"] == 2
+    r, g, b = blue["probes"][0]["indirect_rgb"]
+    assert b > 0.8 and b > 3 * max(r, g)
+    data["scene"]["extensions"]["render_state"]["lighting"]["ambient_intensity"] = 0.0
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    assert _bake(scene, "--check", code=1)["sky_changed"]
+    assert _bake(scene)["surface_cache_hits"] == 6
+    for file in cache.glob("*.bin"):
+        file.write_bytes(b"truncated")
+    assert _bake(scene, "--spacing", "0.75")["surface_cache_hits"] == 0
+    assert _bake(scene, "--bounces", "0")["status"] == "baked"
+    assert "indirect_rgb" not in _bake(scene, *probes)["probes"][0]
+
+
+def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
+    artifact = scene.with_suffix(".scene.lighting")
+    _bake(scene)
+    raw = artifact.read_bytes()
+    header, payload = raw[len(b"TERMIN-LIGHTING 2\n") + 32:].split(b"\n", 1)
+    info = json.loads(header)
+    info.pop("sky")
+    info["settings"].pop("bounces")
+    content = json.dumps(info).encode() + b"\n" + payload
+    legacy = b"TERMIN-LIGHTING 1\n" + hashlib.sha256(content).digest() + content
+    artifact.write_bytes(legacy)
+    data = json.loads(scene.read_bytes())
+    roof = next(e for e in data["scene"]["entities"] if e["name"] == "Canopy")["children"][0]
+    roof["components"][1]["data"]["material"].update(
+        name="NormalizedPBR", uuid="00000000-0001-0000-0001-000000000003",
+    )
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    assert _bake(scene, "--check")["settings"]["bounces"] == 0
+    error = _bake(scene, "--bounces", "1", code=2)["diagnostics"][0]["message"]
+    assert "Roof" in error and "standard-pbr" in error
+    assert artifact.read_bytes() == legacy
+
+
+def test_surface_inputs_track_pixels_and_sampler_changes_without_a_device(scene):
+    _run(scene.parents[1], "python", "-c", """
+import numpy as np
+from termin.engine import SceneKey, SceneRole
+from termin.graphics import TcTexture, TextureEncoding, TextureFilter
+from termin.player import open_authoring_project
+from termin.player._lighting_scene import Geometry, static_layout
+from termin.render_components import MeshRenderer
+
+with open_authoring_project("Probe.terminproj") as project:
+    path = "Scenes/Probe.scene"
+    scene = project.scene_manager.load_scene(SceneKey(path, SceneRole.AUTHORING), path)
+    floor = scene.find_entity_by_name("Floor")
+    material = floor.get_component(MeshRenderer).get_overridden_material()
+
+    def set_pixels(value):
+        tex = TcTexture.from_data(
+            np.full((2, 2, 4), value, np.uint8), 2, 2, 4, uuid="bake-floor-texture",
+            name="BakeFloor", encoding=TextureEncoding.SRGB,
+        )
+        tex.set_filters(TextureFilter.LINEAR, TextureFilter.LINEAR, TextureFilter.LINEAR)
+        assert material.set_texture("u_albedo_texture", tex) > 0
+        return tex
+
+    def signature():
+        return Geometry.collect(scene, keep_triangles=False, include_materials=True).objects[floor.uuid]
+
+    texture = set_pixels(128)
+    first = signature()
+    before = static_layout(scene, include_materials=True)
+    version = texture.version
+    texture.set_filters(TextureFilter.NEAREST, TextureFilter.LINEAR, TextureFilter.LINEAR)
+    assert texture.version == version
+    assert static_layout(scene, include_materials=True) != before
+    assert signature()["surface_digest"] != first["surface_digest"]
+    set_pixels(128)
+    assert signature() == first
+    set_pixels(200)
+    changed = signature()
+    assert changed["digest"] == first["digest"]
+    assert changed["surface_digest"] != first["surface_digest"]
+""")

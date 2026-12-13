@@ -395,7 +395,7 @@ namespace termin {
         return true;
     }
 
-    static bool shader_dependency_fingerprint(tc_shader_language language, std::string_view source, std::string& out) {
+    bool shader_dependency_fingerprint(tc_shader_language language, std::string_view source, std::string& out) {
         if (language != TC_SHADER_LANGUAGE_SLANG) {
             out = "none";
             return true;

@@ -36,6 +36,7 @@ extern "C" {
 namespace nb = nanobind;
 
 namespace termin {
+    void bind_surface_bake_pass(nb::module_& m);
     namespace {
 
         template <typename T> void init_pass_from_python(T* self, const char* type_name) {
@@ -898,4 +899,5 @@ namespace termin {
 NB_MODULE(_render_passes_native, m) {
     nb::module_::import_("termin.render_framework._render_framework_native");
     termin::bind_render_passes(m);
+    termin::bind_surface_bake_pass(m);
 }

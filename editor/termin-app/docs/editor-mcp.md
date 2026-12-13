@@ -29,6 +29,28 @@
 действует в его списке. Идентификатор игровой области из
 `list_viewports` ему не подходит.
 
+## Запекание света
+
+В режиме редактирования сначала проверь проект и активную сцену.
+Для сохранённой сцены через `execute_python_script` можно запустить
+ту же операцию, что в меню **Scene → Bake Lighting…**.
+
+```python
+print(lighting_bake.start(quality="preview", spacing=0.5, bounces=2))
+```
+
+Для одной видимости неба укажи `bounces=0`. Для рассеянного света
+от неба и эмиссии укажи от 1 до 4, статические меши должны иметь
+материалы стандартного PBR. `True` означает, что расчёт начался.
+Следующим вызовом прочитай
+`print(lighting_bake.running, lighting_bake.message, lighting_bake.result)`.
+Ожидание в цикле внутри скрипта заблокирует обработку завершения.
+Для проверки файла вызови `lighting_bake.start(check=True)`.
+`lighting_bake.live_changes` показывает расхождения с открытой сценой,
+в том числе после несохранённых правок. Запуск из
+[CLI](https://mirmik.github.io/termin/render/bake-lighting/) тоже
+обновляет свет в открытом проекте.
+
 ## Что даёт доступ
 
 Настройка **Enable local editor MCP server on startup** в окне

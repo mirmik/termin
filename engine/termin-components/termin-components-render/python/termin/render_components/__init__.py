@@ -52,6 +52,8 @@ from termin.render_components.material_pass import get_texture_inputs_for_materi
 
 
 def _mesh_renderer_get_phases_for_mark(self, phase_mark):
+    if not (self.cast_shadow if phase_mark == "shadow" else self.visible_in_camera):
+        return []
     return sorted(
         [phase for phase in self.get_material().phases if phase.phase_mark == phase_mark],
         key=lambda phase: phase.priority,

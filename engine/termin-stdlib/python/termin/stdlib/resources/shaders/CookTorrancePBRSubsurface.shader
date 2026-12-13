@@ -83,6 +83,7 @@ VertexOutput main(VertexInput input) {
 @stage fragment
 import termin_lighting;
 import termin_shadows;
+import termin_sky_visibility;
 
 static const float PI = 3.14159265359;
 
@@ -168,9 +169,11 @@ FragmentOutput main(FragmentInput input) {
     float occlusion = u_occlusion_texture.Sample(input.uv).r;
 
     float3 F0 = lerp(float3(0.04, 0.04, 0.04), albedo, metallic);
+    float4 baked = sample_baked_lighting(input.world_pos);
     float3 ambient =
         get_ambient_color() * get_ambient_intensity() * albedo *
-        (1.0 - metallic * 0.5) * occlusion;
+        (1.0 - metallic * 0.5) * occlusion * baked.r;
+    ambient += baked.gba * albedo * (1.0 - metallic) * occlusion;
 
     float3 Lo = float3(0.0, 0.0, 0.0);
 

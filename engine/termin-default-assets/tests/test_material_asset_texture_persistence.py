@@ -398,21 +398,35 @@ def test_builtin_registration_does_not_shadow_stdlib_shaders() -> None:
     assert "SkinnedShader" not in rm.list_shader_names()
 
 
+def test_stdlib_cook_torrance_pbr_exposes_the_standard_surface_to_bake_and_render_passes() -> None:
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    _register_stdlib_shader(rm, "CookTorrancePBR")
+    path = stdlib_root() / "materials" / "CookTorrancePBR.material"
+    material, uuid = _parse_material_content(path.read_text(encoding="utf-8"), name=path.stem, source_path=str(path))
+
+    assert uuid == "00000000-0001-0000-0001-000000000001"
+    assert material.shader_name == "CookTorrancePBR"
+    opaque = next(phase for phase in material.phases if phase.phase_mark == "opaque")
+    producer = opaque.shader.surface_producer
+    assert producer["contract_id"] == "termin.surface.standard-pbr"
+    assert producer["contract_version"] == 1
+    assert producer["evaluator_entry"] == "evaluate_standard_surface"
+    assert "u_diffuse_mul" not in opaque.uniforms
+
+
 def test_stdlib_normalized_pbr_applies_material_uniform_override() -> None:
     DefaultResourceManager._reset_for_testing()
     rm = DefaultResourceManager.instance()
     _register_stdlib_shader(rm, "CookTorrancePBRSubsurface")
+    path = stdlib_root() / "materials" / "NormalizedPBR.material"
+    material, uuid = _parse_material_content(path.read_text(encoding="utf-8"), name=path.stem, source_path=str(path))
 
-    material, _uuid = _parse_material_content(
-        (stdlib_root() / "materials" / "NormalizedPBR.material").read_text(encoding="utf-8"),
-        name="NormalizedPBR",
-        source_path=str(stdlib_root() / "materials" / "NormalizedPBR.material"),
-    )
-
-    assert material.default_phase().uniforms["u_diffuse_mul"] == pytest.approx(3.14)
-    assert material.default_phase().shader.name.startswith(
-        "CookTorrancePBRSubsurface/"
-    )
+    assert uuid == "00000000-0001-0000-0001-000000000003"
+    assert material.shader_name == "CookTorrancePBRSubsurface"
+    opaque = next(phase for phase in material.phases if phase.phase_mark == "opaque")
+    assert opaque.shader.surface_producer is None
+    assert opaque.uniforms["u_diffuse_mul"] == pytest.approx(3.14)
 
 
 def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None:

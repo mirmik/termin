@@ -607,6 +607,9 @@ class PlayerRuntime:
                 upgraded = upgrade_scene_unknown_components(scene)
                 if upgraded > 0:
                     log.info(f"[PlayerRuntime] Upgraded {upgraded} unknown component(s)")
+                from termin.player.bake_lighting import apply_baked_lighting
+
+                apply_baked_lighting(scene, scene_path)
         except Exception as error:
             log.error(f"[PlayerRuntime] Failed to deserialize scene {identity}: {error}")
             if bound:

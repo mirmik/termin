@@ -13,6 +13,7 @@
 #include "tgfx/tgfx_shader_handle.hpp"
 #include "tgfx/tgfx_shader_program_handle.hpp"
 #include "tgfx2/builtin_shader_sources.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
 #include <termin/geom/color.hpp>
 
 namespace nb = nanobind;
@@ -366,6 +367,15 @@ namespace tgfx_bindings {
             .def_prop_ro("program_role", &TcShader::program_role)
             .def_prop_ro("is_executable", &TcShader::is_executable)
             .def_prop_ro("has_surface_producer", &TcShader::has_surface_producer)
+            .def("surface_dependency_fingerprint", [](const TcShader& s) -> nb::object {
+                tc_shader_surface_producer_view view{};
+                if (!tc_shader_get_surface_producer_view(s.get(), &view))
+                    return nb::none();
+                std::string hash;
+                if (!shader_dependency_fingerprint(s.language(), view.evaluator_source, hash))
+                    throw nb::value_error("could not resolve imports for surface evaluation");
+                return nb::str(hash.c_str());
+            }, "Fingerprint the evaluator's transitive Slang imports without compiling it.")
             .def_prop_ro("surface_producer",
                          [](const TcShader& s) -> nb::object {
                              tc_shader_surface_producer_view view{};

@@ -18,7 +18,7 @@ class _CaptureProfiler:
         return nullcontext()
 
 
-def _build_event_loop(*, frame_limit: int = 0, game_mode: bool = False):
+def _build_event_loop(*, frame_limit: int = 0, game_mode: bool = False, lighting_bake=None):
     terminal_interrupt = Mock()
     terminal_interrupt.consume.return_value = False
     window_manager = Mock()
@@ -72,6 +72,7 @@ def _build_event_loop(*, frame_limit: int = 0, game_mode: bool = False):
         window=window,
         frame_limit=frame_limit,
         engine=engine,
+        lighting_bake=lighting_bake,
     )
     return event_loop, SimpleNamespace(
         terminal_interrupt=terminal_interrupt,
@@ -249,6 +250,22 @@ def test_watcher_debounce_is_deadline_not_immediate_work() -> None:
     assert not plan.frame_requested
     services.project_file_watcher.next_deadline = 11.0
     assert loop.plan_work(10.2).next_deadline == 11.0
+
+
+def test_lighting_job_wakes_only_until_completion() -> None:
+    job = Mock(next_deadline=10.1)
+    loop, services = _build_event_loop(lighting_bake=job)
+    services.project_file_watcher.next_deadline = 12.0
+    plan = loop.plan_work(10.0)
+    assert plan.next_deadline == 10.1
+    assert not plan.immediate_work
+    assert not plan.continuous_update
+    loop.poll_events()
+    job.poll.assert_called_once_with()
+    job.next_deadline = None
+    assert loop.plan_work(10.2).next_deadline == 12.0
+    loop.poll_events()
+    job.poll.assert_called_once_with()
 
 
 @pytest.mark.parametrize("source", ["executor", "editor_log_capture", "window_manager",

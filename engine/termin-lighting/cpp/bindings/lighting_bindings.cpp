@@ -10,11 +10,14 @@
 namespace nb = nanobind;
 using namespace termin;
 
+void bind_static_visibility(nb::module_& module);
+
 NB_MODULE(_lighting_native, m) {
     m.doc() = "Native C++ lighting module for termin";
 
     // Import geom module to register Vec3 type
     nb::module_::import_("termin.base._geom_native");
+    bind_static_visibility(m);
 
     // ShadowSettings - scene-wide shadow rendering settings
     nb::class_<ShadowSettings>(m, "ShadowSettings")

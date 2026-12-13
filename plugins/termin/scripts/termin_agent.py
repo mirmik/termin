@@ -312,6 +312,9 @@ def main() -> int:
             "termin_editor": str(bin_dir / ("termin_editor" + EXE_SUFFIX)),
             "scene_guide": str(engine / "docs" / "scene-generation.md"),
             "scene_example": str(BRIDGE),
+            "lighting_guide": str(engine / "docs" / "render" / "bake-lighting.md"),
+            "lighting_example": str(BRIDGE.with_name("generate_lighting.py")),
+            "indirect_example": str(BRIDGE.with_name("generate_indirect.py")),
             "editor_guide": str(engine / "editor" / "termin-app" / "docs" / "editor-mcp.md"),
             "mcp_command": [*command, "serve"],
         }, ensure_ascii=False, indent=2))

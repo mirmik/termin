@@ -91,10 +91,12 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/shadow_camera.cpp
     src/shadow_pass.cpp
     src/shadow_resource.cpp
+    src/sky_visibility.cpp
     src/skybox_pass.cpp
     src/solid_primitive_renderer.cpp
     src/standard_deferred_lighting_pass.cpp
     src/standard_gbuffer_pass.cpp
+    src/surface_bake_pass.cpp
     src/tc_picking.c
     src/tonemap_pass.cpp
     src/transform_gizmo.cpp
@@ -118,6 +120,7 @@ if(TERMIN_RENDER_PASSES_CORE_ONLY)
         src/shadow_camera.cpp
         src/shadow_pass.cpp
         src/shadow_resource.cpp
+        src/sky_visibility.cpp
         src/standard_deferred_lighting_pass.cpp
         src/standard_gbuffer_pass.cpp
         src/ui_widget_pass.cpp
@@ -135,6 +138,7 @@ set(TERMIN_RENDER_PASSES_HEADERS
     include/termin/lighting/lighting_upload.hpp
     include/termin/lighting/environment_lighting.hpp
     include/termin/lighting/shadow.hpp
+    include/termin/lighting/sky_visibility.hpp
     include/termin/render/bloom_pass.hpp
     include/termin/render/color_pass.hpp
     include/termin/render/debug_triangle_pass.hpp
@@ -149,6 +153,7 @@ set(TERMIN_RENDER_PASSES_HEADERS
     include/termin/render/skybox_pass.hpp
     include/termin/render/standard_deferred_lighting_pass.hpp
     include/termin/render/standard_gbuffer_pass.hpp
+    include/termin/render/surface_bake_pass.hpp
     include/termin/render/tonemap_pass.hpp
     include/termin/render/ui_widget_pass.hpp
     include/termin/render/world2d_pass.hpp
@@ -233,6 +238,7 @@ if(TERMIN_BUILD_PYTHON)
 
     nanobind_add_module(_render_passes_native NB_SHARED
         python/render_passes_bindings.cpp
+        python/surface_bake_bindings.cpp
     )
     target_link_libraries(_render_passes_native PRIVATE
         termin_render_passes
@@ -567,6 +573,22 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
     termin_add_test_labels(
         termin_render_passes_standard_gbuffer_pass_pixel_smoke
         "termin:capability:vulkan")
+
+    if(NOT TERMIN_RENDER_PASSES_CORE_ONLY AND TARGET termin_shaderc)
+        add_executable(termin_render_passes_surface_bake_pixel_smoke tests/test_surface_bake_pass_pixel_smoke.cpp)
+        target_link_libraries(termin_render_passes_surface_bake_pixel_smoke PRIVATE termin_render_passes)
+        add_dependencies(termin_render_passes_surface_bake_pixel_smoke termin_shaderc)
+        target_compile_definitions(termin_render_passes_surface_bake_pixel_smoke PRIVATE
+            TERMIN_SURFACE_BAKE_SMOKE_SHADERC="$<TARGET_FILE:termin_shaderc>")
+        set_target_properties(termin_render_passes_surface_bake_pixel_smoke PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+        add_test(NAME termin_render_passes_surface_bake_pixel_smoke COMMAND termin_render_passes_surface_bake_pixel_smoke)
+        set_tests_properties(termin_render_passes_surface_bake_pixel_smoke PROPERTIES
+            TIMEOUT 30
+            SKIP_REGULAR_EXPRESSION
+                "Vulkan backend not compiled|Failed to create Vulkan instance|No Vulkan-capable GPU found|slangc not found|points to missing slangc")
+        termin_add_test_labels(termin_render_passes_surface_bake_pixel_smoke "termin:capability:vulkan")
+    endif()
 
     add_executable(termin_render_passes_standard_deferred_lighting_pass_pixel_smoke
         tests/test_standard_deferred_lighting_pass_pixel_smoke.cpp

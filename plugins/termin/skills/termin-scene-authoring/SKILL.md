@@ -1,6 +1,6 @@
 ---
 name: termin-scene-authoring
-description: Build or edit Termin levels and prefabs, discover project assets and component fields, place objects, validate scenes and render headless previews. Use for .terminproj, .scene, .prefab and Termin scene generation tasks.
+description: Build or edit Termin levels and prefabs, discover project assets and component fields, place objects, bake sky visibility and diffuse indirect light, validate scenes and render headless previews. Use for .terminproj, .scene, .prefab and Termin scene generation tasks.
 ---
 
 # Build a Termin scene
@@ -54,6 +54,17 @@ with open_authoring_project(sys.argv[1]) as project:
 - `b.mesh` accepts a mesh and `material=` by name or UUID. Use `b.asset("material", selector)` for the runtime asset. `b.component` returns a checked component reference. Add required components first. For specialized APIs use the native entity and `b.scene` directly.
 - The unit Cube and its unit Box collider both inherit scale. Sphere has diameter 1. Plane is 1×1 in XY. **Cylinder runs along local Y**, with diameter and height 1. For a vertical cylinder import `pi` from `math` and `Quat, Vec3` from `termin.geombase`. Pass `rotation=Quat.from_axis_angle(Vec3(1, 0, 0), pi / 2), scale=(diameter, height, diameter)` to `b.mesh`.
 - `save()` protects existing files. Use `overwrite=True` only for intentional replacements. Use an absolute external path to keep trials outside the project. See the `scene_guide` from doctor for custom assets, prefab editing, raycasts, procedural geometry, NavMesh and editor captures.
+
+## Bake lighting
+
+1. Mark opaque fixed geometry with `b.mesh(..., bake_static=True)` or set `MeshRenderer.bake_static` on existing meshes. Leave characters and movable props at the default. For cutaway roofs use `visible_in_camera=False`, keep the entity visible and enable `cast_shadow` on a shadow-casting material. See [generate_lighting.py](scripts/generate_lighting.py) for a complete scratch scene.
+2. Save, then run `termin bake-lighting Scenes/Probe.scene --quality preview --spacing 0.5 --probe -3 0 1 --probe 3 0 1`. The two example points are under the canopy and outside. Check `probes[].inside` and compare `sky_visibility` from 0 to 1. This scales diffuse ambient or sky IBL. Keep the sun dynamic and the base colors free of baked shadows.
+3. Use `termin bake-lighting <scene> --check` for a read-only check. Exit 0 means current, 1 means missing or stale, 2 means an error. Read `changed_entities`, `affected_bounds` and `diagnostics` from JSON. Re-run without `--check` to update the adjacent `.scene.lighting` file. Omitted settings persist. Use `--quality final` to increase rays, a smaller spacing to resolve thin features and `--force` to replace corrupt data intentionally.
+4. Preview, the editor and source Player load matching data on open. The editor also watches the file. Standard Forward on GL 3.3 and WebGL2 and packaged applications currently lack support.
+
+For diffuse reflections and glowing surfaces, use `CookTorrancePBR` (the builder default) or another camera-independent opaque `@surface` with `termin.surface.standard-pbr:1` on all static participants. Keep old `NormalizedPBR` for receivers only. Set both `u_emission_color` and `u_emission_intensity` on emitters. See [generate_indirect.py](scripts/generate_indirect.py) for a runnable example.
+
+Run `termin bake-lighting Scenes/Gallery.scene --bounces 2 --spacing 0.25 --probe -3.9 0.2 1.48 --probe 3.9 0.2 1.48`. Compare linear `indirect_rgb` in the same scene under the warm and cool panels. Use 1–4 bounces. Pass 0 for CPU-only sky visibility. New surfaces need headless Vulkan, `slangc` and `termin_shaderc`. Cache hits and checks need no GPU. Recheck after changes to static materials, imported Slang modules, sky or ambient intensity. Look for `reason` equal to `surface` and `sky_changed`. Direct lights remain dynamic.
 
 ## Verify the result
 

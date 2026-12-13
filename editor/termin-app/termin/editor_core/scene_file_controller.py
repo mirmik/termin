@@ -344,6 +344,12 @@ class SceneFileController:
             with trace.stage(stage):
                 upgrade_scene_unknown_components(staged_scene)
 
+            stage = "baked-lighting"
+            with trace.stage(stage):
+                from termin.player.bake_lighting import apply_baked_lighting
+
+                apply_baked_lighting(staged_scene, path)
+
             stage = "editor-state"
             with trace.stage(stage):
                 state_path = scene_editor_state_path(project_root, scene_identity)

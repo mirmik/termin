@@ -434,7 +434,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         context.capabilities = &capabilities;
 
         const termin::LinearColor clear_color{0, 0, 0, 1};
-        const auto render_scene = [&](const char* label, bool shadowed, float map_clear_depth) {
+        const auto render_scene = [&](const char* label, bool shadowed, float map_clear_depth,
+                                      float indirect_red = 0.0f, float indirect_green = 0.0f) {
             render.begin_frame();
             render.begin_pass(target, depth, &clear_color, map_clear_depth, true);
             render.end_pass();
@@ -450,6 +451,13 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
             if (!read || pass.entity_names.size() != 2) {
                 return false;
             }
+            if (services.lights.empty()) {
+                // The sky is closed at x <= 0 and opens linearly towards x = 1.
+                // Both receivers still emit exactly the same blue light.
+                return std::abs(left[0] - indirect_red) < 0.01f &&
+                       std::abs(right[1] - 0.258f - indirect_green) < 0.01f &&
+                       std::abs(left[2] - 0.08f) < 0.01f && std::abs(right[2] - 0.08f) < 0.01f;
+            }
             if (shadowed) {
                 return left[0] < 0.01f && left[1] < 0.01f && std::abs(left[2] - 0.08f) < 0.01f &&
                        right[0] < 0.01f && right[1] < 0.01f && std::abs(right[2] - 0.08f) < 0.01f;
@@ -461,10 +469,26 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, 0, 0.0f, 1.0f});
         const bool one_map_lit = render_scene("forward one map lit", false, 0.75f);
         const bool one_map_shadowed = render_scene("forward one map shadowed", true, 0.25f);
+        maps.clear();
+        services.lights = {};
+        tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.5f);
+        const std::array<uint8_t, 12> visibility{0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255};
+        tc_sky_visibility field{visibility.data(), 3, 2, 2, {-1, -0.5f, 0}, 1.0f, 0, nullptr};
+        const bool sky_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
+                            render_scene("forward sky and emission", false, 1.0f);
+        std::array<float, 36> indirect{};
+        for (size_t i = 0; i < visibility.size(); ++i) {
+            indirect[i * 3] = 0.25f;
+            indirect[i * 3 + 1] = 0.375f;
+            indirect[i * 3 + 2] = 2.0f;
+        }
+        field.indirect = indirect.data();
+        const bool indirect_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
+                                 render_scene("forward sky, indirect and emission", false, 1.0f, 0.25f, 0.375f);
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed;
+        return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok;
     }
 
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {

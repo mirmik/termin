@@ -46,6 +46,7 @@ def _menu_config() -> EditorMenuSpecConfig:
             scene=SceneMenuActions(
                 scene_properties=_noop,
                 shadow_settings=_noop,
+                bake_lighting=_noop,
                 pipeline_editor=_noop,
             ),
             navigation=NavigationMenuActions(

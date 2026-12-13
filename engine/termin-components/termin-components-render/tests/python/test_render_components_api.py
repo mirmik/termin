@@ -601,6 +601,28 @@ def test_mesh_renderer_returned_phases_keep_their_owning_material():
     assert shadow[0].phase_mark == "shadow"
 
 
+@pytest.mark.parametrize("renderer_type", [MeshRenderer, SkinnedMeshRenderer])
+def test_mesh_renderer_cutaway_keeps_only_enabled_shadows(renderer_type):
+    renderer = renderer_type(material=create_line_test_material(), visible_in_camera=False)
+    assert renderer.bake_static is False
+    assert renderer.phase_mask == RENDER_PHASE_SHADOW
+    assert not renderer.get_phases_for_mark("opaque")
+    assert len(renderer.get_phases_for_mark("shadow")) == 1
+    renderer.cast_shadow = False
+    assert renderer.phase_mask == 0
+    assert not renderer.get_phases_for_mark("shadow")
+    renderer.visible_in_camera = True
+    assert renderer.phase_mask == RENDER_PHASE_OPAQUE
+
+
+def test_mesh_renderer_lighting_fields_are_inspectable():
+    from termin.inspect import InspectRegistry
+
+    fields = {field.path: field for field in InspectRegistry.instance().all_fields("MeshRenderer")}
+    assert fields["visible_in_camera"].kind == "bool"
+    assert fields["bake_static"].kind == "bool"
+
+
 def test_python_draw_call_and_render_item_own_their_phase():
     from termin.mesh import TcMesh
     from termin.render import PhaseDrawCall, RenderItem
@@ -707,7 +729,7 @@ def test_mesh_renderer_preconfigured_component_survives_entity_add_component():
     restored_scene = TcScene.create("mesh-renderer-preconfigured-restored")
     try:
         entity = source_scene.create_entity("mesh")
-        renderer = MeshRenderer(material=legacy_material, cast_shadow=False)
+        renderer = MeshRenderer(material=legacy_material, cast_shadow=False, visible_in_camera=False, bake_static=True)
         assert renderer.static_batching is False
         renderer.static_batching = True
         renderer.set_material_slot(0, slot0_material)
@@ -719,6 +741,8 @@ def test_mesh_renderer_preconfigured_component_survives_entity_add_component():
 
         assert component_data["material"]["uuid"] == legacy_material.uuid
         assert component_data["cast_shadow"] is False
+        assert component_data["visible_in_camera"] is False
+        assert component_data["bake_static"] is True
         assert component_data["static_batching"] is True
         assert [slot["type"] for slot in component_data["materials"]] == ["uuid", "none", "uuid"]
         assert component_data["materials"][0]["uuid"] == slot0_material.uuid
@@ -733,6 +757,8 @@ def test_mesh_renderer_preconfigured_component_survives_entity_add_component():
 
         assert restored.material.uuid == legacy_material.uuid
         assert restored.cast_shadow is False
+        assert restored.visible_in_camera is False
+        assert restored.bake_static is True
         assert restored.static_batching is True
         assert restored.material_slot_count == 3
         assert restored.materials[0].uuid == slot0_material.uuid
@@ -762,6 +788,8 @@ def test_mesh_renderer_legacy_single_material_data_clears_material_slots():
 
     assert renderer.material.uuid == legacy_material.uuid
     assert renderer.material_slot_count == 0
+    assert renderer.visible_in_camera is True
+    assert renderer.bake_static is False
     assert renderer.get_material_for_slot(0).uuid == legacy_material.uuid
 
 

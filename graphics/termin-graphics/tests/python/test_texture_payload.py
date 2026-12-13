@@ -10,6 +10,8 @@ def test_texture_payload_round_trip(channels):
     assert texture.is_valid
     assert texture.channels == channels
     assert texture.data_size == pixels.nbytes
+    storage, raw = texture.source_pixels()
+    assert isinstance(storage, int) and raw == pixels.tobytes()
     np.testing.assert_array_equal(texture.data, pixels)
     uploaded, extent = texture.get_upload_data()
     assert extent == (3, 2)

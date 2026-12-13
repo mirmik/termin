@@ -275,11 +275,13 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
     fragment.write_text(
         "import termin_shadows;\n"
         "import termin_ibl;\n"
+        "import termin_standard_pbr;\n"
         "struct FragmentInput { float3 world_pos : TEXCOORD0; };\n"
         "[shader(\"fragment\")]\n"
         "float4 fs_main(FragmentInput input) : SV_Target0 {\n"
         "    float visibility = compute_shadow_auto(0, input.world_pos);\n"
-        "    float3 diffuse = sample_ibl_diffuse_irradiance(input.world_pos);\n"
+        "    float4 baked = sample_forward_baked_lighting(input.world_pos);\n"
+        "    float3 diffuse = sample_ibl_diffuse_irradiance(input.world_pos) * baked.r + baked.gba;\n"
         "    float3 specular = sample_ibl_prefiltered_specular(input.world_pos, 1.0);\n"
         "    return float4((diffuse + specular) * visibility, 1.0);\n"
         "}\n",
@@ -334,7 +336,11 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
     assert scalar_slots.isdisjoint(shadow_slots)
     assert bindings["vertex"]["ibl_prefiltered_specular"] == textures["ibl_prefiltered_specular"]
     if target in {"opengl330", "webgl2"}:
+        assert "sky_visibility" not in textures
         assert max(*scalar_slots, shadow_slots[-1]) < 16
+    else:
+        assert textures["sky_visibility"] not in scalar_slots
+        assert textures["sky_visibility"] not in shadow_slots
 
 
 @pytest.mark.parametrize(

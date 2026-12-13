@@ -906,6 +906,7 @@ def test_editor_scene_attachment_leaves_lifecycle_notifications_to_scene_mode(
 
 def test_play_copy_retains_scene_file_provenance(tmp_path):
     engine, editor_scene, _connector, _render_session, model = _new_game_mode_fixture()
+    editor_scene.uuid = "saved-editor-scene"
     scene_path = str(tmp_path / "Scenes" / "Main.scene")
     engine.scene_manager.set_scene_path(_authoring_key("Editor"), scene_path)
     try:
@@ -914,6 +915,7 @@ def test_play_copy_retains_scene_file_provenance(tmp_path):
         runtime = engine.scene_manager.get_scene(_runtime_key("Editor"))
         assert runtime is not None
         assert runtime.source_path == scene_path
+        assert runtime.uuid == editor_scene.uuid
         assert engine.scene_manager.get_scene_path(_runtime_key("Editor")) == scene_path
         model.toggle_game_mode()
         assert editor_scene.is_alive()

@@ -147,11 +147,12 @@ namespace termin {
                     if (!tc_scene_handle_valid(dst_h)) {
                         return nb::none();
                     }
-                    // File provenance is transient scene metadata, not serialized content.
-                    // Play copies retain it; ordinary duplicates remain unsaved by default.
+                    // Play represents the same source document in another role.
+                    // Ordinary duplicates remain independent, unsaved scenes.
                     if (preserve_source_path) {
                         const char* source_path = tc_scene_get_source_path(src_h);
                         self.set_scene_path(destination, source_path ? source_path : "");
+                        tc_scene_set_uuid(dst_h, tc_scene_get_uuid(src_h));
                     }
                     nb::object dst_scene = scene_from_handle(dst_h);
                     dst_scene.attr("load_from_data")(data, nb::none(), true);
@@ -161,7 +162,7 @@ namespace termin {
                 nb::arg("source_key"),
                 nb::arg("destination_key"),
                 nb::arg("preserve_source_path") = false,
-                "Copy scene. Optionally retain file provenance for runtime copies. Returns new TcScene.")
+                "Copy scene. Optionally retain source path and document UUID for runtime copies. Returns new TcScene.")
             .def(
                 "load_scene",
                 [](SceneManager& self, const SceneKey& key, const std::string& path) -> nb::object {

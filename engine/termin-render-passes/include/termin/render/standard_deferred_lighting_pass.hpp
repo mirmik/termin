@@ -4,6 +4,7 @@
 #include <string>
 #include <vector>
 
+#include <termin/lighting/sky_visibility.hpp>
 #include <termin/render/frame_pass.hpp>
 #include <termin/render/resource_spec.hpp>
 #include <termin/render_passes/export.h>
@@ -57,6 +58,7 @@ namespace termin {
         tgfx::IRenderDevice* device_ = nullptr;
         tgfx::SamplerHandle nearest_sampler_;
         tgfx::SamplerHandle shadow_sampler_;
+        SkyVisibilityAtlas sky_visibility_;
     };
 
 } // namespace termin

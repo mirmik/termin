@@ -238,6 +238,8 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         CHECK(std::strstr(variant.fragment_source(), "evaluate_standard_surface") != nullptr);
         CHECK(std::strstr(variant.fragment_source(), "termin_standard_pbr_forward") != nullptr);
         CHECK(std::strstr(variant.fragment_source(), "has_environment_lighting()") != nullptr);
+        CHECK(std::strstr(variant.fragment_source(), "sample_forward_baked_lighting(input.world_pos)") != nullptr);
+        CHECK(std::strstr(variant.fragment_source(), "standard_pbr_baked_diffuse(surface, baked.gba)") != nullptr);
 
         tc_shader_contract_view contract{};
         REQUIRE(tc_shader_get_contract_view(variant.get(), &contract));
@@ -248,6 +250,10 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         REQUIRE(contract_resource(contract, "ibl_diffuse_irradiance") != nullptr);
         REQUIRE(contract_resource(contract, "ibl_prefiltered_specular") != nullptr);
         REQUIRE(contract_resource(contract, "ibl_brdf_lut") != nullptr);
+        const auto* sky = contract_resource(contract, "sky_visibility");
+        REQUIRE(sky != nullptr);
+        CHECK(sky->kind == TC_SHADER_RESOURCE_TEXTURE);
+        CHECK(sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
         require_vulkan_compilation(variant);
     }
 
@@ -267,9 +273,17 @@ TEST_CASE("lighting UBO explicitly distinguishes ambient fallback from environme
     CHECK(lighting.data.ambient_color.y == guard::Approx(0.3).epsilon(1e-6));
     CHECK(lighting.data.ambient_color.z == guard::Approx(0.4).epsilon(1e-6));
     CHECK(lighting.data.ambient_intensity == guard::Approx(0.75));
+    CHECK(lighting.data.sky_visibility.spacing == 0.0f);
 
-    lighting.update_from_lights({}, ambient, 0.75f, camera, shadows, true);
+    const termin::SkyVisibilityStd140 sky{{1, 2, 3}, 0.25f, {10, 10, 5}, 3, {2, 4, 1, 0}};
+    lighting.update_from_lights({}, ambient, 0.75f, camera, shadows, true, sky);
     CHECK(lighting.data.environment_lighting_enabled == 1.0f);
+    CHECK(lighting.data.sky_visibility.spacing == 0.25f);
+    CHECK(lighting.data.sky_visibility.columns == 3.0f);
+    CHECK(lighting.data.sky_visibility.indirect_scale[1] == 4.0f);
+    lighting.update_from_lights({}, ambient, 0.75f, camera, shadows, true);
+    CHECK(lighting.data.sky_visibility.spacing == 0.0f);
+    CHECK(lighting.data.sky_visibility.indirect_scale[1] == 0.0f);
 }
 
 TEST_CASE("final-color only ColorPass excludes every surface producer") {
@@ -363,6 +377,7 @@ TEST_CASE("standard G-buffer consumer composes static skinned and foliage varian
         CHECK(contract_resource(contract, "ibl_diffuse_irradiance") == nullptr);
         CHECK(contract_resource(contract, "ibl_prefiltered_specular") == nullptr);
         CHECK(contract_resource(contract, "ibl_brdf_lut") == nullptr);
+        CHECK(contract_resource(contract, "sky_visibility") == nullptr);
         require_vulkan_compilation(variant);
     }
 

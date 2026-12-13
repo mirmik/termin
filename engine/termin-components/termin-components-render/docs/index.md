@@ -22,6 +22,18 @@
 участие в построении теней. Поэтому в Python у `MeshRenderer` нет
 параметра конструктора `mesh` или метода `set_mesh`.
 
+Для разреза здания оставьте `entity.visible = True` и поменяйте
+`renderer.visible_in_camera` на `False`. Крыша исчезнет из изображения,
+глубины, нормалей и выбора по ID. При `cast_shadow = True` и наличии
+фазы `shadow` у материала крыша продолжит отбрасывать тень.
+Общее скрытие сущности через `entity.visible = False` исключает её
+также из прохода теней.
+
+Флаг `MeshRenderer.bake_static` включает геометрию в расчёт затенения
+неба. Он независим от `visible_in_camera`, `cast_shadow` и объединения
+геометрии через `static_batching`. В старых сценах действуют значения
+по умолчанию `visible_in_camera = True` и `bake_static = False`.
+
 При сборке команд `collect_render_items` лениво готовит матрицу модели.
 Перед первой выдачей вызывается `prepare_mesh_render_items`, затем для
 каждой пары части меша и фазы материала — `populate_mesh_render_item`.

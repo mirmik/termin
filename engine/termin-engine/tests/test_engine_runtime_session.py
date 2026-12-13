@@ -301,6 +301,7 @@ def test_scene_copy_file_provenance_is_explicit(source_path, preserve_source_pat
     try:
         source = manager.create_scene(source_key)
         assert source is not None
+        source.uuid = "source-document"
         manager.set_scene_path(source_key, source_path)
         copy = manager.copy_scene(
             source_key, destination_key, preserve_source_path=preserve_source_path
@@ -308,6 +309,7 @@ def test_scene_copy_file_provenance_is_explicit(source_path, preserve_source_pat
         assert copy is not None
         expected = source_path if preserve_source_path else ""
         assert copy.source_path == expected
+        assert (copy.uuid == source.uuid) is preserve_source_path
         assert manager.get_scene_path(destination_key) == expected
         assert manager.key_of(source) == source_key
         assert manager.key_of(copy) == destination_key

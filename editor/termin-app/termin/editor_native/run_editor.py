@@ -52,11 +52,7 @@ from termin.editor_core.scene_structure_observer import SceneStructureObserver
 from termin.editor_core.undo_stack import UndoStack
 from termin.editor_core.undo_history_model import UndoHistoryController
 from termin.editor_core.audio_debugger_model import create_audio_debugger_controller
-from termin.editor_core.scene_settings_model import (
-    EntityClassificationController,
-    ScenePropertiesController,
-    ShadowSettingsController,
-)
+from termin.editor_core.scene_settings_model import EntityClassificationController
 from termin.editor_core.project_settings_model import ProjectSettingsController
 from termin.editor_native.project_session_controller import NativeProjectSessionController
 from termin.editor_core.scene_file_controller import SceneFileController
@@ -92,6 +88,10 @@ from termin.editor_native.editor_session import EditorSession
 from termin.editor_native import native_bootstrap
 from termin.editor_native.event_loop import attach_native_editor_event_loop
 from termin.editor_native.build_profile_composition import configure_native_build_profiles
+from termin.editor_native.scene_settings_composition import (
+    configure_native_lighting_bake,
+    configure_native_scene_settings,
+)
 from termin.editor_native.entity_inspector import build_native_entity_inspector
 from termin.editor_native.material_inspector import build_native_material_inspector
 from termin.editor_native.modules_panel import build_native_modules_panel
@@ -130,8 +130,6 @@ from termin.editor_native.diagnostic_dialogs import (
 )
 from termin.editor_native.scene_settings_dialogs import (
     build_native_entity_classification_dialog,
-    build_native_scene_properties_dialog,
-    build_native_shadow_settings_dialog,
     connect_scene_settings_command,
 )
 from termin.editor_native.project_settings_dialog import (
@@ -434,7 +432,6 @@ def _compose_native_editor(
         undo_history_controller.refresh()
         update_undo_commands()
 
-    scene_properties_dialog = None
     entity_classification_dialog = workspace_stage.own(
         "entity classification dialog",
         build_native_entity_classification_dialog(
@@ -451,44 +448,17 @@ def _compose_native_editor(
         shell.entity_classification_command,
         entity_classification_dialog,
     )
-    shadow_settings_dialog = None
-    scene_properties_controller = None
-    shadow_settings_controller = None
-    if initial_scene is not None:
-        scene_properties_controller = ScenePropertiesController(
-            initial_scene,
-            push_undo_command=push_undo_command,
-            on_changed=request_editor_render,
-        )
-        scene_properties_dialog = build_native_scene_properties_dialog(
-            host.document,
-            scene_properties_controller,
-            dialog_service=dialog_service,
-            viewport=editor_viewport,
-            request_render=request_editor_render,
-        )
-        workspace_stage.own(
-            "scene properties dialog",
-            scene_properties_dialog,
-            cleanup=lambda: scene_properties_dialog.close(),
-        )
-        shadow_settings_controller = ShadowSettingsController(initial_scene, on_changed=request_editor_render)
-        shadow_settings_dialog = build_native_shadow_settings_dialog(
-            host.document,
-            shadow_settings_controller,
-            viewport=editor_viewport,
-            request_render=request_editor_render,
-        )
-        workspace_stage.own(
-            "shadow settings dialog",
-            shadow_settings_dialog,
-            cleanup=lambda: shadow_settings_dialog.close(),
-        )
-        for command_id, scene_dialog in (
-            (shell.scene_properties_command, scene_properties_dialog),
-            (shell.shadow_settings_command, shadow_settings_dialog),
-        ):
-            connect_scene_settings_command(scene_menu, command_id, scene_dialog)
+    scene_properties_dialog, shadow_settings_dialog = configure_native_scene_settings(
+        scene=initial_scene,
+        workspace_stage=workspace_stage,
+        document=host.document,
+        scene_menu=scene_menu,
+        shell=shell,
+        dialog_service=dialog_service,
+        viewport=editor_viewport,
+        request_render=request_editor_render,
+        push_undo_command=push_undo_command,
+    )
 
     undo_history_dialog = workspace_stage.own(
         "undo history dialog",
@@ -1107,14 +1077,15 @@ def _compose_native_editor(
     editor_scene_session = None
     if (
         native_viewport is not None
-        and scene_properties_controller is not None
-        and shadow_settings_controller is not None
+        and scene_properties_dialog is not None
+        and shadow_settings_dialog is not None
     ):
 
         def prepare_scene_switch() -> None:
             for scene_dialog in (
                 scene_properties_dialog,
                 shadow_settings_dialog,
+                lighting_bake_dialog,
             ):
                 if scene_dialog is not None and scene_dialog.dialog.open:
                     scene_dialog.dialog.close()
@@ -1148,8 +1119,8 @@ def _compose_native_editor(
             native_viewport.attachment,
             scene_hierarchy=scene_hierarchy_controller,
             entity_inspector=entity_inspector_controller,
-            scene_properties=scene_properties_controller,
-            shadow_settings=shadow_settings_controller,
+            scene_properties=scene_properties_dialog.controller,
+            shadow_settings=shadow_settings_dialog.controller,
             clear_selection=clear_scene_selection,
             before_switch=prepare_scene_switch,
             on_switched=scene_switched,
@@ -1323,6 +1294,7 @@ def _compose_native_editor(
         session_presentation.update(message=message)
 
     def update_window_title() -> None:
+        lighting_bake.scene_changed()
         scene_identity = active_scene_name()
         if scene_identity is None:
             session_presentation.update(scene_label="No Scene")
@@ -1458,6 +1430,21 @@ def _compose_native_editor(
 
     file_menu.connect_activated(on_scene_file_command)
 
+    lighting_bake, lighting_bake_dialog = configure_native_lighting_bake(
+        project_file=project_file,
+        project_stage=project_stage,
+        scene_manager=engine.scene_manager,
+        current_scene=current_scene,
+        prefab_edit_controller=prefab_edit_controller,
+        undo_history=undo_history_controller,
+        document=host.document,
+        scene_menu=scene_menu,
+        command=shell.bake_lighting_command,
+        viewport=editor_viewport,
+        request_render=request_editor_render,
+        present_output=present_build_output,
+    )
+
     project_build_controller, build_profiles_window, project_build_commands = configure_native_build_profiles(
         project_file=project_file,
         project_stage=project_stage,
@@ -1523,9 +1510,11 @@ def _compose_native_editor(
         framegraph_debugger.show_resource(debug_resource)
 
     from termin.editor_core.project_file_watcher import create_editor_project_file_watcher
+    from termin.editor_core.file_processors.lighting_processor import LightingFileProcessor
 
-    def on_resource_reloaded(name: str, kind: str) -> None:
+    def on_resource_reloaded(kind: str, name: str) -> None:
         _logger.info("Native editor reloaded %s resource: %s", kind, name)
+        lighting_bake.resource_changed(kind)
         window_manager.service_platform_events()
         request_shared_resource_render()
 
@@ -1533,6 +1522,7 @@ def _compose_native_editor(
         resource_manager,
         on_resource_reloaded=on_resource_reloaded,
     )
+    project_file_watcher.register_processor(LightingFileProcessor(resource_manager, lighting_bake.artifact_changed))
     project_stage.own(
         "project file watcher",
         project_file_watcher,
@@ -1921,6 +1911,8 @@ def _compose_native_editor(
             "scene_properties_dialog": scene_properties_dialog,
             "entity_classification_dialog": entity_classification_dialog,
             "shadow_settings_dialog": shadow_settings_dialog,
+            "lighting_bake": lighting_bake,
+            "lighting_bake_dialog": lighting_bake_dialog,
             "project_settings_controller": project_settings_controller,
             "project_settings_dialog": project_settings_dialog,
             "agent_types_dialog": agent_types_dialog,
@@ -1963,6 +1955,7 @@ def _compose_native_editor(
         game_mode_controller=game_mode_controller,
         window=window,
         frame_limit=composition_config.frame_limit,
+        lighting_bake=lighting_bake,
         editor_viewport=native_viewport,
     )
 

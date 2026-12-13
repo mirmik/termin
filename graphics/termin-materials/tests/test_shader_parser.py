@@ -11,6 +11,7 @@ from termin.materials import (
     create_material_from_parsed,
     parse_shader_text,
     parse_property_directive,
+    validate_bake_surface,
 )
 
 
@@ -813,6 +814,43 @@ def test_surface_producer_metadata_parses_and_publishes_to_tc_shader():
         "material",
         "albedo",
     }
+
+
+@pytest.mark.parametrize(("label", "expression", "error"), [
+    ("comment", "float3(0) /* get_camera_position() */", None),
+    ("camera", "get_camera_position() - input.world_pos", "camera and lighting"),
+    ("screen", "input.pixel.xyz", "screen position"),
+    ("lighting", "termin_lighting.get_ambient_color()", "camera and lighting"),
+])
+def test_bake_surface_rejects_view_dependent_evaluators(label, expression, error):
+    _register_surface_contracts()
+    text = _surface_shader().replace("surface-demo", f"bake-surface-{label}").replace(
+        "@stage fragment", "@stage fragment\nstruct FragmentInput { float4 pixel : SV_Position; };"
+    ).replace("result.emission = float3(0.0)", f"result.emission = {expression}")
+    material = create_material_from_parsed(parse_shader_text(text))
+    shader = material.phases[0].shader
+    if error is None:
+        validate_bake_surface(shader)
+    else:
+        with pytest.raises(ValueError, match=error):
+            validate_bake_surface(shader)
+
+
+def test_surface_fingerprint_follows_transitive_imports_without_a_device(tmp_path, monkeypatch):
+    _register_surface_contracts()
+    monkeypatch.setenv("TERMIN_BUILTIN_SHADER_ROOT", str(tmp_path))
+    (tmp_path / "outer.slang").write_text("import inner;", encoding="utf-8")
+    inner = tmp_path / "inner.slang"
+    inner.write_text("public float light() { return 1.0; }", encoding="utf-8")
+    source = _surface_shader().replace("surface-demo", "bake-imports").replace(
+        "@stage fragment", "@stage fragment\nimport outer;"
+    )
+    material = create_material_from_parsed(parse_shader_text(source))
+    shader = material.phases[0].shader
+    first = shader.surface_dependency_fingerprint()
+    assert first and first == shader.surface_dependency_fingerprint()
+    inner.write_text("public float light() { return 2.0; }", encoding="utf-8")
+    assert first != shader.surface_dependency_fingerprint()
 
 
 def test_surface_producer_accepts_project_owned_exact_contract():

@@ -12,6 +12,7 @@
 | Прочитать иерархию и локальные позы | [`termin inspect Port.scene`](inspect.md) | Файл сцены. Проектные модули для чтения графа не нужны |
 | Узнать имена ресурсов и полей | [`termin inspect --assets`, `--component TYPE`](inspect.md) | Каталог открытого для запроса проекта, включая его модули |
 | Проверить ссылки на меши и материалы | [`termin validate Port.scene`](validation.md) | Сохранённая сцена и каталог проекта |
+| Запечь освещение или проверить результат | [`termin bake-lighting Port.scene --bounces 2`](https://mirmik.github.io/termin/render/bake-lighting/) | Сохранённая сцена, меши с `bake_static` и соседний файл `Port.scene.lighting` |
 | Увидеть сцену с выбранной стороны | [`termin preview Port.scene --view top -o port.png`](https://mirmik.github.io/termin/render/editor-camera/) | Отдельная загрузка файла со своей камерой |
 | Получить вид с ещё не сохранённой правкой | [`capture_editor_screenshot`](editor-mcp.md) | Работающий редактор и его вкладки |
 | Запустить исходную сцену | [`termin play Port.scene`](source-player.md) | Каталог проекта и файл сцены |
@@ -34,6 +35,7 @@
 | `editor [project]`, `launcher` | `termin_editor` открывает [редактор](getting-started.md), `termin_launcher` — выбор проекта |
 | `python [args...]` | `termin_python` запускает изолированный Python SDK со штатными пакетами |
 | `inspect`, `validate`, `preview` | Через `termin_python -I -m` вызываются `termin.player.scene_inspection`, `termin.player.scene_validation`, `termin.scene_preview` соответственно |
+| `bake-lighting SCENE [--bounces N] [--check]` | 0 для видимости неба, 1–4 для цветных переотражений. `termin.player.bake_lighting` выдаёт JSON. С `--check` код 1 означает, что требуется пересчёт |
 | `show MODEL` | `termin_show` открывает [модель](models.md) без проекта |
 | `modules` | `termin_modules_cli` подготавливает [модули проекта](https://mirmik.github.io/termin/termin-modules/python-api/). Доступны также выборочная сборка, очистка и пересборка |
 | `shaderc` | `termin_shaderc` компилирует [варианты шейдеров](https://mirmik.github.io/termin/render/artifacts/) |
@@ -45,7 +47,7 @@
 `termin --help` показывает общую справку. Параметры конкретной
 программы есть в `termin inspect --help`, `termin runner --help`,
 `termin builder --help` и других локальных справках. Общего формата
-ответа у этих программ нет. `inspect` и `validate` резервируют
+ответа у этих программ нет. `inspect`, `validate` и `bake-lighting` резервируют
 стандартный вывод под JSON. `preview` печатает пути записанных PNG,
 а с `--list-debug` — идентификатор и название каждого слоя диагностики
 через табуляцию.

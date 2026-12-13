@@ -717,6 +717,37 @@ TEST_CASE("MeshRenderer honors cast_shadow for render items and shader usage col
                 check_materials_match_render_items(*renderer, context);
             }
         }
+
+        renderer->bake_static = true;
+        renderer->visible_in_camera = false;
+        CHECK_EQ(renderer->get_phase_mask(), TC_PHASE_SHADOW);
+        for (const auto phase : {TC_PHASE_OPAQUE, TC_PHASE_DEPTH, TC_PHASE_NORMAL, TC_PHASE_ID,
+                                 TC_PHASE_SHADOW, TC_PHASE_NONE}) {
+            tc_render_item_collect_context context{};
+            context.phase = phase;
+            context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
+            auto materials = enumerate_materials(*renderer, context);
+            CHECK_EQ(materials.size(), phase == TC_PHASE_SHADOW || phase == TC_PHASE_NONE ? 2u : 0u);
+            check_materials_match_render_items(*renderer, context);
+        }
+
+        termin::TcSceneRenderItemSource source(scene.handle());
+        termin::RenderItemSnapshot snapshot;
+        REQUIRE(source.publish(snapshot, {}));
+        CHECK_EQ(snapshot.item_count(), 2u);
+        CHECK_EQ(snapshot.phase_item_indices(TC_PHASE_SHADOW).size(), 2u);
+        renderer->cast_shadow = false;
+        CHECK_EQ(renderer->get_phase_mask(), TC_PHASE_NONE);
+        REQUIRE(source.publish(snapshot, {}));
+        CHECK_EQ(snapshot.item_count(), 0u);
+        renderer->visible_in_camera = true;
+        REQUIRE(source.publish(snapshot, {}));
+        CHECK_EQ(snapshot.phase_item_indices(TC_PHASE_OPAQUE).size(), 2u);
+        CHECK(snapshot.phase_item_indices(TC_PHASE_SHADOW).empty());
+        renderer->cast_shadow = true;
+        entity.set_visible(false);
+        REQUIRE(source.publish(snapshot, {}));
+        CHECK_EQ(snapshot.item_count(), 0u);
     }
     tc_mesh_shutdown();
     tc_material_shutdown();
@@ -764,6 +795,16 @@ TEST_CASE("MeshRenderer can emit material-phaseless mesh render items for pick p
     CHECK(items[1].kind == TC_RENDER_ITEM_KIND_MESH);
     CHECK(items[1].material_phase == nullptr);
     CHECK((items[1].flags & TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE) == 0u);
+
+    renderer->visible_in_camera = false;
+    CHECK(enumerate_materials(*renderer, collect_context).empty());
+    collect_context.phase = TC_PHASE_SHADOW;
+    CHECK_EQ(enumerate_materials(*renderer, collect_context).size(), 2u);
+    check_materials_match_render_items(*renderer, collect_context);
+    collect_context.phase = TC_PHASE_NONE;
+    CHECK(enumerate_materials(*renderer, collect_context).empty());
+    REQUIRE(tc_material_remove_phase(material, 0));
+    CHECK(enumerate_materials(*renderer, collect_context).empty());
 
     tc_mesh_shutdown();
     tc_material_shutdown();
@@ -969,6 +1010,11 @@ TEST_CASE("Skinned material enumeration excludes unused slots and never prepares
         CHECK(enumerate_materials(*renderer, context).empty());
         context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
         check_materials_match_render_items(*renderer, context);
+        renderer->visible_in_camera = false;
+        const size_t before_cutaway = renderer->skin_preparations;
+        check_materials_match_render_items(*renderer, context);
+        CHECK_EQ(renderer->skin_preparations, before_cutaway);
+        renderer->visible_in_camera = true;
         mesh.get()->submeshes[0].index_count = 0;
         CHECK(enumerate_materials(*renderer, context).empty());
         const size_t preparations = renderer->skin_preparations;

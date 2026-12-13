@@ -646,10 +646,12 @@ NB_MODULE(_components_render_native, m) {
         .def("__init__", [](nb::handle self) { cxx_component_init<MeshRenderer>(self); })
         .def(
             "__init__",
-            [](nb::handle self, nb::object material_arg, bool cast_shadow) {
+            [](nb::handle self, nb::object material_arg, bool cast_shadow, bool visible_in_camera, bool bake_static) {
                 cxx_component_init<MeshRenderer>(self);
                 auto* cpp = nb::inst_ptr<MeshRenderer>(self);
                 cpp->cast_shadow = cast_shadow;
+                cpp->visible_in_camera = visible_in_camera;
+                cpp->bake_static = bake_static;
 
                 if (!material_arg.is_none()) {
                     if (nb::isinstance<TcMaterial>(material_arg)) {
@@ -660,13 +662,18 @@ NB_MODULE(_components_render_native, m) {
                 }
             },
             nb::arg("material") = nb::none(),
-            nb::arg("cast_shadow") = true)
+            nb::arg("cast_shadow") = true,
+            nb::kw_only(),
+            nb::arg("visible_in_camera") = true,
+            nb::arg("bake_static") = false)
         .def_prop_rw(
             "material",
             [](MeshRenderer& self) -> TcMaterial& { return self.material; },
             [](MeshRenderer& self, const TcMaterial& v) { self.set_material(v); },
             nb::rv_policy::reference_internal)
         .def_rw("cast_shadow", &MeshRenderer::cast_shadow)
+        .def_rw("visible_in_camera", &MeshRenderer::visible_in_camera)
+        .def_rw("bake_static", &MeshRenderer::bake_static)
         .def_rw("static_batching", &MeshRenderer::static_batching)
         .def_prop_rw(
             "_override_material",
@@ -690,10 +697,12 @@ NB_MODULE(_components_render_native, m) {
         .def("__init__", [](nb::handle self) { cxx_component_init<SkinnedMeshRenderer>(self); })
         .def(
             "__init__",
-            [](nb::handle self, nb::object material_arg, SkeletonController* skeleton_controller, bool cast_shadow) {
+            [](nb::handle self, nb::object material_arg, SkeletonController* skeleton_controller, bool cast_shadow,
+               bool visible_in_camera) {
                 cxx_component_init<SkinnedMeshRenderer>(self);
                 auto* cpp = nb::inst_ptr<SkinnedMeshRenderer>(self);
                 cpp->cast_shadow = cast_shadow;
+                cpp->visible_in_camera = visible_in_camera;
 
                 if (!material_arg.is_none()) {
                     if (nb::isinstance<TcMaterial>(material_arg)) {
@@ -709,7 +718,9 @@ NB_MODULE(_components_render_native, m) {
             },
             nb::arg("material") = nb::none(),
             nb::arg("skeleton_controller") = nullptr,
-            nb::arg("cast_shadow") = true)
+            nb::arg("cast_shadow") = true,
+            nb::kw_only(),
+            nb::arg("visible_in_camera") = true)
         .def_rw("_skeleton_controller", &SkinnedMeshRenderer::_skeleton_controller)
         .def_prop_rw("skeleton_controller",
                      &SkinnedMeshRenderer::skeleton_controller,

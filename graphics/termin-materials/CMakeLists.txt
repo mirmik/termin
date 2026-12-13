@@ -29,11 +29,13 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_LIST_DIR}/../../cmake")
 include(TerminRpath)
 
 set(TERMIN_MATERIALS_SOURCES
+    src/bake_surface.cpp
     src/shader_parser.cpp
     src/surface_contract_registry.cpp
 )
 
 set(TERMIN_MATERIALS_HEADERS
+    include/termin/materials/bake_surface.hpp
     include/termin/materials/shader_parser.hpp
     include/termin/materials/surface_contract_registry.h
     include/termin/materials/surface_contract_registry.hpp

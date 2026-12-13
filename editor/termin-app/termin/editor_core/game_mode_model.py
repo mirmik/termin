@@ -276,6 +276,10 @@ class GameModeModel:
             )
             if runtime_scene is None:
                 raise RuntimeError(f"failed to copy editor scene '{editor_scene_name}'")
+            if runtime_scene.source_path:
+                from termin.player.bake_lighting import apply_baked_lighting
+
+                apply_baked_lighting(runtime_scene, runtime_scene.source_path)
             if not self._engine.bind_runtime_scene(runtime_scene):
                 raise RuntimeError(f"failed to bind runtime scene '{editor_scene_name}'")
             runtime_bound = True
@@ -481,6 +485,9 @@ class GameModeModel:
             scene.source_path = str(scene_path.resolve())
             scene.load_from_data(scene_data, context=None, update_settings=True)
             upgrade_scene_unknown_components(scene)
+            from termin.player.bake_lighting import apply_baked_lighting
+
+            apply_baked_lighting(scene, scene_path)
             log.info(f"[GameModeModel] Elevated runtime scene '{key.identity}'")
             return True
         except Exception:

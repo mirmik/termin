@@ -1,0 +1,514 @@
+#include "static_visibility.hpp"
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
+#include <cmath>
+#include <limits>
+#include <numbers>
+#include <stdexcept>
+#include <string>
+#include <thread>
+
+namespace termin::bake {
+    namespace {
+        Vec3f xyz(const float* p) {
+            return {p[0], p[1], p[2]};
+        }
+
+        // Double intermediates keep the offset and intersection tests accurate
+        // even for triangles distant from the world origin. Both windings block.
+        bool intersects_triangle(Vec3 origin,
+                                 Vec3 direction,
+                                 double radius,
+                                 Vec3 a,
+                                 Vec3 b,
+                                 Vec3 c,
+                                 double& distance,
+                                 double& u,
+                                 double& v,
+                                 bool include_origin) {
+            const Vec3 e1 = b - a;
+            const Vec3 e2 = c - a;
+            const Vec3 p = direction.cross(e2);
+            const double det = e1.dot(p);
+            if (det == 0)
+                return false;
+            const Vec3 offset = origin - a;
+            u = offset.dot(p) / det;
+            if (u < 0 || u > 1)
+                return false;
+            const Vec3 q = offset.cross(e1);
+            v = direction.dot(q) / det;
+            if (v < 0 || u + v > 1)
+                return false;
+            distance = e2.dot(q) / det;
+            return (include_origin ? distance >= 0 : distance > 0) && distance <= radius;
+        }
+
+        bool intersects_bounds(Vec3 origin, Vec3 inverse, double radius, Vec3f lower, Vec3f upper) {
+            double near_t = 0, far_t = radius;
+            for (int i = 0; i < 3; ++i) {
+                if (inverse[i] == 0) {
+                    if (origin[i] < lower[i] || origin[i] > upper[i])
+                        return false;
+                    continue;
+                }
+                const double a = (lower[i] - origin[i]) * inverse[i];
+                const double b = (upper[i] - origin[i]) * inverse[i];
+                near_t = std::max(near_t, std::min(a, b));
+                far_t = std::min(far_t, std::max(a, b));
+                if (near_t > far_t)
+                    return false;
+            }
+            return true;
+        }
+
+        constexpr double two_pi = 2 * std::numbers::pi;
+        constexpr double golden_angle = two_pi / (std::numbers::phi * std::numbers::phi);
+
+        // Seed the sampling pattern by position, never by row or thread ID.
+        uint32_t sample_seed(Vec3f position) {
+            uint32_t hash = 2166136261u;
+            for (int axis = 0; axis < 3; ++axis) {
+                const float value = position[axis];
+                hash = (hash ^ (value == 0 ? 0u : std::bit_cast<uint32_t>(value))) * 16777619u;
+            }
+            hash ^= hash >> 16;
+            hash *= 0x7feb352du;
+            hash ^= hash >> 15;
+            return hash;
+        }
+
+        double random_unit(uint32_t& seed) {
+            seed += 0x9e3779b9u;
+            uint32_t x = seed;
+            x = (x ^ (x >> 16)) * 0x7feb352du;
+            x = (x ^ (x >> 15)) * 0x846ca68bu;
+            x ^= x >> 16;
+            return (x + 0.5) / 4294967296.0;
+        }
+
+        Vec3 tangent_to(Vec3 normal) {
+            const Vec3 axis = std::abs(normal.z) < 0.9 ? Vec3::unit_z() : Vec3::unit_y();
+            return axis.cross(normal).normalized();
+        }
+
+        Vec3 cosine_direction(Vec3 normal, uint32_t& seed) {
+            const Vec3 u = tangent_to(normal);
+            const double phi = two_pi * random_unit(seed);
+            const double r2 = random_unit(seed);
+            return (u * std::cos(phi) + normal.cross(u) * std::sin(phi)) * std::sqrt(r2) + normal * std::sqrt(1 - r2);
+        }
+
+        struct DiffuseSurface {
+            Vec3 reflectance, normal, emission;
+        };
+
+        DiffuseSurface
+        sample_surface(const StaticVisibility::IndirectSettings& settings, uint32_t triangle, double u, double v) {
+            // Samples are at texel centers. The unused half of the patch holds
+            // its reflection across u + v = 1, so ordinary bilinear filtering
+            // is continuous at the diagonal and touches no other triangle.
+            constexpr size_t stride = StaticVisibility::surface_channels;
+            const size_t r = settings.resolution;
+            const float* patch = settings.surfaces + triangle * r * r * stride;
+            const double x = std::clamp(u * r - 0.5, 0.0, static_cast<double>(r - 1));
+            const double y = std::clamp(v * r - 0.5, 0.0, static_cast<double>(r - 1));
+            const size_t x0 = static_cast<size_t>(x), y0 = static_cast<size_t>(y);
+            const size_t x1 = std::min(x0 + 1, r - 1), y1 = std::min(y0 + 1, r - 1);
+            const float* a = patch + (y0 * r + x0) * stride;
+            const float* b = patch + (y0 * r + x1) * stride;
+            const float* c = patch + (y1 * r + x0) * stride;
+            const float* d = patch + (y1 * r + x1) * stride;
+            auto channel = [&](size_t i) {
+                const double top = a[i] * (1 - (x - x0)) + b[i] * (x - x0);
+                const double bottom = c[i] * (1 - (x - x0)) + d[i] * (x - x0);
+                return top * (1 - (y - y0)) + bottom * (y - y0);
+            };
+            const Vec3 base{channel(0), channel(1), channel(2)};
+            const Vec3 normal{channel(4), channel(5), channel(6)};
+            const double metallic = std::clamp(channel(8), 0.0, 1.0);
+            const Vec3 emission{channel(9), channel(10), channel(11)};
+            // Geometry already determines visibility along this path. AO is
+            // applied by the receiving shader. Roughness is a specular input.
+            const Vec3 diffuse = base.clamped(Vec3::zero(), {1, 1, 1}) * (1 - metallic);
+            return {diffuse, normal, emission.cwise_max(Vec3::zero())};
+        }
+
+        void check_samples(int samples) {
+            if (samples < 1 || samples > 65536)
+                throw std::invalid_argument("samples must be in [1, 65536]");
+        }
+
+        void check_points(const float* points, size_t count, double radius, double bias) {
+            if (!std::isfinite(radius) || radius <= 0)
+                throw std::invalid_argument("radius must be finite and positive");
+            if (!std::isfinite(bias) || bias < 0)
+                throw std::invalid_argument("bias must be finite and non-negative");
+
+            // Validate before starting worker threads so bad input is reported
+            // to Python deterministically and no worker can throw.
+            for (size_t i = 0; i < count; ++i) {
+                if (!xyz(points + 3 * i).is_finite())
+                    throw std::invalid_argument("non-finite point at row " + std::to_string(i));
+            }
+        }
+
+        template <class Query> void parallel_probes(size_t count, int samples, Query query) {
+            const size_t chunk = std::max(16, 4096 / samples);
+            const size_t workers = std::min<size_t>(std::thread::hardware_concurrency(), 1 + count / (4 * chunk));
+            std::atomic<size_t> next{0};
+            auto work = [&] {
+                for (;;) {
+                    const size_t first = next.fetch_add(chunk, std::memory_order_relaxed);
+                    if (first >= count)
+                        break;
+                    const size_t end = std::min(count, first + chunk);
+                    for (size_t i = first; i < end; ++i)
+                        query(i);
+                }
+            };
+            std::vector<std::jthread> threads;
+            for (size_t i = 1; i < workers; ++i)
+                threads.emplace_back(work);
+            work();
+        }
+
+        template <class Query>
+        void for_each_probe(const float* points,
+                            const float* normals,
+                            std::span<float> output,
+                            int samples,
+                            double radius,
+                            double bias,
+                            Query query) {
+            check_points(points, output.size(), radius, bias);
+            for (size_t i = 0; i < output.size(); ++i) {
+                const Vec3f normal = xyz(normals + 3 * i);
+                if (!normal.is_finite() || normal == Vec3f::zero())
+                    throw std::invalid_argument("non-finite or zero normal at row " + std::to_string(i));
+            }
+            parallel_probes(output.size(), samples, [&](size_t i) {
+                const Vec3f point = xyz(points + 3 * i);
+                const Vec3 normal = xyz(normals + 3 * i).to_double();
+                // Squaring any nonzero float32 is safe in double.
+                const Vec3 n = normal / normal.norm();
+                output[i] = query(point, point.to_double() + n * bias, n);
+            });
+        }
+    } // namespace
+
+    StaticVisibility::StaticVisibility(const float* vertices, size_t triangle_count) {
+        if (triangle_count > std::numeric_limits<uint32_t>::max())
+            throw std::invalid_argument("too many triangles for the visibility BVH");
+        triangles_.reserve(triangle_count);
+        for (size_t i = 0; i < triangle_count; ++i) {
+            const auto* p = vertices + i * 9;
+            Triangle t{xyz(p), xyz(p + 3), xyz(p + 6), static_cast<uint32_t>(i)};
+            if (!t.a.is_finite() || !t.b.is_finite() || !t.c.is_finite())
+                throw std::invalid_argument("non-finite vertex in triangle " + std::to_string(i));
+            triangles_.push_back(t);
+        }
+        if (triangle_count)
+            build(0, static_cast<uint32_t>(triangle_count));
+    }
+
+    void StaticVisibility::build(uint32_t begin, uint32_t end) {
+        Node node{triangles_[begin].a, triangles_[begin].a, begin, end - begin, 0};
+        for (uint32_t i = begin; i < end; ++i) {
+            const auto& t = triangles_[i];
+            node.lower = node.lower.cwise_min(t.a).cwise_min(t.b).cwise_min(t.c);
+            node.upper = node.upper.cwise_max(t.a).cwise_max(t.b).cwise_max(t.c);
+        }
+        const size_t index = nodes_.size();
+        nodes_.push_back(node);
+        if (node.count > 4) {
+            const Vec3 extent = node.upper.to_double() - node.lower.to_double();
+            int axis = extent.y > extent.x ? 1 : 0;
+            if (extent.z > extent[axis])
+                axis = 2;
+            auto center_sum = [axis](const Triangle& t) {
+                return static_cast<double>(t.a[axis]) + t.b[axis] + t.c[axis];
+            };
+            const auto middle = begin + node.count / 2;
+            std::nth_element(triangles_.begin() + begin,
+                             triangles_.begin() + middle,
+                             triangles_.begin() + end,
+                             [&](const Triangle& a, const Triangle& b) { return center_sum(a) < center_sum(b); });
+            nodes_[index].count = 0;
+            build(begin, middle);
+            build(middle, end);
+        }
+        nodes_[index].escape = static_cast<uint32_t>(nodes_.size());
+    }
+
+    bool StaticVisibility::trace(Vec3 origin, Vec3 direction, double radius, Hit* nearest, bool include_origin) const {
+        // A zero inverse marks a parallel slab, including origins on its faces.
+        const Vec3 inverse{direction.x == 0 ? 0 : 1 / direction.x,
+                           direction.y == 0 ? 0 : 1 / direction.y,
+                           direction.z == 0 ? 0 : 1 / direction.z};
+        bool found = false;
+        for (size_t i = 0; i < nodes_.size();) {
+            const Node& node = nodes_[i];
+            if (!intersects_bounds(origin, inverse, radius, node.lower, node.upper)) {
+                i = node.escape;
+                continue;
+            }
+            for (uint32_t j = 0; j < node.count; ++j) {
+                const Triangle& t = triangles_[node.first + j];
+                double distance, u, v;
+                if (!intersects_triangle(origin,
+                                         direction,
+                                         radius,
+                                         t.a.to_double(),
+                                         t.b.to_double(),
+                                         t.c.to_double(),
+                                         distance,
+                                         u,
+                                         v,
+                                         include_origin))
+                    continue;
+                if (!nearest)
+                    return true;
+                if (found && distance == radius && t.source >= nearest->triangle->source)
+                    continue;
+                *nearest = {&t, distance, u, v};
+                radius = distance;
+                found = true;
+            }
+            ++i;
+        }
+        return found;
+    }
+
+    void StaticVisibility::hemisphere(const float* points,
+                                      const float* normals,
+                                      std::span<float> output,
+                                      int samples,
+                                      double radius,
+                                      double bias) const {
+        check_samples(samples);
+        // A uniform disk lifted onto the hemisphere gives a cosine density.
+        std::vector<Vec3> directions;
+        directions.reserve(samples);
+        for (int j = 0; j < samples; ++j) {
+            const double r2 = (j + 0.5) / samples;
+            const double r = std::sqrt(r2);
+            const double a = golden_angle * j;
+            directions.emplace_back(r * std::cos(a), r * std::sin(a), std::sqrt(1 - r2));
+        }
+        for_each_probe(points, normals, output, samples, radius, bias, [&](Vec3f point, Vec3 origin, Vec3 n) {
+            const Vec3 tangent = tangent_to(n);
+            const double angle = sample_seed(point) * (two_pi / 4294967296.0);
+            const Vec3 u = tangent * std::cos(angle) + n.cross(tangent) * std::sin(angle);
+            const Vec3 v = n.cross(u);
+            int open = 0;
+            for (const Vec3& d : directions)
+                open += !trace(origin, u * d.x + v * d.y + n * d.z, radius);
+            return static_cast<float>(open) / samples;
+        });
+    }
+
+    void StaticVisibility::directional(const float* points,
+                                       const float* normals,
+                                       std::span<float> output,
+                                       Vec3 direction,
+                                       double radius,
+                                       double bias) const {
+        Vec3 unit;
+        if (!direction.try_normalized(unit, 0))
+            throw std::invalid_argument("direction must be finite and nonzero");
+        for_each_probe(points, normals, output, 1, radius, bias, [&](Vec3f, Vec3 origin, Vec3) {
+            return trace(origin, unit, radius) ? 0.f : 1.f;
+        });
+    }
+
+    Vec3 StaticVisibility::trace_indirect(Vec3 origin,
+                                          Vec3 direction,
+                                          const IndirectSettings& settings,
+                                          uint32_t seed) const {
+        Vec3 radiance{};
+        Vec3 throughput{1, 1, 1};
+        for (int depth = 0; depth <= settings.bounces; ++depth) {
+            Hit hit{};
+            if (!trace(origin, direction, settings.radius, &hit)) {
+                // The direct sky is already accounted for by the visibility
+                // field. A ray escaping below the horizon sees no sky.
+                if (depth > 0 && direction.z > 0)
+                    radiance += throughput.cwise_product(settings.sky);
+                break;
+            }
+            const Triangle& t = *hit.triangle;
+            const auto surface = sample_surface(settings, t.source, hit.u, hit.v);
+            radiance += throughput.cwise_product(surface.emission);
+            if (depth == settings.bounces)
+                break;
+            throughput = throughput.cwise_product(surface.reflectance);
+            if (throughput.max_component() == 0)
+                break;
+
+            const Vec3 a = t.a.to_double();
+            Vec3 face;
+            if (!(t.b.to_double() - a).cross(t.c.to_double() - a).try_normalized(face, 0))
+                break;
+            if (face.dot(direction) > 0)
+                face = -face;
+            // Flip the shading frame along with the two-sided geometry.
+            // Interpolated normals can cancel or face away from the receiver.
+            Vec3 normal = surface.normal.normalized_or(face, 0);
+            if (normal.dot(face) < 0)
+                normal = -normal;
+            if (normal.dot(direction) >= 0)
+                normal = face;
+            origin += direction * hit.distance + face * settings.bias;
+            direction = cosine_direction(normal, seed);
+            // A tilted normal map cannot send light through the wall.
+            if (direction.dot(face) <= 0)
+                break;
+        }
+        return radiance;
+    }
+
+    void
+    StaticVisibility::indirect(const float* points, std::span<float> output, const IndirectSettings& settings) const {
+        const size_t count = output.size() / 3;
+        check_points(points, count, settings.radius, settings.bias);
+        check_samples(settings.samples);
+        if (settings.bounces < 1 || settings.bounces > 4)
+            throw std::invalid_argument("bounces must be in [1, 4]");
+        if (!settings.sky.is_finite() || settings.sky.min_component() < 0)
+            throw std::invalid_argument("sky must contain finite non-negative radiance");
+        const size_t patch_size = settings.resolution * settings.resolution * surface_channels;
+        for (size_t i = 0; i < triangles_.size() * patch_size; ++i) {
+            if (!std::isfinite(settings.surfaces[i]))
+                throw std::invalid_argument("non-finite surface value in triangle " + std::to_string(i / patch_size));
+        }
+
+        std::atomic<bool> overflow{false};
+        parallel_probes(count, settings.samples, [&](size_t i) {
+            const Vec3f point = xyz(points + 3 * i);
+            uint32_t seed = sample_seed(point);
+            const double rotation = two_pi * random_unit(seed);
+            const double offset = random_unit(seed);
+            Vec3 sum{};
+            for (int j = 0; j < settings.samples; ++j) {
+                // A stratified uniform sphere for the isotropic receiving
+                // probe. Subsequent directions sample the cosine-weighted BRDF.
+                const double z = 1 - 2 * (j + offset) / settings.samples;
+                const double r = std::sqrt(1 - z * z);
+                const double angle = rotation + golden_angle * j;
+                const Vec3 direction{r * std::cos(angle), r * std::sin(angle), z};
+                sum += trace_indirect(point.to_double(), direction, settings, seed + j * 0x85ebca6bu);
+            }
+            const Vec3 result = sum / settings.samples;
+            if (!result.is_finite() || result.max_component() > std::numeric_limits<float>::max()) {
+                overflow.store(true, std::memory_order_relaxed);
+                return;
+            }
+            for (int channel = 0; channel < 3; ++channel)
+                output[3 * i + channel] = static_cast<float>(result[channel]);
+        });
+        if (overflow.load(std::memory_order_relaxed))
+            throw std::overflow_error("indirect radiance exceeds float32 range");
+    }
+
+    void StaticVisibility::filter_indirect(
+        const float* rgb, float* output, Vec3i shape, Vec3 origin, float spacing, float bias) const {
+        if (!std::isfinite(spacing) || spacing <= 0)
+            throw std::invalid_argument("spacing must be finite and positive");
+        if (!std::isfinite(bias) || bias < 0)
+            throw std::invalid_argument("bias must be finite and non-negative");
+        if (!origin.is_finite() || origin.cwise_abs().max_component() > std::numeric_limits<float>::max())
+            throw std::invalid_argument("origin must contain finite float32 coordinates");
+        const size_t count = static_cast<size_t>(shape.x) * shape.y * shape.z;
+        for (size_t i = 0; i < count * 3; ++i) {
+            if (!std::isfinite(rgb[i]) || rgb[i] < 0)
+                throw std::invalid_argument("invalid indirect RGB at probe " + std::to_string(i / 3));
+        }
+
+        // Match the float32 lattice used when tracing the probes, including
+        // the additional positive Z offset. No dense XYZ array is needed.
+        std::array<std::vector<float>, 3> axes;
+        for (int k = 0; k < 3; ++k) {
+            axes[k].resize(shape[k]);
+            for (int i = 0; i < shape[k]; ++i) {
+                float coordinate = static_cast<float>(i) * spacing;
+                coordinate += static_cast<float>(origin[k]);
+                if (k == 2)
+                    coordinate += bias;
+                if (!std::isfinite(coordinate) || (i > 0 && coordinate <= axes[k][i - 1]))
+                    throw std::invalid_argument("probe grid exceeds float32 coordinate precision");
+                axes[k][i] = coordinate;
+            }
+        }
+        const auto cell = [&](size_t i) {
+            return Vec3i{static_cast<int>(i % shape.x),
+                         static_cast<int>((i / shape.x) % shape.y),
+                         static_cast<int>(i / shape.x / shape.y)};
+        };
+        const auto inside = [&](Vec3i p) {
+            return p.x >= 0 && p.x < shape.x && p.y >= 0 && p.y < shape.y && p.z >= 0 && p.z < shape.z;
+        };
+        const auto index = [&](Vec3i p) {
+            return (static_cast<size_t>(p.z) * shape.y + p.y) * shape.x + p.x;
+        };
+        const auto position = [&](Vec3i p) {
+            return Vec3{axes[0][p.x], axes[1][p.y], axes[2][p.z]};
+        };
+
+        // The other 13 offsets are the negatives. Cache one visibility bit
+        // per undirected edge, so neither atomics nor duplicate rays are needed.
+        const std::array<Vec3i, 13> forward{{
+            {1, 0, 0},
+            {-1, 1, 0},
+            {0, 1, 0},
+            {1, 1, 0},
+            {-1, -1, 1},
+            {0, -1, 1},
+            {1, -1, 1},
+            {-1, 0, 1},
+            {0, 0, 1},
+            {1, 0, 1},
+            {-1, 1, 1},
+            {0, 1, 1},
+            {1, 1, 1},
+        }};
+        std::vector<uint16_t> blocked(count);
+        if (!nodes_.empty()) {
+            parallel_probes(count, 13, [&](size_t i) {
+                const Vec3i p = cell(i);
+                const Vec3 start = position(p);
+                uint16_t mask = 0;
+                for (size_t k = 0; k < forward.size(); ++k) {
+                    const Vec3i q = p + forward[k];
+                    // A non-unit ray parameterizes the closed segment [0, 1].
+                    if (inside(q) && trace(start, position(q) - start, 1, nullptr, true))
+                        mask |= 1u << k;
+                }
+                blocked[i] = mask;
+            });
+        }
+        parallel_probes(count, 13, [&](size_t i) {
+            const Vec3i p = cell(i);
+            Vec3 sum = xyz(rgb + 3 * i).to_double() * 8;
+            int total = 8;
+            for (size_t k = 0; k < forward.size(); ++k) {
+                const Vec3i step = forward[k];
+                const int weight = 1 << ((step.x == 0) + (step.y == 0) + (step.z == 0));
+                for (const Vec3i q : {p + step, p - step}) {
+                    if (!inside(q))
+                        continue;
+                    const size_t j = index(q);
+                    if (blocked[std::min(i, j)] & (1u << k))
+                        continue;
+                    sum += xyz(rgb + 3 * j).to_double() * weight;
+                    total += weight;
+                }
+            }
+            for (int channel = 0; channel < 3; ++channel)
+                output[3 * i + channel] = static_cast<float>(sum[channel] / total);
+        });
+    }
+} // namespace termin::bake

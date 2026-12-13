@@ -34,7 +34,8 @@ namespace termin {
                                          float ambient_intensity,
                                          const Vec3& camera_position,
                                          const ShadowSettings& shadow_settings,
-                                         bool environment_lighting_enabled) {
+                                         bool environment_lighting_enabled,
+                                         const SkyVisibilityStd140& sky_visibility) {
         int count = static_cast<int>(std::min(lights.size(), static_cast<size_t>(UBO_MAX_LIGHTS)));
         for (int i = 0; i < count; ++i) {
             const Light& light = lights[i];
@@ -63,6 +64,7 @@ namespace termin {
         data.shadow_softness = float(shadow_settings.softness);
         data.shadow_bias = float(shadow_settings.bias);
         data.environment_lighting_enabled = environment_lighting_enabled ? 1.0f : 0.0f;
+        data.sky_visibility = sky_visibility;
     }
 
     void LightingUBO::upload() {

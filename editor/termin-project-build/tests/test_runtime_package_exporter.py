@@ -885,7 +885,7 @@ def test_collect_runtime_refs_accepts_default_scene_contract() -> None:
         "00000000-0000-0000-0003-000000000003": "Plane",
     }
     assert refs.materials == {
-        "00000000-0001-0000-0001-000000000003": "NormalizedPBR",
+        "00000000-0001-0000-0001-000000000001": "CookTorrancePBR",
     }
     assert diagnostics == []
 
@@ -1097,7 +1097,7 @@ def test_strict_runtime_export_accepts_default_scene_resources(tmp_path: Path) -
     assert [diagnostic for diagnostic in result.diagnostics if diagnostic.level == "error"] == []
     assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000001.tmesh.json").exists()
     assert (result.package_dir / "meshes" / "00000000-0000-0000-0003-000000000003.tmesh.json").exists()
-    assert (result.package_dir / "materials" / "00000000-0001-0000-0001-000000000003.tmat.json").exists()
+    assert (result.package_dir / "materials" / "00000000-0001-0000-0001-000000000001.tmat.json").exists()
 
 
 def test_collect_runtime_refs_accepts_canonical_pipeline_template_mount() -> None:

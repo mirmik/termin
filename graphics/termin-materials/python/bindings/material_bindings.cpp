@@ -1,4 +1,5 @@
 #include "termin/materials/shader_parser.hpp"
+#include <termin/materials/bake_surface.hpp>
 #include "tgfx/render_state.hpp"
 #include <cstring>
 #include <initializer_list>
@@ -778,6 +779,8 @@ namespace termin {
     }
 
     void bind_tc_material(nb::module_& m) {
+        m.def("validate_bake_surface", [](const TcShader& shader) { validate_bake_surface(shader.get()); },
+              nb::arg("shader"), "Reject camera or lighting dependencies in an offline surface evaluator.");
         // tc_render_state struct
         nb::class_<tc_render_state>(m, "TcRenderState")
             .def(nb::init<>())

@@ -24,6 +24,7 @@ namespace termin {
         IblPrefilteredSpecular,
         IblBrdfLut,
         SingleShadowMap,
+        SkyVisibility,
     };
 
     struct ShaderAbiResourceDecl {

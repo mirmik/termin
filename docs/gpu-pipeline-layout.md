@@ -51,14 +51,17 @@ describe backend placement.
 All offsets are in bytes. `static_assert` in the C++ source pins the size;
 any mismatch will fail to compile.
 
-### `LightingBlock` (688 B)
+### `LightingBlock` (736 B)
 
 ```
 Offset  Size  Type          Field
 0       640   LightData[8]  lights        # 8 * 80 B per light
 640     16    vec4          ambient (rgb) + ambient_intensity
 656     16    vec4          camera_position (xyz) + light_count
-672     16    vec4          shadow_method, shadow_softness, shadow_bias, _pad
+672     16    vec4          shadow_method, shadow_softness, shadow_bias, environment_lighting_enabled
+688     16    vec4          sky visibility grid origin (xyz) + probe spacing (0 disables sampling)
+704     16    vec4          sky visibility grid dimensions (xyz) + columns of XY tiles
+720     16    vec4          indirect light unpack scale (rgb), unused (w)
 ```
 
 Per-light `LightData` (80 B):
@@ -70,6 +73,22 @@ Per-light `LightData` (80 B):
 48  vec4  attenuation.xyz + inner_angle
 64  vec4  outer_angle + cascade_count + cascade_blend + blend_distance
 ```
+
+The pass-owned `sky_visibility` texture stores one R8_UNorm sample per probe
+for sky visibility alone. With indirect light, RGBA16F holds sky visibility
+in R and linear indirect RGB in GBA. The shader multiplies GBA by the RGB
+unpack scale, which is zero for R8 and normally one for RGBA16F. Bright
+channels with a peak above 32768 use a scale of `peak / 32768`.
+XY slices are tiled in ascending Z from left to right and then down.
+`sample_baked_lighting(world_pos)` interpolates both fields together and
+returns open sky and zero indirect light outside the grid. Standard PBR
+multiplies diffuse ambient or diffuse IBL by visibility. The separate
+indirect term includes the Lambertian 1/pi and is multiplied by the
+receiver's base color, ambient occlusion and `1 - metallic`. The OpenGL
+3.3 and WebGL2 standard forward surface consumer reserves all 16 guaranteed
+fragment texture units for shadows, IBL and the standard material, so it
+omits this sample. The final-color `CookTorrancePBRSubsurface` shader and
+deferred lighting have room for the grid on those profiles.
 
 ### `MaterialParams` (variable size)
 
