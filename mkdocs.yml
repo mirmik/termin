@@ -300,6 +300,12 @@ nav:
           - Тридцать шесть пакетов Engine: districts/engine/toolbox.md
           - Как запустить Engine в своей программе: districts/engine/sdk.md
           - Где кончается Engine: districts/engine/boundaries.md
+      - Editor:
+          - Одна сцена в нескольких местах: districts/editor/index.md
+          - На чём держится маяк: districts/editor/gap.md
+          - Девять пакетов Editor: districts/editor/toolbox.md
+          - Проект в установленном SDK: districts/editor/sdk.md
+          - Где кончается Editor: districts/editor/boundaries.md
   - Разработка:
       - Указатель команд Task: building/tasks.md
       - Как собирается SDK: build-system.md

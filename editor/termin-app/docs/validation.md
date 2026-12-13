@@ -121,6 +121,10 @@ MainViewport → MainTarget → Camera (ef8f634c-3ed4-458c-b6d4-4ad7382bf514)
 проверяются отдельно. Сам `validate` также не сверяет все значения
 полей со схемой, зависимости `requires` и ссылки на ресурсы других видов.
 
+В [опыте с основанием маяка](https://mirmik.github.io/termin/districts/editor/gap/)
+ссылки и типы верны. Зазор между плитой и настилом находится по
+координатам уже проверенных объектов.
+
 [Реализация проверки](https://github.com/mirmik/termin/blob/master/editor/termin-player/termin/player/scene_validation.py) ·
 [Примеры отказов](https://github.com/mirmik/termin/blob/master/editor/termin-cli/tests/test_termin_validate.py) ·
 [Команды SDK](termin-cli.md)

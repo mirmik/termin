@@ -73,4 +73,4 @@
 [Запуск](app-run.md) готовой игры больше не зависит от того, успели ли
 мы сохранить очередную правку в редакторе.
 
-[Интерфейсы движка](api/index.md) · [Документация Termin](https://mirmik.github.io/termin/)
+[Интерфейсы движка](api/index.md) · [Устройство Editor](https://mirmik.github.io/termin/districts/editor/) · [Документация Termin](https://mirmik.github.io/termin/)

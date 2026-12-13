@@ -1,0 +1,105 @@
+.md-typeset .pier-meter {
+  --pier-ink: #142837;
+  --pier-amber: #ffcd73;
+  --pier-y: 50%;
+  font-variant-numeric: tabular-nums;
+  background: var(--pier-ink);
+  color: #edf6f6;
+  margin: 1.1rem 0 1.3rem;
+  font-size: .73rem;
+  border-radius: .55rem;
+  overflow: hidden;
+  line-height: 1.4;
+}
+.pier-shots {display: grid; grid-template-columns: 108fr 220fr; gap: 2px}
+.pier-shots > a {position: relative}
+.pier-meter .pier-shots img {display: block; width: 100%; height: auto; margin: 0}
+.pier-photo span, .pier-close span {
+  position: absolute;
+  pointer-events: none;
+  border: 2px solid #fff3a7;
+  box-shadow: 0 0 0 1px #412d17;
+  transform: translate(-50%, -50%);
+}
+.pier-photo span {width: 15%; height: 13%; left: 27.08%; top: 63.75%; border-radius: 50%}
+.pier-close span {
+  width: 1.28rem;
+  height: 1rem;
+  top: var(--pier-y);
+  left: 43.802%;
+  border-width: 0 2px;
+  box-shadow: none;
+  filter: drop-shadow(0 1px 1px #121413);
+}
+.pier-close span::after, .pier-close span::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  width: .43rem;
+  border-top: 2px solid #fff3a7;
+}
+.pier-close span::after {left: 100%}
+.pier-close span::before {right: 100%}
+.pier-meter .pier-panel {padding: .83rem .95rem .63rem}
+.pier-meter .pier-settings {display: grid; grid-template-columns: 1fr 1fr; gap: .7rem 1.36rem}
+.pier-caption, .pier-values, .pier-legend, .pier-readout, .pier-samples {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .32rem;
+}
+.pier-caption, .pier-footer, .pier-legend {font-size: .91em; color: #c1d6dd}
+.pier-caption strong {color: #f3fbfb; font-weight: 500}
+.pier-presets {display: grid; grid-template-columns: repeat(5, 1fr); gap: .17rem; margin-top: .35rem}
+.pier-meter button {cursor: pointer; font-size: inherit; color: inherit; border: 0; padding: 0}
+.pier-meter .pier-presets button {
+  background: #254456;
+  border: 1px solid #456374;
+  border-radius: .24rem;
+  height: 1.72rem;
+}
+.pier-meter .pier-presets button:is([aria-pressed="true"],:hover) {
+  color: #103341;
+  border-color: var(--pier-amber);
+  background: var(--pier-amber);
+}
+.pier-meter :focus-visible {outline: 2px solid white; outline-offset: 3px}
+.pier-meter #pier-shift {
+  display: block;
+  width: 100%;
+  height: 1.72rem;
+  margin: .35rem 0 0;
+  accent-color: var(--pier-amber);
+  cursor: pointer;
+}
+.pier-readout {padding: .86rem 0 .76rem; flex-wrap: wrap}
+.pier-readout strong {font-weight: 600; color: var(--pier-amber); margin-left: .14rem}
+.pier-column {background: #203b4d; border-radius: .28rem; padding: .6rem .7rem}
+.pier-pixels {display: grid; grid-template-columns: repeat(21,minmax(0,1fr)); gap: 1px; margin: .44rem 0}
+.pier-meter .pier-pixels > button {height: 1.58rem}
+.pier-meter .pier-pixels > button:is([aria-pressed="true"],:hover) {
+  outline: 2px solid var(--pier-amber);
+  outline-offset: 0;
+  z-index: 1;
+}
+.pier-meter .pier-pixels > button:focus-visible {box-shadow: inset 0 0 0 2px white}
+.pier-values {flex-wrap: wrap; font-size: .93em}
+.pier-samples {gap: .17rem}
+.pier-samples span {border: 1px solid #ffffff85; border-radius: 50%; width: .7rem; height: .7rem}
+.pier-caption.pier-footer {padding-top: .5rem}
+.md-typeset .pier-footer a {color: #94e5da}
+.md-typeset .pier-footer a:hover {color: #ffd584}
+@media (max-width: 39em) {
+  .md-typeset .pier-meter {font-size: .69rem}
+  .pier-meter .pier-panel {padding: .72rem .6rem .5rem}
+  .pier-meter .pier-settings {grid-template-columns: 1fr; gap: .52rem}
+  .pier-meter .pier-presets button {height: 1.9rem}
+  .pier-meter #pier-shift {height: 1.35rem; margin-top: .14rem}
+  .pier-readout {font-size: .94em; padding: .4rem 0 .64rem}
+  .pier-column {padding: .55rem .45rem}
+  .pier-column .pier-caption {font-size: .86em}
+  .pier-values, .pier-legend {gap: .17rem}
+  .pier-samples {gap: .09rem}
+  .pier-samples span {width: .55rem; height: .55rem}
+  .pier-meter .pier-pixels > button {height: 2.02rem}
+}
