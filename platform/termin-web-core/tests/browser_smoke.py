@@ -267,14 +267,21 @@ def chromium_page(*flags: str):
                         devtools.call(domain + ".enable")
                     yield devtools
                 finally:
-                    devtools.close()
+                    # Let network and storage processes flush the private profile
+                    # before TemporaryDirectory removes it.
+                    try:
+                        devtools.call("Browser.close")
+                    finally:
+                        devtools.close()
             finally:
-                browser.terminate()
                 try:
-                    browser.wait(timeout=5)
+                    code = browser.wait(timeout=10)
                 except subprocess.TimeoutExpired:
+                    print("Chromium did not shut down, terminating it", file=sys.stderr)
                     browser.kill()
-                    browser.wait(timeout=5)
+                    code = browser.wait(timeout=5)
+            if code:
+                raise RuntimeError(f"Chromium exited with status {code}")
 
 
 def wait_for_result(devtools: DevToolsSocket, timeout: float = 30.0) -> str:
