@@ -350,6 +350,8 @@ nav:
       - Проверка Python: python-linting.md
       - Поля и методы класса: cpp-style.md
       - Как читать отчёт о повторах: code-duplication.md
+      - Доска задач: taskboard-tool.md
+      - Как ведётся доска: taskboard-guidelines.md
       - Система документации: documentation-system.md
       - Как писать о Termin: writing-guide.md
   - Архитектура:
