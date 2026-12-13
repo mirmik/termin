@@ -34,6 +34,12 @@ def plain(markup: str) -> str:
     return " ".join(unescape(re.sub(r"</?(?:p|ul|ol|li|pre)>", " ", text)).split())
 
 
+def inline_code(markup: str) -> str:
+    """Keep distinct inline names separate from complete sample programs."""
+    body = re.sub(r"<pre>.*?</pre>", "", markup, flags=re.DOTALL)
+    return " ".join(dict.fromkeys(unescape(code) for code in re.findall(r"<code>(.*?)</code>", body)))
+
+
 def history(path: str) -> bool:
     return (
         path.startswith(("plans/", "analysis/", "architecture-council/", "tickets/", "longrun_logs/"))
@@ -54,9 +60,12 @@ def articles(rows: list[dict], sections: dict[str, str]) -> list[dict]:
         if not anchor:
             pages[path] = {
                 "path": path, "title": title, "section": sections.get(path, ""),
-                "archive": history(path), "entries": [],
+                "archive": history(path), "boost": row.get("boost", 1), "entries": [],
             }
-        pages[path]["entries"].append([anchor, title if anchor else "", plain(row["text"])])
+        entry = [anchor, title if anchor else "", plain(row["text"])]
+        if symbols := inline_code(row["text"]):
+            entry.append(symbols)
+        pages[path]["entries"].append(entry)
     return list(pages.values())
 
 

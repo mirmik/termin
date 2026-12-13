@@ -156,7 +156,7 @@ class Publication:
                 target = posixpath.normpath(posixpath.join(directory, article["path"], "index.html"))
                 indexed.add(target)
                 self.titles[target] = article["title"]
-                for anchor, _, _ in article["entries"]:
+                for anchor, *_ in article["entries"]:
                     self.record(name, target, anchor)
                     entries += 1
         for page in self.files - indexed:

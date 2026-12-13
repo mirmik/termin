@@ -14,19 +14,37 @@
       });
   }
 
+  function whole(field, at, end) {
+    return (!at || !word.test(field[at - 1])) && (end === field.length || !word.test(field[end]));
+  }
+
   function strength(field, term) {
-    const i = field.indexOf(term.value);
-    if (i < 0) return term.root !== term.value && field.includes(term.root) ? 1 : 0;
-    const j = i + term.value.length;
-    return (i === 0 || !word.test(field[i - 1])) && (j === field.length || !word.test(field[j])) ? 4 : 2;
+    let at = field.indexOf(term.value);
+    if (at < 0) return term.root !== term.value && field.includes(term.root) ? 1 : 0;
+    while (at >= 0) {
+      const end = at + term.value.length;
+      if (whole(field, at, end)) return 4;
+      at = field.indexOf(term.value, end);
+    }
+    return 2;
+  }
+
+  function frequency(field, value) {
+    let count = 0;
+    let at = field.indexOf(value);
+    for (let n = 0; at >= 0 && n < 8; n++) {
+      count += whole(field, at, at + value.length) ? 1 : .25;
+      at = field.indexOf(value, at + value.length);
+    }
+    return Math.min(4, count);
   }
 
   function prepare(catalogue, base) {
     return catalogue.pages.map(page => ({
       ...page, base, site: catalogue.site,
       label: fold(page.title), group: fold(page.section),
-      entries: page.entries.map(([id, title, text]) => ({
-        id, title, text, label: fold(title), body: fold(text),
+      entries: page.entries.map(([id, title, text, inline = ""]) => ({
+        id, title, text, label: fold(title), body: fold(text), inline: fold(inline),
       })),
     }));
   }
@@ -47,7 +65,8 @@
       const titleScore = page.label === query ? 250 : page.label.includes(query) ? 70 : 0;
       let best = null;
       for (const part of page.entries) {
-        let rank = titleScore + (part.id ? 0 : 1);
+        if (page.label === query && part.id) continue;
+        let rank = titleScore + (titleScore && !part.id ? 1 : 0);
         let matches = true;
         for (let i = 0; i < words.length; i++) {
           const term = words[i];
@@ -59,17 +78,16 @@
           }
           rank += hit;
           if (inText && term.value.length > 2) {
-            let at = part.body.indexOf(term.value);
-            for (let n = 0; n < 4 && at >= 0; n++) {
-              rank++;
-              at = part.body.indexOf(term.value, at + term.value.length);
-            }
+            // Inline names in descriptions and API tables outweigh repeated calls in samples.
+            rank += frequency(part.body, term.value);
+            if (strength(part.inline, term) === 4) rank += 4 + 2 * frequency(part.inline, term.value);
           }
         }
         if (!matches) continue;
         if (part.label.includes(query)) rank += 42;
         if (words.length > 1 && part.body.includes(query)) rank += 28;
         if (part.body.startsWith(query)) rank += 3;
+        if (page.label !== query) rank *= page.boost;
         if (!best || rank > best.rank) best = { page, part, rank };
       }
       if (best) entries.push(best);
