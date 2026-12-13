@@ -10,6 +10,7 @@
 #include <array>
 #include <cstdio>
 #include <stdexcept>
+#include <string>
 #include <vector>
 
 namespace {
@@ -108,6 +109,43 @@ namespace {
             rejected = true;
         }
         require(rejected, "fatal WSI failure was not reported");
+    }
+
+    // Apply each simulated result only to the data pass of the format query.
+    VkResult next_format_result = VK_SUCCESS;
+    unsigned format_data_queries = 0;
+    VKAPI_ATTR VkResult VKAPI_CALL query_formats(VkPhysicalDevice device, VkSurfaceKHR surface,
+                                                 uint32_t* count, VkSurfaceFormatKHR* formats) {
+        if (formats != nullptr) {
+            ++format_data_queries;
+            const VkResult result = next_format_result;
+            next_format_result = VK_SUCCESS;
+            if (result != VK_SUCCESS)
+                return result;
+        }
+        return vkGetPhysicalDeviceSurfaceFormatsKHR(device, surface, count, formats);
+    }
+
+    void exercise_surface_queries(tgfx::VulkanRenderDevice& device, VkSurfaceKHR surface) {
+        tgfx::vulkan_detail::SwapchainOps ops;
+        ops.surface_formats = query_formats;
+        next_format_result = VK_INCOMPLETE;
+        tgfx::VulkanSwapchain swapchain(device, surface, 96, 96, tgfx::PresentationMode::VSync, ops);
+        require(format_data_queries >= 2, "incomplete surface formats were not queried again");
+
+        next_format_result = VK_ERROR_SURFACE_LOST_KHR;
+        const auto expected = std::string("vkGetPhysicalDeviceSurfaceFormatsKHR failed: ") +
+                              std::to_string(VK_ERROR_SURFACE_LOST_KHR);
+        try {
+            swapchain.recreate(96, 96);
+            throw std::logic_error("surface loss during recreation was ignored");
+        } catch (const std::runtime_error& error) {
+            require(std::string(error.what()).find(expected) != std::string::npos,
+                    "surface query error lost the Vulkan operation or result");
+        }
+        throws([&] { swapchain.clear_and_present({}); });
+        swapchain.recreate(96, 96);
+        require(swapchain.image_count() > 0, "could not recreate after surface query failure");
     }
 
     void reset_trace(const tgfx::VulkanSwapchain& swapchain) {
@@ -254,6 +292,7 @@ int main() {
             tgfx::VulkanRenderDevice device(info);
             const auto surface = make_surface(device.instance());
             try {
+                exercise_surface_queries(device, surface);
                 VkSwapchainCreateInfoKHR sharing{};
                 const std::array<uint32_t, 2> same{3, 3}, different{3, 7};
                 tgfx::vulkan_detail::configure_swapchain_sharing(sharing, different);

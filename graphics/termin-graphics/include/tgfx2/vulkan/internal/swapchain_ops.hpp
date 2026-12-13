@@ -12,6 +12,9 @@ namespace tgfx::vulkan_detail {
         PFN_vkQueueSubmit queue_submit = vkQueueSubmit;
         PFN_vkQueuePresentKHR queue_present = vkQueuePresentKHR;
         PFN_vkDeviceWaitIdle device_wait_idle = vkDeviceWaitIdle;
+        PFN_vkGetPhysicalDeviceSurfaceCapabilitiesKHR surface_capabilities = vkGetPhysicalDeviceSurfaceCapabilitiesKHR;
+        PFN_vkGetPhysicalDeviceSurfaceFormatsKHR surface_formats = vkGetPhysicalDeviceSurfaceFormatsKHR;
+        PFN_vkGetPhysicalDeviceSurfacePresentModesKHR surface_present_modes = vkGetPhysicalDeviceSurfacePresentModesKHR;
     };
 
     inline void configure_swapchain_sharing(VkSwapchainCreateInfoKHR& info,

@@ -84,7 +84,8 @@ namespace tgfx {
         VkBool32 present_support = VK_FALSE;
         const VkResult support_result = vkGetPhysicalDeviceSurfaceSupportKHR(
             device_.physical_device(), device_.present_queue_family(), surface_, &present_support);
-        if (support_result != VK_SUCCESS || present_support != VK_TRUE) {
+        check(support_result, "vkGetPhysicalDeviceSurfaceSupportKHR");
+        if (present_support != VK_TRUE) {
             tc_log_error("VulkanSwapchain: present queue does not support surface (VkResult=%d)", int(support_result));
             throw std::runtime_error("VulkanSwapchain: runtime present queue cannot present to this surface");
         }
@@ -137,7 +138,7 @@ namespace tgfx {
         VkPhysicalDevice physical_device = device_.physical_device();
 
         VkSurfaceCapabilitiesKHR caps{};
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physical_device, surface_, &caps);
+        check(ops_.surface_capabilities(physical_device, surface_, &caps), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR");
 
         // Some compositors publish a fixed surface extent which is authoritative
         // even when SDL reports a persistently different drawable size. Others
@@ -151,10 +152,23 @@ namespace tgfx {
         width_ = extent.width;
         height_ = extent.height;
 
-        uint32_t fmt_count = 0;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, surface_, &fmt_count, nullptr);
-        std::vector<VkSurfaceFormatKHR> formats(fmt_count);
-        vkGetPhysicalDeviceSurfaceFormatsKHR(physical_device, surface_, &fmt_count, formats.data());
+        const auto enumerate = [&](auto query, const char* operation, auto& values) {
+            for (;;) {
+                uint32_t count = 0;
+                check(query(physical_device, surface_, &count, nullptr), operation);
+                values.resize(count);
+                if (count == 0)
+                    return;
+                const VkResult result = query(physical_device, surface_, &count, values.data());
+                if (result == VK_INCOMPLETE)
+                    continue;
+                check(result, operation);
+                values.resize(count);
+                return;
+            }
+        };
+        std::vector<VkSurfaceFormatKHR> formats;
+        enumerate(ops_.surface_formats, "vkGetPhysicalDeviceSurfaceFormatsKHR", formats);
         VkSurfaceFormatKHR fmt = select_swapchain_surface_format(formats);
         if (fmt.format == VK_FORMAT_UNDEFINED) {
             throw std::runtime_error(
@@ -163,10 +177,8 @@ namespace tgfx {
         format_ = fmt.format;
         color_space_ = fmt.colorSpace;
 
-        uint32_t pm_count = 0;
-        vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface_, &pm_count, nullptr);
-        std::vector<VkPresentModeKHR> modes(pm_count);
-        vkGetPhysicalDeviceSurfacePresentModesKHR(physical_device, surface_, &pm_count, modes.data());
+        std::vector<VkPresentModeKHR> modes;
+        enumerate(ops_.surface_present_modes, "vkGetPhysicalDeviceSurfacePresentModesKHR", modes);
         present_mode_ = pick_present_mode(requested_presentation_mode_, modes);
 
         // Aim for minImageCount + 1 so we always have an image ready for
@@ -218,9 +230,9 @@ namespace tgfx {
         ci.clipped = VK_TRUE;
         ci.oldSwapchain = VK_NULL_HANDLE;
 
-        if (vkCreateSwapchainKHR(device_.device(), &ci, nullptr, &swapchain_) != VK_SUCCESS) {
-            throw std::runtime_error("VulkanSwapchain: vkCreateSwapchainKHR failed");
-        }
+        VkSwapchainKHR created = VK_NULL_HANDLE;
+        check(vkCreateSwapchainKHR(device_.device(), &ci, nullptr, &created), "vkCreateSwapchainKHR");
+        swapchain_ = created;
 
         // Grab the actual images.
         uint32_t got = 0;
