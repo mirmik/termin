@@ -171,7 +171,8 @@ Tab осталось необработанным, документ перехо
 По `entry["handle"]` из `snapshot["widgets"]` можно, пока документ жив,
 получить `doc.ref(...)` и сопоставить `name`, `type_name`, `bounds`
 и `bounds_in_document`. Перестройка дерева не обновляет уже прочитанный
-снимок.
+снимок. Вызовы `ref.style_state()` и `ref.resolve_style()` на полученной
+ссылке показывают текущее состояние и [стиль виджета](style.md).
 
 [Интерфейс C](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/include/termin/gui_native/tc_ui_document.h)
 задаёт дескрипторы и события. В [документе](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/src/tc_ui_document.c)

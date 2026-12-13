@@ -138,6 +138,7 @@ nav:
       - В какую область приходит ввод: interface/routing.md
       - Обработчики в сцене: interface/handlers.md
       - Документ, виджеты и фокус: interface/document.md
+      - Откуда у кнопки цвет: interface/style.md
       - UiScript и экземпляр интерфейса: interface/uiscript.md
       - Как виджеты делят место: interface/layout.md
       - Два экрана одного размера: interface/density.md
