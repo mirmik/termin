@@ -3,18 +3,30 @@
 extern "C" {
 #include "core/tc_light_capability.h"
 #include "core/tc_scene.h"
+#include "core/tc_scene_render_state.h"
 }
 
 namespace termin::rendering_manager_detail {
 
+    struct LightCollection {
+        std::vector<Light> lights;
+        bool has_baked_lighting = false;
+    };
+
     static bool collect_lights_cap_cb(tc_component* c, void* user_data) {
-        std::vector<Light>* lights = static_cast<std::vector<Light>*>(user_data);
+        auto& collection = *static_cast<LightCollection*>(user_data);
         const tc_light_capability* cap = tc_light_capability_get(c);
         if (!cap || !cap->vtable || !cap->vtable->get_light_data)
             return true;
 
-        tc_light_data ld;
+        tc_light_data ld{};
+        ld.attenuation[0] = 1.0;
         if (!cap->vtable->get_light_data(c, &ld))
+            return true;
+
+        // The same list drives shading and shadow maps. Visibility-only and
+        // older indirect-RGB grids have no baked direct light to replace it.
+        if (collection.has_baked_lighting && ld.bake_mode == TC_LIGHT_BAKE_BAKED)
             return true;
 
         Light light;
@@ -27,6 +39,7 @@ namespace termin::rendering_manager_detail {
             light.range = ld.range;
         light.inner_angle = ld.inner_angle;
         light.outer_angle = ld.outer_angle;
+        light.attenuation = {ld.attenuation[0], ld.attenuation[1], ld.attenuation[2]};
         light.shadows.enabled = ld.shadows.enabled;
         light.shadows.bias = ld.shadows.bias;
         light.shadows.normal_bias = ld.shadows.normal_bias;
@@ -36,23 +49,28 @@ namespace termin::rendering_manager_detail {
         light.shadows.split_lambda = ld.shadows.split_lambda;
         light.shadows.cascade_blend = ld.shadows.cascade_blend;
         light.shadows.blend_distance = ld.shadows.blend_distance;
-        lights->push_back(std::move(light));
+        collection.lights.push_back(std::move(light));
         return true;
     }
 
     std::vector<Light> collect_lights(tc_scene_handle scene) {
-        std::vector<Light> lights;
         if (!tc_scene_handle_valid(scene))
-            return lights;
+            return {};
 
         tc_component_cap_id light_cap = tc_light_capability_id();
         if (light_cap == TC_COMPONENT_CAPABILITY_INVALID_ID)
-            return lights;
+            return {};
 
-        tc_scene_foreach_with_capability(
-            scene, light_cap, collect_lights_cap_cb, &lights, TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_ENTITY_ENABLED);
+        const auto* field = tc_scene_get_sky_visibility(scene);
+        LightCollection collection;
+        collection.has_baked_lighting = field && field->sh;
+        tc_scene_foreach_with_capability(scene,
+                                         light_cap,
+                                         collect_lights_cap_cb,
+                                         &collection,
+                                         TC_SCENE_FILTER_ENABLED | TC_SCENE_FILTER_ENTITY_ENABLED);
 
-        return lights;
+        return std::move(collection.lights);
     }
 
 } // namespace termin::rendering_manager_detail

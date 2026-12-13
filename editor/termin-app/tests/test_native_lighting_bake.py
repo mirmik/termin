@@ -27,7 +27,7 @@ def session(tmp_path, monkeypatch):
     spawn = Mock(return_value=process)
     apply = Mock(return_value=True)
     layout = Mock(return_value=("roof",))
-    state = SimpleNamespace(has_sky_visibility=True, has_indirect_lighting=False)
+    state = SimpleNamespace(has_sky_visibility=True, has_indirect_lighting=False, has_directional_lighting=False)
     settings = Mock(return_value=None)
     monkeypatch.setattr(model, "time", SimpleNamespace(monotonic=now))
     monkeypatch.setattr(model, "subprocess", SimpleNamespace(Popen=spawn, DEVNULL=-3))
@@ -60,7 +60,14 @@ def session(tmp_path, monkeypatch):
 def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeypatch, extra_settings, expected_bounces):
     scene_menu = next(spec for spec in build_editor_menu_inventory() if spec.name == "Scene")
     assert "Bake Lighting..." in [item.label for item in scene_menu.items if item]
-    monkeypatch.setattr(ui, "baked_settings", lambda _: {"quality": "final", "spacing": 0.5, **extra_settings})
+    session.state.has_indirect_lighting = session.state.has_directional_lighting = bool(expected_bounces)
+    summary = Mock(return_value={
+        "settings": {"quality": "final", "spacing": 0.5, **extra_settings},
+        "grid": {"spacing": 0.5, "size": [12, 15, 8], "probes": 1440},
+        "lights": {"mixed": 1 if expected_bounces else 0, "baked": 1 if expected_bounces else 0},
+        "representation": "sh1" if expected_bounces else "sky",
+    })
+    monkeypatch.setattr(ui, "baked_summary", summary)
     controller = session.controller
     document = tc_ui_document_create()
     document.presentation_metrics = PresentationMetrics.identity(Size(900, 600))
@@ -75,6 +82,9 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         assert dialog.quality.selected_index == 1
         assert dialog.spacing.value == 0.5
         assert dialog.bounces.value == expected_bounces
+        assert "1,440 probes (12 × 15 × 8) at 0.5 m" in dialog.probes.text
+        assert dialog.probes.text.startswith("Active   Directional SH1" if expected_bounces else "Active   Sky visibility")
+        assert ("1 mixed, 1 baked" if expected_bounces else "0 mixed, 0 baked") in dialog.lights.text
         assert dialog.dialog.activate("check")
         assert controller.running
         assert not controller.start()
@@ -89,10 +99,13 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         assert not dialog.spacing.widget.enabled
         assert not dialog.bounces.widget.enabled
         session.finish("stale", code=1, changed_entities=[{"name": "Roof", "change": "modified"}],
+                       changed_lights=[{"name": "Lamp", "change": "removed"}],
                        affected_bounds={"min": [1, 0, 2], "max": [4, 5, 6]})
         assert dialog.spacing.widget.enabled
         assert "Roof (modified)" in dialog.report.text
+        assert "Lamp (removed)" in dialog.report.text
         assert "[4, 5, 6]" in dialog.report.text
+        summary.assert_called_once_with(session.target.path)
         session.apply.assert_not_called()
         assert dialog.bounces.widget.enabled
         dialog.bounces.value = 4
@@ -101,6 +114,11 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         assert session.spawn.call_args.args[0][-2:] == ["--bounces", "4"]
         session.finish()
         session.apply.assert_called_once_with(session.target.scene, session.target.path, diagnostics={})
+        assert dialog.show()
+        assert dialog.dialog.activate("rebuild")
+        assert "--check" not in session.spawn.call_args.args[0]
+        assert session.spawn.call_args.args[0][-3:] == ["--bounces", "4", "--force"]
+        session.finish()
     finally:
         dialog.close()
         tc_ui_document_destroy(document)
@@ -127,6 +145,12 @@ def test_bake_refuses_unsaved_scene_and_checks_target_on_completion(session):
     session.apply.assert_not_called()
     assert "active scene changed" in controller.message
     assert controller.next_deadline is None
+
+
+def test_check_cannot_force_a_rebuild(session):
+    assert not session.controller.start(check=True, force=True)
+    assert "either Check or Rebuild" in session.controller.message
+    session.spawn.assert_not_called()
 
 
 @pytest.mark.parametrize("bounces", [-1, 5, 1.5, True])
@@ -194,6 +218,7 @@ def test_surface_bake_tracks_material_and_sky_changes_until_undo(session):
     model.lighting_path(session.target.path).touch()
     session.state.has_indirect_lighting = True
     controller.scene_changed()
+    assert controller.active_representation == "rgb"
     session.layout.assert_called_with(session.target.scene, include_materials=True)
 
     def invalidate(scene, path, *, diagnostics):
@@ -221,6 +246,45 @@ def test_surface_bake_tracks_material_and_sky_changes_until_undo(session):
     controller.poll()
     session.layout.assert_called_with(session.target.scene, include_materials=True)
     assert "Restored" in controller.message
+    session.settings.assert_not_called()
+
+
+def test_directional_bake_tracks_changed_lights_and_clears_diagnostics_on_undo(session):
+    controller = session.controller
+    model.lighting_path(session.target.path).touch()
+    session.state.has_indirect_lighting = session.state.has_directional_lighting = True
+    controller.scene_changed()
+    assert controller.active_representation == "sh1"
+    controller.result = {"changed_lights": [{"name": "Old", "change": "removed"}]}
+
+    def apply(scene, path, *, diagnostics):
+        valid = session.layout.return_value == ("roof",)
+        if not valid:
+            diagnostics.update(changed_lights=[
+                {"name": "Lamp", "change": "removed"}, {"name": "Sun", "change": "modified"},
+                {"name": "Lamp 2", "change": "added"},
+            ])
+        session.state.has_sky_visibility = valid
+        session.state.has_indirect_lighting = session.state.has_directional_lighting = valid
+        return valid
+
+    def edit(layout):
+        session.layout.return_value = layout
+        controller.scene_changed()
+        session.now.return_value = controller.next_deadline
+        controller.poll()
+        session.layout.assert_called_with(session.target.scene, include_materials=True)
+        return ui._report(controller.message, controller.result, controller.live_changes)
+
+    session.apply.side_effect = apply
+    text = edit(("roof", "changed lights"))
+    assert controller.active_representation is None
+    assert "Mixed or baked lights changed" in text
+    assert "Lamp (removed)" in text and "Sun (modified)" in text and "Lamp 2 (added)" in text
+    assert "Old" not in text
+    text = edit(("roof",))
+    assert controller.active_representation == "sh1"
+    assert "Restored" in text and "Lamp" not in text and "Old" not in text
     session.settings.assert_not_called()
 
 

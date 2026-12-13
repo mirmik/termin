@@ -58,37 +58,30 @@ def test_timed_out_queued_request_is_cancelled_before_main_thread_poll() -> None
 
 
 def test_main_thread_claim_wins_timeout_race_and_returns_completed_result() -> None:
+    queued = threading.Event()
     started = threading.Event()
-    release = threading.Event()
-    executor = PythonScriptExecutor(lambda: {"started": started, "release": release})
+    executor = PythonScriptExecutor(lambda: {"started": started, "time": time})
     result_holder = []
 
+    def wake_owner() -> None:
+        # The worker starts its timeout after wakeup returns. Wait for the
+        # owner to claim this request even on a busy test machine.
+        queued.set()
+        assert started.wait(timeout=5.0)
+
+    executor.set_wakeup(wake_owner)
     worker = threading.Thread(
         target=lambda: result_holder.append(
             executor.execute_script_from_any_thread(
-                "started.set()\nrelease.wait()\nprint('completed')",
-                timeout=0.01,
+                "started.set()\ntime.sleep(0.05)\nprint('completed')",
+                timeout=0.0,
             )
         )
     )
     worker.start()
-
-    def release_after_claim() -> None:
-        assert started.wait(timeout=1.0)
-        time.sleep(0.05)
-        release.set()
-
-    releaser = threading.Thread(target=release_after_claim)
-    releaser.start()
-    deadline = time.monotonic() + 1.0
-    processed = 0
-    while processed == 0 and time.monotonic() < deadline:
-        processed = executor.process_pending()
-        if processed == 0:
-            time.sleep(0.001)
-    assert processed == 1
-    worker.join(timeout=1.0)
-    releaser.join(timeout=1.0)
+    assert queued.wait(timeout=5.0)
+    assert executor.process_pending() == 1
+    worker.join(timeout=5.0)
 
     assert not worker.is_alive()
     assert result_holder[0].ok

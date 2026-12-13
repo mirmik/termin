@@ -8,6 +8,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/vector.h>
 #include <tcbase/tc_log.hpp>
 
 namespace nb = nanobind;
@@ -16,8 +17,8 @@ using termin::bake::StaticVisibility;
 namespace {
     using Input = nb::ndarray<nb::numpy, const float, nb::c_contig, nb::device::cpu>;
     using Output = nb::ndarray<nb::numpy, float, nb::ndim<1>, nb::c_contig>;
-    using Colors = nb::ndarray<nb::numpy, float, nb::ndim<2>, nb::c_contig>;
-    using Grid = nb::ndarray<nb::numpy, float, nb::ndim<4>, nb::c_contig>;
+    using Probes = nb::ndarray<nb::numpy, float, nb::c_contig>;
+    using ProbeFormat = StaticVisibility::ProbeFormat;
 
     const float* aligned_data(const Input& array) {
         if (reinterpret_cast<uintptr_t>(array.data()) % alignof(float) != 0)
@@ -45,14 +46,17 @@ namespace {
         }
     }
 
-    Colors indirect(const StaticVisibility& self,
-                    const Input& points,
-                    const Input& surfaces,
-                    const std::array<double, 3>& sky,
-                    int samples,
-                    int bounces,
-                    double radius,
-                    double bias) {
+    Probes sample_indirect(const StaticVisibility& self,
+                           const Input& points,
+                           const Input& surfaces,
+                           const std::array<double, 3>& sky,
+                           int samples,
+                           int bounces,
+                           double radius,
+                           double bias,
+                           ProbeFormat format,
+                           std::span<const termin::Light> mixed,
+                           std::span<const termin::Light> baked) {
         try {
             if (points.ndim() != 2 || points.shape(1) != 3)
                 throw std::invalid_argument("points must have shape (N, 3)");
@@ -62,29 +66,68 @@ namespace {
                 throw std::invalid_argument("surfaces must have shape (triangle_count, R, R, 12) with R in [1, 32]");
 
             const size_t count = points.shape(0);
-            auto values = std::make_unique_for_overwrite<float[]>(count * 3);
-            const StaticVisibility::IndirectSettings settings{
-                aligned_data(surfaces), surfaces.shape(1), {sky[0], sky[1], sky[2]}, samples, bounces, radius, bias};
+            const size_t size = count * (format == ProbeFormat::SH1 ? 12 : 3);
+            auto values = std::make_unique_for_overwrite<float[]>(size);
+            const StaticVisibility::IndirectSettings settings{aligned_data(surfaces),
+                                                              surfaces.shape(1),
+                                                              {sky[0], sky[1], sky[2]},
+                                                              samples,
+                                                              bounces,
+                                                              radius,
+                                                              bias,
+                                                              format,
+                                                              mixed,
+                                                              baked};
             {
                 nb::gil_scoped_release release;
-                self.indirect(aligned_data(points), {values.get(), count * 3}, settings);
+                self.indirect(aligned_data(points), {values.get(), size}, settings);
             }
             nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
-            return Colors(values.release(), {count, 3}, owner);
+            if (format == ProbeFormat::SH1)
+                return Probes(values.release(), {count, 4, 3}, owner);
+            return Probes(values.release(), {count, 3}, owner);
         } catch (const std::exception& error) {
             tc::Log::error(error, "[StaticVisibility] Cannot sample indirect light");
             throw;
         }
     }
 
-    Grid filter_indirect(const StaticVisibility& self,
-                         const Input& rgb,
-                         const std::array<double, 3>& origin,
-                         float spacing,
-                         float bias) {
+    Probes indirect(const StaticVisibility& self,
+                    const Input& points,
+                    const Input& surfaces,
+                    const std::array<double, 3>& sky,
+                    int samples,
+                    int bounces,
+                    double radius,
+                    double bias) {
+        return sample_indirect(self, points, surfaces, sky, samples, bounces, radius, bias, ProbeFormat::Rgb, {}, {});
+    }
+
+    Probes indirect_sh(const StaticVisibility& self,
+                       const Input& points,
+                       const Input& surfaces,
+                       const std::array<double, 3>& sky,
+                       std::vector<termin::Light> mixed,
+                       std::vector<termin::Light> baked,
+                       int samples,
+                       int bounces,
+                       double radius,
+                       double bias) {
+        // The vector casters copy each Light before sample_indirect releases
+        // the GIL. The spans therefore never refer to a live Python object.
+        return sample_indirect(
+            self, points, surfaces, sky, samples, bounces, radius, bias, ProbeFormat::SH1, mixed, baked);
+    }
+
+    Probes filter_indirect(const StaticVisibility& self,
+                           const Input& rgb,
+                           const std::array<double, 3>& origin,
+                           float spacing,
+                           float bias) {
         try {
-            if (rgb.ndim() != 4 || rgb.shape(3) != 3)
-                throw std::invalid_argument("rgb must have shape (nz, ny, nx, 3)");
+            const bool sh = rgb.ndim() == 5 && rgb.shape(3) == 4 && rgb.shape(4) == 3;
+            if (!sh && !(rgb.ndim() == 4 && rgb.shape(3) == 3))
+                throw std::invalid_argument("rgb must have shape (nz, ny, nx, 3) or (nz, ny, nx, 4, 3)");
             termin::Vec3i shape;
             for (int k = 0; k < 3; ++k) {
                 const size_t size = rgb.shape(2 - k);
@@ -95,11 +138,18 @@ namespace {
             auto values = std::make_unique_for_overwrite<float[]>(rgb.size());
             {
                 nb::gil_scoped_release release;
-                self.filter_indirect(
-                    aligned_data(rgb), values.get(), shape, {origin[0], origin[1], origin[2]}, spacing, bias);
+                self.filter_indirect(aligned_data(rgb),
+                                     values.get(),
+                                     sh ? ProbeFormat::SH1 : ProbeFormat::Rgb,
+                                     shape,
+                                     {origin[0], origin[1], origin[2]},
+                                     spacing,
+                                     bias);
             }
             nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
-            return Grid(values.release(), {rgb.shape(0), rgb.shape(1), rgb.shape(2), 3}, owner);
+            if (sh)
+                return Probes(values.release(), {rgb.shape(0), rgb.shape(1), rgb.shape(2), 4, 3}, owner);
+            return Probes(values.release(), {rgb.shape(0), rgb.shape(1), rgb.shape(2), 3}, owner);
         } catch (const std::exception& error) {
             tc::Log::error(error, "[StaticVisibility] Cannot filter indirect light");
             throw;
@@ -171,11 +221,24 @@ void bind_static_visibility(nb::module_& module) {
              nb::arg("radius") = 100.0,
              nb::arg("bias") = 0.001,
              "Mean linear RGB from emission and diffuse paths at isotropic probes, excluding the direct sky.")
+        .def("indirect_sh",
+             &indirect_sh,
+             nb::arg("points").noconvert(),
+             nb::arg("surfaces").noconvert(),
+             nb::arg("sky"),
+             nb::kw_only(),
+             nb::arg("mixed") = nb::tuple(),
+             nb::arg("baked") = nb::tuple(),
+             nb::arg("samples") = 32,
+             nb::arg("bounces") = 1,
+             nb::arg("radius") = 100.0,
+             nb::arg("bias") = 0.001,
+             "Diffuse DC, X, Y, Z coefficients per RGB probe. Mixed lights contribute only via reflections.")
         .def("filter_indirect",
              &filter_indirect,
              nb::arg("rgb").noconvert(),
              nb::arg("origin"),
              nb::arg("spacing"),
              nb::arg("bias") = 0.001,
-             "Normalize a 3x3x3 RGB kernel over visible neighbors. The grid is ZYX, origin is XYZ before Z bias.");
+             "Normalize a 3x3x3 RGB or SH kernel over visible neighbors. Grid is ZYX, origin is XYZ before Z bias.");
 }

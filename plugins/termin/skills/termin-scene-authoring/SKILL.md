@@ -64,7 +64,18 @@ with open_authoring_project(sys.argv[1]) as project:
 
 For diffuse reflections and glowing surfaces, use `CookTorrancePBR` (the builder default) or another camera-independent opaque `@surface` with `termin.surface.standard-pbr:1` on all static participants. Keep old `NormalizedPBR` for receivers only. Set both `u_emission_color` and `u_emission_intensity` on emitters. See [generate_indirect.py](scripts/generate_indirect.py) for a runnable example.
 
-Run `termin bake-lighting Scenes/Gallery.scene --bounces 2 --spacing 0.25 --probe -3.9 0.2 1.48 --probe 3.9 0.2 1.48`. Compare linear `indirect_rgb` in the same scene under the warm and cool panels. Use 1–4 bounces. Pass 0 for CPU-only sky visibility. New surfaces need headless Vulkan, `slangc` and `termin_shaderc`. Cache hits and checks need no GPU. Recheck after changes to static materials, imported Slang modules, sky or ambient intensity. Look for `reason` equal to `surface` and `sky_changed`. Direct lights remain dynamic.
+Run `termin bake-lighting Scenes/Gallery.scene --bounces 2 --spacing 0.25 --probe -3.9 0.2 1.48 --probe 3.9 0.2 1.48`. Compare linear `indirect_rgb` in the same scene under the warm and cool panels. Use 1–4 bounces. Pass 0 for CPU-only sky visibility. New surfaces need headless Vulkan, `slangc` and `termin_shaderc`. Cache hits and checks need no GPU. Recheck after changes to static materials, imported Slang modules, sky or ambient intensity. Look for `reason` equal to `surface` and `sky_changed`.
+
+Set `LightComponent.bake_mode` when creating point, directional or spot lights. The default `"dynamic"` keeps direct lighting fully live. Use `builder.sun(bake_mode="mixed")` to keep direct shadows and highlights live while baking diffuse reflections. Use `builder.light("Lamp", position=(1, 1, 2), bake_mode="baked", intensity=6, attenuation=(1, 0, 1), range=5)` for a fixed point light whose diffuse direct light and reflections both come from probes. Without a current directional field all three modes give live direct light. Prefer Mixed for crisp shadows, shiny surfaces or GL 3.3 / WebGL2 Standard Forward. Look for `changed_lights` when a bake becomes stale.
+
+Run [generate_room.py](scripts/generate_room.py) in a scratch project with `termin python <room_example> Probe.terminproj`. Compare the light reaching opposite sides of its movable white sphere.
+
+```sh
+termin bake-lighting Scenes/Room.scene --bounces 2 --spacing 0.25
+termin bake-lighting Scenes/Room.scene --check --probe 0.24 -0.40 0.65 --normal -1 0 0 --normal 1 0 0
+```
+
+Expect `lights` to count one Mixed and one Baked source. For `representation="sh1"`, `indirect_rgb` is the mean baked RGB, including any Baked direct light. Each `directions[].diffuse_rgb` evaluates it for one world-space normal, before receiver color. Use `surface_rgb` and `surface_sky_visibility` to include the shader's half-cell offset along the normal at a wall or floor. Old `rgb` data is isotropic. Use `--force` with positive bounces to upgrade a matching older file.
 
 ## Verify the result
 

@@ -6,14 +6,18 @@ import termin_sky_visibility;
 
 public static const float TERMIN_STANDARD_PBR_PI = 3.14159265359;
 
-public float4 sample_forward_baked_lighting(float3 world_pos) {
+public float4 sample_forward_baked_lighting(float3 world_pos, float3 normal_world) {
 #if TERMIN_MAX_SHADOW_SAMPLERS == 8
     // GL 3.3 and WebGL2 spend all 16 guaranteed fragment texture units
     // on eight shadow maps, five material textures and three IBL textures.
     return float4(1.0, 0.0, 0.0, 0.0);
 #else
-    return sample_baked_lighting(world_pos);
+    return sample_baked_lighting(world_pos, normal_world);
 #endif
+}
+
+public float4 sample_forward_baked_lighting(float3 world_pos) {
+    return sample_forward_baked_lighting(world_pos, float3(0.0));
 }
 
 public struct StandardPbrLighting {

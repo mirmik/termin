@@ -222,6 +222,106 @@ with open_authoring_project("Probe.terminproj") as project:
     assert "indirect_rgb" not in _bake(scene, *probes)["probes"][0]
 
 
+def test_sun_modes_normals_and_live_edits(scene):
+    _require_surface_bake()
+    data = json.loads(scene.read_bytes())
+    data["scene"]["extensions"]["render_state"]["lighting"]["ambient_intensity"] = 0.0
+    sun = next(item for item in data["scene"]["entities"] if item["name"] == "Sun")
+    source = sun["components"][0]["data"]
+    source.update(bake_mode="mixed", intensity=3.0)
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    args = ("--probe", "3", "0", "1", "--normal", "0", "0", "2", "--normal", "0", "0", "-1")
+    mixed = _bake(scene, "--bounces", "1", *args)
+    assert mixed["representation"] == "sh1" and mixed["lights"] == {"mixed": 1, "baked": 0}
+    up, down = mixed["probes"][0]["directions"]
+    assert up["normal"] == [0, 0, 1]
+    assert min(down["diffuse_rgb"]) > max(up["diffuse_rgb"]) + 0.01
+
+    # Shadow map settings and translating a directional light have no effect on the bake.
+    source["shadows_enabled"] = False
+    sun["pose"]["position"][0] += 5
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    assert _bake(scene, "--check", *args)["probes"] == mixed["probes"]
+    source["bake_mode"] = "baked"
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert stale["changed_lights"] == [{"name": "Sun", "uuid": sun["uuid"], "change": "modified"}]
+    assert stale["changed_entities"] == [] and not stale["sky_changed"]
+    baked = _bake(scene, *args)
+    assert baked["lights"] == {"mixed": 0, "baked": 1} and baked["surface_cache_hits"] == 6
+    assert min(baked["probes"][0]["directions"][0]["diffuse_rgb"]) > max(up["diffuse_rgb"]) + 0.2
+    assert _bake(scene, "--check", *args)["probes"] == baked["probes"]
+    assert _bake(scene, "--check", "--bounces", "0", code=1)["changed_lights"] == []
+    for bad in [("--normal", "1", "0", "0"), (*args, "--normal", "0", "0", "0")]:
+        assert "--normal" in _bake(scene, "--check", *bad, code=2)["diagnostics"][0]["message"]
+
+    _run(scene.parents[1], "python", "-c", """
+from termin.engine import SceneKey, SceneRole
+from termin.player import open_authoring_project
+from termin.player.bake_lighting import apply_baked_lighting, baked_summary, static_layout
+from termin.render import scene_render_state
+from termin.render_components import LightComponent
+
+with open_authoring_project("Probe.terminproj") as project:
+    path = "Scenes/Probe.scene"
+    scene = project.scene_manager.load_scene(SceneKey(path, SceneRole.AUTHORING), path)
+    state = scene_render_state(scene)
+    assert baked_summary(path)["lights"] == {"mixed": 0, "baked": 1}
+    assert apply_baked_lighting(scene, path) and state.has_directional_lighting
+    previous = static_layout(scene, include_materials=True)
+    light = scene.find_entity_by_name("Sun").get_component(LightComponent)
+    light.intensity *= 2
+    assert previous != static_layout(scene, include_materials=True)
+    changes = {}
+    assert not apply_baked_lighting(scene, path, diagnostics=changes)
+    assert changes["changed_lights"][0]["name"] == "Sun" and not state.has_directional_lighting
+    light.intensity /= 2
+    assert apply_baked_lighting(scene, path) and state.has_directional_lighting
+""")
+    source["bake_mode"] = "dynamic"
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    assert _bake(scene, "--check", code=1)["changed_lights"][0]["change"] == "removed"
+    assert _bake(scene, *args)["probes"][0]["indirect_rgb"] == [0, 0, 0]
+
+
+def test_room_example_and_spot_parameters_are_checkable_without_baking(tmp_path):
+    project = tmp_path / "Demo.terminproj"
+    project.write_text('{"name":"Demo","version":1}', encoding="utf-8")
+    _run(tmp_path, "python", _GENERATOR.with_name("generate_room.py"), project)
+    report = json.loads(_run(tmp_path, "bake-lighting", "Scenes/Room.scene", "--bounces", "2", "--check", code=1))
+    assert report["status"] == "missing" and report["lights"] == {"mixed": 1, "baked": 1}
+    assert not (tmp_path / ".termin" / "lighting-cache").exists()
+    _run(tmp_path, "python", "-c", """
+from termin.geombase import Quat, Vec3
+from termin.player import open_authoring_project
+from termin.player._lighting_lights import LightInputs
+from termin.player.scene_builder import SceneBuilder
+from termin.render_components import LightComponent
+
+with open_authoring_project("Demo.terminproj") as project:
+    builder = SceneBuilder(project, scene_uuid="lights")
+    builder.sun()
+    point = builder.light("point", bake_mode="baked", color=(0.8, 0.4, 0.1))
+    pivot = builder.entity("pivot")
+    spot = builder.light("spot", parent=pivot, light_type="spot", bake_mode="mixed", range=8,
+                         direction=(0, 0, -1), inner_angle=0.25, outer_angle=0.5, attenuation=(1, 0, 0.25))
+    inputs = LightInputs.collect(builder.scene)
+    before = inputs.manifest
+    assert len(inputs.mixed) == len(inputs.baked) == 1
+    assert inputs.baked[0].range is None
+    value = inputs.mixed[0]
+    assert value.direction.z < -0.999 and value.range == 8
+    assert value.inner_angle == 0.25 and value.outer_angle == 0.5 and value.attenuation.quadratic == 0.25
+    point.transform.set_local_rotation(Quat.from_axis_angle(Vec3.unit_x(), 1))
+    assert not LightInputs.collect(builder.scene).changes(before)
+    pivot.transform.set_local_position(Vec3(1, 0, 0))
+    diff = LightInputs.collect(builder.scene).changes(before)
+    assert diff == [{"name": "spot", "uuid": spot.uuid, "change": "modified"}]
+    spot.get_component(LightComponent).enabled = False
+    assert LightInputs.collect(builder.scene).changes(before)[0]["change"] == "removed"
+""")
+
+
 def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
     artifact = scene.with_suffix(".scene.lighting")
     _bake(scene)

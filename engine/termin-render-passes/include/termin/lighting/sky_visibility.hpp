@@ -18,7 +18,7 @@ namespace termin {
         float spacing;
         float size[3];
         float columns;
-        // RGB unpack scale, zero for visibility-only R8 atlases. W is unused.
+        // RGB unpack scale, zero for visibility-only R8 atlases. W selects SH.
         float indirect_scale[4];
     };
     static_assert(sizeof(SkyVisibilityStd140) == 48);

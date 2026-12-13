@@ -6,24 +6,40 @@ import weakref
 
 from termin.editor_core.lighting_bake_controller import LightingBakeController
 from termin.gui_native import DialogAction, Size
-from termin.player.bake_lighting import baked_settings
+from termin.player.bake_lighting import baked_summary
 
 from .metrics import EDITOR_UI_METRICS as METRICS
 
 
 _QUALITIES = ("preview", "final")
+_REPRESENTATIONS = {"sky": "Sky visibility", "rgb": "Indirect RGB", "sh1": "Directional SH1"}
 
 
-def _report(message: str, result: dict | None, live_changes: dict) -> str:
+def _grid_text(grid: dict) -> str:
+    dimensions = " × ".join(map(str, grid["size"]))
+    return f'{grid["probes"]:,} probes ({dimensions}) at {grid["spacing"]:g} m'
+
+
+def _light_text(lights: dict) -> str:
+    return f'{lights["mixed"]} mixed, {lights["baked"]} baked'
+
+
+def _report(message: str, result: dict | None, live_changes: dict, saved: dict | None = None) -> str:
     lines = [message]
     result = result or {}
+    saved = saved or {}
     grid = result.get("grid")
-    if grid:
-        dimensions = " × ".join(map(str, grid["size"]))
-        lines.append(f'{grid["probes"]:,} probes ({dimensions}) at {grid["spacing"]:g} m spacing.')
-    changes = live_changes if live_changes.get("changed_entities") or live_changes.get("sky_changed") else result
+    if grid and grid != saved.get("grid"):
+        lines.append(_grid_text(grid))
+    lights = result.get("lights")
+    if lights and lights != saved.get("lights"):
+        lines.append(f'Light sources   {_light_text(lights)}')
+    changed = any(live_changes.get(key) for key in ("changed_entities", "changed_lights", "sky_changed"))
+    changes = live_changes if changed else result
     if changes.get("sky_changed") and "Sky lighting changed." not in message:
         lines.append("Sky lighting changed.")
+    for light in changes.get("changed_lights", ()):
+        lines.append(f'Light   {light["name"]} ({light["change"]})')
     bounds = changes.get("affected_bounds")
     if bounds:
         corners = [[round(v, 3) for v in bounds[key]] for key in ("min", "max")]
@@ -44,10 +60,11 @@ class NativeLightingBakeDialog:
         self.viewport = viewport
         self.request_render = request_render
         self._settings_key = None
+        self._summary = None
         self._showing_job = False
         root = document.create_vstack("native-bake-lighting")
         root.stable_id = "editor.bake-lighting"
-        root.preferred_size = Size(560.0, 390.0)
+        root.preferred_size = Size(580.0, 460.0)
         root.set_layout_padding(METRICS.dialog_insets)
         root.set_layout_spacing(METRICS.dialog_spacing)
         for text in (
@@ -78,10 +95,15 @@ class NativeLightingBakeDialog:
             row.add_stretch_child(control.widget)
             root.add_fixed_child(row, METRICS.field_row)
         for text in (
-            "Choose 0 for sky visibility only. 1–4 bounces require Vulkan.",
-            "Surface Bake adds colored light from the sky and emissive surfaces.",
+            "0 saves sky visibility. 1–4 bounces use Surface Bake on Vulkan.",
+            "Directional probes include sky, emission, mixed and baked lights.",
+            "Mixed lights bake indirect light. Baked lights also bake direct light.",
         ):
             root.add_fixed_child(document.create_label(text), METRICS.section_row)
+        self.probes = document.create_label("", "lighting-probes")
+        self.lights = document.create_label("", "lighting-sources")
+        root.add_fixed_child(self.probes, METRICS.section_row)
+        root.add_fixed_child(self.lights, METRICS.section_row)
         self.report = document.create_text_area()
         self.report.widget.enabled = False
         root.add_stretch_child(self.report.widget)
@@ -91,12 +113,13 @@ class NativeLightingBakeDialog:
 
         def finished(value) -> None:
             owner = weak_self()
-            if owner is not None and value.action_id in {"bake", "check"}:
+            if owner is not None and value.action_id in {"bake", "rebuild", "check"}:
                 owner.controller.start(
                     quality=_QUALITIES[owner.quality.selected_index],
                     spacing=owner.spacing.value,
                     bounces=round(owner.bounces.value),
                     check=value.action_id == "check",
+                    force=value.action_id == "rebuild",
                 )
 
         self.dialog.connect_finished(finished)
@@ -105,20 +128,38 @@ class NativeLightingBakeDialog:
     def show(self) -> bool:
         if self.dialog.open:
             return False
-        target = self.controller.target()
-        key = (target.path, target.artifact_stamp()) if target is not None else None
-        if key is None or self._settings_key != key:
-            settings = baked_settings(target.path) if target is not None else None
-            self.quality.selected_index = _QUALITIES.index(settings["quality"]) if settings else 0
-            self.spacing.value = settings["spacing"] if settings else 1.0
-            self.bounces.value = settings.get("bounces", 0) if settings else 0
-            self._settings_key = key
         self._showing_job = self.controller.running
         self._refresh(self.controller.message)
         shown = self.dialog.show(self.viewport())
         if shown:
             self.request_render()
         return shown
+
+    def _refresh_report(self, message: str) -> None:
+        target = self.controller.target()
+        key = (target.path, target.artifact_stamp()) if target is not None else None
+        if key is None or self._settings_key != key:
+            self._summary = baked_summary(target.path) if target is not None else None
+            settings = self._summary["settings"] if self._summary else None
+            self.quality.selected_index = _QUALITIES.index(settings["quality"]) if settings else 0
+            self.spacing.value = settings["spacing"] if settings else 1.0
+            self.bounces.value = settings.get("bounces", 0) if settings else 0
+            self._settings_key = key
+        if self._summary is None:
+            self.probes.text = "No saved probes."
+            self.lights.text = "Use Check to estimate the grid and count the lights."
+        else:
+            mode = self._summary["representation"]
+            status = "Active" if self.controller.active_representation == mode else "Inactive"
+            self.probes.text = f'{status}   {_REPRESENTATIONS[mode]}   {_grid_text(self._summary["grid"])}'
+            self.lights.text = f'Saved light sources   {_light_text(self._summary["lights"])}'
+        if self.controller.project_file is None or target is None:
+            self.report.text = "Open a project and save an authoring scene before baking."
+        else:
+            self.report.text = _report(
+                message or f"Check or bake {target.path.name}.", self.controller.result,
+                self.controller.live_changes, self._summary,
+            )
 
     def _updated(self, message: str) -> None:
         if self.dialog.open:
@@ -127,7 +168,7 @@ class NativeLightingBakeDialog:
                 self.dialog.close()
                 self.show()
             else:
-                self.report.text = _report(message, self.controller.result, self.controller.live_changes)
+                self._refresh_report(message)
 
     def _refresh(self, message: str) -> None:
         actions = []
@@ -135,17 +176,16 @@ class NativeLightingBakeDialog:
         ready = self.controller.project_file is not None and target is not None
         enabled = ready and not self.controller.running
         if enabled:
-            actions.extend([DialogAction("check", "Check"), DialogAction("bake", "Bake", is_default=True)])
+            actions.extend([
+                DialogAction("check", "Check"),
+                DialogAction("bake", "Bake", is_default=True),
+                DialogAction("rebuild", "Rebuild"),
+            ])
         self.dialog.actions = [*actions, DialogAction("close", "Close", is_cancel=True)]
         self.quality.widget.enabled = enabled
         self.spacing.widget.enabled = enabled
         self.bounces.widget.enabled = enabled
-        if not ready:
-            self.report.text = "Open a project and save an authoring scene before baking."
-        else:
-            self.report.text = _report(
-                message or f"Check or bake {target.path.name}.", self.controller.result, self.controller.live_changes,
-            )
+        self._refresh_report(message)
 
     def close(self) -> None:
         self.controller.changed.disconnect(self._updated)

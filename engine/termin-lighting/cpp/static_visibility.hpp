@@ -5,6 +5,7 @@
 #include <vector>
 
 #include <termin/geom/vec3.hpp>
+#include <termin/lighting/light.hpp>
 
 namespace termin::bake {
 
@@ -14,6 +15,11 @@ namespace termin::bake {
     public:
         static constexpr size_t surface_channels = 12;
 
+        enum class ProbeFormat {
+            Rgb,
+            SH1
+        };
+
         struct IndirectSettings {
             const float* surfaces; // [source triangle][v][u][surface_channels]
             size_t resolution;
@@ -22,6 +28,8 @@ namespace termin::bake {
             int bounces;
             double radius;
             double bias;
+            ProbeFormat format;
+            std::span<const Light> mixed, baked;
         };
 
         StaticVisibility(const float* vertices, size_t triangle_count);
@@ -43,8 +51,13 @@ namespace termin::bake {
                          double radius,
                          double bias) const;
         void indirect(const float* points, std::span<float> output, const IndirectSettings& settings) const;
-        void
-        filter_indirect(const float* rgb, float* output, Vec3i shape, Vec3 origin, float spacing, float bias) const;
+        void filter_indirect(const float* rgb,
+                             float* output,
+                             ProbeFormat format,
+                             Vec3i shape,
+                             Vec3 origin,
+                             float spacing,
+                             float bias) const;
 
     private:
         struct Triangle {
@@ -68,6 +81,7 @@ namespace termin::bake {
         // Without a hit record, stop at the first blocker in traversal order.
         bool
         trace(Vec3 origin, Vec3 direction, double radius, Hit* nearest = nullptr, bool include_origin = false) const;
+        bool visible_light(Vec3 origin, const Light& light, const LightSample& sample, double radius) const;
         Vec3 trace_indirect(Vec3 origin, Vec3 direction, const IndirectSettings& settings, uint32_t seed) const;
     };
 

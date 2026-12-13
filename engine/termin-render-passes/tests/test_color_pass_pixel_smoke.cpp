@@ -473,7 +473,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         services.lights = {};
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.5f);
         const std::array<uint8_t, 12> visibility{0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255};
-        tc_sky_visibility field{visibility.data(), 3, 2, 2, {-1, -0.5f, 0}, 1.0f, 0, nullptr};
+        tc_sky_visibility field{visibility.data(), 3, 2, 2, {-1, -0.5f, 0}, 1.0f, 0, nullptr, nullptr};
         const bool sky_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
                             render_scene("forward sky and emission", false, 1.0f);
         std::array<float, 36> indirect{};
@@ -485,10 +485,23 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         field.indirect = indirect.data();
         const bool indirect_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
                                  render_scene("forward sky, indirect and emission", false, 1.0f, 0.25f, 0.375f);
+        std::array<float, 12 * 12> sh{};
+        for (size_t i = 0; i < visibility.size(); ++i) {
+            sh[i * 12] = 0.375f;
+            sh[i * 12 + 1] = 0.25f;
+            sh[i * 12 + 3] = -1.0f;
+            sh[i * 12 + 7] = 0.875f;
+            sh[i * 12 + 9] = 0.125f;
+            sh[i * 12 + 10] = -0.125f;
+        }
+        field.indirect = nullptr;
+        field.sh = sh.data();
+        const bool directional_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
+                                    render_scene("forward sky, SH and emission", false, 1.0f, 0.5f, 0.125f);
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok;
+        return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok && directional_ok;
     }
 
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {

@@ -353,6 +353,20 @@ if(TERMIN_BUILD_TESTS)
         COMMAND termin_engine_render_frame_planner_test
     )
 
+    if(TARGET termin_components_render::termin_components_render)
+        add_executable(termin_engine_scene_light_collector_test
+            tests/test_scene_light_collector.cpp
+            src/scene_light_collector.cpp
+        )
+        target_include_directories(termin_engine_scene_light_collector_test PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/src
+        )
+        target_link_libraries(termin_engine_scene_light_collector_test PRIVATE
+            termin_engine termin_components_render::termin_components_render
+        )
+        add_test(NAME termin_engine_scene_light_collector_test COMMAND termin_engine_scene_light_collector_test)
+    endif()
+
     add_executable(termin_engine_frame_cadence_test
         tests/test_frame_cadence.cpp
     )

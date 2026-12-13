@@ -17,7 +17,6 @@ NB_MODULE(_lighting_native, m) {
 
     // Import geom module to register Vec3 type
     nb::module_::import_("termin.base._geom_native");
-    bind_static_visibility(m);
 
     // ShadowSettings - scene-wide shadow rendering settings
     nb::class_<ShadowSettings>(m, "ShadowSettings")
@@ -197,19 +196,7 @@ NB_MODULE(_lighting_native, m) {
             [](Light& l, const Vec3& v) { l.direction = v.normalized(); })
         .def_prop_rw(
             "position", [](const Light& l) { return l.position; }, [](Light& l, const Vec3& v) { l.position = v; })
-        .def_prop_rw(
-            "range",
-            [](const Light& l) -> nb::object {
-                if (l.range.has_value())
-                    return nb::float_(l.range.value());
-                return nb::none();
-            },
-            [](Light& l, nb::object v) {
-                if (v.is_none())
-                    l.range = std::nullopt;
-                else
-                    l.range = nb::cast<double>(v);
-            })
+        .def_rw("range", &Light::range)
         .def_rw("inner_angle", &Light::inner_angle)
         .def_rw("outer_angle", &Light::outer_angle)
         .def_rw("attenuation", &Light::attenuation)
@@ -270,4 +257,6 @@ NB_MODULE(_lighting_native, m) {
             return "Light(type=" + std::string(light_type_to_string(l.type)) +
                    ", intensity=" + std::to_string(l.intensity) + ", name='" + l.name + "')";
         });
+
+    bind_static_visibility(m);
 }

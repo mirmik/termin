@@ -46,7 +46,8 @@ def test_agent_example_from_unrelated_project_produces_stable_linked_spans(proje
     assert doctor.returncode == 0, doctor.stderr
     paths = json.loads(doctor.stdout)
     assert Path(paths["engine_root"]) == ROOT
-    for key in ("scene_guide", "scene_example", "lighting_guide", "lighting_example", "indirect_example", "editor_guide"):
+    for key in ("scene_guide", "scene_example", "lighting_guide", "lighting_example", "indirect_example",
+                "room_example", "editor_guide"):
         assert Path(paths[key]).is_file()
 
     def inspect(path, *args):

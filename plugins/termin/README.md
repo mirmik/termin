@@ -58,6 +58,19 @@ For colored light from emissive panels and diffuse sky reflections use
 `termin bake-lighting Scenes/Gallery.scene --bounces 2 --spacing 0.25 --probe -3.9 0.2 1.48 --probe 3.9 0.2 1.48`.
 The first probe should be warm and the second blue. Check `indirect_rgb`
 in the JSON. Baking new surface data needs Vulkan and Slang.
+
+For a furnished room with mixed sunlight, a baked point light and a movable
+white sphere, use `termin_python <room_example> Probe.terminproj`. The optional
+`--no-sun` and `--no-lamp` flags produce separate scenes for comparison.
+
+```sh
+termin bake-lighting Scenes/Room.scene --bounces 2 --spacing 0.25
+termin bake-lighting Scenes/Room.scene --check --probe 0.24 -0.40 0.65 --normal -1 0 0 --normal 1 0 0
+```
+
+Check `representation` for `sh1` and compare `probes[0].directions[].diffuse_rgb`.
+For each light, `bake_mode="dynamic"` is the real-time default, `"mixed"`
+bakes only reflections and `"baked"` includes diffuse direct light too.
 See the [lighting guide](../../docs/render/bake-lighting.md) for the JSON
 report, editor workflow and supported materials.
 

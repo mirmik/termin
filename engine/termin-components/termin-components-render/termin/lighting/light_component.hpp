@@ -1,5 +1,8 @@
 #pragma once
 
+#include <string_view>
+
+#include <core/tc_light_capability.h>
 #include <termin/entity/component.hpp>
 #include <termin/export.hpp>
 #include <termin/geom/vec3.hpp>
@@ -8,6 +11,12 @@
 namespace termin {
 
     class ENTITY_API LightComponent : public CxxComponent {
+        tc_light_bake_mode bake_mode_ = TC_LIGHT_BAKE_DYNAMIC;
+        double range_ = 0.0; // Zero means unlimited in the scene format and inspector.
+        AttenuationCoefficients attenuation_;
+        double inner_angle_ = Light{}.inner_angle;
+        double outer_angle_ = Light{}.outer_angle;
+
     public:
         LightType light_type = LightType::Directional;
         Vec3 color = Vec3(1.0, 1.0, 1.0);
@@ -20,6 +29,29 @@ namespace termin {
 
         std::string get_light_type_str() const;
         void set_light_type_str(const std::string& type);
+
+        tc_light_bake_mode bake_mode() const {
+            return bake_mode_;
+        }
+        const char* get_bake_mode_str() const;
+        bool set_bake_mode_str(std::string_view mode);
+
+        double range() const {
+            return range_;
+        }
+        bool set_range(double value);
+        const AttenuationCoefficients& attenuation() const {
+            return attenuation_;
+        }
+        bool set_attenuation(AttenuationCoefficients value);
+        double inner_angle() const {
+            return inner_angle_;
+        }
+        bool set_inner_angle(double value);
+        double outer_angle() const {
+            return outer_angle_;
+        }
+        bool set_outer_angle(double value);
 
         bool get_shadows_enabled() const {
             return shadows.enabled;

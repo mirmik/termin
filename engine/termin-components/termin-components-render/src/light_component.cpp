@@ -1,15 +1,35 @@
 #include "termin/lighting/light_component.hpp"
 
-#include <tc_inspect_cpp.hpp>
-#include <termin/entity/component_registry.hpp>
+#include <cmath>
+#include <numbers>
 
-extern "C" {
-#include "core/tc_light_capability.h"
-}
+#include <tc_inspect_cpp.hpp>
+#include <tcbase/tc_log.hpp>
+#include <termin/entity/component_registry.hpp>
 
 namespace termin {
 
     namespace {
+
+        struct BakeModeChoice {
+            tc_light_bake_mode mode;
+            const char* value;
+            const char* label;
+        };
+        constexpr BakeModeChoice BAKE_MODES[] = {
+            {TC_LIGHT_BAKE_DYNAMIC, "dynamic", "Dynamic"},
+            {TC_LIGHT_BAKE_MIXED, "mixed", "Mixed"},
+            {TC_LIGHT_BAKE_BAKED, "baked", "Baked"},
+        };
+
+        bool set_cone_angle(double& angle, double value) {
+            if (!std::isfinite(value) || value < 0 || value > std::numbers::pi) {
+                tc::Log::error("[LightComponent] cone angle must be in [0, pi] radians");
+                return false;
+            }
+            angle = value;
+            return true;
+        }
 
         void register_light_component_inspect_fields(tc::InspectFacetBuilder& builder);
 
@@ -25,6 +45,7 @@ namespace termin {
         LightComponent* lc = static_cast<LightComponent*>(cxx);
         Light l = lc->to_light();
 
+        out->bake_mode = lc->bake_mode();
         out->type = static_cast<tc_light_type>(l.type);
         out->color[0] = l.color.x;
         out->color[1] = l.color.y;
@@ -38,6 +59,9 @@ namespace termin {
         out->position[2] = l.position.z;
         out->has_range = l.range.has_value();
         out->range = l.range.value_or(0.0);
+        out->attenuation[0] = l.attenuation.constant;
+        out->attenuation[1] = l.attenuation.linear;
+        out->attenuation[2] = l.attenuation.quadratic;
         out->inner_angle = l.inner_angle;
         out->outer_angle = l.outer_angle;
         out->shadows.enabled = l.shadows.enabled;
@@ -69,11 +93,59 @@ namespace termin {
         light_type = light_type_from_string(type);
     }
 
+    const char* LightComponent::get_bake_mode_str() const {
+        return BAKE_MODES[bake_mode_].value;
+    }
+
+    bool LightComponent::set_bake_mode_str(std::string_view mode) {
+        for (const auto& choice : BAKE_MODES) {
+            if (mode == choice.value) {
+                bake_mode_ = choice.mode;
+                return true;
+            }
+        }
+        tc::Log::error("[LightComponent] bake_mode must be dynamic, mixed or baked");
+        return false;
+    }
+
+    bool LightComponent::set_range(double value) {
+        if (!std::isfinite(value) || value < 0) {
+            tc::Log::error("[LightComponent] range must be finite and non-negative");
+            return false;
+        }
+        range_ = value;
+        return true;
+    }
+
+    bool LightComponent::set_attenuation(AttenuationCoefficients value) {
+        if (!std::isfinite(value.constant) || !std::isfinite(value.linear) || !std::isfinite(value.quadratic) ||
+            value.constant < 0 || value.linear < 0 || value.quadratic < 0 ||
+            (value.constant == 0 && value.linear == 0 && value.quadratic == 0)) {
+            tc::Log::error("[LightComponent] attenuation requires non-negative finite coefficients and a nonzero term");
+            return false;
+        }
+        attenuation_ = value;
+        return true;
+    }
+
+    bool LightComponent::set_inner_angle(double value) {
+        return set_cone_angle(inner_angle_, value);
+    }
+
+    bool LightComponent::set_outer_angle(double value) {
+        return set_cone_angle(outer_angle_, value);
+    }
+
     Light LightComponent::to_light() const {
         Light l;
         l.type = light_type;
         l.color = color;
         l.intensity = intensity;
+        if (range_ > 0)
+            l.range = range_;
+        l.attenuation = attenuation_;
+        l.inner_angle = inner_angle_;
+        l.outer_angle = outer_angle_;
         l.shadows = shadows;
 
         if (entity().valid()) {
@@ -94,6 +166,74 @@ namespace termin {
     }
 
     namespace {
+
+        void register_bake_mode_field(tc::InspectFacetBuilder& builder) {
+            auto info = tc::make_inspect_field_info({"LightComponent", "bake_mode", "Bake Mode", "string"});
+            for (const auto& choice : BAKE_MODES)
+                info.choices.push_back({choice.value, choice.label});
+            info.getter = [](void* obj) {
+                return tc_value_string(static_cast<LightComponent*>(obj)->get_bake_mode_str());
+            };
+            info.setter = [](void* obj, tc_value value, void*) {
+                if (value.type != TC_VALUE_STRING || !value.data.s) {
+                    tc::Log::error("[LightComponent] bake_mode requires a string");
+                    return false;
+                }
+                return static_cast<LightComponent*>(obj)->set_bake_mode_str(value.data.s);
+            };
+            (void)builder.add_field(std::move(info));
+        }
+
+        void register_light_scalar(tc::InspectFacetBuilder& builder,
+                                   const tc::InspectFieldSpec& spec,
+                                   double (LightComponent::*getter)() const,
+                                   bool (LightComponent::*setter)(double)) {
+            auto info = tc::make_inspect_field_info(spec);
+            info.getter = [getter](void* obj) {
+                return tc_value_double((static_cast<LightComponent*>(obj)->*getter)());
+            };
+            info.setter = [setter](void* obj, tc_value value, void*) {
+                return tc::tc_value_is_numeric(&value) &&
+                       (static_cast<LightComponent*>(obj)->*setter)(tc::tc_value_to_double(&value));
+            };
+            (void)builder.add_field(std::move(info));
+        }
+
+        void register_light_falloff_fields(tc::InspectFacetBuilder& builder) {
+            register_light_scalar(builder,
+                                  {"LightComponent", "range", "Range (0 = unlimited)", "double", 0, 1e9, 0.1},
+                                  &LightComponent::range,
+                                  &LightComponent::set_range);
+            register_light_scalar(builder,
+                                  {"LightComponent", "inner_angle", "Inner Angle (rad)", "double", 0, std::numbers::pi},
+                                  &LightComponent::inner_angle,
+                                  &LightComponent::set_inner_angle);
+            register_light_scalar(builder,
+                                  {"LightComponent", "outer_angle", "Outer Angle (rad)", "double", 0, std::numbers::pi},
+                                  &LightComponent::outer_angle,
+                                  &LightComponent::set_outer_angle);
+
+            auto info = tc::make_inspect_field_info(
+                {"LightComponent", "attenuation", "Attenuation (constant, linear, quadratic)", "vec3", 0, 1e9});
+            info.getter = [](void* obj) {
+                const auto& a = static_cast<LightComponent*>(obj)->attenuation();
+                tc_value list = tc_value_list_new();
+                tc_value_list_push(&list, tc_value_double(a.constant));
+                tc_value_list_push(&list, tc_value_double(a.linear));
+                tc_value_list_push(&list, tc_value_double(a.quadratic));
+                return list;
+            };
+            info.setter = [](void* obj, tc_value value, void*) {
+                if (value.type != TC_VALUE_LIST || tc_value_list_size(&value) != 3)
+                    return false;
+                const auto* v = value.data.list.items;
+                if (!tc::tc_value_is_numeric(v) || !tc::tc_value_is_numeric(v + 1) || !tc::tc_value_is_numeric(v + 2))
+                    return false;
+                return static_cast<LightComponent*>(obj)->set_attenuation(
+                    {tc::tc_value_to_double(v), tc::tc_value_to_double(v + 1), tc::tc_value_to_double(v + 2)});
+            };
+            (void)builder.add_field(std::move(info));
+        }
 
         void register_light_type_field(tc::InspectFacetBuilder& builder) {
             tc::InspectFieldInfo info;
@@ -379,6 +519,7 @@ namespace termin {
 
         void register_light_component_inspect_fields(tc::InspectFacetBuilder& builder) {
             register_light_type_field(builder);
+            register_bake_mode_field(builder);
             register_light_color_field(builder);
             tc::stage_inspect_field(builder,
                                     &LightComponent::intensity,
@@ -389,6 +530,7 @@ namespace termin {
                                     0.0,
                                     100.0,
                                     0.1);
+            register_light_falloff_fields(builder);
             register_light_shadow_fields(builder);
         }
 

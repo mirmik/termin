@@ -10,6 +10,7 @@ import numpy as np
 
 from termin.mesh import TcDrawMode
 from termin.mesh.components import MeshComponent
+from termin.player._lighting_lights import LightInputs
 from termin.render_components import MeshRenderer
 from termin.player._lighting_surfaces import SurfaceBatch, SurfaceInputs, material_signature, sky_radiance, surface_batches
 
@@ -44,7 +45,8 @@ def static_layout(scene, *, include_materials: bool = False) -> tuple:
             slots = {part.material_slot for part in mesh.submeshes if part.index_count} or {0}
             item += tuple(material_signature(renderer.get_material_for_slot(slot), None) for slot in sorted(slots))
         layout.append(item)
-    return (sky_radiance(scene) if include_materials else None, tuple(sorted(layout)))
+    environment = (sky_radiance(scene), LightInputs.collect(scene).manifest) if include_materials else None
+    return environment, tuple(sorted(layout))
 
 
 def _triangles(mesh, model: np.ndarray):
@@ -97,6 +99,7 @@ class Geometry:
     triangles: list[np.ndarray]
     batches: list[SurfaceBatch]
     sky: tuple[float, ...] | None
+    lights: LightInputs
 
     @classmethod
     def collect(cls, scene, *, keep_triangles: bool = True, include_materials: bool = False) -> Geometry:
@@ -130,7 +133,8 @@ class Geometry:
             if keep_triangles:
                 buffers.append(triangles)
         return cls(objects, union_bounds(obj["bounds"] for obj in objects.values()), buffers, batches,
-                   sky_radiance(scene) if include_materials else None)
+                   sky_radiance(scene) if include_materials else None,
+                   LightInputs.collect(scene) if include_materials else LightInputs())
 
     def changes(self, previous: dict) -> dict:
         changed, boxes = [], []
@@ -150,14 +154,16 @@ class Geometry:
         return {"changed_entities": changed, "affected_bounds": union_bounds(boxes)}
 
 
-def probe_grid(bounds: dict, spacing: float) -> dict:
+def probe_grid(bounds: dict, spacing: float, *, directional: bool = False) -> dict:
     """Snap to a world lattice. Keep a one-cell margin around static geometry."""
     lower = [math.floor(x / spacing) - 1 for x in bounds["min"]]
     upper = [math.ceil(x / spacing) + 1 for x in bounds["max"]]
     size = [hi - lo + 1 for lo, hi in zip(lower, upper, strict=True)]
     nx, ny, nz = size
-    if nz > (4096 // nx) * (4096 // ny):
-        raise ValueError(f"probe grid {nx} x {ny} x {nz} exceeds the 4096² atlas. Increase --spacing")
+    layers = 4 if directional else 1
+    if nz * layers > (4096 // nx) * (4096 // ny):
+        raise ValueError(f"probe grid {nx} x {ny} x {nz} with {layers} layer(s) per slice exceeds the 4096² atlas. "
+                         "Increase --spacing")
     origin = [i * spacing for i in lower]
     for x, n in zip(origin, size, strict=True):
         axis = np.asarray([x + i * spacing for i in range(n)], dtype=np.float32)
@@ -177,7 +183,7 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
     bias = min(0.001, spacing * 0.01)
     samples = settings["samples"]
     values = np.empty(grid["probes"], dtype=np.uint8)
-    indirect = np.empty((len(values), 3), dtype=np.float32) if surfaces is not None else None
+    sh = np.empty((len(values), 4, 3), dtype=np.float32) if surfaces is not None else None
     # Keep temporary world coordinates bounded even for the finest atlas.
     for start in range(0, len(values), 65536):
         block = values[start:start + 65536]
@@ -189,11 +195,12 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
         normals[:, 2] = 1
         sky = visibility.hemisphere(points, normals, samples=samples, radius=radius, bias=bias)
         block[:] = np.rint(sky * 255)
-        if indirect is not None:
+        if sh is not None:
             points[:, 2] += bias
-            indirect[start:start + len(block)] = visibility.indirect(
+            sh[start:start + len(block)] = visibility.indirect_sh(
                 points, surfaces, geometry.sky, samples=samples, radius=radius, bias=bias, bounces=settings["bounces"],
+                mixed=geometry.lights.mixed, baked=geometry.lights.baked,
             )
-    if indirect is not None:
-        indirect = visibility.filter_indirect(indirect.reshape(nz, ny, nx, 3), grid["origin"], spacing, bias=bias)
-    return values.reshape(nz, ny, nx), indirect
+    if sh is not None:
+        sh = visibility.filter_indirect(sh.reshape(nz, ny, nx, 4, 3), grid["origin"], spacing, bias=bias)
+    return values.reshape(nz, ny, nx), sh

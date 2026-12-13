@@ -80,7 +80,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
     StandardPbrLighting surface = prepare_standard_pbr_lighting(
         material_surface.base_color, material_surface.normal_world, material_surface.metallic,
         material_surface.perceptual_roughness, material_surface.occlusion, input.world_pos);
-    float4 baked = sample_forward_baked_lighting(input.world_pos);
+    float4 baked = sample_forward_baked_lighting(input.world_pos, surface.normal);
     float3 ambient;
     if (has_environment_lighting()) {
         float3 ibl_fresnel = standard_pbr_fresnel_roughness(surface);
@@ -201,7 +201,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             };
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v4";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v5";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,

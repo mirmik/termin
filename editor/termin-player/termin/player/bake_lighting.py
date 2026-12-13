@@ -11,20 +11,36 @@ import sys
 
 from termin.base import log
 from termin.player._lighting_artifact import Lighting, lighting_path, settings_for
+from termin.player._lighting_lights import light_counts
 from termin.player._lighting_scene import Geometry, probe_grid, static_layout, trace_lighting
 from termin.player._lighting_surfaces import rasterize
 from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
 
-__all__ = ["apply_baked_lighting", "bake_lighting", "baked_settings", "lighting_path", "static_layout"]
+__all__ = ["apply_baked_lighting", "bake_lighting", "baked_settings", "baked_summary", "lighting_path", "static_layout"]
 
 
-def baked_settings(scene_path: str | Path) -> dict | None:
+def baked_summary(scene_path: str | Path) -> dict | None:
     try:
         lighting = Lighting.read(lighting_path(scene_path))
-        return lighting.settings if lighting else None
+        return lighting.summary() if lighting else None
     except (OSError, ValueError) as error:
         log.error(f"[BakeLighting] Cannot read settings for {scene_path}: {error}")
         return None
+
+
+def baked_settings(scene_path: str | Path) -> dict | None:
+    summary = baked_summary(scene_path)
+    return summary["settings"] if summary else None
+
+
+def _changes(geometry: Geometry, lighting: Lighting) -> dict:
+    changes = geometry.changes(lighting.objects)
+    # Changing between sky-only and diffuse settings already explains why
+    # a rebuild is due. There is no comparable light manifest on the sky side.
+    diffuse = geometry.sky is not None and lighting.sky is not None
+    changes["changed_lights"] = geometry.lights.changes(lighting.lights) if diffuse else []
+    changes["sky_changed"] = geometry.sky is not None and lighting.sky is not None and geometry.sky != lighting.sky
+    return changes
 
 
 def apply_baked_lighting(scene, scene_path: str | Path, *, diagnostics: dict | None = None) -> bool:
@@ -39,16 +55,16 @@ def apply_baked_lighting(scene, scene_path: str | Path, *, diagnostics: dict | N
             if lighting.scene_uuid != scene.uuid:
                 raise ValueError("the bake belongs to another scene")
             geometry = Geometry.collect(scene, keep_triangles=False, include_materials=lighting.sky is not None)
-            changes = geometry.changes(lighting.objects)
-            changes["sky_changed"] = geometry.sky != lighting.sky
+            changes = _changes(geometry, lighting)
             if diagnostics is not None:
                 diagnostics.update(changes)
-            if changes["changed_entities"] or changes["sky_changed"]:
-                names = ", ".join(item["name"] for item in changes["changed_entities"][:4])
+            changed = changes["changed_entities"] + changes["changed_lights"]
+            if changed or changes["sky_changed"]:
+                names = ", ".join(item["name"] for item in changed[:4])
                 log.warn(f"[BakeLighting] Stale lighting in {path}. Changed inputs: {names or 'sky'}")
             else:
                 state.set_sky_visibility(
-                    lighting.grid["origin"], lighting.grid["spacing"], lighting.values, lighting.indirect,
+                    lighting.grid["origin"], lighting.grid["spacing"], lighting.values, lighting.indirect, sh=lighting.sh,
                 )
                 return True
     except (OSError, ValueError, RuntimeError, TypeError) as error:
@@ -84,16 +100,16 @@ def _problem(report: dict, status: str, code: str, message: str) -> dict:
     return report
 
 
-def _prepare(report, scene, settings, previous, *, check):
+def _prepare(report, scene, settings, previous, *, check, force):
     geometry = Geometry.collect(scene, keep_triangles=not check, include_materials=settings["bounces"] > 0)
     report.update(
         scene_uuid=scene.uuid, settings=settings, bounds=geometry.bounds, static_meshes=len(geometry.objects),
         triangles=sum(obj["triangles"] for obj in geometry.objects.values()),
+        lights=light_counts(geometry.lights.manifest), representation="sh1" if settings["bounces"] else "sky",
     )
     matching = previous is not None and previous.scene_uuid == scene.uuid
     if matching:
-        report.update(geometry.changes(previous.objects))
-        report["sky_changed"] = previous.sky is not None and geometry.sky is not None and previous.sky != geometry.sky
+        report.update(_changes(geometry, previous))
     if not geometry.objects:
         _problem(
             report, "stale" if matching and check else "error", "no_static_meshes",
@@ -101,7 +117,6 @@ def _prepare(report, scene, settings, previous, *, check):
             "SceneBuilder.mesh(..., bake_static=True), then save the scene.",
         )
         return None
-    report["grid"] = probe_grid(geometry.bounds, settings["spacing"])
     reasons = []
     if previous is None:
         reasons.append("no saved lighting")
@@ -110,10 +125,17 @@ def _prepare(report, scene, settings, previous, *, check):
     else:
         if report["changed_entities"]:
             reasons.append("static geometry or surfaces changed")
+        if report["changed_lights"]:
+            reasons.append("mixed or baked lights changed")
         if report["sky_changed"]:
             reasons.append("sky or ambient lighting changed")
         if settings != previous.settings:
             reasons.append("bake settings changed")
+    if not reasons and not force:
+        # A matching saved RGB field remains usable until the next bake.
+        report.update(previous.summary())
+    else:
+        report["grid"] = probe_grid(geometry.bounds, settings["spacing"], directional=settings["bounces"] > 0)
     if check and reasons:
         _problem(
             report, "missing" if previous is None else "stale", "lighting_outdated",
@@ -126,7 +148,7 @@ def _prepare(report, scene, settings, previous, *, check):
 def bake_lighting(
     scene: str | Path, *, project: str | Path | None = None,
     quality: str | None = None, spacing: float | None = None, check: bool = False,
-    bounces: int | None = None, force: bool = False, probes=(),
+    bounces: int | None = None, force: bool = False, probes=(), normals=(),
 ) -> dict:
     """Run in a dedicated SDK Python process. The result is the CLI's JSON report."""
     source = Path(scene).expanduser()
@@ -134,6 +156,9 @@ def bake_lighting(
     try:
         if check and force:
             raise ValueError("--check and --force are mutually exclusive")
+        probes, normals = tuple(probes), tuple(normals)
+        if normals and not probes:
+            raise ValueError("--normal requires at least one --probe")
         if project is None and source.is_file():
             source = source.resolve()
         project_file = resolve_authoring_project(Path(project) if project is not None else None, source)
@@ -159,7 +184,7 @@ def bake_lighting(
                 float(spacing if spacing is not None else defaults.get("spacing", 1.0)),
                 bounces if bounces is not None else defaults.get("bounces", 0),
             )
-            prepared = _prepare(report, live, settings, previous, check=check)
+            prepared = _prepare(report, live, settings, previous, check=check, force=force)
             if prepared is None:
                 return report
             geometry, outdated = prepared
@@ -168,13 +193,14 @@ def bake_lighting(
                 surfaces = rasterize(project_file.parent, geometry.batches, settings["quality"], force=force, report=report)
             geometry.batches.clear()
         if outdated or force:
-            values, rgb = trace_lighting(geometry, report["grid"], settings, surfaces)
-            result = Lighting(uid, settings, geometry.objects, report["grid"], values, geometry.sky, rgb)
+            values, sh = trace_lighting(geometry, report["grid"], settings, surfaces)
+            result = Lighting(uid, settings, geometry.objects, report["grid"], values, geometry.sky,
+                              sh=sh, lights=geometry.lights.manifest)
             status = "baked"
         else:
             result = previous
             status = "current"
-        report["probes"] = [result.sample(point) for point in probes]
+        report["probes"] = [result.sample(point, normals) for point in probes]
         if _source_digest(source) != before:
             return _problem(report, "error", "scene_changed", "Scene changed during the operation. Retry after saving.")
         if status == "baked":
@@ -188,7 +214,7 @@ def bake_lighting(
 def _main() -> int:
     parser = argparse.ArgumentParser(
         prog="termin bake-lighting",
-        description="Bake sky visibility and optional diffuse light from static PBR surfaces. Direct light stays dynamic. "
+        description="Bake sky visibility and directional diffuse light from PBR surfaces and Mixed/Baked lights. "
                     "Existing settings are reused unless overridden.",
         epilog="JSON on stdout, logs on stderr. Exit 0 for current or baked, 1 for missing or stale, 2 for errors.",
     )
@@ -202,6 +228,8 @@ def _main() -> int:
     modes.add_argument("--force", action="store_true", help="Recompute even if the result is current or corrupt")
     parser.add_argument("--probe", action="append", type=float, nargs=3, metavar=("X", "Y", "Z"), dest="probes",
                         default=[], help="Report visibility and optional indirect RGB at a world position (repeatable)")
+    parser.add_argument("--normal", action="append", type=float, nargs=3, metavar=("NX", "NY", "NZ"), dest="normals",
+                        default=[], help="Evaluate each probe for this world-space surface normal (repeatable)")
     args = parser.parse_args()
     with reserve_json_output() as output:
         report = bake_lighting(**vars(args))

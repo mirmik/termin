@@ -17,6 +17,13 @@ typedef enum tc_light_type {
     TC_LIGHT_SPOT = 2
 } tc_light_type;
 
+// Zero-initialized providers and legacy scenes emit dynamic light.
+typedef enum tc_light_bake_mode {
+    TC_LIGHT_BAKE_DYNAMIC = 0,
+    TC_LIGHT_BAKE_MIXED = 1,
+    TC_LIGHT_BAKE_BAKED = 2
+} tc_light_bake_mode;
+
 // Shadow parameters (plain C)
 typedef struct tc_light_shadow_params {
     bool enabled;
@@ -42,6 +49,8 @@ typedef struct tc_light_data {
     double inner_angle; // radians
     double outer_angle; // radians
     tc_light_shadow_params shadows;
+    tc_light_bake_mode bake_mode;
+    double attenuation[3]; // constant, linear, quadratic
 } tc_light_data;
 
 // Vtable for light capability

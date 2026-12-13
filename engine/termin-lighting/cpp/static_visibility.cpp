@@ -142,6 +142,36 @@ namespace termin::bake {
                 throw std::invalid_argument("samples must be in [1, 65536]");
         }
 
+        void check_light(const Light& light) {
+            if (!light.color.is_finite() || light.color.min_component() < 0 || !std::isfinite(light.intensity) ||
+                light.intensity < 0 || !light.intensity_rgb().is_finite())
+                throw std::invalid_argument("light color and intensity must give finite non-negative radiance");
+            if (light.type != LightType::Point && !light.direction.normalized().is_finite())
+                throw std::invalid_argument("light direction must be finite and nonzero");
+            if (light.type != LightType::Directional) {
+                if (!light.position.is_finite())
+                    throw std::invalid_argument("light position must be finite");
+                if (light.range && (!std::isfinite(*light.range) || *light.range < 0))
+                    throw std::invalid_argument("light range must be finite and non-negative");
+                const auto& a = light.attenuation;
+                if (!std::isfinite(a.constant) || !std::isfinite(a.linear) || !std::isfinite(a.quadratic))
+                    throw std::invalid_argument("light attenuation must be finite");
+            }
+            if (light.type == LightType::Spot && !(0 <= light.inner_angle && light.inner_angle <= light.outer_angle &&
+                                                   light.outer_angle <= std::numbers::pi))
+                throw std::invalid_argument("spot light requires 0 <= inner_angle <= outer_angle <= pi");
+        }
+
+        using ProbeCoefficients = std::array<Vec3, 4>;
+
+        // The clamped-cosine convolution divided by pi is already included:
+        // DC = mean(L), first order = 2 mean(L * direction).
+        void project_sh(ProbeCoefficients& sum, Vec3 direction, Vec3 radiance) {
+            sum[0] += radiance;
+            for (int axis = 0; axis < 3; ++axis)
+                sum[1 + axis] += radiance * (2 * direction[axis]);
+        }
+
         void check_points(const float* points, size_t count, double radius, double bias) {
             if (!std::isfinite(radius) || radius <= 0)
                 throw std::invalid_argument("radius must be finite and positive");
@@ -325,6 +355,17 @@ namespace termin::bake {
         });
     }
 
+    bool
+    StaticVisibility::visible_light(Vec3 origin, const Light& light, const LightSample& sample, double radius) const {
+        if (sample.radiance.max_component() <= 0)
+            return false;
+        if (light.type == LightType::Directional)
+            return !trace(origin, sample.L, radius);
+        // Stop at the source, including for a biased origin. An object behind
+        // the light must never occlude it. The emitter itself is not a blocker.
+        return !trace(origin, light.position - origin, std::nextafter(1.0, 0.0));
+    }
+
     Vec3 StaticVisibility::trace_indirect(Vec3 origin,
                                           Vec3 direction,
                                           const IndirectSettings& settings,
@@ -362,7 +403,21 @@ namespace termin::bake {
                 normal = -normal;
             if (normal.dot(direction) >= 0)
                 normal = face;
-            origin += direction * hit.distance + face * settings.bias;
+            const Vec3 point = origin + direction * hit.distance;
+            origin = point + face * settings.bias;
+            // Next-event estimation at each diffuse vertex. Throughput already
+            // contains this surface's diffuse reflectance. Both light classes
+            // participate here, independent of their real-time shadow settings.
+            for (const auto lights : {settings.mixed, settings.baked}) {
+                for (const Light& light : lights) {
+                    const LightSample sample = light.sample(point);
+                    const double cosine = normal.dot(sample.L);
+                    if (cosine <= 0 || face.dot(sample.L) <= 0 ||
+                        !visible_light(origin, light, sample, settings.radius))
+                        continue;
+                    radiance += throughput.cwise_product(sample.radiance) * (cosine / std::numbers::pi);
+                }
+            }
             direction = cosine_direction(normal, seed);
             // A tilted normal map cannot send light through the wall.
             if (direction.dot(face) <= 0)
@@ -373,13 +428,17 @@ namespace termin::bake {
 
     void
     StaticVisibility::indirect(const float* points, std::span<float> output, const IndirectSettings& settings) const {
-        const size_t count = output.size() / 3;
+        const size_t coefficients = settings.format == ProbeFormat::SH1 ? 4 : 1;
+        const size_t count = output.size() / (coefficients * 3);
         check_points(points, count, settings.radius, settings.bias);
         check_samples(settings.samples);
         if (settings.bounces < 1 || settings.bounces > 4)
             throw std::invalid_argument("bounces must be in [1, 4]");
         if (!settings.sky.is_finite() || settings.sky.min_component() < 0)
             throw std::invalid_argument("sky must contain finite non-negative radiance");
+        for (const auto lights : {settings.mixed, settings.baked})
+            for (const Light& light : lights)
+                check_light(light);
         const size_t patch_size = settings.resolution * settings.resolution * surface_channels;
         for (size_t i = 0; i < triangles_.size() * patch_size; ++i) {
             if (!std::isfinite(settings.surfaces[i]))
@@ -392,7 +451,7 @@ namespace termin::bake {
             uint32_t seed = sample_seed(point);
             const double rotation = two_pi * random_unit(seed);
             const double offset = random_unit(seed);
-            Vec3 sum{};
+            ProbeCoefficients sum{};
             for (int j = 0; j < settings.samples; ++j) {
                 // A stratified uniform sphere for the isotropic receiving
                 // probe. Subsequent directions sample the cosine-weighted BRDF.
@@ -400,22 +459,41 @@ namespace termin::bake {
                 const double r = std::sqrt(1 - z * z);
                 const double angle = rotation + golden_angle * j;
                 const Vec3 direction{r * std::cos(angle), r * std::sin(angle), z};
-                sum += trace_indirect(point.to_double(), direction, settings, seed + j * 0x85ebca6bu);
+                const Vec3 incoming = trace_indirect(point.to_double(), direction, settings, seed + j * 0x85ebca6bu);
+                if (settings.format == ProbeFormat::SH1)
+                    project_sh(sum, direction, incoming);
+                else
+                    sum[0] += incoming;
             }
-            const Vec3 result = sum / settings.samples;
-            if (!result.is_finite() || result.max_component() > std::numeric_limits<float>::max()) {
-                overflow.store(true, std::memory_order_relaxed);
-                return;
+            for (size_t c = 0; c < coefficients; ++c)
+                sum[c] /= settings.samples;
+            // Delta lights are integrated exactly once, outside the sampled
+            // average. Mixed direct light belongs to the real-time renderer.
+            for (const Light& light : settings.baked) {
+                const LightSample sample = light.sample(point.to_double());
+                if (visible_light(point.to_double(), light, sample, settings.radius))
+                    project_sh(sum, sample.L, sample.radiance / (4 * std::numbers::pi));
             }
-            for (int channel = 0; channel < 3; ++channel)
-                output[3 * i + channel] = static_cast<float>(result[channel]);
+            for (size_t c = 0; c < coefficients; ++c) {
+                if (!sum[c].is_finite() || sum[c].cwise_abs().max_component() > std::numeric_limits<float>::max()) {
+                    overflow.store(true, std::memory_order_relaxed);
+                    return;
+                }
+                for (int channel = 0; channel < 3; ++channel)
+                    output[3 * (coefficients * i + c) + channel] = static_cast<float>(sum[c][channel]);
+            }
         });
         if (overflow.load(std::memory_order_relaxed))
             throw std::overflow_error("indirect radiance exceeds float32 range");
     }
 
-    void StaticVisibility::filter_indirect(
-        const float* rgb, float* output, Vec3i shape, Vec3 origin, float spacing, float bias) const {
+    void StaticVisibility::filter_indirect(const float* rgb,
+                                           float* output,
+                                           ProbeFormat format,
+                                           Vec3i shape,
+                                           Vec3 origin,
+                                           float spacing,
+                                           float bias) const {
         if (!std::isfinite(spacing) || spacing <= 0)
             throw std::invalid_argument("spacing must be finite and positive");
         if (!std::isfinite(bias) || bias < 0)
@@ -423,9 +501,10 @@ namespace termin::bake {
         if (!origin.is_finite() || origin.cwise_abs().max_component() > std::numeric_limits<float>::max())
             throw std::invalid_argument("origin must contain finite float32 coordinates");
         const size_t count = static_cast<size_t>(shape.x) * shape.y * shape.z;
-        for (size_t i = 0; i < count * 3; ++i) {
-            if (!std::isfinite(rgb[i]) || rgb[i] < 0)
-                throw std::invalid_argument("invalid indirect RGB at probe " + std::to_string(i / 3));
+        const size_t channels = format == ProbeFormat::SH1 ? 12 : 3;
+        for (size_t i = 0; i < count * channels; ++i) {
+            if (!std::isfinite(rgb[i]) || (rgb[i] < 0 && i % channels < 3))
+                throw std::invalid_argument("invalid indirect RGB at probe " + std::to_string(i / channels));
         }
 
         // Match the float32 lattice used when tracing the probes, including
@@ -492,7 +571,9 @@ namespace termin::bake {
         }
         parallel_probes(count, 13, [&](size_t i) {
             const Vec3i p = cell(i);
-            Vec3 sum = xyz(rgb + 3 * i).to_double() * 8;
+            std::array<double, 12> sum{};
+            for (size_t c = 0; c < channels; ++c)
+                sum[c] = static_cast<double>(rgb[channels * i + c]) * 8;
             int total = 8;
             for (size_t k = 0; k < forward.size(); ++k) {
                 const Vec3i step = forward[k];
@@ -503,12 +584,13 @@ namespace termin::bake {
                     const size_t j = index(q);
                     if (blocked[std::min(i, j)] & (1u << k))
                         continue;
-                    sum += xyz(rgb + 3 * j).to_double() * weight;
+                    for (size_t c = 0; c < channels; ++c)
+                        sum[c] += static_cast<double>(rgb[channels * j + c]) * weight;
                     total += weight;
                 }
             }
-            for (int channel = 0; channel < 3; ++channel)
-                output[3 * i + channel] = static_cast<float>(sum[channel] / total);
+            for (size_t c = 0; c < channels; ++c)
+                output[channels * i + c] = static_cast<float>(sum[c] / total);
         });
     }
 } // namespace termin::bake

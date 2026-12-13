@@ -18,6 +18,7 @@ extern "C" {
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
@@ -199,9 +200,9 @@ namespace {
         return {directional, point};
     }
 
-    void clear_color_inputs(termin::ExecuteContext& context, float metallic) {
+    void clear_color_inputs(termin::ExecuteContext& context, float metallic, const termin::LinearColor& normal_rough) {
         const termin::LinearColor metal_emit{metallic, EMISSION[0], EMISSION[1], EMISSION[2]};
-        const std::array input_colors{BASE_AO, NORMAL_ROUGH, metal_emit, BACKGROUND};
+        const std::array input_colors{BASE_AO, normal_rough, metal_emit, BACKGROUND};
         tgfx::RenderPassDesc initializer;
         for (size_t i = 0; i < input_colors.size(); ++i) {
             tgfx::ColorAttachmentDesc attachment;
@@ -340,9 +341,9 @@ namespace {
 
         termin::StandardDeferredLightingPass pass;
         std::vector<float> pixels(WIDTH * HEIGHT * 4);
-        const auto render_lighting = [&](float metallic) {
+        const auto render_lighting = [&](float metallic, termin::LinearColor normal_rough = NORMAL_ROUGH) {
             render_context.begin_frame();
-            clear_color_inputs(context, metallic);
+            clear_color_inputs(context, metallic, normal_rough);
             pass.execute(context);
             render_context.end_frame();
             device->wait_idle();
@@ -358,7 +359,7 @@ namespace {
         // Occluding the whole sky must not attenuate the directional light,
         // the point light, their specular response or the HDR emission.
         const std::array<uint8_t, 18> closed{};
-        const tc_sky_visibility enclosed{closed.data(), 3, 3, 2, {-1, -1, 0}, 1.0f, 0, nullptr};
+        const tc_sky_visibility enclosed{closed.data(), 3, 3, 2, {-1, -1, 0}, 1.0f, 0, nullptr, nullptr};
         require(tc_scene_set_sky_visibility(scene.handle(), &enclosed), "Failed to attach a closed probe volume");
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 1.0f);
         for (float metallic : {0.0f, 1.0f}) {
@@ -384,7 +385,7 @@ namespace {
         // trilinear weight is the product of the three local coordinates.
         std::array<uint8_t, 12> grid{};
         grid[9] = 255;
-        tc_sky_visibility field{grid.data(), 2, 3, 2, {0.375f, -1, 0}, 1.0f, 0, nullptr};
+        tc_sky_visibility field{grid.data(), 2, 3, 2, {0.375f, -1, 0}, 1.0f, 0, nullptr, nullptr};
         require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to replace the probe volume");
         const float x = ((26.5f / WIDTH * 2 - 1) + 0.8f) * 0.5f - field.origin[0];
         const float y = 11.5f / HEIGHT * 2;
@@ -431,7 +432,53 @@ namespace {
         print_pixel("bright HDR indirect light", pixel_at(pixels, 26, 11));
         require(near(pixel_at(pixels, 26, 11)[1], bright * BASE_AO.g * BASE_AO.a),
                 "HDR probe scale corrupted a bright value");
+
+        // Interpolate the four RGB coefficients of a single corner, then
+        // evaluate them on all six axis normals from the G-buffer.
+        constexpr std::array coefficients{
+            2.0f, 1.5f, 0.5f,  // DC
+            1.0f, -2.0f, 0.25f, // X
+            -3.0f, 1.5f, 1.0f,  // Y
+            -0.5f, 1.0f, -2.0f, // Z
+        };
+        std::array<float, 12 * 12> sh{};
+        std::copy(coefficients.begin(), coefficients.end(), sh.begin() + 9 * 12);
         field.indirect = nullptr;
+        field.sh = sh.data();
+        require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to attach directional probes");
+        sh.fill(0.0f); // GPU upload must read the scene-owned copy.
+        for (size_t axis = 0; axis < 3; ++axis) {
+            for (float sign : {-1.0f, 1.0f}) {
+                std::array<float, 3> n{};
+                n[axis] = sign;
+                render_lighting(0.0f, {n[0], n[1], n[2], NORMAL_ROUGH.a});
+                const Pixel sampled = pixel_at(pixels, 26, 11);
+                print_pixel("directional diffuse sky and emission", sampled);
+                // SH receivers sample half a cell in front of the surface.
+                // The bright corner lies at y=1 on a three-row grid.
+                const float weight = std::clamp(x + 0.5f * n[0], 0.0f, 1.0f) *
+                                     (1.0f - std::abs(y + 0.5f * n[1] - 1.0f)) *
+                                     std::clamp(0.65f + 0.5f * n[2], 0.0f, 1.0f);
+                for (size_t c = 0; c < 3; ++c) {
+                    const float diffuse = std::max(0.0f, coefficients[c] + sign * coefficients[(axis + 1) * 3 + c]);
+                    const float expected = EMISSION[c] + albedo[c] * weight * (ambient_weight + diffuse * BASE_AO.a);
+                    require(near(sampled[c], expected), "Incorrect SH interpolation, direction or negative clamp");
+                    require(near(pixel_at(pixels, 13, 7)[c], ambient[c]), "Directional light leaked outside the grid");
+                }
+            }
+        }
+        // A *negative* coefficient determines the HDR scale in this channel.
+        // It must survive transport even though the opposite normal evaluates to zero.
+        for (size_t i = 0; i < grid.size(); ++i)
+            sh[i * 12 + 10] = -bright;
+        require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to attach signed HDR probes");
+        render_lighting(0.0f, {0.0f, 0.0f, -1.0f, NORMAL_ROUGH.a});
+        require(near(pixel_at(pixels, 26, 11)[1], bright * BASE_AO.g * BASE_AO.a),
+                "Negative HDR coefficient was lost during SH packing");
+        render_lighting(0.0f);
+        require(near(pixel_at(pixels, 26, 11)[1], EMISSION[1] + BASE_AO.g * ambient_weight * x * y),
+                "Negative SH result was not clamped to zero");
+        field.sh = nullptr;
         require(tc_scene_set_sky_visibility(scene.handle(), &field), "Failed to restore visibility-only probes");
         render_lighting(0.0f);
         const Pixel restored = pixel_at(pixels, 26, 11);

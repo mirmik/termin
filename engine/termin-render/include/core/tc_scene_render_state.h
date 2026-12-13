@@ -15,8 +15,10 @@ extern "C" {
 
 // Derived lighting is owned by the scene, separate from the authored settings.
 // Sky visibility is UNORM8, x contiguous, then y, then z. Origin is the first probe.
-// Optional indirect light is linear, non-negative finite RGB per probe in the
-// same order. It includes the Lambertian 1/pi, before receiver albedo and AO.
+// Optional diffuse light, including Lambertian 1/pi before receiver albedo and
+// AO, is either a linear RGB triplet (indirect) or four linear RGB triplets
+// per probe (sh). The SH order is DC, X, Y, Z in world space. All components
+// must be finite. Only the directional X, Y, Z coefficients may be negative.
 typedef struct tc_sky_visibility {
     const uint8_t* values;
     uint32_t size_x, size_y, size_z;
@@ -24,6 +26,7 @@ typedef struct tc_sky_visibility {
     float spacing;
     uint64_t revision;
     const float* indirect;
+    const float* sh;
 } tc_sky_visibility;
 
 typedef struct tc_scene_render_state {

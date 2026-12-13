@@ -315,6 +315,7 @@ def main() -> int:
             "lighting_guide": str(engine / "docs" / "render" / "bake-lighting.md"),
             "lighting_example": str(BRIDGE.with_name("generate_lighting.py")),
             "indirect_example": str(BRIDGE.with_name("generate_indirect.py")),
+            "room_example": str(BRIDGE.with_name("generate_room.py")),
             "editor_guide": str(engine / "editor" / "termin-app" / "docs" / "editor-mcp.md"),
             "mcp_command": [*command, "serve"],
         }, ensure_ascii=False, indent=2))

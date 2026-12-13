@@ -1,6 +1,7 @@
 #include <termin/lighting/sky_visibility.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <vector>
 
@@ -52,22 +53,24 @@ namespace termin {
         const uint32_t nx = field ? field->size_x : 1;
         const uint32_t ny = field ? field->size_y : 1;
         const uint32_t nz = field ? field->size_z : 1;
+        const uint32_t planes = field && field->sh ? 4u : 1u;
         const uint32_t limit = std::min(device.capabilities().max_texture_dimension_2d, 4096u);
-        if (!nx || !ny || !nz || nz > (limit / nx) * (limit / ny)) {
-            tc::Log::error("[SkyVisibility] %u x %u x %u grid exceeds the device's %u x %u atlas", nx, ny, nz,
-                           limit, limit);
+        if (!nx || !ny || !nz || nz > (limit / nx) * (limit / ny) / planes) {
+            tc::Log::error("[SkyVisibility] %u x %u x %u grid with %u planes exceeds the device's %u x %u atlas",
+                           nx, ny, nz, planes, limit, limit);
             return false;
         }
-        const uint32_t rows = (nz + limit / nx - 1) / (limit / nx);
-        const uint32_t columns = (nz + rows - 1) / rows;
-        const bool has_indirect = field && field->indirect;
+        const uint32_t layers = nz * planes;
+        const uint32_t rows = (layers + limit / nx - 1) / (limit / nx);
+        const uint32_t columns = (layers + rows - 1) / rows;
+        const float* samples = field ? (field->sh ? field->sh : field->indirect) : nullptr;
         tgfx::TextureDesc desc;
         desc.width = nx * columns;
         desc.height = ny * rows;
-        desc.format = has_indirect ? tgfx::PixelFormat::RGBA16F : tgfx::PixelFormat::R8_UNorm;
+        desc.format = samples ? tgfx::PixelFormat::RGBA16F : tgfx::PixelFormat::R8_UNorm;
         desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
-        const size_t stride = has_indirect ? 4 * sizeof(uint16_t) : 1;
-        std::vector<uint8_t> pixels(desc.width * desc.height * stride, has_indirect ? 0 : 255);
+        const size_t stride = samples ? 4 * sizeof(uint16_t) : 1;
+        std::vector<uint8_t> pixels(desc.width * desc.height * stride, samples ? 0 : 255);
         SkyVisibilityStd140 params{};
         if (field) {
             std::copy_n(field->origin, 3, params.origin);
@@ -76,30 +79,35 @@ namespace termin {
             params.size[1] = static_cast<float>(ny);
             params.size[2] = static_cast<float>(nz);
             params.columns = static_cast<float>(columns);
-            if (has_indirect) {
+            params.indirect_scale[3] = field->sh ? 1.0f : 0.0f;
+            if (samples) {
                 // Keep ordinary HDR data unscaled. For a very bright channel,
-                // map its peak to an exactly representable finite binary16 value.
+                // map its absolute peak across all planes to a finite binary16 value.
                 float peak[3]{};
-                for (size_t i = 0; i < nx * ny * nz * 3; i += 3) {
+                for (size_t i = 0; i < nx * ny * layers * 3; i += 3) {
                     for (uint32_t c = 0; c < 3; ++c)
-                        peak[c] = std::max(peak[c], field->indirect[i + c]);
+                        peak[c] = std::max(peak[c], std::abs(samples[i + c]));
                 }
                 for (uint32_t c = 0; c < 3; ++c)
                     params.indirect_scale[c] = std::max(1.0f, peak[c] / 32768.0f);
             }
-            for (uint32_t z = 0; z < nz; ++z) {
-                const uint32_t tile_offset = z / columns * ny * desc.width + z % columns * nx;
+            // Host data is probe-major. Each atlas plane contains the full
+            // Z range of one coefficient, in DC, X, Y, Z order.
+            for (uint32_t layer = 0; layer < layers; ++layer) {
+                const uint32_t plane = layer / nz;
+                const uint32_t z = layer % nz;
+                const uint32_t tile_offset = layer / columns * ny * desc.width + layer % columns * nx;
                 for (uint32_t y = 0; y < ny; ++y) {
                     const uint32_t first = (z * ny + y) * nx;
                     auto* row = pixels.data() + (tile_offset + y * desc.width) * stride;
-                    if (!has_indirect) {
+                    if (!samples) {
                         std::memcpy(row, field->values + first, nx);
                         continue;
                     }
                     for (uint32_t x = 0; x < nx; ++x) {
-                        const auto* rgb = field->indirect + 3 * (first + x);
+                        const auto* rgb = samples + 3 * ((first + x) * planes + plane);
                         const uint16_t rgba[] = {
-                            tgfx::float_to_half(field->values[first + x] / 255.0f),
+                            tgfx::float_to_half(plane == 0 ? field->values[first + x] / 255.0f : 0.0f),
                             tgfx::float_to_half(rgb[0] / params.indirect_scale[0]),
                             tgfx::float_to_half(rgb[1] / params.indirect_scale[1]),
                             tgfx::float_to_half(rgb[2] / params.indirect_scale[2]),

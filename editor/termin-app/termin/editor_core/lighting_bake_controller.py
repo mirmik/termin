@@ -83,6 +83,19 @@ class LightingBakeController:
         return self._job is not None
 
     @property
+    def active_representation(self) -> str | None:
+        """Report what the current authoring scene actually samples."""
+        target = self.target()
+        if target is None:
+            return None
+        state = scene_render_state(target.scene)
+        if state.has_directional_lighting:
+            return "sh1"
+        if state.has_indirect_lighting:
+            return "rgb"
+        return "sky" if state.has_sky_visibility else None
+
+    @property
     def next_deadline(self) -> float | None:
         if self._job is None:
             return self._recheck
@@ -176,10 +189,13 @@ class LightingBakeController:
         if layout is not None and self._layout == layout:
             return
         self._layout = layout
+        self.result = None
         if self._apply(target):
             self._notify(f"Restored baked lighting for {target.path.name}.")
         else:
-            if self.live_changes.get("sky_changed"):
+            if self.live_changes.get("changed_lights"):
+                reason = "Mixed or baked lights changed."
+            elif self.live_changes.get("sky_changed"):
                 reason = "Sky lighting changed."
             elif any(item.get("reason") == "surface" for item in self.live_changes.get("changed_entities", ())):
                 reason = "Static surfaces changed."
@@ -189,7 +205,7 @@ class LightingBakeController:
 
     def start(
         self, *, quality: str | None = None, spacing: float | None = None,
-        bounces: int | None = None, check: bool = False,
+        bounces: int | None = None, check: bool = False, force: bool = False,
     ) -> bool:
         """Start the SDK command. Omitted settings reuse the on-disk bake, like the CLI."""
         if self.running:
@@ -198,6 +214,9 @@ class LightingBakeController:
         self.result = None
         if self.project_file is None or target is None:
             self._notify("Open a project and save an authoring scene before baking.")
+            return False
+        if check and force:
+            self._notify("Choose either Check or Rebuild.")
             return False
         if bounces is not None and (type(bounces) is not int or not 0 <= bounces <= 4):
             self._notify("Bounces must be an integer from 0 to 4.")
@@ -218,6 +237,8 @@ class LightingBakeController:
                 args.extend(["--bounces", str(bounces)])
             if check:
                 args.append("--check")
+            elif force:
+                args.append("--force")
             # A large project can produce more diagnostics than a pipe holds.
             # Drain the JSON only on exit. SDK logs inherit the editor's stderr.
             output = TemporaryFile()
@@ -231,7 +252,7 @@ class LightingBakeController:
             self._notify(f"Cannot start lighting job: {error}")
             return False
         self._job = _Job(target, process, output, time.monotonic() + 0.1)
-        verb = "Checking" if check else "Baking"
+        verb = "Checking" if check else "Rebuilding" if force else "Baking"
         self._notify(f"{verb} lighting for {target.path.name}…")
         return True
 

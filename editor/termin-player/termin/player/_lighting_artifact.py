@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import hashlib
 import json
 import math
@@ -12,10 +12,12 @@ import tempfile
 import numpy as np
 
 from termin.player._lighting_scene import probe_grid, union_bounds
+from termin.player._lighting_lights import light_counts
 
 
 _SKY_ONLY = b"TERMIN-LIGHTING 1\n"
-_MAGIC = b"TERMIN-LIGHTING 2\n"
+_ISOTROPIC = b"TERMIN-LIGHTING 2\n"
+_DIRECTIONAL = b"TERMIN-LIGHTING 3\n"
 _HEADER_LIMIT = 16 * 1024 * 1024
 _SAMPLES = {"preview": 32, "final": 256}
 
@@ -55,38 +57,76 @@ class Lighting:
     values: np.ndarray
     sky: tuple[float, ...] | None = None
     indirect: np.ndarray | None = None
+    sh: np.ndarray | None = None
+    lights: dict = field(default_factory=dict)
+    _scale: np.ndarray | None = field(default=None, repr=False)
+
+    @property
+    def representation(self) -> str:
+        return "sh1" if self.sh is not None else "rgb" if self.indirect is not None else "sky"
+
+    def summary(self) -> dict:
+        return {"settings": self.settings, "grid": self.grid, "representation": self.representation,
+                "lights": light_counts(self.lights)}
 
     def __post_init__(self):
         if self.settings["bounces"] == 0:
-            if self.indirect is not None or self.sky is not None:
+            if self.indirect is not None or self.sky is not None or self.sh is not None or self.lights:
                 raise ValueError("unexpected indirect lighting for sky-only bake")
             return
         if (self.sky is None or len(self.sky) != 3 or not all(math.isfinite(x) and x >= 0 for x in self.sky)
                 or not all(obj.get("surface_digest") for obj in self.objects.values())):
             raise ValueError("invalid sky or missing surface signatures for diffuse bake")
-        if (self.indirect is None or self.indirect.shape != self.values.shape + (3,)
+        if self.sh is not None:
+            if (self.indirect is not None or self.sh.shape != self.values.shape + (4, 3)
+                    or not np.isfinite(self.sh).all() or self.sh[..., 0, :].min() < 0):
+                raise ValueError("invalid directional lighting coefficients")
+            light_counts(self.lights)
+            if self._scale is None:
+                # Use powers of two to keep the conversion to/from signed half
+                # exact apart from one rounding, even for very bright lights.
+                flat = self.sh.reshape(-1, 3)
+                peak = np.maximum(flat.max(axis=0), -flat.min(axis=0))
+                self._scale = np.ldexp(np.ones(3, dtype=np.float32), np.maximum(0, np.frexp(peak)[1] - 15))
+                packed = self._pack_sh()
+                self.sh = packed.astype(np.float32)
+                self.sh *= self._scale
+                if not np.isfinite(self.sh).all():
+                    raise ValueError("directional lighting exceeds float32 range")
+            return
+        if (self.lights or self.indirect is None or self.indirect.shape != self.values.shape + (3,)
                 or not np.isfinite(self.indirect).all() or self.indirect.min() < 0
                 or self.indirect.max() > np.finfo(np.float16).max):
             raise ValueError("invalid indirect lighting or radiance exceeds RGB16F range")
         # Round before answering probes so the first bake and later checks agree.
         self.indirect = self.indirect.astype("<f2", copy=False).astype(np.float32)
 
+    def _pack_sh(self) -> np.ndarray:
+        result = np.empty(self.sh.shape, dtype="<f2")
+        np.divide(self.sh, self._scale, out=result)
+        return result
+
     def write(self, path: Path) -> None:
-        header = json.dumps({
+        info = {
             "scene_uuid": self.scene_uuid, "settings": self.settings, "objects": self.objects, "grid": self.grid,
             "sky": self.sky,
-        }, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
+        }
+        if self.sh is not None:
+            info.update(lights=self.lights, scale=self._scale.tolist())
+        header = json.dumps(info, sort_keys=True, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
         if len(header) > _HEADER_LIMIT:
             raise ValueError("lighting metadata exceeds 16 MiB")
         checksum = hashlib.sha256(header)
         parts = [self.values]
         if self.indirect is not None:
             parts.append(self.indirect.astype("<f2"))
+        if self.sh is not None:
+            parts.append(self._pack_sh())
         for data in parts:
             checksum.update(data)
         # One rename publishes both the geometry signatures and the matching samples.
         with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".lighting-", delete_on_close=False) as tmp:
-            tmp.write(_MAGIC)
+            tmp.write(_DIRECTIONAL if self.sh is not None else _ISOTROPIC)
             tmp.write(checksum.digest())
             tmp.write(header)
             for data in parts:
@@ -101,14 +141,16 @@ class Lighting:
         except FileNotFoundError:
             return None
         with stream:
-            magic = stream.readline(len(_MAGIC) + 1)
-            if magic not in (_MAGIC, _SKY_ONLY):
+            magic = stream.readline(len(_DIRECTIONAL) + 1)
+            if magic not in (_DIRECTIONAL, _ISOTROPIC, _SKY_ONLY):
                 raise ValueError(f"{path}: unsupported lighting format")
             expected = stream.read(32)
             header = stream.readline(_HEADER_LIMIT + 1)
             if len(header) > _HEADER_LIMIT or not header.endswith(b"\n"):
                 raise ValueError(f"{path}: invalid lighting header size")
-            payload = stream.read(4096 * 4096 * (7 if magic == _MAGIC else 1) + 1)
+            # SH packs four atlas slices per Z layer, so 25 bytes per SH probe
+            # still fit within the upper bound for a single RGB atlas.
+            payload = stream.read(4096 * 4096 * (1 if magic == _SKY_ONLY else 7) + 1)
         checksum = hashlib.sha256(header)
         checksum.update(payload)
         if checksum.digest() != expected:
@@ -121,12 +163,20 @@ class Lighting:
             settings = settings_for(options["quality"], options["spacing"], options["bounces"])
             objects = info["objects"]
             bounds = _checked_bounds(objects)
-            grid = probe_grid(bounds, settings["spacing"])
+            directional = magic == _DIRECTIONAL
+            grid = probe_grid(bounds, settings["spacing"], directional=directional)
             count = grid["probes"]
-            expected_size = count * (7 if settings["bounces"] else 1)
+            expected_size = count * (25 if directional else 7 if settings["bounces"] else 1)
             if not info["scene_uuid"] or options != settings or grid != info["grid"] or len(payload) != expected_size:
                 raise ValueError("inconsistent scene, grid or sample count")
             values = np.frombuffer(payload, dtype=np.uint8, count=count).reshape(grid["size"][::-1])
+            if directional:
+                scale = np.asarray(info["scale"], dtype=np.float32)
+                if scale.shape != (3,) or not np.isfinite(scale).all() or scale.min() < 1:
+                    raise ValueError("invalid SH scale")
+                sh = np.frombuffer(payload, dtype="<f2", offset=count).reshape(*values.shape, 4, 3)
+                return cls(info["scene_uuid"], settings, objects, grid, values, tuple(info["sky"]),
+                           sh=sh * scale, lights=info["lights"], _scale=scale)
             sky, rgb = None, None
             if settings["bounces"]:
                 sky = tuple(info["sky"])
@@ -135,28 +185,50 @@ class Lighting:
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError) as error:
             raise ValueError(f"{path}: invalid lighting data ({error})") from error
 
-    def sample(self, position) -> dict:
-        """Report trilinear sky visibility at a world-space point, as in the shader."""
+    def _interpolate(self, p, last):
+        """Trilinearly sample signed coefficients before applying the receiver normal."""
+        coefficients = np.zeros((4, 3))
+        lo = p.astype(int)
+        hi = np.minimum(lo + 1, last)
+        delta = p - lo
+        value = 0.0
+        for bits in np.ndindex(2, 2, 2):
+            x, y, z = np.where(bits, hi, lo)
+            weight = np.prod(np.where(bits, delta, 1 - delta))
+            value += float(weight * self.values[z, y, x] / 255)
+            if self.sh is not None:
+                coefficients += weight * self.sh[z, y, x]
+            elif self.indirect is not None:
+                coefficients[0] += weight * self.indirect[z, y, x]
+        return value, coefficients
+
+    def sample(self, position, normals=()) -> dict:
         point = np.asarray(position, dtype=float)
         if point.shape != (3,) or not np.isfinite(point).all():
             raise ValueError("expected three finite coordinates for --probe")
         p = (point - self.grid["origin"]) / self.grid["spacing"]
         last = np.asarray(self.grid["size"]) - 1
         inside = bool(np.all((p >= 0) & (p <= last)))
-        value = 1.0
-        rgb = np.zeros(3)
-        if inside:
-            lo = p.astype(int)
-            hi = np.minimum(lo + 1, last)
-            delta = p - lo
-            value = 0.0
-            for bits in np.ndindex(2, 2, 2):
-                x, y, z = np.where(bits, hi, lo)
-                weight = np.prod(np.where(bits, delta, 1 - delta))
-                value += float(weight * self.values[z, y, x] / 255)
-                if self.indirect is not None:
-                    rgb += weight * self.indirect[z, y, x]
+        value, coefficients = self._interpolate(p, last) if inside else (1.0, np.zeros((4, 3)))
         result = {"position": point.tolist(), "inside": inside, "sky_visibility": value}
-        if self.indirect is not None:
-            result["indirect_rgb"] = rgb.tolist()
+        if self.indirect is not None or self.sh is not None:
+            result["indirect_rgb"] = coefficients[0].tolist()
+        directions = []
+        for normal in normals:
+            n = np.asarray(normal, dtype=float)
+            if n.shape != (3,) or not np.isfinite(n).all() or not np.any(n):
+                raise ValueError("--normal requires a nonzero, finite world-space direction")
+            n = n / np.max(np.abs(n))
+            n = n / math.hypot(*n)
+            rgb = np.maximum(0, coefficients[0] + n @ coefficients[1:])
+            # Keep raw point comparisons independent of the receiver bias.
+            # Also report what sample_baked_lighting reads at a surface.
+            surface_sky, surface_rgb = value, rgb
+            if self.sh is not None and inside:
+                surface_sky, c = self._interpolate(np.clip(p + 0.5 * n, 0, last), last)
+                surface_rgb = np.maximum(0, c[0] + n @ c[1:])
+            directions.append({"normal": n.tolist(), "diffuse_rgb": rgb.tolist(),
+                               "surface_rgb": surface_rgb.tolist(), "surface_sky_visibility": surface_sky})
+        if directions:
+            result["directions"] = directions
         return result

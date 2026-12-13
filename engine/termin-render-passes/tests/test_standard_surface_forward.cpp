@@ -238,7 +238,8 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         CHECK(std::strstr(variant.fragment_source(), "evaluate_standard_surface") != nullptr);
         CHECK(std::strstr(variant.fragment_source(), "termin_standard_pbr_forward") != nullptr);
         CHECK(std::strstr(variant.fragment_source(), "has_environment_lighting()") != nullptr);
-        CHECK(std::strstr(variant.fragment_source(), "sample_forward_baked_lighting(input.world_pos)") != nullptr);
+        CHECK(std::strstr(variant.fragment_source(),
+                          "sample_forward_baked_lighting(input.world_pos, surface.normal)") != nullptr);
         CHECK(std::strstr(variant.fragment_source(), "standard_pbr_baked_diffuse(surface, baked.gba)") != nullptr);
 
         tc_shader_contract_view contract{};

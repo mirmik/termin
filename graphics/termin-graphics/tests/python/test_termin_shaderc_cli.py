@@ -302,7 +302,7 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
         "[shader(\"fragment\")]\n"
         "float4 fs_main(FragmentInput input) : SV_Target0 {\n"
         "    float visibility = compute_shadow_auto(0, input.world_pos);\n"
-        "    float4 baked = sample_forward_baked_lighting(input.world_pos);\n"
+        "    float4 baked = sample_forward_baked_lighting(input.world_pos, normalize(input.world_pos));\n"
         "    float3 diffuse = sample_ibl_diffuse_irradiance(input.world_pos) * baked.r + baked.gba;\n"
         "    float3 specular = sample_ibl_prefiltered_specular(input.world_pos, 1.0);\n"
         "    return float4((diffuse + specular) * visibility, 1.0);\n"

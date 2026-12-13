@@ -1,9 +1,12 @@
 """Transport checks for static lighting independent of any GPU or renderer."""
 
+import math
+
 import numpy as np
 import pytest
 
-from termin.lighting import StaticVisibility
+from termin.geombase import Vec3
+from termin.lighting import AttenuationCoefficients, Light, LightType, StaticVisibility
 from termin.lighting.visibility_example import square
 
 WHITE = (1, 1, 1)
@@ -133,3 +136,122 @@ def test_bad_surface_values():
     surfaces[3, 0, 0, 9] = np.nan
     with pytest.raises(ValueError, match="triangle 3"):
         StaticVisibility(triangles).indirect(ORIGIN, surfaces, WHITE)
+
+
+def test_sh_matches_isotropic_mean_for_sky_and_emission():
+    triangles = np.array(square(0, 0, 0, 50), np.float32)
+    field = StaticVisibility(triangles)
+    surfaces = patches(triangles, base=(0.2, 0.4, 0.6), emission=(1, 0, 0))
+    points = np.array([[0, 0, 0.0001], [1, 2, 1]], np.float32)
+    rgb = field.indirect(points, surfaces, WHITE)
+    sh = field.indirect_sh(points, surfaces, WHITE)
+    assert sh.shape == (2, 4, 3) and sh.dtype == np.float32 and sh.flags.c_contiguous
+    np.testing.assert_array_equal(sh[:, 0], rgb)
+    np.testing.assert_array_equal(sh[1:], field.indirect_sh(points[1:], surfaces, WHITE))
+    assert field.indirect_sh(points[:0], surfaces, WHITE).shape == (0, 4, 3)
+
+
+def test_baked_directional_delta_is_exact_and_mixed_has_no_direct_term():
+    triangles = np.empty((0, 3, 3), np.float32)
+    field = StaticVisibility(triangles)
+    surfaces = patches(triangles)
+    source = Light(direction=Vec3(3, -4, 0), color=Vec3(0.25, 0.5, 1.5), intensity=4 * math.pi)
+    mixed = field.indirect_sh(ORIGIN, surfaces, WHITE, mixed=[source])
+    np.testing.assert_array_equal(mixed, np.zeros_like(mixed))
+    # L points towards the source. Directions encoded in SH can be negative.
+    expected = np.outer([1, -1.2, 1.6, 0], [0.25, 0.5, 1.5])
+    for samples in (1, 32, 57):
+        baked = field.indirect_sh(ORIGIN, surfaces, WHITE, baked=(source,), samples=samples)
+        np.testing.assert_allclose(baked[0], expected)
+
+
+@pytest.mark.parametrize("kind", [LightType.POINT, LightType.SPOT])
+def test_local_source_attenuation_range_cone_and_occlusion(kind):
+    triangles = np.array(square(0, 0, 1.5, 20), np.float32)
+    field = StaticVisibility(triangles)
+    surfaces = patches(triangles, base=BLACK)
+    source = Light(
+        type=kind,
+        direction=Vec3(0, 0, -1),
+        position=Vec3(0, 0, 1),
+        intensity=16 * math.pi,
+        attenuation=AttenuationCoefficients(1, 1, 2),
+        inner_angle=math.pi / 6,
+        outer_angle=math.pi / 3,
+    )
+
+    def received():
+        return field.indirect_sh(ORIGIN, surfaces, BLACK, baked=[source])[0]
+
+    expected = np.outer([1, 0, 0, 2], WHITE)
+    np.testing.assert_allclose(received(), expected)  # The plane behind the light cannot shadow it.
+    source.position = Vec3(0, 0, 2)
+    np.testing.assert_array_equal(received(), np.zeros_like(expected))
+    source.position = Vec3(0, 0, 1)
+    source.range = 0.5
+    np.testing.assert_array_equal(received(), np.zeros_like(expected))
+    if kind == LightType.SPOT:
+        source.range = None
+        cosine = (math.cos(source.inner_angle) + math.cos(source.outer_angle)) / 2
+        source.direction = Vec3(math.sqrt(1 - cosine**2), 0, -cosine)
+        np.testing.assert_allclose(received(), expected * 0.5)
+        source.direction = Vec3(1, 0, 0)
+        np.testing.assert_array_equal(received(), np.zeros_like(expected))
+
+
+def test_mixed_and_baked_share_one_diffuse_path_but_only_baked_has_direct_sun():
+    floor = np.array(square(0, 0, 0, 1e5), np.float32)
+    field = StaticVisibility(floor)
+    surfaces = patches(floor, base=(0.8, 0.4, 0.2))
+    surfaces[..., 8] = 0.25
+    sun = Light(direction=Vec3(0, 0, -1), intensity=math.pi)
+    points = np.array([[0, 0, 0.0001]], np.float32)
+    mixed = field.indirect_sh(points, surfaces, BLACK, mixed=[sun], samples=4096, radius=1e5)[0]
+    baked = field.indirect_sh(points, surfaces, BLACK, baked=[sun], samples=4096, radius=1e5)[0]
+    # The lower hemisphere sees constant radiance rho * pi / pi. E[z] over
+    # that hemisphere is -1/2, so the Z coefficient is the negative of DC.
+    expected = np.outer([1, 0, 0, -1], [0.3, 0.15, 0.075])
+    np.testing.assert_allclose(mixed, expected, atol=0.0004)
+    np.testing.assert_allclose(baked - mixed, np.outer([0.25, 0, 0, 0.5], WHITE), atol=1e-7)
+    # No illumination from below the geometric horizon, even with a normal map.
+    surfaces[..., 4:7] = [1, 0, 0.1]
+    sun.direction = Vec3(-1, 0, 0.1)
+    np.testing.assert_array_equal(field.indirect_sh(points, surfaces, BLACK, mixed=[sun]), np.zeros((1, 4, 3)))
+
+
+def test_occlusion_at_diffuse_hit_and_at_receiver():
+    triangles = cube(2)
+    surfaces = patches(triangles)
+    field = StaticVisibility(triangles)
+    sun = Light(direction=Vec3(-1, 0, -1), intensity=10)
+    lamp = Light(type=LightType.POINT, position=Vec3(0, 0, 3))
+    dark = field.indirect_sh(ORIGIN, surfaces, BLACK, mixed=[sun], baked=[lamp], bounces=4, samples=512)
+    np.testing.assert_array_equal(dark, np.zeros_like(dark))
+
+
+def test_each_light_connection_in_a_closed_room_has_one_reflectance_factor_per_bounce():
+    triangles = cube(2)
+    field = StaticVisibility(triangles)
+    lamp = Light(type=LightType.POINT, position=Vec3(0, 0, 0), intensity=math.pi)
+
+    def series(rho):
+        surfaces = patches(triangles, base=(rho, rho, rho))
+        sums = [
+            field.indirect_sh(ORIGIN, surfaces, BLACK, mixed=[lamp], samples=512, bounces=n)[0] for n in range(1, 5)
+        ]
+        return np.diff(sums, axis=0, prepend=np.zeros((1, 4, 3)))
+
+    full, half = series(1), series(0.5)
+    assert np.all(full[:, 0] > 0)
+    np.testing.assert_allclose(half, full * (0.5 ** np.arange(1, 5))[:, None, None], atol=2e-7)
+
+
+def test_invalid_light_rejected_before_sampling():
+    triangles = cube(2)
+    field = StaticVisibility(triangles)
+    with pytest.raises(ValueError, match="intensity"):
+        field.indirect_sh(ORIGIN, patches(triangles), BLACK, mixed=[Light(intensity=-1)])
+    with pytest.raises(ValueError, match="direction"):
+        field.indirect_sh(ORIGIN, patches(triangles), BLACK, baked=[Light(direction=Vec3(0, 0, 0))])
+    with pytest.raises(TypeError):
+        field.indirect_sh(ORIGIN, patches(triangles), BLACK, mixed=["lamp"])

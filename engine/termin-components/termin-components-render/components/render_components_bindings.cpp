@@ -939,6 +939,44 @@ NB_MODULE(_components_render_native, m) {
     nb::class_<LightComponent, CxxComponent>(m, "LightComponent")
         .def("__init__", [](nb::handle self) { cxx_component_init<LightComponent>(self); })
         .def_prop_rw("light_type", &LightComponent::get_light_type_str, &LightComponent::set_light_type_str)
+        .def_prop_rw("bake_mode",
+                     &LightComponent::get_bake_mode_str,
+                     [](LightComponent& c, const std::string& mode) {
+                         if (!c.set_bake_mode_str(mode))
+                             throw nb::value_error("bake_mode must be 'dynamic', 'mixed' or 'baked'");
+                     })
+        .def_prop_rw(
+            "range",
+            [](const LightComponent& c) -> std::optional<double> {
+                return c.range() > 0 ? std::optional<double>{c.range()} : std::nullopt;
+            },
+            [](LightComponent& c, std::optional<double> range) {
+                if (!c.set_range(range.value_or(0)))
+                    throw nb::value_error("range must be finite and non-negative, or None");
+            })
+        .def_prop_rw(
+            "attenuation",
+            [](const LightComponent& c) {
+                const auto& a = c.attenuation();
+                return nb::make_tuple(a.constant, a.linear, a.quadratic);
+            },
+            [](LightComponent& c, std::tuple<double, double, double> coefficients) {
+                const auto [constant, linear, quadratic] = coefficients;
+                if (!c.set_attenuation({constant, linear, quadratic}))
+                    throw nb::value_error("attenuation requires finite non-negative coefficients and a nonzero term");
+            })
+        .def_prop_rw("inner_angle",
+                     &LightComponent::inner_angle,
+                     [](LightComponent& c, double angle) {
+                         if (!c.set_inner_angle(angle))
+                             throw nb::value_error("inner_angle must be in [0, pi] radians");
+                     })
+        .def_prop_rw("outer_angle",
+                     &LightComponent::outer_angle,
+                     [](LightComponent& c, double angle) {
+                         if (!c.set_outer_angle(angle))
+                             throw nb::value_error("outer_angle must be in [0, pi] radians");
+                     })
         .def_prop_rw(
             "color",
             [](const LightComponent& c) { return c.color; },

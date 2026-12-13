@@ -1,3 +1,4 @@
+from math import pi
 from pathlib import Path
 from uuid import uuid4
 
@@ -17,6 +18,7 @@ from termin.render_components import (
     CameraProjection,
     DepthOnlyPass,
     DepthPass,
+    LightComponent,
     LineRenderer,
     MaterialPass,
     MeshRenderer,
@@ -621,6 +623,81 @@ def test_mesh_renderer_lighting_fields_are_inspectable():
     fields = {field.path: field for field in InspectRegistry.instance().all_fields("MeshRenderer")}
     assert fields["visible_in_camera"].kind == "bool"
     assert fields["bake_static"].kind == "bool"
+
+
+def test_light_component_bake_defaults_and_direct_api():
+    light = LightComponent()
+    light.deserialize_data({"light_type": "point", "intensity": 2.0})
+    assert light.bake_mode == "dynamic"
+    assert light.range is None and light.to_light().range is None
+    assert light.attenuation == (1, 0, 0)
+    assert light.inner_angle == pytest.approx(pi / 12)
+    assert light.outer_angle == pytest.approx(pi / 6)
+    light.bake_mode = "baked"
+    light.attenuation = (0, 0, 1)
+    light.range = 2.0
+    light.inner_angle = 0.1
+    light.outer_angle = 0.5
+    sample = light.to_light()
+    assert sample.range == 2.0
+    assert (sample.inner_angle, sample.outer_angle) == (0.1, 0.5)
+    assert sample.sample(Vec3(0, 0, 2)).attenuation == pytest.approx(0.25)
+    assert sample.sample(Vec3(0, 0, 3)).attenuation == 0.0
+    light.range = None
+    assert light.to_light().range is None
+    assert light.serialize_data()["range"] == 0
+    with pytest.raises(ValueError, match="bake_mode"):
+        light.bake_mode = "Baked"
+    assert light.bake_mode == "baked"
+    with pytest.raises(ValueError, match="attenuation"):
+        light.attenuation = (0, -1, 2)
+    with pytest.raises(ValueError, match="range"):
+        light.range = float("nan")
+    with pytest.raises(ValueError, match="outer_angle"):
+        light.outer_angle = 90
+
+
+@pytest.mark.parametrize("mode", ["dynamic", "mixed", "baked"])
+def test_light_component_inspector_and_scene_roundtrip(mode):
+    from termin.inspect import InspectRegistry
+    from termin.scene import Entity, TcScene
+
+    fields = {field.path: field for field in InspectRegistry.instance().all_fields("LightComponent")}
+    assert fields["bake_mode"].kind == "string"
+    assert [choice.value for choice in fields["bake_mode"].choices] == ["dynamic", "mixed", "baked"]
+    assert fields["attenuation"].kind == "vec3"
+    source = TcScene.create("light-source")
+    destination = TcScene.create("light-destination")
+    try:
+        entity = source.create_entity("lamp")
+        ref = entity.add_component_by_name("LightComponent")
+        for field, value in {
+            "light_type": "spot", "bake_mode": mode, "range": 12,
+            "inner_angle": 0.2, "outer_angle": 0.6, "attenuation": [1, 0.3, 0.04],
+        }.items():
+            ref.set_field_checked(field, value)
+        for invalid in ("", "static", "Baked", 2, None):
+            with pytest.raises(ValueError, match="bake_mode"):
+                ref.set_field_checked("bake_mode", invalid)
+        assert ref.require_field("bake_mode") == mode
+        with pytest.raises(ValueError, match="attenuation"):
+            ref.set_field_checked("attenuation", [1, 0])
+        hierarchy = entity.serialize_hierarchy()
+        data = next(item["data"] for item in hierarchy["components"] if item["type"] == "LightComponent")
+        assert data["bake_mode"] == mode
+        assert data["attenuation"] == pytest.approx((1, 0.3, 0.04))
+        restored = Entity.deserialize_hierarchy(hierarchy, destination, None).get_component(LightComponent)
+        assert restored.bake_mode == mode and restored.light_type == "spot"
+        assert restored.attenuation == pytest.approx((1, 0.3, 0.04))
+        light = restored.to_light()
+        assert light.range == 12
+        assert light.inner_angle == pytest.approx(0.2)
+        assert light.outer_angle == pytest.approx(0.6)
+        assert light.attenuation.linear == pytest.approx(0.3)
+        assert light.attenuation.quadratic == pytest.approx(0.04)
+    finally:
+        source.destroy()
+        destination.destroy()
 
 
 def test_python_draw_call_and_render_item_own_their_phase():

@@ -166,13 +166,47 @@ class SceneBuilder:
         mount.add_viewport_config(viewport)
         return camera
 
-    def sun(self, key: str = "Sun", *, direction=(1, 2, -3), intensity: float = 1.0, shadows: bool = True) -> Entity:
+    def light(
+        self, key: str, *, light_type: str = "point", bake_mode: str = "dynamic", color=(1, 1, 1),
+        intensity: float = 1.0, direction=(0, 0, -1), range: float | None = None,
+        attenuation=(1, 0, 0), inner_angle: float = math.pi / 12, outer_angle: float = math.pi / 6,
+        shadows: bool = False, **transform,
+    ) -> Entity:
+        """Create a point, spot or directional light. Color is linear, cone half-angles are radians."""
+        if light_type not in ("directional", "point", "spot"):
+            raise ValueError("light_type must be directional, point or spot")
+        if bake_mode not in ("dynamic", "mixed", "baked"):
+            raise ValueError("bake_mode must be dynamic, mixed or baked")
+        if not math.isfinite(intensity) or intensity < 0 or _vector(color, "color").min_component() < 0:
+            raise ValueError("light intensity and color must be non-negative and finite")
+        if range is not None and (not math.isfinite(range) or range <= 0):
+            raise ValueError("light range must be a positive finite distance or None")
+        _vector(attenuation, "attenuation")
+        if min(attenuation) < 0 or max(attenuation) <= 0:
+            raise ValueError("light attenuation needs non-negative coefficients, at least one positive")
+        if not 0 <= inner_angle <= outer_angle <= math.pi:
+            raise ValueError("spot half-angles must satisfy 0 <= inner_angle <= outer_angle <= pi")
+        if light_type != "point":
+            forward = _vector(direction, "direction")
+            up = Vec3(0, 1, 0) if forward.x == forward.y == 0 else Vec3(0, 0, 1)
+            if "rotation" in transform:
+                raise ValueError("use direction to orient a directional light or spotlight")
+            transform["rotation"] = _look(forward, up)
+        light = self.entity(key, **transform)
+        self.component(
+            light, "LightComponent", light_type=light_type, bake_mode=bake_mode, color=list(color),
+            intensity=intensity, range=0.0 if range is None else range, attenuation=list(attenuation),
+            inner_angle=inner_angle, outer_angle=outer_angle, shadows_enabled=shadows,
+        )
+        return light
+
+    def sun(
+        self, key: str = "Sun", *, direction=(1, 2, -3), intensity: float = 1.0, shadows: bool = True,
+        color=(1, 1, 1), bake_mode: str = "dynamic",
+    ) -> Entity:
         """Add a directional light. Direction points from light toward the scene."""
-        forward = _vector(direction, "direction")
-        up = Vec3(0, 1, 0) if forward.x == forward.y == 0 else Vec3(0, 0, 1)
-        sun = self.entity(key, rotation=_look(forward, up))
-        self.component(sun, "LightComponent", light_type="directional", intensity=intensity, shadows_enabled=shadows)
-        return sun
+        return self.light(key, light_type="directional", direction=direction, intensity=intensity,
+                          shadows=shadows, color=color, bake_mode=bake_mode)
 
     def save(self, *, overwrite: bool = False) -> Path:
         """Write the graph through SceneManager. Replacing an existing file is opt-in."""

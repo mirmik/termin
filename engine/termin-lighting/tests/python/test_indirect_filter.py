@@ -68,7 +68,25 @@ def test_contacts_and_vertical_probe_bias():
     np.testing.assert_array_equal(result[:, 0, 0], [[1, 1, 1], [2, 2, 2]])
 
 
-@pytest.mark.parametrize("shape", [(2, 3, 3), (0, 1, 1, 3), (1, 1, 2, 4)])
+def test_sh_grid_preserves_signed_coefficients_and_shares_visibility():
+    sh = np.zeros((1, 1, 2, 4, 3), np.float32)
+    sample = np.array([[3, 6, 9], [-3, -6, -9], [0, 3, 0], [1.5, 0, -3]], np.float32)
+    sh[0, 0, 0] = sample
+    filtered = empty_field().filter_indirect(sh, (-0.5, 0, 0), 1)
+    assert filtered.shape == sh.shape and filtered.dtype == np.float32 and filtered.flags.c_contiguous
+    np.testing.assert_array_equal(filtered[0, 0, 0], sample * 2 / 3)
+    np.testing.assert_array_equal(filtered[0, 0, 1], sample / 3)
+    np.testing.assert_array_equal(wall(2).filter_indirect(sh, (-0.5, 0, 0), 1), sh)
+    sh[0, 0, 0, 0, 2] = -1
+    with pytest.raises(ValueError, match="RGB"):
+        empty_field().filter_indirect(sh, (0, 0, 0), 1)
+    sh[0, 0, 0, 0, 2] = 0
+    sh[0, 0, 0, 2, 0] = np.inf
+    with pytest.raises(ValueError, match="RGB"):
+        empty_field().filter_indirect(sh, (0, 0, 0), 1)
+
+
+@pytest.mark.parametrize("shape", [(2, 3, 3), (0, 1, 1, 3), (1, 1, 2, 4), (1, 1, 2, 3, 3), (1, 1, 2, 4, 2)])
 def test_bad_grid_shape(shape):
     with pytest.raises(ValueError, match="rgb"):
         empty_field().filter_indirect(np.empty(shape, np.float32), (0, 0, 0), 1)
