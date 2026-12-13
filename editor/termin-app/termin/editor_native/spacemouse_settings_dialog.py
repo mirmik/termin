@@ -129,7 +129,7 @@ def build_native_spacemouse_settings_dialog(document, controller, *, viewport, r
         controls.append(control)
     root.add_fixed_child(document.create_label("Invert Axes"), EDITOR_UI_METRICS.section_row)
     inversion_labels = (
-        "Invert X (Left/Right)", "Invert Y (Forward/Backward)",
+        "Invert X (Left/Right)", "Invert Y (Fwd/Back)",
         "Invert Z (Up/Down)", "Invert RX (Pitch)", "Invert RY (Yaw)",
         "Invert RZ (Roll)",
     )
