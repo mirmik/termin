@@ -17,6 +17,17 @@ namespace termin {
         const char* role_name(SceneRole role) {
             return role == SceneRole::Authoring ? "authoring" : "runtime";
         }
+
+        // A callback can erase the current entry, rehash the map or reuse a key
+        // for another generation. Only visit bindings that survive until their turn.
+        auto scene_bindings(const auto& scenes) {
+            std::vector<std::pair<SceneKey, tc_scene_handle>> bindings;
+            bindings.reserve(scenes.size());
+            for (const auto& [key, record] : scenes) {
+                if (!record.closing) bindings.emplace_back(key, record.handle);
+            }
+            return bindings;
+        }
     }
 
     std::size_t SceneKeyHash::operator()(const SceneKey& key) const noexcept {
@@ -26,7 +37,14 @@ namespace termin {
     }
 
     SceneManager::SceneManager() = default;
-    SceneManager::~SceneManager() { close_all_scenes(); }
+    SceneManager::~SceneManager() { shutdown(); }
+
+    void SceneManager::shutdown() {
+        // Unlike an ordinary group close, the final pass must leave no new
+        // registrations with a work callback pointing to this manager.
+        _shutting_down = true;
+        close_all_scenes();
+    }
 
     tc_scene_handle SceneManager::create_scene(const SceneKey& key,
                                                const std::vector<tc_scene_ext_type_id>& extensions) {
@@ -67,12 +85,24 @@ namespace termin {
                    key.identity.c_str(), role_name(key.role));
             return false;
         }
-        const tc_scene_handle handle = it->second.handle;
-        invoke_before_scene_close(key);
-        if (_before_scene_destroy_guard) {
-            _before_scene_destroy_guard(handle);
+        auto& record = it->second;
+        if (record.closing) {
+            tc_log_error("[SceneManager] close_scene: scene '%s' (%s) is already closing",
+                         key.identity.c_str(), role_name(key.role));
+            return false;
         }
-        _scenes.erase(it);
+        const tc_scene_handle handle = record.handle;
+        // A reference to this entry survives rehash. Its iterator does not.
+        const SceneKey registered_key = it->first;
+        record.closing = true;
+        try {
+            invoke_before_scene_close(registered_key);
+            if (_before_scene_destroy_guard) _before_scene_destroy_guard(handle);
+        } catch (...) {
+            record.closing = false;
+            throw;
+        }
+        _scenes.erase(registered_key);
         tc_scene_set_work_callback(handle, nullptr, nullptr);
         tc_scene_free(handle);
         notify_work_changed();
@@ -89,27 +119,22 @@ namespace termin {
     }
 
     void SceneManager::close_all_scenes() {
-        std::vector<SceneKey> keys;
-        keys.reserve(_scenes.size());
-        for (const auto& [key, record] : _scenes) {
-            (void)record;
-            keys.push_back(key);
-        }
-        for (const SceneKey& key : keys) {
-            close_scene(key);
+        for (const auto& [key, handle] : scene_bindings(_scenes)) {
+            if (tc_scene_handle_eq(get_scene(key), handle)) close_scene(key);
         }
     }
 
     void SceneManager::close_scenes(SceneRole role) {
-        std::vector<SceneKey> keys;
-        for (const auto& [key, record] : _scenes) {
-            (void)record;
-            if (key.role == role) keys.push_back(key);
+        for (const auto& [key, handle] : scene_bindings(_scenes)) {
+            if (key.role == role && tc_scene_handle_eq(get_scene(key), handle)) close_scene(key);
         }
-        for (const SceneKey& key : keys) close_scene(key);
     }
 
     bool SceneManager::register_scene(const SceneKey& key, tc_scene_handle scene) {
+        if (_shutting_down) {
+            tc_log_error("[SceneManager] register_scene: cannot register '%s' during shutdown", key.identity.c_str());
+            return false;
+        }
         if (key.identity.empty()) {
             tc_log(TC_LOG_ERROR, "[SceneManager] register_scene: empty scene identity");
             return false;
@@ -144,6 +169,11 @@ namespace termin {
                    key.identity.c_str(), role_name(key.role));
             return false;
         }
+        if (it->second.closing) {
+            tc_log_error("[SceneManager] unregister_scene: scene '%s' (%s) is closing",
+                         key.identity.c_str(), role_name(key.role));
+            return false;
+        }
         tc_scene_set_work_callback(it->second.handle, nullptr, nullptr);
         _scenes.erase(it);
         notify_work_changed();
@@ -162,6 +192,11 @@ namespace termin {
             return false;
         }
         if (source == destination) return true;
+        if (source_it->second.closing || _shutting_down) {
+            tc_log_error("[SceneManager] rekey_scene: scene '%s' (%s) is closing",
+                         source.identity.c_str(), role_name(source.role));
+            return false;
+        }
         if (source.role != destination.role) {
             tc_log(TC_LOG_ERROR, "[SceneManager] rekey_scene: cannot change scene role from %s to %s",
                    role_name(source.role), role_name(destination.role));
@@ -377,14 +412,17 @@ namespace termin {
 
     bool SceneManager::tick(double dt) {
         const bool profile = tc_profiler_enabled();
-        for (const auto& [key, record] : _scenes) {
-            const tc_scene_mode mode = tc_scene_get_mode(record.handle);
+        for (const auto& [key, handle] : scene_bindings(_scenes)) {
+            if (!tc_scene_handle_eq(get_scene(key), handle)) continue;
+            const tc_scene_mode mode = tc_scene_get_mode(handle);
             if (mode == TC_SCENE_MODE_INACTIVE) continue;
-            const std::string section =
-                (mode == TC_SCENE_MODE_STOP ? "Scene Editor Update: " : "Scene Update: ") + key.identity;
-            if (profile) tc_profiler_begin_section(section.c_str());
-            if (mode == TC_SCENE_MODE_STOP) tc_scene_editor_update(record.handle, dt);
-            else if (mode == TC_SCENE_MODE_PLAY) tc_scene_update(record.handle, dt);
+            std::string section;
+            if (profile) {
+                section = (mode == TC_SCENE_MODE_STOP ? "Scene Editor Update: " : "Scene Update: ") + key.identity;
+                tc_profiler_begin_section(section.c_str());
+            }
+            if (mode == TC_SCENE_MODE_STOP) tc_scene_editor_update(handle, dt);
+            else if (mode == TC_SCENE_MODE_PLAY) tc_scene_update(handle, dt);
             if (profile) tc_profiler_end_section();
         }
         bool scene_requested = false;
