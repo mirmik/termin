@@ -38,3 +38,29 @@ def test_package_index_has_one_source_owner_and_subject_per_module() -> None:
             assert district == f"[{owner.capitalize()}](districts/{owner}/toolbox.md)"
         assert re.search(r"\]\((?:[^):]+\.md(?:#[^)]+)?|https://mirmik.github.io/termin/[^)]+)\)", subject), line
     assert Counter(rows) == Counter(expected.keys())
+
+
+def test_python_index_follows_the_installation_order_and_profile_selection() -> None:
+    manifest = json.loads((ROOT / "build-system/packages.json").read_bytes())["packages"]
+    profiles = json.loads((ROOT / "build-system/sdk-profiles.json").read_bytes())["profiles"]
+    selected = {profile["id"]: profile["python_packages"] for profile in profiles}
+    assert set(selected) == {"core", "graphics", "full"}
+    source = (ROOT / "docs/python-package-naming.md").read_text(encoding="utf-8")
+    rows = [line for line in source.splitlines() if line.startswith('| <span id="')]
+    assert len(rows) == len(manifest)
+    seen = set()
+    for entry, line in zip(manifest, rows):
+        _, title, supported, imports, _ = (cell.strip() for cell in line.split("|"))
+        path = entry["path"]
+        dist = entry["distribution"]
+        assert title == f'<span id="{dist}"></span>`{dist}`<br>[{path}](modules.md#{Path(path).name})'
+        expected = [
+            name.capitalize() for name in ("core", "graphics", "full")
+            if selected[name] is None or path in selected[name]
+        ]
+        assert supported.split(", ") == expected
+        for quoted in imports.split("<br>"):
+            name = quoted.strip("`")
+            assert quoted == f"`{name}`" and all(part.isidentifier() for part in name.split("."))
+            assert name not in seen, name
+            seen.add(name)

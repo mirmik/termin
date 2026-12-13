@@ -9,7 +9,7 @@
 [потребителям и зависимостям](library-dependencies.md).
 <span id="component-libraries"></span>У [всех библиотек компонентов](modules.md?find=termin-components-)
 общее начало имени, `termin-components-`. У [целей CMake](embedding/catalog.md)
-свой указатель.
+и [имён модулей Python](python-package-naming.md#inventory) свои указатели.
 
 <link rel="stylesheet" href="../stylesheets/lookup.css">
 <link rel="stylesheet" href="../stylesheets/packages.css">

@@ -1,12 +1,14 @@
 (() => {
-  const root = document.querySelector("#termin-tasks, #termin-packages");
+  const root = document.querySelector("#termin-tasks, #termin-packages, #termin-distributions");
   if (!root || root.dataset.ready) return;
   const packages = root.id === "termin-packages";
+  const distributions = root.id === "termin-distributions";
   const tools = root.querySelector(".tcatalog-tools");
   const field = tools.querySelector("input");
   const menu = tools.querySelector("select");
   const headings = [...root.querySelectorAll("h2")];
   const tables = [...root.querySelectorAll("table")];
+  if (distributions && tables.length === 1 && !headings.length) headings.push(null);
   if (!tables.length || tables.length !== headings.length) return;
 
   function normalize(value) {
@@ -14,6 +16,7 @@
   }
   function choices(label) {
     if (packages) return [label];
+    if (distributions) return label.split(", ");
     if (label === "—" || label === "Linux и Windows") return ["x64", "linux", "windows"];
     if (label === "Linux") return ["x64", "linux"];
     if (label === "Linux x86-64") return ["x64"];
@@ -22,9 +25,12 @@
   const groups = tables.map((table, i) => ({
     table, heading: headings[i],
     rows: [...table.tBodies[0].rows].map(row => {
-      const fields = [...row.cells].map(cell => cell.textContent.trim());
+      const fields = [...row.cells].map(cell => {
+        if (!distributions) return cell.textContent.trim();
+        return [...cell.childNodes].map(node => node.textContent).join(" ").trim();
+      });
       if (packages) fields[0] = row.cells[0].querySelector("code").textContent;
-      return {row, options: choices(fields[1]), text: normalize([...fields, headings[i].textContent].join(" "))};
+      return {row, options: choices(fields[1]), text: normalize([...fields, headings[i]?.textContent || ""].join(" "))};
     }),
   }));
   function filter() {
@@ -41,9 +47,10 @@
         }
       }
       (table.closest(".md-typeset__scrollwrap") || table).hidden = !visible;
-      heading.hidden = !visible;
+      if (heading) heading.hidden = !visible;
     }
-    const label = packages ? "Подходящих модулей" : "Подходящих команд";
+    const label = distributions ? "Подходящих дистрибутивов"
+      : packages ? "Подходящих модулей" : "Подходящих команд";
     tools.querySelector("output").textContent = count
       ? label + " — " + count : "Совпадений нет. Попробуйте убрать одно из слов или изменить фильтр.";
   }
