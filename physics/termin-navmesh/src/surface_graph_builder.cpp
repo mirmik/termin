@@ -40,12 +40,8 @@ namespace termin {
             if (reverse)
                 g.portals.push_back({b, a, p, q});
         }
-        struct Boundary {
-            size_t face;
-            Vec3 a, b;
-        };
-        std::vector<Boundary> boundaries(const SurfaceGraph& g) {
-            std::vector<Boundary> result;
+        std::vector<SurfaceBoundary> boundaries(const SurfaceGraph& g) {
+            std::vector<SurfaceBoundary> result;
             for (size_t i = 0; i < g.faces.size(); ++i) {
                 const auto& f = g.faces[i];
                 if (f.poly_type || f.vertices.size() < 3)
@@ -77,7 +73,7 @@ namespace termin {
             return result;
         }
         // Clip an actual exposed boundary against the authored longitudinal interval.
-        bool select_boundary(const Boundary& b, Vec3 a, Vec3 z, double reach, Boundary& out) {
+        bool select_boundary(const SurfaceBoundary& b, Vec3 a, Vec3 z, double reach, SurfaceBoundary& out) {
             Vec3 u = z - a;
             double length = u.norm();
             if (length < eps)
@@ -116,61 +112,85 @@ namespace termin {
             join(g, face, id, a, b);
             return id;
         }
+
+        bool adjacent(const BakedSurfaceGraph& baked, uint64_t from, uint64_t to) {
+            return from == to ||
+                   std::binary_search(baked.neighbors.begin(), baked.neighbors.end(), std::pair{from, to});
+        }
+        template <class Emit> void shared_edges(const SurfaceFace& a, const SurfaceFace& b, Emit emit) {
+            for (size_t x = 0; x < a.vertices.size(); ++x)
+                for (size_t y = 0; y < b.vertices.size(); ++y) {
+                    Vec3 l, r;
+                    if (overlap(a.vertices[x],
+                                a.vertices[(x + 1) % a.vertices.size()],
+                                b.vertices[y],
+                                b.vertices[(y + 1) % b.vertices.size()],
+                                l,
+                                r))
+                        emit(l, r);
+                }
+        }
     } // namespace
-    SurfaceGraph build_surface_graph(const std::vector<SurfaceGraphSource>& sources,
-                                     const std::vector<SurfaceGraphSeam>& seams) {
-        SurfaceGraph graph;
-        using Key = std::pair<size_t, uint64_t>;
-        std::map<Key, std::vector<size_t>> faces;
-        std::map<Key, const DetourSurfacePolygon*> polygons;
-        for (size_t s = 0; s < sources.size(); ++s) {
-            const auto& src = sources[s];
-            if (!src.mesh)
+
+    BakedSurfaceGraph bake_surface_graph(const DetourSurfaceSnapshot& mesh) {
+        BakedSurfaceGraph baked;
+        auto& graph = baked.graph;
+        std::map<uint64_t, std::vector<size_t>> faces;
+        std::map<uint64_t, const DetourSurfacePolygon*> polygons;
+        for (const auto& p : mesh.polygons) {
+            if (!p.flags)
                 continue;
-            for (const auto& p : src.mesh->polygons) {
-                if (!p.flags)
-                    continue;
-                Key key{s, p.poly_ref};
-                polygons[key] = &p;
-                SurfaceFace f;
-                f.surface = s;
-                f.generation = src.mesh->generation;
-                f.poly_ref = p.poly_ref;
-                f.poly_type = p.poly_type;
-                f.area = p.area;
-                f.user_id = p.user_id;
-                auto add = [&](const auto& vertices) {
-                    f.vertices.clear();
-                    for (auto v : vertices)
-                        f.vertices.push_back(src.frame.transform_point(vector(v)));
-                    if (f.vertices.size() >= 3 &&
-                        (f.vertices[1] - f.vertices[0]).cross(f.vertices[2] - f.vertices[0]).norm() < 1e-10)
-                        return;
-                    faces[key].push_back(graph.faces.size());
-                    graph.faces.push_back(f);
-                };
-                if (!p.poly_type)
-                    for (const auto& tri : p.detail_triangles)
-                        add(tri);
-                else
-                    add(p.vertices);
+            uint64_t key = p.poly_ref;
+            polygons[key] = &p;
+            SurfaceFace f;
+            f.poly_ref = p.poly_ref;
+            f.poly_type = p.poly_type;
+            f.area = p.area;
+            f.user_id = p.user_id;
+            auto add = [&](const auto& vertices) {
+                f.vertices.clear();
+                for (auto v : vertices)
+                    f.vertices.push_back(vector(v));
+                if (f.vertices.size() >= 3 &&
+                    (f.vertices[1] - f.vertices[0]).cross(f.vertices[2] - f.vertices[0]).norm() < 1e-10)
+                    return;
+                faces[key].push_back(graph.faces.size());
+                graph.faces.push_back(f);
+            };
+            if (!p.poly_type)
+                for (const auto& tri : p.detail_triangles)
+                    add(tri);
+            else
+                add(p.vertices);
+        }
+
+        // Preserve the original face order even for repeated and reverse-only links.
+        std::vector<std::pair<size_t, size_t>> pairs;
+        for (const auto& [ref, p] : polygons) {
+            if (p->poly_type)
+                continue;
+            const auto& group = faces[ref];
+            for (size_t a = 0; a < group.size(); ++a)
+                for (size_t b = a + 1; b < group.size(); ++b)
+                    pairs.emplace_back(group[a], group[b]);
+            for (const auto& link : p->links) {
+                auto target = polygons.find(link.poly_ref);
+                if (target != polygons.end() && !target->second->poly_type && link.poly_ref != ref)
+                    baked.neighbors.emplace_back(ref, link.poly_ref);
             }
         }
-        auto adjacent = [&](size_t a, size_t b) {
-            const auto& x = graph.faces[a];
-            const auto& y = graph.faces[b];
-            if (x.surface != y.surface)
-                return false;
-            if (x.poly_ref == y.poly_ref)
-                return true;
-            auto it = polygons.find({x.surface, x.poly_ref});
-            if (it == polygons.end())
-                return false;
-            for (const auto& link : it->second->links)
-                if (link.poly_ref == y.poly_ref)
-                    return true;
-            return false;
-        };
+        auto& links = baked.neighbors;
+        std::sort(links.begin(), links.end());
+        links.erase(std::unique(links.begin(), links.end()), links.end());
+        for (auto [from, to] : links) {
+            if (from > to && adjacent(baked, to, from))
+                continue;
+            for (size_t i : faces[from])
+                for (size_t j : faces[to])
+                    pairs.push_back(std::minmax(i, j));
+        }
+        std::sort(pairs.begin(), pairs.end());
+
         // Ground links delimit accessible edge intervals in the source bake XY
         // plane. Detail sampling may put the two sides at different heights.
         auto clip_link = [&](size_t i, size_t j, Vec3& l, Vec3& r) {
@@ -178,11 +198,10 @@ namespace termin {
             const auto& b = graph.faces[j];
             if (a.poly_ref == b.poly_ref)
                 return true;
-            auto it = polygons.find({a.surface, a.poly_ref});
+            auto it = polygons.find(a.poly_ref);
             if (it == polygons.end())
                 return false;
-            const Pose3 inv = sources[a.surface].frame.inverse();
-            Vec3 ll = inv.transform_point(l), rr = inv.transform_point(r);
+            Vec3 ll = l, rr = r;
             Vec3 delta = rr - ll;
             Vec3 lp = ll, rp = rr;
             lp.z = rp.z = 0;
@@ -195,124 +214,98 @@ namespace termin {
                         continue;
                     double denom = (rp - lp).dot(rp - lp);
                     double t0 = (lo - lp).dot(rp - lp) / denom, t1 = (hi - lp).dot(rp - lp) / denom;
-                    l = sources[a.surface].frame.transform_point(ll + delta * t0);
-                    r = sources[a.surface].frame.transform_point(ll + delta * t1);
+                    l = ll + delta * t0;
+                    r = ll + delta * t1;
                     return true;
                 }
             return false;
         };
-        auto connect_faces = [&](size_t i, size_t j, bool extended = false) {
+
+        for (auto [i, j] : pairs) {
+            shared_edges(graph.faces[i], graph.faces[j], [&](Vec3 l, Vec3 r) {
+                Vec3 p = l, q = r;
+                if (clip_link(i, j, p, q))
+                    join(graph, i, j, p, q, false);
+                if (clip_link(j, i, l, r))
+                    join(graph, j, i, l, r, false);
+            });
+        }
+
+        // Defer appending step faces to keep native vertex references stable.
+        std::vector<SurfaceFace> risers;
+        for (auto [i, j] : pairs) {
             const auto& a = graph.faces[i];
             const auto& b = graph.faces[j];
-            if (a.poly_type || b.poly_type || a.vertices.size() < 3 || b.vertices.size() < 3)
-                return;
-            bool ab = adjacent(i, j), ba = adjacent(j, i);
-            if (!ab && !ba)
-                return;
+            if (a.poly_ref == b.poly_ref)
+                continue;
+            bool ab = adjacent(baked, a.poly_ref, b.poly_ref), ba = adjacent(baked, b.poly_ref, a.poly_ref);
             for (size_t x = 0; x < a.vertices.size(); ++x)
                 for (size_t y = 0; y < b.vertices.size(); ++y) {
+                    Vec3 aa = a.vertices[x], az = a.vertices[(x + 1) % a.vertices.size()];
+                    Vec3 bb = b.vertices[y], bz = b.vertices[(y + 1) % b.vertices.size()];
+                    Vec3 ap = aa, aq = az, bp = bb, bq = bz;
+                    ap.z = aq.z = bp.z = bq.z = 0;
                     Vec3 l, r;
-                    if (!overlap(a.vertices[x],
-                                 a.vertices[(x + 1) % a.vertices.size()],
-                                 b.vertices[y],
-                                 b.vertices[(y + 1) % b.vertices.size()],
-                                 l,
-                                 r))
+                    if (!overlap(ap, aq, bp, bq, l, r))
                         continue;
-                    Vec3 p = l, q = r;
-                    if (ab && (extended || clip_link(i, j, p, q)))
-                        join(graph, i, j, p, q, false);
-                    p = l;
-                    q = r;
-                    if (ba && (extended || clip_link(j, i, p, q)))
-                        join(graph, j, i, p, q, false);
-                }
-        };
-        const size_t ground_count = graph.faces.size();
-        for (size_t i = 0; i < ground_count; ++i)
-            for (size_t j = i + 1; j < ground_count; ++j)
-                if (graph.faces[i].surface == graph.faces[j].surface)
-                    connect_faces(i, j);
-        // Detour permits climbable height discontinuities. Represent their actual
-        // two boundaries and the planar riser explicitly, rather than disconnecting
-        // the graph or flattening height differences into an invisible portal.
-        for (size_t i = 0; i < ground_count; ++i)
-            for (size_t j = i + 1; j < ground_count; ++j) {
-                const SurfaceFace a = graph.faces[i], b = graph.faces[j];
-                if (a.surface != b.surface || a.poly_type || b.poly_type || a.poly_ref == b.poly_ref)
-                    continue;
-                bool ab = adjacent(i, j), ba = adjacent(j, i);
-                if (!ab && !ba)
-                    continue;
-                const auto& src = sources[a.surface];
-                const Pose3 inv = src.frame.inverse();
-                for (size_t x = 0; x < a.vertices.size(); ++x)
-                    for (size_t y = 0; y < b.vertices.size(); ++y) {
-                        Vec3 aa = inv.transform_point(a.vertices[x]),
-                             az = inv.transform_point(a.vertices[(x + 1) % a.vertices.size()]);
-                        Vec3 bb = inv.transform_point(b.vertices[y]),
-                             bz = inv.transform_point(b.vertices[(y + 1) % b.vertices.size()]);
-                        Vec3 ap = aa, aq = az, bp = bb, bq = bz;
-                        ap.z = aq.z = bp.z = bq.z = 0;
-                        Vec3 l, r;
-                        if (!overlap(ap, aq, bp, bq, l, r))
-                            continue;
-                        auto at = [&](Vec3 p, Vec3 q, Vec3 pp, Vec3 qq, Vec3 v) {
-                            return p + (q - p) * ((v - pp).dot(qq - pp) / (qq - pp).dot(qq - pp));
-                        };
-                        Vec3 a0 = src.frame.transform_point(at(aa, az, ap, aq, l)),
-                             a1 = src.frame.transform_point(at(aa, az, ap, aq, r));
-                        if (!(ab ? clip_link(i, j, a0, a1) : clip_link(j, i, a0, a1)))
-                            continue;
-                        l = inv.transform_point(a0);
-                        r = inv.transform_point(a1);
-                        l.z = r.z = 0;
-                        Vec3 b0 = src.frame.transform_point(at(bb, bz, bp, bq, l)),
-                             b1 = src.frame.transform_point(at(bb, bz, bp, bq, r));
-                        double d0 = (a0 - b0).norm(), d1 = (a1 - b1).norm();
-                        if (std::max(d0, d1) < eps)
-                            continue;
-                        if (std::max(d0, d1) > src.mesh->walkable_climb + eps) {
-                            tc_log_warn("[SurfaceGraph] native detail boundary exceeds walkable climb");
-                            continue;
-                        }
-                        // A crossing pair would require splitting the interval at its zero.
-                        if ((a0 - b0).dot(a1 - b1) < -eps * eps) {
-                            tc_log_warn("[SurfaceGraph] crossing detail boundaries require rebake");
-                            continue;
-                        }
-                        SurfaceFace riser = a;
-                        riser.vertices = {a0, a1, b1, b0};
-                        std::vector<Vec3> clean;
-                        for (auto v : riser.vertices)
-                            if (clean.empty() || (v - clean.back()).norm() > eps)
-                                clean.push_back(v);
-                        if (clean.size() > 1 && (clean.front() - clean.back()).norm() < eps)
-                            clean.pop_back();
-                        if (clean.size() < 3)
-                            continue;
-                        riser.vertices = std::move(clean);
-                        size_t id = graph.faces.size();
-                        graph.faces.push_back(std::move(riser));
-                        if (ab) {
-                            join(graph, i, id, a0, a1, false);
-                            join(graph, id, j, b0, b1, false);
-                        }
-                        if (ba) {
-                            join(graph, j, id, b0, b1, false);
-                            join(graph, id, i, a0, a1, false);
-                        }
+                    auto at = [&](Vec3 p, Vec3 q, Vec3 pp, Vec3 qq, Vec3 v) {
+                        return p + (q - p) * ((v - pp).dot(qq - pp) / (qq - pp).dot(qq - pp));
+                    };
+                    Vec3 a0 = at(aa, az, ap, aq, l), a1 = at(aa, az, ap, aq, r);
+                    if (!(ab ? clip_link(i, j, a0, a1) : clip_link(j, i, a0, a1)))
+                        continue;
+                    l = a0;
+                    r = a1;
+                    l.z = r.z = 0;
+                    Vec3 b0 = at(bb, bz, bp, bq, l), b1 = at(bb, bz, bp, bq, r);
+                    double d0 = (a0 - b0).norm(), d1 = (a1 - b1).norm();
+                    if (std::max(d0, d1) < eps)
+                        continue;
+                    if (std::max(d0, d1) > mesh.walkable_climb + eps) {
+                        tc_log_warn("[SurfaceGraph] native detail boundary exceeds walkable climb");
+                        continue;
                     }
-            }
+                    // A crossing pair would require splitting the interval at its zero.
+                    if ((a0 - b0).dot(a1 - b1) < -eps * eps) {
+                        tc_log_warn("[SurfaceGraph] crossing detail boundaries require rebake");
+                        continue;
+                    }
+                    SurfaceFace riser = a;
+                    riser.vertices = {a0, a1, b1, b0};
+                    std::vector<Vec3> clean;
+                    for (auto v : riser.vertices)
+                        if (clean.empty() || (v - clean.back()).norm() > eps)
+                            clean.push_back(v);
+                    if (clean.size() > 1 && (clean.front() - clean.back()).norm() < eps)
+                        clean.pop_back();
+                    if (clean.size() < 3)
+                        continue;
+                    riser.vertices = std::move(clean);
+
+                    size_t id = graph.faces.size() + risers.size();
+                    risers.push_back(std::move(riser));
+                    if (ab) {
+                        join(graph, i, id, a0, a1, false);
+                        join(graph, id, j, b0, b1, false);
+                    }
+                    if (ba) {
+                        join(graph, j, id, b0, b1, false);
+                        join(graph, id, i, a0, a1, false);
+                    }
+                }
+        }
+
+        for (auto& riser : risers)
+            graph.faces.push_back(std::move(riser));
         // Typed transitions keep their attachment positions and directionality.
         for (const auto& [key, p] : polygons)
             for (const auto& link : p->links) {
-                auto target = polygons.find({key.first, link.poly_ref});
+                auto target = polygons.find(link.poly_ref);
                 if (target == polygons.end() || (!p->poly_type && !target->second->poly_type))
                     continue;
-                Vec3 point = sources[key.first].frame.transform_point(vector(link.left));
-                Vec3 endpoint = sources[key.first].frame.transform_point(vector(link.target_left));
-                auto pick = [&](Key k, Vec3 v) {
+                Vec3 point = vector(link.left);
+                Vec3 endpoint = vector(link.target_left);
+                auto pick = [&](uint64_t k, Vec3 v) {
                     size_t best = faces[k].front();
                     double distance = 1e100;
                     for (size_t f : faces[k]) {
@@ -338,7 +331,38 @@ namespace termin {
                     join(graph, from, to, point, point, false);
             }
         graph.index();
-        const auto edges = boundaries(graph);
+
+        baked.boundaries = boundaries(graph);
+        return baked;
+    }
+
+    SurfaceGraph stitch_surface_graph(const std::vector<SurfaceInstance>& sources,
+                                      const std::vector<SurfaceGraphSeam>& seams) {
+        SurfaceGraph graph;
+        std::vector<SurfaceBoundary> edges;
+        for (size_t s = 0; s < sources.size(); ++s) {
+            const auto& src = sources[s];
+            if (!src.baked)
+                continue;
+            const size_t base = graph.faces.size();
+            for (auto face : src.baked->graph.faces) {
+                face.surface = s;
+                face.generation = src.generation;
+                for (auto& point : face.vertices)
+                    point = src.frame.transform_point(point);
+                graph.faces.push_back(std::move(face));
+            }
+            for (const auto& p : src.baked->graph.portals)
+                join(graph,
+                     base + p.from,
+                     base + p.to,
+                     src.frame.transform_point(p.a),
+                     src.frame.transform_point(p.b),
+                     false);
+            if (!seams.empty())
+                for (const auto& e : src.baked->boundaries)
+                    edges.push_back({base + e.face, src.frame.transform_point(e.a), src.frame.transform_point(e.b)});
+        }
         size_t native_count = graph.faces.size();
         for (const auto& seam : seams) {
             if (seam.from >= sources.size() || seam.to >= sources.size() || !std::isfinite(seam.max_extension) ||
@@ -346,9 +370,9 @@ namespace termin {
                 tc_log_warn("[SurfaceGraph] invalid seam declaration");
                 continue;
             }
-            std::vector<Boundary> aa, bb;
+            std::vector<SurfaceBoundary> aa, bb;
             for (const auto& edge : edges) {
-                Boundary selected;
+                SurfaceBoundary selected;
                 if (graph.faces[edge.face].surface == seam.from &&
                     select_boundary(edge, seam.start_a, seam.start_b, seam.max_extension, selected))
                     aa.push_back(selected);
@@ -378,9 +402,36 @@ namespace termin {
         }
         // Neighbouring extension strips share lateral boundaries as well.
         for (size_t i = native_count; i < graph.faces.size(); ++i)
-            for (size_t j = i + 1; j < graph.faces.size(); ++j)
-                connect_faces(i, j, true);
+            for (size_t j = i + 1; j < graph.faces.size(); ++j) {
+                const auto& a = graph.faces[i];
+                const auto& b = graph.faces[j];
+                if (a.surface != b.surface)
+                    continue;
+                const auto& baked = *sources[a.surface].baked;
+                bool ab = adjacent(baked, a.poly_ref, b.poly_ref), ba = adjacent(baked, b.poly_ref, a.poly_ref);
+                if (ab || ba)
+                    shared_edges(a, b, [&](Vec3 l, Vec3 r) {
+                        if (ab)
+                            join(graph, i, j, l, r, false);
+                        if (ba)
+                            join(graph, j, i, l, r, false);
+                    });
+            }
         graph.index();
         return graph;
+    }
+
+    SurfaceGraph build_surface_graph(const std::vector<SurfaceGraphSource>& sources,
+                                     const std::vector<SurfaceGraphSeam>& seams) {
+        std::vector<SurfaceInstance> instances;
+        for (const auto& src : sources) {
+            if (src.mesh)
+                instances.push_back({std::make_shared<BakedSurfaceGraph>(bake_surface_graph(*src.mesh)),
+                                     src.frame,
+                                     src.mesh->generation});
+            else
+                instances.push_back({nullptr, src.frame, 0});
+        }
+        return stitch_surface_graph(instances, seams);
     }
 } // namespace termin

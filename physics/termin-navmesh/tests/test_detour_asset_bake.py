@@ -1,5 +1,6 @@
 """Verify that installed SDK scripts can publish and reload a Detour asset."""
 
+import base64
 import json
 import os
 from pathlib import Path
@@ -87,10 +88,14 @@ blocked.unlink()
 blocked_meta.rmdir()
 """
 _READ = """
+import base64
+import json
+from pathlib import Path
 import sys
 
 from termin.engine import SceneKey, SceneRole
-from termin.navmesh import DetourPathfindingWorldComponent, NavMeshKeeperComponent, TcNavMesh
+from termin.geombase import Vec3
+from termin.navmesh import DetourPathfindingWorldComponent, NavMeshKeeperComponent, TcNavMesh, PathfindingWorld
 from termin.player import open_authoring_project
 
 with open_authoring_project(sys.argv[1]) as project:
@@ -107,9 +112,36 @@ with open_authoring_project(sys.argv[1]) as project:
     assert world.navmesh_uuid == uuid
     path = world.find_detailed_path((-1.0, -1.0, 0.2), (1.0, 1.0, 0.2))
     assert navmesh.is_loaded and world.is_ready() and len(path) >= 2
+    navigation = PathfindingWorld.ensure_scene(scene)
+    navigation.rebuild_from_scene()
+    route = navigation.find_detailed_path_world(Vec3(-1, -1, 0.2), Vec3(1, 1, 0.2))
+    assert route.success and not route.partial
     assert path[0]["point"][:2] == [-1.0, -1.0]
     assert path[-1]["point"][:2] == [1.0, 1.0]
     assert {point["area"] for point in path if point["poly_ref"]} == {9}
+
+    # A bad replacement must fail without discarding the previous graph.
+    content = Path(asset.source_path).read_text(encoding="utf-8")
+    if json.loads(content)["version"] == 3:
+        version = navmesh.version
+        for problem in ("missing", "damaged", "mismatched"):
+            document = json.loads(content)
+            if problem == "missing":
+                del document["surface_graph"]
+            else:
+                record = document["surface_graph"] if problem == "damaged" else document["tiles"][0]
+                data = bytearray(base64.b64decode(record["data"]))
+                data[-1] ^= 1
+                record["data"] = base64.b64encode(data).decode("ascii")
+            try:
+                asset._parse_content(json.dumps(document))
+            except (ValueError, RuntimeError) as error:
+                assert "surface_graph" in str(error) or "checksum mismatch" in str(error)
+            else:
+                raise AssertionError(f"accepted {problem} v3 asset")
+            assert navmesh.version == version and world.is_ready()
+        route = navigation.find_detailed_path_world(Vec3(-1, -1, 0.2), Vec3(1, 1, 0.2))
+        assert route.success and not route.partial
 """
 
 
@@ -133,7 +165,12 @@ def test_installed_sdk_detour_bake_is_reproducible_and_loads_by_uuid(tmp_path):
 
     _run_sdk_script(_WRITE, output, _UUID, project)
     first = output.read_bytes(), metadata.read_bytes()
-    assert json.loads(first[0])["format"] == "termin.detour_navmesh"
+    payload = json.loads(first[0])
+    assert payload["format"] == "termin.detour_navmesh"
+    assert payload["version"] == json.loads(first[1])["version"] == 3
+    graph = payload["surface_graph"]
+    assert graph["data_encoding"] == "base64"
+    assert len(base64.b64decode(graph["data"], validate=True)) == graph["data_size"] > 0
     assert json.loads(first[1])["uuid"] == _UUID
     first_scene = json.loads(scene.read_bytes())
 
@@ -145,4 +182,11 @@ def test_installed_sdk_detour_bake_is_reproducible_and_loads_by_uuid(tmp_path):
         for component_type in ("NavMeshKeeperComponent", "DetourPathfindingWorldComponent"):
             assert refs[component_type]["type"] == "uuid"
             assert refs[component_type]["uuid"] == _UUID
+    _run_sdk_script(_READ, project, _UUID)
+
+    # Existing v2 files have only the tile and still support a world query.
+    payload.pop("surface_graph")
+    payload["version"] = 2
+    output.write_text(json.dumps(payload), encoding="utf-8")
+    metadata.write_text(json.dumps({**json.loads(first[1]), "version": 2}), encoding="utf-8")
     _run_sdk_script(_READ, project, _UUID)

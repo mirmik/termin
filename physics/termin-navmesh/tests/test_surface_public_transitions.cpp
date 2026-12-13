@@ -4,6 +4,8 @@
 #include <termin/entity/unknown_component.hpp>
 #include <termin/navmesh/components_bootstrap.hpp>
 #include <termin/navmesh/pathfinding_world.hpp>
+#include <termin/navmesh/surface_graph_codec.hpp>
+#include <termin/navmesh/surface_graph_resource.hpp>
 #include <termin/navmesh/tc_navmesh_registry.h>
 #include <termin/tc_scene.hpp>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
@@ -92,7 +94,10 @@ namespace {
         int size = 0;
         require(dtCreateNavMeshData(&params, &data, &size), "tile creation failed");
         const tc_navmesh_tile registered{0,0,0,data,size_t(size)};
-        require(tc_navmesh_set_tiles(tc_navmesh_get(resource), &registered, 1), "tile registration failed");
+        DetourQuerySession session;
+        require(session.load_single_tile_data(data, size), "cannot open transition tile");
+        const auto encoded = encode_surface_graph(bake_surface_graph(session.surface_snapshot()), {data, size_t(size)});
+        set_baked_navmesh_tile(*tc_navmesh_get(resource), registered, encoded);
         dtFree(data);
     }
 

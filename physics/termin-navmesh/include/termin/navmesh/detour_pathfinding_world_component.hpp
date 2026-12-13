@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -9,6 +10,7 @@
 #include <termin/navmesh/termin_navmesh_components_api.hpp>
 
 namespace termin {
+    struct BakedSurfaceGraph;
 
     class TERMIN_NAVMESH_COMPONENTS_API DetourPathfindingWorldComponent : public CxxComponent {
     private:
@@ -40,6 +42,7 @@ namespace termin {
 
         // Ensures resource version changes are reflected before exposing geometry.
         const DetourSurfaceSnapshot* surface_snapshot();
+        std::shared_ptr<const BakedSurfaceGraph> surface_graph();
         std::uint64_t generation() const {
             return _query_session.generation();
         }

@@ -5,6 +5,23 @@ in their original bake frames; detail triangles provide the geometric surface.
 Facet identity includes the surface instance, its runtime generation and original
 Detour polygon reference. Linear and off-mesh polygons remain typed transitions.
 
+## Bake and instancing
+
+Version 3 assets store a local `BakedSurfaceGraph` in `surface_graph` alongside
+the Detour tile. The TSG1 binary payload uses little-endian records, a shared
+binary64 point table, and checksums for both the original tile and the graph.
+The loader resolves polygon attributes from the tile and indexes portals in
+stored order. Invalid v3 data fails the import. Raw tile callers and v2 assets
+build the same graph once per resource on demand.
+
+The baker considers detail triangles of the same polygon and pairs connected
+by at least one directed Detour link. Sorted face pairs preserve deterministic
+order, including reverse-only links. Local step faces and typed transitions
+are part of the asset. Instance identity and generation come from the scene.
+A single unstitched instance queries the shared graph directly. For multiple
+instances the world caches transformed copies of the local graphs and builds
+the seam geometry from their precomputed open boundaries.
+
 ## Boundary extension
 
 A seam explicitly names two surface boundaries. Its declaration certifies that

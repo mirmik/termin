@@ -2,12 +2,15 @@
 
 #include <fstream>
 #include <locale>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_uuid.h>
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
 #include <termin/navmesh/tc_navmesh_handle.hpp>
+#include <termin/navmesh/detour_query_session.hpp>
+#include <termin/navmesh/surface_graph_codec.hpp>
 
 namespace termin {
     namespace {
@@ -124,13 +127,19 @@ namespace termin {
             }
 
             const std::string asset_name = utf8_path(path.stem());
+            DetourQuerySession session;
+            if (!session.load_single_tile_data(tile.data, asset_name))
+                throw std::runtime_error("cannot read baked Detour tile");
+            const auto graph = encode_surface_graph(bake_surface_graph(session.surface_snapshot()), tile.data);
+            if (graph.size() > std::numeric_limits<int>::max() / 4 * 3)
+                throw std::runtime_error("surface graph exceeds Base64 encoder size limit");
             const char* source_uuid = source.valid() ? source.uuid() : nullptr;
             const char* source_name = source.valid() ? source.name() : nullptr;
             std::ostringstream payload;
             payload.imbue(std::locale::classic());
             payload << "{\n"
                     << "  \"format\": \"termin.detour_navmesh\",\n"
-                    << "  \"version\": 2,\n"
+                    << "  \"version\": 3,\n"
                     << "  \"name\": \"" << json_escape(asset_name) << "\",\n"
                     << "  \"agent_type\": \"" << json_escape(agent_type_name) << "\",\n"
                     << "  \"coordinate_system\": \"recast_y_up\",\n"
@@ -147,6 +156,11 @@ namespace termin {
                     << "    \"off_mesh_link_count\": " << last_bake_input.off_mesh_link_count() << ",\n"
                     << "    \"linear_segment_count\": " << last_bake_input.linear_segment_count() << ",\n"
                     << "    \"linear_link_count\": " << last_bake_input.linear_link_count() << "\n"
+                    << "  },\n"
+                    << "  \"surface_graph\": {\n"
+                    << "    \"data_encoding\": \"base64\",\n"
+                    << "    \"data_size\": " << graph.size() << ",\n"
+                    << "    \"data\": \"" << base64_encode(graph.data(), static_cast<int>(graph.size())) << "\"\n"
                     << "  },\n"
                     << "  \"tiles\": [\n"
                     << "    {\n"
@@ -165,7 +179,7 @@ namespace termin {
                      << "  \"uuid\": \"" << json_escape(uuid) << "\",\n"
                      << "  \"type\": \"navmesh\",\n"
                      << "  \"format\": \"termin.detour_navmesh\",\n"
-                     << "  \"version\": 2\n"
+                     << "  \"version\": 3\n"
                      << "}\n";
             publish_asset(fs::absolute(path), payload.str(), metadata.str());
             if (!TcNavMesh::declare(uuid, asset_name).is_valid()) {

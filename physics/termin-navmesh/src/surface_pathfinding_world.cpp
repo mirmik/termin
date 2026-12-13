@@ -43,20 +43,20 @@ namespace termin {
         std::vector<DetourPathfindingWorldComponent*> components;
         std::vector<Entity> entities;
         std::vector<Pose3> world_frames;
-        std::vector<SurfaceGraphSource> sources;
+        std::vector<SurfaceInstance> sources;
         std::vector<uint64_t> generations;
         for (const auto& entry : entries_) {
             Entity entity(entry.owner);
             if (!entity.enabled() || !entry.component->enabled())
                 continue;
-            const auto* mesh = entry.component->surface_snapshot();
+            auto mesh = entry.component->surface_graph();
             if (!mesh)
                 continue;
             components.push_back(entry.component);
             entities.push_back(entity);
             world_frames.push_back(navmesh_bake_frame_from_transform(entity.transform()));
-            generations.push_back(mesh->generation);
-            sources.push_back({mesh, {}});
+            generations.push_back(entry.component->generation());
+            sources.push_back({std::move(mesh), {}, generations.back()});
         }
         if (sources.empty()) {
             tc_log_warn("[PathfindingWorld] no available navigation surfaces");
@@ -100,6 +100,7 @@ namespace termin {
                              s->max_extension,
                              s->bidirectional});
         }
+        const bool direct = sources.size() == 1 && seams.empty();
         bool rebuild =
             !surface_cache_ || surface_cache_->components != components || surface_cache_->generations != generations;
         if (!rebuild) {
@@ -116,12 +117,14 @@ namespace termin {
             surface_cache_->seams = seams;
             for (const auto& src : sources)
                 surface_cache_->frames.push_back(src.frame);
-            surface_cache_->graph = build_surface_graph(sources, seams);
+            if (!direct)
+                surface_cache_->graph = stitch_surface_graph(sources, seams);
             if (!links_.empty())
                 tc_log_warn("[PathfindingWorld] point WorldNavMeshLink declarations are obsolete; author "
                             "WorldNavMeshSeam boundaries");
         }
-        const auto& graph = surface_cache_->graph;
+        // For one surface the common frame is already its local bake frame.
+        const auto& graph = direct ? sources.front().baked->graph : surface_cache_->graph;
         Vec3 a = inverse.transform_point(as_vec(start)), b = inverse.transform_point(as_vec(end));
         auto nearest = [&](Vec3 point, Vec3& snapped) {
             size_t best = graph.faces.size();
@@ -212,7 +215,7 @@ namespace termin {
                                     begin,
                                     begin + 1,
                                     f.poly_ref,
-                                    f.generation,
+                                    generations[s],
                                     surface_normal(face)});
         }
         if (result.path.points.empty() && !path.points.empty()) {
@@ -221,7 +224,7 @@ namespace termin {
             result.path.points.push_back(output_point(p.point, p.face));
             const auto& f = graph.faces[p.face];
             result.spans.push_back(
-                {entities[s], components[s], world_frames[s], 0, 0, f.poly_ref, f.generation, surface_normal(p.face)});
+                {entities[s], components[s], world_frames[s], 0, 0, f.poly_ref, generations[s], surface_normal(p.face)});
         }
         if (result.path.points.empty())
             return result;
