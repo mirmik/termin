@@ -125,6 +125,10 @@ def publication_plan(python: Path) -> list[tuple[str, str, str]]:
 
 
 def build(python: Path, site: Path) -> None:
+    # The driver runs with -I. Import helpers only from the repository's build scripts.
+    sys.path.insert(0, str(ROOT / "scripts/build"))
+    from docs_links import Publication
+
     rows = publication_plan(python)
     site.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".termin-docs-build-", dir=site.parent) as temp:
@@ -139,6 +143,7 @@ def build(python: Path, site: Path) -> None:
                 ])),
                 check=True,
             )
+        Publication(stage, ROOT).assemble([directory for _, _, directory in rows])
         with install(site, "site"):
             stage.rename(site)
     print(f"Documentation site built at: {site}")

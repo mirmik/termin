@@ -20,7 +20,7 @@ def checkout(tmp_path):
     root = tmp_path / "source tree"
     scripts = root / "scripts/build"
     scripts.mkdir(parents=True)
-    for name in ("docs.sh", "docs.py"):
+    for name in ("docs.sh", "docs.py", "docs_links.py"):
         shutil.copy2(ROOT / "scripts/build" / name, scripts / name)
     data = root / "build-system"
     data.mkdir()
@@ -41,8 +41,10 @@ case "$*" in
     *"repository_control"*"check") ;;
     *"-m mkdocs build --strict"*)
         while [ "$1" != "--site-dir" ]; do shift; done
-        mkdir -p "$2"
+        mkdir -p "$2/search"
         echo current > "$2/index.html"
+        echo 'document.currentScript.catalogue={"pages":[{"path":"","entries":[["","",""]]}]};' > "$2/search/reader.js"
+        if [ -f broken ]; then echo '<a href="missing.png">link</a>' >> "$2/index.html"; fi
         case "$2" in
             */library) if [ -f fail ]; then exit 67; fi ;;
         esac ;;
@@ -116,6 +118,17 @@ def test_second_site_failure_keeps_the_previous_build(checkout):
     assert result.returncode and "exit status 67" in result.stderr
     assert old.read_text(encoding="utf-8") == "previous"
     assert not list(checkout.glob(".termin-docs-*-*"))
+
+
+def test_broken_link_keeps_the_previous_build(checkout):
+    result = run(checkout, "build")
+    assert result.returncode == 0, result
+    old = checkout / "_site/index.html"
+    old.write_text("previous", encoding="utf-8")
+    (checkout / "broken").touch()
+    result = run(checkout, "build")
+    assert result.returncode and "missing file missing.png" in result.stderr, result
+    assert old.read_text(encoding="utf-8") == "previous"
 
 
 def test_failed_install_restores_the_original_environment(checkout):
