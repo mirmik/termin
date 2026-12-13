@@ -1,198 +1,187 @@
-# Built-in shader catalog
+# Встроенные программы движка {#built-in-shader-catalog}
 
-Built-in engine shaders must have one canonical identity and one artifact
-generation path.
+У окончания [экранной линии](render/annotations.md) и у её стыка общий
+исходный файл [`termin-engine-screen-line.slang`](render/stages.md?find=termin-engine-screen-line.slang).
+Чтобы получить окончание, компилятор начинает вершинную программу
+с `vs_cap_main`. Для стыка он берёт `vs_join_main`. Точка входа
+фрагментной программы в обоих случаях одна и та же, `fs_main`.
 
-## Status
+В журнале движка эти два варианта можно различить по UUID.
+У окончания это `termin-engine-screen-line-cap`, у стыка —
+`termin-engine-screen-line-join`. Имя файла для загрузки определяется
+уже по UUID, стадии и профилю графического устройства.
 
-`engine-shader-catalog.json` is transitional. It exists to keep exceptional
-source loading, packaging, and artifact staging working while built-in shader
-source identity moves to file conventions. It contains only source identity
-metadata: UUID, display name, language, source path, stage membership, entry
-point, and `.shader` program path. Do not expand it with semantic contract,
-resource, stage-IO, draw-kind, or backend placement policy. The target direction
-is to delete this JSON manifest, not to make it the engine shader database.
+[Найти программу, исходник и точку входа](render/stages.md)
 
-Built-in shaders must converge on the same runtime model as material-assembled
-shaders:
+## Два каталога {#status}
+
+В исходном дереве есть [`engine-shader-catalog.json`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/engine-shader-catalog.json).
+Здесь говорится, **из чего собрать программу**. В результате сборки
+получается ещё и `builtin-shader-artifacts.json`. По нему можно
+проверить, **что собрали**. У файлов разные задачи.
+
+| Вопрос | Где находится ответ |
+| --- | --- |
+| Какие стадии нужны и откуда их взять | `uuid`, `name`, `language` и `stages` в исходном каталоге |
+| Какие файлы нужны при составлении новых вариантов во время работы | `runtime_sources` у соответствующей записи |
+| Какой из результатов загрузить на этом устройстве | Цель, стадия, UUID и `path` в перечне результатов сборки |
+| На своих ли местах файлы программы и описания ресурсов | `sha256` и `layout_sha256` в том же перечне |
+| Как передать матрицу, текстуру или цвет | [Описание ресурсов стадии](gpu-pipeline-layout.md) из файла с суффиксом `.layout.json` |
+| Какое изображение получится на выходе | [Требования прохода](render-phase-semantics.md#shader-contracts) и код программы |
+
+### Сколько исходников у одной программы {#current-catalog}
+
+В проверенной сборке у 45 записей Slang были обе стадии,
+у 16 только фрагментная, у одной только вершинная. Ещё одна запись
+описывала [небо](render/stages.md?find=skybox) в формате `.shader`.
+Итого 63 записи. Для компиляции понадобились 47 вершинных
+и 62 фрагментные стадии из 57 разных файлов. В этом подсчёте
+участвуют файлы с точками входа. У них есть и собственные зависимости.
+
+[Указатель стадий](render/stages.md) строится заново при сборке книги.
+Из журнала в его поле можно вставить цельный путь, например
+[`shaders/webgpu/termin-engine-bloom-downsample.frag.wgsl.layout.json`](render/stages.md?find=shaders%2Fwebgpu%2Ftermin-engine-bloom-downsample.frag.wgsl.layout.json).
+Если осталось только расширение `.glsl`, нужный профиль стоит выбрать
+явно. Это расширение встречается у трёх профилей.
+
+## Как движок получает программу {#source-resolution}
+
+[Интерфейс C++](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/include/tgfx2/builtin_shader_sources.hpp)
+доступен в `tgfx2/builtin_shader_sources.hpp`, функции находятся
+в пространстве имён `tgfx`. Для чтения отдельной стадии нужны UUID
+и имя стадии, например `"vertex"`.
+
+| Вызов | Результат |
+| --- | --- |
+| `load_builtin_shader_stage_metadata_from_catalog(uuid, stage)` | Имя программы, язык, путь к файлу и точка входа |
+| `load_builtin_shader_stage_source_from_catalog(uuid, stage)` | Текст файла указанной стадии. При ошибке записывает диагностику и возвращает пустую строку |
+| `register_builtin_shader_from_catalog(uuid)` | Дескриптор `tc_shader`. Уже зарегистрированный UUID сразу даёт прежнюю запись. При отказе дескриптор недействителен |
+| `load_builtin_shader_program_from_catalog(uuid)` | Имя и исходный текст программы в формате [`.shader`](render/shaders.md) |
+
+На момент проверки зарегистрировать как `tc_shader` удалось
+61 запись. Ещё два случая поясняют границы этого интерфейса.
+
+**Прямоугольник во весь экран.** `termin-engine-fsq` описывает только
+[вершинную стадию](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin-engine-fsq.vert.slang).
+Фрагментную добавит потребитель. Отдельно можно получить
+[`engine_fullscreen_quad_vertex_shader()`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/engine_shader_catalog.cpp).
+Попытка зарегистрировать одну вершинную стадию в качестве шейдера
+закончится сообщением [`fragment_source required`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/resources/tc_shader_registry.c).
+
+**Небо.** У `termin-engine-skybox` есть исходный
+[`.shader`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin-engine-skybox.shader).
+Поле `program.path` указывает на этот файл. Для него существует
+последняя функция в таблице. Для предварительной компиляции в
+`artifact_stages` описаны две стадии на Slang. Их тексты
+[сверяются](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/tests/test_runtime_package_exporter.py)
+с результатом разбора `.shader`, включая созданные парсером объявления.
+
+## Где лежит исходный каталог {#transitional-manifest}
+
+В репозитории это `graphics/termin-graphics/resources/builtin_shaders/`.
+При сборке SDK файлы попадут в `share/termin/builtin_shaders/`.
+Одного совпадения имени файла с UUID недостаточно. Вызовы с суффиксом
+`_from_catalog` разрешают новую запись через JSON. Файлы, которые
+используют сразу несколько вариантов линии, показывают, почему шаблон
+`<uuid>.slang` с точкой входа `vs_main` не годится для всех случаев.
+
+В [загрузчике C++](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/builtin_shader_sources.cpp)
+первым может получить запрос обработчик `set_builtin_shader_read_callback`.
+В этом случае он увидит имя файла относительно корня
+`set_builtin_shader_root`. Возврат `false` разрешает обычный поиск
+в файловой системе. Возврат `true` с пустой строкой означает ошибку
+чтения. Порядок каталогов можно запросить через `builtin_shader_roots()`.
+
+1. Корень, заданный вызовом `set_builtin_shader_root`.
+2. Каталог из `TERMIN_BUILTIN_SHADER_ROOT`.
+3. `share/termin/builtin_shaders/` внутри `TERMIN_SDK`.
+4. Такой же путь от каталога загруженной библиотеки и её родителей.
+   Вместе с каталогом самой библиотеки проверяются до пяти уровней.
+5. Такой же путь от текущего рабочего каталога.
+
+Каталог JSON и файлы стадий ищутся по отдельности. Если найдена лишь
+часть комплекта, следующий файл может прийти из другого корня.
+Путь к готовым артефактам [задаётся отдельно](render/artifacts.md#где-движок-ищет-файл).
+
+При [экспорте приложения из Python](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/python/termin/project_build/runtime_package/builtin_shader_catalog.py)
+список другой. У модуля, загруженного из исходников `editor/termin-project-build/python`,
+первым идёт каталог Graphics в том же репозитории. Дальше проверяются
+`TERMIN_SDK` и `sys.prefix` с установленным деревом `share/termin`.
+У установленного модуля первый шаг пропускается даже внутри рабочего
+дерева движка. Файлы стадий экспортёр читает рядом с выбранным JSON.
+Если исходник потерян, в ошибке будет путь внутри этого же комплекта.
+
+## Почему в приложении может не быть файла Slang {#artifact-layout}
+
+В [пакет приложения](engine/package.md) из стандартной сцены
+`make_default_scene()` при экспорте для Vulkan вошло 21 описание
+встроенных программ. Всего в `shaders/vulkan/` получилось 39 файлов
+SPIR-V. Рядом с каталогом встроенных программ оказалось всего 12 файлов
+Slang и один `.shader`.
+
+В частности, для [уменьшения изображения свечения](render/stages.md?find=bloom-downsample)
+понадобились два готовых файла.
 
 ```text
-tc_shader
-  +-- tc_shader_contract        // backend-agnostic interface requirements
-  +-- shader resource layout    // resolved backend/runtime placement
+shaders/vulkan/termin-engine-bloom-downsample.frag.spv
+shaders/vulkan/termin-engine-bloom-downsample.frag.spv.layout.json
 ```
 
-The contract declares what the shader needs. The layout declares where those
-resources are bound. The render pass that uses the shader owns draw intent
-(`mesh`, `fullscreen`, `compute`, and similar execution policy).
+Первый в этом опыте занял 2 016 байт. Во втором два ресурса,
+`u_params` и `u_texture`. Исходного `.frag.slang` этой стадии
+в пакете нет. При регистрации Slang с признаком
+`TC_SHADER_ARTIFACT_REQUIRED` загрузчик может вместо
+отсутствующего исходника оставить служебный комментарий `termin artifact-only builtin shader stage`.
+Такой текст годится для учёта стадии. Для рисования всё ещё нужен
+скомпилированный файл, а запрос самого исходника завершится ошибкой.
 
-## Source Resolution
+В том же пакете есть `termin-engine-shadow.slang` и модули для
+сборки вариантов [линий](render/annotations.md). Они перечислены
+в `runtime_sources`. [Экспортёр](https://github.com/mirmik/termin/blob/master/editor/termin-project-build/python/termin/project_build/runtime_package/shaders.py)
+сохраняет эти файлы, а для неба ещё и исходную программу вместе
+с обеими подготовленными стадиями.
 
-The preferred built-in source identity is the shader UUID plus a canonical file
-name under `builtin_shaders/`:
+## Откуда берутся привязки {#resource-scope-policy}
 
-- `<uuid>.slang`: Slang vertex + fragment shader with `vs_main` / `fs_main`;
-- `<uuid>.vert.slang`: Slang vertex-only stage template with `vs_main`;
-- `<uuid>.frag.slang`: Slang fragment-only stage with `fs_main`;
-- `<uuid>.shader`: material shader program source.
+Имя `u_params` встречается в разных программах. Даже размер блока
+может быть разным. Область данных (`frame`, `pass`, `material`, `draw`,
+`transient`) можно задать в исходнике Slang с помощью `[[TerminScope("pass")]]`
+или передать [компилятору](render/artifacts.md#ключи-termin_shaderc-compile).
+При отсутствии сведений об области обычный ресурс остаётся `unscoped`.
+У ресурса с установленным в движке контрактом
+[компилятор](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/tools/termin_shaderc.cpp)
+проверяет тип и требует правильную область даже при знакомом имени.
 
-The runtime loader tries these conventions before reading the transitional JSON
-manifest. Conventional live shaders use the UUID as the runtime shader name;
-legacy display names are not part of the binding or shader contract.
+В WebGPU у файла описания версия 3. Например, у `u_texture` в приведённой
+программе оказались в группе 0 две привязки. Картинка получила номер
+188, объект выборки — 190. Номера взяты из `webgpu.binding`
+и `webgpu.sampler_binding`. Там же указаны тип выборки, вид объекта
+выборки, аспект, размерность представления и признак мультисэмплинга.
+У ресурсов с доступом на запись важен режим доступа. Восстанавливать
+привязки по порядку объявлений в WGSL нельзя.
 
-`engine-shader-catalog.json` remains only for exceptions: aliases that share one
-source file but use non-standard entry points, old source layouts that have not
-yet been renamed to the convention, or temporary migration records. The C++
-`engine_shader_catalog.cpp` descriptors are also transitional and should not be
-expanded into another built-in shader database.
+## Изменение комплекта {#migration-rule}
 
-## Transitional manifest
+У новой встроенной программы должен быть стабильный UUID, исходник
+и запись о том, какие функции компилировать. Для входов и выходов
+стадий Slang используются семантики языка. Состав ресурсов следует
+из исходника и требований владельца программы. Положение привязок
+получается для каждого профиля при компиляции. Свойства конкретного
+прохода и графического API в исходный каталог не переносятся.
 
-- Package/export metadata lives in
-  `termin-graphics/resources/builtin_shaders/engine-shader-catalog.json`.
-- Minimal source descriptors for exceptional built-ins that must be consumed
-  directly by tgfx2 without loading the JSON manifest live in
-  `termin-graphics/include/tgfx2/engine_shader_catalog.hpp`. Those descriptors
-  may contain UUID, source path, stage, language, and entry point only, and
-  should shrink as file conventions cover more sources.
-- Built-in source files live in `termin-graphics/resources/builtin_shaders/`.
-- SDK installs those source files to `share/termin/builtin_shaders/`.
-- Windows SDK builds with D3D11 enabled also generate Slang built-in shader
-  artifacts into `share/termin/shaders/d3d11/` via `termin_shaderc`; downstream
-  packages should copy this installed runtime tree instead of compiling shaders
-  in their own build steps.
-- SDK builds may opt into offline WebGPU artifacts with
-  `TERMIN_BUILD_BUILTIN_SHADER_ARTIFACTS=ON` and
-  `TERMIN_BUILTIN_SHADER_ARTIFACT_TARGETS=webgpu`. This requires the pinned
-  Slang and Naga executables at configure/build time and installs the validated
-  WGSL plus layout sidecars into `share/termin/shaders/webgpu/`.
-- The live C++ catalog/source loader is owned by `termin_graphics2` and exposed
-  through `tgfx2/builtin_shader_sources.hpp`, so engine renderers and render
-  passes resolve built-ins through the same API.
-- Runtime/package exporters resolve built-in sources from the repo first, then
-  from `TERMIN_SDK/share/termin/builtin_shaders`, then from
-  `sys.prefix/share/termin/builtin_shaders`.
-- C++ engine renderers and render passes register live built-in shaders by
-  stable catalog UUID.
-  The catalog/source loader resolves files from `TERMIN_BUILTIN_SHADER_ROOT`,
-  then from `TERMIN_SDK/share/termin/builtin_shaders`, then from
-  `share/termin/builtin_shaders` next to the loaded native library, its parent
-  SDK directories, or the process working directory.
-- Build-tree CTest/local binaries use the same runtime layout: `termin-graphics`
-  stages built-ins once into `${CMAKE_BINARY_DIR}/share/termin/builtin_shaders`.
-- C# SDK staging copies installed built-ins from
-  `share/termin/builtin_shaders/` into the C# SDK drop so `Termin.Wpf`/tcplot
-  consumers can run without a termin source checkout on the target machine.
+В [сборке Graphics](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/CMakeLists.txt)
+за предварительную компиляцию отвечают `TERMIN_BUILD_BUILTIN_SHADER_ARTIFACTS`
+и `TERMIN_BUILTIN_SHADER_ARTIFACT_TARGETS`.
+[Сборщик](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py)
+учитывает файлы стадий, их зависимости и инструменты. Для повторного
+использования результата он сверяет контрольные суммы файла и описания
+ресурсов. Повреждение одного из них приводит к пересборке пары.
 
-## Artifact layout
+При переносе SDK важно сохранить дерево `share/termin`. Например,
+[`ShaderRuntime` в C#](https://github.com/mirmik/termin/blob/master/termin-csharp/Termin.Native/ShaderRuntime.cs)
+при выборе корня D3D11 проверяет одновременно наличие исходного каталога
+и двух вершинных программ для трёхмерного графика и текста.
 
-Generated artifacts use the same backend-aware layout as material shaders:
-
-```text
-shaders/vulkan/<uuid>.vert.spv
-shaders/vulkan/<uuid>.frag.spv
-shaders/opengl/<uuid>.vert.glsl
-shaders/opengl/<uuid>.frag.glsl
-shaders/webgpu/<uuid>.vert.wgsl
-shaders/webgpu/<uuid>.frag.wgsl
-shaders/webgpu/<uuid>.comp.wgsl
-```
-
-The runtime also reserves separate target identities for constrained GL-family
-artifacts:
-
-```text
-shaders/opengl330/<uuid>.<stage>.glsl
-shaders/webgl2/<uuid>.<stage>.glsl
-```
-
-These directories are intentionally distinct from modern OpenGL. Their
-generation is enabled only when the corresponding compiler targets are part of
-the build profile. `termin_shaderc` accepts `--target opengl330` and `--target
-webgl2`; both go through Slang SPIR-V and the pinned SPIRV-Cross translator, so
-the output is a genuine target dialect rather than a rewritten GLSL version
-directive.
-
-GLSL built-ins currently generate Vulkan SPIR-V only. Slang built-ins generate
-Vulkan SPIR-V and OpenGL GLSL by default; WebGPU WGSL is an explicit offline
-artifact target.
-
-Built-in shader layout metadata is written next to generated artifacts:
-
-```text
-shaders/<backend>/<uuid>.<stage>.<artifact-ext>.layout.json
-```
-
-The sidecar is generated by `termin_shaderc` from source/reflection data. Runtime
-loads it into `tc_shader_resource_layout` and, for shaders without a stronger
-producer-owned contract, derives a generic reflection `tc_shader_contract` from
-the same sidecar.
-
-WebGPU artifacts use sidecar contract version 3. Every reflected resource keeps
-its logical name, kind and Termin scope and also carries a `webgpu` placement
-with group 0 and a unique binding. Combined Slang textures additionally carry a
-`sampler_binding`, because WGSL represents their texture and sampler as separate
-bindings. The WebGPU placement also records the canonical texture sample type,
-sampler kind, view aspect/dimension and multisample state, or the storage access
-mode for storage resources. These fields come from the generated WGSL declarations
-and are required by the runtime when it creates the bind-group layout. The WGSL
-declarations are rewritten to exactly match this placement before Naga validation;
-consumers must not derive bindings or binding types from declaration order or names.
-
-## Resource scope policy
-
-Resources that need stable engine buckets must declare `scope` explicitly via
-Slang `[[TerminScope("...")]]` reflection metadata or a compiler-side source
-mechanism. This includes `frame`, `pass`, `material`, and `draw` resources.
-
-Resources without an explicit scope stay `unscoped` or whatever the compiler
-sidecar reports. Runtime source loaders must not infer non-transient scopes from
-resource names such as `material`, `draw_data`, or `u_params`.
-
-## Current catalog
-
-The manifest is the authoritative catalog and must not be duplicated manually
-in this document. The reproducible
-[built-in Slang → WGSL audit](analysis/2026-08-02-builtin-slang-wgsl-audit.md)
-renders the complete identity and stage classification directly from the
-manifest. For catalog programs such as the skybox, it compiles the offline
-Slang stages declared in `artifact_stages`.
-
-## Migration rule
-
-Do not add new inline engine shader strings in package/export code. Add a
-minimal source entry and a source file, then let the exporter generate backend
-artifacts and sidecars from that source.
-
-Slang sources should not add new `[[vk::...]]` attributes. Stage IO should use
-Slang/HLSL semantics. Texture-using post-process shaders should use generated
-layout metadata and bind resources by logical name when they are migrated to
-Slang.
-
-Legacy material fallback shaders may stay catalog-managed GLSL while they still
-run through the old material uniform path. The catalog owns only their source
-location; any semantic resource information must come from source/reflection or
-the owning shader provider.
-
-Runtime shader variants may use catalog-managed stage templates when only one
-stage is engine-authored and the other stage still comes from a material. These
-entries should be loaded with `load_builtin_shader_stage_source_from_catalog`
-and should not be registered as complete live shaders.
-
-Built-in `.shader` program entries are allowed when the current engine path
-still needs the material shader parser to synthesize `MaterialParams` GLSL.
-Exporters parse those program sources and package generated stage artifacts.
-The generated artifact sidecars come from `termin_shaderc`, not from catalog
-program metadata.
-
-Live engine renderers and render passes should call the built-in source loader
-with only the stable shader UUID. Filenames and standard entry points belong to
-the file convention; exceptions belong temporarily in `engine-shader-catalog.json`,
-not in individual pass implementations. Migrated Slang built-ins should consume
-generated artifacts plus layout sidecars, then bind resources by logical name.
-Runtime GLSL fallbacks should not be added; missing artifacts are errors.
-
-This is a transitional rule for the current manifest. New semantic shader
-contracts, resources, draw intent, and backend placement policy must be supplied
-by generated/reflection-derived metadata or by the owning shader provider, not
-by growing `engine-shader-catalog.json` or `engine_shader_catalog.cpp`.
+[Проверки каталога](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/tests/python/test_builtin_shader_catalog.py) ·
+[Загрузка через C++](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/tests/test_builtin_shader_sources.cpp) ·
+[Первая сверка с WGSL](analysis/2026-08-02-builtin-slang-wgsl-audit.md)

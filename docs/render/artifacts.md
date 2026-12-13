@@ -73,7 +73,8 @@ sdk/bin/termin_shaderc compile --language slang --target vulkan \
 Одного имени графического API не всегда достаточно. `BackendType::OpenGL`
 обслуживает несколько профилей. Для каждой программы при загрузке нужен
 точный `ShaderArtifactTarget`. Полная справка компилятора доступна
-по `termin_shaderc help compile`.
+по `termin_shaderc help compile`. По имени из сообщения об ошибке
+можно [найти исходную стадию](stages.md) в [каталоге движка](../builtin-shader-catalog.md).
 
 | `--target` и каталог | `ShaderArtifactTarget` | Результат |
 | --- | --- | --- |

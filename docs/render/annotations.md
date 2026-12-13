@@ -130,6 +130,7 @@ label.text = f"{distance:.2f}".replace(".", ",")
 Для собственной фазы требуется её [регистрация и соответствующий проход](../render-phase-semantics.md#debug-and-editor).
 У пустой строки маска фаз равна нулю.
 
+[Программы экранной линии](stages.md?find=termin-engine-screen-line.slang) ·
 [Ломаная](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/line_renderer.cpp) ·
 [Поперечник трубки](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin_world_tube_line_transform.slang) ·
 [Компонент надписи](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/world_text_component.cpp) ·

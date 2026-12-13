@@ -8,6 +8,8 @@ on:
       - '**/mkdocs.yml'
       - 'build-system/docs-publication.json'
       - 'build-system/docs-bookmarks.json'
+      - 'graphics/termin-graphics/resources/builtin_shaders/**'
+      - 'graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py'
       - 'build-system/districts.json'
       - 'build-system/python-docs-lock.txt'
       - 'build-system/modules.json'
