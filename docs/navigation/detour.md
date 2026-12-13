@@ -83,6 +83,11 @@ Detour может выдать ход до ближайшего края дос�
 на нуле. Для получения высоты опоры есть `closest_point`. Для проверки
 геометрии над головой служит [луч в мире коллайдеров](https://mirmik.github.io/termin/termin-collision/rays/).
 
+Даже если планировщик вернул прямой путь из двух точек, луч между
+ними может попасть ровно в вершину и выбрать ребро без соседа.
+На [плане пристаней](../districts/physics/gangway.md) можно рассмотреть
+такой стык и сдвинуть прямую на миллиметр в каждую сторону.
+
 [Сессия Detour](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/src/detour_query_session.cpp) ·
 [Преобразование результатов в Python](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/python/bindings/navmesh_module.cpp) ·
 [Проверки полноты и границ буфера](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/tests/test_detour_path_status.cpp)

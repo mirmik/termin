@@ -29,6 +29,7 @@
 | `task build:bindings` | — | Сборка нативного кода с [расширениями Python](../embedding/extension.md) |
 | `task build:csharp` | — | Генерация и установка [биндингов C#](../embedding/nuget.md) для готовой нативной сборки |
 | `task build:wheels` | Linux | [Отдельные колёса](../sdk-python-wheelhouse.md#wheel-dir) Python для библиотек SDK. У [публичного дистрибутива Graphics](../embedding/graphics.md) свой состав |
+| `task package:sdk` | Linux x86-64 | Собрать [архив установленного SDK](release.md) и контрольную сумму, проверить распакованную копию. Всё остаётся на этой машине |
 
 ## Инструменты и установка
 
@@ -59,8 +60,8 @@
 | `task smoke:relocated` | — | Повторное подключение библиотек [после переноса](../embedding/move.md) |
 | `task smoke:avalonia-positioner` | Linux и Windows | Проверка [сцены с кареткой](../embedding/positioner.md) во внешнем приложении Avalonia |
 | `task smoke:wpf-scene` | Windows | Сборка [SceneApp](../embedding/wpf.md), вывод тридцати кадров в WPF через `D3DImage` |
-| `task smoke:present-order` | Linux | [Показ нумерованных кадров](../smoke-checks.md#present). Порядок проверяют по внешней записи экрана |
-| `task smoke:editor-idle` | Linux | Измерение загрузки CPU у бездействующего редактора, отклика на MCP и завершения процесса |
+| `task smoke:present-order` | Linux | [Показ нумерованных кадров](../diagnostics/order.md). Порядок проверяют по внешней записи экрана |
+| `task smoke:editor-idle` | Linux | Измерение [загрузки CPU у бездействующего редактора](../editor-idle-smoke.md), отклика на MCP и завершения процесса |
 
 ## Проверки исходного кода
 
@@ -69,7 +70,7 @@
 | `task lint:cpp` | Linux | [clang-tidy](../linting.md) с отдельной базой команд компиляции |
 | `task lint:python` | Linux | [Ruff](../python-linting.md) для дерева или указанных путей |
 | `task check:cpp-layout` | Linux | Проверка [порядка полей и методов](../cpp-style.md) в объявлениях классов |
-| `task check:duplication` | Linux | Поиск [повторов](../linting.md) в коде с учётом порогов |
+| `task check:duplication` | Linux | Поиск [повторов](../code-duplication.md) в коде с учётом порогов |
 | `task check:webgpu-shaders` | Linux | Проверка перевода шейдеров в [WGSL](../platform/web-frame.md) |
 
 ## Физика
@@ -78,7 +79,7 @@
 | --- | --- | --- |
 | `task package:physics:mujoco` | Linux x86-64 | Сборка [модуля MuJoCo](../models/mujoco.md) из SDK и `TERMIN_MUJOCO_ROOT` |
 | `task test:physics:mujoco` | Linux x86-64 | Сборка того же модуля с тестами, проверка поведения мира и освобождения объектов |
-| `task benchmark:physics-small` | — | [Измерения](https://github.com/mirmik/termin/blob/master/scripts/benchmark-physics-small.py) малых механических систем на установленных библиотеках |
+| `task benchmark:physics-small` | — | [Измерения малых механических систем](../districts/physics/measurement.md) на установленных библиотеках |
 
 ## Android и Quest
 
@@ -124,15 +125,18 @@
 | `task publish:graphics:python` | Linux | Проверка или отправка полного набора колёс `termin-graphics` |
 | `task publish:graphics:nuget` | Windows | Сверка или отправка проверенного пакета Graphics |
 | `task publish:engine:nuget` | Linux и Windows | Сверка или отправка `Termin.Engine` после проверки на обеих системах |
-| `task ci:publish-sdk` | Linux | [Обновление выпуска SDK для CI](https://github.com/mirmik/termin/blob/master/scripts/ci/publish-sdk.sh). Переносит тег в удалённом репозитории и заменяет файлы релиза |
+| `task ci:publish-sdk` | Linux | [Обновление выпуска SDK для CI](release.md#что-означает-latest-ci). Переносит тег в удалённом репозитории и заменяет файлы релиза |
 
 ## Документация
 
 | Команда | Хост | Назначение |
 | --- | --- | --- |
 | `task docs:setup` | Linux | Подготовка окружения по [фиксированным версиям](https://github.com/mirmik/termin/blob/master/build-system/python-docs-lock.txt) |
+| `task docs:graph` | Linux | Обновление [графа зависимостей](../library-dependencies.md) из исходников и манифестов. `-- --check` сверяет HTML, DOT и JS без записи |
 | `task docs:build` | Linux | Строгая сборка [всех публикуемых сайтов](../documentation-system.md) |
-| `task docs:serve` | — | Локальный сервер MkDocs с обновлением при правках. Обслуживает корневой сайт |
+| `task docs:offline` | Linux | Пять книг с локальными ссылками на код из рабочей копии. В `build/termin-handbook/` можно открыть `index.html` или забрать `Termin.zip` |
+| `task test:docs` | Linux | [Проверка книги в Chromium](../documentation-system.md#проверка-книги) с отключённой сетью. Принимает готовый архив или каталог сайта |
+| `task docs:serve` | — | Локальный сервер MkDocs для корневого сайта. В Linux использует окружение `docs:setup`, на Windows нужен установленный MkDocs с темой Material |
 
 ## Знак и логотип
 
@@ -144,7 +148,7 @@
 | `task branding:t-volume` | — | Воспроизведение буквы T с объёмной задней частью в Blender |
 
 </div>
-<script src="tasks.js" defer></script>
+<script src="../../javascripts/lookup.js" defer></script>
 
 ## Поиск из терминала
 

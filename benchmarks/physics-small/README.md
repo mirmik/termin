@@ -59,15 +59,26 @@ not the SDK.
   Instrumentation is absent from the throughput trials. The wrapper must produce
   exactly the same final trajectory as the uninstrumented run.
 - A third, untimed chain pass records the actual mass/load equations. Solver
-  replay uses the public uncached initial solve and a fresh endpoint cache for
-  every physical step, checking residuals, applied accelerations and cache
-  counters. It reports initial solve, cold endpoint solve, reused endpoint
-  solves, gradient setup and cache lifecycle separately. Both cold and reused
-  solves include validation and copies; these are **not** pure factorization or
-  pure validation timings. Endpoint adapter allocations/checks are excluded;
-  endpoint gradient/output buffers in replay are preallocated. Replay uses one
-  warmup and the requested number of measured trials. All values are accumulated
-  per physical step, including the time of every reused solve in that step.
+  replay creates **two fresh caches per physical step**, just like
+  `DynamicsSystem` on a free chain. One solves the initial configuration,
+  the other solves the endpoint, then reuses that factorization as velocities
+  change. An uncached solve would force the spectral method even when the
+  cached solver can certify a positive definite mass matrix and use Cholesky.
+  The replay checks every scaled equation residual, both applied accelerations
+  and the factorization/reuse counts.
+- `initial_cold_solve` and `endpoint_cold_solve` time the first solve in each
+  cache. `endpoint_reused_solves` sums **all** later solves in that step.
+  Validation and copies inside QOpt count toward each solve. The dynamics
+  adapter and the replay checks run outside these timers. Gradient and output
+  buffers are preallocated. `initial_gradient_setup`, `endpoint_gradient_setup`
+  and `cache_pair_lifecycle` account for preparing the problems and creating
+  and destroying both caches. `measured_subtotal` sums the six components
+  per trial before calculating statistics. Times are per physical step,
+  with one replay warmup and the requested number of measured trials.
+- Older reports with `initial_public_solve` timed a different algorithm and
+  included adapter temporaries. Their `cache_lifecycle` covered only the
+  endpoint. Rerun both sides with the same benchmark before comparing totals.
+
 - The contact case is one three-DOF sliding contact with identity mass, incoming
   tangential velocity 1, normal impulse 1 and friction coefficient 0.5. It measures
   `solve_contact_friction` only and checks the analytic outgoing velocity 0.5 and

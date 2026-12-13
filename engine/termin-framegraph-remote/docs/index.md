@@ -1,58 +1,109 @@
-# termin-framegraph-remote
+# Протокол удалённого графа кадра
 
 [Устройство сеанса](../../../docs/diagnostics/graph-remote.md) ·
 [Выбор прохода](../../../docs/diagnostics/graph.md) ·
 [Чтение пикселей](../../../docs/diagnostics/pixels.md)
 
-`termin-framegraph-remote` defines the native, versioned data contract for a
-remote Framegraph Debugger. The codec is independent of sockets, the editor,
-Python, `RenderingManager`, GPU handles and graphics backends. Target and
-desktop services are layered above this module.
+Заказ на три снимка получает один `request_id`. Каждому снимку
+понадобится свой `blob_id`, а каждой посылке с частью снимка — свой
+`sequence`. В ответ на вопрос «сколько пришло?» клиенту приходится
+различать все три числа.
 
-Protocol version 1 uses a fixed 32-byte big-endian envelope with the `TFGD`
-magic, major/minor version, message type, flags, payload size, stream sequence
-and session identity. Minor revisions are additive; a different major version
-and unknown message types are rejected.
+В `termin-framegraph-remote` определены сообщения, их двоичное
+представление и правила сборки. Один и тот же [кодек](../src/wire_codec.cpp)
+используют [приложение](../../termin-framegraph-remote-target/docs/index.md)
+и [приёмник](../../termin-framegraph-remote-client/docs/index.md).
+Сам кодек не открывает сокетов. Ни графическое устройство, ни редактор,
+ни Python для разбора сообщения не нужны.
 
-## Identity and revisions
+## Один заголовок на сообщение
 
-Targets and passes use non-zero IDs that are stable only within the negotiated
-session. A `TopologySnapshot` carries a non-zero `graph_revision`. Every
-topology-bound command repeats the target ID and revision; a target service
-must reject the command with `stale_revision` when its current revision no
-longer matches. Resource and internal-symbol selectors contain names plus the
-session-scoped pass ID where applicable. Native handles and pointers are never
-part of the wire contract.
+Числовые поля заголовка занимают 32 байта, старший байт идёт первым.
 
-## Commands and captures
+| Смещение | Байт | Поле |
+| ---: | ---: | --- |
+| 0 | 4 | `TFGD` |
+| 4, 6 | по 2 | `major`, `minor`. Текущая версия 1.0 |
+| 8, 10 | по 2 | Тип сообщения и флаги |
+| 12 | 4 | Длина данных после заголовка, до 1 МиБ |
+| 16 | 8 | Порядковый номер сообщения в этом направлении |
+| 24 | 8 | Идентификатор сеанса |
 
-The command family covers topology refresh and target selection, exact
-snapshot, live-preview start/update/stop, bounded burst capture, cancellation,
-status/ping and graceful disconnect. Capabilities advertise which operations
-the target implements.
+`decode_envelope` читает первые 32 байта. По `payload_length`
+приёмник определяет, сколько ещё нужно прочесть. В `decode_message`
+передают ровно одно сообщение вместе с заголовком. Обратная операция
+`encode_message` принимает `Message`, порядковый номер, сеанс и флаги.
+У `CodecResult` есть либо значение, либо код ошибки и пояснение.
 
-Capture payloads use two phases:
+В пределах той же основной версии декодер допускает более новый
+`minor` для известных сообщений. Неизвестный тип, другая основная
+версия и лишние байты в конце известных данных приводят к отказу.
+В начале сеанса `ClientHello` отдельно указывает минимальную версию
+клиента, ключ запуска и пределы размеров. Возможности приложения
+и согласованные пределы приходят в `TargetHello`.
 
-1. `CaptureMetadata` fixes request/revision/blob/frame identity, dimensions,
-   pixel format, encoding, byte count and chunk count.
-2. Ordered `BlobChunk` messages carry bounded byte ranges. `BlobAssembler`
-   rejects a wrong blob, changed chunk count, duplicate/out-of-order index,
-   non-contiguous offset and an incomplete or oversized final blob.
+<a id="identity-and-revisions"></a>
 
-An exact snapshot retains native pixel/depth/HDR meaning. RGBA8/PNG are
-separate encodings suitable for bounded live preview and must not silently
-replace exact capture semantics.
+## Что осталось от прежнего графа
 
-## Limits and failure policy
+Идентификаторы целей и проходов действуют в пределах сеанса.
+`TopologySnapshot` описывает их вместе с выбранной целью, ресурсами,
+псевдонимами и расписанием. Смена редакции `graph_revision` делает
+прежний выбор сомнительным, даже если имя ресурса осталось тем же.
+Указателей и дескрипторов устройства в этом описании нет.
 
-All counts and string/blob sizes have local hard limits checked before reserve
-or allocation. Peers negotiate values no larger than those limits. A single
-wire payload is at most 1 MiB; a capture blob is at most 256 MiB and is split
-into at most 4096 chunks. Burst capture is limited to 16 frames and preview
-requests to 60 FPS / 4096 pixels on the long edge.
+`validate_command` проверяет ненулевой `request_id`. Выбор цели,
+снимок, серия, начало, изменение и **остановка** потока требуют
+актуальной редакции и `target_id`. При `stale_revision` нужно прочесть
+новую структуру. Для ресурса достаточно его имени, для внутреннего
+символа требуются `pass_id` и имя символа. Запросить структуру заново,
+узнать состояние, послать `ping`, отменить захват или отключиться можно
+без привязки к прежней цели.
 
-Queue backpressure, readback/encoder loss and receiver loss are explicit
-`DropEvent`s. Status/error messages correlate to a request and graph revision.
-Transport and host layers must log malformed input, rejected commands,
-authentication/version failure, drops and abnormal disconnects; no failure is
-silently converted into a fallback capture.
+<a id="commands-and-captures"></a>
+
+## Когда закончен снимок
+
+В `CaptureMetadata` указаны запрос, редакция, номер кадра, размеры,
+формат пикселя, кодирование, число байтов и частей. Для серии здесь же
+находятся длина `burst_count` и номер снимка `burst_index` от нуля.
+Приёмник заводит по метаданным один `BlobAssembler` на каждый массив.
+
+`append(chunk)` сравнивает `blob_id`, общее число частей, очередной
+индекс, смещение и полный размер. На последней части должны сойтись
+оба счёта, и байтов, и частей. Успешный `append` допускает, что данные
+ещё в пути. Только `complete` означает готовность. `take_bytes()`
+до этого момента вернёт пустой массив, после него передаст накопленные
+байты вызывающей стороне. При ошибке сборки снимок следует отбросить.
+
+Сборщик ничего не знает о соседних снимках. Проверить порядок в серии
+и связать её с завершающим `Status` предстоит получателю.
+[Клиент из примера](../../../editor/termin-app/cpp/tests/remote_framegraph_smoke_client.cpp)
+делает это по номеру запроса.
+
+<a id="limits-and-failure-policy"></a>
+
+## Размеры и отказы
+
+| Что ограничено | Предел из `WireLimits` |
+| --- | ---: |
+| Цели, проходы, ресурсы | 64, 1024, 4096 |
+| Имя, ключ запуска | 255, 256 байт |
+| Данные одного снимка | 256 МиБ |
+| Частей на снимок | 4096 |
+| Данные одной части | 1 МиБ минус 64 байта |
+| Серия | 2…16 снимков |
+| Живой просмотр | 60 кадров/с (`max_preview_millifps = 60 000`), 4096 пикселей по длинной стороне |
+
+Согласованные размеры могут быть меньше. `CaptureEncoding` содержит
+`native_pixels`, `rgba8` и `png`. В нынешней службе точные снимки и серии
+используют первый вариант, живой просмотр — второй. Наличие `png`
+в перечислении ещё не означает, что приложение умеет его отправлять.
+
+`DropEvent` называет место потери, от очереди команд до получателя,
+и число пропусков. У `Status` и `ErrorEvent` есть связь с запросом
+и редакцией. Это позволяет отличить отказ выполнить запрос от потери
+уже подготовленного изображения.
+
+[Типы и пределы](../include/termin/framegraph_remote/wire_codec.hpp) ·
+[Проверки кодека и сборщика](../tests/test_wire_codec.cpp)

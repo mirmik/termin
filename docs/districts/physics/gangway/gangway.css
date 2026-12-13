@@ -1,0 +1,59 @@
+.md-typeset .quay-study {
+  margin: 1.1rem 0 1.35rem;
+  padding: .8rem;
+  border-radius: .6rem;
+  background: #102b38;
+  color: #eff8f3;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.42;
+  font-size: .73rem;
+}
+.quay-controls, .quay-row, .quay-study .quay-buttons {
+  display:flex;
+  align-items:center;
+  gap:.35rem;
+}
+.quay-controls, .quay-row {justify-content:space-between; flex-wrap:wrap}
+.quay-controls {align-items: end; gap:.5rem}
+.quay-controls > * {display:grid; gap:.25rem; color:#d5e6e9}
+.quay-study .quay-buttons {gap:.22rem}
+.quay-study button, .quay-study select {
+  border-radius:.24rem;
+  border:1px solid #597681;
+  color:#e7f2ef;
+  background:#1b3d4d;
+  font:inherit;
+  padding:.29rem .46rem;
+  cursor:pointer;
+  line-height:1.55;
+}
+.quay-study select {min-width:6.4rem; height:1.81rem}
+.quay-study :is(button,select):hover {border-color:#f5d399}
+.quay-study :is(button,select):focus-visible {outline:2px solid #f5d399;outline-offset:2px}
+.quay-study button[aria-pressed=true] {color:#143141;background:#d3eee3;border-color:#d3eee3}
+.quay-study #quay-map {
+  display:block;
+  width:calc(100% + 1.6rem);
+  margin:.72rem -.8rem .62rem;
+  aspect-ratio:2;
+  height:auto;
+}
+.quay-results {display:grid;grid-template-columns:auto 1fr;gap:.22rem .32rem;margin-top:.7rem;align-items:baseline}
+.quay-results strong {justify-self:end;text-align:right;font-weight:600}
+.quay-results i {display:inline-block;vertical-align:middle;width:.62rem;height:.62rem;margin-right:.35rem;background:#efcf96;border-radius:.09rem}
+.quay-results span:nth-of-type(2) i {background:#aef7a9;height:.16rem}
+.quay-results span:nth-of-type(3) i {border-top:.14rem dashed #ff8e5a;height:0;background:none}
+.quay-info {border-top:1px solid #43616b;margin-top:.6rem;padding-top:.45rem;color:#c0d8dd;font-size:.68rem}
+@media (max-width:44em) {
+  .md-typeset .quay-study {font-size:.68rem}
+  .quay-controls > * {display:flex;justify-content:space-between;align-items:center;width:100%}
+  .quay-study button {padding:.31rem .42rem}
+  .quay-study select {min-width:7rem}
+  .quay-study #quay-map {aspect-ratio:1.74}
+}
+@media (max-width:24em) {
+  .md-typeset .quay-study {font-size:.63rem}
+  .quay-study button {padding:.26rem .3rem}
+  .quay-results {grid-template-columns:1fr}
+  .quay-results strong {justify-self:start;margin:0 0 .18rem 1rem}
+}

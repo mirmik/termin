@@ -1,4 +1,5 @@
 #include "glsl_cross_compiler.hpp"
+#include "file_io.hpp"
 
 #include <spirv_glsl.hpp>
 
@@ -12,26 +13,6 @@
 namespace termin_shaderc::internal {
 
     namespace {
-
-        bool read_spirv(const std::filesystem::path& path, std::vector<uint32_t>& words, std::string& error) {
-            std::ifstream input(path, std::ios::binary | std::ios::ate);
-            if (!input) {
-                error = "failed to open SPIR-V input: " + path.string();
-                return false;
-            }
-            const std::streamsize byte_count = input.tellg();
-            if (byte_count <= 0 || (byte_count % static_cast<std::streamsize>(sizeof(uint32_t))) != 0) {
-                error = "invalid SPIR-V byte count for '" + path.string() + "': " + std::to_string(byte_count);
-                return false;
-            }
-            input.seekg(0, std::ios::beg);
-            words.resize(static_cast<size_t>(byte_count) / sizeof(uint32_t));
-            if (!input.read(reinterpret_cast<char*>(words.data()), byte_count)) {
-                error = "failed to read SPIR-V input: " + path.string();
-                return false;
-            }
-            return true;
-        }
 
         bool write_glsl(const std::filesystem::path& path, const std::string& source, std::string& error) {
             std::ofstream output(path, std::ios::binary);

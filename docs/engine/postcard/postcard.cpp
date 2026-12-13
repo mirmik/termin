@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <filesystem>
@@ -98,7 +99,12 @@ struct Frame {
     }
 };
 
-void render(tgfx::GraphicsHost& graphics, const std::string& source, const char* output) {
+void render(tgfx::GraphicsHost& graphics, const std::string& source, const char* output,
+            int width, int height) {
+    const auto limit = graphics.device().capabilities().max_texture_dimension_2d;
+    if (std::uint32_t(std::max(width, height)) > limit) {
+        throw std::runtime_error("requested size exceeds device limit");
+    }
     // The engine must release its pipelines before Frame releases the package.
     Frame frame;
     rt::RuntimePackageLoadOptions options;
@@ -126,7 +132,7 @@ void render(tgfx::GraphicsHost& graphics, const std::string& source, const char*
     }
     manager.set_display_factory([&](const std::string& name) {
         if (tc_display_alive(frame.display)) throw std::runtime_error("expected a single display");
-        frame.display = termin::create_offscreen_display(&graphics.device(), 960, 540, name.c_str());
+        frame.display = termin::create_offscreen_display(&graphics.device(), width, height, name.c_str());
         if (!tc_display_alive(frame.display)) throw std::runtime_error("cannot create display");
         return frame.display;
     });
@@ -137,16 +143,23 @@ void render(tgfx::GraphicsHost& graphics, const std::string& source, const char*
     if (!engine.shutdown()) throw std::runtime_error("engine shutdown failed");
 }
 
+bool dimension(std::string_view text, int& value) {
+    const auto end = text.data() + text.size();
+    const auto [p, ec] = std::from_chars(text.data(), end, value);
+    return ec == std::errc{} && p == end && value > 0;
+}
+
 int main(int argc, char** argv) {
-    if (argc != 3) {
-        std::cerr << "usage: postcard <package directory or blob> <output.png>\n";
+    int width = 960, height = 540;
+    if (argc != 3 && (argc != 5 || !dimension(argv[3], width) || !dimension(argv[4], height))) {
+        std::cerr << "usage: postcard <package directory or blob> <output.png> [width height]\n";
         return 2;
     }
     try {
         termin::bootstrap::bootstrap_runtime();
         auto graphics = tgfx::GraphicsHost::create_isolated(tgfx::BackendType::Vulkan);
         if (!graphics) throw std::runtime_error("cannot create Vulkan host");
-        render(*graphics, argv[1], argv[2]);
+        render(*graphics, argv[1], argv[2], width, height);
         graphics->close();
     } catch (const std::exception& e) {
         std::cerr << "postcard: " << e.what() << '\n';

@@ -13,6 +13,43 @@ def count_entities(rows):
     return sum(1 + count_entities(item.get("children", [])) for item in rows)
 
 
+def count_shader_sources(name, data):
+    if len(data) < 20 or len(data) % 4:
+        raise ValueError(f"incomplete SPIR-V: {name}")
+    words = struct.unpack(f"<{len(data) // 4}I", data)
+    if words[0] != 0x07230203:
+        raise ValueError(f"invalid SPIR-V magic: {name}")
+    start = 5
+    sources = 0
+    while start < len(words):
+        count, opcode = divmod(words[start], 1 << 16)
+        if count == 0 or start + count > len(words):
+            raise ValueError(f"invalid instruction at word {start}: {name}")
+        if opcode == 3:  # OpSource
+            sources += 1
+        start += count
+    return sources
+
+
+def describe_shaders(archive, assets):
+    stages = Counter()
+    sources = 0
+    for name in sorted(assets):
+        if not name.endswith(".spv"):
+            continue
+        sources += count_shader_sources(name, archive.read("assets/" + name))
+        sidecar = name + ".layout.json"
+        if sidecar in assets:
+            layout = json.loads(archive.read("assets/" + sidecar))
+            stages[layout["language"], layout["stage"]] += 1
+        else:
+            stages["?", "no layout"] += 1
+    if stages:
+        print(f"SPIR-V: {sum(stages.values())} modules, {sources} OpSource instructions")
+        for (language, stage), n in sorted(stages.items()):
+            print(f"  {language}  {stage}  {n}")
+
+
 def describe(apk, package):
     with zipfile.ZipFile(apk) as archive:
         files = [item.filename for item in archive.infolist() if not item.is_dir()]
@@ -44,6 +81,7 @@ def describe(apk, package):
         print(f"{entry}  {count_entities(scene['entities'])} entities  "
               f"{len(manifest['resources'])} resources")
 
+        describe_shaders(archive, assets)
         index = "termin_asset_index.txt"
         if index in assets:
             listed = archive.read("assets/" + index).decode().splitlines()

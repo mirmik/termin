@@ -126,6 +126,9 @@ options.scene_extensions = termin::default_scene_extension_ids();
 именами. Для игры хост подготавливает нужные типы **до** чтения сцен,
 а затем создаёт контроллер и связывает сцены с [сеансом](world.md).
 Часть этой работы выполняет [настольный плеер](https://mirmik.github.io/termin/termin-app/app-run/).
+В [примере со створкой ворот](../districts/engine/registry.md) программа
+на C++ сохраняет неизвестный ей компонент, а программа на Python
+открывает этот же файл и приводит створку в движение.
 
 ## Порядок восстановления ресурсов
 
@@ -138,7 +141,7 @@ options.scene_extensions = termin::default_scene_extension_ids();
 | Программы | `shader`, `shader_program` |
 | Геометрия и изображения | `mesh`, `texture` |
 | Спрайты и карты | `sprite_asset`, `sprite_animation_clip`, `tile_set_asset`, `tile_map_asset` |
-| Поверхности и проходы | `material`, `pipeline` |
+| Поверхности и проходы | `material`, [`pipeline`](../render/packet.md) |
 | Данные сцены и интерфейса | `foliage_data`, `ui_document` |
 
 Внутри одного типа сохраняется порядок списка. Поддержка конкретного

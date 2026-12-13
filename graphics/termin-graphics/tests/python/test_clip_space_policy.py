@@ -2,48 +2,39 @@ import re
 from pathlib import Path
 
 
-def _repo_root() -> Path:
-    return Path(__file__).resolve().parents[3]
+_ROOT = Path(__file__).resolve().parents[4]
+_GRAPHICS = _ROOT / "graphics/termin-graphics"
+_STDLIB = _ROOT / "engine/termin-stdlib/python/termin/stdlib/resources"
 
 
 def test_builtin_vertex_outputs_use_native_clip_helper() -> None:
-    source_roots = [
-        _repo_root() / "termin-graphics" / "resources" / "builtin_shaders",
-        _repo_root() / "termin-stdlib" / "python" / "termin" / "stdlib" / "resources" / "slang",
-    ]
-    shader_paths = [
-        path
-        for source_root in source_roots
-        for pattern in ("*.slang", "*.shader")
-        for path in sorted(source_root.glob(pattern))
-    ]
-    assignment_re = re.compile(r"\b(?:output|o)\.(?:position|pos)\s*=")
-    vertex_attr_re = re.compile(r'\[shader\("vertex"\)\]')
-    stage_attr_re = re.compile(r'\[shader\("(?:vertex|fragment|geometry|compute)"\)\]')
-    shader_stage_re = re.compile(r"^@stage\s+\w+", re.MULTILINE)
-
+    # Output structs usually precede the vertex function. Shared helpers can
+    # assign SV_Position without declaring a vertex entry point themselves.
+    semantic = re.compile(r"\b(\w+)\s*:\s*SV_Position\b")
+    assignment = re.compile(r"\.(\w+)\s*=(?!=)\s*")
+    native_clip = re.compile(r"termin_to_native_clip\s*\(")
     failures: list[str] = []
-    for path in shader_paths:
-        text = path.read_text(encoding="utf-8")
-        for vertex_match in vertex_attr_re.finditer(text):
-            stage_start = vertex_match.start()
-            next_stage_attr = stage_attr_re.search(text, vertex_match.end())
-            next_shader_stage = shader_stage_re.search(text, vertex_match.end())
-            stage_end_candidates = [
-                match.start()
-                for match in (next_stage_attr, next_shader_stage)
-                if match is not None
-            ]
-            stage_end = min(stage_end_candidates) if stage_end_candidates else len(text)
-            stage_text = text[stage_start:stage_end]
-            if "SV_Position" not in stage_text:
+    for directory in (
+        _GRAPHICS / "resources/builtin_shaders",
+        _STDLIB / "slang",
+        _STDLIB / "shaders",
+    ):
+        checked = 0
+        for path in sorted(directory.iterdir()):
+            if path.suffix not in {".slang", ".shader"}:
                 continue
-
-            line_base = text[:stage_start].count("\n") + 1
-            for offset, line in enumerate(stage_text.splitlines()):
-                if assignment_re.search(line) and "termin_to_native_clip" not in line:
-                    location = f"{path.relative_to(_repo_root())}:{line_base + offset}"
-                    failures.append(f"{location}: {line.strip()}")
+            text = path.read_text(encoding="utf-8")
+            fields = set(semantic.findall(text))
+            for match in assignment.finditer(text):
+                if match[1] not in fields:
+                    continue
+                checked += 1
+                if native_clip.match(text, match.end()):
+                    continue
+                number = text.count("\n", 0, match.start()) + 1
+                line = text.splitlines()[number - 1]
+                failures.append(f"{path.relative_to(_ROOT)}:{number}: {line.strip()}")
+        assert checked, f"No SV_Position assignments checked in {directory}"
 
     assert not failures, (
         "SV_Position assignments must use termin_to_native_clip:\n"
@@ -53,8 +44,7 @@ def test_builtin_vertex_outputs_use_native_clip_helper() -> None:
 
 def test_ground_grid_uses_zero_to_one_depth_contract() -> None:
     path = (
-        _repo_root()
-        / "termin-graphics"
+        _GRAPHICS
         / "resources"
         / "builtin_shaders"
         / "termin-engine-ground-grid.slang"
@@ -68,7 +58,7 @@ def test_ground_grid_uses_zero_to_one_depth_contract() -> None:
 
 
 def test_opengl_clip_control_is_validated_and_centralized() -> None:
-    root = _repo_root() / "termin-graphics" / "src" / "tgfx2" / "opengl"
+    root = _GRAPHICS / "src" / "tgfx2" / "opengl"
     device_source = (root / "opengl_render_device.cpp").read_text(encoding="utf-8")
     command_source = (root / "opengl_command_list.cpp").read_text(encoding="utf-8")
     operations_source = (root / "gl_platform_operations.cpp").read_text(encoding="utf-8")
@@ -95,8 +85,7 @@ def test_opengl_clip_control_is_validated_and_centralized() -> None:
 
 def test_constrained_gl_prelude_remaps_y_and_depth() -> None:
     prelude = (
-        _repo_root()
-        / "termin-graphics"
+        _GRAPHICS
         / "resources"
         / "builtin_shaders"
         / "termin_prelude.slang"

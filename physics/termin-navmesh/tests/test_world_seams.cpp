@@ -6,6 +6,8 @@
 #include <termin/entity/unknown_component.hpp>
 #include <termin/navmesh/components_bootstrap.hpp>
 #include <termin/navmesh/pathfinding_world.hpp>
+#include <termin/navmesh/surface_graph_codec.hpp>
+#include <termin/navmesh/surface_graph_resource.hpp>
 #include <termin/navmesh/tc_navmesh_registry.h>
 #include <termin/navmesh/world_navmesh_seam_component.hpp>
 #include <termin/tc_scene.hpp>
@@ -55,7 +57,10 @@ namespace {
         auto* mesh = tc_navmesh_get(handle);
         require(mesh != nullptr, "find asset for same UUID reload");
         tc_navmesh_tile registered{0, 0, 0, data, size_t(size)};
-        require(tc_navmesh_set_tiles(mesh, &registered, 1), "register inset tile");
+        DetourQuerySession session;
+        require(session.load_single_tile_data(data, size), "cannot open inset tile");
+        const auto encoded = encode_surface_graph(bake_surface_graph(session.surface_snapshot()), {data, size_t(size)});
+        set_baked_navmesh_tile(*mesh, registered, encoded);
         dtFree(data);
     }
     Entity entity(TcSceneRef scene, const char* name) {
@@ -126,6 +131,11 @@ int main() {
     const double expected_length = std::hypot(18., 4.);
     auto route = forward();
     complete(route, world(b, {9, 6, 0}), expected_length);
+    auto* nav_a = a.get_component<DetourPathfindingWorldComponent>();
+    auto* nav_b = b.get_component<DetourPathfindingWorldComponent>();
+    const auto original = nav_a->surface_graph();
+    require(original && original == nav_b->surface_graph(), "instances must share the same local resource graph");
+    require(original->graph.faces.size() == 2, "stitching must not mutate local faces");
     bool crossed = false;
     for (const auto& point : route.path.points) {
         if (std::abs(point.point.x - 10) < 1e-4) {
@@ -146,8 +156,11 @@ int main() {
 
     // Replacing bytes under the same identity must invalidate both the Detour
     // session and assembled graph; these new boundaries exceed seam reach.
+    require(original == nav_a->surface_graph(), "seam changes must reuse the asset graph");
     tile("world-seam-inset", 20, false);
     incomplete(forward(), "same UUID resource reload invalidates old seam connectivity");
+    require(original != nav_a->surface_graph() && nav_a->surface_graph() == nav_b->surface_graph(),
+            "replacement graph must belong to the new tile and be shared");
     tile("world-seam-inset", 2, false);
     complete(forward(), world(b, {9, 6, 0}), expected_length);
 

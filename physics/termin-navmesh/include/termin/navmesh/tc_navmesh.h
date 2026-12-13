@@ -24,6 +24,7 @@ extern "C" {
 TC_DEFINE_HANDLE(tc_navmesh_handle)
 
 typedef struct tc_navmesh tc_navmesh;
+typedef struct tc_navmesh_surface tc_navmesh_surface;
 
 typedef struct tc_navmesh_tile {
     int32_t x;
@@ -45,6 +46,10 @@ struct tc_navmesh {
     uint8_t _pad[3];
     tc_navmesh_tile* tiles;
     size_t tile_count;
+    // Owned by this resource. The component library supplies the C++ destructor.
+    tc_navmesh_surface* surface;
+    size_t surface_bytes;
+    void (*free_surface)(tc_navmesh_surface*);
 };
 
 TERMIN_NAVMESH_API void tc_navmesh_add_ref(tc_navmesh* navmesh);

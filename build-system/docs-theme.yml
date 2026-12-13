@@ -1,0 +1,30 @@
+exclude_docs: |
+  /editorial/
+  __pycache__/
+  *.py[co]
+theme:
+  name: material
+  language: ru
+  font: false
+  icon:
+    logo: material/city-variant-outline
+  features:
+    - navigation.indexes
+    - navigation.top
+    - navigation.footer
+    - content.code.copy
+  palette:
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-night
+        name: Включить тёмную тему
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: custom
+      accent: custom
+      toggle:
+        icon: material/weather-sunny
+        name: Включить светлую тему

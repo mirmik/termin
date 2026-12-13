@@ -1,95 +1,90 @@
 # termin-dispatch
 
-`termin-dispatch` — маленький независимый модуль отложенного исполнения для
-application composition. Он позволяет произвольным producer-потокам публиковать
-работу, но сам не создаёт потоков и не выбирает, где эта работа должна
-исполняться. Callback исполняется только явным вызовом `drain` /
-`run_pending`, на потоке вызывающей стороны.
-
-Модуль не является scheduler-ом движка, event loop, UI host или job system.
-Termin-приложения не подключают его автоматически. Владелец приложения сам
-решает, где хранить dispatcher и в какой фазе своего цикла его обслуживать.
-
-Связанные документы:
-
-- [Language-neutral deferred dispatcher](../../../docs/architecture/2026-07-24-language-neutral-deferred-dispatcher.md)
-- [No owner-thread restrictions](../../../docs/architecture/2026-07-24-no-owner-thread-restrictions.md)
-- [Module Map](../../../docs/modules.md#termin-dispatch)
+Очередь принадлежит приложению. Из любого потока в неё можно
+поставить работу. Исполнится она там, где владелец вызовет `drain`
+или `run_pending`. Никакого дополнительного потока для обслуживания
+очереди в `termin-dispatch` нет.
 
 ## C ABI
 
-Канонический контракт находится в
-`termin/dispatch/dispatcher.h`. Минимальный цикл:
+У [интерфейса C](../include/termin/dispatch/dispatcher.h) два отдельных
+аргумента для содержимого задачи. `callback(user_data)` выполняет работу,
+`dispose(user_data)` завершает владение данными. Для локального счётчика,
+который переживёт весь разбор очереди, вторая функция не нужна.
+Так устроен [потребитель на C](../tests/installed_consumer/main.c).
 
-```c
-tc_dispatcher* dispatcher = tc_dispatcher_create();
-tc_dispatch_ticket ticket;
+Если `tc_dispatcher_post` вернул `true`, данные перешли очереди.
+При наличии `dispose` она вызовет его один раз после исполнения,
+отмены, сброса или уничтожения. При отказе за данные отвечает
+отправитель. В `out_ticket` при отказе попадёт недействительный билет,
+если передан адрес для его записи.
 
-if (!tc_dispatcher_post(
-        dispatcher, callback, dispose_payload, payload, &ticket)) {
-    dispose_payload(payload); /* ownership was not transferred */
-}
-
-tc_dispatch_stats stats =
-    tc_dispatcher_drain(dispatcher, TC_DISPATCH_ALL);
-
-tc_dispatcher_close(dispatcher);
-tc_dispatcher_destroy(dispatcher);
-```
-
-Успешный `post` передаёт dispatcher-у владение `user_data`. Если задан
-`dispose`, он вызывается ровно один раз: после callback, успешной отмены,
-discard или уничтожения dispatcher-а. Неуспешный `post` владение не принимает.
-
-Tickets содержат slot и generation. Поэтому старый ticket не может отменить
-новую задачу, случайно занявшую тот же slot.
+У билета есть номер слота и поколение. У двух разных очередей
+эти числа могут совпасть. Хранить нужно и `tc_dispatcher*`, и выданный
+им `tc_dispatch_ticket`. Проверка `tc_dispatch_ticket_is_valid`
+отличает заполненный билет от пустого. О наличии работы в очереди
+по ней судить нельзя.
 
 ## C++ API
 
-`termin/dispatch/dispatcher.hpp` предоставляет move-only
-`termin::Dispatcher`, `defer(std::function<void()>)` и лёгкий
-`termin::DeferredCall` для явной отмены:
+[Dispatcher](../include/termin/dispatch/dispatcher.hpp) можно передать
+новому владельцу перемещением. Копирование запрещено. `post` принимает
+пару функций C, `defer` хранит `std::function<void()>`. Оба возвращают
+`termin::DeferredCall`. Пустой результат означает отказ.
 
 ```cpp
-termin::Dispatcher dispatcher;
-termin::DeferredCall call = dispatcher.defer([] {
-    refresh_preview();
-});
-
-dispatcher.drain();
+termin::Dispatcher queue;
+int n = 0;
+const auto call = queue.defer([&] { ++n; });
+auto owner = std::move(queue);
+const auto stats = owner.drain();
 ```
 
-Исключение из callback не покидает C ABI: оно логируется и учитывается в
-`DispatchStats::failed`, а оставшаяся часть batch продолжает исполняться.
+Если вызов принят, `n` и `stats.executed` станут равны единице.
+У `call` сохранятся билет и слабая ссылка на состояние очереди.
+После разбора `bool(call)` останется истинным, а `call.cancel()`
+вернёт `false`. Уничтожение билета само по себе вызов не отменяет.
+
+При исключении из функции, переданной в `defer`, обёртка сделает
+запись в журнале. Такой вызов попадёт и в `executed`, и в `failed`.
+Остальные функции выбранной порции всё равно исполнятся.
 
 ## Python API
 
 ```python
 from termin.dispatch import Dispatcher
 
-dispatcher = Dispatcher()
-call = dispatcher.defer(refresh_preview)
-
-# В выбранной приложением фазе цикла:
-stats = dispatcher.run_pending()
+queue = Dispatcher()
+values = []
+call = queue.defer(lambda: values.append("A"))
+stats = queue.run_pending()
+assert (values, stats.executed) == (["A"], 1)
+assert call.valid and not call.cancel()
 ```
 
-Python binding освобождает GIL на время `run_pending`. Каждый Python callback и
-его финализация захватывают GIL локально, поэтому `defer`, `cancel` и
-`run_pending` могут вызываться разными Python-потоками. Это не превращает
-Termin в многопоточное приложение: dispatcher начнёт участвовать в конкретной
-программе только после явной композиции со стороны этой программы.
+`queue.pending_count` показывает размер очереди, `queue.open` —
+возможность постановки. `close()` прекращает приём. После него
+`defer` даёт `RuntimeError`. В [биндинге](../python/bindings/dispatch_module.cpp)
+при разборе очереди Python освобождается на время нативной операции,
+а каждый вызов кода Python входит в интерпретатор отдельно.
 
-## Batch и concurrency semantics
+## Когда можно отменить вызов {#batch-и-concurrency-semantics}
 
-- `post`, `cancel`, `close` и queries можно вызывать конкурентно;
-- конкурентные внешние `drain` сериализуются;
-- рекурсивный `drain` из callback немедленно возвращает `busy=true`;
-- `TC_DISPATCH_ALL` означает снимок очереди в начале drain;
-- работа, опубликованная callback-ом, остаётся до следующего drain;
-- `close` запрещает новые публикации, но не выбрасывает уже принятые;
-- `discard_pending` не затрагивает callback, который уже исполняется;
-- `destroy` нельзя вызывать конкурентно с другими API-вызовами.
+В начале `drain` выбранные задачи разом покидают очередь ожидания.
+`TC_DISPATCH_ALL` и `run_pending()` выбирают все, `run_pending(1)` —
+первую из ожидающих. С этого момента отмена не затрагивает ни одну
+из выбранных задач. Добавленные из обработчиков дождутся следующего
+разбора. [Пример с тремя вызовами](../../../docs/core/events.md)
+показывает, как на результат отмены влияет лимит.
 
-Последний пункт — lifetime-контракт C handle, а не thread affinity: внешнее
-владение самим handle должно переживать все операции над ним.
+Внешние разборы ждут друг друга. Вложенный вызов с ненулевым лимитом
+сразу вернёт `busy`. Нулевой лимит только запрашивает остаток.
+`discard_pending` снимает ожидающие задачи без исполнения.
+В C владелец должен исключить обращения к самому указателю при
+`tc_dispatcher_destroy`.
+
+[Реализация](../src/dispatcher.cpp) ·
+[Программа на C++](../tests/installed_consumer/main.cpp) ·
+[Проверки Python](../tests/python/test_dispatch.py) ·
+[Первоначальный контракт](../../../docs/architecture/2026-07-24-language-neutral-deferred-dispatcher.md) ·
+[Потоки](../../../docs/architecture/2026-07-24-no-owner-thread-restrictions.md)

@@ -1,31 +1,31 @@
-# Architecture Council
+# Архитектурный совет {#architecture-council}
 
-Здесь хранятся краткие протоколы архитектурного совета: принятые направления,
-контекст обсуждения и ещё не утверждённые детали реализации.
+Можно ли унести отрисовку из окна и всё ещё обращаться к ней как
+к дисплею? В июльском обсуждении ответ нашёлся на границе между
+вводом и выводом. Владелец дисплея знает, в какую область пришёл
+указатель. Для получения картинки ему достаточно поверхности, а
+окно понадобится тому, кто возьмёт готовое изображение для показа.
 
-Действующие архитектурные контракты после окончательной проработки переносятся
-в [`docs/architecture`](../architecture/index.md).
+В [протоколе](2026-07-19-display-render-surface-boundary.md)
+видны доводы и отвергнутые варианты. В [архитектурной записи](../architecture/2026-07-19-display-render-surface-contract.md)
+закреплено распределение обязанностей. В [справочнике](../render/viewports.md)
+можно проследить за конкретной камерой и её результатом.
 
 ## Протоколы
 
-- [Shared 2D Composition Boundary](2026-08-11-shared-2d-composition-boundary.md)
-  — раздельные Widget и GraphicItem trees поверх общего value-level
-  composition backend и handle-based projection bridge.
-- [Native cgltf Importer](2026-08-09-native-cgltf-importer.md)
-  — последовательный native GLB path на cgltf, transactional публикация
-  `tc_mesh` и сохранение embedded asset UUID без Python per-index обработки.
-- [Canonical LineRenderer Contract](2026-08-07-line-renderer-contract.md)
-  — один production world-space tube contract, pass-owned mono/multiview
-  projection и удаление renderer modes из scene-level API.
-- [Display Render Surface Boundary](2026-07-19-display-render-surface-boundary.md)
-  — `tc_render_surface` как узкий texture output для `tc_display`, display-owned
-  input routing и независимый `BackendWindow` presenter.
-- [Retire Authored GLSL Preprocessing](2026-07-19-retire-authored-glsl-preprocessing.md)
-  — Slang как единственный authored shader contract и удаление глобального
-  GLSL preprocessing pipeline.
-- [Engine Loop Client and Editor Session](2026-07-19-engine-loop-client-and-editor-session.md)
-  — внешнее атомарное подключение редактора к `EngineCore` и явное владение
-  editor session.
-- [Termin App Product Boundary](2026-07-19-termin-app-product-boundary.md)
-  — `termin-app` как C++ application product с внутренним Python payload,
-  проверенный SDK как canonical runtime и сохранение модульных library wheels.
+Все даты относятся к 2026 году. Сам протокол сохраняет границы
+решения на день обсуждения, в том числе вопросы, которые совет
+оставил для дальнейшей проработки.
+
+| Дата | Запись | В справочнике |
+| --- | --- | --- |
+| 19.07 | [Разделение дисплея, поверхности и показа](2026-07-19-display-render-surface-boundary.md) | [От камеры до экрана](../render/viewports.md) |
+| 19.07 | [Редактор как клиент цикла EngineCore](2026-07-19-engine-loop-client-and-editor-session.md) | [Сеанс редактора](https://mirmik.github.io/termin/termin-app/editor-architecture/) |
+| 19.07 | [Переход с исходных программ GLSL на Slang](2026-07-19-retire-authored-glsl-preprocessing.md) | [Что описывает файл .shader](../render/shaders.md) |
+| 19.07 | [Зачем редактору собственная поставка кода Python](2026-07-19-termin-app-product-boundary.md) | [Откуда Python взял этот файл](../building/overlay.md) |
+| 07.08 | [Единая модель пространственной линии](2026-08-07-line-renderer-contract.md) | [Линии и надписи в мире](../render/annotations.md) |
+| 09.08 | [Нативный импорт GLB и сохранение UUID](2026-08-09-native-cgltf-importer.md) | [От файла GLB до сцены](../assets/glb.md) |
+| 11.08 | [Как разделить деревья виджетов и рисунка](2026-08-11-shared-2d-composition-boundary.md) | [Визуальные сцены и выбор объекта](../render/visual-scene.md) |
+
+[Архитектурные решения](../architecture/index.md) ·
+[Планы и миграции](../plans/index.md) · [Отчёты и измерения](../analysis/index.md)

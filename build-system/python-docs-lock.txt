@@ -1,6 +1,6 @@
 # Exact documentation toolchain. This environment is repository build state;
 # none of these distributions belong to the Termin SDK runtime.
-# Keep the full transitive closure pinned: setup-docs-env installs with --no-deps.
+# Keep the full transitive closure pinned: task docs:setup installs with --no-deps.
 babel==2.18.0
 backrefs==5.9
 certifi==2026.6.17

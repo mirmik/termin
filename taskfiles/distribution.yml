@@ -1,6 +1,12 @@
 version: '3'
 
 tasks:
+  package:sdk:
+    desc: Package and re-verify the installed Linux SDK locally without publishing
+    platforms: [linux/amd64]
+    cmds:
+      - ./scripts/ci/publish-sdk.sh --package-only {{.CLI_ARGS}}
+
   package:physics:mujoco:
     desc: Build the Linux x86-64 MuJoCo project module using the installed SDK and TERMIN_MUJOCO_ROOT
     platforms: [linux/amd64]

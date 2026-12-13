@@ -225,6 +225,8 @@ def _pipeline_template_payload(
     descriptor_version: int = 5,
     dependency_pass_index: int = 0,
     target_color_content: int = 1,
+    clear: tuple[float, ...] = (0.0, 0.0, 0.0, 0.0, 0.0),
+    initialization_flags: int = 0,
     views: tuple[tuple[str, str, int], ...] = (),
     compositions: tuple[tuple[str, str, str], ...] = (),
 ) -> bytes:
@@ -268,12 +270,9 @@ def _pipeline_template_payload(
     u32(1)
     u32(1)
     u32(0)
-    f32(0.0)
-    f32(0.0)
-    f32(0.0)
-    f32(0.0)
-    f32(0.0)
-    u32(0)
+    for value in clear:
+        f32(value)
+    u32(initialization_flags)
     u32(dependency_pass_index)
     text("OUTPUT")
     u32(2)
@@ -291,6 +290,24 @@ def _pipeline_template_payload(
         text(color)
         text(depth)
     return bytes(payload)
+
+
+@pytest.mark.parametrize("value", [float("nan"), float("inf"), -float("inf")])
+@pytest.mark.parametrize("component", range(5))
+def test_pipeline_checks_only_declared_clear_values(component: int, value: float) -> None:
+    clear = [0.0, 0.25, 0.5, 1.0, 1.0]
+    clear[component] = value
+    color = component < 4
+    field = "color" if color else "depth"
+    payload = _pipeline_template_payload(clear=tuple(clear), initialization_flags=3)
+    with pytest.raises(ValueError, match=f"resource 'OUTPUT' has non-finite clear {field}"):
+        runtime_package_resource_validator._decode_pipeline_template(payload)
+
+    unused = _pipeline_template_payload(clear=tuple(clear), initialization_flags=2 if color else 1)
+    decoded = runtime_package_resource_validator._decode_pipeline_template(unused)
+    resource = decoded["resources"][0]
+    assert resource["clear_color"] == (None if color else tuple(clear[:4]))
+    assert resource["clear_depth"] == (clear[4] if color else None)
 
 
 def test_pipeline_template_decoder_accepts_forward_attachment_references() -> None:
@@ -1553,6 +1570,15 @@ def test_validate_runtime_package_rejects_authored_or_malformed_pipeline_payload
     diagnostics = validate_runtime_package(package_dir)
     assert len(diagnostics) == 1
     assert "dependency 0 references missing pass 7" in diagnostics[0].message
+
+    pipeline_path.write_bytes(_pipeline_template_payload(
+        clear=(0.0, 0.0, 0.0, 1.0, float("inf")), initialization_flags=2
+    ))
+    diagnostics = validate_runtime_package(package_dir)
+    assert len(diagnostics) == 1
+    assert diagnostics[0].level == "error"
+    assert diagnostics[0].path == "pipelines/pipeline-uuid.pipeline-template"
+    assert "resource 'OUTPUT' has non-finite clear depth" in diagnostics[0].message
 
 
 def test_validate_runtime_package_reports_required_shader_target_missing(tmp_path: Path) -> None:

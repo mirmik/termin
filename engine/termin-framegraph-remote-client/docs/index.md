@@ -1,31 +1,65 @@
-# Remote Framegraph Client
+# Клиент удалённого графа кадра
 
 [Устройство сеанса](../../../docs/diagnostics/graph-remote.md) ·
 [Выбор прохода](../../../docs/diagnostics/graph.md) ·
 [Чтение пикселей](../../../docs/diagnostics/pixels.md)
 
-`termin-framegraph-remote-client` owns the desktop-side loopback TCP transport
-for the versioned framegraph protocol. It has no editor, Python, engine or GPU
-dependency. One network thread performs connect/reconnect, handshake, framing
-and callbacks. A bounded SPSC queue accepts commands from one editor thread;
-commands left by a disconnected session are discarded and never replayed.
+У `RemoteFrameGraphClient` три разных свидетельства успеха.
+`start()` запускает сетевой поток, `status().connected` говорит
+об установленном сеансе, а `send_command()` сообщает о приёме команды
+в местную очередь. Узнать, что приложение исполнило её, можно
+по ответу с тем же `request_id`.
 
-The client validates monotonic sequence and session identity before publishing
-messages. Authentication, malformed streams, callback failures, queue overflow
-and abnormal disconnects are logged and also delivered through the disconnect
-callback where possible.
+В [ClientConfig](../include/termin/framegraph_remote_client/client.hpp)
+нужны адрес `127.0.0.1`, ненулевой порт и непустой ключ запуска
+до 256 байт. Предел `max_blob_bytes` положителен и не превышает
+256 МиБ. Конструктор требует обработчик сообщений. Ошибочная
+конфигурация приводит к `std::invalid_argument`.
 
-The client advertises exact color/HDR/depth snapshot reception. Blob assembly
-belongs to the editor source rather than this transport: metadata and chunks
-remain ordinary validated protocol messages here, preserving the client's
-engine/GPU independence.
+## Два потока
 
-## Reciprocal smoke
+У очереди команд один отправитель, обычно поток редактора.
+При заполненной очереди, остановленном клиенте или отсутствии сеанса
+`send_command` возвращает `false` и увеличивает `rejected_commands`.
+По умолчанию в очереди 64 места.
 
-The [test setup](../../../docs/diagnostics/graph-remote.md#условия-проверки)
-uses a [standalone CMake project](../../../docs/diagnostics/graph-remote/CMakeLists.txt)
-to build a matched client and Vulkan target against the installed SDK.
-From the repository root with a single-config generator, run
+Сетевой поток устанавливает соединение, отправляет `ClientHello`
+и вызывает обработчик для ответного `TargetHello` с ненулевым
+идентификатором сеанса. Дальше он проверяет этот идентификатор
+и строго возрастающие номера сообщений. Клиент объявляет поддержку
+структуры графа, точных снимков, HDR и глубины. Доступность потока
+и серий можно прочесть в возможностях цели.
+
+Обработчики сообщений и разрыва соединения выполняются
+в **сетевом потоке**. Если данные нужны после возврата, их следует
+скопировать. В редакторе
+[RemoteFrameGraphDebuggerSource](../../../editor/termin-app/cpp/termin/editor/remote_frame_graph_debugger_source.cpp)
+собирает снимок из `CaptureMetadata` и `BlobChunk` и передаёт результат
+окну. Сам транспорт не владеет текстурой, моделью окна или объектами
+движка. Правила проверки частей заданы в
+[протоколе](../../termin-framegraph-remote/docs/index.md).
+
+`stop()` закрывает сокет и ждёт завершения сетевого потока.
+Его вызывают снаружи обработчиков, освободив блокировки, которые могут
+понадобиться обработчику отключения. В частности, если после потери
+поверхности пришёл пустой граф, сначала можно сохранить его под
+блокировкой и выйти из критической секции. Соединение при этом
+допустимо оставить открытым до появления новой поверхности.
+
+По умолчанию `reconnect` включён. После разрыва ожидавшие отправки
+команды отбрасываются. В следующем сеансе нужно получить граф заново.
+В `ClientStatus` раздельно видны попытки подключения и состоявшиеся
+сеансы. Отказ при рукопожатии, повреждение потока и исключение
+из обработчика попадают в журнал. Для отказов соединения предусмотрен
+`DisconnectHandler`.
+
+<a id="reciprocal-smoke"></a>
+
+## Проверка с настоящим приложением
+
+[Две программы](../../../docs/diagnostics/graph-remote/CMakeLists.txt)
+собираются из корня репозитория после `task build`. Для
+одноконфигурационного генератора CMake команды выглядят так.
 
 ```bash
 cmake -S docs/diagnostics/graph-remote -B build/framegraph-pair \
@@ -33,17 +67,26 @@ cmake -S docs/diagnostics/graph-remote -B build/framegraph-pair \
 cmake --build build/framegraph-pair
 ```
 
-Start the target first. Wait for `READY` and run the client in another
-terminal. Use the same disposable test token in both terminals.
+В двух терминалах задают один и тот же одноразовый `TEST_TOKEN`.
+Тест передаёт его в аргументах процесса. В первом терминале
+[цель](../../termin-framegraph-remote-target/docs/index.md) запускает
+на Vulkan один проход очистки 256 × 256.
 
 ```bash
 build/framegraph-pair/bin/termin_framegraph_remote_smoke_target 46125 "${TEST_TOKEN:?}"
+```
+
+После `READY` во втором терминале запускают клиента.
+
+```bash
 build/framegraph-pair/bin/termin_framegraph_remote_smoke_client 46125 "${TEST_TOKEN:?}"
 ```
 
-The target executes a clear-only 256 × 256 graph. The client checks
-authentication, topology, stale revisions, snapshot transfer, live preview,
-ordered bursts, cancellation, visible drops and reconnection. During one
-phase it deliberately slows down reception. The target prints capture,
-readback, conversion and transfer counters. Both programs return a
-non-zero exit status on failure.
+Клиент проверяет рукопожатие, отказ устаревшей команде, точный
+снимок, поток, порядок снимков серии и отмену следующей. Затем
+намеренно задерживает чтение, ждёт извещения о пропусках и подключается
+ещё раз. В конце у обеих программ должен быть нулевой код выхода.
+[Как читать счётчики](../../../docs/diagnostics/graph-remote.md#условия-проверки).
+
+[Сетевой поток](../src/client.cpp) ·
+[Код проверки](../../../editor/termin-app/cpp/tests/remote_framegraph_smoke_client.cpp)

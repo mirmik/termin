@@ -132,6 +132,8 @@ if(TERMIN_HAS_RECAST)
         src/surface_navigation.cpp
         src/surface_seam.cpp
         src/surface_graph_builder.cpp
+        src/surface_graph_codec.cpp
+        src/surface_graph_resource.cpp
         src/surface_pathfinding_world.cpp
         src/world_navmesh_seam_component.cpp
         src/recast_navmesh_bake.cpp
@@ -220,7 +222,7 @@ if(TERMIN_HAS_RECAST)
             COMMAND termin_navmesh_detour_linear_paths_test
         )
 
-        foreach(suite surface_seam surface_navigation surface_graph_builder detour_surface_snapshot world_seams surface_public_transitions)
+        foreach(suite surface_seam surface_navigation surface_graph_builder surface_graph_codec detour_surface_snapshot world_seams surface_public_transitions)
             add_executable(termin_navmesh_${suite}_test tests/test_${suite}.cpp)
             target_link_libraries(termin_navmesh_${suite}_test PRIVATE termin_navmesh_components)
             termin_set_rpath_test(termin_navmesh_${suite}_test)

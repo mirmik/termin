@@ -5,6 +5,7 @@
 #include <termin/entity/component_registry.hpp>
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
 #include <termin/navmesh/pathfinding_world.hpp>
+#include <termin/navmesh/surface_graph_resource.hpp>
 #include <termin/navmesh/tc_navmesh_handle.hpp>
 #include <termin/tc_scene.hpp>
 #include <utility>
@@ -60,6 +61,12 @@ namespace termin {
 
     const DetourSurfaceSnapshot* DetourPathfindingWorldComponent::surface_snapshot() {
         return ensure_query_loaded() ? &_query_session.surface_snapshot() : nullptr;
+    }
+
+    std::shared_ptr<const BakedSurfaceGraph> DetourPathfindingWorldComponent::surface_graph() {
+        if (!ensure_query_loaded())
+            return {};
+        return resource_surface_graph(*tc_navmesh_get(_loaded_navmesh_handle), _query_session.surface_snapshot());
     }
 
     bool DetourPathfindingWorldComponent::rebuild() {

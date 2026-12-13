@@ -1,6 +1,7 @@
 #pragma once
 
 #include "cli.hpp"
+#include "file_io.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -46,9 +47,6 @@ namespace termin_shaderc::internal {
         std::vector<Field> fields;
     };
 
-    bool read_file(const std::string& path, std::string& out);
-    bool ensure_parent_directory(const std::filesystem::path& path, const char* label);
-    bool write_spirv(const std::string& path, const std::vector<uint32_t>& words);
     std::string regex_escape(const std::string& value);
     bool is_identifier_char(char ch);
     uint32_t stage_mask_for_stage(const std::string& stage);
@@ -74,10 +72,6 @@ namespace termin_shaderc::internal {
     bool patch_slang_d3d11_hlsl_resource_bindings(const CompileOptions& options,
                                                   const std::filesystem::path& hlsl_path,
                                                   const std::vector<ShaderResourceBinding>& resources);
-    bool filter_slang_vulkan_resources_for_spirv(const CompileOptions& options,
-                                                 std::vector<ShaderResourceBinding>& resources);
-    bool strip_slang_vulkan_spirv_source_metadata(const CompileOptions& options);
-    bool patch_slang_vulkan_spirv_descriptor_decorations(const CompileOptions& options,
-                                                         const std::vector<ShaderResourceBinding>& resources);
+    bool postprocess_slang_vulkan_spirv(const CompileOptions& options, std::vector<ShaderResourceBinding>& resources);
 
 } // namespace termin_shaderc::internal

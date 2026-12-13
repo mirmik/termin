@@ -7,7 +7,8 @@ Python пакет `termin-display`. Установить все его зави�
 `libtermin_inspect_python.so: cannot open shared object file`.
 
 В этих двух проверках участвуют разные списки зависимостей.
-`pip` знает имена дистрибутивов из файла `METADATA`. Загрузчик Linux
+`pip` знает [имена дистрибутивов](python-package-naming.md) из файла
+`METADATA`. Загрузчик Linux
 читает [имена библиотек](building/chain.md) из расширений Python.
 Один список начинается с `termin-display`, второй — с файла
 `_display_native.cpython-314t-x86_64-linux-gnu.so`.

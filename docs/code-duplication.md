@@ -1,104 +1,98 @@
-# Code Duplication Check
+# Как читать отчёт о повторах
 
-Repository copy/paste detection is provided by `jscpd` and wrapped by the root
-script:
+В одной из строк отчёта первая строка `build.sh` совпала с первой
+строкой `build.sh`. Повтор тянулся на 38 строк. Стоило попросить
+полные пути, как на одном конце обнаружился
+[`core/termin-base/build.sh`](https://github.com/mirmik/termin/blob/master/core/termin-base/build.sh),
+а на другом — [`graphics/termin-graphics/build.sh`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/build.sh).
+Два корня поиска дали одно и то же относительное имя.
 
-```bash
-./run-duplication-check.sh
-```
-
-The default mode is exploratory. It writes console, JSON, and HTML reports to
-`/tmp/jscpd-termin-report-own` and exits with success even when existing
-duplication is found.
-
-Install the CLI when it is not already available:
-
-```bash
-npm install --global jscpd
-```
-
-Useful focused runs:
+У [задачи Linux](https://github.com/mirmik/termin/blob/master/scripts/maintenance/duplication-check.sh) много таких корней.
+Из [состава районов](https://github.com/mirmik/termin/blob/master/build-system/districts.json) она берёт пути к
+84 пакетам, добавляет `termin-csharp` и передаёт всё это `jscpd`.
+Текущий список можно получить без установки анализатора.
 
 ```bash
-./run-duplication-check.sh termin-app termin-scene
-./run-duplication-check.sh --output /tmp/jscpd-termin-app termin-app
-./run-duplication-check.sh --min-lines 12 --min-tokens 120
-./run-duplication-check.sh --silent --reporters json,html
+task check:duplication -- --list-default-targets
 ```
 
-Use `--threshold` only when the check is meant to act as a quality gate:
+## У какого повтора должна остаться одна копия
+
+В том же отчёте нашлась ещё одна пара с одинаковыми относительными
+путями. Совпали все 122 строки `termin/entity/cmp_ref.hpp`. У этого
+[шаблона C++](https://github.com/mirmik/termin/blob/master/engine/termin-scene/include/termin/entity/cmp_ref.hpp)
+есть вполне определённый хозяин. Чтобы проверить, жива ли сущность,
+нужен пул сущностей из `termin-scene`.
+
+Вторая копия попала в установку через пакет анимации. В полном SDK
+оба заголовка устанавливались по одному адресу, а все зависимости
+были на месте. В [отдельном Graphics](embedding/graphics.md) стояла
+только вторая копия, без нужных ей заголовков сцены. Приложение,
+решившее воспользоваться этим файлом, не собиралось.
+Теперь заголовок поставляет только `termin-scene`. Это проверяет
+[внешний потребитель Graphics](https://github.com/mirmik/termin/blob/master/tests/installed-graphics-consumers/CMakeLists.txt).
+
+Самое длинное совпадение в этом проходе занимало 353 строки.
+Оно осталось на месте. Совпали два
+[манифеста одной пристани](https://mirmik.github.io/termin/termin-app/inventory/).
+В каждом сохранён самостоятельный результат работы сборщика.
+Отличия между ними и есть предмет статьи. Выделение общего кода
+здесь разрушило бы исходные данные для сравнения.
+
+## Как повторить измерение
 
 ```bash
-./run-duplication-check.sh --threshold 5
+out=$(mktemp -d)
+task check:duplication -- --absolute --reporters json --output "$out"
 ```
 
-By default the script excludes vendored code in `termin-app/third/**` and
-`termin-thirdparty/**`. Pass `--include-thirdparty` when auditing external code
-layout or pending third-party migrations.
+В `jscpd-report.json` у каждого совпадения есть `firstFile` и
+`secondFile` со своими `name`, `start` и `end`. У пары в целом
+есть число строк `lines` и фрагмент `fragment`.
+`--absolute` особенно полезен при выборе нескольких пакетов.
+В отчёт попадает и путь к вашей рабочей копии. Перед публикацией
+отчёта стоит проверить, что в нём можно показывать читателю.
 
-## CLI Compatibility
-
-Verified with `jscpd` 5.0.11 on 2026-06-30:
+Пути в конце команды **заменяют** выбор по районам. Вот замер
+только для пакета инструментов сборки.
 
 ```bash
-./run-duplication-check.sh --silent --reporters json --output /tmp/jscpd-termin-report-codex-156
+out=$(mktemp -d)
+task check:duplication -- --output "$out" --reporters json --silent core/termin-build-tools/termin_build
 ```
 
-The exploratory run exits with status 0 while the threshold is disabled. The
-documented default command `./run-duplication-check.sh` was also smoke-tested
-with the default `console,json,html` reporters. Result:
+У `jscpd` разных версий на одном и том же каталоге получились
+разные числа. Оба раза границы были одинаковы, 8 строк и 80 лексем.
 
-- Sources: 1478
-- Lines: 339481
-- Clones: 445
-- Duplicated lines: 8375
-- Duplicated line percentage: 2.47%
-- Duplicated token percentage: 3.01%
+| Версия | Файлов | Строк | Пар | Повторившихся строк | Доля |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 4.2.4 | 51 | 17 035 | 2 | 24 | 0,14 % |
+| 5.0.11 | 54 | 21 265 | 5 | 79 | 0,37 % |
 
-## Initial Baseline
-
-The first first-party run used:
+Начинать сравнение двух редакций полезно с версии, набора путей и
+`statistics.total.sources`. Если анализаторы разошлись уже в количестве
+прочитанных файлов, разницу в долях трудно приписать правке.
+Воспроизвести вторую строку можно, установив программу отдельно
+от системной и передав путь к ней через `JSCPD_BIN`.
 
 ```bash
-./run-duplication-check.sh
+npm install --prefix build/duplication --ignore-scripts --no-audit --no-fund --save-exact jscpd@5.0.11
+export JSCPD_BIN="$PWD/build/duplication/node_modules/.bin/jscpd"
 ```
 
-Baseline result from 2026-06-07:
+## Параметры отбора и результат
 
-- Sources: 1719
-- Lines: 271070
-- Clones: 398
-- Duplicated lines: 13464
-- Duplicated line percentage: 4.97%
-- Duplicated token percentage: 6.42%
+| Параметр | Назначение |
+| --- | --- |
+| `--min-lines N`, `--min-tokens N` | Нижние границы длины совпадения. Исходные значения можно задать в `JSCPD_MIN_LINES` и `JSCPD_MIN_TOKENS` |
+| `--ignore GLOB` | Добавляет маску исключения. Можно передать несколько раз. Кавычки защищают звёздочки от оболочки |
+| `--include-thirdparty` | Снимает исключения обёртки для `editor/termin-app/third/**` и `termin-thirdparty/**`. Чтобы просмотреть последний каталог, его нужно также задать как путь поиска |
+| `--reporters LIST` | По умолчанию `console,json,html`. Переменная `JSCPD_REPORTERS` |
+| `--output DIR` | Каталог отчётов. По умолчанию `JSCPD_OUTPUT_DIR` или `/tmp/jscpd-termin-report-own`. При повторном запуске файлы с теми же именами заменятся |
+| `--silent` | Сокращает вывод анализатора. Настройки запуска и итоговая сводка могут остаться |
+| `--threshold PERCENT` | Включает проверку предельной доли повторов. Единица означает один процент |
 
-The largest findings are migration leftovers rather than small local copy/paste:
-
-- duplicated `trent` sources between `termin-base` and `termin-app/cpp`
-- duplicated texture and mesh handle implementations between extracted modules
-  and `termin-app`
-- repeated C++/Python binding blocks
-
-These should be handled as module ownership cleanup. Smaller local clones can be
-triaged after the obsolete architectural copies are removed.
-
-## Cleanup Progress
-
-After removing obsolete first-party copies from `termin-app/cpp`, the current
-baseline from 2026-06-07 is:
-
-- Sources: 1693
-- Lines: 266127
-- Clones: 362
-- Duplicated lines: 8697
-- Duplicated line percentage: 3.27%
-- Duplicated token percentage: 4.69%
-
-Removed or redirected so far:
-
-- `termin-app/cpp/trent/**` now comes from `termin-base`
-- `termin-app/cpp/termin/texture/tc_texture_handle.*` now comes from
-  `termin-graphics`
-- `termin-app/cpp/termin/mesh/**` and stale app mesh bindings now come from
-  `termin-mesh`
-- `termin-app/cpp/termin/render/tc_value_trent.*` now comes from `termin-base`
+По умолчанию найденные повторы допускают успешное завершение.
+Для каталога из таблицы с `--threshold 0.1` обе проверки закончились
+ошибкой. С `--threshold 1` обе прошли. В первом случае JSON тоже был
+готов, поэтому причину отказа можно было изучить по самим фрагментам.

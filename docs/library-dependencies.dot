@@ -1,312 +1,253 @@
 digraph termin_dependencies {
-	graph [bgcolor=white,
-		concentrate=true,
-		nodesep=0.45,
-		overlap=false,
-		pad=0.2,
-		rankdir=LR,
-		ranksep=0.9,
-		splines=true
-	];
-	node [color="#444444",
-		fillcolor="#f7f7f7",
-		fontname="DejaVu Sans",
-		fontsize=11,
-		margin="0.10,0.06",
-		shape=box,
-		style="rounded,filled"
-	];
-	edge [arrowsize=0.7,
-		color="#666666",
-		penwidth=1.1
-	];
-
-	subgraph cluster_application {
-		label="Application";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"termin-app";
-	}
-
-	subgraph cluster_foundation {
-		label="Foundation";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"termin-animation";
-		"termin-base";
-		"termin-collision";
-		"termin-csg";
-		"termin-input";
-		"termin-inspect";
-		"termin-mesh";
-		"termin-modules";
-		"termin-navmesh";
-		"termin-physics";
-		"termin-qopt";
-		"termin-scene";
-		"termin-skeleton";
-		"termin-tween";
-		"termin-voxels";
-	}
-
-	subgraph cluster_native_interop {
-		label="Native Interop";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"termin-csharp";
-	}
-
-	subgraph cluster_other_components {
-		label="Other Components";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"termin-components-animation";
-		"termin-components-collision";
-		"termin-components-kinematic";
-		"termin-components-mesh";
-		"termin-components-physics";
-		"termin-components-skeleton";
-		"termin-components-tween";
-		"termin-components-ui";
-		"termin-components-voxels";
-		"termin-physics-fem";
-	}
-
-	subgraph cluster_python_support {
-		label="Python Support";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"termin-assets";
-		"termin-nanobind-sdk";
-	}
-
-	subgraph cluster_render_stack {
-		label="Render Stack";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"termin-components-render";
-		"termin-display";
-		"termin-graphics";
-		"termin-lighting";
-		"termin-render";
-	}
-
-	subgraph cluster_runtime {
-		label="Runtime";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"termin-engine";
-	}
-
-	subgraph cluster_ui {
-		label="UI";
-		style=dashed;
-		color="#999999";
-		fontname="DejaVu Sans";
-		fontsize=12;
-		"tcplot-gui-native";
-		"termin-gui-native";
-		"termin-nodegraph";
-	}
-
-	"tcplot";
-	"termin-android";
-	"termin-audio";
-	"termin-bootstrap";
-	"termin-cli";
-	"termin-components-foliage";
-	"termin-components-physics-fem";
-	"termin-components-physics-fem-ui";
-	"termin-default-assets";
-	"termin-dispatch";
-	"termin-frame-profiler";
-	"termin-framegraph-remote";
-	"termin-framegraph-remote-client";
-	"termin-framegraph-remote-target";
-	"termin-glb";
-	"termin-glb-native";
-	"termin-graphics-mcp";
-	"termin-image";
-	"termin-materials";
-	"termin-mcp";
-	"termin-openxr";
-	"termin-pga";
-	"termin-physics-qopt";
-	"termin-player";
-	"termin-prefab";
-	"termin-profiler";
-	"termin-profiler-remote";
-	"termin-project";
-	"termin-project-build";
-	"termin-project-modules";
-	"termin-python-host";
-	"termin-render-passes";
-	"termin-robotics";
-	"termin-runtime";
-	"termin-shader-runtime";
-	"termin-stdlib";
-	"termin-visual-scene";
-	"termin-web-core";
-	"termin-window";
-
-	"tcplot" -> "termin-graphics";
-	"tcplot-gui-native" -> "tcplot";
-	"termin-android" -> "termin-framegraph-remote-target";
-	"termin-android" -> "termin-profiler-remote";
-	"termin-android" -> "termin-runtime";
-	"termin-animation" -> "termin-skeleton";
-	"termin-app" -> "termin-bootstrap";
-	"termin-app" -> "termin-frame-profiler";
-	"termin-app" -> "termin-framegraph-remote-client";
-	"termin-app" -> "termin-framegraph-remote-target";
-	"termin-app" -> "termin-glb";
-	"termin-app" -> "termin-mcp";
-	"termin-app" -> "termin-nodegraph";
-	"termin-app" -> "termin-project-build";
-	"termin-app" -> "termin-project-modules";
-	"termin-assets" -> "termin-base";
-	"termin-audio" -> "termin-base";
-	"termin-base" -> "termin-nanobind-sdk";
-	"termin-bootstrap" -> "termin-audio";
-	"termin-bootstrap" -> "termin-components-animation";
-	"termin-bootstrap" -> "termin-components-foliage";
-	"termin-bootstrap" -> "termin-components-physics";
-	"termin-bootstrap" -> "termin-components-physics-fem-ui";
-	"termin-bootstrap" -> "termin-navmesh";
-	"termin-bootstrap" -> "termin-prefab";
-	"termin-bootstrap" -> "termin-render-passes";
-	"termin-cli" -> "termin-base";
-	"termin-cli" -> "termin-python-host";
-	"termin-collision" -> "termin-scene";
-	"termin-components-animation" -> "termin-animation";
-	"termin-components-animation" -> "termin-components-skeleton";
-	"termin-components-collision" -> "termin-collision";
-	"termin-components-collision" -> "termin-components-mesh";
-	"termin-components-collision" -> "termin-render";
-	"termin-components-foliage" -> "termin-assets";
-	"termin-components-foliage" -> "termin-render";
-	"termin-components-kinematic" -> "termin-robotics";
-	"termin-components-kinematic" -> "termin-scene";
-	"termin-components-mesh" -> "termin-csg";
-	"termin-components-mesh" -> "termin-scene";
-	"termin-components-physics" -> "termin-components-collision";
-	"termin-components-physics" -> "termin-physics";
-	"termin-components-physics-fem" -> "termin-components-collision";
-	"termin-components-physics-fem" -> "termin-components-kinematic";
-	"termin-components-physics-fem" -> "termin-physics-qopt";
-	"termin-components-physics-fem-ui" -> "tcplot-gui-native";
-	"termin-components-physics-fem-ui" -> "termin-components-physics-fem";
-	"termin-components-physics-fem-ui" -> "termin-components-ui";
-	"termin-components-render" -> "termin-components-mesh";
-	"termin-components-render" -> "termin-components-skeleton";
-	"termin-components-render" -> "termin-display";
-	"termin-components-skeleton" -> "termin-render";
-	"termin-components-skeleton" -> "termin-skeleton";
-	"termin-components-tween" -> "termin-scene";
-	"termin-components-tween" -> "termin-tween";
-	"termin-components-ui" -> "termin-display";
-	"termin-components-ui" -> "termin-gui-native";
-	"termin-components-voxels" -> "termin-navmesh";
-	"termin-components-voxels" -> "termin-voxels";
-	"termin-csg" -> "termin-graphics";
-	"termin-csg" -> "termin-shader-runtime";
-	"termin-csharp" -> "termin-bootstrap";
-	"termin-csharp" -> "termin-engine";
-	"termin-default-assets" -> "termin-components-physics";
-	"termin-default-assets" -> "termin-navmesh";
-	"termin-default-assets" -> "termin-render-passes";
-	"termin-dispatch" -> "termin-base";
-	"termin-display" -> "termin-input";
-	"termin-display" -> "termin-render";
-	"termin-display" -> "termin-window";
-	"termin-engine" -> "termin-collision";
-	"termin-engine" -> "termin-display";
-	"termin-engine" -> "termin-modules";
-	"termin-frame-profiler" -> "termin-engine";
-	"termin-frame-profiler" -> "termin-gui-native";
-	"termin-frame-profiler" -> "termin-profiler-remote";
-	"termin-framegraph-remote" -> "termin-base";
-	"termin-framegraph-remote-client" -> "termin-framegraph-remote";
-	"termin-framegraph-remote-target" -> "termin-engine";
-	"termin-framegraph-remote-target" -> "termin-framegraph-remote";
-	"termin-glb" -> "termin-assets";
-	"termin-glb" -> "termin-graphics";
-	"termin-glb" -> "termin-scene";
-	"termin-glb-native" -> "termin-mesh";
-	"termin-graphics" -> "termin-mesh";
-	"termin-graphics-mcp" -> "termin-graphics";
-	"termin-graphics-mcp" -> "termin-mcp";
-	"termin-gui-native" -> "termin-visual-scene";
-	"termin-image" -> "termin-nanobind-sdk";
-	"termin-input" -> "termin-scene";
-	"termin-inspect" -> "termin-base";
-	"termin-lighting" -> "termin-scene";
-	"termin-materials" -> "termin-graphics";
-	"termin-materials" -> "termin-inspect";
-	"termin-mcp" -> "termin-base";
-	"termin-mesh" -> "termin-base";
-	"termin-modules" -> "termin-base";
-	"termin-modules" -> "termin-python-host";
-	"termin-navmesh" -> "termin-assets";
-	"termin-navmesh" -> "termin-components-mesh";
-	"termin-navmesh" -> "termin-render";
-	"termin-navmesh" -> "termin-voxels";
-	"termin-nodegraph" -> "termin-base";
-	"termin-openxr" -> "termin-profiler-remote";
-	"termin-openxr" -> "termin-runtime";
-	"termin-pga" -> "termin-base";
-	"termin-physics" -> "termin-collision";
-	"termin-physics-fem" -> "termin-qopt";
-	"termin-physics-fem" -> "termin-scene";
-	"termin-physics-qopt" -> "termin-robotics";
-	"termin-player" -> "termin-components-tween";
-	"termin-player" -> "termin-components-voxels";
-	"termin-player" -> "termin-mcp";
-	"termin-player" -> "termin-profiler-remote";
-	"termin-player" -> "termin-project-modules";
-	"termin-player" -> "termin-runtime";
-	"termin-player" -> "termin-stdlib";
-	"termin-prefab" -> "termin-assets";
-	"termin-prefab" -> "termin-scene";
-	"termin-profiler" -> "termin-frame-profiler";
-	"termin-profiler-remote" -> "termin-base";
-	"termin-project" -> "termin-base";
-	"termin-project-build" -> "termin-project";
-	"termin-project-build" -> "termin-shader-runtime";
-	"termin-project-build" -> "termin-stdlib";
-	"termin-project-modules" -> "termin-project";
-	"termin-project-modules" -> "termin-scene";
-	"termin-qopt" -> "termin-base";
-	"termin-render" -> "termin-lighting";
-	"termin-render" -> "termin-materials";
-	"termin-render-passes" -> "termin-components-render";
-	"termin-render-passes" -> "termin-components-ui";
-	"termin-robotics" -> "termin-qopt";
-	"termin-runtime" -> "termin-bootstrap";
-	"termin-runtime" -> "termin-engine";
-	"termin-runtime" -> "termin-image";
-	"termin-scene" -> "termin-inspect";
-	"termin-shader-runtime" -> "termin-base";
-	"termin-skeleton" -> "termin-assets";
-	"termin-skeleton" -> "termin-scene";
-	"termin-visual-scene" -> "termin-inspect";
-	"termin-visual-scene" -> "termin-window";
-	"termin-voxels" -> "termin-graphics";
-	"termin-voxels" -> "termin-inspect";
-	"termin-web-core" -> "termin-runtime";
-	"termin-window" -> "termin-graphics";
+  graph [bgcolor="white", nodesep=.34, pad=.18, rankdir=LR, ranksep=.72, newrank=true];
+  node [color="#496577", fontcolor="#0f2a3a", fontname="DejaVu Sans", fontsize=11,
+        height=.36, margin=".12,.06", shape=box, style="rounded,filled"];
+  edge [arrowsize=.7, color="#5f7587"];
+  subgraph cluster_0 {
+    label="Core"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";
+    node [fillcolor="#dff0e7"];
+    "termin-base";
+    "termin-build-tools";
+    "termin-dispatch";
+    "termin-inspect";
+    "termin-mcp";
+    "termin-nanobind-sdk";
+    "termin-python-host";
+  }
+  subgraph cluster_1 {
+    label="Editor"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";
+    node [fillcolor="#f8e5e9"];
+    "termin-app";
+    "termin-cli";
+    "termin-glb-adapters";
+    "termin-model-viewer";
+    "termin-player";
+    "termin-project";
+    "termin-project-build";
+    "termin-project-modules";
+    "termin-scene-recipe";
+  }
+  subgraph cluster_2 {
+    label="Engine"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";
+    node [fillcolor="#dceef5"];
+    "termin-assets";
+    "termin-audio";
+    "termin-bootstrap";
+    "termin-components-animation";
+    "termin-components-collision";
+    "termin-components-foliage";
+    "termin-components-kinematic";
+    "termin-components-mesh";
+    "termin-components-physics";
+    "termin-components-physics-fem";
+    "termin-components-physics-fem-ui";
+    "termin-components-render";
+    "termin-components-skeleton";
+    "termin-components-tween";
+    "termin-components-ui";
+    "termin-components-voxels";
+    "termin-csg";
+    "termin-default-assets";
+    "termin-display";
+    "termin-engine";
+    "termin-frame-profiler";
+    "termin-framegraph-remote";
+    "termin-framegraph-remote-client";
+    "termin-framegraph-remote-target";
+    "termin-input";
+    "termin-lighting";
+    "termin-modules";
+    "termin-prefab";
+    "termin-profiler";
+    "termin-profiler-remote";
+    "termin-render";
+    "termin-render-passes";
+    "termin-runtime";
+    "termin-scene";
+    "termin-stdlib";
+    "termin-voxels";
+  }
+  subgraph cluster_3 {
+    label="Graphics"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";
+    node [fillcolor="#e6e5fa"];
+    "tcplot";
+    "tcplot-gui-native";
+    "termin-animation";
+    "termin-glb";
+    "termin-glb-native";
+    "termin-graphics";
+    "termin-graphics-mcp";
+    "termin-gui-native";
+    "termin-image";
+    "termin-materials";
+    "termin-mesh";
+    "termin-nodegraph";
+    "termin-render-core";
+    "termin-shader-runtime";
+    "termin-skeleton";
+    "termin-tween";
+    "termin-visual-scene";
+    "termin-window";
+  }
+  subgraph cluster_4 {
+    label="Physics"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";
+    node [fillcolor="#fce9d5"];
+    "termin-collision";
+    "termin-navmesh";
+    "termin-pga";
+    "termin-physics";
+    "termin-physics-fem";
+    "termin-physics-qopt";
+    "termin-physics-world";
+    "termin-physics-world-mujoco";
+    "termin-physics-world-qopt";
+    "termin-qopt";
+    "termin-robotics";
+  }
+  subgraph cluster_5 {
+    label="Platform"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";
+    node [fillcolor="#feefb8"];
+    "termin-android";
+    "termin-openxr";
+    "termin-web-core";
+  }
+  subgraph cluster_6 {
+    label="Вне районов"; fontname="DejaVu Sans"; style="rounded"; color="#a8b7bf";
+    node [fillcolor="#f5f4ec"];
+    "graphics-showcase";
+    "termin-csharp";
+  }
+  "graphics-showcase" -> "tcplot-gui-native";
+  "graphics-showcase" -> "termin-glb";
+  "graphics-showcase" -> "termin-graphics-mcp";
+  "graphics-showcase" -> "termin-nodegraph";
+  "tcplot" -> "termin-visual-scene";
+  "tcplot-gui-native" -> "tcplot";
+  "termin-android" -> "termin-framegraph-remote-target";
+  "termin-android" -> "termin-profiler-remote";
+  "termin-android" -> "termin-runtime";
+  "termin-animation" -> "termin-inspect";
+  "termin-app" -> "termin-frame-profiler";
+  "termin-app" -> "termin-framegraph-remote-client";
+  "termin-app" -> "termin-framegraph-remote-target";
+  "termin-app" -> "termin-nodegraph";
+  "termin-app" -> "termin-player";
+  "termin-app" -> "termin-project-build";
+  "termin-app" -> "termin-scene-recipe";
+  "termin-assets" -> "termin-base";
+  "termin-audio" -> "termin-scene";
+  "termin-base" -> "termin-nanobind-sdk";
+  "termin-bootstrap" -> "termin-components-foliage";
+  "termin-bootstrap" -> "termin-components-physics-fem-ui";
+  "termin-cli" -> "termin-base";
+  "termin-collision" -> "termin-scene";
+  "termin-components-animation" -> "termin-skeleton";
+  "termin-components-collision" -> "termin-scene";
+  "termin-components-foliage" -> "termin-scene";
+  "termin-components-kinematic" -> "termin-robotics";
+  "termin-components-kinematic" -> "termin-scene";
+  "termin-components-mesh" -> "termin-csg";
+  "termin-components-physics" -> "termin-components-collision";
+  "termin-components-physics-fem" -> "termin-physics-world-qopt";
+  "termin-components-physics-fem-ui" -> "tcplot-gui-native";
+  "termin-components-physics-fem-ui" -> "termin-components-physics-fem";
+  "termin-components-render" -> "termin-scene";
+  "termin-components-skeleton" -> "termin-skeleton";
+  "termin-components-tween" -> "termin-tween";
+  "termin-components-ui" -> "termin-scene";
+  "termin-components-voxels" -> "termin-voxels";
+  "termin-csg" -> "termin-gui-native";
+  "termin-csharp" -> "termin-bootstrap";
+  "termin-csharp" -> "termin-engine";
+  "termin-csharp" -> "termin-nodegraph";
+  "termin-default-assets" -> "termin-animation";
+  "termin-default-assets" -> "termin-audio";
+  "termin-default-assets" -> "termin-components-animation";
+  "termin-default-assets" -> "termin-components-physics";
+  "termin-default-assets" -> "termin-components-skeleton";
+  "termin-default-assets" -> "termin-image";
+  "termin-default-assets" -> "termin-navmesh";
+  "termin-default-assets" -> "termin-physics";
+  "termin-default-assets" -> "termin-prefab";
+  "termin-default-assets" -> "termin-render-passes";
+  "termin-default-assets" -> "termin-stdlib";
+  "termin-dispatch" -> "termin-base";
+  "termin-display" -> "termin-scene";
+  "termin-engine" -> "termin-scene";
+  "termin-frame-profiler" -> "termin-engine";
+  "termin-frame-profiler" -> "termin-profiler-remote";
+  "termin-framegraph-remote" -> "termin-base";
+  "termin-framegraph-remote-client" -> "termin-framegraph-remote";
+  "termin-framegraph-remote-target" -> "termin-engine";
+  "termin-framegraph-remote-target" -> "termin-framegraph-remote";
+  "termin-glb" -> "termin-glb-native";
+  "termin-glb-adapters" -> "termin-glb-native";
+  "termin-glb-native" -> "termin-glb";
+  "termin-glb-native" -> "termin-skeleton";
+  "termin-graphics" -> "termin-mesh";
+  "termin-graphics" -> "termin-shader-runtime";
+  "termin-graphics-mcp" -> "termin-graphics";
+  "termin-graphics-mcp" -> "termin-image";
+  "termin-graphics-mcp" -> "termin-mcp";
+  "termin-gui-native" -> "termin-visual-scene";
+  "termin-image" -> "termin-nanobind-sdk";
+  "termin-input" -> "termin-display";
+  "termin-inspect" -> "termin-modules";
+  "termin-lighting" -> "termin-scene";
+  "termin-materials" -> "termin-inspect";
+  "termin-mcp" -> "termin-base";
+  "termin-mesh" -> "termin-base";
+  "termin-model-viewer" -> "termin-glb";
+  "termin-modules" -> "termin-python-host";
+  "termin-modules" -> "termin-render";
+  "termin-navmesh" -> "termin-input";
+  "termin-navmesh" -> "termin-voxels";
+  "termin-nodegraph" -> "termin-visual-scene";
+  "termin-openxr" -> "termin-profiler-remote";
+  "termin-openxr" -> "termin-runtime";
+  "termin-pga" -> "termin-base";
+  "termin-physics" -> "termin-collision";
+  "termin-physics-fem" -> "termin-robotics";
+  "termin-physics-qopt" -> "termin-robotics";
+  "termin-physics-world" -> "termin-robotics";
+  "termin-physics-world-mujoco" -> "termin-physics-world";
+  "termin-physics-world-qopt" -> "termin-physics-qopt";
+  "termin-physics-world-qopt" -> "termin-physics-world";
+  "termin-player" -> "termin-glb-adapters";
+  "termin-player" -> "termin-graphics-mcp";
+  "termin-player" -> "termin-profiler-remote";
+  "termin-player" -> "termin-project-modules";
+  "termin-player" -> "termin-runtime";
+  "termin-player" -> "termin-tween";
+  "termin-prefab" -> "termin-assets";
+  "termin-prefab" -> "termin-scene";
+  "termin-profiler" -> "termin-frame-profiler";
+  "termin-profiler-remote" -> "termin-base";
+  "termin-project" -> "termin-engine";
+  "termin-project-build" -> "termin-glb-adapters";
+  "termin-project-build" -> "termin-project-modules";
+  "termin-project-modules" -> "termin-bootstrap";
+  "termin-project-modules" -> "termin-project";
+  "termin-qopt" -> "termin-components-kinematic";
+  "termin-render" -> "termin-default-assets";
+  "termin-render" -> "termin-render-core";
+  "termin-render-core" -> "termin-materials";
+  "termin-render-passes" -> "termin-components-render";
+  "termin-render-passes" -> "termin-components-ui";
+  "termin-render-passes" -> "termin-lighting";
+  "termin-robotics" -> "termin-qopt";
+  "termin-runtime" -> "termin-bootstrap";
+  "termin-runtime" -> "termin-engine";
+  "termin-scene" -> "termin-modules";
+  "termin-scene-recipe" -> "termin-mcp";
+  "termin-shader-runtime" -> "termin-base";
+  "termin-skeleton" -> "termin-inspect";
+  "termin-tween" -> "termin-components-tween";
+  "termin-tween" -> "termin-scene";
+  "termin-visual-scene" -> "termin-inspect";
+  "termin-visual-scene" -> "termin-window";
+  "termin-voxels" -> "termin-components-mesh";
+  "termin-voxels" -> "termin-components-voxels";
+  "termin-web-core" -> "termin-runtime";
+  "termin-window" -> "termin-graphics";
 }

@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+
+{% block styles %}
+  {{ super() }}
+  <link rel="stylesheet" href="{{ 'stylesheets/extra.css' | url }}">
+  <link rel="stylesheet" href="{{ 'stylesheets/reader.css' | url }}">
+{% endblock %}
+
+{% block extrahead %}
+  {{ super() }}
+  {% set portal = config.extra.catalogues | first %}
+  {% if portal != "." %}
+    {# Remember one palette across the five sites, including on file: URLs. #}
+    <script>__md_scope = new URL({{ portal | tojson }}, __md_scope)</script>
+  {% endif %}
+{% endblock %}
+
+{% block content %}
+  {% if reference %}
+    <aside class="termin-history">
+      <strong>Из истории разработки.</strong> В этой записи могут встречаться старые имена и проектные решения.
+      <div>В справочнике <a href="{{ reference.article | url | e }}">{{ reference.title | e }}</a></div>
+      <div>К записи в указателе <a href="{{ reference.index | url | e }}">{{ reference.group | e }}</a></div>
+    </aside>
+  {% endif %}
+  {{ super() }}
+{% endblock %}

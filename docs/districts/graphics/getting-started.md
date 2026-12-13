@@ -1,96 +1,149 @@
-# Первый кадр
+# Сколько солнца видно сквозь два паруса
 
-Лучший вход в Graphics — не пустое окно цвета «вроде бы очистилось». Профильный
-showcase собирает native UI, линии, retained 2D/3D scenes, nodegraph, GLB,
-animation и plots в один проверяемый продукт, а затем оставляет после себя PNG
-и отчёт. Улики весят больше бодрого сообщения в stdout.
+Две яхты разошлись на закате. На рисунке в центре солнечного диска
+один парус прикрывает другой. Сделаем оба наполовину прозрачными.
+Сколько в цвете этой точки останется от солнца — половина или четверть?
 
-## Собрать Graphics product
+<link rel="stylesheet" href="sails.css">
+<div id="sail-experiment" class="sails">
+<div class="sa-top" hidden>
+<div class="sa-buttons" role="group" aria-label="Способ наложения">
+<button type="button" data-mode="paths">По отдельности</button><button type="button" data-mode="layer">Готовый рисунок</button>
+</div>
+<button type="button" class="sa-order" aria-label="Поменять паруса местами"></button>
+</div>
+<div class="sa-frame">
+<img src="blue-paths.png" alt="Две яхты разошлись на фоне солнца. Сквозь голубой парус виден красный." width="2520" height="1296">
+<span class="sa-measure" hidden></span>
+</div>
+<div class="sa-panel" hidden>
+<div class="sa-control"><label for="sa-slider">Непрозрачность</label><input id="sa-slider" type="range" min="0" max="8" value="4"><output for="sa-slider"></output></div>
+<div class="sa-key" aria-live="polite">
+<span><i></i>Солнце <b></b></span><span><i></i>Красный <b></b></span><span><i></i>Голубой <b></b></span>
+</div>
+<div class="sa-bar" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="sa-caption"><span class="sa-readout"></span><button type="button" class="sa-reset">К примеру</button></div>
+</div>
+</div>
+<script src="sails.js" defer></script>
 
-Из корня репозитория:
+**По отдельности**. Голубой парус пропустил половину того, что
+за ним. За ним красный парус, уже пропустивший половину солнечного
+диска. В итоге четверть солнца, четверть красного, половина голубого.
 
-```console
-task build:graphics -- --sdl
+**Готовый рисунок**. Теперь оба паруса сначала нарисованы
+непрозрачными. В центре диска от красного не осталось и следа.
+При наложении этой картинки с той же непрозрачностью 50 %
+над чистой бухтой получится половина голубого и половина солнца.
+
+Переключая эти два варианта, посмотрите на верхний край красного
+паруса слева от солнца. Он остаётся ровно того же цвета. Изменения
+видны только в пересечении. Кнопка со стрелками меняет порядок яхт.
+При любой очередности **доля фона остаётся прежней**.
+
+## Где в программе возникла разница
+
+Рисунок получен в [Graphics SDK](sdk.md) на C++ без окна.
+В обоих опытах у [`DrawList2DBuilder`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/include/tgfx2/draw_list2d.hpp)
+есть вызовы `push_opacity(a)` и `pop_opacity()`. Отличается только то,
+что между ними.
+
+| Вариант | Команды внутри | Что получил [исполнитель](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/canvas2d_renderer.cpp) |
+| --- | --- | --- |
+| По отдельности | Два вызова `path` | Два контура с заливками. Каждая получила множитель `a` для своей альфы |
+| Готовый рисунок | Один вызов `image` | Текстуру с бухтой и обоими парусами. Множитель `a` применён один раз ко всему изображению |
+
+`push_opacity` умножает текущую непрозрачность на переданное число от
+нуля до единицы. Вложенные вызовы с аргументом `0.5` дают множитель
+`0.25` для каждой вложенной операции. Сам по себе открытый диапазон
+команд не выделяет промежуточный слой.
+
+У готового рисунка есть важная особенность. В промежуточной текстуре
+у парусов уже есть **та же подложка**, поверх которой идёт наложение.
+За пределами обоих контуров смешиваются два одинаковых цвета.
+Это позволяет обойти отдельный вопрос о хранении цвета в частично
+прозрачной текстуре. Для передачи готового слоя выбрана выборка
+`Nearest` в масштабе один к одному.
+
+## Арифметика точки
+
+Белым кольцом отмечен пиксель (420, 212) в кадре 840 × 432.
+Координаты отсчитываются от левого верхнего угла. В этой точке нет
+частичного покрытия краем контура. Пусть `a` — значение ползунка,
+`b = 1 − a`. Обозначим цвет солнца через `S`, дальнего паруса через
+`D`, ближнего через `N`. Все три цвета заданы в линейном RGB.
+
+| Что лежит в точке | Результат |
+| --- | --- |
+| Только дальний парус над солнцем | `a D + b S` |
+| Ближний поверх предыдущего результата | `a N + ab D + b² S` |
+| Оба паруса на готовой картинке поверх солнца | `a N + b S` |
+
+В последней строке от дальнего паруса ничего не зависит. Разность
+между второй и третьей равна `ab (D − S)`. На концах шкалы она
+исчезает, в середине достигает наибольшего значения. Поэтому
+на ползунке для начала выбрано ровно 50 %.
+
+Это арифметика [смешивания цветов](../../render/devices.md). Ткань,
+рассеяние света и экспозицию здесь никто не моделирует. Доли на полоске
+под рисунком — коэффициенты при трёх цветах, в сумме они дают единицу.
+
+## Четвёртое число
+
+В текстуре `RGBA32F` есть ещё одно число, которое в предыдущие три
+формулы не вошло. И именно с ним можно ошибиться, если сохранить
+картинку и потом показать её поверх другой.
+
+| Голубой впереди, 50 % | R | G | B | A |
+| --- | ---: | ---: | ---: | ---: |
+| Солнце без парусов | 1 | 0,875 | 0,5 | 1 |
+| По отдельности | 0,5078125 | 0,5 | 0,5078125 | **0,625** |
+| Готовый рисунок | 0,5078125 | 0,6875 | 0,625 | **0,75** |
+
+Казалось бы, исходный фон непрозрачен. Как он мог стать прозрачным?
+В этой реализации `Canvas2DRenderer` выбирает множители `SrcAlpha`
+и `OneMinusSrcAlpha`. [`RenderContext2::set_blend_func`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/render_context.cpp)
+назначает ту же пару и для альфа-канала. У исходного фрагмента
+альфа уже равна `a`. После умножения на первый коэффициент получается
+`a²`. Вся операция даёт `A′ = a² + b A`. При `a = 0,5` значение 1
+за один шаг становится 0,75, за два — 0,625.
+
+Поэтому брать четвёртую компоненту за меру покрытия в этом опыте
+нельзя. Если передать её в PNG, фон страницы проступит даже сквозь
+само солнце. Для показа здесь взяты три цветовых канала, переведены
+в [sRGB](../../diagnostics/pixels.md) и записаны с непрозрачной альфой.
+Все четыре исходных числа остались в [таблице измерений](getting-started/sails.csv).
+
+## Как получены кадры
+
+[Исходник](getting-started/sails.cpp) открывает изолированный
+`GraphicsHost`, подключает [установленные шейдеры](shaders-and-backends.md)
+и создаёт две текстуры. В [отдельном файле](getting-started/harbor.hpp)
+видно, из чего составлена бухта. Два контура находятся в функции
+`sails`, всё остальное, включая маленькие паруса у носа каждой яхты, —
+в `harbor`.
+
+Ниже приведена сборка на Linux с Vulkan из корня репозитория.
+В [проекте CMake](getting-started/CMakeLists.txt) используются только
+установленные пакеты. Подходят физическое устройство и программный
+драйвер Vulkan с поддержкой выбранного формата.
+
+```bash
+task build:graphics
+cmake -S docs/districts/graphics/getting-started -B build/sails \
+    -DCMAKE_PREFIX_PATH="$PWD/sdk-graphics"
+cmake --build build/sails
+(cd build/sails && ./sails ../../sdk-graphics/share/termin)
 ```
 
-Результат находится в `sdk-graphics/`. Запустите showcase через bundled
-Python, не добавляя checkout в `PYTHONPATH`:
+В `build/sails/` останутся `sails.csv` и четыре PNG по девять кадров.
+На каждом листе непрозрачность растёт от нуля до единицы слева направо,
+потом сверху вниз. В браузере смена положения ползунка показывает
+другой кадр с листа. Числа рядом рассчитаны по формулам выше.
 
-```console
-./sdk-graphics/bin/termin_python -I examples/graphics-showcase/main.py \
-  --headless \
-  --output /tmp/termin-graphics-showcase.png \
-  --report /tmp/termin-graphics-showcase.json
-```
-
-Поставка включает `termin-window` и SDL, но headless path остаётся обязательным
-baseline исполнения: он не создаёт окно, а кадр собирает
-`termin.gui_native.OffscreenGuiComposition`. Engine, Editor, `termin-display`
-и PySDL2 ему не нужны. Ошибка любого раздела логируется с его именем и
-завершает процесс ненулевым кодом.
-
-## Что находится на плёнке
-
-| Раздел | Что он доказывает |
-|---|---|
-| Native UI | Retained controls, text, models и layout |
-| Graphics lines | Caps, joins, widths и 3D polylines |
-| Plot gallery | Lines, scatter, markers, 3D surface и colormap |
-| Visual Scene | Иерархия, transforms, opacity, hit regions и 3D items |
-| Animated GLB | Mesh, skeleton и sampled animation pose |
-| Nodegraph composition | Graph model, projection и plot widgets внутри nodes |
-
-JSON report фиксирует exact imports, статус всех секций, framebuffer metrics и
-путь к артефакту. PNG рисуется самой композицией, а не достаётся заранее из
-кармана фокусника.
-
-## Открыть окно
-
-Оконный host входит в ту же графическую closure:
-
-```console
-task build:graphics -- --sdl
-./sdk-graphics/bin/termin_python -I \
-  examples/graphics-showcase/main.py
-```
-
-Оконный режим выбирается по умолчанию; `--windowed` остаётся доступен как
-явный флаг. `--frames N` и `--seconds N` ограничивают жизнь окна для
-автоматизированных проверок. `termin-window` обслуживает platform events и presentation;
-engine-owned `termin-display` в Graphics profile не входит.
-
-## Windows и D3D11
-
-Для внутренней D3D11-only headless диагностики можно отключить SDL, Vulkan и
-OpenGL. Это не контракт публичного Python product:
-
-```powershell
-task build:graphics -- --no-sdl --no-vulkan --no-opengl
-.\sdk-graphics\bin\termin_python.exe -I `
-  .\examples\graphics-showcase\main.py `
-  --headless `
-  --output "$env:TEMP\termin-graphics-showcase.png" `
-  --report "$env:TEMP\termin-graphics-showcase.json"
-```
-
-На Windows профиль автоматически выбирает C# composition `plot-d3d11`, если
-собираются C# bindings. Это не превращает весь Graphics в WPF: managed bridge
-остаётся отдельным consumer surface.
-
-## Проверить изменения
-
-Центральный test entry point остаётся общим:
-
-```console
-task test
-```
-
-Отдельной публичной команды `smoke:graphics` сейчас нет. Не закрепляйте в
-своей автоматизации paths из `scripts/`: корневой `Taskfile.yml` — единственная
-поддерживаемая command surface.
-
-!!! note "Границы профиля"
-
-    Standalone `graphics` profile — desktop host product. Android и Web
-    выбирают Graphics subsets через свои корневые platform builds; каталог
-    `graphics/` не собирает себя для этих targets независимо.
+Для сверки на Linux с программным Vulkan считаны 13 063 680 пикселей
+всех 36 кадров. Границы парусов определены по снимкам с непрозрачностью
+100 %, подложка взята при 0 %. Наибольшее расхождение в линейном
+RGB с расчётом меньше 0,00000005. Для A все значения совпали точно.
+Как та же установка справляется с текстом, графиками и трёхмерными
+моделями, видно в [галерее](../../embedding/gallery.md).

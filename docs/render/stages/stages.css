@@ -1,0 +1,70 @@
+.md-typeset #stage-directory {margin-top: 1.4rem}
+#stage-directory .stage-options {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .45rem;
+  font-size: .68rem;
+}
+#stage-directory .stage-options label {display: flex; align-items: center; flex-wrap: wrap; gap: .2rem; font-weight: normal}
+#stage-directory .stage-options input {
+  display: inline-block;
+  margin: 0 .1rem 0 0;
+  padding: 0;
+  width: .84rem;
+  min-height: .84rem;
+  accent-color: var(--md-accent-fg-color);
+}
+#stage-directory .stage-options button {
+  color: var(--md-typeset-a-color);
+  cursor: pointer;
+  font-weight: 600;
+  padding: .3rem .1rem;
+}
+#stage-directory .stage-program {
+  margin: .95rem 0;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+#stage-directory .stage-program + .stage-program {
+  border-top: 1px solid var(--md-default-fg-color--lightest);
+  padding-top: .95rem;
+}
+#stage-directory .stage-program h2 {
+  margin: 0;
+  padding: 0;
+  font: 600 .84rem/1.35 var(--md-code-font-family);
+  letter-spacing: -.025em;
+}
+#stage-directory .stage-program code {
+  font-size: .65rem;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+#stage-directory .stage-program p {font-size: .7rem; margin: .18rem 0}
+#stage-directory .stage-name,
+#stage-directory .stage-extra {color: var(--md-default-fg-color--light)}
+#stage-directory .stage-program a code {color: var(--md-typeset-a-color)}
+#stage-directory .stage-program :is(.stage-item, .stage-extra) a {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+#stage-directory .stage-program :is(.stage-item, .stage-extra) a code {
+  display: block;
+  line-height: 1.4;
+}
+#stage-directory .stage-item a {margin-left: .35rem}
+#stage-directory .stage-item {margin-top: .55rem}
+#stage-directory .stage-item span {font-weight: 550; margin-right: .18rem}
+#stage-directory .stage-path {
+  display: block;
+  padding: .35rem .5rem;
+  user-select: all;
+}
+#stage-directory .stage-program .stage-extra {margin-top: .55rem; line-height: 1.6}
+@media (max-width: 35rem) {
+  #stage-directory .stage-program .stage-item a {display: block; width: fit-content; margin: .15rem 0 0}
+}

@@ -1,130 +1,163 @@
-# Первый спуск
+# За какой огонь держится камера
 
-Никакого священного ритуала нет. Нужны Git, CMake, C/C++ toolchain, системный
-Python для запуска сборщика и [Task](https://taskfile.dev/). Целевой Python
-система не выбирает по погоде: SDK сам готовит закреплённый free-threaded
-CPython 3.14t.
+Буй, катер и маяк стоят в створе. Три огня видны один над другим.
+Ухватимся за средний и потянем на 60 пикселей вправо.
+Катер послушно останется под указателем. Буй убежит вперёд ещё
+на столько же. Маяк отстанет на полпути.
 
-## Собрать Core SDK
+<link rel="stylesheet" href="lights.css">
+<div id="termin-light-pan" class="tpan" hidden>
+<div class="tp-options" role="group" aria-label="Проекция">
+<button type="button" data-proj="p">Перспектива</button>
+<button type="button" data-proj="o">Ортография</button>
+</div>
+<canvas id="tp-sea" width="1600" height="800" role="img"></canvas>
+<div class="tp-toolbar"><label for="tp-move">Сдвиг указателя</label><b id="tp-delta"></b><button type="button" id="tp-zero">В створ</button></div>
+<input type="range" min="-80" max="80" step="1" value="60" id="tp-move">
+<div class="tp-table" role="group" aria-label="Огонь в плоскости захвата">
+<button type="button" data-depth="5"><span>Буй · 5 м</span><strong id="tp-buoy"></strong></button>
+<button type="button" data-depth="10"><span>Катер · 10 м</span><strong id="tp-boat"></strong></button>
+<button type="button" data-depth="20"><span>Маяк · 20 м</span><strong id="tp-beacon"></strong></button>
+</div>
+<div class="tp-footer" aria-live="polite"><span id="tp-shift"></span><button type="button" id="tp-reset">К примеру</button></div>
+</div>
+<script src="lights.js" defer></script>
 
-Команды выполняются из корня общего репозитория:
+Кнопка **В створ** возвращает три огня на среднюю линию.
+По горизонтали можно вести сам рисунок или ползунок. Три кнопки
+под ним выбирают, за какой огонь держаться. Числа показывают сдвиг
+каждого огня от средней линии в пикселях исходного кадра 800 × 400.
+При смене проекции или огня один и тот же жест повторяется с начала.
 
-```console
-git clone https://github.com/mirmik/termin.git
-cd termin
-task build:core
-```
+Здесь достаточно двух операций из Core. Одна по движению указателя
+находит новое положение камеры. Другая по положению камеры находит
+место каждой точки на экране. Геометрию можно проверить без окна,
+графического устройства и даже без самой [сцены](https://mirmik.github.io/termin/termin-scene/).
 
-На Windows команда та же: Task выберет PowerShell launcher. Результат не
-смешивается с полным editor SDK и появляется в `sdk-core/`:
+## Плоскость захвата
 
-```text
-sdk-core/
-├── bin/termin_python        # termin_python.exe на Windows
-├── include/                 # C, C++, Python и nanobind headers
-├── lib/                     # библиотеки, runtime и CMake packages
-├── wheels/                  # проверенный набор Python wheels
-└── sdk-product.json         # идентичность профиля core
-```
+У [`OrbitCamera`](https://github.com/mirmik/termin/blob/master/core/termin-base/include/termin/camera/orbit_camera.hpp)
+есть центр орбиты `target` и расстояние до него `distance`.
+Положение глаза `eye` вычисляется из них и двух углов. При нулевых
+`azimuth` и `elevation` камера смотрит по оси +Y. В нашей бухте глаз
+находится в точке `(0, 0, 4)`. Ось X идёт вправо, Z — вверх.
 
-Первый проход может занять время и потребовать сеть: точный Python toolchain и
-runtime inputs материализуются один раз, затем переиспользуются.
+Пусть `target` находится на катере, в точке `(0, 10, 4)`.
+В момент нажатия `begin_pan` проводит через центр орбиты плоскость,
+перпендикулярную взгляду. Здесь у неё уравнение `y = 10`.
+Экранная точка определяет луч, а его пересечение с этой плоскостью
+даёт **точку захвата** `grabbed_point`.
 
-## Открыть люк в Python
+Угол зрения по вертикали равен 90°. На глубине десяти метров
+вся высота кадра в 400 пикселей вмещает 20 м. Когда указатель
+прошёл вправо 60 пикселей, новый луч пересёк исходную плоскость
+на три метра правее первого. Чтобы вернуть под него прежний огонь,
+камера должна отъехать на три метра **влево**.
 
-Используйте Python из SDK. Это не декоративная рекомендация: native-модули
-собраны для конкретного free-threaded ABI.
+| | До жеста | После |
+| --- | --- | --- |
+| Глаз | `(0, 0, 4)` | `(−3, 0, 4)` |
+| Центр орбиты | `(0, 10, 4)` | `(−3, 10, 4)` |
+| Огонь катера | `(0, 10, 4)` | `(0, 10, 4)` |
 
-```console
-./sdk-core/bin/termin_python -I -c \
-  "import tcbase, termin.dispatch, termin.inspect, termin.mcp; print('Core жив')"
-```
+Огонь остался под указателем и перестал быть центром орбиты.
+Следующий поворот камеры обойдёт уже другую точку.
 
-На Windows:
+## Почему разошлись огни
 
-```powershell
-.\sdk-core\bin\termin_python.exe -I -c `
-  "import tcbase, termin.dispatch, termin.inspect, termin.mcp; print('Core жив')"
-```
+На глубине пяти метров те же 400 пикселей вмещают 10 м. Путь
+на три метра здесь занимает 120 пикселей. На глубине двадцати
+метров — всего 30. В общем случае, если на плоскости захвата
+глубины `D` указатель прошёл `u` пикселей по горизонтали, у точки
+на глубине `d` сдвиг составит `u × D / d`.
 
-Небольшой пример с dispatcher:
+Важно, что глубина здесь измеряется **вдоль взгляда**. От огня
+буя до глаза больше пяти метров, поскольку он ещё и на три метра ниже.
+В знаменателе всё равно будет пять.
+
+При выборе буя в примере центр орбиты переходит в `(0, 5, 4)`,
+а начальное расстояние сокращается до пяти метров. Глаз остаётся
+на месте. Захват теперь начинается ниже центра кадра, на высоте
+огня буя. В этом положении даже 60 пикселей хода достаточно,
+чтобы разглядеть, как мало сдвинется маяк.
+
+У ортографической камеры лучи параллельны. При `ortho_size = 10`
+высота видимой области равна 20 м на любой глубине. В этом режиме
+три огня можно таскать по кадру сколь угодно долго, из створа
+они не выйдут.
+
+## Один жест в Python
+
+[Программа](getting-started/lights.py) выполняется в
+[Core SDK](sdk.md) командой
+`sdk-core/bin/termin_python -I docs/districts/core/getting-started/lights.py`.
+Она берёт средний огонь и возвращает координаты трёх точек на экране.
+Вертикальная координата отсчитывается от верхнего края.
 
 ```python
-from termin.dispatch import Dispatcher
+from math import pi
+from termin.geombase import OrbitCamera, Rect2, Vec2, Vec3
 
-dispatcher = Dispatcher()
-dispatcher.defer(lambda: print("вызвано не сейчас, а когда мы решим"))
+view = Rect2(0, 0, 800, 400)
+camera = OrbitCamera()
+camera.azimuth = camera.elevation = 0
+camera.fov_y = pi / 2
+camera.target = Vec3(0, 10, 4)
+camera.distance = 10
 
-# Никакого скрытого потока: работу выполняет вызвавший run_pending().
-stats = dispatcher.run_pending()
-print(stats.executed)
+drag = camera.begin_pan(Vec2(400, 200), view)
+if drag is None or not camera.pan(drag, Vec2(460, 200)):
+    raise RuntimeError("Cannot pan")
+
+for light in (Vec3(0, 5, 1), Vec3(0, 10, 4), Vec3(0, 20, 12)):
+    p = camera.try_project_world_point(light, view)
+    if p is None:
+        raise RuntimeError("Cannot project light")
+    print(round(p.screen.x), round(p.screen.y))
 ```
 
-Запускайте файл через `sdk-core/bin/termin_python`. Системный Python может
-иметь другую версию, другой SOABI и совершенно иные планы на этот процесс.
+В результате получится `(520, 320)`, `(460, 200)`, `(430, 120)`.
+В Python `camera.eye` — свойство, в C++ — метод `camera.eye()`.
+Поле `screen` результата проекции даёт координаты, `view_point.y`
+даёт ту самую глубину вдоль взгляда. Значение `depth` относится
+к проекции и имеет другой масштаб.
 
-## Подключить C++
+Для непрерывного движения сохраняют один `OrbitCameraPan` на весь
+жест. В нём остаются начальные матрицы, прямоугольник, плоскость
+и точка захвата. При каждом `pan(drag, position)` новая позиция
+сопоставляется с начальной. Если вернуть указатель на место,
+промежуточные остановки на результате не скажутся.
 
-Core публикует обычные CMake config packages:
+[Реализация](https://github.com/mirmik/termin/blob/master/core/termin-base/src/orbit_camera.cpp) сначала вычитает
+точки друг из друга и лишь потом прибавляет разность к исходному
+`target`. Важность скобок хорошо видна у больших координат.
+В [тестах](https://github.com/mirmik/termin/blob/master/core/termin-base/tests/test_orbit_camera.cpp) есть
+камеры с координатами порядка 10¹². При сложении двух таких точек
+малую поправку легко потерять при округлении.
 
-```cmake
-cmake_minimum_required(VERSION 3.20)
-project(core_trip LANGUAGES CXX)
+Если ширина окна нулевая, `begin_pan` вернёт `None`. Если при
+следующем движении не удалось пересечь плоскость, `pan` вернёт
+`False` и сохранит прежний центр. У C++ дополнительно доступны
+`OrbitCameraPan::begin` с явными матрицами и `target_at` для
+расчёта центра без изменения камеры.
 
-set(CMAKE_CXX_STANDARD 20)
+## Как проверен рисунок
 
-find_package(termin_base CONFIG REQUIRED)
-find_package(termin_dispatch CONFIG REQUIRED)
+Огни, силуэты и берег на странице нарисованы в браузере.
+Координаты огней вычисляются по формулам для этого ракурса.
+Для независимой сверки есть [программа на C++](getting-started/lights.cpp)
+и её [описание CMake](getting-started/CMakeLists.txt).
+Она запрашивает у `termin_base` все 966 сочетаний проекции,
+глубины захвата и сдвига от −80 до +80 пикселей. Результат — CSV
+с положением глаза и тремя парами экранных координат.
 
-add_executable(core_trip main.cpp)
-target_link_libraries(core_trip PRIVATE
-    tcbase::termin_base
-    termin_dispatch::termin_dispatch
-)
+```bash
+cmake -S docs/districts/core/getting-started -B build/three-lights \
+    -DCMAKE_PREFIX_PATH="$PWD/sdk-core"
+cmake --build build/three-lights
+build/three-lights/lights > build/three-lights/positions.csv
 ```
 
-```cpp
-#include <tcbase/tc_version.h>
-#include <termin/dispatch/dispatcher.hpp>
-
-#include <iostream>
-
-int main() {
-    termin::Dispatcher dispatcher;
-    dispatcher.defer([] { std::cout << "работа выполнена\n"; });
-    dispatcher.drain();
-    std::cout << "Core " << tc_version() << '\n';
-}
-```
-
-Сборка consumer-а:
-
-```console
-cmake -S . -B build \
-  -DCMAKE_PREFIX_PATH=/absolute/path/to/termin/sdk-core
-cmake --build build
-```
-
-Не добавляйте соседний checkout через `add_subdirectory()` и не ищите headers
-в исходниках. Если установленный package не найден, это ошибка поставки SDK,
-а не приглашение открыть потайную дверь.
-
-## Проверить контракт
-
-`task build:core` завершает профильную сборку проверкой SDK manifests и import
-boundary. Полный репозиторный прогон запускается общей командой:
-
-```console
-task test
-```
-
-CI дополнительно копирует Core SDK во временный каталог, отравляет ambient
-Python paths, собирает внешние C/C++ consumers и проверяет отрицательный
-сценарий с намеренно спрятанным CMake package. Подробности этого допроса — в
-[контракте SDK](sdk.md).
-
-!!! warning "Не перепутайте профили"
-
-    `task smoke` относится к полному `sdk/`, а не к `sdk-core/`. Отдельной
-    публичной команды `smoke:core` сейчас нет; не подменяйте её вызовом
-    внутренних scripts.
+У [рабочей камеры редактора](https://mirmik.github.io/termin/termin-app/editor-camera/) тот же
+принцип захвата. Как он связан с явно заданными `eye` и `target`
+при съёмке сцены, можно увидеть в [другой бухте](../../first-camera/index.md).

@@ -58,6 +58,10 @@
 Если старая версия уже записала `"type": "UnknownComponent"` вместо
 имени класса, из такой записи исходное имя автоматически не восстановить.
 
+[Пример с воротами](https://mirmik.github.io/termin/districts/engine/registry/)
+показывает одну и ту же запись при сохранении в C++ без класса
+и при загрузке в Python с зарегистрированной фабрикой.
+
 [Неизвестный тип](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/entity/unknown_component.cpp) ·
 [Подготовка и восстановление](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/entity/unknown_component_ops.cpp) ·
 [Запись компонентов](https://github.com/mirmik/termin/blob/master/engine/termin-scene/cpp/entity/component_serialization.hpp) ·

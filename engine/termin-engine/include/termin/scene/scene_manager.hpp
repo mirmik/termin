@@ -75,12 +75,14 @@ namespace termin {
         struct SceneRecord {
             tc_scene_handle handle = TC_SCENE_HANDLE_INVALID;
             std::string path;
+            bool closing = false;
         };
 
         std::unordered_map<SceneKey, SceneRecord, SceneKeyHash> _scenes;
         bool _render_requested = false;
         bool _frame_requested = false;
         bool _render_all_this_tick = false;
+        bool _shutting_down = false;
         AfterRenderCallback _on_after_render;
         BeforeSceneCloseCallback _on_before_scene_close;
         BeforeSceneDestroyGuard _before_scene_destroy_guard;
@@ -88,6 +90,10 @@ namespace termin {
         std::unordered_set<SceneKey, SceneKeyHash> _elevating_scenes;
         EntityClassificationRegistry _entity_classification;
         std::function<void()> _work_changed;
+
+    private:
+        friend class EngineCore;
+        void shutdown();
 
     public:
         SceneManager();

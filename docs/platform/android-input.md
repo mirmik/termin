@@ -102,4 +102,5 @@
 [Очередь и метрики](https://github.com/mirmik/termin/blob/master/platform/termin-android/src/bootstrap.cpp) ·
 [UIComponent](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-ui/src/ui_component.cpp) ·
 [Орбитальная камера](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/orbit_camera_controller.cpp) ·
-[Два экрана одного размера](../interface/density.md)
+[Два экрана одного размера](../interface/density.md) ·
+[Поворот телефона](../adaptive-ui-regression-matrix.md#android-device-gate)

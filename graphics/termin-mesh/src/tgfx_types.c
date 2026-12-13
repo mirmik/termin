@@ -117,9 +117,8 @@ tgfx_vertex_layout tgfx_vertex_layout_skinned(void) {
     tgfx_vertex_layout_add(&layout, "uv", 2, TGFX_ATTRIB_FLOAT32, 2);
     // Always reserve slot 3 for `tangent` so PBR shaders (which declare
     // `in vec4 a_tangent (loc=3)`) can be paired with skinned meshes
-    // without vertex-input mismatch on Vulkan. GLB loader fills zeros when
-    // the source model has no tangent data — the shader's Gram-Schmidt
-    // branch already handles vec3(0) via the `length > 0.001` test.
+    // without vertex-input mismatch on Vulkan. The GLB adapter can derive
+    // missing tangents from UVs and leaves the field zeroed when both are absent.
     tgfx_vertex_layout_add(&layout, "tangent", 4, TGFX_ATTRIB_FLOAT32, 3);
     // Slang assigns struct inputs sequentially for the standard skinned
     // contract: position, normal, uv, tangent, joints, weights.

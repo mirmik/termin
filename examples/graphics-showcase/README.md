@@ -28,6 +28,11 @@ task test:python:setup -- --profile=graphics
 task test:python -- --profile=graphics examples/graphics-showcase/tests
 ```
 
+The example's `pyproject.toml` lists individual SDK distributions. In that
+environment `termin.graphics` comes from `termin-graphics-core`. The public
+`termin-graphics` wheel below supplies the whole profile in one file.
+Install it in its own environment to avoid overwriting the same modules.
+
 An initial pip-installable Linux product can be built independently of the SDK:
 
 ```bash

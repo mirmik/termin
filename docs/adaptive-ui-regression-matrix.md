@@ -1,68 +1,143 @@
-# Adaptive Native UI Regression Matrix
+# Проверка адаптивной раскладки {#adaptive-native-ui-regression-matrix}
 
-The adaptive native UI contract is guarded by the central test runner and by
-named platform scenarios. The automated reference is the real
-`android-render-showcase` HUD, not a separately maintained copy.
+В Android Render Showcase кнопка `UI` остаётся высотой 48 единиц,
+даже когда пользователь увеличивает шрифт в полтора раза. Найти
+её по прежним координатам при этом удаётся не всегда. Над кнопкой
+есть подсказка. Как только последнее слово перестаёт помещаться
+в строке, весь ряд под ней сдвигается вниз.
 
-## Automated Linux and Windows coverage
+## Одно касание при трёх размерах шрифта
 
-Run the matrix through the repository entry point:
+У экрана 720 × 1280 пикселей и [плотность](interface/density.md) 2.
+По краям зарезервировано 8, 24, 12 и 40 пикселей слева, сверху,
+справа и снизу. Для [документа](interface/document.md) это область
+350 × 608 с началом в (4, 12). Панель `hud` отступает от её
+верхнего левого угла ещё на (12, 12).
 
-```bash
-task test --
-```
+Во всех трёх случаях контакт начинается в пикселе (200, 200).
+Для документа это точка (100, 100). Прямоугольник кнопки по
+горизонтали тянется от 28 до 304. По вертикали он следует за подсказкой.
 
-The relevant CTest registrations are:
+| `font_scale` | Строк в подсказке | Панель по высоте | Верх и низ кнопки | Под пальцем | Событие `Down` |
+| ---: | ---: | ---: | ---: | --- | --- |
+| 1 | 1 | 120 | 86…134 | Кнопка `action` | `Handled` |
+| 1,3 | 2 | 149 | 115…163 | Подсказка `hint` | `Ignored` |
+| 1,5 | 2 | 159 | 125…173 | Подсказка `hint` | `Ignored` |
 
-- `termin_gui_native_adaptive_layout_matrix_test` loads
-  `UI/native_runtime_hud.uiscript` and checks density `1.0`, `1.5`, `2.0`, and
-  `3.0`; font scale `1.0`, `1.3`, and `1.5`; compact, medium, expanded,
-  portrait, and landscape logical viewports; physical safe insets; minimum
-  touch targets; retained button state; and physical-to-logical hit testing.
-  Failures include the case name, density, font scale, viewport, and failed
-  widget contract.
-- `termin_gui_native_renderer_pixel_smoke` checks pixel rounding, clips, text,
-  and logical geometry at the same density scale set.
-- `termin_gui_native_widgets_test` covers Box/Grid/Scroll/Wrap constrained
-  reflow, wrapped text, font-driven remeasure, and scroll content extent.
-- `termin_gui_native_uiscript_test` covers responsive boundary selection,
-  tree/state preservation, grid overrides, and malformed declarations.
-- `termin_gui_native_window_adapter_test` is the backend-neutral desktop
-  `2.0 -> 1.5 -> 1.0` runtime display-scale test. It must run on Windows as
-  part of the central suite; a live Windows pass additionally moves the same
-  window between monitors with different DPI and confirms stable logical
-  geometry and pointer targeting.
+Увеличение с 1 до 1,3 прибавило 29 единиц. Из них 6,6 пришлись
+на заголовок и 22,4 на подсказку. В её второй строке оказались
+слова «outside orbits». Сама подсказка на касания не реагирует.
+В игре такое начало жеста [может получить камера](platform/touch.md).
 
-## Android device gate
-
-Use the scenarios under “Native UI emulator/device gates” in
-`test-projects/android-render-showcase/README.md`.
-Record the device model, physical extent, density, font scale, safe-inset mode,
-portrait and landscape captures, frame count, and filtered logcat.
-
-Reference device evidence:
-
-- Samsung SM-A546E: 1080 by 2340, density 2.812, font scale 1.1; portrait,
-  landscape, safe insets, button/camera input separation, and runtime package
-  closure passed. Reference captures live beside the showcase README.
-- OnePlus 5 / Android 10: 1080 by 1920, 420 dpi, font scale 1.0; forced
-  portrait -> landscape -> portrait reflow, state restoration, scene/HUD
-  composition, and sustained runtime passed without native UI, shader,
-  Vulkan, stale-resource, or Android runtime errors.
-
-For devices that ignore the raw `user_rotation` setting, use WindowManager's
-explicit override and always restore the original automatic mode:
+[Измерение](interface/hud.py) использует `DroidSans.ttf` из SDK
+и один экземпляр [панели проекта](https://github.com/mirmik/termin/blob/master/test-projects/android-render-showcase/UI/native_runtime_hud.uiscript).
+После последнего замера оно возвращает исходный масштаб.
+В прежнюю точку возвращается та же кнопка с тем же дескриптором
+и установленным признаком `active`.
 
 ```bash
-adb shell wm set-fix-to-user-rotation enabled
-adb shell wm set-user-rotation lock 1
-# capture the settled landscape frame
-adb shell wm set-user-rotation lock 0
-adb shell wm set-fix-to-user-rotation disabled
-adb shell wm set-user-rotation free
+sdk-graphics/bin/termin_python -I docs/interface/hud.py \
+  test-projects/android-render-showcase/UI/native_runtime_hud.uiscript
 ```
 
-The task is not a complete cross-platform gate until both the Android run and
-the named Windows central/live-DPI scenario have been recorded on their target
-platforms. A skipped platform must remain visible rather than being treated as
-a pass.
+## Матрица проверок {#automated-linux-and-windows-coverage}
+
+[Проверка C++](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/tests/test_adaptive_layout_matrix.cpp#L170)
+открывает [тот же файл](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/CMakeLists.txt#L379).
+У всех размеров и отступов в таблице логические единицы. Перед передачей
+в документ проверка умножает и размеры, и отступы на плотность.
+
+| Случай | Размер | Плотность | Отступы Л, В, П, Н | Ширина панели | Направление |
+| --- | --- | --- | --- | ---: | --- |
+| `compact` | 360 × 640 | 1 · 1,5 · 2 · 3 | 4, 12, 6, 20 | 300 | Столбец |
+| `medium-portrait` | 700 × 1000 | 2 | 0, 24, 0, 24 | 420 | Столбец |
+| `expanded-tablet` | 900 × 1200 | 2 | 0, 24, 0, 24 | 520 | Столбец |
+| `phone-landscape` | 800 × 360 | 3 | 20, 0, 24, 10 | 560 | Строка |
+| `desktop-identity` | 1024 × 768 | 1 | 0, 0, 0, 0 | 560 | Строка |
+
+Последние две панели равны по ширине, хотя одна относится к классу
+`medium`, другая к `expanded`. Горизонтальный вариант с приоритетом
+10 в обоих случаях задаёт ширину 560 и промежуток 12. При этом
+он оставляет в силе разные внутренние отступы. У телефона сверху
+и снизу по 12 единиц, у настольного окна по 14.
+
+После каждой раскладки проверяются границы корня, панели и подсказки,
+состояние кнопки и её размер не меньше 48 по обеим осям. Центр кнопки
+переводится в физические координаты и обратно. Нажатие и отпускание
+там должны пройти через кнопку. Нажатие в двух единицах от правого
+нижнего угла безопасной области должно остаться свободным.
+
+В конце малый экран при плотности 2 получает три масштаба шрифта
+из первого примера. Тест следит за тем, чтобы высота панели
+не уменьшалась. Здесь у текста [заранее заданные метрики](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/tests/widgets_test_support.hpp#L68).
+Точное место переноса строки зависит от шрифта и в это условие не входит.
+
+### Как найти проверку
+
+Все пять программ входят в [центральный прогон](building/tests.md)
+`task test`. В отчёте CTest к именам в таблице добавлен общий префикс
+`termin_gui_native_`.
+
+| Программа | Что показывает сбой |
+| --- | --- |
+| [`adaptive_layout_matrix_test`](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/tests/test_adaptive_layout_matrix.cpp) | В сообщении есть имя случая, плотность, масштаб шрифта, размер и нарушенное условие |
+| [`renderer_pixel_smoke`](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/tests/test_draw_list_renderer_pixel_smoke.cpp) | Округление границ, отсечение и текст при выводе в пиксели |
+| [`widgets_test`](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/tests/test_widgets.cpp) | Измерение строк, сеток, переносов и прокручиваемого содержимого |
+| [`uiscript_test`](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/tests/test_uiscript.cpp) | Границы вариантов, сохранность дерева и диагностика конфликтующих правил |
+| [`window_adapter_test`](https://github.com/mirmik/termin/blob/master/graphics/termin-gui-native/tests/test_window_adapter.cpp#L339) | События изменения масштаба и размера у окна с заданными параметрами |
+
+У [оконного адаптера](interface/host.md) тестовое окно начинается
+с буфера 640 × 400 при плотности 2. Затем оно сообщает 480 × 300
+при 1,5 и 320 × 200 при 1. В документе всё это время остаётся
+320 × 200. На Windows к этому прогону добавляется перенос одного
+настоящего окна между мониторами с разным DPI. В обоих положениях
+проверяются логические размеры и попадание в виджеты у краёв окна.
+
+## Проверка на Android {#android-device-gate}
+
+На устройстве важен весь путь от [касания в Activity](platform/android-input.md)
+до видимого кадра. Для [пяти сценариев проекта](https://github.com/mirmik/termin/blob/master/test-projects/android-render-showcase/README.md#native-ui-emulatordevice-gates)
+записывают устройство, серийный номер, физический и логический размеры,
+плотность, масштаб шрифта, режим системной навигации и отступы.
+К результату прикладывают оба снимка, счётчик кадров и журнал запуска.
+
+| Сценарий | Что должно сохраниться |
+| --- | --- |
+| `android-native-ui-portrait` | Отступ 12 от начала безопасной области. Подсказка целиком видна, кнопка не меньше 48 × 48 |
+| `android-native-ui-landscape` | После поворота те же три виджета образуют строку, обходят вырез и системные полосы, оставляют открытым центр сцены |
+| `android-native-ui-input` | Жест с кнопки удерживает интерфейс. Жест со свободного участка вращает камеру |
+| `android-native-ui-resize` | После обратного поворота восстановились геометрия, область нажатия и состояние кнопки |
+| `android-native-ui-runtime-closure` | Спустя [120 кадров](android-emulator-vulkan.md) видны сцена и панель. В журнале нет ошибок загрузки компонентов, проходов, виджетов, ресурсов и шейдеров или ошибок Vulkan |
+
+В репозитории есть снимки Samsung SM-A546E при 1080 × 2340,
+плотности 2,812 и масштабе шрифта 1,1. На [первом](https://github.com/mirmik/termin/blob/master/test-projects/android-render-showcase/docs/android-native-ui-portrait.png)
+виден столбец, на [втором](https://github.com/mirmik/termin/blob/master/test-projects/android-render-showcase/docs/android-native-ui-landscape.png)
+строка. Это материалы прежнего прогона. Для вывода о конкретной
+сборке нужны её собственные кадры на Android и результат проверки
+на Windows.
+
+### Когда приложение удерживает ориентацию
+
+На OnePlus 5 с Android 10 при 1080 × 1920, 420 dpi и масштабе
+шрифта 1 сработал поворот через WindowManager. Изменения одного
+`user_rotation` оказалось недостаточно. Обычно достаточно повернуть
+устройство или воспользоваться управлением [эмулятора](android-emulator-vulkan.md).
+
+Пример ниже относится к телефону с обычной вертикальной ориентацией,
+исходным режимом `disabled` для `fix-to-user-rotation` и свободным
+поворотом. Перед изменением нужно записать текущие значения и проверить
+по `adb -s "$serial" shell wm help` команды именно этой версии Android.
+В `serial` находится выбранный номер из `adb devices -l`.
+
+```bash
+adb -s "$serial" shell wm set-fix-to-user-rotation enabled
+adb -s "$serial" shell wm set-user-rotation lock 1
+# После перестроения снять горизонтальный кадр.
+adb -s "$serial" shell wm set-user-rotation lock 0
+# Проверить возврат панели и восстановить исходные настройки.
+adb -s "$serial" shell wm set-fix-to-user-rotation disabled
+adb -s "$serial" shell wm set-user-rotation free
+```
+
+При другом исходном режиме две последние команды надо заменить
+соответствующими ему. Вернуть настройки нужно и при прерванной проверке.

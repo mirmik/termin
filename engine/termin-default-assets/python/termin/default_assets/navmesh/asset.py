@@ -92,22 +92,36 @@ class NavMeshAsset(DataAsset["NavMesh"]):
         if not navmesh.is_valid:
             return
 
-    def _sync_detour_runtime_resource(self, data: DetourNavMeshData) -> None:
+    def _sync_detour_runtime_resource(self, data: DetourNavMeshData, graph: bytes | None) -> None:
         from termin.navmesh._navmesh_native import set_detour_navmesh_asset_data
 
-        set_detour_navmesh_asset_data(
+        if not set_detour_navmesh_asset_data(
             self.uuid,
             data.name or self.name,
             data.agent_type,
             data.coordinate_system,
             data.tiles,
-        )
+            graph,
+        ):
+            raise RuntimeError(f"Cannot register Detour navmesh {self.uuid}")
 
     def _parse_content(self, content: str) -> "NavMesh | None":
         """Parse JSON content into NavMesh."""
         data = json.loads(content)
         if data.get("format") == "termin.detour_navmesh":
             import base64
+
+            version = data.get("version", 2)
+            if version not in (2, 3):
+                raise ValueError(f"Unsupported Detour navmesh version: {version}")
+            graph = None
+            if version == 3:
+                record = data.get("surface_graph")
+                if not isinstance(record, dict) or record.get("data_encoding") != "base64":
+                    raise ValueError("Detour navmesh v3 requires a base64 surface_graph")
+                graph = base64.b64decode(record["data"], validate=True)
+                if not graph or len(graph) != record["data_size"]:
+                    raise ValueError("Invalid baked surface graph size")
 
             tiles: list[DetourNavMeshTileData] = []
             for tile in data.get("tiles", []):
@@ -137,7 +151,7 @@ class NavMeshAsset(DataAsset["NavMesh"]):
                 build=data.get("build", {}),
                 tiles=tiles,
             )
-            self._sync_detour_runtime_resource(detour_data)
+            self._sync_detour_runtime_resource(detour_data, graph)
             return detour_data
 
         from termin.navmesh.persistence import NavMeshPersistence

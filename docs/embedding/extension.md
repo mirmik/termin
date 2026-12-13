@@ -90,10 +90,10 @@ target_link_libraries(harbor PRIVATE reflection)
 доступа к каждой сущности, графическому устройству или очереди
 с другого потока задаёт соответствующая подсистема.
 
-## После импорта
+## Что происходит до импорта {#после-импорта}
 
 Пакет [termin_nanobind](https://github.com/mirmik/termin/blob/master/core/termin-nanobind-sdk/python/termin_nanobind/runtime.py)
-помогает Python-модулям находить общие библиотеки.
+помогает Python-модулям находить [общие библиотеки](loading.md).
 `preload_sdk_libs` учитывает библиотеку nanobind нужного ABI вместе
 с запрошенными библиотеками. В Linux он может загрузить их заранее
 через `ctypes.CDLL` с `RTLD_GLOBAL`. В Windows регистрируются каталоги

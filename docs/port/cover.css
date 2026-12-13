@@ -1,0 +1,119 @@
+.md-typeset .port-pair {
+  display: block;
+  width: 100%;
+  margin: 1.15rem 0;
+  text-align: left;
+}
+.port-panels {
+  display: grid;
+  grid-template-columns: 25fr 12fr;
+  align-items: center;
+  background: #4c87bb;
+  border-radius: .32rem;
+  overflow: hidden;
+}
+.port-panels > div {
+  position: relative;
+  cursor: crosshair;
+}
+.md-typeset .port-panels img {
+  display: block;
+  height: auto;
+  width: 100%;
+}
+.port-panels svg {
+  inset: 0;
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  fill: none;
+  stroke-linejoin: round;
+}
+.port-panels polygon {
+  vector-effect: non-scaling-stroke;
+  stroke: #162e4b;
+  stroke-width: 3.2px;
+}
+.port-panels polygon + polygon {
+  stroke: #fffdf6;
+  stroke-width: 1.6px;
+}
+.port-pair [hidden] { display: none; }
+.port-choice > div {
+  display: flex;
+  align-items: stretch;
+  justify-content: center;
+  margin: .52rem 0 0;
+  gap: .28rem;
+}
+.port-pair output:not(:empty) {
+  display: block;
+  margin: .4rem auto 0;
+  text-align: center;
+  font-size: .73rem;
+}
+.port-status {
+  position: absolute;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  width: 1px;
+  height: 1px;
+}
+.port-pair button, .port-pair select {
+  background: var(--md-default-bg-color);
+  color: var(--md-default-fg-color);
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .26rem;
+  font: inherit;
+  font-size: .73rem;
+  cursor: pointer;
+  min-height: 2rem;
+  padding: .18rem .6rem;
+}
+.port-pair select {
+  min-width: 0;
+  text-align: center;
+}
+.port-choice button {
+  min-width: 2rem;
+  padding: .12rem;
+  font-size: 1rem;
+  line-height: 1;
+}
+.port-pair :is(select,button):focus-visible, .port-pair button:hover {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 1px;
+}
+.port-measure {
+  margin: .5rem 0;
+  font-size: .71rem;
+  font-variant-numeric: tabular-nums;
+}
+.port-measure [data-uuid] { overflow-wrap: anywhere; }
+.port-measure .port-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: .5rem;
+  border-block: 1px solid var(--md-default-fg-color--lightest);
+  margin: .5rem 0;
+  padding: .5rem 0;
+}
+.port-measure .port-columns span { display: block; }
+.port-measure button { margin: .3rem .1rem 0 0; }
+@media screen and (max-width: 36em) {
+  .port-panels { grid-template-columns: 1fr; }
+  .port-panels [data-view=port] { width: 64%; justify-self: center; }
+  .port-choice > div { gap: .18rem; }
+  .port-choice select { font-size: .67rem; padding-inline: .12rem; }
+  .port-measure .port-columns { grid-template-columns: 1fr; }
+}
+@media screen and (max-width: 24em) {
+  .port-choice > div { display: grid; grid-template-columns: 1fr 1fr; gap: .32rem; }
+  .port-choice select { grid-column: 1 / -1; grid-row: 1; width: 100%; }
+}
+@media print {
+  .port-choice, .port-measure, .port-panels svg, .port-pair output { display: none; }
+  .port-pair { break-inside: avoid; }
+}

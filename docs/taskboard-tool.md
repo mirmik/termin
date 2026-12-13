@@ -1,48 +1,105 @@
-# Taskboard CLI
+---
+search:
+  boost: 0.6
+---
 
-Глобальный скилл `kanboard-taskboard` содержит удобный CLI поверх Kanboard API.
-Он умеет выбирать проект по имени или ID и не требует писать JSON-RPC руками
-для обычных операций. Если имя текущего репозитория однозначно совпадает с
-проектом Kanboard, `--project` можно не указывать. Ниже `taskboard` означает
-`~/.codex/skills/kanboard-taskboard/scripts/taskboard`.
+# Доска задач Termin {#taskboard-cli}
 
-Bundled `scripts/kanboard-api` остаётся escape hatch для редких Kanboard methods.
+Для поиска по доске нужно знать имя проекта. Для чтения карточки
+достаточно её номера. Номер уникален в пределах одного сервера
+Kanboard. Если задачу удалось открыть по номеру, это ещё не
+означает, что она относится к Termin. Перед изменением полезно
+сверить проект и [условия завершения](taskboard-guidelines.md).
 
 ## Частые команды
 
-```bash
-taskboard list
-taskboard list --tags
-taskboard list --column "Ready" --tags
-taskboard list --column "On Test" --tags
-taskboard show 119
-taskboard export --comments --tags --output /tmp/termin-board.json
+Агенту с подключённым сервером MCP `kanboard` доступны операции
+из таблицы. Их предоставляет отдельный инструмент `kanboard-taskboard`.
+В установку [SDK](building/installation.md) он не входит.
+
+| Вопрос | Инструмент MCP |
+| --- | --- |
+| Какие проекты доступны | `projects` |
+| Как называются колонки и дорожки | `board_metadata` с `project` |
+| Какие карточки лежат в колонке | `list_tasks` с `project`, `column` и при необходимости `swimlane` |
+| Не описана ли уже такая ошибка | `search_tasks` с `project` и `query` |
+| Каково текущее описание и что ответили в комментариях | `get_tasks` со списком `task_ids` |
+| Чего ждёт задача и кто ждёт её | `get_dependencies` с `task_id` или `get_dependencies_batch` со списком `task_ids` |
+| Сколько задач в выбранной части доски | `statistics` |
+| Как получить снимок карточек и параметров доски | `export_board`. Комментарии и теги включаются отдельно через `include_comments` и `include_tags` |
+
+У `list_tasks` по умолчанию видны открытые карточки, у `search_tasks`
+также и закрытые. Если ошибка уже встречалась, часто полезнее всего
+последний комментарий к закрытой задаче. Например, для поиска
+[оборванного модуля SPIR-V](android-emulator-vulkan.md#shader-artifact-compatibility)
+подходит такой набор аргументов `search_tasks`.
+
+```json
+{
+  "project": "Termin",
+  "query": "SPIR-V",
+  "scope": "title",
+  "status": "closed",
+  "include_tags": false
+}
 ```
 
-Write-операции имеют dry-run там, где это важно:
+В результатах есть карточка #4224. Для `get_tasks` можно передать
+`{"task_ids": [4224], "comments": 1}`. В ответе `tasks` у каждой
+записи отдельно лежат сама карточка `task`, комментарии `comments`
+и, если их запросили, теги `tags`. Порядок соответствует входным
+номерам. Для чтения всей переписки есть `all_comments`.
 
-```bash
-taskboard close 28 29 41 --dry-run
-taskboard close 28 29 41 --comment "Implemented and verified."
-taskboard comment 119 "Still reproducible after player shutdown fixes."
-taskboard move 13 "Ready" --dry-run
-taskboard move 13 "On Test" --dry-run
-taskboard create "[bug] Short title" --description "Context..."
-taskboard create "[bug] Short title" --description "Context..." --tags bug size:S
-```
-
-Справочники:
-
-```bash
-taskboard columns
-taskboard swimlanes
-```
+Без ограничения `scope` поиск по обычной фразе охватывает заголовки,
+описания и комментарии. Поле `matched_in` подсказывает, где нашлось
+совпадение. Для выражений на языке запросов Kanboard служит
+`raw_query`. Если известен только симптом, начать стоит с обычной фразы.
 
 ## Правила использования
 
-- Для чтения доски и обычных изменений предпочитай CLI из глобального скилла `kanboard-taskboard`.
-- Для массовых закрытий сначала используй `--dry-run`.
-- После write-команды `taskboard` перечитывает карточку там, где это важно
-  (`close`, `move`, `create --tags`) и падает, если Kanboard не принял
-  ожидаемое состояние.
-- Для нестандартных JSON-RPC methods используй bundled `scripts/kanboard-api` из того же скилла.
+Сначала определяют проект и проверяют близкие карточки. В репозитории
+[`AGENTS.md`](https://github.com/mirmik/termin/blob/master/AGENTS.md) ссылается на [памятку проекта](taskboard-guidelines.md).
+У неё есть практическое следствие. Например, если реализация уже
+готова и нужен только пробный запуск на шлеме, в описании остаётся
+точный сценарий, а карточка переходит в `On Test`.
+
+* `create_task` создаёт карточку. В `update_task` передаются только
+  изменяемые поля. Если передать `tags`, список тегов заменится целиком.
+  Сведения об одном событии можно добавить через `add_comment`.
+* В `add_blocker` первым идёт `task_id` ожидающей карточки, вторым
+  `blocker_task_id` нужной ей работы. В результате у первой появляется
+  запись в `blocked_by`, у второй в `blocks`. У `remove_blocker` порядок
+  аргументов тот же. После изменения важны состояние связи и готовность
+  затронутых карточек.
+* `move_task` меняет колонку, дорожку или позицию. `close_tasks`
+  закрывает карточки по списку номеров. Попадание в колонку `Done`
+  и признак `task.is_active` отвечают на разные вопросы. Подтверждение
+  закрытия — `is_active` со значением 0.
+* Изменения можно предварительно посмотреть с `dry_run: true`.
+  Перед массовым закрытием такую сверку делают обязательно. Закрытия
+  идут последовательно. При ошибке посередине сначала перечитывают
+  карточки, поскольку часть изменений уже могла состояться. Переданный
+  комментарий будет одинаковым у всех номеров в списке.
+
+## Если сервер MCP недоступен
+
+В Linux у установленного `kanboard-taskboard` есть команда
+`~/.local/bin/kanboard-taskboard`. На Windows точка входа расположена
+в `~/.agents/skills/kanboard-taskboard/scripts/taskboard.ps1`.
+Следующие примеры читают состояние. Последний показывает только
+состав операции закрытия.
+
+```bash
+~/.local/bin/kanboard-taskboard --project Termin columns
+~/.local/bin/kanboard-taskboard --project Termin list --column "Ready" --tags
+~/.local/bin/kanboard-taskboard --project Termin search "SPIR-V" --scope title --status closed
+~/.local/bin/kanboard-taskboard show 4224 --comments 1
+~/.local/bin/kanboard-taskboard dependencies 4224
+~/.local/bin/kanboard-taskboard close 4224 --dry-run
+```
+
+Если имя проекта не указано, инструмент может выбрать единственный
+доступный проект или определить его по текущему каталогу и родителям.
+При нескольких совпадениях имя задают явно. Файл доступа выбирается
+на стороне установленного инструмента. Его содержимое не требуется
+ни в описании ошибки, ни в журнале проверки.

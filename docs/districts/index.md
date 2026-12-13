@@ -1,150 +1,137 @@
 # Карта районов
 
-<div class="termin-kicker">Termin / устройство города</div>
+Положение камеры в Termin можно вычислить, даже если на машине
+нет видеокарты. Правило поворота вокруг мачты принадлежит **Core**.
+Связь камеры с мачтой как с родительской сущностью появляется
+в **Engine**. Вид из рубки можно сохранить, вообще не открывая окна.
+Записью команд для графического устройства займётся **Graphics**.
 
-<div class="termin-lead" markdown>
-Termin — не куча библиотек, сваленная под одной крышей в надежде, что CMake
-к утру разберётся. Это город из шести районов. У каждого есть земля, работа и
-граница, после которой удобный include превращается в архитектурное
-правонарушение.
+Район отвечает за часть работы, которую можно назвать и проверить
+отдельно. В репозитории у каждого из шести районов свой каталог.
+В работающей программе их границы приходится искать уже между
+вызовами. Даже у одного щелчка по [окну маяка](https://mirmik.github.io/termin/termin-app/lamp/)
+история длиннее одной библиотеки.
+
+**[Пакеты по назначению](../modules.md)** ·
+[Карта зависимостей](../library-dependencies.md) ·
+[Что установлено в SDK](../embedding/profiles.md)
+
+## Шесть вопросов в одной гавани
+
+| Район | За что отвечает | Наблюдение |
+| --- | --- | --- |
+| <span id="core-нулевой-этаж"></span>[Core](core/index.md) · [7 пакетов](core/toolbox.md) | Значения, координаты, время жизни, реестры и вызовы | Потянули за один огонь. [Почему другой уехал вдвое дальше?](core/getting-started.md) |
+| <span id="graphics-машинное-отделение"></span>[Graphics](graphics/index.md) · [18 пакетов](graphics/toolbox.md) | Изображения и модели, анимация, устройство, граф проходов, окна и интерфейс | [Сколько солнца видно сквозь два паруса?](graphics/getting-started.md) |
+| <span id="physics"></span>[Physics](physics/index.md) · [11 пакетов](physics/toolbox.md) | Формы и контакты, навигация, механизмы и уравнения движения | Путь по сходням найден. [Почему луч упёрся в край?](physics/gangway.md) |
+| <span id="engine"></span>[Engine](engine/index.md) · [36 пакетов](engine/toolbox.md) | Время сцены, сущности, компоненты, ресурсы, сеанс игры и исполнение готового пакета | [Как катер прошёл два метра за ноль секунд?](engine/cutters.md) |
+| <span id="editor"></span>[Editor](editor/index.md) · [9 пакетов](editor/toolbox.md) | Проект и его файлы, редактор, плеер, инструменты и сборка приложения | [На чём держится маяк](editor/gap.md), если под ним два с половиной миллиметра воздуха? |
+| <span id="platform"></span>[Platform](platform/index.md) · [3 пакета](platform/toolbox.md) | Запуск, ввод и показ кадра на Android, в OpenXR и браузере | [Кто погасил маяк](platform/signal.md) на полоске экрана высотой 129 пикселей? |
+
+## От владельца к поставке {#район-профиль-и-пакет--три-разные-вещи}
+
+В каталоге `graphics/termin-render-core/` находится исполнитель графа.
+Он получает [снимок данных кадра](graphics/rendering.md).
+В `engine/termin-render/` знают, как [собрать этот снимок](../render/items.md)
+из работающей сцены. Если сменить способ хранения сущностей, меняться
+может только вторая часть. В этом и состоит смысл границы.
+
+На диске за первую часть отвечает пакет `termin-render-core`.
+**Район** Graphics — его владелец. **Профиль** `graphics` —
+заказ на сборку, в который попадают эта библиотека, соседние пакеты
+и весь Core. У профиля есть своя установка с интерпретатором Python.
+Можно перенести её на другую машину целиком. Подкладывать под неё
+ранее собранный Core SDK не требуется.
+
+| Сборка из корня репозитория | Что получает программа |
+| --- | --- |
+| `task build:core` | В `sdk-core/` есть [службы и типы Core](core/sdk.md), включая геометрию орбитальной камеры |
+| `task build:graphics` | В `sdk-graphics/` можно [рисовать, строить интерфейсы и графики](graphics/sdk.md) без сцены движка |
+| `task build` | В `sdk/` есть [библиотеки физики](physics/sdk.md), [исполнение сцен](engine/sdk.md), [проект, редактор и плеер](editor/sdk.md) |
+
+Это три [профиля SDK](https://github.com/mirmik/termin/blob/master/build-system/sdk-profiles.json).
+Для запуска на устройстве важен ещё и адресат сборки. Например,
+плееру на телефоне потребуются [библиотеки Android нужной ABI](platform/sdk.md),
+а браузеру — [WebAssembly и программы шейдеров](../platform/web-package.md).
+Правила отбора данных проекта задаёт
+[профиль сборки приложения](https://mirmik.github.io/termin/termin-app/build-profiles/). Он хранится
+у автора проекта и описывает, в частности, стартовую сцену.
+
+## Как читать связи между районами {#направление-движения}
+
+В [архитектурном решении](../architecture/2026-08-14-district-monorepo.md)
+Core можно использовать самостоятельно. Graphics и Physics опираются
+на Core, Engine собирает их вместе в сцене, Editor добавляет работу
+с проектом. Приложению на конкретной платформе нужны те части
+движка, с которыми оно работает.
+
+А вот что можно найти прямо сейчас. **Строка** задаёт район
+потребителя, **столбец** — район зависимости. Число в клетке
+показывает, сколько разных пар пакетов связывают эти районы.
+По диагонали видны связи внутри одного района. В клетке с числом
+можно открыть список пар, а оттуда перейти к модулям и исходникам.
+
+<link rel="stylesheet" href="matrix.css">
+<div id="district-map" data-graph="../library-dependencies.html" hidden>
+<div role="group" aria-label="Где искать связи">
+<button type="button" data-source="all">Все связи</button>
+<button type="button" data-source="cmake">CMake</button>
+<button type="button" data-source="requires">Установка</button>
+<button type="button" data-source="import">Импорты</button>
 </div>
-
-`District` — namespace владения пакетами внутри одного монорепозитория. Это
-не отдельный Git-репозиторий, не вложенный проект и не самостоятельная
-сборочная система. Город строится одним корневым оркестратором; районы отвечают
-за то, кому принадлежит код и в какую сторону ему позволено смотреть.
-
-<div class="termin-card-grid" markdown>
-
-<div class="termin-card termin-card--core" markdown>
-
-### [Core: нулевой этаж](core/index.md)
-
-Значения, геометрия, логирование, dispatch, inspect, Python ABI, MCP-примитивы
-и сборочные инструменты. Ничего, чему для объяснения нужна сцена или GPU.
-
-<span class="termin-status">guide ready</span>
-<span class="termin-status">sdk-core</span>
-
+<table class="district-matrix" aria-label="Число прямых связей из района в строке в район в столбце"></table>
+<output aria-live="polite"></output>
+<ul tabindex="0" aria-label="Прямые связи выбранных районов"></ul>
 </div>
+<script src="../library-dependencies.js" defer></script>
+<script src="matrix.js" defer></script>
 
-<div class="termin-card termin-card--graphics" markdown>
+Здесь те же [три источника](../library-dependencies.md), что
+и на карте модулей. Если одна библиотека называет другую в двух
+разных местах, в общем итоге эта пара учтена один раз.
+У C# и [галереи Graphics](../embedding/gallery.md) собственные
+каталоги вне районов. Их связи остались на карте модулей.
 
-### [Graphics: машинное отделение](graphics/index.md)
+### Что видно из Core
 
-Изображения, меши, GPU backend-ы, шейдеры, scene-neutral render core, окна,
-retained UI, visual scene, nodegraph и графики. Здесь пиксель получает приказ.
+От [`termin-inspect`](../library-dependencies.html?module=termin-inspect&kind=import)
+к `termin-modules` ведёт одна стрелка. Её источник — импорт в
+[`KindRegistry.register_python`](https://github.com/mirmik/termin/blob/master/core/termin-inspect/python/termin/inspect/kind.py).
+При регистрации обработчика реестр хочет узнать, кому тот
+принадлежит. Ответ пригодится при [выгрузке модуля проекта](https://mirmik.github.io/termin/termin-modules/lifecycle/).
+Если передать владельца явно, за ответом идти уже не нужно.
 
-<span class="termin-status">guide ready</span>
-<span class="termin-status">sdk-graphics</span>
+В Core SDK нет `termin_modules`. Там регистрация без явного
+владельца проходит с именем `termin-inspect-python`. В полном
+SDK действует то же правило для функций, у которых нет владельца в проекте.
+А если проектный модуль заявил права на пакет, реестр может найти
+[владельца по имени модуля функции](https://github.com/mirmik/termin/blob/master/engine/termin-modules/python/termin_modules/module_context.py).
+Поэтому в строке Core под заголовком Engine в режиме «Импорты»
+стоит единица, а в режиме «Установка» — ноль.
 
-</div>
+### Что видно из Physics
 
-<div class="termin-card" markdown>
+У [навигации](../library-dependencies.html?module=termin-navmesh&kind=cmake)
+дело обстоит иначе. Для расчёта пути программе иногда достаточно
+массива треугольников. Но у того же пакета есть сборщик геометрии
+сцены. В числе его [зависимостей CMake](https://github.com/mirmik/termin/blob/master/physics/termin-navmesh/CMakeLists.txt)
+уже есть `termin-scene` и `termin-components-mesh`.
+В обратную сторону [поставщик ресурсов](https://github.com/mirmik/termin/blob/master/engine/termin-default-assets/python/termin/default_assets/navmesh/asset.py)
+из Engine умеет открыть навигационную сетку по файлу.
+Из одного лишь каталога `physics/` самостоятельную поставку сейчас
+[собрать не получится](physics/boundaries.md).
 
-### Physics
+## Как проверить состав {#где-лежит-истина}
 
-Коллизии, rigid-body и FEM-модели, QP, robotics, PGA и navmesh. Район уже
-имеет физическое владение пакетами, но его dependency closure ещё не замкнут
-настолько, чтобы выдавать отдельный SDK-профиль.
+`task ownership` сверяет [реестр районов](https://github.com/mirmik/termin/blob/master/build-system/districts.json)
+с деревом каталогов и [перечнем пакетов Python](https://github.com/mirmik/termin/blob/master/build-system/packages.json).
+Сейчас проверка находит 84 пакета. Для библиотеки внутри
+`engine/termin-components/` учитывается полный путь. Сам общий
+каталог при этом отдельного места в списке не занимает.
 
-<span class="termin-status">ownership active</span>
-<span class="termin-status">closure pending</span>
-
-</div>
-
-<div class="termin-card" markdown>
-
-### Engine
-
-Сцены, assets, prefab, компоненты, lighting, input, audio и runtime-композиция.
-Engine соединяет нижние домены и платит за это знанием об их контрактах.
-
-<span class="termin-status">full profile</span>
-
-</div>
-
-<div class="termin-card" markdown>
-
-### Editor
-
-Проекты, player, CLI, application bootstrap и сам редактор. Это верхний этаж,
-где пользователь нажимает кнопку и все нижние обещания одновременно проходят
-проверку на честность.
-
-<span class="termin-status">full profile</span>
-
-</div>
-
-<div class="termin-card" markdown>
-
-### Platform
-
-Android, OpenXR и Web hosts. Platform выбирает конкретную машину и потребляет
-нижние продукты; нижние районы не должны затягивать platform policy обратно в
-свои подвалы.
-
-<span class="termin-status">target builds</span>
-
-</div>
-
-</div>
-
-## Направление движения
-
-Базовая улица с односторонним движением выглядит так:
-
-```text
-Core  <-  Graphics  <-  Engine  <-  Editor
-  ^                         ^
-  +-------- Physics --------+
-
-Platform hosts consume the required lower product closure.
-```
-
-- Core не зависит от других product districts.
-- Graphics зависит от Core, но не от Engine, Editor или Physics.
-- Physics в целевой модели зависит от Core; существующие cross-domain хвосты
-  ещё мигрируют и поэтому не маскируются зелёной краской.
-- Engine компонует Core, Graphics и Physics.
-- Editor компонует продукт и developer workflow.
-- Platform выбирает host и target, оставаясь потребителем нижних слоёв.
-
-Это нормативное направление. Физическое размещение пакетов и профили Core /
-Graphics уже проверяются; универсальная автоматическая проверка всех
-межрайонных зависимостей ещё не завершена. На этой карте пунктир нарисован
-пунктиром, потому что архитектурная документация не должна выдавать желаемое
-за уличное освещение.
-
-## Район, профиль и пакет — три разные вещи
-
-| Слово | Что оно означает |
-|---|---|
-| Core / Graphics district | Область владения пакетами |
-| `core/`, `graphics/` | Физический namespace путей в checkout |
-| `core`, `graphics`, `full` | Профиль корневой сборки |
-| Core SDK / Graphics SDK | Самостоятельный установленный результат профиля |
-| `graphics/termin-graphics` | Один конкретный GPU-пакет внутри Graphics |
-| `graphics/termin-render-core` | Scene-neutral orchestration в Graphics |
-| `engine/termin-render` | Scene и component adapter над render core |
-
-Graphics SDK кумулятивен: это Core + Graphics, собранные из одного checkout и
-одним runtime lock. Он не является тонким overlay, а `graphics/` не умеет и не
-должен собирать себя отдельно.
-
-## Где лежит истина
-
-- [District manifest](https://github.com/mirmik/termin/blob/master/build-system/districts.json)
-  перечисляет владельцев пакетов.
-- [District monorepo ADR](../architecture/2026-08-14-district-monorepo.md)
-  фиксирует нормативную архитектуру и состояние миграции.
-- [Система сборки](../build-system.md) описывает профили и артефакты.
-- [Карта модулей](../modules.md) группирует код по возможностям. Это
-  семантический путеводитель, а не второй реестр ownership.
-- `task ownership` проверяет уникальность владельцев и сверяет реестр
-  с [составом Python SDK](https://github.com/mirmik/termin/blob/master/build-system/packages.json).
-  Для пакетов внутри районов учитывается весь путь, включая вложенные
-  каталоги. У групп пакетов отдельного владельца указывать не нужно.
-
-Следующий маршрут вниз — [Core](core/index.md). Следующий маршрут к раскалённой
-части машины — [Graphics](graphics/index.md).
+Чтобы понять, почему один пакет ссылается на другой, полезнее
+[обновить граф](../library-dependencies.md) и открыть конкретное
+объявление. А то, что поставка работает без остальных районов,
+проверяют [сборкой Core](core/build-and-test.md) и запуском
+[внешней программы с Graphics](graphics/sdk.md). У такого испытания
+есть свойство, которого нет у таблицы. Оно умеет обнаружить
+отсутствие [одного файла шрифта](https://github.com/mirmik/termin/blob/master/examples/graphics-showcase/graphics_showcase/sections.py).

@@ -139,6 +139,39 @@ def test_missing_components_survive_scene_save_reopen_and_upgrade(tmp_path):
         manager.close_all_scenes()
 
 
+def test_scene_archive_keeps_signed_integers_in_metadata_and_component_data(tmp_path):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    values = [-(2**63), 2**53 + 1, 2**63 - 1, 0, 0.125, True]
+    data = {"samples": values}
+    component = {"type": "MissingRecorder", "source_id": "recorder", "data": data}
+    entity = {"name": "Tower", "uuid": "tower", "components": [component]}
+
+    def check(samples):
+        assert samples == values
+        assert [type(x) for x in samples] == [int, int, int, int, float, bool]
+
+    def check_scene(archive):
+        check(archive["metadata"]["samples"])
+        check(archive["entities"][0]["components"][0]["data"]["samples"])
+
+    manager = SceneManager()
+    key = SceneKey("recorder", SceneRole.AUTHORING)
+    path = tmp_path / "recorder.scene"
+    try:
+        scene = manager.create_scene(key)
+        assert scene.load_from_data({"entities": [entity], "metadata": data}) == 1
+        check(scene.get_metadata()["samples"])
+        check(scene.get_metadata_value("samples"))
+        check_scene(scene.serialize())
+        assert manager.save_scene(key, str(path))
+        check_scene(json.loads(path.read_text(encoding="utf-8"))["scene"])
+        manager.close_scene(key)
+        check_scene(manager.load_scene(key, str(path)).serialize())
+    finally:
+        manager.close_all_scenes()
+
+
 def test_file_load_defers_editor_start_until_authoring_activation(tmp_path):
     from termin.engine import SceneKey, SceneManager, SceneRole
     from termin.scene import PythonComponent, SceneMode, publish_python_component
@@ -422,3 +455,106 @@ def test_scene_manager_invokes_before_close_hook_before_releasing_scene():
     manager.close_scene(key)
 
     assert closed == [key]
+
+
+@pytest.mark.parametrize("editor", [False, True])
+def test_tick_allows_the_current_scene_to_leave_the_registry(editor):
+    from termin.engine import SceneKey, SceneManager, SceneRole
+    from termin.scene import PythonComponent, SceneMode, publish_python_component
+
+    manager = SceneManager()
+    key = SceneKey("departing", SceneRole.AUTHORING if editor else SceneRole.RUNTIME)
+    changes = []
+
+    class Departing(PythonComponent):
+        def update(self, dt):
+            changes.append(manager.unregister_scene(key))
+
+    publish_python_component(Departing, owner="scene-registry-test")
+    room = manager.create_scene(key)
+    try:
+        actor = Departing()
+        actor.active_in_editor = True
+        room.create_entity("Actor").add_component(actor)
+        manager.set_mode(key, SceneMode.STOP if editor else SceneMode.PLAY)
+        manager.tick(0.0)
+        manager.tick(0.0)
+        assert changes == [True]
+        assert room.is_alive() and not manager.is_registered(room)
+    finally:
+        manager.close_all_scenes()
+        if room.is_alive():
+            room.destroy()
+
+
+def test_tick_updates_a_replacement_scene_only_on_the_next_pass():
+    from termin.engine import SceneKey, SceneManager, SceneRole
+    from termin.scene import PythonComponent, SceneMode, publish_python_component
+
+    manager = SceneManager()
+    keys = [SceneKey(name, SceneRole.RUNTIME) for name in ("left", "right")]
+    visits = []
+
+    class MovingRoom(PythonComponent):
+        def update(self, dt):
+            visits.append(self.entity.name)
+            if len(visits) == 1:
+                other = keys[1] if visits[0] == "left" else keys[0]
+                manager.close_scene(other)
+                open_room(other, "replacement")
+
+    def open_room(key, name):
+        room = manager.create_scene(key)
+        room.create_entity(name).add_component(MovingRoom())
+        manager.set_mode(key, SceneMode.PLAY)
+
+    publish_python_component(MovingRoom, owner="scene-registry-test")
+    try:
+        for key in keys:
+            open_room(key, key.identity)
+        manager.tick(0.0)
+        assert len(visits) == 1
+        manager.tick(0.0)
+        assert sorted(visits[1:]) == sorted([visits[0], "replacement"])
+    finally:
+        manager.close_all_scenes()
+
+
+def test_before_close_failure_releases_the_key_for_another_attempt():
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    manager = SceneManager()
+    key = SceneKey("retry", SceneRole.RUNTIME)
+    scene = manager.create_scene(key)
+
+    def fail(_key):
+        raise RuntimeError("close interrupted")
+
+    manager.set_on_before_scene_close(fail)
+    try:
+        with pytest.raises(RuntimeError, match="close interrupted"):
+            manager.close_scene(key)
+    finally:
+        manager.set_on_before_scene_close(None)
+    assert manager.is_registered(scene)
+    assert manager.close_scene(key)
+    assert not scene.is_alive()
+
+
+def test_engine_shutdown_does_not_leave_replacements_registered():
+    from termin.engine import EngineCore, SceneKey, SceneRole
+
+    engine = EngineCore()
+    manager = engine.scene_manager
+    key = SceneKey("original", SceneRole.RUNTIME)
+    other = SceneKey("replacement", SceneRole.RUNTIME)
+    created = []
+    scene = manager.create_scene(key)
+    manager.set_on_before_scene_close(lambda _key: created.append(manager.create_scene(other)))
+    try:
+        assert engine.shutdown()
+    finally:
+        manager.set_on_before_scene_close(None)
+    assert created == [None]
+    assert not scene.is_alive()
+    assert manager.scene_entries() == []

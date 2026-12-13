@@ -1,0 +1,27 @@
+<button id="reader-open" type="button" aria-label="Поиск по документации" aria-haspopup="dialog" hidden>
+  <span class="md-icon">{% include ".icons/material/magnify.svg" %}</span>
+  <span>Поиск по документации</span>
+  <kbd>/</kbd>
+</button>
+<dialog id="reader" aria-label="Поиск по документации">
+  <div class="reader-tools">
+    <span class="md-icon">{% include ".icons/material/magnify.svg" %}</span>
+    <input autofocus type="search" aria-label="Поиск" placeholder="Тема, команда или имя в коде"
+           maxlength="256" spellcheck="false" autocomplete="off" autocapitalize="off">
+    <button type="button" class="md-icon" aria-label="Закрыть поиск">{% include ".icons/material/close.svg" %}</button>
+  </div>
+  <div class="reader-options">
+    <output role="status"></output>
+    <select aria-label="Область поиска">
+      <option value="current">Справочник</option>
+      <option value="all">Вместе с историей</option>
+      <option value="archive">Только история</option>
+    </select>
+  </div>
+  <div class="reader-scroll">
+    <div class="reader-tips"></div>
+    <ol aria-label="Найденные статьи"></ol>
+    <button class="reader-more" type="button" hidden>Ещё результаты</button>
+  </div>
+</dialog>
+<script defer src="{{ 'javascripts/reader.js' | url }}" data-catalogues='{{ config.extra.catalogues | tojson }}'></script>

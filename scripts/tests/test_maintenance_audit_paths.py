@@ -89,3 +89,36 @@ def test_duplication_audit_defaults_cover_district_manifest() -> None:
     assert "editor/termin-model-viewer" in actual
     assert "termin-csharp" in actual
     assert all((REPO_ROOT / target).is_dir() for target in actual)
+
+
+def test_duplication_reports_can_identify_equal_paths_in_different_roots(monkeypatch, tmp_path) -> None:
+    script = REPO_ROOT / "scripts" / "maintenance" / "duplication-check.sh"
+    tool = tmp_path / "jscpd"
+    tool.write_text(
+        "#!/bin/sh\n"
+        'if [ "$1" = "--version" ]; then echo test; exit 0; fi\n'
+        'printf "arg=%s\\n" "$@"\n'
+        'for arg in "$@"; do if [ "$arg" = --threshold ]; then exit 1; fi; done\n',
+        encoding="utf-8",
+    )
+    tool.chmod(0o755)
+    monkeypatch.setenv("JSCPD_BIN", str(tool))
+
+    def run(*options):
+        result = subprocess.run(
+            [str(script), *options, "core/termin-base", "graphics/termin-window"],
+            text=True,
+            capture_output=True,
+        )
+        return result.returncode, [
+            line.removeprefix("arg=") for line in result.stdout.splitlines() if line.startswith("arg=")
+        ]
+
+    code, args = run()
+    assert code == 0
+    assert args[:2] == ["core/termin-base", "graphics/termin-window"]
+    assert not {"--absolute", "--threshold", "--no-tips", "--exit-code"}.intersection(args)
+    code, args = run("--absolute", "--threshold", "0.1")
+    assert code == 1
+    assert "--absolute" in args
+    assert args[args.index("--threshold") + 1] == "0.1"

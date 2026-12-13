@@ -1,20 +1,36 @@
-# termin-glb-adapters
+# От модели к экземпляру сцены
 
-[Регистрация модели, создание экземпляров и ограничения повторного импорта](../../../docs/assets/glb.md)
+У файла GLB могут быть два одинаковых узла `Panel`. У каждого узла
+собственный индекс. Чтобы в сцене открылась [нужная створка](../../../docs/animation/player.md),
+при создании экземпляра нужно запомнить, какая сущность соответствует
+каждому индексу.
 
-Termin-owned integration for the portable `termin-glb` domain.
+В [Graphics](../../../docs/districts/graphics/toolbox.md) находятся
+чтение файла и данные модели. Здесь, в `termin-glb-adapters`, модель
+получает постоянные имена в каталоге проекта и может стать частью сцены.
+В Python это пакет `termin.glb_adapters`.
 
-The distribution owns:
+| Часть | Назначение |
+| --- | --- |
+| [GLBAsset](../python/termin/glb_adapters/asset.py) | Поддерживает UUID модели и её мешей, скелетов и клипов. Подготавливает замену содержимого при повторном импорте |
+| [GLBAssetPlugin, GLBImportPlugin, GLBRuntimePlugin](../python/termin/glb_adapters/asset_plugin.py) | Привязывают обнаружение и импорт файлов к работе каталога и реестров |
+| [instantiate_glb](../python/termin/glb_adapters/instantiator.py) | Создаёт дерево сущностей с компонентами, подбирает материалы и контроллеры скелетов. В результате `GLBInstantiateResult` есть общий корень |
+| [repair_glb_animation_player_clip_refs](../python/termin/glb_adapters/scene_animation_repair.py) | Восстанавливает ссылки на клипы по модели соседнего `SkeletonController`. Для старых сцен важны также порядок костей и таблица `node_targets` |
 
-- `GLBAsset` and asset discovery/runtime plugins;
-- `Entity`, render-component and material instantiation;
-- serialized scene animation repair.
+## Одно имя, два UUID
 
-It depends on `termin-assets`, scene/ECS and component packages. None of these
-dependencies are part of the portable `termin-glb` wheel.
+В старом файле `.glb.meta` одно имя меша может быть записано и
+символами Unicode, и в прежней форме с экранированием. При чтении
+через cgltf адаптер сопоставляет ключи с именами текущего документа.
+Если осталась только старая запись, её UUID переходит к новому имени.
+Если уже есть две с разными UUID, берётся UUID декодированного имени.
+Старый сохраняется в `resources.mesh_aliases`. По обоим адресам
+в зарегистрированной модели можно получить один меш.
 
-GLB mesh names are read as Unicode. If an older `.glb.meta` contains both the
-decoded name and its escaped spelling, Termin keeps the UUID of the decoded
-entry and saves the older UUID in `resources.mesh_aliases`. Both UUIDs resolve
-to the same mesh, so saved scenes continue to load and new references use the
-canonical UUID.
+Обратная косая черта может быть и частью самого имени. Ключ,
+который уже встречается в списке действующих имён, остаётся на месте.
+Привязать один старый UUID сразу к двум новым нельзя.
+
+[Срок жизни модели и повторный импорт](../../../docs/assets/glb.md) ·
+[Проверки загрузки](../tests/test_glb_asset_plugin.py) ·
+[Проверки старых сцен](../tests/test_scene_animation_repair.py)

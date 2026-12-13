@@ -1,57 +1,39 @@
 # termin-nanobind-sdk
 
-Отдельный SDK-артефакт для `nanobind`, который устанавливает:
+Пакет устанавливает в SDK общую библиотеку для расширений Python,
+заголовки, исходники и конфигурацию CMake. В Linux для CPython 3.14
+это `libnanobind.so`, для 3.14t — `libnanobind-ft.so`.
+[Справочник пакета](docs/index.md) описывает также загрузку библиотек.
 
-- ABI-specific shared runtime: `libnanobind.so` for CPython 3.14 or
-  `libnanobind-ft.so` for CPython 3.14t
-- CMake package `nanobind`
-- headers и исходники `nanobind`, которые нужны `nanobind_add_module(NB_SHARED)`
-
-Идея простая: `nanobind` собирается один раз как общий SDK-компонент, а остальные пакеты `termin-*` больше не вызывают `nanobind_build_library(...)` локально.
-Установленный CMake package поддерживает только канонические `NB_SHARED`-модули
-на том CPython ABI, для которого собран артефакт. ABI централизованно
-применяется ко всем `nanobind_add_module(...)`. Локальные
-`NB_STATIC`, `STABLE_ABI`, domain-specific runtimes и runtime другого Python
-ABI отвергаются.
+`nanobind` собирается один раз для всех пакетов. Расширения используют
+`NB_SHARED` и ABI установленного CPython. Запросы `NB_STATIC`,
+`STABLE_ABI` или собственного `NB_DOMAIN` прерывают конфигурацию.
 
 ## Локальная сборка
 
-Нужны CPython 3.14 нужного ABI и установленный в нём package `nanobind`.
-По умолчанию выбирается `cp314t`; обычный ABI включается через
-`-DTERMIN_PYTHON_ABI=cp314`.
+Из корня репозитория `task build -- --profile core` собирает комплект
+с этой библиотекой в `sdk-core/`. В [профили Graphics и Full](../../docs/embedding/profiles.md)
+пакет тоже входит. Версия CPython и окружение для компиляции описаны
+в [справке о сборке](../../docs/building/tools.md).
 
-```bash
-pip install nanobind
-cmake -S . -B build \
-  -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_INSTALL_PREFIX=/opt/termin \
-  -DPython_EXECUTABLE=$(which python3)
-cmake --build build --parallel
-sudo cmake --install build
-```
-
-После установки потребители могут использовать:
+У внешнего модуля поиск Python предшествует поиску nanobind.
 
 ```cmake
-find_package(Python 3.14 COMPONENTS Interpreter Development REQUIRED)
+find_package(Python 3.14 EXACT REQUIRED COMPONENTS Interpreter Development.Module)
 find_package(nanobind CONFIG REQUIRED)
-nanobind_add_module(my_module NB_SHARED ...)
+nanobind_add_module(harbor NB_SHARED module.cpp)
 ```
 
-Передавать `FREE_THREADED` каждому модулю не требуется: wrapper выводит ABI из
-SDK runtime target, при необходимости добавляет `NB_FREE_THREADED` и связывает
-модуль с `nanobind` либо `nanobind-ft`. Обычные
-C++-библиотеки, использующие nanobind API вне `NB_MODULE`, подключают тот же
-профиль через:
-
-```cmake
-termin_nanobind_link_runtime(my_bridge PUBLIC)
-```
-
-Установленный CMake package сверяет выбранный потребителем Python
-`major.minor`, полный SOABI и free-threaded marker с ABI SDK до создания
-модуля.
+Установленный пакет сверит версию, `SOABI` и признак свободнопоточной
+сборки с ABI библиотеки. Вручную задавать `FREE_THREADED` не требуется.
+Библиотеке C++, в которой нет собственного `NB_MODULE`, доступен
+`termin_nanobind_link_runtime(my_bridge PUBLIC)`. Полный пример —
+[один Vec3 для двух модулей](../../docs/embedding/extension.md).
 
 ## Артефакт SDK
 
-CI публикует `sdk-nanobind.tar.gz` с layout под `/opt/termin`.
+В [настольной сборке CI](../../.github/workflows/ci.yml) стадия
+`build-bindings` получает `sdk-cpp` и передаёт дальше `sdk-full`.
+Заголовки, конфигурация CMake и библиотека nanobind путешествуют
+вместе с остальными файлами SDK. При установке только дистрибутива
+Python `termin-nanobind` эти файлы не появляются.

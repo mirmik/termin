@@ -1,268 +1,277 @@
-# GPU pipeline layout
+# Как данные попадают в шейдер {#gpu-pipeline-layout}
 
-Reference for CPU-side UBO struct layouts, vertex input locations, and push
-constant payloads across engine passes.
+Три вершинные программы запрашивают данные камеры под именем
+`per_frame`. Во всех трёх собранных для Vulkan программах у этого
+ресурса `set = 0` и `binding = 2`. У одной на смещении 128 начинается
+матрица, у другой лежит ближняя граница видимости, у третьей буфер
+**уже кончился**.
 
-**Pipeline layout architecture** is documented separately in
-`termin-graphics/docs/architecture/pipeline-layout.md`. The short version:
-there is no universal binding table. Slang migration target is
-**scope-first bind-by-name**: shader resources are identified by logical names
-and scopes, while backend set/binding numbers are generated layout metadata.
+Имя помогает найти того, кто отвечает за данные. Например, блок
+`per_frame` наполняет проход, которому известна камера. Номер
+привязки говорит, куда передать буфер для данной программы.
+Чтобы узнать, какие байты прочтёт шейдер, нужны ещё размер блока,
+типы, смещения и порядок элементов. Все три случая можно сравнить
+в [просмотрщике раскладок](render/layout.md), переключая программы
+«Цвет», «Глубина» и «Выбор объекта».
 
-The current Vulkan backend still flattens reflected shader resources into one
-per-pipeline descriptor set. Treat that as implementation state, not a shader
-authoring rule.
+## Что можно узнать из описания стадии {#1-ubo-structures-std140}
 
-For Slang, `termin_shaderc` owns backend placement in the generated artifact
-and sidecar. There is no runtime compatibility mode that remaps resources into
-historical fixed Termin slots; migrated runtime code must bind resources
-through generated layout metadata.
+Рядом с [результатом компиляции](render/artifacts.md) лежит
+`*.layout.json`. Каждая запись `resources` относится к конкретной
+стадии. Если фрагментная программа не читает матрицу модели, её
+описание может вообще не упоминать матрицу.
 
-**Authoritative C++ locations (verify here before changing anything):**
+| Что ищем | Где смотреть |
+| --- | --- |
+| Имя, род ресурса, область данных | `name`, `kind`, `scope`. Например, `lighting`, `constant_buffer`, `pass` |
+| Какие стадии используют ресурс | `stage_mask`. У вершинной стадии маска 1, у фрагментной 2. При сборке программы становятся известны все потребители |
+| Привязка для устройства | `set` и `binding`, у D3D11 также `d3d11`, у WebGPU — `webgpu`. У текстуры и сэмплера могут быть отдельные места |
+| Длина блока констант | `size` в байтах. У текстуры ноль здесь ничего не говорит о размере изображения |
+| Участки внутри блока | `fields`, если есть. У элемента есть `name`, `offset` и `size`. Для массива может быть известен весь интервал при пустом `type` |
 
-- `termin-graphics/docs/architecture/pipeline-layout.md` — architecture and data flow.
-- `termin-graphics/docs/architecture/shader-resource-contracts.md` — semantic
-  ownership model for shader authors, pass code, `termin_shaderc`, runtime, and
-  backends.
-- `docs/plans/2026-06-11-slang-scope-first-binding.md` — active migration plan.
-- `termin-graphics/src/tgfx2/vulkan/vulkan_render_device.cpp` — per-pipeline
-  `VkDescriptorSetLayout` built from SPIR-V reflection at `create_pipeline()` time.
-- `termin-render-passes/include/termin/lighting/lighting_ubo.hpp` — `LightingUBOData`.
-- `termin-render/include/termin/render/frame_uniforms.hpp` — `EnginePerFrameStd140`.
-- `termin-render-passes/src/color_pass.cpp` — `ShadowBlockStd140`.
-- `termin-materials/src/shader_parser.cpp` — generated Slang `MaterialParams`,
-  `PerFrame`, and `draw_data` compatibility constant buffers for migrated
-  `.shader` materials.
-- `termin-render-passes/src/{shadow,id}_pass.cpp`,
-  `termin-components/termin-components-render/src/{depth,normal}_pass.cpp` —
-  per-pass `PerFrame` + `PushStd140` variants.
-- `termin-render-passes/src/shader_skinning.cpp` + `termin-app/cpp/termin/render/skinned_mesh_renderer.cpp` —
-  `BoneBlock`.
-- `termin-mesh/src/tgfx_types.c` — `tgfx_vertex_layout_*`.
+У стандартных ресурсов [реестр](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/resources/tc_shader_abi.c)
+хранит имя, вид и область. `tc_shader_abi_find_resource_binding`
+проверяет все три. Для части имён реестр знает старые написания.
+Здесь ещё нет ни размеров отдельных полей, ни общей для всех шейдеров
+таблицы привязок. В частности, [Vulkan](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/vulkan/vulkan_pipeline_resource_sets.cpp#L115)
+собирает для конкретного конвейера один набор дескрипторов или
+обходится без него при отсутствии привязок.
 
-Rule of thumb: **Slang code declares named resources, not backend slots.**
-Runtime code should bind by logical name and let the generated layout sidecar
-describe backend placement.
+Ниже приведены смещения от начала каждого блока. Данные в буферах
+`std140` выровнены. Это особенно заметно у массивов скаляров, где
+одно четырёхбайтовое число может занимать позицию с шагом в 16 байт.
 
----
+### Данные кадра {#perframe}
 
-## 1. UBO structures (std140)
+#### Полный вид камеры, 352 байта {#engineperframestd140-352-b}
 
-All offsets are in bytes. `static_assert` in the C++ source pins the size;
-any mismatch will fail to compile.
+В [`EnginePerFrameStd140`](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/include/termin/render/frame_uniforms.hpp)
+матрицы лежат по столбцам. Движок [строит произведение](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/src/frame_uniforms.cpp#L16)
+`projection * view` один раз при заполнении структуры.
 
-### `LightingBlock` (736 B)
+| Смещение | Поле | Что лежит в памяти |
+| ---: | --- | --- |
+| 0 | `u_view` | Матрица из мира в координаты камеры |
+| 64 | `u_projection` | Проекция |
+| 128 | `u_view_projection` | Произведение двух матриц |
+| 192, 256 | `u_inv_view`, `u_inv_proj` | Обратные матрицы вида и проекции, по 64 байта |
+| 320 | `u_camera_position` | Мировые координаты глаза и единица |
+| 336 | `u_resolution` | Ширина и высота, два `float` |
+| 344, 348 | `u_near`, `u_far` | Расстояния до плоскостей отсечения, по одному `float` |
 
-```
-Offset  Size  Type          Field
-0       640   LightData[8]  lights        # 8 * 80 B per light
-640     16    vec4          ambient (rgb) + ambient_intensity
-656     16    vec4          camera_position (xyz) + light_count
-672     16    vec4          shadow_method, shadow_softness, shadow_bias, environment_lighting_enabled
-688     16    vec4          sky visibility grid origin (xyz) + probe spacing (0 disables sampling)
-704     16    vec4          sky visibility grid dimensions (xyz) + columns of XY tiles
-720     16    vec4          indirect light unpack scale (rgb), unused (w)
-```
+В режиме двух видов [цветовой проход](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/color_pass.cpp#L647)
+готовит `StereoPerFrameStd140`, два таких блока подряд.
+Начала видов — 0 и 352, общий размер — 704 байта.
 
-Per-light `LightData` (80 B):
+#### Собственная камера прохода {#standalone-geometrydebug-passes}
 
-```
-0   vec4  color.rgb + intensity
-16  vec4  direction.xyz + range
-32  vec4  position.xyz + type
-48  vec4  attenuation.xyz + inner_angle
-64  vec4  outer_angle + cascade_count + cascade_blend + blend_distance
-```
+##### Выбор, тень и нормаль, 128 байт {#shadowpass--idpass--normalpass-perframestd140-128-b}
 
-The pass-owned `sky_visibility` texture stores one R8_UNorm sample per probe
-for sky visibility alone. With indirect light, RGBA16F holds sky visibility
-in R and linear indirect RGB in GBA. The shader multiplies GBA by the RGB
-unpack scale, which is zero for R8 and normally one for RGBA16F. Bright
-channels with a peak above 32768 use a scale of `peak / 32768`.
-XY slices are tiled in ascending Z from left to right and then down.
-`sample_baked_lighting(world_pos)` interpolates both fields together and
-returns open sky and zero indirect light outside the grid. Standard PBR
-multiplies diffuse ambient or diffuse IBL by visibility. The separate
-indirect term includes the Lambertian 1/pi and is multiplied by the
-receiver's base color, ambient occlusion and `1 - metallic`. The OpenGL
-3.3 and WebGL2 standard forward surface consumer reserves all 16 guaranteed
-fragment texture units for shadows, IBL and the standard material, so it
-omits this sample. The final-color `CookTorrancePBRSubsurface` shader and
-deferred lighting have room for the grid on those profiles.
+У встроенных программ [выбора](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/id_pass.cpp#L36),
+[карты теней](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/shadow_pass.cpp#L50)
+и [нормалей](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/normal_pass.cpp#L33)
+есть короткий вариант из двух матриц. Сначала идёт вид, с байта 64
+проекция. В случае тени это вид от источника. У прохода может быть
+также вариант с программой материала и полным блоком камеры.
 
-### `MaterialParams` (variable size)
+##### Глубина, 144 байта {#depthpass-depthperframestd140-144-b}
 
-**Synthesised per-shader.** The parser scans `@property` lines in `.shader`,
-packs them std140, writes the block declaration into GLSL/Slang source, and
-stores the byte layout in `tc_material_ubo_entry[]` metadata on `tc_shader`.
-For Slang, backend binding is not authored into the source. `termin_shaderc`
-writes resource metadata into the compiled artifact sidecar and the runtime
-merges that into `tc_shader_resource_binding[]`, including resource scope
-(`frame`, `pass`, `material`, `draw`, `transient`). Runtime uploaders
-(`termin-render/src/material_ubo_apply.cpp`) walks parser/reflection metadata
-and copies values from `phase->uniforms[]` into the right offsets.
+[`DepthPerFrameStd140`](https://github.com/mirmik/termin/blob/master/engine/termin-components/termin-components-render/src/depth_pass.cpp#L49)
+продолжает те же две матрицы числами `u_near` на 128 и `u_far` на 132.
+Следом, на 136, стоит ещё один `float`, `u_depth_encoding`. Линейному,
+перспективному и логарифмическому способам записи глубины отвечают
+0, 2 и 4. Для обращённого варианта к числу прибавляется единица.
+Последние четыре байта доводят размер до кратного шестнадцати.
 
-Block size is available from `shader->material_ubo_block_size`; fields from
-`shader->material_ubo_entries[]`. Don't hardcode it.
+### Освещение, 736 байт {#lightingblock-688-b}
 
-### `PerFrame`
+В блоке `lighting` есть место для восьми источников. Один
+[`LightDataStd140`](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/include/termin/lighting/lighting_ubo.hpp#L28)
+занимает 80 байт. У источника с индексом `i` нужно прибавить `80 * i`
+к каждому смещению из таблицы.
 
-For parser-generated material shaders, `shader_parser.cpp` injects this
-shared block and `frame_uniforms.cpp` uploads it. This is what `ColorPass`
-and `MaterialPass` bind for ordinary `.shader` materials.
+| Смещение | Первые три числа | Четвёртое число |
+| ---: | --- | --- |
+| 0 | Цвет | Интенсивность |
+| 16 | Направление | Дальность |
+| 32 | Положение | Тип источника |
+| 48 | Коэффициенты затухания | Внутренний угол |
+| 64 | Внешний угол, число каскадов, признак смешивания | Ширина перехода между каскадами |
 
-#### `EnginePerFrameStd140` (352 B)
+После восьмой записи, на 640, следуют цвет и интенсивность фонового
+освещения. На 656 — положение камеры и число действующих источников.
+Четыре числа со смещения 672 задают способ расчёта теней, мягкость,
+смещение по глубине и признак освещения от окружения. При чтении
+[`termin_lighting.slang`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin_lighting.slang)
+сравнивает последнюю компоненту с `0.5`. Тип источника и число
+источников тоже записаны как `float`, хотя используются как целые.
 
-```
-0    mat4   u_view
-64   mat4   u_projection
-128  mat4   u_view_projection
-192  mat4   u_inv_view
-256  mat4   u_inv_proj
-320  vec4   u_camera_position.xyz + _pad
-336  vec2   u_resolution
-344  float  u_near
-348  float  u_far
-```
+Последние 48 байт описывают сетку [запечённого освещения](render/bake-lighting.md).
+Каждое поле занимает 16 байт.
 
-#### Standalone geometry/debug passes
+| Смещение | Поле Slang | Первые три числа | Четвёртое число |
+| ---: | --- | --- | --- |
+| 688 | `u_sky_origin_spacing` | Начало сетки в мировых координатах | Шаг между пробами. Ноль отключает выборку |
+| 704 | `u_sky_size_columns` | Число проб по каждой оси | Число столбцов в атласе |
+| 720 | `u_indirect_scale` | Множители для восстановления косвенного света RGB | Не используется |
 
-Some built-in passes compile their own shaders and use smaller `PerFrame`
-blocks. Those layouts are local to those passes and must stay matched with
-their shader sources:
+Проход передаёт текстуру `sky_visibility`. Срезы XY идут по возрастанию
+Z слева направо, затем сверху вниз. Для одной видимости неба достаточно
+`R8_UNorm`, множители RGB при этом равны нулю. В `RGBA16F` канал R хранит
+видимость, а GBA — линейный цвет косвенного света. Множитель каждого
+канала равен единице, пока максимум канала не превысит 32768.
+Тогда множитель равен `максимум / 32768`.
 
-#### ShadowPass / IdPass / NormalPass `*PerFrameStd140` (128 B)
+[`sample_baked_lighting(world_pos)`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin_sky_visibility.slang)
+интерполирует оба значения и умножает GBA на эти множители. За пределами
+сетки небо полностью открыто, косвенный свет равен нулю. В стандартном
+PBR видимость ослабляет рассеянный фон или рассеянную часть IBL.
+Косвенный свет уже включает ламбертовский коэффициент `1/π`. Получатель
+умножает его на базовый цвет, окклюзию и `1 − metallic`.
 
-```
-0    mat4   u_view
-64   mat4   u_projection
-```
+На OpenGL 3.3 и WebGL2 в Standard Forward тени, IBL и материал занимают
+все 16 гарантированных текстурных слотов, поэтому проход пропускает
+выборку. В отложенном освещении и в шейдере `CookTorrancePBRSubsurface`
+для сетки хватает места и на этих платформах.
 
-#### DepthPass `DepthPerFrameStd140` (144 B)
+### Карты теней, 2336 байт {#shadowblock-2064-b}
 
-```
-0    mat4   u_view
-64   mat4   u_projection
-128  float  u_near
-132  float  u_far
-136  _pad[8]
-```
+В `shadow_block` номера относятся к [картам и каскадам](render/shadows.md).
+Один источник может занять несколько позиций. Количество использованных
+позиций хранится отдельно от ёмкости массива.
 
-### `ShadowBlock` (2064 B)
+| Смещение | Поле Slang | Устройство |
+| ---: | --- | --- |
+| 0 | `u_shadow_map_count` | Одно целое и 12 байт до начала массива |
+| 16 | `u_light_space_matrix` | 16 матриц, у каждой четыре явно записанные строки по четыре `float` |
+| 1040 | `u_shadow_light_index` | Индексы источников, 16 целых с шагом 16 |
+| 1296 | `u_shadow_cascade_index` | Индексы каскадов, тот же шаг |
+| 1552 | `u_shadow_split_near` | Ближние границы каскадов, 16 значений `float` с шагом 16 |
+| 1808 | `u_shadow_split_far` | Дальние границы, тот же шаг |
+| 2064 | `u_camera_view_depth` | Строка с индексом 1 матрицы вида наблюдателя |
+| 2080 | `u_shadow_texel_size` | 16 векторов по четыре числа. В `xy` обратные ширина и высота соответствующей карты |
 
-```
-0      int       u_shadow_map_count
-4      pad[12]
-16     mat4[16]  u_light_space_matrix      # 1024 B
-1040   ivec4[16] u_shadow_light_index      # scalar in vec4 slot
-1296   ivec4[16] u_shadow_cascade_index
-1552   vec4[16]  u_shadow_split_near
-1808   vec4[16]  u_shadow_split_far
-```
+При [упаковке](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/shadow_bindings.hpp)
+движок берёт минимум из длины переданного списка, предела прохода
+и 16. Для матриц он читает `matrix(col, row)` и пишет
+`light_space_matrix[i][row][col]`. Благодаря этому
+[программа](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin_shadow_data.slang)
+получает подряд четыре вектора на карту, без дополнительных соглашений
+о порядке матриц внутри массива.
 
-The shader sees the `[16]` arrays as scalar arrays — it reads only the `.x`
-(or `[0]`) component of each 16-byte slot.
+Строка вида на 2064 — одна на все карты. Она позволяет выбрать каскад
+по глубине вдоль оси `+Y` камеры зрителя. Как выглядят эти числа
+для двух карт разного разрешения, видно [в самих байтах](render/layout.md).
 
-### `BoneBlock` / `bone_block` (8208 B)
+### Свойства материала {#materialparams-variable-size}
 
-```
-0      mat4[128]  u_bone_matrices           # 128 * 64 = 8192 B
-8192   int        u_bone_count
-8196   pad[12]                              # block-end vec4 alignment
-```
+Длину `MaterialParams` определяет состав конкретной
+[фазы программы](render/shaders.md). Когда [парсер](https://github.com/mirmik/termin/blob/master/graphics/termin-materials/src/shader_parser.cpp)
+уже разложил свойства, длина записана в `tc_shader::material_ubo_block_size`,
+поля — в `material_ubo_entries`. При отсутствии этой разметки
+[`pack_material_phase_uniforms`](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/src/material_ubo_apply.cpp#L377)
+может взять размер и поля из описания ресурса `material`.
+Для такой упаковки каждому полю нужен известный тип.
 
-`MAX_BONES = 128`. Matrices are column-major (matches the C++ `Mat44f`
-memory layout, so the CPU side writes straight into the UBO without
-transpose).
+Память под значения сначала обнуляется. Поля заполняются по именам
+из `phase->uniforms` с учётом их типов. Например, у `SrgbColor`
+перед записью меняется цветовое пространство. Ошибка разметки или
+преобразования может оставить вызывающий код без блока данных.
 
-Runtime binding is name-first. Skinned shaders should declare a draw-scope
-resource named `bone_block`; the renderer no longer has a fixed binding
-fallback for historical skinning blocks.
+### Кости, 8208 байт {#boneblock--bone_block-8208-b}
 
----
+У ресурса `bone_block` область `draw`. Первые 8192 байта занимают
+128 матриц по столбцам. На 8192 записано 32-разрядное целое
+`u_bone_count`, в конце остаются 12 байт. В отличие от матриц теней
+[матрицы деформации](animation/skeleton.md) можно копировать
+одним участком памяти.
 
-## 2. Vertex input locations
+Перед рисованием [проверяются индексы с положительными весами](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/src/render_item_mesh.cpp#L93).
+Индекс вне доступной части массива может привести к пропуску всей
+секции меша. Статический вариант [преобразования вершин](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin_vertex_transform.slang)
+обходится без этого ресурса.
 
-Same numbers across all vertex layouts in `tgfx_types.c`. A mesh whose
-layout doesn't declare a given slot leaves that input unconsumed; shaders
-are free to declare an `in` at it but should tolerate zero data.
+## Как прочитать одну вершину {#2-vertex-input-locations}
 
-| Location | Attribute | Used by |
-|---|---|---|
-| 0 | `position` (vec3) | all |
-| 1 | `normal` (vec3) | lit, skinned, shadow (partial) |
-| 2 | `uv` (vec2) | color, depth, normal |
-| 3 | `tangent` (vec4, xyz = tangent, w = handedness) | PBR color, skinned |
-| 4 | `joints` (vec4, indices stored as floats) | skinned |
-| 5 | `weights` (vec4), or `color` (vec4) | skinned, or `pos_normal_uv_color` |
+В вершинном буфере свои единицы счёта. У атрибута есть номер входа
+`location` и смещение в байтах. `stride` задаёт расстояние от начала
+одной вершины до начала следующей. В готовой раскладке
+[`tgfx_vertex_layout_skinned()`](https://github.com/mirmik/termin/blob/master/graphics/termin-mesh/src/tgfx_types.c)
+шаг равен 80 байтам.
 
-`tgfx_vertex_layout_skinned()` covers locations 0, 1, 2, 3, 4, 5 — stride 80 B.
-If the GLB source has no tangent, the loader fills zeros at location 3; the
-PBR shader's `length(a_tangent.xyz) > 0.001` check handles that case.
+| Вход | Смещение | Имя | Состав |
+| ---: | ---: | --- | --- |
+| 0 | 0 | `position` | Три координаты |
+| 1 | 12 | `normal` | Три компоненты нормали |
+| 2 | 24 | `uv` | Две текстурные координаты |
+| 3 | 32 | `tangent` | Три компоненты касательной и знак ориентации базиса |
+| 4 | 48 | `joints` | Четыре индекса костей, записанные как `float` |
+| 5 | 64 | `weights` | Четыре веса |
 
----
+У `tgfx_vertex_layout_pos_normal_uv_color()` на входе 5 ожидается
+цвет. Его смещение 32, а вся вершина занимает 48 байт. Программа,
+которой нужны только позиция и UV, может получить [два входа](render/shaders.md)
+из более длинной записи. Следует сверять семантику и тип каждого
+входа с конкретной программой. Отсутствие нужного атрибута может
+остановить рисование ещё при [планировании](render/items.md).
 
-## 3. Draw constants and push constants
+У меша с костями [импортёр GLB](https://github.com/mirmik/termin/blob/master/editor/termin-glb-adapters/python/termin/glb_adapters/instantiator.py#L161)
+всегда оставляет место для касательной. Если в файле её нет, но есть UV,
+импортёр вычисляет касательные по треугольникам. Без обоих атрибутов
+эти четыре числа остаются нулями.
 
-Migrated Slang material/pass shaders should model per-draw data as named
-draw-scope constant buffers, not push constants. The renderer binds those
-buffers by reflected resource name (`draw_data`, `depth_draw`, `normal_draw`,
-`u_push`, etc.), and backend placement comes from the layout sidecar.
+## Что меняется при каждом вызове {#3-draw-constants-and-push-constants}
 
-Standalone debug/UI paths may still use pass-local push constants.
+[Метка фазы](render-phase-semantics.md) `id` отвечает за выбор
+объекта. Для отдельного меша матрица модели и цвет выбора меняются
+вместе, но читаются на разных стадиях. В [программе выбора](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin-engine-id.slang)
+есть два отдельных блока `draw`.
 
-### Pass-local push constants (128 B max)
+| Программа | Ресурс | Содержимое | Байт |
+| --- | --- | --- | ---: |
+| Цвет поверхности | `draw_data` | Матрица модели | 64 |
+| Карта теней | `shadow_draw` | Матрица модели | 64 |
+| Глубина | `depth_draw` | Матрица модели | 64 |
+| Нормаль | `normal_draw` | Матрица модели | 64 |
+| Выбор, вершина | `id_model` | Матрица модели | 64 |
+| Выбор, фрагмент | `id_pick` | Четыре компоненты `pick_color` | 16 |
 
-All graphics stages share a single push-constant range of **128 bytes**. This
-is the Vulkan 1.0 minimum guaranteed by `maxPushConstantsSize` — don't exceed
-it.
+Если в одной команде [объединены несколько мешей](render/visibility.md),
+один цвет выбора на весь вызов потерял бы различие между объектами.
+Тогда [вершинная программа](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin-engine-id-batched.slang)
+принимает от геометрии ещё и целое `a_pick_id`. Значение доживает
+до фрагмента, где превращается в цвет.
 
-Each pass declares its own `*PushStd140` struct that fits in 128 B, typed so
-the CPU side and the shader stay in sync:
+### Push constants, до 128 байт {#pass-local-push-constants-128-b-max}
 
-| Pass | Struct | Contents | Size |
-|---|---|---|---|
-| ColorPass | `draw_data` resource | `mat4 _u_model` | 64 B |
-| ShadowPass | `ShadowPushStd140` via draw resource | `mat4 u_model` | 64 B |
-| DepthPass | `DepthDrawStd140` via `depth_draw` | `mat4 u_model` | 64 B |
-| IdPass | `IdPushStd140` via `u_push` draw resource | `mat4 u_model`, `vec4 u_pickColor` | 80 B |
-| NormalPass | `NormalDrawStd140` via `normal_draw` | `mat4 u_model` | 64 B |
-| SolidPrimitive | `u_push` / `SolidPush` | `mat4 u_mvp`, `vec4 u_color` | 80 B |
-| Immediate | `u_push` / `ImmPush` | `mat4 u_mvp` | 64 B |
-| Text2D | `Text2DPushBlock` | `mat4 u_projection`, `vec4 u_color` | 80 B |
-| UIRenderer | `UIPushBlock` | `mat4 u_projection`, `vec4 u_tint`, flags | ≤80 B |
+Имя `u_push` легко вводит в заблуждение. У
+[`termin-engine-static-mesh`](render/stages.md?find=termin-engine-static-mesh)
+это обычный буфер констант области `draw` размером 224 байта.
+Ограничение в 128 байт относится к отдельной операции
+[`RenderContext2::set_push_constants`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/render_context.cpp#L1204).
+Контекст откладывает отправку до подготовки конвейера. При превышении
+предела он пишет ошибку в журнал и снимает ожидающую отправку.
 
-**OpenGL emulation:** on OpenGL the push-constant range is backed by a ring UBO
-at binding **14** (`TGFX2_PUSH_CONSTANTS_BINDING`). Parser converts
-`layout(push_constant) uniform XxxPushBlock { ... }` to
-`layout(std140, binding = 14) uniform XxxPushBlock { ... }` under the
-`#ifndef VULKAN` branch.
+| Устройство | Реализация операции |
+| --- | --- |
+| [Vulkan](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/vulkan/vulkan_command_list.cpp#L482) | Один диапазон с нулевого смещения для всех графических стадий, вызов `vkCmdPushConstants` |
+| [OpenGL](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/opengl/opengl_command_list.cpp#L296) | Участок кольцевого буфера констант с привязкой 14 |
+| [D3D11](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/d3d11/d3d11_command_list.cpp#L328) | Отдельный буфер констант в регистре `b13` |
+| [WebGPU](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/webgpu/webgpu_command_list.cpp) | Операция не поддерживается, список команд сообщает об ошибке |
 
-**D3D11 emulation:** D3D11 has no native push constants. Slang/HLSL targets
-must receive the same data through a small per-draw cbuffer. Reserve
-`register(b14)` for that emulation so it mirrors the OpenGL UBO binding.
+## Новый блок или текстура {#4-rules-for-adding-a-new-ubo--sampler}
 
----
+У нового ресурса есть производитель и потребитель. В коде прохода
+нужно определить, кто и в какой момент предоставляет данные. В Slang
+этому отвечает имя переменной, её тип и область, например
+`[[TerminScope("pass")]]`. Место на устройстве назначает
+[компилятор](render/artifacts.md). Для программы без его метаданных
+владелец должен сам предоставить сведения, необходимые для привязки
+по имени.
 
-## 4. Rules for adding a new UBO / sampler
-
-1. **Check this document** for existing struct layouts — reuse a UBO instead
-   of doubling up.
-2. **Pick a logical resource name and scope.** Examples: `per_frame` is
-   `frame`, shadow resources are `pass`, material properties/textures are
-   `material`, large object constants are `draw`, and skinning data is
-   `bone_block` in `draw`.
-3. **For Slang, do not author backend layout attributes.** Add the resource
-   declaration by name, annotate explicit scope with `[[TerminScope("...")]]`
-   from the Termin Slang prelude, and let artifact layout metadata carry
-   backend placement. Raw GLSL sources are not scanned for historical engine
-   fixed slots; if a raw shader remains, its owner must provide explicit
-   resource layout metadata or avoid bind-by-name engine resources.
-4. **Pick the narrowest `stageFlags`** you can. Skinning only writes from
-   VS, so `BoneBlock` is `VK_SHADER_STAGE_VERTEX_BIT` only.
-5. **Document the struct here** with offsets and a `static_assert(sizeof(...)
-   == ...)` in the C++ source.
-6. **Mirror GL.** If an OpenGL backend path needs explicit block binding,
-   keep it driven by shader resource metadata after `bind_shader`.
-7. **Update this doc in the same commit as the C++ change.** Future
-   debugging depends on the table matching reality.
+Для общей структуры полезно зафиксировать с обеих сторон и размер,
+и смещения. Два соседних числа могут поменяться местами, и
+`static_assert(sizeof(...))` этого не заметит. Пары `offsetof` и
+`fields[].offset` такую перестановку обнаружат. Для массивов важен
+ещё и шаг. Два **разных** элемента в пробных данных позволяют увидеть
+ошибку, которая останется незаметной при чтении элемента с индексом 0.

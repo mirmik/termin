@@ -12,6 +12,7 @@ import shutil
 import socket
 import struct
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -242,6 +243,47 @@ def wait_for_page(debug_port: int, page_url: str, timeout: float = 30.0) -> dict
     )
 
 
+@contextmanager
+def chromium_page(*flags: str):
+    """Provide one blank DevTools target with a private profile and no application-specific flags."""
+    with tempfile.TemporaryDirectory(prefix="termin-browser-") as profile, tempfile.TemporaryFile() as logs:
+        port = available_port()
+        with subprocess.Popen([
+            find_browser(), "--no-first-run", "--window-size=1280,900", "--force-device-scale-factor=1",
+            "--disable-background-networking", "--disable-sync", *flags,
+            f"--remote-debugging-port={port}", f"--user-data-dir={profile}",
+            "about:blank",
+        ], stdout=logs, stderr=subprocess.STDOUT) as browser:
+            try:
+                try:
+                    page = wait_for_page(port, "about:blank")
+                except RuntimeError:
+                    logs.seek(0)
+                    print(logs.read().decode(errors="replace")[-8192:], file=sys.stderr)
+                    raise
+                devtools = DevToolsSocket(page["webSocketDebuggerUrl"])
+                try:
+                    for domain in ("Page", "Runtime", "Log"):
+                        devtools.call(domain + ".enable")
+                    yield devtools
+                finally:
+                    # Let network and storage processes flush the private profile
+                    # before TemporaryDirectory removes it.
+                    try:
+                        devtools.call("Browser.close")
+                    finally:
+                        devtools.close()
+            finally:
+                try:
+                    code = browser.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    print("Chromium did not shut down, terminating it", file=sys.stderr)
+                    browser.kill()
+                    code = browser.wait(timeout=5)
+            if code:
+                raise RuntimeError(f"Chromium exited with status {code}")
+
+
 def wait_for_result(devtools: DevToolsSocket, timeout: float = 30.0) -> str:
     deadline = time.monotonic() + timeout
     expression = "document.querySelector('#result')?.textContent ?? ''"
@@ -441,7 +483,9 @@ def evaluate(devtools: DevToolsSocket, expression: str):
         "expression": expression, "returnByValue": True, "awaitPromise": True,
     })
     if "exceptionDetails" in response:
-        raise RuntimeError(f"Chart script failed: {response['exceptionDetails']}")
+        details = response["exceptionDetails"]
+        description = details.get("exception", {}).get("description") or details["text"]
+        raise RuntimeError(f"Page script failed: {description}")
     return response["result"].get("value")
 
 
