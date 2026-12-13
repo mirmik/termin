@@ -42,19 +42,17 @@ def builtin_shader_catalog_path() -> Path:
 
 
 def builtin_shader_source(filename: str) -> str:
-    for root in builtin_shader_roots():
-        path = root / filename
-        if path.exists():
-            return path.read_text(encoding="utf-8")
-    roots = ", ".join(str(root) for root in builtin_shader_roots())
-    raise FileNotFoundError(f"Built-in shader source '{filename}' was not found in: {roots}")
+    # A missing stage must not be silently borrowed from a different catalog.
+    return (builtin_shader_catalog_path().parent / filename).read_text(encoding="utf-8")
 
 
 def _repo_builtin_shader_root() -> Path | None:
-    for parent in Path(__file__).resolve().parents:
-        root = parent / "termin-graphics" / "resources" / "builtin_shaders"
-        if root.is_dir():
-            return root
+    # The installed SDK can itself live inside a checkout. Only a source
+    # import from the editor package should use the checkout's shader files.
+    module = Path(__file__).resolve()
+    for parent in module.parents:
+        if parent.name == "editor" and module.is_relative_to(parent / "termin-project-build/python"):
+            return parent.parent / "graphics/termin-graphics/resources/builtin_shaders"
     return None
 
 
