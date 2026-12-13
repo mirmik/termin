@@ -92,6 +92,75 @@ sdk/bin/termin_shaderc compile --language slang --target vulkan \
 настольном шейдере не воспроизведёт эту работу. Целевой профиль
 устанавливается при подготовке данных приложения.
 
+## Куда делись 109 стадий
+
+В установленном SDK имя `termin-runtime-default-color.vert.glsl`
+встречается дважды. Один файл лежит в `shaders/opengl`, другой
+в `shaders/opengl330`. В дереве сборки, откуда оба попали в SDK,
+первого файла уже нет.
+
+Такой результат дали запущенные подряд `task build` и
+`task test -- --python` в обычной сборке Full на Linux. Установленный
+SDK сохранил оба варианта, а [тестовая сборка](../building/plan.md#графические-устройства-и-шейдеры)
+из двух вариантов OpenGL запросила только GLSL 330. Обе команды
+используют один каталог CMake. В нём
+[сборщик](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L429)
+после успешной компиляции убирает файлы прежнего перечня,
+не вошедшие в новый.
+
+В обоих деревьях перечень стадий хранится в
+`share/termin/builtin-shader-artifacts.json`.
+
+| Где читаем манифест | `vulkan` | `opengl` | `opengl330` | Всего |
+| --- | ---: | ---: | ---: | ---: |
+| `sdk/share/termin` | 109 | 109 | 109 | 327 |
+| `build/Release/share/termin` | 109 | 0 | 109 | 218 |
+
+Если посчитать в `build/Release/share/termin/shaders` все файлы
+`*.layout.json`, получится ещё одно число. На этой машине их было
+234. Четыре из них лежали даже в каталоге `opengl`, в том числе
+`termin-engine-fsq.vert.glsl.layout.json`. Все 16 дополнительных
+файлов открылись в [просмотрщике раскладок](layout.md). Узнать,
+что подготовила именно эта сборка, можно по её манифесту.
+
+Две разности отвечают на разные вопросы. Первая показывает,
+чего не хватает для заявленного комплекта. Вторая — сколько файлов
+осталось за его пределами. В этом примере получились 0 и 16.
+
+```python
+from pathlib import Path
+import json
+
+root = Path("build/Release/share/termin")
+manifest = json.loads((root / "builtin-shader-artifacts.json").read_bytes())
+listed = {root / row["layout"] for row in manifest["artifacts"]}
+present = set((root / "shaders").rglob("*.layout.json"))
+print("В перечне, но нет на диске", len(listed - present))
+print("На диске сверх перечня", len(present - listed))
+```
+
+### Три контрольные суммы
+
+Во всех 218 общих записях различалось ровно одно поле, `input_sha256`.
+Это первое условие повторного использования результата из кэша.
+При несовпадении ключа сборщик заново компилирует стадию.
+В [ключ](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L329)
+входят исходники вместе с зависимостями, инструменты и пути к ним,
+цель, UUID, стадия и значения `LD_LIBRARY_PATH` и `TERMIN_SLANGC`.
+Два запуска использовали разные установки
+[Slang](../building/tools.md#два-места-для-slang) одной версии. К тому же перед запуском CMake
+[тесты](https://github.com/mirmik/termin/blob/master/scripts/test/cpp.sh#L163) добавили в `LD_LIBRARY_PATH`
+каталоги библиотек.
+
+Две другие суммы относятся к результату компиляции.
+`sha256` проверяет программу, `layout_sha256` — описание её ресурсов.
+Когда ключ совпал, [обе суммы](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/cmake/compile_builtin_shader_artifacts.py#L247)
+ещё предстоит сверить с файлами на диске. Даже если повреждено
+только описание ресурсов, заново готовится вся пара.
+
+В этом опыте все 218 стадий прошли повторную компиляцию.
+У всех 218 совпали и байты программы, и байты описания ресурсов.
+
 ## Где движок ищет файл
 
 В `ShaderArtifactResolver` у устройства есть основной каталог
