@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import tempfile
+import zlib
 
 import numpy as np
 
@@ -20,13 +21,39 @@ from termin.player._lighting_maps import Lightmap
 _SKY_ONLY = b"TERMIN-LIGHTING 1\n"
 _ISOTROPIC = b"TERMIN-LIGHTING 2\n"
 _DIRECTIONAL = b"TERMIN-LIGHTING 3\n"
-_MAPPED = b"TERMIN-LIGHTING 4\n"
+_MAPPED_RAW = b"TERMIN-LIGHTING 4\n"
+_MAPPED = b"TERMIN-LIGHTING 5\n"
 _HEADER_LIMIT = 16 * 1024 * 1024
 _SAMPLES = {"preview": 32, "final": 256}
 
 
 def lighting_path(scene_path: str | Path) -> Path:
     return Path(scene_path).with_suffix(".scene.lighting")
+
+
+def _read_payload(stream, magic: bytes, path: Path) -> bytes:
+    # SH packs four atlas slices per Z layer, so 25 bytes per SH probe
+    # still fit within the upper bound for a single RGB atlas.
+    limit = 4096 * 4096 * (1 if magic == _SKY_ONLY else 7)
+    if magic in (_MAPPED_RAW, _MAPPED):
+        # RGBA16F texels and at most 4M triangles with float2 per corner.
+        limit += 4096 * 4096 * 8 + 4194304 * 24
+    length = os.fstat(stream.fileno()).st_size - stream.tell()
+    # Leave room for deflate overhead on incompressible input. Check the
+    # decompressed size separately, independent of any file-supplied metadata.
+    if not 0 <= length <= (limit + limit // 100 if magic == _MAPPED else limit):
+        raise ValueError(f"{path}: lighting payload exceeds atlas limits")
+    data = stream.read(length)
+    if magic != _MAPPED:
+        return data
+    decoder = zlib.decompressobj()
+    try:
+        payload = decoder.decompress(data, limit + 1)
+    except zlib.error as error:
+        raise ValueError(f"{path}: invalid compressed lighting payload ({error})") from error
+    if len(payload) > limit or not decoder.eof or decoder.unused_data:
+        raise ValueError(f"{path}: invalid compressed lighting payload size or stream boundary")
+    return payload
 
 
 def settings_for(quality: str, spacing: float, bounces: int = 0, lightmap_density: float = 0) -> dict:
@@ -151,8 +178,16 @@ class Lighting:
             tmp.write(_MAPPED if self.lightmap is not None else _DIRECTIONAL if self.sh is not None else _ISOTROPIC)
             tmp.write(checksum.digest())
             tmp.write(header)
-            for data in parts:
-                tmp.write(data)
+            if self.lightmap is None:
+                for data in parts:
+                    tmp.write(data)
+            else:
+                # The atlas contains large empty areas and repeated borders.
+                # Stream the arrays separately to avoid copying the full atlas.
+                encoder = zlib.compressobj(level=1)
+                for data in parts:
+                    tmp.write(encoder.compress(data))
+                tmp.write(encoder.flush())
             tmp.close()
             Path(tmp.name).replace(path)
 
@@ -164,22 +199,13 @@ class Lighting:
             return None
         with stream:
             magic = stream.readline(len(_DIRECTIONAL) + 1)
-            if magic not in (_MAPPED, _DIRECTIONAL, _ISOTROPIC, _SKY_ONLY):
+            if magic not in (_MAPPED, _MAPPED_RAW, _DIRECTIONAL, _ISOTROPIC, _SKY_ONLY):
                 raise ValueError(f"{path}: unsupported lighting format")
             expected = stream.read(32)
             header = stream.readline(_HEADER_LIMIT + 1)
             if len(header) > _HEADER_LIMIT or not header.endswith(b"\n"):
                 raise ValueError(f"{path}: invalid lighting header size")
-            # SH packs four atlas slices per Z layer, so 25 bytes per SH probe
-            # still fit within the upper bound for a single RGB atlas.
-            limit = 4096 * 4096 * (1 if magic == _SKY_ONLY else 7)
-            if magic == _MAPPED:
-                # RGBA16F texels and at most 4M triangles with float2 per corner.
-                limit += 4096 * 4096 * 8 + 4194304 * 24
-            length = os.fstat(stream.fileno()).st_size - stream.tell()
-            if not 0 <= length <= limit:
-                raise ValueError(f"{path}: lighting payload exceeds atlas limits")
-            payload = stream.read(length)
+            payload = _read_payload(stream, magic, path)
         checksum = hashlib.sha256(header)
         checksum.update(payload)
         if checksum.digest() != expected:
@@ -193,14 +219,15 @@ class Lighting:
                                     options.get("lightmap_density", 0))
             objects = info["objects"]
             bounds = _checked_bounds(objects)
-            directional = magic in (_DIRECTIONAL, _MAPPED)
+            mapped = magic in (_MAPPED_RAW, _MAPPED)
+            directional = mapped or magic == _DIRECTIONAL
             grid = probe_grid(bounds, settings["spacing"], directional=directional)
             count = grid["probes"]
             expected_size = count * (25 if directional else 7 if settings["bounces"] else 1)
             if not info["scene_uuid"] or options != settings or grid != info["grid"]:
                 raise ValueError("inconsistent scene, grid or sample count")
             lightmap = None
-            if magic == _MAPPED:
+            if mapped:
                 lightmap = Lightmap.read(info["lightmap"], objects, payload, expected_size)
             elif len(payload) != expected_size:
                 raise ValueError("inconsistent lighting sample count")

@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import zlib
 
 import pytest
 
@@ -386,7 +387,18 @@ with open_authoring_project("Demo.terminproj") as project:
     assert left["sky_visibility"] < right["sky_visibility"]
     assert scene.read_bytes() == original
     saved = artifact.read_bytes()
-    assert saved.startswith(b"TERMIN-LIGHTING 4\n")
+    magic = b"TERMIN-LIGHTING 5\n"
+    assert saved.startswith(magic)
+    offset = saved.index(b"\n", len(magic) + 32) + 1
+    raw = zlib.decompress(saved[offset:])
+    assert len(raw) > len(saved) - offset
+    # Version 4 used the same checksum and header with uncompressed arrays.
+    artifact.write_bytes(b"TERMIN-LIGHTING 4\n" + saved[len(magic):offset] + raw)
+    assert _bake(scene, "--check", *args)["lightmap_probes"] == [left, right]
+    for invalid in (saved[:-1], saved + b"trailing", saved[:offset] + b"bad", saved[:offset] + zlib.compress(raw[:-1])):
+        artifact.write_bytes(invalid)
+        assert not _bake(scene, "--check", code=2)["ok"]
+    artifact.write_bytes(saved)
     check = _bake(scene, "--check", *args)
     assert check["status"] == "current" and check["lightmap_probes"] == [left, right]
     assert _bake(scene, "--force")["status"] == "baked" and artifact.read_bytes() == saved
