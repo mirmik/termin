@@ -19,7 +19,7 @@ def write(file: Path, text: str):
 
 
 def catalogue(site: Path, page: str = "", anchor: str = ""):
-    index = {"pages": [{"path": page, "entries": [[anchor, "Заголовок", "Текст"]]}]}
+    index = {"pages": [{"path": page, "title": "Порт", "entries": [[anchor, "Заголовок", "Текст"]]}]}
     write(site / "search/reader.js", links.CATALOGUE + json.dumps(index) + ";\n")
 
 

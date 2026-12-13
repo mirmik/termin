@@ -43,7 +43,7 @@ case "$*" in
         while [ "$1" != "--site-dir" ]; do shift; done
         mkdir -p "$2/search"
         echo current > "$2/index.html"
-        echo 'document.currentScript.catalogue={"pages":[{"path":"","entries":[["","",""]]}]};' > "$2/search/reader.js"
+        echo 'document.currentScript.catalogue={"pages":[{"path":"","title":"Home","entries":[["","",""]]}]};' > "$2/search/reader.js"
         if [ -f broken ]; then echo '<a href="missing.png">link</a>' >> "$2/index.html"; fi
         case "$2" in
             */library) if [ -f fail ]; then exit 67; fi ;;
@@ -67,6 +67,7 @@ def run(root, *args, **changes):
 
 @pytest.mark.parametrize("variable,command", [
     ("TERMIN_DOCS_SITE", ("build",)),
+    ("TERMIN_DOCS_OFFLINE", ("offline",)),
     ("TERMIN_DOCS_ENV", ("setup", "--force")),
 ])
 def test_unowned_directories_are_never_cleared(checkout, variable, command):
@@ -95,6 +96,13 @@ def test_symlink_and_nested_outputs_are_rejected(checkout):
     for prefix, site in [("env", "env"), ("env", "env/site"), ("site/venv", "site")]:
         result = run(checkout, "build", TERMIN_DOCS_ENV=prefix, TERMIN_DOCS_SITE=site)
         assert result.returncode and "overlap" in result.stderr, result
+
+
+@pytest.mark.parametrize("location", ["_site", "_site/inside", "build", "build/python-envs/docs/snapshot"])
+def test_offline_site_may_not_overlap_the_other_outputs(checkout, location):
+    result = run(checkout, "offline", TERMIN_DOCS_OFFLINE=location)
+    assert result.returncode and "overlap" in result.stderr, result
+    assert not (checkout / "build/docs-plan.tsv").exists()
 
 
 def test_help_and_bad_arguments_do_no_work(checkout):

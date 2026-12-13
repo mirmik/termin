@@ -259,9 +259,11 @@
   function link(path, directory = false) {
     const [file, anchor] = path.split("#");
     const result = document.createElement("a");
-    result.href = "https://github.com/mirmik/termin/" + (directory ? "tree" : "blob")
-      + "/master/" + file.split("/").map(encodeURIComponent).join("/")
-      + (anchor ? "#" + encodeURIComponent(anchor) : "");
+    const local = document.documentElement.dataset.terminSources;
+    const relative = file.split("/").map(encodeURIComponent).join("/");
+    result.href = local ? local + relative + ".html"
+      : "https://github.com/mirmik/termin/" + (directory ? "tree" : "blob") + "/master/" + relative;
+    if (anchor) result.hash = anchor;
     result.textContent = path;
     return result;
   }

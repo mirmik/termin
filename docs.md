@@ -47,6 +47,9 @@
 * [Заметки об архитектуре](docs/architecture/index.md),
   [протоколы](docs/architecture-council/index.md) и [история миграций](docs/plans/index.md).
 
-Собрать все пять сайтов на Linux можно командой `task docs:build`.
+На Linux `task docs:build` собирает все пять книг в `_site/`.
+В `index.html` есть общий поиск по `/`. Задача `task docs:offline`
+добавляет к статьям исходники. В `build/termin-handbook/` можно открыть
+книгу на месте или взять с собой `Termin.zip`.
 [Обложка и её исходники](docs/port/index.md) показывают, что у шести
 свай и буквы T общего больше, чем кажется.

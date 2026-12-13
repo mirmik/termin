@@ -161,9 +161,11 @@ p.z = level;
 
 ## Собрать пример
 
-[Проект CMake](glint/CMakeLists.txt), четыре исходных файла на C и C++,
-заголовок и проверка Python лежат в
-[одном каталоге](https://github.com/mirmik/termin/tree/master/docs/embedding/glint).
+В [каталоге примера](https://github.com/mirmik/termin/tree/master/docs/embedding/glint)
+лежат [проект CMake](https://github.com/mirmik/termin/blob/master/docs/embedding/glint/CMakeLists.txt),
+[заголовок](glint/glint.h), [расчёт](glint/glint.c),
+[программа на C](glint/main.c), [расширение](glint/module.cpp),
+[программа с интерпретатором](glint/host.cpp) и [проверка Python](glint/check.py).
 Из корня репозитория с готовым `sdk-core/` на Linux выполняются команды
 
 ```bash

@@ -124,11 +124,7 @@ def publication_plan(python: Path) -> list[tuple[str, str, str]]:
     return rows
 
 
-def build(python: Path, site: Path) -> None:
-    # The driver runs with -I. Import helpers only from the repository's build scripts.
-    sys.path.insert(0, str(ROOT / "scripts/build"))
-    from docs_links import Publication
-
+def build(python: Path, site: Path, kind: str) -> None:
     rows = publication_plan(python)
     site.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".termin-docs-build-", dir=site.parent) as temp:
@@ -143,14 +139,24 @@ def build(python: Path, site: Path) -> None:
                 ])),
                 check=True,
             )
-        Publication(stage, ROOT).assemble([directory for _, _, directory in rows])
-        with install(site, "site"):
+        directories = [directory for _, _, directory in rows]
+        if kind == "offline":
+            # Use the same pinned Pygments as MkDocs for the code excerpts.
+            subprocess.run([python, "-I", "-u", ROOT / "scripts/build/docs_sources.py",
+                            stage, *directories], check=True)
+        else:
+            # The driver runs with -I. Import helpers only from the repository's build scripts.
+            sys.path.insert(0, str(ROOT / "scripts/build"))
+            from docs_links import Publication
+
+            Publication(stage, ROOT).assemble(directories)
+        with install(site, kind):
             stage.rename(site)
     print(f"Documentation site built at: {site}")
 
 
 def main(action: str, args: list[str]) -> None:
-    if action not in {"build", "setup", "serve"}:
+    if action not in {"build", "offline", "setup", "serve"}:
         raise ValueError(f"Unknown docs task: {action}")
     force = False
     if action != "serve":
@@ -162,16 +168,24 @@ def main(action: str, args: list[str]) -> None:
 
     env = destination("TERMIN_DOCS_ENV", ENV)
     site = destination("TERMIN_DOCS_SITE", SITE)
-    if env.is_relative_to(site) or site.is_relative_to(env):
-        raise ValueError(f"Documentation environment and site overlap: {env}, {site}")
+    output = site
+    kind = "site"
+    if action == "offline":
+        kind = "offline"
+        output = destination("TERMIN_DOCS_OFFLINE", ROOT / "build/termin-handbook")
+        if output.is_relative_to(site) or site.is_relative_to(output):
+            raise ValueError(f"Portable edition and hosted site overlap: {output}, {site}")
+    for path in (site, output):
+        if env.is_relative_to(path) or path.is_relative_to(env):
+            raise ValueError(f"Documentation environment and output overlap: {env}, {path}")
     (ROOT / "build").mkdir(exist_ok=True)
     with (ROOT / "build/docs.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        if action == "build":
-            check_output(site, "site")
+        if action in {"build", "offline"}:
+            check_output(output, kind)
         python = setup(env, force)
-        if action == "build":
-            build(python, site)
+        if action in {"build", "offline"}:
+            build(python, output, kind)
     if action == "serve":
         os.execv(python, [str(python), "-I", "-m", "mkdocs", "serve", *args])
 

@@ -111,6 +111,11 @@ termin editor .
   и [приложения на C#](docs/embedding/csharp.md).
 - [Тестовые проекты](test-projects/README.md) с готовыми сценами и инструкциями.
 
+На Linux `task docs:build` собирает все пять книг. Можно сразу открыть
+`_site/index.html`. Задача `task docs:offline` добавляет к статьям
+[упомянутые в них исходники](docs/documentation-system.md) и упаковывает
+всё в `build/termin-handbook/Termin.zip`.
+
 ## Разработка Termin
 
 Все [команды проекта](docs/building/tasks.md) вызываются через корневой

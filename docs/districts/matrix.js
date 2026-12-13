@@ -43,7 +43,11 @@
       for (const [type, path] of Object.entries(proof)) {
         if (source !== "all" && source !== type) continue;
         const a = element("a", proofNames[type]);
-        a.href = "https://github.com/mirmik/termin/blob/master/" + path;
+        const local = document.documentElement.dataset.terminSources;
+        const [file, fragment] = path.split("#");
+        const relative = file.split("/").map(encodeURIComponent).join("/");
+        a.href = local ? local + relative + ".html" : "https://github.com/mirmik/termin/blob/master/" + relative;
+        if (fragment) a.hash = fragment;
         a.title = path;
         a.setAttribute("aria-label", [consumer, "→", target, proofNames[type], path].join(" "));
         evidence.append(a);

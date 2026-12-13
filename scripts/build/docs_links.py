@@ -31,7 +31,8 @@ class Document(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.book = book
         self.page = page
-        self.urls: dict[str, str] = {}
+        self.urls: dict[tuple[str, str], str] = {}
+        self.section = ""
         self.changes: list[tuple[int, int, str]] = []
 
     def process(self) -> None:
@@ -48,13 +49,20 @@ class Document(HTMLParser):
                 at = end
             chunks.append(text[at:])
             source.write_text("".join(chunks), encoding="utf-8")
-        self.book.links += len(self.urls)
+        self.book.links += len({url for url, _ in self.urls})
 
     def handle_starttag(self, tag, attrs):
+        if tag == "html" and self.book.sources:
+            line, column = self.getpos()
+            start = self.starts[line - 1] + column + len("<html")
+            path = local_link(self.page, "sources")
+            self.changes.append((start, start, f' data-termin-sources="{path}/"'))
         values = dict(attrs)
         anchor = values.get("id") or (tag == "a" and values.get("name"))
         if anchor:
             self.book.ids[self.page].add(anchor)
+            if tag in {"h2", "h3", "h4"}:
+                self.section = anchor
         if not (values.get("href") or values.get("src")):
             return
 
@@ -65,12 +73,13 @@ class Document(HTMLParser):
             address = unescape(attr[field])
             if not address:
                 continue
-            if address not in self.urls:
-                self.urls[address] = self.book.resolve(self.page, address)
-            changed = self.urls[address]
+            section = self.section if self.book.sources and address.startswith("https://github.com/") else ""
+            if (address, section) not in self.urls:
+                self.urls[address, section] = self.book.resolve(self.page, address, section)
+            changed = self.urls[address, section]
             # A hosted 404 is served at an unknown path and needs absolute URLs.
             if (address == changed or "canonical" in (values.get("rel") or "").split()
-                    or posixpath.basename(self.page) == "404.html"):
+                    or (not self.book.sources and posixpath.basename(self.page) == "404.html")):
                 continue
             line, column = self.getpos()
             offset = self.starts[line - 1] + column
@@ -81,14 +90,16 @@ class Document(HTMLParser):
 
 
 class Publication:
-    def __init__(self, root: Path, repository: Path):
+    def __init__(self, root: Path, repository: Path, sources=None):
+        self.sources = sources
+        self.titles: dict[str, str] = {}
         self.root = root
         self.repository = repository
         self.files = {p.relative_to(root).as_posix() for p in root.rglob("*") if p.is_file()}
         self.ids: dict[str, set[str]] = defaultdict(set)
         self.references: dict[tuple[str, str], str] = {}
         self.links = 0
-        self.repo_links = 0
+        self.repo_links: set[tuple[str, str]] = set()
         self.errors: dict[str, str] = {}
 
     def record(self, page: str, target: str, fragment: str) -> None:
@@ -97,17 +108,22 @@ class Publication:
         elif fragment and target.endswith(".html"):
             self.references.setdefault((target, unquote(fragment)), page)
 
-    def resolve(self, page: str, address: str) -> str:
+    def resolve(self, page: str, address: str, section: str = "") -> str:
         url = urlsplit(urljoin(PORTAL + quote(page), address))
         path = unquote(url.path)
+        if self.sources and address.rstrip("/") == "https://github.com/mirmik/termin":
+            return local_link(page, "sources/index.html")
         if url.hostname == "github.com" and (match := REPOSITORY.fullmatch(path)):
-            self.repo_links += 1
+            self.repo_links.add((page, address))
             kind, name = match.groups()
             source = self.repository / name
             if ".." in name.split("/") or name.startswith("/") or not (
                 source.is_dir() if kind == "tree" else source.is_file()
             ):
                 self.errors.setdefault("missing repository path " + name, page)
+            elif self.sources and kind != "edit":
+                self.sources.add(name, kind, page, section, url.fragment)
+                return local_link(page, f"sources/{name.rstrip('/')}.html", fragment=url.fragment)
             return address
         if url.netloc != BASE.netloc or not path.startswith(BASE.path):
             if not urlsplit(address).netloc and not urlsplit(address).scheme:
@@ -139,6 +155,7 @@ class Publication:
             for article in json.loads(data[len(CATALOGUE):-1])["pages"]:
                 target = posixpath.normpath(posixpath.join(directory, article["path"], "index.html"))
                 indexed.add(target)
+                self.titles[target] = article["title"]
                 for anchor, _, _ in article["entries"]:
                     self.record(name, target, anchor)
                     entries += 1
@@ -159,4 +176,4 @@ class Publication:
             details = "\n".join(f"{page}: {error}" for error, page in sorted(self.errors.items())[:25])
             raise ValueError(f"{len(self.errors)} documentation link error(s):\n{details}")
         print(f"Checked {len(documents)} HTML documents, {self.links} URLs "
-              f"({self.repo_links} in the repository), {entries} search entries")
+              f"({len(self.repo_links)} in the repository), {entries} search entries")

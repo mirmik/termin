@@ -42,6 +42,8 @@
 
 [Измеритель](https://github.com/mirmik/termin/blob/master/scripts/smoke-editor-idle) запускает установленный
 редактор на отдельной копии [небольшого проекта](https://github.com/mirmik/termin/tree/master/tests/fixtures/windows-d3d11-scene).
+В его [стартовой сцене](https://github.com/mirmik/termin/blob/master/tests/fixtures/windows-d3d11-scene/Main.scene)
+стоит куб `D3D11 Smoke Cube`.
 У каждого запуска свои настройки, порт и файл сеанса MCP. Появление
 файла означает, что к редактору уже можно обратиться. Инициализация
 графики ещё может продолжаться. Отсчёт прогрева начинается с ответа

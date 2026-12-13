@@ -19,6 +19,12 @@ tasks:
     cmds:
       - ./scripts/build/docs.sh build {{.CLI_ARGS}}
 
+  docs:offline:
+    desc: Build a portable handbook with local source references and a verified ZIP
+    platforms: [linux]
+    cmds:
+      - ./scripts/build/docs.sh offline {{.CLI_ARGS}}
+
   docs:serve:
     desc: Serve the root documentation site with live reload
     cmds:

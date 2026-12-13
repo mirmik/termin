@@ -38,7 +38,9 @@ C++20 и Python 3 для запуска сборки. [Системные биб
 
 ## 2. Посмотрите готовый проект
 
-Пример лежит в [каталоге проектов](https://github.com/mirmik/termin/tree/master/test-projects/desktop-physics-showcase).
+В [каталоге примера](https://github.com/mirmik/termin/tree/master/test-projects/desktop-physics-showcase)
+лежат [файл проекта](https://github.com/mirmik/termin/blob/master/test-projects/desktop-physics-showcase/DesktopPhysicsShowcase.terminproj)
+и [стартовая сцена](https://github.com/mirmik/termin/blob/master/test-projects/desktop-physics-showcase/Scenes/Main.scene).
 Из корня репозитория его можно сразу открыть в редакторе.
 
 ```bash
