@@ -1,167 +1,175 @@
-# Termin: город сложных машин
+# Termin. Город сложных машин {#termin-город-сложных-машин}
 
-<div class="termin-kicker">Engine / editor / simulation</div>
+Termin — трёхмерный движок и редактор для игр, интерактивных
+приложений и моделирования. На нём можно собрать порт, научить кран
+разгружать суда или выяснить, почему у крана раскачивается груз.
 
-<div class="termin-lead" markdown>
-Termin — 3D-движок и нативный редактор для интерактивных приложений, игр,
-робототехники и физического моделирования. Внутри — сцены, рендеринг,
-симуляция, Python, C++ и достаточно движущихся частей, чтобы сухая
-документация стала ещё одной разновидностью производственной аварии.
+<div class="termin-routes" markdown="1">
+
+[Первые шаги](getting-started.md)
+[Редактор](https://mirmik.github.io/termin/termin-app/)
+[Сцена из кода](scene-generation.md)
+[Пакеты](modules.md)
+[Команды](building/tasks.md)
+
 </div>
 
-Проект активно развивается и пока ориентирован на сборку из исходников. Если
-вы здесь впервые, начните с [первых шагов](getting-started.md): там есть готовая
-физическая сцена и маршрут создания собственного проекта. Если вы меняете сам
-движок, сначала посмотрите [карту районов](districts/index.md) — она объясняет,
-кто чем владеет и почему ближайший каталог не всегда является законным местом
-для нового кода.
+<link rel="stylesheet" href="port/cover.css">
+<figure class="port-pair">
+<div class="port-panels">
+<div data-view="type"><img width="1600" height="640" src="port/type.png" alt="Надпись Termin из кубиков. У буквы i красно-белая ножка и жёлтая светящаяся точка."><svg aria-hidden="true"><polygon></polygon><polygon></polygon></svg></div>
+<div data-view="port"><img width="768" height="640" src="port/port.png" alt="Катер с красным флажком у деревянной пристани. Под крышей полосатого маяка горит тот же огонь."><svg aria-hidden="true"><polygon></polygon><polygon></polygon></svg></div>
+</div>
+<div class="port-choice" hidden>
+<div>
+<button type="button" aria-label="Предыдущая деталь" data-step="-1">←</button>
+<select aria-label="Деталь надписи и пристани"></select>
+<button type="button" aria-label="Следующая деталь" data-step="1">→</button>
+</div>
+<span class="port-status" role="status"></span>
+</div>
+<output></output>
+</figure>
+<script src="port/parts.js" defer></script>
+<script src="port/cover.js" defer></script>
+
+У надписи и пристани 43 общие детали. Нажмите на букву T, и
+на причале отыщется одна из шести свай. А о том, [как точка над i стала огнём маяка](port/index.md),
+есть отдельная история с двумя камерами и одним неподвижным кубом.
+
+## Куда идти с конкретной задачей
+
+<span id="пользовательская-документация"></span>
+
+| Задача | С чего начать |
+| --- | --- |
+| Запустить Termin | [Сборка SDK](getting-started.md#1-соберите-sdk) · [Готовая арена](getting-started.md#2-посмотрите-готовый-проект) · [Новый проект](getting-started.md#3-создайте-проект) |
+| Разобраться в чужой сцене | [Файл и дерево объектов](https://mirmik.github.io/termin/termin-app/inspect/) · [Проверка ссылок](https://mirmik.github.io/termin/termin-app/validation/) · [Превью](render/editor-camera.md) |
+| Дать агенту доступ к проекту | [Выбор проекта](https://mirmik.github.io/termin/termin-app/agent/) · [MCP редактора](https://mirmik.github.io/termin/termin-app/editor-mcp/) · [Python в открытой сцене](https://mirmik.github.io/termin/termin-app/editor-python/) |
+| Найти имя метода или команды | [Интерфейсы сцены](https://mirmik.github.io/termin/termin-scene/api/) · [Модули проекта](https://mirmik.github.io/termin/termin-modules/python-api/) · [Команды `termin`](https://mirmik.github.io/termin/termin-app/termin-cli/) |
+| Понять, куда уходит время кадра | [Профилировщик](diagnostics/panels.md) · [Отладчик графа](diagnostics/graph.md) · [Профиль другого процесса](diagnostics/remote.md) |
+| Встроить Termin в свою программу | [C и C++](embedding/cmake.md) · [Цели CMake](embedding/catalog.md) · [Python](embedding/python.md) · [C#](embedding/csharp.md) |
+| Найти реализацию | [По назначению пакета](modules.md) · [По району](districts/index.md) · [По зависимости](library-dependencies.md) |
 
 ## Что здесь можно делать
 
 ### Создавать сцены
 
-В [сцене](https://mirmik.github.io/termin/termin-scene/) есть два порядка, которые особенно легко
-перепутать. [Дерево](https://mirmik.github.io/termin/termin-scene/architecture/) определяет, как вместе
-движутся связанные объекты. Очерёдность обновления задают
-[компоненты](https://mirmik.github.io/termin/termin-scene/lifecycle/). При [смене родителя](https://mirmik.github.io/termin/termin-scene/transforms/)
-можно сохранить локальные координаты или положение и форму в мире.
+У мачты и флага на катере есть свои [координаты](https://mirmik.github.io/termin/termin-scene/transforms/).
+Стоит сделать мачту родителем флага, и для перемещения пары будет
+достаточно изменить одно положение. В [дереве сцены](https://mirmik.github.io/termin/termin-scene/architecture/)
+можно собрать весь катер, записать его как [префаб](assets/prefabs.md)
+и поставить у соседнего причала [второй экземпляр](assets/overrides.md)
+с флагом другого цвета.
+
+Предметы приходят и готовыми [из GLB](assets/glb.md), и в виде
+[чертежа](geometry/document.md), [воксельной сетки](geometry/grid.md)
+или [рецепта](assets/recipes.md). Связь между источником и предметом
+в сцене особенно важна при [повторном импорте](assets/import.md).
 
 ### Настраивать графику
 
-[Модель GLB](assets/glb.md) может дать сцене целое дерево объектов,
-а вместе с ним — [меши](assets/meshes.md), [текстуры](assets/textures.md),
-скелеты и клипы. [Ссылки на ресурсы](assets/index.md) связывают
-их с исходными файлами при [повторном импорте](assets/import.md).
+От [камеры](render/camera.md) до [экрана](render/viewports.md)
+данные идут через [граф проходов](render/frame-graph.md).
+Изображений на этом пути гораздо больше, чем видит зритель.
+Можно заглянуть в [карту теней](render/shadows.md), разобрать
+[кадр на части](render/deferred.md) или проследить судьбу
+[одного пикселя](diagnostics/pixels.md).
+
+Если нужно посмотреть за дом, попробуйте [подвинуть камеру](first-camera/index.md).
+Если нужно выбрать сам дом, у задачи появляется обратный ход —
+[из точки на экране в пространство сцены](render/projection.md).
 
 ### Собирать поведение из компонентов
 
-В документе сцены записаны [имена типов и значения полей](https://mirmik.github.io/termin/termin-scene/components/).
-Код может находиться в самом SDK или [модуле проекта](https://mirmik.github.io/termin/termin-modules/).
-При [перезагрузке модуля](https://mirmik.github.io/termin/termin-modules/callbacks/) движок сохраняет
-состояние открытых объектов на время замены их реализации.
+Что умеет объект, определяют его [компоненты](https://mirmik.github.io/termin/termin-scene/components/).
+Один [проигрывает анимацию](animation/player.md), другой
+[зажигает свет](render/lighting.md), третий [даёт гудок](audio/source.md).
+Гудок можно включить [кнопкой на приборной панели](interface/world-panel.md).
+До обработчика нажатие дойдёт по [правилам ввода](interface/routing.md).
+
+Собственный компонент может жить в [модуле проекта](https://mirmik.github.io/termin/termin-modules/).
+При изменении программы движок умеет заменить код
+[прямо в открытой сцене](https://mirmik.github.io/termin/termin-modules/callbacks/).
 
 ### Переходить из комнаты в комнату
 
-Для одного уровня могут существовать [оригинал и игровая копия](engine/scene-manager.md).
-При [переходе в другую комнату](engine/world.md) первая остаётся в памяти.
-Момент перехода определяет [цикл приложения](engine/loop.md).
+Две комнаты в памяти ещё не означают, что в обеих идёт время.
+[Менеджер сцен](engine/scene-manager.md) знает об открытых экземплярах,
+[контроллер мира](engine/world.md) выбирает, в какую комнату войти,
+а [цикл приложения](engine/loop.md) определяет момент перехода.
+Иногда даже за ноль секунд [катер успевает пройти два метра](districts/engine/cutters.md).
 
 ### Запускать симуляции
 
-[Форма объекта](physics/collider.md) позволяет выбрать его лучом.
-[Тело](physics/body.md) отвечает на толчок, а [мир](physics/scene.md)
-связывает его движение с остальной сценой. На примере свободного падения
-можно сравнить [два способа расчёта движения](physics/backend.md).
+У причала есть [форма](physics/collider.md), у катера —
+[масса и инерция](physics/body.md). Узнать место встречи борта
+и сваи можно в [мире столкновений](https://mirmik.github.io/termin/termin-collision/). Чтобы узнать,
+как изменится движение катера, нужен ещё [шаг динамики](physics/step.md).
 
-Чтобы управлять [механизмом](models/frames.md), полезно понять,
-что может [один шарнир](models/priority.md) и как из отдельных задач
-получается [движение всей руки](models/tracking.md).
+У механизмов свои вопросы. [Как связаны два вала?](models/rotors.md)
+[Как управлять рукой манипулятора?](models/tracking.md)
+[Почему разошлись траектории двух одинаковых маятников?](models/pendulum.md)
+Для таких расчётов игру можно [запустить без графики](engine/headless.md).
 
 ### Находить дорогу
 
-[Геометрия прохода](navigation/bake.md) зависит от размеров агента.
-Две половины [подъёмного моста](navigation/drawbridge.md) показывают,
-как меняется [результат поиска пути](navigation/path.md), если под ногами
-повернуть целую площадку.
+Ширина прохода зависит и от того, кто в него войдёт.
+[Навигационная сетка](navigation/bake.md) уже учитывает размеры
+агента. На [подъёмном мосту](navigation/drawbridge.md) меняется и
+сама дорога. У [найденного пути](navigation/path.md) последнее
+звено порой заканчивается здесь, у кромки воды.
 
 ### Выпускать приложения
 
-Build profiles описывают entry scene, ресурсы, runtime backend и target.
-Pipeline формирует desktop products, Android/Vulkan APK и Quest/OpenXR APK.
+Для [запуска из проекта](https://mirmik.github.io/termin/termin-app/source-player/) достаточно
+сохранённой сцены. Для передачи игры на другую машину её вместе с
+ресурсами собирают в [пакет](https://mirmik.github.io/termin/termin-app/project-build-manifest/).
+Выбор [профиля](https://mirmik.github.io/termin/termin-app/build-profiles/) определяет, что войдёт в
+[настольную поставку](https://mirmik.github.io/termin/termin-app/desktop-package/) или в
+[приложение для Android и Quest](platform/android-build.md).
+У [сцены в браузере](platform/web-package.md) собственный способ упаковки.
 
 ## Районы
 
-<div class="termin-card-grid" markdown>
+<span id="карта-всего-города"></span>
 
-<div class="termin-card termin-card--core" markdown>
+В шести районах Termin 84 пакета. На [карте районов](districts/index.md)
+можно выбрать два района и увидеть все прямые связи между их
+пакетами со ссылками на исходный код.
 
-### [Core: нулевой этаж](districts/core/index.md)
+* <span id="core-нулевой-этаж"></span>[Core](districts/core/index.md)
+  задаёт общие типы, хранение значений и правила вызова кода.
+* <span id="graphics-машинное-отделение"></span>[Graphics](districts/graphics/index.md)
+  работает с изображениями, моделями и графическим устройством.
+* [Physics](districts/physics/index.md) отвечает за геометрию контакта,
+  навигацию и уравнения движения.
+* [Engine](districts/engine/index.md) соединяет подсистемы в работающую сцену.
+* [Editor](districts/editor/index.md) ведёт проект от первого файла до сборки игры.
+* [Platform](districts/platform/index.md) связывает приложение с Android,
+  OpenXR и браузером.
 
-Значения, dispatch, inspect, Python 3.14t, nanobind и installed SDK contract.
-Здесь верхние домены получают фундамент и не получают права протащить вниз
-собственную мебель.
-
-</div>
-
-<div class="termin-card termin-card--graphics" markdown>
-
-### [Graphics: машинное отделение](districts/graphics/index.md)
-
-Изображения, меши, GPU, шейдеры, render core, окна, retained UI, visual scene,
-nodegraph и plotting — законченная графическая closure без Engine и Editor.
-
-</div>
-
-<div class="termin-card" markdown>
-
-### [Карта всего города](districts/index.md)
-
-Core, Graphics, Physics, Engine, Editor и Platform; направление зависимостей,
-SDK profiles и честный статус ещё незамкнутых границ.
-
-</div>
-
-</div>
-
-## Куда идти с конкретной задачей
-
-| Задача | Документ |
-|---|---|
-| Увидеть Termin в работе | [Первые шаги](getting-started.md) |
-| Сравнить прямой и отложенный рендеринг | [Тень появляется раньше куба](render/deferred.md) |
-| Выяснить, куда попадает точка и что видит камера | [Проекция и луч](render/projection.md) · [Поле зрения в числах](render/field-of-view.md) |
-| Связать камеру, цель рендеринга и экран | [От камеры до экрана](render/viewports.md) |
-| Задать положение и поворот игровой камеры в коде | [Куда пропал маяк?](first-camera/index.md) |
-| Собрать из кода уровень, префаб или ресурс проекта | [Генерация сцен, префабов и ресурсов](scene-generation.md) |
-| Собрать только нижний SDK | [Core: первый спуск](districts/core/getting-started.md) |
-| Запустить графический showcase | [Graphics: первый кадр](districts/graphics/getting-started.md) |
-| Понять команды проекта | [Termin CLI](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/termin-cli.md) |
-| Собрать полный SDK | [Система сборки](build-system.md) |
-| Найти владельца пакета | [Карта районов](districts/index.md) |
-| Изменять код движка | [Карта модулей](modules.md) и [smoke-проверки](smoke-checks.md) |
-
-## Пользовательская документация
-
-- [Первые шаги](getting-started.md) — сборка SDK, showcase, новый проект и
-  первый запуск сцены.
-- [Termin CLI](https://github.com/mirmik/termin/blob/master/editor/termin-app/docs/termin-cli.md)
-  — `init`, `editor`, `play`, build profiles и packaged runtime.
-- [Тестовые проекты](https://github.com/mirmik/termin/tree/master/test-projects)
-  — editor-openable примеры для desktop, Android, Quest/OpenXR, physics,
-  кинематики и FEM.
+Границы установки проходят иначе. Есть [три профиля SDK](embedding/profiles.md).
+Core можно установить самостоятельно. В Graphics входит и Core.
+Для работы с редактором нужен полный SDK.
 
 ## Разработка Termin
 
-- [Система документации](documentation-system.md) — где живут district,
-  module, user и architecture documents.
-- [Система сборки](build-system.md) — SDK stages, profiles и Python runtime.
-- [Smoke-проверки](smoke-checks.md) — поддерживаемые проверки editor и runtime.
-- [Linting и статический анализ](linting.md), [C++ Style Guide](cpp-style.md) и
-  [Python Linting](python-linting.md).
-- [Карта модулей](modules.md) и
-  [граф зависимостей библиотек](library-dependencies.md).
-- [Документация доски](taskboard-tool.md) и
-  [правила ведения карточек](taskboard-guidelines.md).
+[Сборка](build-system.md) · [Проверки](building/tests.md) ·
+[Запуски приложений](smoke-checks.md) · [Выпуск SDK](building/release.md)
+
+[Статический анализ](linting.md) · [Правила C++](cpp-style.md) ·
+[Проверка Python](python-linting.md) · [Повторы в коде](code-duplication.md)
+
+[Устройство документации](documentation-system.md) ·
+[Как писать о Termin](writing-guide.md) · [Доска задач](taskboard-tool.md) ·
+[Карточки](taskboard-guidelines.md)
 
 ## Архитектура и следы расследований
 
-Эти материалы нужны при изменении самого двигателя. Для первого запуска их
-читать не требуется; для архитектурного refactor — требуется раньше, чем
-появится третий почти одинаковый manager.
-
-- [Архитектурные заметки](architecture/index.md) — cross-module contracts и
-  принятые решения.
-- [Планы и миграции](plans/index.md) — текущие и исторические планы.
-- [Architecture Council](architecture-council/index.md) — протоколы спорных
-  системных границ.
-- [Анализы и аудиты](https://github.com/mirmik/termin/tree/master/docs/analysis)
-  — техническое состояние отдельных подсистем.
-- [Каталог встроенных шейдеров](builtin-shader-catalog.md),
-  [render phase semantics](render-phase-semantics.md) и
-  [GPU pipeline layout](gpu-pipeline-layout.md).
-
-!!! warning "Активная разработка"
-
-    API, formats и отдельные workflows могут меняться без compatibility
-    layer. Документация описывает текущий checkout и обязана падать вместе с
-    устаревшим контрактом, а не сопровождать его ещё десять лет из вежливости.
+В [заметках об архитектуре](architecture/index.md),
+[протоколах обсуждений](architecture-council/index.md) и
+[планах миграций](plans/index.md) видно, как и почему менялся
+движок. У этих текстов есть дата. Для работающего приложения
+особенно важна [версия SDK](building/artifacts.md), с которой
+его собрали. Форматы данных и интерфейсы Termin ещё меняются.

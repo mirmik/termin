@@ -1,74 +1,72 @@
 # Termin
 
-Termin — активно развивающийся 3D-движок и редактор для интерактивных
-приложений, игр, робототехники и физического моделирования. Проект объединяет
-редактирование сцен, компонентную модель, рендеринг, симуляцию и сборку
-приложений в одном workflow.
+Termin — трёхмерный движок и редактор для игр, интерактивных приложений,
+робототехники и физического моделирования. Сцены можно собирать в редакторе
+и из кода. Одна и та же сцена может работать в игре, в расчёте без окна
+и в приложении, которое встраивает движок.
+
+[Документация](docs.md) · [Первые шаги](docs/getting-started.md) ·
+[Команды SDK](editor/termin-app/docs/termin-cli.md) ·
+[Команды сборки](docs/building/tasks.md)
+
+[![Надпись Termin из 43 деталей одной сцены](docs/port/type.png)](docs/port/index.md)
 
 > [!IMPORTANT]
-> Termin находится в активной разработке. API, формат проектов и отдельные
-> пользовательские сценарии пока могут меняться без обратной совместимости.
-> Основной способ получить Termin — собрать SDK из исходников.
+> Проект в активной разработке. API и форматы данных ещё могут
+> меняться без обратной совместимости. Основной способ получить
+> Termin — собрать SDK из исходников.
 
 ## Что уже есть
 
-- **Нативный редактор сцен:** иерархия сущностей, 3D viewport, инспектор
-  свойств, project browser, undo/redo и Play Mode.
-- **Сцены и компоненты:** сущности образуют иерархию, а поведение собирается из
-  C++- и Python-компонентов.
-- **Графика:** материалы, текстуры, PBR-рендеринг, источники света, тени,
-  настраиваемые render targets и pipelines.
-- **Физика и моделирование:** коллизии, rigid-body dynamics, кинематика,
-  навигация и специализированные FEM/QP-модели.
-- **Ресурсы:** встроенные ресурсы проекта и импорт GLB/glTF-сцен, мешей,
-  материалов и анимаций.
-- **Расширение проекта:** Python- и C++-модули с интеграцией в редактор и
-  runtime.
-- **Сборка приложений:** самостоятельные desktop bundles, Android/Vulkan и
-  Quest/OpenXR APK через project build profiles.
+- [Сцены](engine/termin-scene/docs/index.md) с иерархией сущностей,
+  компонентами и [модулями на C++ и Python](engine/termin-modules/docs/index.md).
+- [Редактор](editor/termin-app/docs/index.md) с инспектором,
+  историей действий, браузером проекта и запуском игры.
+- [Импорт GLB](docs/assets/glb.md), [префабы](docs/assets/prefabs.md),
+  [процедурная геометрия](docs/geometry/solids.md) и
+  [анимация](docs/animation/player.md).
+- [Графика](docs/render/frame.md) с настраиваемыми проходами,
+  материалами, освещением и тенями. [Интерфейс](docs/interface/document.md)
+  работает и в самостоятельной программе.
+- [Столкновения](physics/termin-collision/docs/index.md),
+  [динамика твёрдых тел](docs/physics/step.md),
+  [навигация](docs/navigation/bake.md), [управление механизмами](docs/models/tracking.md)
+  и [конечные элементы](docs/models/finite-elements.md).
+- [Сборка приложений](editor/termin-app/docs/build-profiles.md)
+  для настольных систем, Android и Quest. Для браузера есть
+  [упаковка сцены с плеером](docs/platform/web-package.md).
 
 ## Быстрый запуск
 
-Для сборки из checkout нужны Git, CMake, C/C++ toolchain и системный Python,
-запускающий build orchestration. Точный Python runtime и его зависимости
-формируются самим SDK из закреплённых версий; первая сборка требует доступ к
-сети.
+Для [сборки SDK](docs/build-system.md) нужны Go Task 3, Git, CMake,
+компиляторы C и C++, системный Python 3 и
+[библиотеки для выбранной ОС](docs/building/tools.md). Первая сборка
+загружает инструменты и зависимости из сети.
 
-На Linux выполните:
+Из корня репозитория в Linux и Windows выполните
 
 ```bash
 task build
 ```
 
-На Windows используйте соответствующий PowerShell-скрипт:
+В каталоге `sdk/bin` появятся редактор и плеер, собственный Python
+и программа выбора проектов `termin_launcher`. На Linux её также можно
+вызвать командой `task run`.
 
-```powershell
-task build
-```
-
-После сборки можно запустить launcher:
+Чтобы сразу увидеть работу движка, откройте арену с падающими телами.
 
 ```bash
-task run
+./sdk/bin/termin_editor test-projects/desktop-physics-showcase/DesktopPhysicsShowcase.terminproj
 ```
 
-Или сразу открыть готовую физическую сцену:
-
-```bash
-./sdk/bin/termin_editor \
-  test-projects/desktop-physics-showcase/DesktopPhysicsShowcase.terminproj
-```
-
-Нажмите **Play** на панели редактора или клавишу **F5**. Тела начнут падать,
-сталкиваться с ареной и отбрасывать тени. Повторный переход из Play Mode
-возвращает сцену к сохранённому состоянию.
-
-Подробный маршрут от сборки до собственного проекта находится в
+**Play** или **F5** запускает симуляцию в игровой копии.
+**Stop** возвращает редактор к исходному документу, включая
+несохранённые правки. Снимки обеих камер есть в
 [первых шагах](docs/getting-started.md).
 
-Для работы с Termin из Codex доступен [плагин для агентов](plugins/termin/README.md).
-Он помогает генерировать и проверять сцены, подключаться к редактору нужного
-проекта и проверять игру в Play.
+В [плагине для агентов](plugins/termin/README.md) есть инструменты
+генерации и проверки сцен, подключения к редактору выбранного проекта
+и управления игрой в Play.
 
 ## Игра в браузере
 
@@ -84,8 +82,9 @@ task run
 
 ## Новый проект
 
-`termin` — общая командная точка входа SDK. Из корня checkout временно добавьте
-её в текущий shell, затем создайте проект:
+Команда `termin init` создаёт проект в текущем каталоге.
+В Bash можно добавить программы SDK в путь поиска до конца сеанса.
+Первая команда выполняется из корня репозитория.
 
 ```bash
 export PATH="$PWD/sdk/bin:$PATH"
@@ -95,35 +94,22 @@ termin init
 termin editor .
 ```
 
-Команда `termin init` создаёт минимальный проект с готовой сценой: камерой,
-освещением, плоскостью и кубом. Существующие project-owned файлы она не
-перезаписывает.
-
-Для сборки сцены из кода начните с `termin inspect` в каталоге проекта.
-Команда `termin inspect --assets mesh` покажет доступные меши,
-а `termin inspect --component MeshRenderer` — поля и зависимости компонента.
-В [плагине для агентов](plugins/termin/README.md) есть генератор сцены с
-префабами, проверкой и двумя ракурсами для просмотра.
+В новой сцене есть камера, свет, плоскость и куб.
+`termin inspect scene.scene --search Cube` покажет его координаты,
+`termin inspect --assets mesh` — доступные меши,
+`termin inspect --component MeshRenderer` — поля и зависимости
+компонента. Работу с несохранёнными изменениями описывает
+[MCP редактора](editor/termin-app/docs/editor-mcp.md).
 
 ## Документация
 
-- [GitHub Pages](https://mirmik.github.io/termin/) — собранный пользовательский
-  и инженерный портал.
-- [Первые шаги](docs/getting-started.md) — собрать SDK, посмотреть showcase и
-  создать первый проект.
-- [Генерация сцен, префабов и ресурсов](docs/scene-generation.md) — API и примеры
-  сборки уровня из кода, создания префабов и размещения их экземпляров.
-- [Документация Termin](docs/index.md) — пользовательские и инженерные маршруты
-  чтения.
-- [Районы Termin](docs/districts/index.md) — ownership, направление
-  зависимостей и самостоятельные guides Core и Graphics.
-- [Termin CLI](editor/termin-app/docs/termin-cli.md) — команды проекта, build profiles
-  и запуск собранного приложения.
-- [Система сборки](docs/build-system.md) — профили SDK, toolchain и устройство
-  артефактов.
-- [Карта модулей](docs/modules.md) — границы подсистем монорепозитория.
-- [Тестовые проекты](test-projects/README.md) — законченные сцены для desktop,
-  Android и Quest/OpenXR.
+- [Портал](https://mirmik.github.io/termin/) и [оглавление в репозитории](docs.md).
+- [Сборка сцен, префабов и ресурсов из кода](docs/scene-generation.md).
+- [Шесть районов Termin](docs/districts/index.md), [пакеты по назначению](docs/modules.md)
+  и [связи библиотек](docs/library-dependencies.md).
+- [Встраивание в C++](docs/embedding/cmake.md), [Python SDK](docs/embedding/python.md)
+  и [приложения на C#](docs/embedding/csharp.md).
+- [Тестовые проекты](test-projects/README.md) с готовыми сценами и инструкциями.
 
 ## Разработка Termin
 

@@ -3,8 +3,6 @@
     "Book Antiqua", Georgia, serif;
   --termin-body-font: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont,
     "Segoe UI", sans-serif;
-  --termin-core-accent: #ad4125;
-  --termin-graphics-accent: #247a8a;
 }
 
 [data-md-color-scheme="default"] {
@@ -105,6 +103,8 @@ body {
 .md-typeset h3 {
   color: var(--md-default-fg-color);
   font-family: var(--termin-display-font);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 .md-typeset h1 {
@@ -129,93 +129,40 @@ body {
   font-weight: 650;
 }
 
-.termin-kicker {
-  margin-bottom: 0.6rem;
-  color: var(--md-default-fg-color--light);
-  font-size: 0.67rem;
-  font-weight: 760;
-  letter-spacing: 0.13em;
-  text-transform: uppercase;
+.md-typeset .termin-routes p {
+  display: flex;
+  gap: .38rem;
+  flex-wrap: wrap;
+  margin: 1.1rem 0;
 }
-
-.termin-lead {
-  max-width: 44rem;
-  margin: 1.5rem 0 2.25rem;
-  padding: 1.2rem 1.4rem 1.3rem 1.55rem;
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-left: 0.25rem solid var(--md-accent-fg-color);
-  border-radius: 0.2rem;
-  background: color-mix(
-    in srgb,
-    var(--md-code-bg-color) 72%,
-    var(--md-default-bg-color)
-  );
-  font-family: var(--termin-display-font);
-  font-size: 1.08rem;
-  line-height: 1.56;
+.md-typeset .termin-routes a {
+  flex: 1 1 auto;
+  padding: .36rem .55rem;
+  text-align: center;
+  font-weight: 580;
+  font-size: .73rem;
+  line-height: 1.55;
+  border: 1px solid var(--md-default-fg-color--lighter);
+  border-radius: .24rem;
 }
-
-.termin-lead p {
-  margin: 0;
+.md-typeset .termin-routes a:first-child {
+  color: var(--md-default-bg-color);
+  background: var(--md-typeset-a-color);
+  border-color: var(--md-typeset-a-color);
 }
-
-.termin-card-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr));
-  gap: 0.9rem;
-  margin: 1.35rem 0 2rem;
+.md-typeset .termin-routes a:hover,
+.md-typeset .termin-routes a:focus-visible {
+  outline: 2px solid var(--md-typeset-a-color);
+  outline-offset: 1px;
 }
-
-.termin-card {
-  padding: 1rem 1.1rem 1.05rem;
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-top: 0.2rem solid var(--md-accent-fg-color);
-  border-radius: 0.25rem;
-  background: color-mix(
-    in srgb,
-    var(--md-code-bg-color) 48%,
-    var(--md-default-bg-color)
-  );
-}
-
-.termin-card--core {
-  border-top-color: var(--termin-core-accent);
-}
-
-.termin-card--graphics {
-  border-top-color: var(--termin-graphics-accent);
-}
-
-.termin-card h3 {
-  margin: 0 0 0.45rem;
-}
-
-.termin-card p:last-child {
-  margin-bottom: 0;
-}
-
-.termin-contract {
-  margin: 1.2rem 0;
-  padding: 0.9rem 1rem;
-  border-left: 0.2rem solid var(--md-accent-fg-color);
-  background: color-mix(
-    in srgb,
-    var(--md-code-bg-color) 52%,
-    var(--md-default-bg-color)
-  );
-}
-
-.termin-status {
-  display: inline-block;
-  margin: 0 0.35rem 0.35rem 0;
-  padding: 0.12rem 0.45rem;
-  border: 1px solid var(--md-default-fg-color--lightest);
-  border-radius: 10rem;
-  color: var(--md-default-fg-color--light);
-  font-size: 0.67rem;
-  font-weight: 700;
-  letter-spacing: 0.035em;
-  text-transform: uppercase;
+@media (max-width: 32em) {
+  .md-typeset .termin-routes p {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .md-typeset .termin-routes a:first-child {
+    grid-column: 1 / -1;
+  }
 }
 
 .md-typeset a {
@@ -262,17 +209,21 @@ body {
 
 .md-footer-meta {
   border-top: 1px solid var(--md-default-fg-color--lightest);
-  background: var(--md-default-bg-color);
+  background: var(--md-footer-bg-color--dark);
+}
+.md-typeset .headerlink { white-space: nowrap; }
+.md-header .md-header__title { text-overflow: ellipsis; }
+.md-nav--primary > .md-nav__list > .md-nav__item--nested > .md-nav__link {
+  font-weight: 500;
 }
 
 @media screen and (max-width: 44.984375em) {
   .md-typeset {
     font-size: 0.77rem;
   }
-
-  .termin-lead {
-    padding: 1rem 1rem 1.1rem 1.15rem;
-    font-size: 1rem;
+  .md-content__inner {
+    padding-top: 0;
+    margin-top: .6rem;
   }
 }
 
