@@ -151,6 +151,7 @@ SDK после неудачной пересборки не гарантируе
 
 | Что должно получиться | Где описано |
 | --- | --- |
+| Проверенный архив SDK для Linux | [Локальная упаковка и выпуск](building/release.md) |
 | Исполняемый проект с ресурсами | [Профиль проекта и команда `termin build`](https://mirmik.github.io/termin/termin-app/build-profiles/) |
 | Нативный SDK для мобильного устройства | [Сборка для Android и Quest](platform/android-build.md) |
 | Программа WebAssembly с шейдерами и сценой | [Сборка пакета для браузера](platform/web-package.md) |

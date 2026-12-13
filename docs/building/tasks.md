@@ -29,7 +29,7 @@
 | `task build:bindings` | — | Сборка нативного кода с [расширениями Python](../embedding/extension.md) |
 | `task build:csharp` | — | Генерация и установка [биндингов C#](../embedding/nuget.md) для готовой нативной сборки |
 | `task build:wheels` | Linux | [Отдельные колёса](../sdk-python-wheelhouse.md#wheel-dir) Python для библиотек SDK. У [публичного дистрибутива Graphics](../embedding/graphics.md) свой состав |
-| `task package:sdk` | Linux x86-64 | Собрать архив установленного SDK и контрольную сумму, проверить распакованную копию. Всё остаётся на этой машине |
+| `task package:sdk` | Linux x86-64 | Собрать [архив установленного SDK](release.md) и контрольную сумму, проверить распакованную копию. Всё остаётся на этой машине |
 
 ## Инструменты и установка
 
@@ -125,7 +125,7 @@
 | `task publish:graphics:python` | Linux | Проверка или отправка полного набора колёс `termin-graphics` |
 | `task publish:graphics:nuget` | Windows | Сверка или отправка проверенного пакета Graphics |
 | `task publish:engine:nuget` | Linux и Windows | Сверка или отправка `Termin.Engine` после проверки на обеих системах |
-| `task ci:publish-sdk` | Linux | [Обновление выпуска SDK для CI](https://github.com/mirmik/termin/blob/master/scripts/ci/publish-sdk.sh). Переносит тег в удалённом репозитории и заменяет файлы релиза |
+| `task ci:publish-sdk` | Linux | [Обновление выпуска SDK для CI](release.md#что-означает-latest-ci). Переносит тег в удалённом репозитории и заменяет файлы релиза |
 
 ## Документация
 

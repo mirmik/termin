@@ -295,6 +295,7 @@ nav:
       - Сто тридцать два разных байта: building/bytes.md
       - Откуда в физике взялся Vulkan: building/chain.md
       - Выбор и установка SDK: building/installation.md
+      - Из какой ревизии этот SDK: building/release.md
       - Что установил pip: sdk-python-wheelhouse.md
       - Откуда Python взял этот файл: building/overlay.md
       - Что проверил task test: building/tests.md
