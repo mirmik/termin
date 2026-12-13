@@ -1,0 +1,95 @@
+.md-typeset .sails {
+  --sa-sun: #ffdf86;
+  --sa-red: #ed6136;
+  --sa-blue: #239fc5;
+  margin: 1.15rem 0;
+  font-size: .73rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.45;
+}
+.sails [hidden] {display: none !important}
+.sails .sa-top,
+.sails .sa-control,
+.sails .sa-key,
+.sails .sa-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .35rem;
+}
+.sails .sa-top {margin-bottom: .45rem}
+.sails .sa-buttons {display:flex; gap:.2rem}
+.sails button {
+  padding: .36rem .56rem;
+  background: var(--md-code-bg-color);
+  color: var(--md-default-fg-color);
+  border: 1px solid var(--md-default-fg-color--lightest);
+  border-radius: .24rem;
+  cursor: pointer;
+  font: inherit;
+}
+.sails button:focus-visible, .sails input:focus-visible {outline: 2px solid var(--md-accent-fg-color); outline-offset: 2px}
+.sails button:hover {border-color: var(--md-accent-fg-color)}
+.sails button[aria-pressed=true] {
+  color: #fff;
+  background: #18536c;
+  border-color: #18536c;
+}
+.sails .sa-order::before {content: "⇄ "; font-weight: bold}
+.sails .sa-frame {
+  position: relative;
+  overflow: hidden;
+  border-radius: .3rem;
+  aspect-ratio: 840 / 432;
+  background-color: #7eacca;
+}
+.md-typeset .sails .sa-frame img {
+  display: block;
+  position: absolute;
+  width: 300%;
+  max-width: none;
+  height: 300%;
+  top: -100%;
+  left: -100%;
+  margin: 0;
+}
+.sails .sa-measure {
+  position: absolute;
+  top: 49.074%;
+  left: 50%;
+  border-radius: 50%;
+  width: .44rem;
+  height: .44rem;
+  border: 1.5px solid white;
+  box-shadow: 0 0 0 1px #032f49;
+  transform: translate(-50%, -50%);
+}
+.sails .sa-control {margin: .5rem 0 .45rem; gap:.55rem; flex-wrap:nowrap}
+.sails input {min-width:0; flex:1; cursor:pointer; accent-color:var(--md-accent-fg-color)}
+.sails output {min-width: 3.25rem; text-align:right; font-weight:650}
+.sails .sa-key {display:grid; grid-template-columns: repeat(3, 1fr)}
+.sails .sa-key span:nth-child(2) {text-align: center}
+.sails .sa-key span:last-child {text-align: right}
+.sails .sa-key i {display:inline-block; width:.6em; height:.6em; border-radius:50%; margin-right:.25em}
+.sails .sa-key span:first-child i, .sails .sa-bar i:first-child {background-color:var(--sa-sun)}
+.sails .sa-key span:nth-child(2) i, .sails .sa-bar i:nth-child(2) {background-color:var(--sa-red)}
+.sails .sa-key span:last-child i, .sails .sa-bar i:last-child {background-color:var(--sa-blue)}
+.sails .sa-bar {
+  display: flex;
+  overflow: hidden;
+  margin: .25rem 0 .4rem;
+  border-radius: .1rem;
+  height: .48rem;
+}
+.sails .sa-caption {font-size:.67rem}
+.sails .sa-reset {padding:.16rem .36rem}
+.sails .sa-readout {font-family: var(--md-code-font-family, monospace)}
+@media (max-width: 36em) {
+  .md-typeset .sails {font-size:.69rem}
+  .sails .sa-buttons {width:100%}
+  .sails .sa-buttons button {flex:1; padding-inline:.18rem}
+  .sails .sa-key b {display:block}
+  .sails .sa-order {width:100%}
+  .sails .sa-readout {font-size:.64rem}
+}

@@ -278,9 +278,9 @@ nav:
           - Что установлено в Core SDK: districts/core/sdk.md
           - Где кончается Core: districts/core/boundaries.md
           - Сборка и проверка: districts/core/build-and-test.md
-      - Graphics — машинное отделение:
-          - Вход: districts/graphics/index.md
-          - Первый кадр: districts/graphics/getting-started.md
+      - Graphics:
+          - От рисунка до текстуры: districts/graphics/index.md
+          - Сколько солнца видно сквозь два паруса: districts/graphics/getting-started.md
           - Карта механизмов: districts/graphics/toolbox.md
           - Рендер без сцены: districts/graphics/rendering.md
           - Шейдеры и backend-ы: districts/graphics/shaders-and-backends.md

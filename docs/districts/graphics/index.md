@@ -1,106 +1,44 @@
-# Машинное отделение
+# Graphics. От рисунка до текстуры
 
-<div class="termin-kicker">District guide / Graphics</div>
+Чтобы получить [две яхты на закате](getting-started.md), программе
+понадобились контуры, заливки, две текстуры и место для результата
+на диске. Первые два понятия встречаются в списке команд,
+третье принадлежит графическому устройству. О том, что снимок
+предназначен для книги и его нужно сохранить в PNG, знает только
+сама программа.
 
-<div class="termin-lead" markdown>
-Graphics — район, где безобидное число становится пикселем, пиксель получает
-шейдер, шейдер получает backend, а затем вся процессия идёт к GPU и надеется,
-что ни один контракт не был написан карандашом на мокрой салфетке.
-</div>
+Если этой программе добавить окно и шкалу для выбора прозрачности,
+она всё ещё уместится в [Graphics SDK](sdk.md). Сохранять взаимное
+положение фигур между кадрами можно в [визуальной сцене](../../render/visual-scene.md),
+а траекторию движения одной из яхт — на [дорожке анимации](../../animation/clip.md).
+Мир с его сущностями, физическим временем и компонентами до сих пор
+ни разу не понадобился.
 
-Это не один renderer. Graphics владеет переносимыми изображениями и мешами,
-GPU substrate, материалами, scene-neutral render orchestration, окнами,
-retained visual scenes, native UI, nodegraph, plotting, skeleton, animation и
-portable GLB. Восемнадцать пакетов образуют один район, потому что вместе они
-способны выдать законченную графическую систему без Engine и Editor.
+## Четыре разных входа в Graphics
 
-```console
-task build:graphics
-```
+| В распоряжении программы | Что она получит | Пример |
+| --- | --- | --- |
+| Текстура и цвет очистки | Значение после записи в конкретный формат | [Один пиксель](../../render/one-pixel.md) |
+| Набор плоских фигур | Список команд для холста, затем готовую текстуру | [Два паруса](getting-started.md) |
+| Данные и обработчики | Документ с раскладкой, выбором объектов и вводом | [Две кабины](../../interface/cabins.md) |
+| Описание проходов и снимок объектов | План исполнения для выбранных выходов | [Граф проходов](../../render/frame-graph.md) и [источник снимка](rendering.md) |
 
-Команда строит кумулятивный Core + Graphics SDK в `sdk-graphics/`. Сам каталог
-`graphics/` не является отдельным проектом: профиль выбирает корневой
-оркестратор, third-party и CI остаются общими для всего Termin.
+У [галереи на Python](../../embedding/gallery.md) двенадцать страниц.
+Она поочерёдно открывает документы, показывает трёхмерную поверхность,
+читает GLB, рисует графики в узлах схемы. Образец с [отражением маяка](../../embedding/glint.md)
+пользуется теми же данными из нескольких языков.
 
-<div class="termin-contract" markdown>
-**Короткий контракт:** Graphics знает, как хранить визуальные данные,
-подготовить GPU domain и исполнить scene-neutral render work. Он не знает, что
-такое engine Entity, active scene, AssetManager, editor project или
-application bootstrap.
-</div>
+## Как устроен район
 
-## Не перепутать вывески
+[Восемнадцать пакетов](toolbox.md) лежат в `graphics/`.
+`termin-graphics` среди них один. В нём находятся устройство, команды,
+графические ресурсы и реализации для разных API. Выше него —
+[исполнение кадра](rendering.md). Чтобы программа дошла от текста
+шейдера до работающего прохода, должны совпасть [возможности устройства,
+формат программы и способ передачи данных](shaders-and-backends.md).
 
-| Имя | Что это |
-|---|---|
-| Graphics district | Весь район и его 18 пакетов |
-| `graphics/` | Namespace владения в checkout |
-| `graphics` profile | Core + Graphics SDK product |
-| `graphics/termin-graphics` | Низкоуровневый GPU package с tgfx/tgfx2 |
-| `graphics/termin-render-core` | Scene-neutral framegraph и render execution |
-| `engine/termin-render` | Верхний adapter для сцен и компонентов |
-
-Слово «graphics» встречается часто, но это не повод употреблять его как
-универсальный гаечный ключ.
-
-## Маршрут чтения
-
-<div class="termin-card-grid" markdown>
-
-<div class="termin-card termin-card--graphics" markdown>
-
-### [Первый кадр](getting-started.md)
-
-Headless showcase, PNG и JSON report, затем необязательное SDL-окно и
-D3D11-only маршрут для Windows.
-
-</div>
-
-<div class="termin-card termin-card--graphics" markdown>
-
-### [Карта механизмов](toolbox.md)
-
-Все 18 пакетов, разложенные по данным, GPU/render и presentation tools, с
-публичными imports и CMake targets.
-
-</div>
-
-<div class="termin-card termin-card--graphics" markdown>
-
-### [Рендер без сцены](rendering.md)
-
-`GraphicsHost`, tgfx2, immutable render snapshots, render core и та граница,
-за которой начинается Engine.
-
-</div>
-
-<div class="termin-card termin-card--graphics" markdown>
-
-### [Шейдеры и backend-ы](shaders-and-backends.md)
-
-Artifacts, material contracts, capability-driven код и причины не строить
-архитектуру на строке `backend == "vulkan"`.
-
-</div>
-
-<div class="termin-card termin-card--graphics" markdown>
-
-### [Контракт SDK](sdk.md)
-
-Installed CMake и Python consumption, product identity и проверка без доступа
-к исходникам Termin.
-
-</div>
-
-<div class="termin-card termin-card--graphics" markdown>
-
-### [Санитарный кордон](boundaries.md)
-
-Куда не пускать scenes, assets и components, даже когда они обещают пробыть
-всего одну ночь.
-
-</div>
-
-</div>
-
-Общая схема владения находится на [карте районов](../index.md).
+Из корня репозитория `task build:graphics` собирает в `sdk-graphics/`
+весь район вместе с [Core](../core/index.md). Тот же стек в составе
+полного SDK обслуживает редактор и плеер. Обход уровня, поиск объектов
+проекта и решение о том, **когда** передвинуть яхту в ответ на команду
+игрока, уже находятся [за границей Graphics](boundaries.md).
