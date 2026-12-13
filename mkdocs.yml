@@ -74,6 +74,7 @@ nav:
       - Что успевает случиться за ноль кадров: engine/clock.md
   - Ресурсы и состав объектов:
       - Ресурсы и ссылки: assets/index.md
+      - Ресурсы ядра: canonical-c-layer-resource-storage.md
       - Обнаружение и повторный импорт: assets/import.md
       - От файла GLB до сцены: assets/glb.md
       - Меш, поверхность и экземпляр: assets/meshes.md

@@ -516,13 +516,48 @@ finally:
 Ссылки на сущности разрешаются в сцене компонента. При необходимости сцену
 можно передать явно аргументом `scene`.
 
-При сборке и сохранении сцены для ссылки на меш или материал хватает UUID.
-Для OBJ `MeshImportPlugin().preload(str(path))` читает метаданные, а
-`DefaultResourceManager.register_file()` принимает результат и связывает UUID
-с файлом в каталоге ресурсов. Обращение к вершинам запрашивает
-геометрию, а обращение к фазам материала может загрузить его зависимости.
-Для меша из GLB импортёр может прочитать контейнер целиком.
-[Загрузка ресурсов по требованию](canonical-c-layer-resource-storage.md)
+### Как сослаться на новый OBJ
+
+Для записи ссылки на меш или материал в сцене достаточно UUID. Файлы,
+которые уже были в каталоге при входе в `open_authoring_project`, ищи у
+`project.resource_manager`. Если скрипт сам создал `Ship.obj` **после**
+открытия проекта, у нового файла ещё нет ни записи в каталоге, ни UUID.
+
+У штатного импортёра `mesh` метод `preload` читает имеющиеся метаданные.
+[Постоянный UUID](assets/import.md#от-суффикса-до-регистрации)
+новому файлу назначает `PluginPreLoader`. Он запишет его рядом в
+`Ship.obj.meta`. При повреждении существующего файла метаданных
+вызов завершится ошибкой, исходный файл останется на месте.
+
+```python
+from termin_assets import PluginPreLoader
+
+
+def register_obj(project, path):
+    manager = project.resource_manager
+    plugin = manager.asset_type_plugins.get_import("mesh")
+    if plugin is None:
+        raise RuntimeError("В проекте нет импортёра мешей")
+    result = PluginPreLoader(plugin, manager).preload(str(path))
+    if result is None:
+        raise ValueError(f"Не удалось прочитать метаданные {path}")
+    registration = manager.register_file(result)
+    if registration is None:
+        raise RuntimeError(f"Не удалось зарегистрировать {path}")
+    return registration.uuid
+```
+
+Внутри `with` вызови `uid = register_obj(project, project.project_root / "Ship.obj")`.
+Сохрани `uid`. Даже если заново открыть проект, для поиска достаточно
+`project.resource_manager.get_mesh_asset_by_uuid(uid)`. Получится
+`MeshAsset` или `None`, если запись с таким UUID отсутствует.
+
+Регистрация OBJ ещё не требует [чтения геометрии](assets/index.md).
+Запрос вершин загружает меш, обращение к фазам материала может загрузить
+его зависимости. Ради одного меша из [GLB](assets/glb.md) импортёр
+может прочесть весь контейнер.
+
+### Какая геометрия доступна в неактивной сцене
 
 `CollisionWorld.from_scene(scene).raycast_closest(ray)` работает и в `INACTIVE`.
 Для коробки достаточно размеров коллайдера. Луч по выпуклой оболочке, построенной
