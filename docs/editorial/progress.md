@@ -4,9 +4,9 @@
 
 ## Точка продолжения
 
-Описаны все 20 тем. Путеводители по районам (№1635) начаты с Core и
-Graphics. Дальше карта и границы Graphics, Physics, Engine, Editor
-и Platform, сверка всех пакетов, входы, навигация и устройство документации.
+Описаны все 20 тем. Путеводители по районам (№1635) готовы для
+Core и Graphics. Дальше Physics, Engine, Editor и Platform, общая карта, сверка всех пакетов,
+точки входа, навигация и описание самой системы документации.
 
 Для графических проверок на этой машине использовать отдельный Xvfb
 с `-noreset`, X11 и программную графику Mesa. Убрать из окружения
@@ -57,7 +57,38 @@ Graphics. Дальше карта и границы Graphics, Physics, Engine, E
 
 ## Записи
 
-### 2026-12-13 · 11 и 19 · Два паруса
+### 2026-12-13 · 09–12, 19 и 20 · Район Graphics
+
+* [Карта 18 пакетов](../districts/graphics/toolbox.md). Сверены
+  [районы](../../build-system/districts.json), цели в `sdk-graphics/lib/cmake`
+  и 18 путей импорта в изолированном `termin_python`. У семи модулей
+  верхних слоёв, в том числе `termin.mesh.components`, нет точки загрузки.
+  Для модулей с `__all__` проверен также массовый импорт.
+* [Границы Graphics](../districts/graphics/boundaries.md). Без плеера
+  прочитан [Bollards.glb](../../editor/termin-app/docs/model/Bollards.glb),
+  получены массив `[None, 0, 0, 0]` и 264 треугольника. В опыте с флагом
+  после секундных шагов высоты 6 и 8, менеджер пуст, сцена не загружена.
+  [Экспорт tween](../../graphics/termin-tween/python/termin/tween/__init__.py)
+  больше не требует `termin.tween_components` при `import *` (`81ae29706`).
+  Воспроизведено до исправления. Прошли 25 и 28 тестов в двух профилях,
+  затем обе установки пересобраны. Проверены семь экспортов Graphics
+  и совместимость адресного импорта в полном SDK.
+* [Что получает рисовальщик](../districts/graphics/rendering.md),
+  [состав SDK](../districts/graphics/sdk.md). У внешнего
+  [источника](../districts/graphics/pier/pier.cpp) по одному и тому же
+  [протоколу](../../graphics/termin-render-core/src/render_item_source.cpp)
+  получены `1 1 0` и `0 0 0` с ожидаемой диагностикой. У галереи 12
+  страниц, конечный PNG побайтно совпал с опубликованным примером.
+  Повторная `task smoke:installed:graphics` после пересборки прошла.
+* [Что нужно устройству от шейдера](../districts/graphics/shaders-and-backends.md).
+  На llvmpipe из внешнего C++ получены `vulkan 0 8` и ревизии
+  [конфигурации](../../graphics/termin-graphics/include/tgfx2/shader_artifact_resolver.hpp)
+  1, 1, 2, 3. С пустым каталогом стадий пример с парусами выдал
+  путь к отсутствующему файлу и завершился с кодом 1. Прошли 23 теста
+  CTest в Graphics, `task docs:build`, 116 257 адресов на 471 странице,
+  1 361 ссылка в репозиторий. Далее Physics.
+
+### 2026-12-13 · 11 и 19 · Два паруса · `ab8446083`
 
 * [От рисунка до текстуры](../districts/graphics/index.md) и
   [Сколько солнца видно сквозь два паруса](../districts/graphics/getting-started.md).

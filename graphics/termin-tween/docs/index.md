@@ -9,7 +9,11 @@
 чьей позой управляет переход, предоставляет `local_pose()` и `relocate(pose)`.
 Обычный импорт `termin.tween` оставляет модуль сцены незагруженным.
 [Компонент игрового кадра](../../../engine/termin-components/termin-components-tween/docs/index.md)
-поставляется отдельно в полном SDK.
+поставляется отдельно в полном SDK. Его точка входа —
+`from termin.tween_components import TweenManagerComponent`.
+В `termin.tween.__all__` входят только семь имён самого пакета.
+[Пример с флагом](../../../docs/districts/graphics/boundaries.md)
+работает и в отдельной установке Graphics.
 
 [Начальная поза, время и интерфейс менеджера](https://mirmik.github.io/termin/animation/tween/) ·
 [Проверки на собственной реализации трансформации](../tests/test_tween_core.py)

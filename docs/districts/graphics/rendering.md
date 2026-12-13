@@ -1,132 +1,145 @@
-# Рендер без сцены
+# Что получает рисовальщик
 
-Renderer часто погибает не от нехватки abstractions, а от переизбытка власти.
-Он начинает загружать assets, обходить active scene, угадывать application
-lifecycle — и через несколько месяцев уже никто не понимает, где заканчивается
-GPU и начинается государственное управление.
+Два наблюдателя сообщают, что на причале никого нет. Первый осмотрел
+весь причал. Второму так и не удалось открыть дверь на набережную.
+У пустого кадра те же две возможности. Одна из обязанностей источника
+данных в Graphics — дать потребителю различить их.
 
-Graphics проводит границу раньше.
+## Снимок для одного вида
 
-## Слои исполнения
+[`RenderItemSource`](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/include/termin/render/render_item_source.hpp)
+публикует набор записей, которые могут понадобиться для нескольких
+проходов. У запроса есть описание вида `view`, маски слоёв и категорий
+и имя для диагностики. Все указатели в нём нужны только на время
+синхронного вызова `publish`.
 
-```text
-portable data: image / mesh / skeleton / animation / GLB
-                              |
-                              v
-termin-graphics: GraphicsHost + tgfx2 device/context/resources
-                              |
-                 materials + shader contracts
-                              |
-                              v
-termin-render-core: framegraph + pipelines + immutable render items
-                              |
-                 explicit targets and capabilities
-                              |
-                              v
-host output / offscreen composition / upper-domain adapter
+Ниже — весь источник для пустой набережной. Два раза он передаёт
+ровно ноль записей. Во второй раз сообщает об ошибке.
 
-engine/termin-render: scene traversal, components and Engine policy
+```cpp
+#include <termin/render/render_item_source.hpp>
+#include <iostream>
+
+struct Harbor : termin::RenderItemSource {
+    bool ready = true;
+
+    const char* source_name() const noexcept override { return "Harbor"; }
+    bool collect_items(const termin::RenderItemSourceRequest&,
+                       termin::RenderItemCollection&,
+                       termin::RenderItemSnapshotCounters& counters) override {
+        ++counters.source_traversals;
+        return ready;
+    }
+};
+
+int main() {
+    Harbor source;
+    termin::RenderItemSnapshot view;
+    for (bool ready : {true, false}) {
+        source.ready = ready;
+        const bool ok = source.publish(view, {.debug_name = "Pier"});
+        std::cout << ok << ' ' << view.valid() << ' ' << view.item_count() << '\n';
+    }
+}
 ```
 
-Последняя строка физически находится за границей Graphics. Она потребляет
-render core; render core не вызывает её обратно.
+На стандартном выводе будут строки `1 1 0` и `0 0 0`. В журнале
+появится `[Harbor] failed to publish RenderItemSnapshot for Pier`.
+Посмотреть, какие библиотеки нужны для сборки `pier.cpp`,
+можно [в справке по SDK](sdk.md).
 
-## Один GraphicsHost
+Столбцы показывают результат публикации, действительность снимка
+и число элементов. [Метод `publish`](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/src/render_item_source.cpp)
+сам открывает сбор и завершает его. На время сбора источнику выдаётся
+изменяемая [коллекция](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/include/termin/render/render_item_collection.hpp).
+Она же держит вспомогательные данные, на которые указывают записи.
+При успехе становятся доступны [снимок](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/include/termin/render/render_item_snapshot.hpp),
+счётчики и индексы по фазам. При отказе даже частичный результат
+недоступен. Старый снимок тоже утрачен. У контейнера остаётся память
+под следующее заполнение.
 
-`tgfx::GraphicsHost` — канонический владелец application graphics domain:
+## Как снимок попадает в проход
 
-- `IRenderDevice`;
-- `PipelineCache`;
-- `RenderContext2`;
-- shader resolver;
-- interop claim и связанный lifecycle.
+[Граф кадра](../../render/frame-graph.md) определяет, **какие проходы**
+нужны для выдачи изображения и запрошенных дополнительных ресурсов.
+[Расписание](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/include/termin/render/frame_graph_schedule.hpp)
+сохраняет причину включения каждого прохода, порядок исполнения
+и ревизию конвейера. Оно заимствует имена ресурсов у конвейера
+и запросов. При смене ревизии сравнение `matches` с прежним расписанием
+уже не пройдёт, даже если дескриптор конвейера тот же.
 
-Window, WPF, Android или OpenXR adapter может по-разному подготовить platform
-device, но передаёт его в один host. Параллельный bundle из ещё одного device,
-cache и context — не изоляция, а раздвоение личности приложения.
+Записи снимка относятся к следующему вопросу — **что рисовать** внутри
+прохода. Один объект может быть виден камере и отбрасывать тень.
+В таком случае два прохода отберут записи из одной публикации.
+При подготовке команды проверяются, в частности, [фаза, тип геометрии
+и возможности исполнителя](../../render/items.md).
 
-Standalone и headless tools используют явно названные application/isolated
-factories. Consumers получают ссылку на существующий host и не создают
-скрытого process-global graphics state.
+У приложения могут быть свои службы для исполнения прохода.
+[`RenderExecutionCapabilities`](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/include/termin/render/render_execution_capabilities.hpp)
+позволяет добавить службу по ссылке и запросить её через `find<T>()`.
+Объект живёт у предоставившей его стороны. При отсутствии подходящей
+службы возвращается `nullptr`. Это отдельный набор сведений от
+[возможностей графического устройства](shaders-and-backends.md).
 
-## Render core принимает снимки, а не мир
+## Когда граф не нужен
 
-`termin-render-core` владеет:
+Для [двух парусов](getting-started.md) известны и получатель
+изображения, и порядок работы. Достаточно открыть проход в
+`RenderContext2`, вызвать `canvas.begin`, выполнить список команд
+и закрыть холст и проход. Очерёдность определил внешний код.
 
-- framegraph execution;
-- render pipelines;
-- immutable `RenderItemSource` snapshots;
-- render-task planning и draw encoder registry;
-- material/pipeline contracts;
-- shader ABI validation.
+[`DrawList2D`](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/include/tgfx2/draw_list2d.hpp)
+хранит собственные строки, контуры, точки и вершины. Его можно
+передать исполнителю после уничтожения построителя. Но дескриптор
+текстуры останется ссылкой на ресурс устройства. Жизнь этого ресурса
+по одному списку продлить нельзя.
 
-Caller публикует neutral render items, передаёт targets и type-safe execution
-capabilities. Core executor не обходит `tc_scene`, не ищет entities, не
-загружает project и не решает lighting policy.
+| Операция | Что гарантирует |
+| --- | --- |
+| `builder.freeze()` | Проверяет баланс вложенных преобразований, областей отсечения и прозрачности. Если какая-то пара не закрыта, результат пуст, построитель можно поправить |
+| `builder.append(list)` | Копирует готовые команды внутрь текущего состояния. Парность открывающих и закрывающих операций уже проверена |
+| `canvas.execute(list, resources)` | Исполняет команды внутри открытого холста. При отказе, например при недоступном ресурсе, возвращает `false`. Отмены уже выданных команд нет |
+| `builder.recycle(std::move(list))` | После исполнения возвращает построителю буфер команд |
 
-Unknown resource kinds и невалидные contracts логируются как validation
-errors. Они не превращаются молча в framebuffer resource только потому, что
-кадру очень хочется закончиться.
+[Визуальная сцена](../../render/visual-scene.md) хранит дерево элементов
+между кадрами. [Документ](../../interface/document.md) хранит дерево
+виджетов. Оба могут подготовить команды для рисования. У одного
+и того же холста могут последовательно побывать разные списки.
 
-## Retained composition рядом, но не внутри
+## Сколько раз копируются параметры
 
-`termin-visual-scene` хранит маленькие retained 2D/3D trees, transforms,
-generation handles, painting и hit testing. Он не является ECS и не зависит от
-render core. Host может превратить его paint output в draw list или
-render-item publication, не добавляя scene semantics в саму visual scene.
+[`GraphicsHost`](../../render/devices.md) соединяет устройство,
+кэш конвейеров и контекст. Ссылка на контекст действительна до
+закрытия хоста. А результат некоторых операций внутри него живёт
+гораздо меньше.
 
-`termin-gui-native` владеет widget tree, layout и input routing. Он может
-рисоваться offscreen, а optional adapters связывают его с `termin-window`.
-Window manager, UI document и application loop остаются тремя разными
-владельцами.
+[Упаковка параметров материала](https://github.com/mirmik/termin/blob/master/graphics/termin-render-core/src/material_ubo_apply.cpp)
+может переиспользовать собранные байты, сравнив поля раскладки
+и снимок значений. Адрес помогает найти кандидата. Если поменять
+число прямо в массиве по тому же адресу, старое содержимое уже
+не подойдёт. Вид на сохранённые байты нужен сразу, до замены записи
+или очистки `FrameDataCache`.
 
-`tcplot` и `termin-nodegraph` используют эти primitives как доменные
-инструменты. Plot не становится частью GUI core; nodegraph model не становится
-виджетом по праву рождения.
+У [загрузки на устройство](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/render_context.cpp)
+свой кэш. В пределах записи кадра для `Frame`, `Pass` и `Material`
+можно повторно взять тот же участок буфера. После поиска по хешу
+сравниваются размер и сами байты. `Draw` и `Transient` этим путём
+не идут. Под снимки содержимого отведено до 4 МиБ за кадр.
+Новая загрузка сверх лимита остаётся действительной, просто в кэш
+она уже не попадёт. Оба кэша сбрасываются на границах кадра.
+Их очистка не означает, что GPU закончил работу с буфером.
 
-## Координаты и capabilities
+В Vulkan есть ещё повторное использование наборов дескрипторов для
+кольцевого буфера параметров. У каждой позиции в очереди отправки свой
+кэш. В ключ входят раскладка, ресурсы и диапазоны. Динамические
+смещения хранятся отдельно, поэтому новый вызов со сдвинутым началом
+данных может обойтись тем же набором. При утрате ресурса записи
+сбрасываются. Перед повторным использованием пула это происходит
+после ожидания соответствующей отправки.
 
-CPU row 0 и shader `v=0` считаются верхом изображения для всех backend-ов.
-Backend исправляет собственные upload/sampling/readback различия внутри
-реализации.
-
-Код, которому нужен feature contract, спрашивает
-`IRenderDevice::capabilities()` или typed Python capabilities. Диагностическая
-строка backend-а годится для лога; она не годится на должность главного
-архитектора rendering decisions.
-
-## Переиспользование данных при записи кадра
-
-`RenderContext2` владеет CPU `FrameDataCache` и кэшем uniform uploads.
-Оба очищаются на границах `begin_frame` / `end_frame`. Material UBO packing
-в render core сравнивает снимки значений uniforms и полей authored/reflected
-layout; указатели служат только подсказкой для поиска. Правка публичного массива
-без bump версии тоже обнаруживается. Сохранённые байты используются немедленно;
-span нельзя удерживать после замены записи или очистки кэша.
-
-Uniform uploads для Frame/Pass/Material сравниваются по содержимому после hash
-lookup и переиспользуют неизменяемый buffer slice внутри записи кадра. Draw и
-Transient в этот кэш не входят. Снимки ограничены 4 MiB на кадр; превышение
-лимита продолжает обычную загрузку без добавления новых записей. GPU lifetime
-остаётся у device, CPU-кэш не продлевает жизнь transient ресурсов.
-
-Vulkan хранит отдельный кэш native descriptor sets для ring UBO на submit-slot.
-Identity включает layout, ресурсы и ranges; только dynamic ring offset вынесен
-из ключа. Каждый вызов получает wrapper со своими неизменяемыми offsets.
-Кэш очищается при инвалидировании ресурсов и после fence перед повторным
-использованием descriptor pool. `TGFX2_VULKAN_STATS` публикует native allocations
-(`resource_sets`), `ring_descriptor_hits` и `descriptor_updates`.
-
-## Где начинается Engine
-
-Если код:
-
-- обходит engine scene;
-- знает entities или components;
-- выбирает authored scene pipeline;
-- связывает render state с assets или lighting;
-- решает editor/debug application policy,
-
-то это adapter в `engine/termin-render`, `engine/termin-render-passes` или ещё
-выше. Наличие GPU types в public render-facing API не нарушает границу; знание
-верхнего мира внутри нижнего executor-а — нарушает.
+При `TGFX2_VULKAN_STATS=1` на Linux в
+[статистике](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/src/tgfx2/vulkan/vulkan_render_device.cpp)
+видны три разных счётчика. `resource_sets` учитывает выделения,
+`ring_descriptor_hits` — попадания в кэш, `descriptor_updates` —
+обновления. Сводка выходит периодически. Короткий опыт с одним
+кадром может закончиться до первой строки.

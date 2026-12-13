@@ -281,11 +281,11 @@ nav:
       - Graphics:
           - От рисунка до текстуры: districts/graphics/index.md
           - Сколько солнца видно сквозь два паруса: districts/graphics/getting-started.md
-          - Карта механизмов: districts/graphics/toolbox.md
-          - Рендер без сцены: districts/graphics/rendering.md
-          - Шейдеры и backend-ы: districts/graphics/shaders-and-backends.md
-          - Контракт SDK: districts/graphics/sdk.md
-          - Санитарный кордон: districts/graphics/boundaries.md
+          - Восемнадцать пакетов Graphics: districts/graphics/toolbox.md
+          - Что получает рисовальщик: districts/graphics/rendering.md
+          - Что нужно устройству от шейдера: districts/graphics/shaders-and-backends.md
+          - Что установлено в Graphics SDK: districts/graphics/sdk.md
+          - Где кончается Graphics: districts/graphics/boundaries.md
   - Разработка:
       - Указатель команд Task: building/tasks.md
       - Как собирается SDK: build-system.md
