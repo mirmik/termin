@@ -6,8 +6,6 @@ repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/docs/
 docs_dir: docs
-exclude_docs: |
-  /editorial/
 theme:
   custom_dir: build-system/docs-theme
 hooks:
