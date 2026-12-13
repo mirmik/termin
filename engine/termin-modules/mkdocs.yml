@@ -1,18 +1,14 @@
-site_name: termin-modules
+INHERIT: ../../build-system/docs-theme.yml
+site_name: Модули Termin
 site_description: Модули проекта Termin, зависимости, нативные библиотеки и перезагрузка Python.
 site_url: https://mirmik.github.io/termin/termin-modules/
 repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/engine/termin-modules/docs/
 theme:
-  name: material
-  language: ru
-  features:
-    - navigation.top
-    - navigation.footer
-    - content.code.copy
-    - search.suggest
-    - search.highlight
+  custom_dir: ../../build-system/docs-theme
+hooks:
+  - ../../scripts/build/docs_index.py
 markdown_extensions:
   - admonition
   - pymdownx.highlight

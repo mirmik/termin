@@ -59,16 +59,6 @@ body {
   background: rgba(25, 27, 30, 0.96);
 }
 
-.md-header .md-search__form {
-  border: 1px solid var(--md-default-fg-color--lightest);
-  background: var(--md-code-bg-color);
-}
-
-.md-header .md-search__input::placeholder {
-  color: var(--md-default-fg-color--light);
-}
-
-.md-header .md-search__icon,
 .md-header .md-header__button,
 .md-header .md-source {
   color: var(--md-default-fg-color);
@@ -280,4 +270,14 @@ body {
   .md-typeset .termin-plates .termin-plates-controls { display: none; }
   .md-typeset .termin-plates figure[hidden] { display: block; }
   .md-typeset .termin-plates figure { break-inside: avoid; }
+}
+
+.md-typeset .termin-history {
+  margin-bottom: 1.3rem;
+  padding: .5rem .85rem;
+  border-left: .14rem solid var(--md-typeset-a-color);
+  color: var(--md-default-fg-color--light);
+  background: var(--md-code-bg-color);
+  font-size: .73rem;
+  line-height: 1.55;
 }

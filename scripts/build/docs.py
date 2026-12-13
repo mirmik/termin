@@ -134,6 +134,9 @@ def build(python: Path, site: Path) -> None:
             subprocess.run(
                 [python, "-I", "-m", "mkdocs", "build", "--strict",
                  "--config-file", ROOT / config, "--site-dir", stage / directory],
+                env=dict(os.environ, TERMIN_DOCS_CATALOGUES=json.dumps([
+                    os.path.relpath(target, directory) for _, _, target in rows
+                ])),
                 check=True,
             )
         with install(site, "site"):

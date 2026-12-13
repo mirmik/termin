@@ -1,3 +1,4 @@
+INHERIT: ../../build-system/docs-theme.yml
 site_name: Редактор Termin
 site_description: Проекты, документы сцен, инструменты редактора, автоматизация и сборка приложений.
 site_url: https://mirmik.github.io/termin/termin-app/
@@ -5,15 +6,9 @@ repo_url: https://github.com/mirmik/termin
 repo_name: mirmik/termin
 edit_uri: edit/master/editor/termin-app/docs/
 theme:
-  name: material
-  language: ru
-  features:
-    - navigation.sections
-    - navigation.top
-    - navigation.footer
-    - content.code.copy
-    - search.suggest
-    - search.highlight
+  custom_dir: ../../build-system/docs-theme
+hooks:
+  - ../../scripts/build/docs_index.py
 markdown_extensions:
   - admonition
   - md_in_html
