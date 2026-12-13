@@ -48,7 +48,7 @@ def trip(engine, instructions):
         before = [(boat.fixed_steps, boat.frame_calls) for scene, boat in (north, south)]
         engine.tick(interval)
         frame = []
-        for (scene, boat), (fixed, calls) in zip((north, south), before):
+        for (scene, boat), (fixed, calls) in zip((north, south), before, strict=True):
             frame.append((
                 boat.fixed_steps - fixed,
                 boat.frame_dt if boat.frame_calls > calls else None,

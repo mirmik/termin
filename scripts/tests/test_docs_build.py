@@ -116,7 +116,7 @@ def test_help_and_bad_arguments_do_no_work(checkout):
 
 def test_second_site_failure_keeps_the_previous_build(checkout):
     site = checkout / "custom site"
-    for attempt in range(2):
+    for _ in range(2):
         result = run(checkout, "build", TERMIN_DOCS_SITE=str(site))
         assert not result.returncode, result
         assert (site / "library/index.html").read_text(encoding="utf-8") == "current\n"

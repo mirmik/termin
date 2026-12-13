@@ -161,13 +161,15 @@ def main():
     if args.out:
         args.out.mkdir(parents=True)
     records = {}
+    reference = None
     with viewer_browser() as browser:
         for backend in ("webgpu", "webgl2"):
             for tag in ("lit", "dim"):
                 frames, hits = record(browser, args.projects / f"{tag}.html", backend, args.out, tag)
-                if records and hits != reference:
+                if reference is None:
+                    reference = hits
+                elif hits != reference:
                     raise RuntimeError("different results for the same rays")
-                reference = hits
                 records[backend, tag] = frames
     if args.postcard:
         with TemporaryDirectory() as tmp:

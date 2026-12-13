@@ -49,7 +49,7 @@ def test_python_index_follows_the_installation_order_and_profile_selection() -> 
     rows = [line for line in source.splitlines() if line.startswith('| <span id="')]
     assert len(rows) == len(manifest)
     seen = set()
-    for entry, line in zip(manifest, rows):
+    for entry, line in zip(manifest, rows, strict=True):
         _, title, supported, imports, _ = (cell.strip() for cell in line.split("|"))
         path = entry["path"]
         dist = entry["distribution"]

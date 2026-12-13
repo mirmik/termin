@@ -34,7 +34,7 @@ def bounds(report):
         size = [millimetres(x) for x in item["scale"]]
         if len(centre) != 3 or len(size) != 3 or min(size) <= 0:
             raise ValueError(f"Invalid dimensions for {name}")
-        boxes[name] = [(c - s, c + s) for c, s in zip(centre, size)]
+        boxes[name] = [(c - s, c + s) for c, s in zip(centre, size, strict=True)]
     if len(boxes) != 43:
         raise ValueError("Expected all 43 boxes of Port.scene")
     return boxes
@@ -45,7 +45,7 @@ def groups(boxes, allowance):
     clusters = [{name} for name in boxes]
     pairs = 0
     for a, b in itertools.combinations(boxes, 2):
-        gap = max(max(lo, u) - min(hi, v) for (lo, hi), (u, v) in zip(boxes[a], boxes[b]))
+        gap = max(max(lo, u) - min(hi, v) for (lo, hi), (u, v) in zip(boxes[a], boxes[b], strict=True))
         if gap <= allowance:
             pairs += 1
             first = next(group for group in clusters if a in group)

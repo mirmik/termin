@@ -104,7 +104,7 @@ def typeset(entities):
 
 def render(directory, name, document):
     width, radius, target = VIEWS[name]
-    eye = tuple(c + d for c, d in zip(target, EYE_OFFSET))
+    eye = tuple(c + d for c, d in zip(target, EYE_OFFSET, strict=True))
     camera = PreviewCamera(eye, target, projection="orthographic", ortho_size=radius)
     root = directory / name
     root.mkdir()
