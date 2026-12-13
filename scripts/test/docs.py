@@ -16,13 +16,14 @@ sys.path[:0] = [str(ROOT / path) for path in ("scripts/test", "scripts/build", "
 from handbook.browser import offline_reader
 from handbook.edition import edition, fresh_archive
 from handbook.layout import layout
+from handbook.figures import figures
 from handbook.catalogues import catalogues
 from handbook.links import links
 from handbook.navigation import navigation
 from handbook.search import search
 
 
-BROWSER_SUITES = {"search": search, "navigation": navigation, "catalogues": catalogues, "layout": layout}
+BROWSER_SUITES = {"search": search, "navigation": navigation, "catalogues": catalogues, "figures": figures, "layout": layout}
 
 
 def main() -> None:

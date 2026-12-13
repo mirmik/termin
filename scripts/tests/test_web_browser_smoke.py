@@ -81,3 +81,13 @@ def test_chromium_flushes_its_profile_before_cleanup(monkeypatch, failure):
         call.socket.call("Browser.close"), call.socket.close(), call.process.wait(timeout=10)
     ]
     assert not profiles[0].exists()
+
+
+def test_script_failure_reports_the_error_and_stack_without_devtools_metadata():
+    devtools = Mock()
+    devtools.call.return_value = {"exceptionDetails": {
+        "text": "Uncaught", "scriptId": "78", "exception": {"description": "Error: bad link\n    at check (links.js:5)"},
+    }}
+    with pytest.raises(RuntimeError) as error:
+        browser_smoke.evaluate(devtools, "check()")
+    assert str(error.value) == "Page script failed: Error: bad link\n    at check (links.js:5)"

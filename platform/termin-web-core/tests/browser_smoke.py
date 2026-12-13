@@ -483,7 +483,9 @@ def evaluate(devtools: DevToolsSocket, expression: str):
         "expression": expression, "returnByValue": True, "awaitPromise": True,
     })
     if "exceptionDetails" in response:
-        raise RuntimeError(f"Page script failed: {response['exceptionDetails']}")
+        details = response["exceptionDetails"]
+        description = details.get("exception", {}).get("description") or details["text"]
+        raise RuntimeError(f"Page script failed: {description}")
     return response["result"].get("value")
 
 
