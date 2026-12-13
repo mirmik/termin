@@ -30,30 +30,32 @@ If a file is missing from the catalog, check `diagnostics` in the overview or as
 
 - **New scene** — use the short generator below or adapt [generate_bridge.py](scripts/generate_bridge.py). To run the complete example with validation and two PNGs, use `python3 <launcher> example <empty-trial-dir> --project <file.terminproj>`. Pick an external trial directory to keep the project clean. Add `--no-preview` if rendering is unavailable. For a minimal graph without project resources see [generate_section.py](scripts/generate_section.py).
 - **Existing work** — inspect first. Use `project.scene_manager.load_scene(key, path)` and `save_scene(key, output)` with a `SceneKey(identity, SceneRole.AUTHORING)`. Save a trial copy for review. A new builder starts from an empty graph. For unsaved editor work, use the Termin Editor skill and undo-aware `scene_edit`.
-- **Prefabs** — build the prototype in `source = SceneBuilder(project, scene_uuid=prefab_uuid)` without an output path to keep it out of the level. Save its root with `PrefabPersistence().save(root, path, uuid=prefab_uuid)`. Use `PrefabAsset.from_file(path).instantiate(scene=b.scene, placement_key="west", position=(-3, 0, 0))`. Keep the scene UUID, prefab UUID and placement keys stable. Prefab save replaces an existing file.
+- **Prefabs** — build the prototype in `source = SceneBuilder(project, scene_uuid=prefab_uuid)` without an output path to keep it out of the level. In the same session as the scene, use `path = gen.output("Prefabs/Span.prefab")` and `PrefabPersistence().save(root, path, uuid=prefab_uuid)`. Before commit, use `PrefabAsset.from_file(path).instantiate(scene=b.scene, placement_key="west", position=(-3, 0, 0))`. Keep the scene UUID, prefab UUID and placement keys stable.
 - **Mixed manual and generated placements** — use `termin_python -m termin.scene_recipe plan <recipe.json> --session <file> --project <project>` before `sync` in an open editor. Resolve conflicts first. Sync is one Undo operation, Save is separate.
 
 Run a generator in its own SDK process with `termin_python generate.py <file.terminproj>`. Insert `--termin-site <script-dir>` before the script for local imports.
 
 ```python
 import sys
-from termin.player import open_authoring_project
+from termin.player import GenerationSession, open_authoring_project
 from termin.player.scene_builder import SceneBuilder
 
-with open_authoring_project(sys.argv[1]) as project:
-    b = SceneBuilder(project, "Scenes/Demo.scene", scene_uuid="368f61b0-22ce-4b9d-ada1-55302db758ba")
+with open_authoring_project(sys.argv[1]) as project, GenerationSession(project, "demo") as gen:
+    b = SceneBuilder(project, gen.output("Scenes/Demo.scene"), scene_uuid="368f61b0-22ce-4b9d-ada1-55302db758ba")
     deck = b.mesh("deck", name="Deck", position=(0, 0, 0.1), scale=(4, 2, 0.2), color=(0.2, 0.5, 0.6))
     b.component(deck, "ColliderComponent", collider_type="Box", box_size=[1, 1, 1])
     b.mesh("marker", "Sphere", position=(0, 0, 0.7), color=(1, 0.4, 0.1))
     b.sun()
     b.camera("Camera", eye=(4, -6, 4), target=(0, 0, 0.4))
-    print(b.save())
+    b.save()
+    print(gen.commit())
 ```
 
 - Pick a fresh UUID **once** for a new scene. Entity keys are unique across the graph and independent of display names. Keep the keys when changing positions or reordering. Use `b.entity("group")` and `parent=group` for local transforms. +X right, +Y forward, +Z up. Use `Quat` for rotation, serialized as x,y,z,w. Colors above are sRGB floats in [0,1].
 - `b.mesh` accepts a mesh and `material=` by name or UUID. Use `b.asset("material", selector)` for the runtime asset. `b.component` returns a checked component reference. Add required components first. For specialized APIs use the native entity and `b.scene` directly.
 - The unit Cube and its unit Box collider both inherit scale. Sphere has diameter 1. Plane is 1×1 in XY. **Cylinder runs along local Y**, with diameter and height 1. For a vertical cylinder import `pi` from `math` and `Quat, Vec3` from `termin.geombase`. Pass `rotation=Quat.from_axis_angle(Vec3(1, 0, 0), pi / 2), scale=(diameter, height, diameter)` to `b.mesh`.
-- `save()` protects existing files. Use `overwrite=True` only for intentional replacements. Use an absolute external path to keep trials outside the project. See the `scene_guide` from doctor for custom assets, prefab editing, raycasts, procedural geometry, NavMesh and editor captures.
+- For repeatable generation, give each generator a stable name across agents and runs. Pass project-relative paths to `gen.output()`. It returns temporary paths. Save every output before one explicit `gen.commit()`. Adjacent files such as `.meta` are included. Use final project paths for validation. Keep scratch trials outside the project using direct absolute paths.
+- After merging generator code, rerun it in the target checkout. Each checkout has its own ignored `.termin/generated/registry.json`. Identical files are adopted without rewriting. On `GenerationConflict`, inspect `exc.conflicts` and reconcile edits or ownership before retrying. Do not bypass a conflict with `overwrite=True` or by deleting the registry. Direct prefab saves replace existing files.
 
 ## Bake lighting
 

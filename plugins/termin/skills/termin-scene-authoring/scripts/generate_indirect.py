@@ -3,15 +3,16 @@
 import argparse
 
 from termin.geombase import SrgbColor
-from termin.player import open_authoring_project
+from termin.player import GenerationSession, open_authoring_project
 from termin.player.scene_builder import SceneBuilder
 from termin.render import scene_render_state
 from termin.render_components import MeshRenderer
 
 
 def generate(project_file, *, night=False):
-    with open_authoring_project(project_file) as project:
-        builder = SceneBuilder(project, "Scenes/Gallery.scene", scene_uuid="45067d88-5c0d-4471-be1d-b0efcd8b08d1")
+    with open_authoring_project(project_file) as project, GenerationSession(project, "generate_indirect") as gen:
+        path = "Scenes/Gallery.scene"
+        builder = SceneBuilder(project, gen.output(path), scene_uuid="45067d88-5c0d-4471-be1d-b0efcd8b08d1")
         state = scene_render_state(builder.scene)
         state.ambient_srgb_color = SrgbColor(0.85, 0.9, 1, 1)
         state.ambient_intensity = 0.0 if night else 0.7
@@ -54,7 +55,9 @@ def generate(project_file, *, night=False):
         if not night:
             builder.sun(direction=(0.2, 0.16, -1), intensity=2)
         builder.camera("Camera", eye=(0, -12, 3.3), target=(0, 0.8, 1.85), fov_y=31)
-        return builder.save()
+        builder.save()
+        gen.commit()
+        return project.project_root / path
 
 
 if __name__ == "__main__":

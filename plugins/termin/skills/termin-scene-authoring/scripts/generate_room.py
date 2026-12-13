@@ -5,7 +5,7 @@ from math import pi
 from uuid import NAMESPACE_URL, uuid5
 
 from termin.geombase import Quat, SrgbColor, Vec3
-from termin.player import open_authoring_project
+from termin.player import GenerationSession, open_authoring_project
 from termin.player.scene_builder import SceneBuilder
 from termin.render import scene_render_state
 from termin.render_components import MeshRenderer
@@ -20,8 +20,9 @@ LAMP = (1.65, 1.50, 1.59)
 
 def generate(project_file, *, no_sun=False, no_lamp=False):
     name = "Room" + ("NoSun" if no_sun else "") + ("NoLamp" if no_lamp else "")
-    with open_authoring_project(project_file) as project:
-        builder = SceneBuilder(project, f"Scenes/{name}.scene", scene_uuid=str(uuid5(NAMESPACE_URL, f"termin/{name}")))
+    with open_authoring_project(project_file) as project, GenerationSession(project, "generate_room") as gen:
+        path = f"Scenes/{name}.scene"
+        builder = SceneBuilder(project, gen.output(path), scene_uuid=str(uuid5(NAMESPACE_URL, f"termin/{name}")))
         state = scene_render_state(builder.scene)
         state.skybox_type = "gradient"
         state.skybox_top_srgb_color = SrgbColor(0.39, 0.67, 0.96, 1)
@@ -112,7 +113,9 @@ def generate(project_file, *, no_sun=False, no_lamp=False):
                     (0.075, 2.62, 0.004), color)
         builder.mesh("White sphere", "Sphere", position=BALL, scale=(1.24,) * 3, color=(0.96,) * 3)
         builder.camera("Camera", eye=EYE, target=TARGET, fov_y=FOV_Y)
-        return builder.save()
+        builder.save()
+        gen.commit()
+        return project.project_root / path
 
 
 if __name__ == "__main__":

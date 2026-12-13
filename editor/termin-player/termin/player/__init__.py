@@ -10,11 +10,14 @@ Or programmatically:
 """
 
 from .headless import HeadlessRuntime, HeadlessRuntimeError, HeadlessRunStats, run_headless_project
+from .generation import GenerationConflict, GenerationSession
 from .project_authoring import AuthoringProject, open_authoring_project
 from .runtime import PlayerRuntime, active_runtime, request_quit, run_project
 
 __all__ = [
     "AuthoringProject",
+    "GenerationConflict",
+    "GenerationSession",
     "HeadlessRuntime",
     "HeadlessRuntimeError",
     "HeadlessRunStats",

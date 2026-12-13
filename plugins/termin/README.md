@@ -37,7 +37,10 @@ Use the absolute paths from `doctor` if SDK tools are outside PATH. Its
 `scene_guide`, `scene_example` and `editor_guide` point to the full reference,
 the generator and the editor protocol. The
 [scene skill](skills/termin-scene-authoring/SKILL.md) includes a short script
-for a new level and instructions for editing existing scenes.
+for a new level and instructions for editing existing scenes. For repeatable
+project outputs, use `GenerationSession` with a stable generator name.
+It checks the whole batch against the local hashes in
+`.termin/generated/registry.json` before replacing any files.
 
 ## Bake lighting
 

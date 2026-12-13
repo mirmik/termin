@@ -69,17 +69,18 @@ if ensure_uuid_in_spec("Models/Tower.obj") is None:
 
 ```python
 import sys
-from termin.player import open_authoring_project
+from termin.player import GenerationSession, open_authoring_project
 from termin.player.scene_builder import SceneBuilder
 
-with open_authoring_project(sys.argv[1]) as project:
-    b = SceneBuilder(project, "Scenes/Demo.scene", scene_uuid="368f61b0-22ce-4b9d-ada1-55302db758ba")
+with open_authoring_project(sys.argv[1]) as project, GenerationSession(project, "demo") as gen:
+    b = SceneBuilder(project, gen.output("Scenes/Demo.scene"), scene_uuid="368f61b0-22ce-4b9d-ada1-55302db758ba")
     deck = b.mesh("deck", name="Deck", position=(0, 0, 0.1), scale=(4, 2, 0.2), color=(0.2, 0.5, 0.6))
     b.component(deck, "ColliderComponent", collider_type="Box", box_size=[1, 1, 1])
     b.mesh("marker", "Sphere", position=(0, 0, 0.7), color=(1, 0.4, 0.1))
     b.sun()
     b.camera("Camera", eye=(4, -6, 4), target=(0, 0, 0.4))
-    print(b.save())
+    b.save()
+    print(gen.commit())
 ```
 
 ```bash
@@ -89,8 +90,10 @@ termin preview Scenes/Demo.scene --output-dir /tmp/demo-views
 termin play Scenes/Demo.scene
 ```
 
-- `SceneBuilder` создаёт пустой граф. `save()` защищает существующий файл.
-  `save(overwrite=True)` заменяет его целиком. Для правок существующей сцены
+- `SceneBuilder` создаёт пустой граф. Здесь `save()` пишет во временный файл,
+  а `gen.commit()` обновляет проект. При прямой записи без сессии `save()` откажется
+  заменить существующий файл, а `save(overwrite=True)` заменит его целиком.
+  Для правок существующей сцены
   используй [загрузку через SceneManager](#загрузка-сцены-и-размещение-префаба).
   Пробную сцену можно сохранить по абсолютному пути за пределами проекта.
 - `b.entity("group")` создаёт узел. Координаты `position`, поворот `rotation`
@@ -110,9 +113,62 @@ termin play Scenes/Demo.scene
   Для нескольких компонентов одного типа и дополнительных камер доступны
   исходная сущность, `b.scene` и `scene_render_mount`.
 - Для префаба создай `source = SceneBuilder(project, scene_uuid=prefab_uuid)`
-  без пути. Собери ветвь в `source`, сохрани `PrefabPersistence().save(root, path, uuid=prefab_uuid)`
+  без пути. Собери ветвь в `source`, задай `path = gen.output("Prefabs/Span.prefab")`,
+  сохрани `PrefabPersistence().save(root, path, uuid=prefab_uuid)`
   и размещай её экземпляры с разными `placement_key` в `b.scene`. Так исходный
-  объект останется вне уровня. Сохранение префаба заменяет файл по указанному пути.
+  объект останется вне уровня. Для размещения до `commit()` прочитай
+  `PrefabAsset.from_file(path)` из того же временного каталога.
+
+## Повторная генерация и локальный реестр
+
+`GenerationSession` принимает открытый проект или путь к его корневому каталогу.
+Второй аргумент — постоянное имя генератора, общее для всех агентов, которые
+запускают этот скрипт. Передавай в `gen.output()` пути относительно проекта.
+Можно записывать любые файлы, в том числе двоичные. Например, для генератора
+без открытой сцены достаточно такого кода.
+
+```python
+from termin.player import GenerationSession
+
+with GenerationSession(".", "terrain") as gen:
+    gen.output("Data/heights.bin").write_bytes(bytes([0, 1, 2, 1]))
+    gen.output("Data/size.txt").write_text("2 2", encoding="utf-8")
+    changed = gen.commit()
+```
+
+Сессия собирает файлы во временном каталоге, включая созданные рядом `.meta`.
+`commit()` проверяет весь набор и возвращает список изменённых путей в проекте.
+Выход из блока без `commit()` удаляет временные результаты. Файлы, которые
+скрипт перестал создавать, остаются в проекте.
+
+В `.termin/generated/registry.json` для каждого пути записаны имя генератора
+и SHA-256 последних опубликованных байтов. В каталоге есть собственный
+`.gitignore`. Сохранение сцены редактором и прямые записи мимо сессии
+не меняют реестр.
+
+| Состояние файла | Что сделает сессия |
+|---|---|
+| Путь принадлежит другому генератору | Сообщит о конфликте даже при совпадении байтов |
+| Файла нет | Создаст файл |
+| Файл совпадает с новым результатом | Оставит файл и метку времени, при необходимости восстановит запись в реестре |
+| Файл совпадает с последней генерацией | Заменит его новым результатом |
+| Файл отличается, прошлый хеш неизвестен или не совпадает | Остановит публикацию всего набора |
+
+`GenerationConflict.conflicts` перечисляет пути и причины отказа. Сначала
+проверь изменения. Перенеси нужные правки в исходники генератора или сохрани
+отдельную копию файла и освободи путь перед повторным запуском.
+Для размещений, которые постоянно правят вручную, используй [рецепт](assets/recipes.md).
+
+В разных рабочих копиях реестры независимы. После слияния исходников запусти
+объединённый генератор, даже если Git не показал конфликтов. Сессия не меняет
+правила Git для самих результатов. В свежей копии существующий файл можно
+автоматически зарегистрировать только при точном совпадении с новой сборкой.
+
+В одной рабочей копии сессии блокируют друг друга только на время проверки
+и публикации. Если другая сессия успела обновить тот же путь, устаревший
+результат с другими байтами будет отклонён. Блокировку учитывают только
+генераторы с `GenerationSession`. Каждый файл заменяется отдельно, поэтому
+сбой диска в середине записи может оставить часть набора обновлённой.
 
 ## Базовые API
 

@@ -3,14 +3,15 @@
 import sys
 
 from termin.geombase import SrgbColor
-from termin.player import open_authoring_project
+from termin.player import GenerationSession, open_authoring_project
 from termin.player.scene_builder import SceneBuilder
 from termin.render import scene_render_state
 
 
 def generate(project_file):
-    with open_authoring_project(project_file) as project:
-        builder = SceneBuilder(project, "Scenes/Probe.scene", scene_uuid="453df0a1-5499-4ad9-87a2-07aa766ccc9d")
+    with open_authoring_project(project_file) as project, GenerationSession(project, "generate_lighting") as gen:
+        path = "Scenes/Probe.scene"
+        builder = SceneBuilder(project, gen.output(path), scene_uuid="453df0a1-5499-4ad9-87a2-07aa766ccc9d")
         state = scene_render_state(builder.scene)
         state.ambient_srgb_color = SrgbColor(0.82, 0.9, 1, 1)
         state.ambient_intensity = 0.8
@@ -28,7 +29,9 @@ def generate(project_file):
             builder.mesh(key, "Sphere", position=(x, 0, 0.7), scale=(1.4, 1.4, 1.4), color=(1.0, 0.52, 0.2))
         builder.sun(direction=(0.4, 0.2, -1), intensity=0.65)
         builder.camera("Camera", eye=(0, -12, 11), target=(0, 0, 0.4))
-        return builder.save()
+        builder.save()
+        gen.commit()
+        return project.project_root / path
 
 
 if __name__ == "__main__":
