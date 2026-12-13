@@ -59,12 +59,12 @@
 
 [`termin-nanobind-sdk`](https://github.com/mirmik/termin/blob/master/core/termin-nanobind-sdk/docs/index.md)
 даёт расширениям общую реализацию nanobind и вспомогательные функции
-для [загрузки библиотек](../../embedding/extension.md). Имя пакета
+для [загрузки библиотек](../../embedding/loading.md). Имя пакета
 в CMake — `nanobind`, в Python — `termin_nanobind`. Внешнему модулю
 не нужно повторно описывать привязки `Vec3`, чтобы взять этот тип
 из соседнего модуля.
 
-[`termin-build-tools`](https://github.com/mirmik/termin/tree/master/core/termin-build-tools/termin_build)
+[`termin-build-tools`](https://github.com/mirmik/termin/blob/master/core/termin-build-tools/docs/index.md)
 читает планы сборки и тестов. Его код выбирает [профиль](../../embedding/profiles.md),
 готовит [инструменты Python](../../building/tools.md), составляет
 [описи установки](../../building/artifacts.md) и проверяет, что после

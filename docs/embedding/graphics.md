@@ -59,6 +59,8 @@ python -m pip check
 ## Где программа находит шрифт и шейдеры
 
 Рядом с `termin` устанавливается модуль `termin_graphics_profile`.
+В нём есть [опись общих библиотек](loading.md), которую Python
+прочтёт уже при первом вызове `preload_sdk_libs`.
 За ним закреплены шрифт Droid Sans, библиотека SDL2,
 `termin_shaderc` и готовые [стадии шейдеров](../render/artifacts.md)
 для Vulkan и двух вариантов OpenGL. Одного импорта `termin.graphics`

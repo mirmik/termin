@@ -266,6 +266,7 @@ nav:
       - Какой Python запускает SDK: embedding/python.md
       - Кому принадлежит интерпретатор: embedding/python-host.md
       - Один Vec3 для двух модулей: embedding/extension.md
+      - Двадцать девять обращений к загрузчику: embedding/loading.md
       - Где в воде отразится маяк: embedding/glint.md
       - Программа меняет адрес: embedding/move.md
       - Graphics в окружении Python: embedding/graphics.md
