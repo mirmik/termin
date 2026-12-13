@@ -43,7 +43,8 @@
 
 * [Как собирается SDK](docs/build-system.md) и [как его проверяют](docs/building/tests.md).
 * [Как устроена документация](docs/documentation-system.md) и [как писать о Termin](docs/writing-guide.md).
-* [Предметная карта](docs/editorial/map.md) и [журнал проверок](docs/editorial/progress.md).
+* [Предметная карта](docs/editorial/map.md), [итоги проверки](docs/editorial/verification.md)
+  и [журнал по статьям](docs/editorial/progress.md).
 * [Заметки об архитектуре](docs/architecture/index.md),
   [протоколы](docs/architecture-council/index.md) и [история миграций](docs/plans/index.md).
 

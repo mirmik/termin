@@ -35,9 +35,11 @@ search:
 | [Столкновения](https://mirmik.github.io/termin/termin-collision/) | `physics/termin-collision/docs/` | [mkdocs.yml](https://github.com/mirmik/termin/blob/master/physics/termin-collision/mkdocs.yml) |
 
 В исходниках свой вход в те же книги — [docs.md](https://github.com/mirmik/termin/blob/master/docs.md). Оттуда
-можно открыть ещё два рабочих документа. В [предметной карте](https://github.com/mirmik/termin/blob/master/docs/editorial/map.md)
-перечислены темы и пакеты, в [журнале](https://github.com/mirmik/termin/blob/master/docs/editorial/progress.md)
-остались условия проверок, наблюдения и номера задач. Каталог
+можно открыть [предметную карту](https://github.com/mirmik/termin/blob/master/docs/editorial/map.md)
+со списком тем и пакетов. В [итогах проверки](https://github.com/mirmik/termin/blob/master/docs/editorial/verification.md)
+видно, на каких платформах удалось повторить описанные опыты.
+В [журнале по статьям](https://github.com/mirmik/termin/blob/master/docs/editorial/progress.md)
+остались условия измерений, наблюдения и номера задач. Каталог
 `docs/editorial/` исключён из сборки MkDocs. В полнотекстовый поиск
 по статьям рабочие записи не попадают.
 
