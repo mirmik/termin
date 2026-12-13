@@ -10,8 +10,10 @@ import json
 from pathlib import Path
 import posixpath
 import re
+import stat
 import subprocess
 import sys
+import unicodedata
 from urllib.parse import quote, unquote, urlsplit
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -231,6 +233,29 @@ class Sources:
         )
 
 
+def validate_members(archive: ZipFile) -> None:
+    """Check all names before unpacking, including conflicting directory prefixes."""
+    seen: dict[str, tuple[str, bool]] = {}
+    for member in archive.infolist():
+        name = member.orig_filename
+        parts = name.split("/")
+        if (len(parts) < 2 or parts[0] != "Termin" or name != member.filename
+                or stat.S_IFMT(member.external_attr >> 16) not in {0, stat.S_IFREG}):
+            raise ValueError(f"Expected a regular file below Termin/: {name!r}")
+        for i, part in enumerate(parts):
+            if (not part or part.endswith((" ", ".")) or re.search(r'[<>:"\\|?*\x00-\x1f]', part)
+                    or re.fullmatch(r"(?i)aux|con|prn|nul|com[1-9]|lpt[1-9]", part.split(".")[0])):
+                raise ValueError(f"Non-portable path in Termin.zip: {name!r}")
+            if part == "__pycache__" or part.endswith((".pyc", ".pyo")):
+                raise ValueError(f"Python cache in Termin.zip: {name!r}")
+            path = "/".join(parts[:i + 1])
+            key = unicodedata.normalize("NFC", path).casefold()
+            folder = i < len(parts) - 1
+            if key in seen and (not folder or seen[key] != (path, True)):
+                raise ValueError(f"Archive paths collide: {seen[key][0]!r}, {name!r}")
+            seen[key] = (path, folder)
+
+
 def archive(root: Path) -> None:
     target = root / "Termin.zip"
     members = sorted(p for p in root.rglob("*") if p.is_file())
@@ -238,9 +263,11 @@ def archive(root: Path) -> None:
         for path in members:
             output.write(path, "Termin/" + path.relative_to(root).as_posix())
     with ZipFile(target) as output:
-        bad = output.testzip()
-        if bad:
-            raise ValueError(f"Corrupt archive member: {bad}")
+        validate_members(output)
+        for path in members:
+            name = "Termin/" + path.relative_to(root).as_posix()
+            if output.read(name) != path.read_bytes():
+                raise ValueError(f"Archive differs from the handbook: {name}")
     print(f"Verified {len(members)} files in Termin.zip ({target.stat().st_size:,} bytes)")
 
 

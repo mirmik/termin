@@ -1,10 +1,11 @@
 """A portable edition must be navigable without exposing unrelated working files."""
 
 import importlib.util
+from io import BytesIO
 import json
 from pathlib import Path
 import sys
-from zipfile import ZipFile
+from zipfile import ZipFile, ZipInfo
 
 import pytest
 
@@ -107,3 +108,41 @@ def test_binary_downloads_are_inert():
     page = sources.source_html("tone.ogg", b"<script>\x00", set())
     assert "application/octet-stream;base64," in page and 'download="tone.ogg"' in page
     assert "<script>" not in page
+
+
+@pytest.mark.parametrize("names", [
+    ["other/file"], ["/Termin/abs"], ["Termin/../outside"], ["Termin//file"], ["Termin/./file"],
+    ["Termin/folder."], ["Termin/con.txt"], ["Termin/dir /name"], ["Termin/a:b"], [r"Termin/a\b"],
+    ["Termin/__pycache__/data"], ["Termin/compiled.pyc"], ["Termin/Python.pyo"],
+    ["Termin/Путь/index.html", "Termin/путь/style.css"],
+    ["Termin/café", "Termin/cafe\u0301"],
+    ["Termin/page", "Termin/page/nested"], ["Termin/page/file", "Termin/page"],
+])
+def test_archive_rejects_nonportable_paths(names):
+    with ZipFile(BytesIO(), "w") as archive:
+        for name in names:
+            archive.writestr(name, "test")
+        with pytest.raises(ValueError):
+            sources.validate_members(archive)
+
+
+def test_archive_rejects_links_and_duplicate_members():
+    with ZipFile(BytesIO(), "w") as archive:
+        link = ZipInfo("Termin/link")
+        link.external_attr = 0o120777 << 16
+        archive.writestr(link, "/another/place")
+        with pytest.raises(ValueError, match="regular"):
+            sources.validate_members(archive)
+    with ZipFile(BytesIO(), "w") as archive:
+        archive.writestr("Termin/file", "first")
+        with pytest.warns(UserWarning, match="Duplicate name"):
+            archive.writestr("Termin/file", "second")
+        with pytest.raises(ValueError, match="collide"):
+            sources.validate_members(archive)
+
+
+def test_archive_rejects_changed_content(tmp_path, monkeypatch):
+    (tmp_path / "index.html").write_text("книга", encoding="utf-8")
+    monkeypatch.setattr(ZipFile, "read", lambda self, name: b"old")
+    with pytest.raises(ValueError, match="differs.*index.html"):
+        sources.archive(tmp_path)
