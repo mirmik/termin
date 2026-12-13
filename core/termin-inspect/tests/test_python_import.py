@@ -4,23 +4,23 @@ import sys
 from pathlib import Path
 
 
-def test_import_termin_inspect_without_ld_library_path() -> None:
-    repo_root = Path(__file__).resolve().parents[3]
-    sdk_root = repo_root / "sdk"
-    if not (sdk_root / "lib").is_dir():
-        raise AssertionError(f"test requires built SDK lib directory: {sdk_root / 'lib'}")
-
+def test_import_termin_inspect_without_ld_library_path(tmp_path: Path) -> None:
+    sdk_root = Path(os.environ["TERMIN_SDK"]).resolve()
     env = os.environ.copy()
-    env["TERMIN_SDK"] = str(sdk_root)
     env.pop("LD_LIBRARY_PATH", None)
+    env.pop("TERMIN_PYTHON_OVERLAY", None)
 
     result = subprocess.run(
         [
             sys.executable,
+            "-I",
             "-c",
-            "import termin.inspect; print(termin.inspect.InspectRegistry.__name__)",
+            "import termin.inspect, termin.inspect._inspect_native; "
+            "print(termin.inspect.InspectRegistry.__name__); "
+            "print(termin.inspect.__file__); "
+            "print(termin.inspect._inspect_native.__file__)",
         ],
-        cwd=repo_root,
+        cwd=tmp_path,
         env=env,
         text=True,
         stdout=subprocess.PIPE,
@@ -29,4 +29,7 @@ def test_import_termin_inspect_without_ld_library_path() -> None:
     )
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "InspectRegistry"
+    name, package, extension = result.stdout.splitlines()
+    assert name == "InspectRegistry"
+    assert Path(package).resolve().is_relative_to(sdk_root)
+    assert Path(extension).resolve().is_relative_to(sdk_root)
