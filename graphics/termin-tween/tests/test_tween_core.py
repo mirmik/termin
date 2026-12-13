@@ -4,6 +4,7 @@ import math
 
 import pytest
 
+import termin.tween as tween_module
 from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.tween import Ease, MoveTween, RotateTween, ScaleTween, TweenManager, TweenState
 from termin.tween.ease import evaluate
@@ -27,6 +28,11 @@ def _assert_vec3(actual: Vec3, expected: tuple[float, float, float]) -> None:
 
 def _assert_same_rotation(actual: Quat, expected: Quat) -> None:
     assert abs(actual.dot(expected)) == pytest.approx(1.0, abs=1.0e-12)
+
+
+def test_public_exports_do_not_require_the_engine_component() -> None:
+    assert "TweenManager" in tween_module.__all__
+    assert "TweenManagerComponent" not in tween_module.__all__
 
 
 def test_ease_linear_evaluates_endpoints() -> None:
