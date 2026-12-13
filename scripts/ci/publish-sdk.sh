@@ -12,20 +12,23 @@ SDK_PREFIX="${SDK_PREFIX:-$SCRIPT_DIR/sdk}"
 RELEASE_TAG="${RELEASE_TAG:-sdk-latest-ci}"
 REPO="${REPO:-mirmik/termin}"
 BUILD_WHEELS=0
+PACKAGE_ONLY=0
 PUBLISH_DIR=""
 TRIGGER_DIFFUSION_EDITOR=0
 DIFFUSION_EDITOR_REPO="${DIFFUSION_EDITOR_REPO:-mirmik/diffusion-editor}"
 
 usage() {
     cat <<EOF
-Usage: task ci:publish-sdk -- [OPTIONS]
+Usage: task package:sdk -- [OPTIONS]       (local archive and checksum)
+       task ci:publish-sdk -- [OPTIONS]    (also force-push tag and update release)
 
 Options:
-  --sdk DIR           SDK directory to publish (default: ./sdk)
+  --sdk DIR           SDK directory to package (default: ./sdk)
   --repo OWNER/REPO   GitHub repository (default: mirmik/termin)
   --tag TAG           Release tag (default: sdk-latest-ci)
-  --build-wheels      Run task build:wheels -- --force before packaging
-  --publish-dir DIR   Directory for temporary archive output (default: mktemp)
+  --build-wheels      Rebuild wheels in the selected SDK before packaging
+  --publish-dir DIR   Archive output directory outside the SDK (default: mktemp)
+  --package-only      Stop before changing any tags or GitHub releases
   --trigger-diffusion-editor
                       Trigger diffusion-editor CI after publishing
   --help, -h          Show this help
@@ -70,6 +73,10 @@ while [[ $# -gt 0 ]]; do
             BUILD_WHEELS=1
             shift
             ;;
+        --package-only)
+            PACKAGE_ONLY=1
+            shift
+            ;;
         --publish-dir)
             PUBLISH_DIR="$2"
             shift 2
@@ -94,7 +101,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if ! command -v gh >/dev/null 2>&1; then
+if [[ $PACKAGE_ONLY -eq 1 && $TRIGGER_DIFFUSION_EDITOR -eq 1 ]]; then
+    echo "ERROR: --trigger-diffusion-editor requires publishing." >&2
+    exit 1
+fi
+if [[ $PACKAGE_ONLY -eq 0 ]] && ! command -v gh >/dev/null 2>&1; then
     echo "ERROR: gh CLI is required. Install it and run 'gh auth login' first." >&2
     exit 1
 fi
@@ -102,25 +113,28 @@ if ! command -v git >/dev/null 2>&1; then
     echo "ERROR: git is required." >&2
     exit 1
 fi
-SDK_PREFIX="$(cd "$SDK_PREFIX" 2>/dev/null && pwd || true)"
+SDK_PREFIX="$(cd "$SDK_PREFIX" 2>/dev/null && pwd -P || true)"
 if [[ -z "$SDK_PREFIX" || ! -d "$SDK_PREFIX" ]]; then
     echo "ERROR: SDK directory not found. Build Termin SDK first or pass --sdk DIR." >&2
     exit 1
 fi
 
-if [[ $BUILD_WHEELS -eq 1 ]]; then
-    echo "Building SDK wheelhouse from local SDK..."
-    TERMIN_SDK="$SDK_PREFIX" "$SCRIPT_DIR/scripts/build/wheels.sh" --force
+if [[ -z "$PUBLISH_DIR" ]]; then
+    PUBLISH_DIR="$(mktemp -d)"
 fi
+PUBLISH_DIR="$(realpath -m -- "$PUBLISH_DIR")"
+if [[ "$PUBLISH_DIR" == "$SDK_PREFIX" || "$PUBLISH_DIR" == "$SDK_PREFIX/"* ]]; then
+    echo "ERROR: --publish-dir must be outside the SDK being packaged." >&2
+    exit 1
+fi
+mkdir -p "$PUBLISH_DIR"
 
 sha="$(git -C "$SCRIPT_DIR" rev-parse HEAD)"
 branch="$(git -C "$SCRIPT_DIR" rev-parse --abbrev-ref HEAD)"
 
-if [[ -z "$PUBLISH_DIR" ]]; then
-    PUBLISH_DIR="$(mktemp -d)"
-else
-    mkdir -p "$PUBLISH_DIR"
-    PUBLISH_DIR="$(cd "$PUBLISH_DIR" && pwd)"
+if [[ $BUILD_WHEELS -eq 1 ]]; then
+    echo "Building SDK wheelhouse from local SDK..."
+    SDK_PREFIX="$SDK_PREFIX" "$SCRIPT_DIR/scripts/build/wheels.sh" --wheel-dir "$SDK_PREFIX/wheels"
 fi
 
 sdk_asset="termin-sdk-linux-x86_64-py314t-latest-ci.tar.zst"
@@ -135,6 +149,11 @@ PYTHONPATH="$SCRIPT_DIR/core/termin-build-tools${PYTHONPATH:+:$PYTHONPATH}" \
     --repository "$REPO" \
     --source-sha "$sha" \
     --source-ref "$branch"
+
+if [[ $PACKAGE_ONLY -eq 1 ]]; then
+    echo "Local SDK archive and checksum: $PUBLISH_DIR"
+    exit 0
+fi
 
 echo "Publishing release $RELEASE_TAG in $REPO"
 git -C "$SCRIPT_DIR" tag -f "$RELEASE_TAG" "$sha"

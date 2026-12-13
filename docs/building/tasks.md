@@ -29,6 +29,7 @@
 | `task build:bindings` | — | Сборка нативного кода с [расширениями Python](../embedding/extension.md) |
 | `task build:csharp` | — | Генерация и установка [биндингов C#](../embedding/nuget.md) для готовой нативной сборки |
 | `task build:wheels` | Linux | [Отдельные колёса](../sdk-python-wheelhouse.md#wheel-dir) Python для библиотек SDK. У [публичного дистрибутива Graphics](../embedding/graphics.md) свой состав |
+| `task package:sdk` | Linux x86-64 | Собрать архив установленного SDK и контрольную сумму, проверить распакованную копию. Всё остаётся на этой машине |
 
 ## Инструменты и установка
 
