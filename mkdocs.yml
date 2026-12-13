@@ -215,6 +215,7 @@ nav:
   - Платформы:
       - Сборка для Android и Quest: platform/android-build.md
       - Одна сцена в двух APK: platform/apk.md
+      - Сто двадцатый кадр на эмуляторе: android-emulator-vulkan.md
       - Поверхность и срок жизни игры: platform/android.md
       - Касания на Android: platform/android-input.md
       - Один пиксель до поворота: platform/touch.md
