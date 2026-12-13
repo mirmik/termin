@@ -60,7 +60,7 @@ with open_authoring_project(sys.argv[1]) as project:
 1. Mark opaque fixed geometry with `b.mesh(..., bake_static=True)` or set `MeshRenderer.bake_static` on existing meshes. Leave characters and movable props at the default. For cutaway roofs use `visible_in_camera=False`, keep the entity visible and enable `cast_shadow` on a shadow-casting material. See [generate_lighting.py](scripts/generate_lighting.py) for a complete scratch scene.
 2. Save, then run `termin bake-lighting Scenes/Probe.scene --quality preview --spacing 0.5 --probe -3 0 1 --probe 3 0 1`. The two example points are under the canopy and outside. Check `probes[].inside` and compare `sky_visibility` from 0 to 1. This scales diffuse ambient or sky IBL. Keep the sun dynamic and the base colors free of baked shadows.
 3. Use `termin bake-lighting <scene> --check` for a read-only check. Exit 0 means current, 1 means missing or stale, 2 means an error. Read `changed_entities`, `affected_bounds` and `diagnostics` from JSON. Re-run without `--check` to update the adjacent `.scene.lighting` file. Omitted settings persist. Use `--quality final` to increase rays, a smaller spacing to resolve thin features and `--force` to replace corrupt data intentionally.
-4. Preview, the editor and source Player load matching data on open. The editor also watches the file. Standard Forward on GL 3.3 and WebGL2 and packaged applications currently lack support.
+4. Preview, the editor and source Player load matching data on open. The editor also watches the file. Standard Forward on GL 3.3 and WebGL2 supports mapped receivers but lacks probe sampling. Packaged applications do not load this file yet.
 
 For diffuse reflections and glowing surfaces, use `CookTorrancePBR` (the builder default) or another camera-independent opaque `@surface` with `termin.surface.standard-pbr:1` on all static participants. Keep old `NormalizedPBR` for receivers only. Set both `u_emission_color` and `u_emission_intensity` on emitters. See [generate_indirect.py](scripts/generate_indirect.py) for a runnable example.
 
@@ -76,6 +76,18 @@ termin bake-lighting Scenes/Room.scene --check --probe 0.24 -0.40 0.65 --normal 
 ```
 
 Expect `lights` to count one Mixed and one Baked source. For `representation="sh1"`, `indirect_rgb` is the mean baked RGB, including any Baked direct light. Each `directions[].diffuse_rgb` evaluates it for one world-space normal, before receiver color. Use `surface_rgb` and `surface_sky_visibility` to include the shader's half-cell offset along the normal at a wall or floor. Old `rgb` data is isotropic. Use `--force` with positive bounces to upgrade a matching older file.
+
+## Add lightmaps to static surfaces
+
+Use the same `bake_static=True` flags and opaque PBR materials. Each instance gets separate generated coordinates. Preserve the source mesh and UV0. Keep moving objects on probes. Start at 16 texels per metre and estimate with `--check`. A missing or stale result returns 1 with `lightmap.size`, `charts` and `texels: null` in the report. Lower density if the atlas exceeds 4096². Increasing `--quality` reduces noise, increasing density resolves smaller shadows.
+
+```sh
+termin bake-lighting Scenes/Room.scene --check --lightmap-density 16
+termin bake-lighting Scenes/Room.scene --lightmap-density 16 --bounces 2
+termin bake-lighting Scenes/Room.scene --check --lightmap-probe Floor 0 2 0.25 0.40
+```
+
+Read `lightmap_probes[0].diffuse_rgb` for the linear RGB before surface color and AO. Specify an entity UUID or unique name, zero-based submesh and triangle within that submesh, then barycentric weights for corners 1 and 2. Both must be nonnegative and sum to at most one. A world-space `--probe` reads the movable-object field. To remove the map while keeping that field set `--lightmap-density 0`. See `lightmap_guide` from `doctor` for limits and how to inspect changes.
 
 ## Verify the result
 

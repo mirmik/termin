@@ -5,6 +5,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include <termin/lighting/lightmap.hpp>
 #include <termin/render/frame_pass.hpp>
 #include <termin/render/material_pipeline_shader_assembler.hpp>
 #include <termin/render/resource_spec.hpp>
@@ -27,6 +28,7 @@ namespace termin {
     class TERMIN_RENDER_PASSES_API StandardGBufferPass final : public CxxFramePass, public SceneShaderUsageProvider {
         static tc_value graph_metadata();
         std::unordered_set<std::string> reported_unhandled_surfaces_;
+        LightmapTexture lightmap_;
 
     public:
         std::string base_ao_res = "gbuffer_base_ao";
@@ -47,6 +49,7 @@ namespace termin {
         static void register_type();
 
         void execute(ExecuteContext& ctx) override;
+        void destroy() override { lightmap_.destroy(); }
         void collect_scene_shader_usages(tc_scene_handle scene,
                                          const std::function<void(TcShader)>& emit) const override;
         bool accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const override;

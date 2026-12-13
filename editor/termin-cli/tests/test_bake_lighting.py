@@ -345,6 +345,102 @@ def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
     assert artifact.read_bytes() == legacy
 
 
+def test_static_lightmaps_separate_instances_and_preserve_dynamic_probes(tmp_path):
+    _require_surface_bake()
+    project = tmp_path / "Demo.terminproj"
+    project.write_text('{"name":"Demo","version":1}', encoding="utf-8")
+    _run(tmp_path, "python", "-c", """
+import math
+from termin.player import open_authoring_project
+from termin.player.scene_builder import SceneBuilder
+from termin.render import scene_render_state
+
+with open_authoring_project("Demo.terminproj") as project:
+    b = SceneBuilder(project, "Scenes/Probe.scene", scene_uuid="two-instances")
+    scene_render_state(b.scene).ambient_intensity = 0
+    for name, x in (("Left", -2), ("Right", 2)):
+        b.mesh(name, position=(x, 0, 0), bake_static=True)
+    b.mesh("Roof", position=(-2, 0, 1.25), scale=(2, 2, 0.1), bake_static=True, visible_in_camera=False)
+    b.mesh("Moving", position=(0, 0, 0))
+    b.sun(direction=(0, 0, -1), bake_mode="baked", intensity=math.pi)
+    b.save()
+""")
+    scene = tmp_path / "Scenes/Probe.scene"
+    artifact = scene.with_suffix(".scene.lighting")
+    original = scene.read_bytes()
+    density = ("--lightmap-density", "8")
+    args = ("--lightmap-probe", "Left", "0", "2", "0.3", "0.3",
+            "--lightmap-probe", "Right", "0", "2", "0.3", "0.3", "--probe", "2", "0", "1")
+    estimate = _bake(scene, *density, "--check", code=1)
+    assert estimate["status"] == "missing" and estimate["lightmap"]["texels"] is None
+    assert not artifact.exists() and not (tmp_path / ".termin" / "lighting-cache").exists()
+    report = _bake(scene, *density, *args)
+    assert report["representation"] == "sh1" and report["settings"]["bounces"] == 2
+    assert report["lightmap"]["size"] == estimate["lightmap"]["size"]
+    assert report["lightmap"]["instances"] == report["lightmap"]["sections"] == 3
+    assert report["lightmap"]["charts"] == 18 and report["lightmap"]["texels"] > 0
+    assert not report["lightmap_layout_reused"] and report["probes"][0]["indirect_rgb"][0] > 0
+    left, right = report["lightmap_probes"]
+    assert left["uv"] != right["uv"] and left["uuid"] != right["uuid"]
+    assert max(left["diffuse_rgb"]) < 0.25 and min(right["diffuse_rgb"]) > 0.95
+    assert left["sky_visibility"] < right["sky_visibility"]
+    assert scene.read_bytes() == original
+    saved = artifact.read_bytes()
+    assert saved.startswith(b"TERMIN-LIGHTING 4\n")
+    check = _bake(scene, "--check", *args)
+    assert check["status"] == "current" and check["lightmap_probes"] == [left, right]
+    assert _bake(scene, "--force")["status"] == "baked" and artifact.read_bytes() == saved
+    for bad in [("--lightmap-density", "nan"), ("--lightmap-density", "8192"),
+                ("--bounces", "0", *density), ("--lightmap-probe", "Moving", "0", "2", "0", "0"),
+                ("--lightmap-probe", "Left", "1", "2", "0", "0"),
+                ("--lightmap-probe", "Left", "0", "2", "1", "1")]:
+        assert not _bake(scene, "--check", *bad, code=2)["ok"]
+    assert artifact.read_bytes() == saved
+
+    _run(tmp_path, "python", "-c", """
+from termin.engine import SceneKey, SceneRole
+from termin.geombase import Vec3
+from termin.mesh.components import MeshComponent
+from termin.player import open_authoring_project
+from termin.player.bake_lighting import apply_baked_lighting
+from termin.render import scene_render_state
+from termin.render_components import MeshRenderer
+
+with open_authoring_project("Demo.terminproj") as project:
+    path = "Scenes/Probe.scene"
+    scene = project.scene_manager.load_scene(SceneKey(path, SceneRole.AUTHORING), path)
+    state = scene_render_state(scene)
+    left, right = [scene.find_entity_by_name(name) for name in ("Left", "Right")]
+    source = left.get_component(MeshComponent).mesh
+    raw = source.get_vertices_buffer().tobytes()
+    assert apply_baked_lighting(scene, path) and state.has_lightmaps and state.has_directional_lighting
+    assert left.get_component(MeshRenderer).material.uuid == right.get_component(MeshRenderer).material.uuid
+    assert source.uuid == right.get_component(MeshComponent).mesh.uuid
+    assert source.get_vertices_buffer().tobytes() == raw and source.mesh.layout.find("lightmap_uv") is None
+    scene.find_entity_by_name("Moving").transform.set_local_position(Vec3(1, 0, 2))
+    assert apply_baked_lighting(scene, path) and state.has_lightmaps
+    left.transform.set_local_position(Vec3(-3, 0, 0))
+    assert not apply_baked_lighting(scene, path)
+    assert not state.has_lightmaps and not state.has_directional_lighting
+""")
+    data = json.loads(original)
+    roots = {item["name"]: item for item in data["scene"]["entities"]}
+    roots["Sun"]["components"][0]["data"]["intensity"] *= 2
+    roots["Moving"]["pose"]["position"][0] += 1
+    data["scene"]["entities"].reverse()
+    scene.write_text(json.dumps(data), encoding="utf-8")
+    stale = _bake(scene, "--check", code=1)
+    assert stale["changed_lights"][0]["name"] == "Sun" and stale["lightmap_layout_reused"]
+    brighter = _bake(scene, *args)
+    assert brighter["surface_cache_hits"] == 3 and brighter["lightmap_layout_reused"]
+    assert brighter["lightmap_probes"][1]["uv"] == right["uv"]
+    assert brighter["lightmap_probes"][1]["diffuse_rgb"] == pytest.approx([2 * x for x in right["diffuse_rgb"]])
+    assert not _bake(scene, "--lightmap-density", "4", "--check", code=1)["lightmap_layout_reused"]
+    probes_only = _bake(scene, "--lightmap-density", "0")
+    assert probes_only["representation"] == "sh1" and "lightmap" not in probes_only
+    assert artifact.read_bytes().startswith(b"TERMIN-LIGHTING 3\n")
+
+
 def test_surface_inputs_track_pixels_and_sampler_changes_without_a_device(scene):
     _run(scene.parents[1], "python", "-c", """
 import numpy as np

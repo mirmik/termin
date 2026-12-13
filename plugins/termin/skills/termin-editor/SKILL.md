@@ -19,6 +19,8 @@ On Linux with Vulkan, append `--headless --offscreen-backend vulkan --offscreen-
 
 Use **Scene → Bake Lighting…** or `execute_python_script` with `print(lighting_bake.start(quality="preview", spacing=0.5, bounces=2))`. Use 0 for sky visibility alone or 1–4 for directional diffuse light from sky, emissive PBR surfaces and Mixed/Baked lights. **Bake Mode** on `LightComponent` selects Dynamic (live), Mixed (reflections baked) or Baked (diffuse direct light and reflections baked). Save intended edits first. Poll in separate calls with `print(lighting_bake.running, lighting_bake.message, lighting_bake.result)`. A loop inside the editor blocks completion. Use `lighting_bake.start(check=True)` for the saved file and `lighting_bake.live_changes` for unsaved differences, including `changed_lights`. The scene authoring skill covers static mesh flags, `termin bake-lighting --probe … --normal …` and three runnable demos.
 
+For shadows on fixed surfaces set **Lightmap (texels/m)** or call `lighting_bake.start(check=True, lightmap_density=16)`. Inspect `lighting_bake.result["lightmap"]` for the estimated size, then run `lighting_bake.start(lightmap_density=16)` to bake. The atlas and movable-object probes share one file. Omitted density inherits the saved setting. Set `lightmap_density=0` to keep only probes. Use `termin bake-lighting <scene> --check --lightmap-probe <UUID> <section> <triangle> <u> <v>` to inspect a mapped surface.
+
 ## Run and verify Play
 
 1. Read `get_editor_state` and check the active scene. Use `set_game_mode` with `enabled: true`, then poll state until `play_ready` is true. In CLI the corresponding commands are `editor-state` and `set-game-mode on`.

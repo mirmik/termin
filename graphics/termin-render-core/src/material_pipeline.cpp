@@ -569,6 +569,11 @@ namespace termin {
             return MaterialMeshVertexInput::SkinnedPositionJointsWeights;
         }
 
+        if (contract.vertex_input_count == 5 && has_normal && has_uv && has_tangent &&
+            contract_has_vertex_input(contract, "lightmap_uv")) {
+            return MaterialMeshVertexInput::LightmappedMaterial;
+        }
+
         // Picking batches append the original uint ID after the source mesh
         // attributes. A full layout can alias compact shader location 1 to the
         // mesh normal instead. Filter both semantics and let shader reflection
@@ -603,6 +608,8 @@ namespace termin {
         switch (input) {
         case MaterialMeshVertexInput::FullMaterial:
             return ::termin::draw_tc_mesh(ctx, mesh);
+        case MaterialMeshVertexInput::LightmappedMaterial:
+            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
         case MaterialMeshVertexInput::Position:
             return ::termin::draw_tc_mesh(ctx, mesh, {"position"});
         case MaterialMeshVertexInput::PositionPickId:
@@ -629,6 +636,9 @@ namespace termin {
         switch (input) {
         case MaterialMeshVertexInput::FullMaterial:
             return ::termin::draw_tc_submesh(ctx, mesh, submesh_index);
+        case MaterialMeshVertexInput::LightmappedMaterial:
+            return ::termin::draw_tc_submesh(
+                ctx, mesh, submesh_index, {"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
         case MaterialMeshVertexInput::Position:
             return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position"});
         case MaterialMeshVertexInput::PositionPickId:

@@ -313,6 +313,7 @@ def main() -> int:
             "scene_guide": str(engine / "docs" / "scene-generation.md"),
             "scene_example": str(BRIDGE),
             "lighting_guide": str(engine / "docs" / "render" / "bake-lighting.md"),
+            "lightmap_guide": str(engine / "docs" / "render" / "lightmaps.md"),
             "lighting_example": str(BRIDGE.with_name("generate_lighting.py")),
             "indirect_example": str(BRIDGE.with_name("generate_indirect.py")),
             "room_example": str(BRIDGE.with_name("generate_room.py")),

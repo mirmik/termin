@@ -53,6 +53,13 @@ print(lighting_bake.start(quality="preview", spacing=0.5, bounces=2))
 [CLI](https://mirmik.github.io/termin/render/bake-lighting/) тоже
 обновляет свет в открытом проекте.
 
+Для [карт статических поверхностей](https://mirmik.github.io/termin/render/lightmaps/)
+вызови `lighting_bake.start(lightmap_density=16, check=True)` и после
+завершения проверь `lighting_bake.result["lightmap"]["size"]`. Для расчёта
+повтори с `check=False`. Плотность задаётся в текселях на метр, ноль
+оставляет только пробы. `lighting_bake.active_lightmaps` показывает,
+подключена ли карта к текущей сцене.
+
 ## Что даёт доступ
 
 Настройка **Enable local editor MCP server on startup** в окне

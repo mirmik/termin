@@ -23,6 +23,8 @@ typedef enum tc_shader_abi_resource_id {
     TC_SHADER_ABI_RESOURCE_IBL_BRDF_LUT = 9,
     TC_SHADER_ABI_RESOURCE_SINGLE_SHADOW_MAP = 10,
     TC_SHADER_ABI_RESOURCE_SKY_VISIBILITY = 11,
+    TC_SHADER_ABI_RESOURCE_LIGHTMAP = 12,
+    TC_SHADER_ABI_RESOURCE_LIGHTMAP_PARAMS = 13,
 } tc_shader_abi_resource_id;
 
 typedef struct tc_shader_abi_resource_decl {

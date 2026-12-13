@@ -4,6 +4,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <optional>
+#include <span>
 #include <vector>
 
 #include <tcbase/tc_log.hpp>
@@ -29,6 +31,7 @@ extern "C" {
 #include <core/tc_component.h>
 #include <core/tc_drawable_protocol.h>
 #include <core/tc_scene_drawable.h>
+#include <core/tc_scene_render_state.h>
 }
 
 #include <termin/entity/entity.hpp>
@@ -37,6 +40,10 @@ namespace termin {
     namespace {
 
         constexpr const char* STANDARD_GBUFFER_CONSUMER = R"slang(
+#ifdef TERMIN_LIGHTMAPPED
+import termin_lightmap;
+#endif
+
 struct TerminStandardGBufferOutput {
     float4 base_ao : SV_Target0;
     float4 normal_rough : SV_Target1;
@@ -44,9 +51,19 @@ struct TerminStandardGBufferOutput {
 };
 
 [shader("fragment")]
-TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
+TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
+#ifdef TERMIN_LIGHTMAPPED
+    , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
+#endif
+) {
     TerminStandardSurfaceV1 surface = evaluate_standard_surface(input);
     TerminStandardGBufferOutput output;
+#ifdef TERMIN_LIGHTMAPPED
+    // Lighting resolves the lightmapped diffuse contribution exactly once
+    // through metal_emit. Zero AO suppresses only scene ambient and probes.
+    surface.emission += lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion);
+    surface.occlusion = 0.0;
+#endif
     output.base_ao = float4(surface.base_color, saturate(surface.occlusion));
     output.normal_rough = float4(
         normalize(surface.normal_world),
@@ -64,6 +81,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
 
         struct GBufferTaskExtension final : RenderTaskExtension {
             GBufferDrawData draw_data{};
+            bool lightmapped = false;
         };
 
         tc_material_phase* resolve_material_phase(const tc_render_item& item) {
@@ -109,6 +127,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
         struct UsageCollectionData {
             tc_phase_mask phase = TC_PHASE_NONE;
             MaterialPipelinePassContract pass_contract;
+            std::optional<MaterialPipelinePassContract> lightmapped_contract;
             const std::function<void(TcShader)>* emit = nullptr;
         };
 
@@ -146,7 +165,10 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
                 request.item = &item;
                 request.material_phase = phase;
                 request.candidate_shader = phase->shader;
-                request.contract = &task_contract;
+                auto selected = task_contract;
+                if (data->lightmapped_contract && (item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED))
+                    selected.shader_contract = &*data->lightmapped_contract;
+                request.contract = &selected;
                 if (!plan_render_item_task(request, tasks).accepted()) {
                     continue;
                 }
@@ -188,7 +210,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
         };
         consumer.consumer_source = STANDARD_GBUFFER_CONSUMER;
         consumer.fragment_entry = "termin_standard_gbuffer_fs";
-        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v1";
+        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v2";
         contract.surface_consumer = std::move(consumer);
         return contract;
     }
@@ -259,6 +281,9 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
         UsageCollectionData data;
         data.phase = phase;
         data.pass_contract = standard_gbuffer_material_pass_contract();
+        const auto* sky = tc_scene_get_sky_visibility(scene);
+        if (sky && sky->lightmap)
+            data.lightmapped_contract = lightmapped_surface_contract(data.pass_contract);
         data.emit = &emit;
         tc_scene_foreach_drawable(scene, collect_gbuffer_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);
     }
@@ -341,6 +366,12 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
         const std::string pass_name = get_pass_name();
         const RenderItemTaskPlanningContract task_contract =
             gbuffer_task_contract(opaque_phase, shader_contract, pass_name.c_str());
+        const auto* sky = tc_scene_get_sky_visibility(scene);
+        const bool has_lightmap = sky && sky->lightmap;
+        if (!has_lightmap)
+            lightmap_.destroy();
+        std::optional<MaterialShaderVariantBatch> lightmapped_variants;
+        auto lightmapped_planning = task_contract;
         RenderTaskList tasks;
         const std::span<const size_t> routed_items = snapshot->phase_item_indices(opaque_phase);
         tasks.reserve(routed_items.size());
@@ -381,13 +412,20 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
             request.source_draw_index = item_index;
             request.material_phase = phase;
             request.candidate_shader = phase->shader;
-            request.contract = &task_contract;
+            const bool lightmapped = has_lightmap && (item->flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED);
+            if (lightmapped && !lightmapped_variants) {
+                lightmapped_variants.emplace(lightmapped_surface_contract(shader_contract));
+                lightmapped_planning.shader_contract = &lightmapped_variants->contract();
+                lightmapped_planning.shader_variants = &*lightmapped_variants;
+            }
+            request.contract = lightmapped ? &lightmapped_planning : &task_contract;
             const RenderItemTaskPlanningResult planned = plan_render_item_task(request, tasks);
             if (!planned.accepted()) {
                 continue;
             }
 
             GBufferTaskExtension& extension = tasks.emplace_extension<GBufferTaskExtension>();
+            extension.lightmapped = lightmapped;
             RenderTask& task = tasks.at(planned.task_index);
             task.extension = &extension;
             if ((item->flags & TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX) != 0u) {
@@ -400,7 +438,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
             task.draw_context.view = view;
             task.draw_context.projection = projection;
             task.draw_context.phase = opaque_phase;
-            task.draw_context.pass_contract = shader_contract;
+            task.draw_context.pass_contract = *request.contract->shader_contract;
             task.draw_context.current_tc_shader = TcShader(task.final_shader);
             task.draw_context.layer_mask = layer_mask;
             task.draw_context.render_category_mask = render_category_mask;
@@ -412,6 +450,9 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
             const char* entity_name = entity.valid() ? entity.name() : nullptr;
             task.debug_name = entity_name ? entity_name : "";
         }
+
+        if (lightmapped_variants && !lightmap_.prepare(ctx.ctx2->device(), sky))
+            return;
 
         std::array<FrameGraphColorAttachment, 3> colors{{
             {base_ao_res.c_str(), tgfx::LoadOp::Clear, tgfx::StoreOp::Store, {0, 0, 0, 0}},
@@ -442,14 +483,20 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input) {
 
         for (RenderTask& task : tasks) {
             auto& extension = *static_cast<GBufferTaskExtension*>(task.extension);
-            const std::array<RenderItemNamedUniformBinding, 1> uniforms{{
+            const std::array<RenderItemNamedUniformBinding, 2> uniforms{{
                 {"draw_data",
                  &extension.draw_data,
                  static_cast<uint32_t>(sizeof(extension.draw_data)),
                  "draw_data",
                  nullptr},
+                {"lightmap_params", &lightmap_.params(), sizeof(LightmapParams), "lightmap_params", nullptr},
             }};
-            task.set_resources(&material_resources, uniforms);
+            if (extension.lightmapped) {
+                const RenderItemNamedTextureBinding texture{"lightmap", lightmap_.texture(), lightmap_.sampler(), true};
+                task.set_resources(&material_resources, uniforms, std::span(&texture, 1));
+            } else {
+                task.set_resources(&material_resources, std::span(uniforms).first<1>());
+            }
 
             ctx.ctx2->clear_resource_bindings();
             const tc_render_state& state = task.material_phase->state;

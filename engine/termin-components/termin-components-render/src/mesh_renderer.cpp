@@ -1,5 +1,6 @@
 #include <termin/render/mesh_renderer.hpp>
 
+#include <core/tc_scene_render_state.h>
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
@@ -645,6 +646,22 @@ namespace termin {
         // Only this undeformed producer opts in. SkinnedMeshRenderer overrides
         // this hook, including when its bone matrices are not available yet.
         item.flags |= TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS;
+        const bool opaque = item.material_phase && item.material_phase->phase == TC_PHASE_OPAQUE;
+        if (bake_static && (opaque || static_batching)) {
+            auto& payload = item.payload.mesh;
+            size_t section = payload.submesh_index;
+            const auto mapped = tc_scene_get_lightmap_mesh(entity().handle(), payload.mesh_handle, &section);
+            if (!tc_mesh_handle_is_invalid(mapped)) {
+                if (opaque) {
+                    payload.mesh_handle = mapped;
+                    payload.submesh_index = section;
+                    item.flags |= TC_RENDER_ITEM_FLAG_LIGHTMAPPED;
+                }
+                // Depth and picking group adjacent phases by component and
+                // geometry_id. Batching only the shadow phase would split them.
+                return;
+            }
+        }
         if (static_batching) {
             item.flags |= TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE;
         }

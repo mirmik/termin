@@ -33,6 +33,7 @@ extern "C" {
 #include <cmath>
 #include <cstring>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <string>
 
@@ -65,8 +66,13 @@ namespace termin {
 
         constexpr const char* STANDARD_PBR_FORWARD_CONSUMER = R"slang(
 import termin_lighting;
-import termin_ibl;
 import termin_standard_pbr;
+#ifdef TERMIN_LIGHTMAPPED
+import termin_ibl_specular;
+import termin_lightmap;
+#else
+import termin_ibl;
+#endif
 
 static const float TERMIN_STANDARD_PBR_IBL_MAX_LOD = 6.0;
 
@@ -75,19 +81,23 @@ struct FragmentOutput {
 };
 
 [shader("fragment")]
-FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
+FragmentOutput termin_standard_pbr_forward(FragmentInput input
+#ifdef TERMIN_LIGHTMAPPED
+    , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
+#endif
+) {
     TerminStandardSurfaceV1 material_surface = evaluate_standard_surface(input);
     StandardPbrLighting surface = prepare_standard_pbr_lighting(
         material_surface.base_color, material_surface.normal_world, material_surface.metallic,
         material_surface.perceptual_roughness, material_surface.occlusion, input.world_pos);
+#ifdef TERMIN_LIGHTMAPPED
+    float3 indirect = lightmap_diffuse(lightmap_uv, surface.base_color, surface.metallic, surface.occlusion);
+#else
     float4 baked = sample_forward_baked_lighting(input.world_pos, surface.normal);
-    float3 ambient;
+    float3 indirect = standard_pbr_baked_diffuse(surface, baked.gba);
+#endif
+    float3 ambient = float3(0.0);
     if (has_environment_lighting()) {
-        float3 ibl_fresnel = standard_pbr_fresnel_roughness(surface);
-        float3 ibl_diffuse_weight = (1.0 - ibl_fresnel) * (1.0 - surface.metallic);
-        float3 irradiance = sample_ibl_diffuse_irradiance(surface.normal);
-        float3 diffuse_ibl = irradiance * surface.base_color / TERMIN_STANDARD_PBR_PI;
-
         float3 reflection_direction = reflect(-surface.view_direction, surface.normal);
         float3 prefiltered_radiance = sample_ibl_prefiltered_specular(
             reflection_direction,
@@ -95,12 +105,19 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         float2 environment_brdf = sample_ibl_brdf(surface.normal_dot_view, surface.roughness);
         float3 specular_ibl = prefiltered_radiance *
             (surface.reflectance_zero * environment_brdf.x + environment_brdf.y);
+#ifdef TERMIN_LIGHTMAPPED
+        ambient = specular_ibl * surface.occlusion;
+#else
+        float3 ibl_fresnel = standard_pbr_fresnel_roughness(surface);
+        float3 ibl_diffuse_weight = (1.0 - ibl_fresnel) * (1.0 - surface.metallic);
+        float3 irradiance = sample_ibl_diffuse_irradiance(surface.normal);
+        float3 diffuse_ibl = irradiance * surface.base_color / TERMIN_STANDARD_PBR_PI;
         ambient = (ibl_diffuse_weight * diffuse_ibl * baked.r + specular_ibl) * surface.occlusion;
     } else {
         ambient = standard_pbr_scene_ambient(surface) * baked.r;
+#endif
     }
 
-    float3 indirect = standard_pbr_baked_diffuse(surface, baked.gba);
     float3 direct = standard_pbr_direct_lighting(surface, input.world_pos);
     FragmentOutput output;
     output.color = float4(ambient + indirect + direct + material_surface.emission, saturate(material_surface.opacity));
@@ -201,7 +218,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             };
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v5";
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v6";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,
@@ -254,7 +271,13 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
 
         struct ColorTaskExtension final : RenderTaskExtension {
             ColorDrawData draw_data{};
+            bool lightmapped = false;
         };
+
+        bool uses_lightmap(const tc_render_item& item, const tc_material_phase& phase) {
+            return (item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED) != 0 &&
+                   tc_shader_has_surface_producer(tc_shader_get(phase.shader));
+        }
 
         RenderItemTaskPlanningContract color_task_planning_contract(tc_phase_mask phase,
                                                                     const MaterialPipelinePassContract& shader_contract,
@@ -383,6 +406,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             const char* phase_mark = nullptr;
             tc_phase_mask phase = TC_PHASE_NONE;
             MaterialPipelinePassContract pass_contract;
+            std::optional<MaterialPipelinePassContract> lightmapped_contract;
             const std::function<void(TcShader)>* emit = nullptr;
         };
 
@@ -424,7 +448,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
                 }
 
                 RenderTaskList tasks;
-                if (!plan_color_item_shader(item, phase, data->pass_contract, "ColorPass/ShaderUsage", tasks)) {
+                const auto& contract = data->lightmapped_contract && uses_lightmap(item, *phase)
+                    ? *data->lightmapped_contract : data->pass_contract;
+                if (!plan_color_item_shader(item, phase, contract, "ColorPass/ShaderUsage", tasks)) {
                     continue;
                 }
                 // Runtime packages need every executable shader which the pass can
@@ -529,6 +555,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             return;
         }
         data.pass_contract = material_pass_contract();
+        const auto* sky = tc_scene_get_sky_visibility(scene);
+        if (sky && sky->lightmap && data.pass_contract.surface_consumer)
+            data.lightmapped_contract = lightmapped_surface_contract(data.pass_contract);
         data.emit = &emit;
 
         tc_scene_foreach_drawable(scene, collect_color_drawable_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);
@@ -724,6 +753,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         sorted_draw_calls_.reserve(cached_draw_calls_.size());
         size_t source_draw_index = 0;
         const auto* sky = tc_scene_get_sky_visibility(data.scene);
+        std::optional<MaterialShaderVariantBatch> lightmapped_variants;
+        auto lightmapped_planning = task_planning_contract;
+        const bool has_lightmap = sky && sky->lightmap && task_shader_contract.surface_consumer;
+        if (!has_lightmap)
+            lightmap_.destroy();
         bool forward_surface = false;
         for (PhaseDrawCall& dc : cached_draw_calls_) {
             tc_material_phase* phase = dc.resolve_phase();
@@ -750,17 +784,24 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             planning_request.source_draw_index = source_draw_index;
             planning_request.material_phase = phase;
             planning_request.candidate_shader = phase->shader;
-            planning_request.contract = &task_planning_contract;
+            const bool lightmapped = has_lightmap && uses_lightmap(*item, *phase);
+            if (lightmapped && !lightmapped_variants) {
+                lightmapped_variants.emplace(lightmapped_surface_contract(task_shader_contract));
+                lightmapped_planning.shader_contract = &lightmapped_variants->contract();
+                lightmapped_planning.shader_variants = &*lightmapped_variants;
+            }
+            planning_request.contract = lightmapped ? &lightmapped_planning : &task_planning_contract;
             RenderItemTaskPlanningResult planning_result = plan_render_item_task(planning_request, render_tasks);
             ++source_draw_index;
             if (!planning_result.accepted()) {
                 continue;
             }
-            if (sky && !forward_surface) {
+            if (sky && !lightmapped && !forward_surface) {
                 forward_surface = tc_shader_has_surface_producer(tc_shader_get(planning_request.candidate_shader));
             }
 
             ColorTaskExtension& extension = render_tasks.emplace_extension<ColorTaskExtension>();
+            extension.lightmapped = lightmapped;
             RenderTask& task = render_tasks.at(planning_result.task_index);
             task.extension = &extension;
             const char* entity_name = dc.entity.name();
@@ -776,7 +817,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
             task.draw_context.view = data.view;
             task.draw_context.projection = data.projection;
             task.draw_context.phase = tc_phase_find(phase_mark.c_str());
-            task.draw_context.pass_contract = task_shader_contract;
+            task.draw_context.pass_contract = *planning_request.contract->shader_contract;
             task.draw_context.current_tc_shader = TcShader(task.final_shader);
             task.draw_context.layer_mask = data.layer_mask;
             task.draw_context.render_category_mask = data.render_category_mask;
@@ -822,7 +863,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         tgfx::BufferHandle lighting_ubo_tgfx2{};
         const bool environment_lighting_ready = data.environment_lighting && data.environment_lighting->ready();
         if (!cached_draw_calls_.empty()) {
-            if (!sky_visibility_.prepare(device, sky, forward_surface)) {
+            if (!sky_visibility_.prepare(device, sky, forward_surface) ||
+                (lightmapped_variants && !lightmap_.prepare(device, sky))) {
                 if (!raster_scope_already_open) {
                     ctx2->end_pass();
                 }
@@ -892,7 +934,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
         material_resources.material_texture_sources = ctx.material_texture_sources;
 
         std::vector<RenderItemNamedTextureBinding> extra_texture_bindings;
-        extra_texture_bindings.reserve(extra_textures.size() + 4u);
+        extra_texture_bindings.reserve(extra_textures.size() + 5u);
         if (sky_visibility_.texture()) {
             extra_texture_bindings.push_back(RenderItemNamedTextureBinding{
                 "sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler(), true});
@@ -933,14 +975,21 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
 
         for (RenderTask& task : render_tasks) {
             auto& extension = *static_cast<ColorTaskExtension*>(task.extension);
-            const std::array<RenderItemNamedUniformBinding, 1> uniforms{{
+            const std::array<RenderItemNamedUniformBinding, 2> uniforms{{
                 {"draw_data",
                  &extension.draw_data,
                  static_cast<uint32_t>(sizeof(extension.draw_data)),
                  "draw_data",
                  nullptr},
+                {"lightmap_params", &lightmap_.params(), sizeof(LightmapParams), "lightmap_params", nullptr},
             }};
-            task.set_resources(&material_resources, uniforms, extra_texture_bindings);
+            if (extension.lightmapped) {
+                extra_texture_bindings.push_back({"lightmap", lightmap_.texture(), lightmap_.sampler(), true});
+                task.set_resources(&material_resources, uniforms, extra_texture_bindings);
+                extra_texture_bindings.pop_back();
+            } else {
+                task.set_resources(&material_resources, std::span(uniforms).first<1>(), extra_texture_bindings);
+            }
         }
 
         for (size_t sorted_task_index = 0; sorted_task_index < sorted_render_tasks.size(); ++sorted_task_index) {
@@ -1000,6 +1049,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input) {
     }
 
     void ColorPass::destroy() {
+        lightmap_.destroy();
         sky_visibility_.destroy();
         lighting_ubo_.destroy();
     }

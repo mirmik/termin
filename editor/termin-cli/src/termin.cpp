@@ -46,7 +46,7 @@ namespace {
                   << "  play [scene]           Run project scene without building.\n"
                   << "  inspect [file]         Explore project assets, component fields and scene or prefab graphs as JSON.\n"
                   << "  validate <scene>       Check component types and mesh/material UUIDs. Print JSON.\n"
-                  << "  bake-lighting <scene>  Bake sky visibility or directional diffuse light. Check with --probe and --normal (JSON).\n"
+                  << "  bake-lighting <scene>  Bake sky, directional probes or static lightmaps. Inspect with --probe or --lightmap-probe (JSON).\n"
                   << "  preview <scene>        View a source scene in a window or export a PNG.\n"
                   << "  show <model.glb>       Show a .glb or .gltf model in an orbit-camera window.\n"
                   << "  modules [args...]      Warm up, build or clean project modules.\n"

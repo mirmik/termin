@@ -821,6 +821,8 @@ def test_surface_producer_metadata_parses_and_publishes_to_tc_shader():
     ("camera", "get_camera_position() - input.world_pos", "camera and lighting"),
     ("screen", "input.pixel.xyz", "screen position"),
     ("lighting", "termin_lighting.get_ambient_color()", "camera and lighting"),
+    ("lightmap", "termin_lightmap.lightmap_diffuse(input.uv, float3(1), 0, 1)", "camera and lighting"),
+    ("specular", "termin_ibl_specular.sample_ibl_prefiltered_specular(input.normal_world, 0)", "camera and lighting"),
 ])
 def test_bake_surface_rejects_view_dependent_evaluators(label, expression, error):
     _register_surface_contracts()

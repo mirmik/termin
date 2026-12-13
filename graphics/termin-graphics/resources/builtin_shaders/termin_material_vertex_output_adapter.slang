@@ -60,3 +60,15 @@ VertexOutput termin_material_vertex_output(TerminWorldVertex world) {
         mul(per_frame.u_view_projection, float4(world.position, 1.0)));
     return output;
 }
+
+struct LightmappedVertexOutput {
+    VertexOutput material;
+    float2 lightmap_uv : TEXCOORD6;
+};
+
+LightmappedVertexOutput termin_lightmapped_material_vertex_output(TerminWorldVertex world, float2 lightmap_uv) {
+    LightmappedVertexOutput output;
+    output.material = termin_material_vertex_output(world);
+    output.lightmap_uv = lightmap_uv;
+    return output;
+}

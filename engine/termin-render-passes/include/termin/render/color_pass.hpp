@@ -7,6 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "termin/lighting/lightmap.hpp"
 #include "termin/render/drawable.hpp"
 #include "termin/render/execute_context.hpp"
 #include "termin/render/frame_pass.hpp"
@@ -120,6 +121,7 @@ namespace termin {
         // Lighting UBO for efficient uniform uploads
         LightingUBO lighting_ubo_;
         SkyVisibilityAtlas sky_visibility_;
+        LightmapTexture lightmap_;
 
         // Cached draw calls vector (reused between frames to avoid allocations)
         std::vector<PhaseDrawCall> cached_draw_calls_;

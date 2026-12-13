@@ -55,9 +55,10 @@ float4 fs_main(FragmentInput input) : SV_Target0 {
     StandardPbrLighting surface = prepare_standard_pbr_lighting(
         base_ao.rgb, normal_rough.xyz, metal_emit.x, normal_rough.w, base_ao.a, world_pos);
 
-    float4 baked = sample_baked_lighting(world_pos, surface.normal);
-    float3 ambient = standard_pbr_scene_ambient(surface) * baked.r;
-    float3 color = ambient + standard_pbr_baked_diffuse(surface, baked.gba) +
-        standard_pbr_direct_lighting(surface, world_pos);
+    float3 color = standard_pbr_direct_lighting(surface, world_pos);
+    if (surface.occlusion > 0.0) {
+        float4 baked = sample_baked_lighting(world_pos, surface.normal);
+        color += standard_pbr_scene_ambient(surface) * baked.r + standard_pbr_baked_diffuse(surface, baked.gba);
+    }
     return float4(color + metal_emit.yzw, 1.0);
 }

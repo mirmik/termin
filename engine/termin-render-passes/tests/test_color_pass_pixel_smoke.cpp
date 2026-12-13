@@ -175,7 +175,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
     surface.normal_world = normalize(input.normal_world);
     surface.metallic = 0.0;
     surface.perceptual_roughness = 0.5;
-    surface.occlusion = 1.0;
+    surface.occlusion = material.u_color.a;
     surface.emission = float3(0.0, 0.0, 0.08);
     surface.opacity = 1.0;
     return surface;
@@ -355,7 +355,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                              const termin::TcShader& shader,
                              const char* name,
                              double x,
-                             const std::array<float, 4>& color) {
+                             const std::array<float, 4>& color,
+                             tc_entity_handle* static_receiver = nullptr) {
         auto material = termin::TcMaterial::create(name, name);
         auto* phase = material.is_valid() ? material.add_phase(shader.handle, "opaque", 0) : nullptr;
         auto entity = scene.create_entity(name);
@@ -374,6 +375,10 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         entity.add_component(mesh_component);
         auto* renderer = new termin::MeshRenderer();
         renderer->set_material(material);
+        if (static_receiver) {
+            renderer->bake_static = true;
+            *static_receiver = entity.handle();
+        }
         entity.add_component(renderer);
         return true;
     }
@@ -384,8 +389,10 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         auto scene = termin::TcSceneRef::create("color-pass-shadow-smoke");
         termin::TcSceneRenderItemSource source(scene.handle());
         termin::RenderItemSnapshot snapshot;
+        tc_entity_handle static_receiver = TC_ENTITY_HANDLE_INVALID;
         if (!producer.is_valid() || !mesh.is_valid() || !scene.valid() ||
-            !add_shadow_receiver(scene, mesh, producer, "ShadowSmokeRedReceiver", -0.5, {1, 0, 0, 1}) ||
+            !add_shadow_receiver(scene, mesh, producer, "ShadowSmokeRedReceiver", -0.5, {1, 0, 0, 0.5f},
+                                 &static_receiver) ||
             !add_shadow_receiver(scene, mesh, producer, "ShadowSmokeGreenReceiver", 0.5, {0, 1, 0, 1}) ||
             !source.publish(snapshot, {})) {
             std::fprintf(stderr, "Failed to create the ColorPass forward-shadow fixture\n");
@@ -472,7 +479,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         maps.clear();
         services.lights = {};
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.5f);
-        const std::array<uint8_t, 12> visibility{0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255};
+        std::array<uint8_t, 12> visibility{0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255};
         tc_sky_visibility field{visibility.data(), 3, 2, 2, {-1, -0.5f, 0}, 1.0f, 0, nullptr, nullptr};
         const bool sky_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
                             render_scene("forward sky and emission", false, 1.0f);
@@ -484,7 +491,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         }
         field.indirect = indirect.data();
         const bool indirect_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
-                                 render_scene("forward sky, indirect and emission", false, 1.0f, 0.25f, 0.375f);
+                                 render_scene("forward sky, indirect and emission", false, 1.0f, 0.125f, 0.375f);
         std::array<float, 12 * 12> sh{};
         for (size_t i = 0; i < visibility.size(); ++i) {
             sh[i * 12] = 0.375f;
@@ -497,11 +504,41 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         field.indirect = nullptr;
         field.sh = sh.data();
         const bool directional_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
-                                    render_scene("forward sky, SH and emission", false, 1.0f, 0.5f, 0.125f);
+                                    render_scene("forward sky, SH and emission", false, 1.0f, 0.25f, 0.125f);
+
+        // The red and green receivers share one source mesh and evaluator.
+        // Only red has atlas UVs. Red samples the last texel (R = 0, G = 1.25)
+        // with AO = 0.5, while green continues to use the sky and SH probes.
+        constexpr std::array<float, 16> atlas{1, 0, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0,  0, 1.25f, 8, 2};
+        std::array<float, 12> uvs{};
+        uvs.fill(0.75f);
+        const tc_lightmap_binding binding{static_receiver, mesh.handle, uvs.data(), 6};
+        for (size_t i = 0; i < visibility.size(); i += 3)
+            visibility[i] = 255; // Nonzero sky on red makes double lighting visible.
+        field.lightmap = atlas.data();
+        field.lightmap_width = field.lightmap_height = 2;
+        const bool lightmap_ok = tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1) &&
+                                 source.publish(snapshot, {}) &&
+                                 render_scene("forward lightmap and dynamic SH", false, 1.0f, 0.625f, 0.125f);
+        bool packaged_lightmap = false;
+        bool packaged_probes = false;
+        pass.collect_scene_shader_usages(scene.handle(), [&](termin::TcShader shader) {
+            if (std::strstr(shader.fragment_source(), "#define TERMIN_LIGHTMAPPED 1"))
+                packaged_lightmap = true;
+            else
+                packaged_probes = true;
+        });
+        for (size_t i = 0; i < visibility.size(); i += 3)
+            visibility[i] = 0;
+        field.lightmap = nullptr;
+        field.lightmap_width = field.lightmap_height = 0;
+        const bool removed = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
+                             render_scene("forward after lightmap removal", false, 1.0f, 0.25f, 0.125f);
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok && directional_ok;
+        return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok && directional_ok &&
+               lightmap_ok && packaged_lightmap && packaged_probes && removed;
     }
 
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {

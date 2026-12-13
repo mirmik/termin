@@ -255,6 +255,40 @@ TEST_CASE("standard forward consumer composes static skinned and foliage variant
         REQUIRE(sky != nullptr);
         CHECK(sky->kind == TC_SHADER_RESOURCE_TEXTURE);
         CHECK(sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
+        CHECK(contract_resource(contract, "lightmap") == nullptr);
+        CHECK(contract_resource(contract, "lightmap_params") == nullptr);
+        require_vulkan_compilation(variant);
+    }
+
+    for (bool forward : {true, false}) {
+        termin::MaterialShaderOverrideRequest request{};
+        request.original_shader = producer;
+        request.vertex_transform_kind = termin::VertexTransformKind::StaticMesh;
+        request.pass_contract = termin::lightmapped_surface_contract(
+            forward ? pass : termin::standard_gbuffer_material_pass_contract());
+        request.debug_context = "standard-lightmapped-surface-test";
+        const auto variant = termin::assemble_material_shader_override(request);
+        REQUIRE(variant.is_valid());
+        REQUIRE(variant.is_executable());
+        tc_shader_contract_view contract{};
+        REQUIRE(tc_shader_get_contract_view(variant.get(), &contract));
+        REQUIRE(contract.vertex_input_count == 5);
+        CHECK(std::strcmp(contract.vertex_inputs[4].semantic, "lightmap_uv") == 0);
+        CHECK(contract.vertex_inputs[4].type == TC_SHADER_CONTRACT_VALUE_FLOAT2);
+        CHECK(termin::material_mesh_vertex_input_for_shader(variant.get(), termin::MaterialMeshVertexInput::FullMaterial)
+              == termin::MaterialMeshVertexInput::LightmappedMaterial);
+        CHECK(contract_resource(contract, "sky_visibility") == nullptr);
+        CHECK(contract_resource(contract, "ibl_diffuse_irradiance") == nullptr);
+        CHECK((contract_resource(contract, "ibl_prefiltered_specular") != nullptr) == forward);
+        CHECK((contract_resource(contract, "ibl_brdf_lut") != nullptr) == forward);
+        const auto* atlas = contract_resource(contract, "lightmap");
+        REQUIRE(atlas != nullptr);
+        CHECK(atlas->kind == TC_SHADER_RESOURCE_TEXTURE);
+        CHECK(atlas->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
+        const auto* params = contract_resource(contract, "lightmap_params");
+        REQUIRE(params != nullptr);
+        CHECK(params->kind == TC_SHADER_RESOURCE_CONSTANT_BUFFER);
+        CHECK(params->size == sizeof(termin::LightmapParams));
         require_vulkan_compilation(variant);
     }
 

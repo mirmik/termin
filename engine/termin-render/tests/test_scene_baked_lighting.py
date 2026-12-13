@@ -2,19 +2,94 @@ import numpy as np
 import pytest
 
 import termin.bootstrap
+import termin.mesh
 from termin.render import scene_render_state
 from termin.scene import TcScene
 
 
 @pytest.fixture
-def render_state():
+def baked_scene():
     termin.bootstrap.bootstrap_player()
     scene = TcScene.create("baked-lighting")
     try:
-        yield scene_render_state(scene)
+        yield scene
     finally:
         scene.destroy()
         termin.bootstrap.shutdown_player()
+
+
+@pytest.fixture
+def render_state(baked_scene):
+    return scene_render_state(baked_scene)
+
+
+def test_scene_attaches_lightmaps_atomically_with_sh_and_clears_all_derived_meshes(baked_scene, render_state):
+    mesh = termin.mesh.tc_mesh_get_or_create("test-lightmap-shared-geometry")
+    vertices = np.array([
+        0, 0, 0, 0, 0, 1, 0, 0,
+        1, 0, 0, 0, 0, 1, 1, 0,
+        0, 1, 0, 0, 0, 1, 0, 1,
+    ], dtype=np.float32)
+    indices = np.array([0, 1, 2], dtype=np.uint32)
+    layout = termin.mesh.TcVertexLayout.pos_normal_uv()
+    assert termin.mesh.tc_mesh_set_data(mesh, vertices, 3, layout, indices, "shared triangle")
+    a = baked_scene.create_entity("left")
+    b = baked_scene.create_entity("right")
+    sky = np.ones((1, 1, 1), dtype=np.uint8)
+    sh = np.ones((*sky.shape, 4, 3), dtype=np.float32)
+    pixels = np.array([[[0.25, 1, 2, 3], [1, 0.1, 0, 100000]]], dtype=np.float32)
+    uv = np.array([[0, 0], [0.5, 0], [0, 1]], dtype=np.float32)
+    uv.flags.writeable = False
+    pixels.flags.writeable = False
+    bindings = [(a, mesh, uv), (b, mesh, uv + np.array([0.5, 0], dtype=np.float32))]
+    args = ((0, 0, 0), 0.5, sky)
+    count = termin.mesh.tc_mesh_count()
+    assert not render_state.has_lightmaps
+    render_state.set_sky_visibility(*args, sh=sh, lightmap=pixels, lightmap_bindings=bindings)
+    assert render_state.has_lightmaps and render_state.has_directional_lighting
+    assert termin.mesh.tc_mesh_count() == count + 2
+    for bad in (pixels.astype(np.float64), pixels[:, ::-1]):
+        with pytest.raises(TypeError):
+            render_state.set_sky_visibility(*args, sh=sh, lightmap=bad, lightmap_bindings=bindings)
+    for bad in (uv.astype(np.float64), uv[::-1]):
+        with pytest.raises(TypeError):
+            render_state.set_sky_visibility(*args, sh=sh, lightmap=pixels, lightmap_bindings=[(a, mesh, bad)])
+    for bad in (np.zeros((2, 2, 3), np.float32), np.zeros((1, 4097, 4), np.float32)):
+        with pytest.raises(ValueError, match="lightmap"):
+            render_state.set_sky_visibility(*args, sh=sh, lightmap=bad, lightmap_bindings=bindings)
+    for channel, invalid in ((0, 1.1), (0, -0.5), (1, np.inf), (2, -1), (3, np.nan)):
+        bad = pixels.copy()
+        bad[0, 0, channel] = invalid
+        with pytest.raises(ValueError, match="lightmap"):
+            render_state.set_sky_visibility(*args, sh=sh, lightmap=bad, lightmap_bindings=bindings)
+    for bad in (uv[:2], np.zeros((3, 3), np.float32), uv - 1, uv + 1, uv * np.nan):
+        with pytest.raises(ValueError, match="lightmap"):
+            render_state.set_sky_visibility(
+                *args, sh=sh, lightmap=pixels, lightmap_bindings=[bindings[0], (b, mesh, bad)]
+            )
+    for bad in ([], None, [bindings[0], bindings[0]]):
+        with pytest.raises(ValueError, match="lightmap"):
+            render_state.set_sky_visibility(*args, sh=sh, lightmap=pixels, lightmap_bindings=bad)
+    with pytest.raises(ValueError, match="lightmap"):
+        render_state.set_sky_visibility(*args, lightmap=pixels, lightmap_bindings=bindings)
+    with pytest.raises(ValueError, match="lightmap"):
+        render_state.set_sky_visibility(*args, sh=sh, lightmap_bindings=bindings)
+    foreign = TcScene.create("other-scene")
+    try:
+        wrong_scene = [(foreign.create_entity("other"), mesh, uv)]
+        with pytest.raises(ValueError, match="lightmap"):
+            render_state.set_sky_visibility(*args, sh=sh, lightmap=pixels, lightmap_bindings=wrong_scene)
+    finally:
+        foreign.destroy()
+    assert render_state.has_lightmaps and render_state.has_directional_lighting
+    assert termin.mesh.tc_mesh_count() == count + 2
+    render_state.set_sky_visibility(*args, sh=sh)
+    assert render_state.has_directional_lighting and not render_state.has_lightmaps
+    assert termin.mesh.tc_mesh_count() == count
+    render_state.set_sky_visibility(*args, sh=sh, lightmap=pixels, lightmap_bindings=bindings)
+    render_state.clear_sky_visibility()
+    assert not render_state.has_sky_visibility and not render_state.has_lightmaps
+    assert termin.mesh.tc_mesh_count() == count
 
 
 def test_scene_replaces_sky_and_optional_linear_indirect_light(render_state):

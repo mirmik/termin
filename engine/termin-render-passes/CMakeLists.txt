@@ -92,6 +92,7 @@ set(TERMIN_RENDER_PASSES_SOURCES
     src/shadow_pass.cpp
     src/shadow_resource.cpp
     src/sky_visibility.cpp
+    src/lightmap.cpp
     src/skybox_pass.cpp
     src/solid_primitive_renderer.cpp
     src/standard_deferred_lighting_pass.cpp
@@ -121,6 +122,7 @@ if(TERMIN_RENDER_PASSES_CORE_ONLY)
         src/shadow_pass.cpp
         src/shadow_resource.cpp
         src/sky_visibility.cpp
+        src/lightmap.cpp
         src/standard_deferred_lighting_pass.cpp
         src/standard_gbuffer_pass.cpp
         src/ui_widget_pass.cpp

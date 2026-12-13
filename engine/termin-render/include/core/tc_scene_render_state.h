@@ -2,6 +2,7 @@
 #ifndef TC_SCENE_RENDER_STATE_H
 #define TC_SCENE_RENDER_STATE_H
 
+#include "core/tc_entity_pool.h"
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_lighting.h"
 #include "core/tc_scene_pool.h"
@@ -27,13 +28,26 @@ typedef struct tc_sky_visibility {
     uint64_t revision;
     const float* indirect;
     const float* sh;
+    // Optional [height, width, 4] float32. Visibility, then full linear diffuse RGB.
+    const float* lightmap;
+    uint32_t lightmap_width, lightmap_height;
 } tc_sky_visibility;
+
+// Input borrowed for one call. UVs are float2 per corner, in draw order of
+// all nonempty sections. The source mesh and its UV0 remain unchanged.
+typedef struct tc_lightmap_binding {
+    tc_entity_handle entity;
+    tc_mesh_handle mesh;
+    const float* uvs;
+    size_t corner_count;
+} tc_lightmap_binding;
 
 typedef struct tc_scene_render_state {
     tc_scene_lighting lighting;
     tc_scene_skybox skybox;
     tc_srgb_color background_color;
     tc_sky_visibility sky_visibility;
+    struct tc_scene_lightmaps* lightmaps;
 } tc_scene_render_state;
 
 // Register builtin render-state extension type in scene-extension registry.
@@ -50,6 +64,16 @@ TC_API bool tc_scene_render_state_ensure(tc_scene_handle scene);
 // and assigns a process-wide revision. Pass NULL to detach a previous bake.
 TC_API const tc_sky_visibility* tc_scene_get_sky_visibility(tc_scene_handle h);
 TC_API bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* field);
+// Atomically replace probes, atlas and all instance meshes. Failure leaves the previous bake intact.
+TC_API bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h,
+                                                       const tc_sky_visibility* field,
+                                                       const tc_lightmap_binding* bindings,
+                                                       size_t binding_count);
+// Borrowed render-only mesh. Invalid on a missing or stale binding. On success
+// the section index is remapped if the source included empty sections.
+TC_API tc_mesh_handle tc_scene_get_lightmap_mesh(tc_entity_handle entity,
+                                                 tc_mesh_handle source,
+                                                 size_t* submesh_index);
 
 // Render-state scene API (moved from tc_scene.h)
 TC_API void tc_scene_set_background_srgb_color(tc_scene_handle h, tc_srgb_color color);

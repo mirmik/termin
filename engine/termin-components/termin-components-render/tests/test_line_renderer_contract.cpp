@@ -22,6 +22,8 @@ GUARD_TEST_MAIN();
 
 extern "C" {
 #include <core/tc_drawable_protocol.h>
+#include <core/tc_scene_render_state.h>
+#include <termin_scene/internal/tc_scene_extension_registry.h>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>
 #include <tgfx/resources/tc_shader_registry.h>
@@ -673,6 +675,212 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
 
     tc_mesh_shutdown();
     tc_material_shutdown();
+}
+
+TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each scene instance") {
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
+    tc_material_init();
+    tc_mesh_init();
+    {
+        const auto material = tc_material_create("lightmap-instance", "lightmap-instance");
+        REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "opaque", 0));
+        REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "shadow", 0));
+        termin::TcMesh source(tc_mesh_create("lightmap-shared-geometry"));
+        const float vertices[][8] = {
+            {0, 0, 0, 0, 0, 1, 0, 0}, {1, 0, 0, 0, 0, 1, 1, 0},
+            {1, 1, 0, 0, 0, 1, 1, 1}, {0, 1, 0, 0, 0, 1, 0, 1},
+        };
+        const uint32_t indices[] = {0, 1, 2, 1, 3, 4};
+        const auto layout = tc_vertex_layout_pos_normal_uv();
+        REQUIRE(tc_mesh_set_data(source.get(), vertices, 4, &layout, indices, 6, "shared quad"));
+        const tc_submesh sections[] = {
+            {3, 3, -1, 1, TC_DRAW_TRIANGLES, "second"},
+            {0, 3, 0, 0, TC_DRAW_TRIANGLES, "empty"},
+            {0, 3, 0, 0, TC_DRAW_TRIANGLES, "first"},
+        };
+        REQUIRE(tc_mesh_set_submeshes(source.get(), sections, 3));
+        // Legacy resources can contain empty sections, unlike the modern builder.
+        source.get()->submeshes[1].index_count = 0;
+        const auto version = source.get()->header.version;
+        auto scene = termin::TcSceneRef::create("lightmap-scene");
+        auto left = scene.create_entity("left");
+        auto right = scene.create_entity("right");
+        auto attach = [&](termin::Entity entity) {
+            auto* geometry = new termin::MeshComponent();
+            geometry->set_mesh(source);
+            entity.add_component(geometry);
+            auto* renderer = new termin::MeshRenderer();
+            renderer->set_material(termin::TcMaterial(material));
+            renderer->set_material_slot(1, termin::TcMaterial(material));
+            renderer->static_batching = true;
+            renderer->bake_static = true;
+            entity.add_component(renderer);
+            return renderer;
+        };
+        auto* left_renderer = attach(left);
+        auto* right_renderer = attach(right);
+        const uint8_t sky = 255;
+        const float sh[12] = {0.25f, 0.5f, 0.75f};
+        float atlas[8] = {1, 0, 0, 2, 0.5f, 0, 100000, 0};
+        tc_sky_visibility field{&sky, 1, 1, 1, {0, 0, 0}, 1, 0, nullptr, sh, atlas, 2, 1};
+        const float left_uv[] = {0, 0, 0.5f, 1, 0, 1, 0.25f, 0, 0.5f, 0, 0.5f, 1};
+        const float right_uv[] = {0.5f, 0, 1, 1, 0.5f, 1, 0.5f, 0, 1, 0, 1, 1};
+        const tc_lightmap_binding bindings[] = {
+            {right.handle(), source.handle, right_uv, 6}, {left.handle(), source.handle, left_uv, 6}};
+        const auto handle = scene.handle();
+        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 2));
+        const auto revision = tc_scene_get_sky_visibility(handle)->revision;
+        atlas[6] = 0;
+        CHECK_EQ(tc_scene_get_sky_visibility(handle)->lightmap[6], 100000.0f);
+        auto inspect = [&](termin::MeshRenderer* renderer, const float* uv, size_t expected_vertices) {
+            tc_render_item_collect_context context{};
+            context.phase = TC_PHASE_NONE;
+            termin::RenderItemCollection collection;
+            REQUIRE(termin::collect_drawable_render_items(renderer->tc_component_ptr(), context, collection));
+            REQUIRE_EQ(collection.items.size(), 4u);
+            tc_mesh_handle derived = tc_mesh_handle_invalid();
+            size_t opaque = 0;
+            for (const auto& item : collection.items) {
+                const auto& payload = item.payload.mesh;
+                CHECK(tc_material_handle_eq(item.material, material));
+                if (!uv || item.material_phase->phase == TC_PHASE_SHADOW) {
+                    CHECK(tc_mesh_handle_eq(payload.mesh_handle, source.handle));
+                    CHECK_EQ(payload.submesh_index, static_cast<size_t>(item.geometry_id));
+                    CHECK_FALSE(item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED);
+                    CHECK_EQ((item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE) != 0, uv == nullptr);
+                    continue;
+                }
+                if (!opaque)
+                    derived = payload.mesh_handle;
+                CHECK_EQ(item.geometry_id, static_cast<int>(opaque * 2));
+                CHECK_EQ(payload.submesh_index, opaque);
+                ++opaque;
+                CHECK(tc_mesh_handle_eq(derived, payload.mesh_handle));
+                CHECK(item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED);
+                CHECK_FALSE(item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE);
+            }
+            if (!uv)
+                return derived;
+            REQUIRE_EQ(opaque, 2u);
+            const auto* mesh = tc_mesh_get(derived);
+            REQUIRE(mesh != nullptr);
+            CHECK_FALSE(tc_mesh_handle_eq(derived, source.handle));
+            CHECK_FALSE(tc_mesh_contains(mesh->header.uuid));
+            REQUIRE_EQ(mesh->vertex_count, expected_vertices);
+            REQUIRE_EQ(mesh->index_count, 6u);
+            REQUIRE_EQ(mesh->submesh_count, 2u);
+            CHECK_EQ(mesh->submeshes[0].material_slot, 1u);
+            CHECK_EQ(mesh->submeshes[0].first_index, 0u);
+            CHECK_EQ(mesh->submeshes[0].vertex_offset, 0);
+            CHECK_EQ(mesh->submeshes[1].material_slot, 0u);
+            CHECK_EQ(mesh->submeshes[1].first_index, 3u);
+            CHECK_EQ(std::strcmp(mesh->submeshes[1].name, "first"), 0);
+            const auto* attr = tc_vertex_layout_find(&mesh->layout, "lightmap_uv");
+            REQUIRE(attr != nullptr);
+            CHECK_EQ(attr->location, 4);
+            const auto* tangent = tc_vertex_layout_find(&mesh->layout, "tangent");
+            REQUIRE(tangent != nullptr);
+            CHECK_EQ(tangent->offset, layout.stride);
+            CHECK_EQ(attr->offset, layout.stride + 4 * sizeof(float));
+            const size_t order[] = {0, 2, 3, 0, 1, 2};
+            for (size_t i = 0; i < 6; ++i) {
+                const auto* data = static_cast<const char*>(mesh->vertices) + mesh->indices[i] * mesh->layout.stride;
+                CHECK_EQ(std::memcmp(data, vertices[order[i]], layout.stride), 0);
+                const float zero_tangent[4]{};
+                CHECK_EQ(std::memcmp(data + tangent->offset, zero_tangent, sizeof(zero_tangent)), 0);
+                CHECK_EQ(std::memcmp(data + attr->offset, uv + i * 2, 2 * sizeof(float)), 0);
+            }
+            return derived;
+        };
+        const auto a = inspect(left_renderer, left_uv, 5);
+        const auto b = inspect(right_renderer, right_uv, 4);
+        CHECK_FALSE(tc_mesh_handle_eq(a, b));
+        CHECK_EQ(source.get()->header.version, version);
+        CHECK_EQ(std::memcmp(source.get()->vertices, vertices, sizeof(vertices)), 0);
+        CHECK_EQ(std::memcmp(source.get()->indices, indices, sizeof(indices)), 0);
+        CHECK(tc_vertex_layout_find(&source.get()->layout, "lightmap_uv") == nullptr);
+        const auto live = tc_mesh_count();
+        const tc_lightmap_binding duplicate[] = {bindings[0], bindings[0]};
+        CHECK_FALSE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, duplicate, 2));
+        CHECK_EQ(tc_mesh_count(), live);
+        CHECK_EQ(tc_scene_get_sky_visibility(handle)->revision, revision);
+        CHECK(tc_mesh_handle_eq(a, inspect(left_renderer, left_uv, 5)));
+        left_renderer->bake_static = false;
+        inspect(left_renderer, nullptr, 0);
+        left_renderer->bake_static = true;
+        tc_mesh_bump_version(source.get());
+        inspect(left_renderer, nullptr, 0);
+        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 1));
+        CHECK_FALSE(tc_mesh_is_valid(a));
+        CHECK_FALSE(tc_mesh_is_valid(b));
+        inspect(left_renderer, nullptr, 0);
+        const auto replacement = inspect(right_renderer, right_uv, 4);
+        REQUIRE(tc_scene_set_sky_visibility(handle, nullptr));
+        CHECK_FALSE(tc_mesh_is_valid(replacement));
+        inspect(right_renderer, nullptr, 0);
+        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 1));
+        const auto last = inspect(right_renderer, right_uv, 4);
+        scene.remove_entity(right);
+        auto recycled = scene.create_entity("recycled");
+        size_t section = 0;
+        CHECK(tc_mesh_handle_is_invalid(tc_scene_get_lightmap_mesh(right.handle(), source.handle, &section)));
+        CHECK(tc_mesh_handle_is_invalid(tc_scene_get_lightmap_mesh(recycled.handle(), source.handle, &section)));
+        scene.destroy();
+        CHECK_FALSE(tc_mesh_is_valid(last));
+    }
+    tc_mesh_shutdown();
+    tc_material_shutdown();
+}
+
+TEST_CASE("Lightmap derives flat normals and missing material inputs without overwriting custom attributes") {
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
+    tc_mesh_init();
+    {
+        auto scene = termin::TcSceneRef::create("lightmap-flat");
+        auto entity = scene.create_entity("wedge");
+        termin::TcMesh source(tc_mesh_create("lightmap-wedge"));
+        auto layout = tc_vertex_layout_pos();
+        REQUIRE(tc_vertex_layout_add(&layout, "custom", 1, TC_ATTRIB_FLOAT32, 4));
+        const float vertices[][4] = {{0, 0, 0, 7}, {1, 0, 0, 8}, {0, 1, 0, 9}, {0, 0, 1, 10}};
+        const uint32_t indices[] = {0, 1, 2, 0, 3, 1};
+        REQUIRE(tc_mesh_set_data(source.get(), vertices, 4, &layout, indices, 6, "wedge"));
+        const uint8_t sky = 255;
+        const float sh[12] = {};
+        const float atlas[] = {1, 1, 1, 1};
+        const float uv[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0};
+        const tc_sky_visibility field{&sky, 1, 1, 1, {0, 0, 0}, 1, 0, nullptr, sh, atlas, 1, 1};
+        const tc_lightmap_binding binding{entity.handle(), source.handle, uv, 6};
+        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1));
+        size_t section = 0;
+        const auto* mesh = tc_mesh_get(tc_scene_get_lightmap_mesh(entity.handle(), source.handle, &section));
+        REQUIRE(mesh != nullptr);
+        REQUIRE_EQ(mesh->vertex_count, 6u);
+        CHECK_EQ(source.get()->layout.attrib_count, 2u);
+        CHECK_EQ(source.get()->vertex_count, 4u);
+        const auto* lightmap = tc_vertex_layout_find(&mesh->layout, "lightmap_uv");
+        const auto* normal = tc_vertex_layout_find(&mesh->layout, "normal");
+        const auto* uv0 = tc_vertex_layout_find(&mesh->layout, "uv");
+        const auto* tangent = tc_vertex_layout_find(&mesh->layout, "tangent");
+        REQUIRE(lightmap && normal && uv0 && tangent);
+        CHECK_EQ(lightmap->location, 5u);
+        const float expected[][3] = {{0, 0, 1}, {0, 1, 0}};
+        const float zeros[4] = {};
+        for (size_t i = 0; i < 6; ++i) {
+            const auto* data = static_cast<const char*>(mesh->vertices) + mesh->indices[i] * mesh->layout.stride;
+            CHECK_EQ(std::memcmp(data, vertices[indices[i]], layout.stride), 0);
+            CHECK_EQ(std::memcmp(data + uv0->offset, zeros, 2 * sizeof(float)), 0);
+            CHECK_EQ(std::memcmp(data + tangent->offset, zeros, 4 * sizeof(float)), 0);
+            CHECK_EQ(std::memcmp(data + lightmap->offset, uv + i * 2, 2 * sizeof(float)), 0);
+            float actual[3];
+            std::memcpy(actual, data + normal->offset, sizeof(actual));
+            for (size_t j = 0; j < 3; ++j)
+                CHECK_EQ(actual[j], expected[i / 3][j]);
+        }
+        scene.destroy();
+    }
+    tc_mesh_shutdown();
 }
 
 TEST_CASE("MeshRenderer honors cast_shadow for render items and shader usage collection") {

@@ -56,6 +56,7 @@ set(TERMIN_RENDER_SOURCES
     src/tc_light_capability.c
     src/tc_camera_capability.c
     src/tc_scene_drawable.c
+    src/tc_scene_lightmaps.c
     src/tc_scene_render_mount.c
     src/tc_scene_render_state.c
     src/tc_scene_skybox.c

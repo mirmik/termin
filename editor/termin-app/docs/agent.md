@@ -23,6 +23,7 @@ python3 /work/termin/plugins/termin/scripts/termin_agent.py doctor
 | `termin`, `termin_python`, `termin_editor` | Исполняемые файлы именно этой установки |
 | `scene_guide`, `scene_example`, `editor_guide` | Пути к справочнику генерации, примеру и описанию MCP |
 | `lighting_guide`, `lighting_example`, `indirect_example`, `room_example` | [Запекание света](https://mirmik.github.io/termin/render/bake-lighting/), генераторы навеса, галереи со светящимися панелями и комнаты с солнцем и лампой |
+| `lightmap_guide` | [Карты статических поверхностей](https://mirmik.github.io/termin/render/lightmaps/), оценка размера, запекание и проверка света на треугольнике |
 | `mcp_command` | Готовый массив аргументов для запуска посредника в режиме `serve` |
 
 Это проверка путей. Её можно выполнить, пока редактор закрыт.

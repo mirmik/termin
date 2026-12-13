@@ -11,6 +11,7 @@ namespace nb = nanobind;
 using namespace termin;
 
 void bind_static_visibility(nb::module_& module);
+void bind_lightmaps(nb::module_& module);
 
 NB_MODULE(_lighting_native, m) {
     m.doc() = "Native C++ lighting module for termin";
@@ -259,4 +260,5 @@ NB_MODULE(_lighting_native, m) {
         });
 
     bind_static_visibility(m);
+    bind_lightmaps(m);
 }

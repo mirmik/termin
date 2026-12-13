@@ -365,6 +365,49 @@ def test_gl_shadow_array_and_ibl_share_program_texture_units(
         assert textures["sky_visibility"] not in shadow_slots
 
 
+@pytest.mark.parametrize("target", ["opengl330", "webgl2"])
+def test_lightmap_replaces_diffuse_ibl_within_sixteen_texture_units(tmp_path: Path, target: str) -> None:
+    source_root = Path(__file__).resolve().parents[2] / "resources" / "builtin_shaders"
+    source = tmp_path / "lightmapped.frag.slang"
+    source.write_text(
+        """import termin_prelude;
+import termin_standard_pbr;
+import termin_shadows;
+import termin_ibl_specular;
+import termin_lightmap;
+[[TerminScope("material")]] Sampler2D base_color;
+[[TerminScope("material")]] Sampler2D normal;
+[[TerminScope("material")]] Sampler2D metal_rough;
+[[TerminScope("material")]] Sampler2D emission;
+[[TerminScope("material")]] Sampler2D ao;
+struct FragmentInput { float3 world_pos : TEXCOORD0; };
+[shader("fragment")]
+float4 fs_main(FragmentInput input, [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6) : SV_Target0 {
+    float2 uv = input.world_pos.xy;
+    float3 lit = lightmap_diffuse(lightmap_uv, base_color.Sample(uv).rgb, metal_rough.Sample(uv).b, ao.Sample(uv).r);
+    float3 spec = sample_ibl_prefiltered_specular(normal.Sample(uv).rgb, 1.0) * sample_ibl_brdf(0.5, 0.5).x;
+    return float4(lit + spec + emission.Sample(uv).rgb, compute_shadow_auto(0, input.world_pos));
+}
+""",
+        encoding="utf-8",
+    )
+    output = tmp_path / "lightmapped.glsl"
+    result = _run_shaderc([
+        "compile", "--language", "slang", "--target", target,
+        "--stage", "fragment", "--entry", "fs_main", "--input", str(source), "--output", str(output),
+        "--slangc", str(_resolve_slangc()), "--include-dir", str(source_root),
+    ])
+    assert result.returncode == 0, result.stderr
+    layout = json.loads(Path(f"{output}.layout.json").read_text(encoding="utf-8"))
+    textures = {r["name"]: r["binding"] for r in layout["resources"] if r["kind"] == "texture"}
+    assert "lightmap" in textures
+    assert "sky_visibility" not in textures
+    assert "ibl_diffuse_irradiance" not in textures
+    first_shadow = textures.pop("shadow_maps")
+    assert set(textures.values()) | set(range(first_shadow, first_shadow + 8)) == set(range(16))
+    assert re.search(r"in\s+(?:highp\s+)?vec2\s+termin_varying_6\b", output.read_text(encoding="utf-8"))
+
+
 @pytest.mark.parametrize(
     ("target", "stage", "entry", "source_name", "version_line", "expects_clip_remap"),
     [

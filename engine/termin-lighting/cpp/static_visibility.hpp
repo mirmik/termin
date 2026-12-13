@@ -20,7 +20,7 @@ namespace termin::bake {
             SH1
         };
 
-        struct IndirectSettings {
+        struct TransportSettings {
             const float* surfaces; // [source triangle][v][u][surface_channels]
             size_t resolution;
             Vec3 sky;
@@ -28,7 +28,6 @@ namespace termin::bake {
             int bounces;
             double radius;
             double bias;
-            ProbeFormat format;
             std::span<const Light> mixed, baked;
         };
 
@@ -37,6 +36,10 @@ namespace termin::bake {
         size_t triangle_count() const {
             return triangles_.size();
         }
+
+        // Interpolate the raw world-space shading normal of a single triangle.
+        // The caller knows the face orientation and handles zero-length normals.
+        static Vec3 surface_normal(const float* patch, size_t resolution, double u, double v);
 
         void hemisphere(const float* points,
                         const float* normals,
@@ -50,7 +53,15 @@ namespace termin::bake {
                          Vec3 direction,
                          double radius,
                          double bias) const;
-        void indirect(const float* points, std::span<float> output, const IndirectSettings& settings) const;
+        void indirect(const float* points,
+                      std::span<float> output,
+                      const TransportSettings& settings,
+                      ProbeFormat format) const;
+        void surface_light(const float* points,
+                           const float* normals,
+                           const float* geometric_normals,
+                           std::span<float> output,
+                           const TransportSettings& settings) const;
         void filter_indirect(const float* rgb,
                              float* output,
                              ProbeFormat format,
@@ -68,6 +79,10 @@ namespace termin::bake {
             const Triangle* triangle;
             double distance, u, v;
         };
+        struct PathResult {
+            Vec3 indirect;
+            bool direct_sky;
+        };
         struct Node {
             Vec3f lower, upper;
             uint32_t first, count;
@@ -82,7 +97,9 @@ namespace termin::bake {
         bool
         trace(Vec3 origin, Vec3 direction, double radius, Hit* nearest = nullptr, bool include_origin = false) const;
         bool visible_light(Vec3 origin, const Light& light, const LightSample& sample, double radius) const;
-        Vec3 trace_indirect(Vec3 origin, Vec3 direction, const IndirectSettings& settings, uint32_t seed) const;
+        Vec3 direct_diffuse(
+            Vec3 point, Vec3 origin, Vec3 normal, Vec3 face, std::span<const Light> lights, double radius) const;
+        PathResult trace_path(Vec3 origin, Vec3 direction, const TransportSettings& settings, uint32_t seed) const;
     };
 
 } // namespace termin::bake

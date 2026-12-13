@@ -53,7 +53,10 @@ endif()
     find_package(Threads REQUIRED)
     nanobind_add_module(_lighting_native NB_SHARED NOMINSIZE
         cpp/bindings/lighting_bindings.cpp
+        cpp/bindings/lightmap_bindings.cpp
         cpp/bindings/visibility_bindings.cpp
+        cpp/lightmap_layout.cpp
+        cpp/lightmap_raster.cpp
         cpp/static_visibility.cpp
     )
     target_link_libraries(_lighting_native PRIVATE

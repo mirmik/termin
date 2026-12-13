@@ -27,7 +27,9 @@ def session(tmp_path, monkeypatch):
     spawn = Mock(return_value=process)
     apply = Mock(return_value=True)
     layout = Mock(return_value=("roof",))
-    state = SimpleNamespace(has_sky_visibility=True, has_indirect_lighting=False, has_directional_lighting=False)
+    state = SimpleNamespace(
+        has_sky_visibility=True, has_indirect_lighting=False, has_directional_lighting=False, has_lightmaps=False,
+    )
     settings = Mock(return_value=None)
     monkeypatch.setattr(model, "time", SimpleNamespace(monotonic=now))
     monkeypatch.setattr(model, "subprocess", SimpleNamespace(Popen=spawn, DEVNULL=-3))
@@ -56,17 +58,25 @@ def session(tmp_path, monkeypatch):
     controller.close()
 
 
-@pytest.mark.parametrize(("extra_settings", "expected_bounces"), [({}, 0), ({"bounces": 2}, 2)])
+@pytest.mark.parametrize(("extra_settings", "expected_bounces"), [
+    ({}, 0), ({"bounces": 2}, 2), ({"bounces": 3, "lightmap_density": 8.5}, 3),
+])
 def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeypatch, extra_settings, expected_bounces):
     scene_menu = next(spec for spec in build_editor_menu_inventory() if spec.name == "Scene")
     assert "Bake Lighting..." in [item.label for item in scene_menu.items if item]
     session.state.has_indirect_lighting = session.state.has_directional_lighting = bool(expected_bounces)
+    density = extra_settings.get("lightmap_density", 0.0)
+    session.state.has_lightmaps = bool(density)
     summary = Mock(return_value={
         "settings": {"quality": "final", "spacing": 0.5, **extra_settings},
         "grid": {"spacing": 0.5, "size": [12, 15, 8], "probes": 1440},
         "lights": {"mixed": 1 if expected_bounces else 0, "baked": 1 if expected_bounces else 0},
         "representation": "sh1" if expected_bounces else "sky",
     })
+    if density:
+        summary.return_value["lightmap"] = {
+            "size": [256, 512], "density": density, "instances": 17, "sections": 20, "charts": 80, "texels": 9000,
+        }
     monkeypatch.setattr(ui, "baked_summary", summary)
     controller = session.controller
     document = tc_ui_document_create()
@@ -82,6 +92,12 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         assert dialog.quality.selected_index == 1
         assert dialog.spacing.value == 0.5
         assert dialog.bounces.value == expected_bounces
+        assert dialog.lightmap_density.value == density
+        if density:
+            assert dialog.lightmaps.text.startswith("Active   Lightmap 256 × 512 at 8.5 texels/m")
+            assert "17 instances, 9,000 texels" in dialog.lightmaps.text
+        else:
+            assert dialog.lightmaps.text == "No saved lightmaps."
         assert "1,440 probes (12 × 15 × 8) at 0.5 m" in dialog.probes.text
         assert dialog.probes.text.startswith("Active   Directional SH1" if expected_bounces else "Active   Sky visibility")
         assert ("1 mixed, 1 baked" if expected_bounces else "0 mixed, 0 baked") in dialog.lights.text
@@ -93,11 +109,12 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         assert args[1:] == [
             "-I", "-B", "-m", "termin.player.bake_lighting", str(session.target.path),
             "--project", str(controller.project_file), "--quality", "final", "--spacing", "0.5",
-            "--bounces", str(expected_bounces), "--check",
+            "--bounces", str(expected_bounces), "--lightmap-density", str(density), "--check",
         ]
         assert dialog.show()
         assert not dialog.spacing.widget.enabled
         assert not dialog.bounces.widget.enabled
+        assert not dialog.lightmap_density.widget.enabled
         session.finish("stale", code=1, changed_entities=[{"name": "Roof", "change": "modified"}],
                        changed_lights=[{"name": "Lamp", "change": "removed"}],
                        affected_bounds={"min": [1, 0, 2], "max": [4, 5, 6]})
@@ -108,16 +125,27 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         summary.assert_called_once_with(session.target.path)
         session.apply.assert_not_called()
         assert dialog.bounces.widget.enabled
+        assert dialog.lightmap_density.widget.enabled
+        dialog.lightmap_density.value = 6.5
+        assert dialog.bounces.value == (expected_bounces or 2)
+        dialog.bounces.value = 0
+        assert dialog.lightmap_density.value == 0
+        dialog.lightmap_density.value = 8.25
+        assert dialog.bounces.value == 2
         dialog.bounces.value = 4
         assert dialog.dialog.activate("bake")
         assert "--check" not in session.spawn.call_args.args[0]
-        assert session.spawn.call_args.args[0][-2:] == ["--bounces", "4"]
+        assert session.spawn.call_args.args[0][-4:] == ["--bounces", "4", "--lightmap-density", "8.25"]
         session.finish()
         session.apply.assert_called_once_with(session.target.scene, session.target.path, diagnostics={})
+        session.state.has_lightmaps = False
         assert dialog.show()
+        if density:
+            assert dialog.lightmaps.text.startswith("Inactive   Lightmap")
+        dialog.lightmap_density.value = 0
         assert dialog.dialog.activate("rebuild")
         assert "--check" not in session.spawn.call_args.args[0]
-        assert session.spawn.call_args.args[0][-3:] == ["--bounces", "4", "--force"]
+        assert session.spawn.call_args.args[0][-5:] == ["--bounces", "4", "--lightmap-density", "0.0", "--force"]
         session.finish()
     finally:
         dialog.close()
@@ -135,6 +163,7 @@ def test_bake_refuses_unsaved_scene_and_checks_target_on_completion(session):
     assert "--quality" not in session.spawn.call_args.args[0]
     assert "--spacing" not in session.spawn.call_args.args[0]
     assert "--bounces" not in session.spawn.call_args.args[0]
+    assert "--lightmap-density" not in session.spawn.call_args.args[0]
     session.now.return_value = controller.next_deadline
     controller.poll()
     assert controller.running
@@ -158,6 +187,37 @@ def test_bake_refuses_invalid_bounce_count_before_starting_process(session, boun
     assert not session.controller.start(bounces=bounces)
     assert "0 to 4" in session.controller.message
     session.spawn.assert_not_called()
+
+
+@pytest.mark.parametrize("density", [-1, float("inf"), float("nan"), True, "8"])
+def test_invalid_lightmap_density_is_rejected_before_launch(session, density):
+    assert not session.controller.start(lightmap_density=density)
+    assert "Lightmap density" in session.controller.message
+    session.spawn.assert_not_called()
+
+
+def test_lightmaps_require_bounces_and_allow_the_cli_to_select_them(session):
+    assert not session.controller.start(bounces=0, lightmap_density=6)
+    assert "Lightmaps require 1–4 bounces" in session.controller.message
+    session.spawn.assert_not_called()
+    assert session.controller.start(lightmap_density=6)
+    args = session.spawn.call_args.args[0]
+    assert "--bounces" not in args
+    assert args[-2:] == ["--lightmap-density", "6"]
+    session.finish()
+
+
+def test_report_distinguishes_proposed_lightmap_from_saved_atlas():
+    planned = {"size": [256, 128], "density": 8, "instances": 2, "sections": 4, "charts": 24, "texels": 4100}
+    estimate = {"lightmap": {**planned, "texels": None}}
+    text = ui._report("No saved lighting", estimate, {})
+    assert "Estimated lightmap 256 × 128 at 8 texels/m" in text
+    assert "None" not in text
+    result = {"lightmap": planned}
+    text = ui._report("Check", result, {}, {"lightmap": {**planned, "density": 6}})
+    assert "Lightmap 256 × 128 at 8 texels/m" in text
+    assert "2 instances, 4,100 texels" in text
+    assert ui._report("Current", result, {}, result) == "Current"
 
 
 def test_bake_does_not_claim_success_for_unsaved_edits(session):

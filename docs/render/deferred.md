@@ -146,6 +146,12 @@ finally:
 В [записи профайлера](../diagnostics/photo.md) видна цена сохранения
 готового изображения.
 
+На статических поверхностях с [картой освещения](lightmaps.md)
+Standard G-buffer добавляет запечённый рассеянный свет к эмиссии,
+учитывая цвет материала, металличность и AO. В канал AO при этом
+пишется ноль, чтобы следующий проход не добавил рассеянное освещение
+из проб или окружения повторно. Прямой свет и блики остаются в кадре.
+
 Порядок каналов виден в [коде G-buffer](https://github.com/mirmik/termin/blob/master/engine/termin-render-passes/src/standard_gbuffer_pass.cpp).
 Как из них собирается цвет, показывает [шейдер освещения](https://github.com/mirmik/termin/blob/master/graphics/termin-graphics/resources/builtin_shaders/termin-engine-standard-deferred-lighting.frag.slang).
 [Проверка по пикселям](https://github.com/mirmik/termin/blob/master/engine/termin-bootstrap/tests/test_deferred_prototype.cpp)

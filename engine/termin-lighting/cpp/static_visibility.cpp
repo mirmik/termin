@@ -95,6 +95,19 @@ namespace termin::bake {
             return axis.cross(normal).normalized();
         }
 
+        std::vector<Vec3> cosine_samples(int samples, double phase = 0) {
+            // A uniform disk lifted onto the hemisphere gives a cosine density.
+            std::vector<Vec3> directions;
+            directions.reserve(samples);
+            for (int j = 0; j < samples; ++j) {
+                const double r2 = (j + 0.5) / samples;
+                const double r = std::sqrt(r2);
+                const double a = golden_angle * j + phase;
+                directions.emplace_back(r * std::cos(a), r * std::sin(a), std::sqrt(1 - r2));
+            }
+            return directions;
+        }
+
         Vec3 cosine_direction(Vec3 normal, uint32_t& seed) {
             const Vec3 u = tangent_to(normal);
             const double phi = two_pi * random_unit(seed);
@@ -102,18 +115,26 @@ namespace termin::bake {
             return (u * std::cos(phi) + normal.cross(u) * std::sin(phi)) * std::sqrt(r2) + normal * std::sqrt(1 - r2);
         }
 
-        struct DiffuseSurface {
-            Vec3 reflectance, normal, emission;
+        struct BilinearSample {
+            const float *a, *b, *c, *d;
+            double tx, ty;
+
+            double channel(size_t i) const {
+                const double top = a[i] * (1 - tx) + b[i] * tx;
+                const double bottom = c[i] * (1 - tx) + d[i] * tx;
+                return top * (1 - ty) + bottom * ty;
+            }
+
+            Vec3 normal() const {
+                return {channel(4), channel(5), channel(6)};
+            }
         };
 
-        DiffuseSurface
-        sample_surface(const StaticVisibility::IndirectSettings& settings, uint32_t triangle, double u, double v) {
+        BilinearSample sample_patch(const float* patch, size_t r, double u, double v) {
             // Samples are at texel centers. The unused half of the patch holds
             // its reflection across u + v = 1, so ordinary bilinear filtering
             // is continuous at the diagonal and touches no other triangle.
             constexpr size_t stride = StaticVisibility::surface_channels;
-            const size_t r = settings.resolution;
-            const float* patch = settings.surfaces + triangle * r * r * stride;
             const double x = std::clamp(u * r - 0.5, 0.0, static_cast<double>(r - 1));
             const double y = std::clamp(v * r - 0.5, 0.0, static_cast<double>(r - 1));
             const size_t x0 = static_cast<size_t>(x), y0 = static_cast<size_t>(y);
@@ -122,19 +143,25 @@ namespace termin::bake {
             const float* b = patch + (y0 * r + x1) * stride;
             const float* c = patch + (y1 * r + x0) * stride;
             const float* d = patch + (y1 * r + x1) * stride;
-            auto channel = [&](size_t i) {
-                const double top = a[i] * (1 - (x - x0)) + b[i] * (x - x0);
-                const double bottom = c[i] * (1 - (x - x0)) + d[i] * (x - x0);
-                return top * (1 - (y - y0)) + bottom * (y - y0);
-            };
-            const Vec3 base{channel(0), channel(1), channel(2)};
-            const Vec3 normal{channel(4), channel(5), channel(6)};
-            const double metallic = std::clamp(channel(8), 0.0, 1.0);
-            const Vec3 emission{channel(9), channel(10), channel(11)};
+            return {a, b, c, d, x - x0, y - y0};
+        }
+
+        struct DiffuseSurface {
+            Vec3 reflectance, normal, emission;
+        };
+
+        DiffuseSurface
+        sample_surface(const StaticVisibility::TransportSettings& settings, uint32_t triangle, double u, double v) {
+            const size_t r = settings.resolution;
+            const float* patch = settings.surfaces + triangle * r * r * StaticVisibility::surface_channels;
+            const auto s = sample_patch(patch, r, u, v);
+            const Vec3 base{s.channel(0), s.channel(1), s.channel(2)};
+            const double metallic = std::clamp(s.channel(8), 0.0, 1.0);
+            const Vec3 emission{s.channel(9), s.channel(10), s.channel(11)};
             // Geometry already determines visibility along this path. AO is
             // applied by the receiving shader. Roughness is a specular input.
             const Vec3 diffuse = base.clamped(Vec3::zero(), {1, 1, 1}) * (1 - metallic);
-            return {diffuse, normal, emission.cwise_max(Vec3::zero())};
+            return {diffuse, s.normal(), emission.cwise_max(Vec3::zero())};
         }
 
         void check_samples(int samples) {
@@ -162,6 +189,31 @@ namespace termin::bake {
                 throw std::invalid_argument("spot light requires 0 <= inner_angle <= outer_angle <= pi");
         }
 
+        void check_transport(const StaticVisibility::TransportSettings& settings, size_t triangle_count) {
+            check_samples(settings.samples);
+            if (settings.bounces < 1 || settings.bounces > 4)
+                throw std::invalid_argument("bounces must be in [1, 4]");
+            if (!settings.sky.is_finite() || settings.sky.min_component() < 0)
+                throw std::invalid_argument("sky must contain finite non-negative radiance");
+            for (const auto lights : {settings.mixed, settings.baked})
+                for (const Light& light : lights)
+                    check_light(light);
+            const size_t patch_size = settings.resolution * settings.resolution * StaticVisibility::surface_channels;
+            for (size_t i = 0; i < triangle_count * patch_size; ++i) {
+                if (!std::isfinite(settings.surfaces[i]))
+                    throw std::invalid_argument("non-finite surface value in triangle " +
+                                                std::to_string(i / patch_size));
+            }
+        }
+
+        bool store_rgb(float* output, Vec3 rgb) {
+            if (!rgb.is_finite() || rgb.cwise_abs().max_component() > std::numeric_limits<float>::max())
+                return false;
+            for (int c = 0; c < 3; ++c)
+                output[c] = static_cast<float>(rgb[c]);
+            return true;
+        }
+
         using ProbeCoefficients = std::array<Vec3, 4>;
 
         // The clamped-cosine convolution divided by pi is already included:
@@ -184,6 +236,21 @@ namespace termin::bake {
                 if (!xyz(points + 3 * i).is_finite())
                     throw std::invalid_argument("non-finite point at row " + std::to_string(i));
             }
+        }
+
+        void check_normals(const float* normals, size_t count, const char* name) {
+            for (size_t i = 0; i < count; ++i) {
+                const Vec3f normal = xyz(normals + 3 * i);
+                if (!normal.is_finite() || normal == Vec3f::zero())
+                    throw std::invalid_argument(std::string("non-finite or zero ") + name + " at row " +
+                                                std::to_string(i));
+            }
+        }
+
+        Vec3 unit_normal(const float* normals, size_t i) {
+            const Vec3 normal = xyz(normals + 3 * i).to_double();
+            // Squaring any nonzero float32 is safe in double.
+            return normal / normal.norm();
         }
 
         template <class Query> void parallel_probes(size_t count, int samples, Query query) {
@@ -215,20 +282,18 @@ namespace termin::bake {
                             double bias,
                             Query query) {
             check_points(points, output.size(), radius, bias);
-            for (size_t i = 0; i < output.size(); ++i) {
-                const Vec3f normal = xyz(normals + 3 * i);
-                if (!normal.is_finite() || normal == Vec3f::zero())
-                    throw std::invalid_argument("non-finite or zero normal at row " + std::to_string(i));
-            }
+            check_normals(normals, output.size(), "normal");
             parallel_probes(output.size(), samples, [&](size_t i) {
                 const Vec3f point = xyz(points + 3 * i);
-                const Vec3 normal = xyz(normals + 3 * i).to_double();
-                // Squaring any nonzero float32 is safe in double.
-                const Vec3 n = normal / normal.norm();
+                const Vec3 n = unit_normal(normals, i);
                 output[i] = query(point, point.to_double() + n * bias, n);
             });
         }
     } // namespace
+
+    Vec3 StaticVisibility::surface_normal(const float* patch, size_t resolution, double u, double v) {
+        return sample_patch(patch, resolution, u, v).normal();
+    }
 
     StaticVisibility::StaticVisibility(const float* vertices, size_t triangle_count) {
         if (triangle_count > std::numeric_limits<uint32_t>::max())
@@ -320,15 +385,7 @@ namespace termin::bake {
                                       double radius,
                                       double bias) const {
         check_samples(samples);
-        // A uniform disk lifted onto the hemisphere gives a cosine density.
-        std::vector<Vec3> directions;
-        directions.reserve(samples);
-        for (int j = 0; j < samples; ++j) {
-            const double r2 = (j + 0.5) / samples;
-            const double r = std::sqrt(r2);
-            const double a = golden_angle * j;
-            directions.emplace_back(r * std::cos(a), r * std::sin(a), std::sqrt(1 - r2));
-        }
+        const auto directions = cosine_samples(samples);
         for_each_probe(points, normals, output, samples, radius, bias, [&](Vec3f point, Vec3 origin, Vec3 n) {
             const Vec3 tangent = tangent_to(n);
             const double angle = sample_seed(point) * (two_pi / 4294967296.0);
@@ -366,20 +423,32 @@ namespace termin::bake {
         return !trace(origin, light.position - origin, std::nextafter(1.0, 0.0));
     }
 
-    Vec3 StaticVisibility::trace_indirect(Vec3 origin,
-                                          Vec3 direction,
-                                          const IndirectSettings& settings,
-                                          uint32_t seed) const {
+    Vec3 StaticVisibility::direct_diffuse(
+        Vec3 point, Vec3 origin, Vec3 normal, Vec3 face, std::span<const Light> lights, double radius) const {
+        Vec3 sum{};
+        for (const Light& light : lights) {
+            // Sample attenuation at the actual surface. Only the visibility
+            // ray is offset so that nearby lights keep the correct distance.
+            const LightSample sample = light.sample(point);
+            const double cosine = normal.dot(sample.L);
+            if (cosine > 0 && face.dot(sample.L) > 0 && visible_light(origin, light, sample, radius))
+                sum += sample.radiance * (cosine / std::numbers::pi);
+        }
+        return sum;
+    }
+
+    StaticVisibility::PathResult
+    StaticVisibility::trace_path(Vec3 origin, Vec3 direction, const TransportSettings& settings, uint32_t seed) const {
         Vec3 radiance{};
         Vec3 throughput{1, 1, 1};
         for (int depth = 0; depth <= settings.bounces; ++depth) {
             Hit hit{};
             if (!trace(origin, direction, settings.radius, &hit)) {
-                // The direct sky is already accounted for by the visibility
-                // field. A ray escaping below the horizon sees no sky.
+                // Probes and texels account for the direct sky separately.
+                // Report it on this first miss without a second visibility ray.
                 if (depth > 0 && direction.z > 0)
                     radiance += throughput.cwise_product(settings.sky);
-                break;
+                return {radiance, depth == 0 && direction.z > 0};
             }
             const Triangle& t = *hit.triangle;
             const auto surface = sample_surface(settings, t.source, hit.u, hit.v);
@@ -409,41 +478,26 @@ namespace termin::bake {
             // contains this surface's diffuse reflectance. Both light classes
             // participate here, independent of their real-time shadow settings.
             for (const auto lights : {settings.mixed, settings.baked}) {
-                for (const Light& light : lights) {
-                    const LightSample sample = light.sample(point);
-                    const double cosine = normal.dot(sample.L);
-                    if (cosine <= 0 || face.dot(sample.L) <= 0 ||
-                        !visible_light(origin, light, sample, settings.radius))
-                        continue;
-                    radiance += throughput.cwise_product(sample.radiance) * (cosine / std::numbers::pi);
-                }
+                if (!lights.empty())
+                    radiance +=
+                        throughput.cwise_product(direct_diffuse(point, origin, normal, face, lights, settings.radius));
             }
             direction = cosine_direction(normal, seed);
             // A tilted normal map cannot send light through the wall.
             if (direction.dot(face) <= 0)
                 break;
         }
-        return radiance;
+        return {radiance, false};
     }
 
-    void
-    StaticVisibility::indirect(const float* points, std::span<float> output, const IndirectSettings& settings) const {
-        const size_t coefficients = settings.format == ProbeFormat::SH1 ? 4 : 1;
+    void StaticVisibility::indirect(const float* points,
+                                    std::span<float> output,
+                                    const TransportSettings& settings,
+                                    ProbeFormat format) const {
+        const size_t coefficients = format == ProbeFormat::SH1 ? 4 : 1;
         const size_t count = output.size() / (coefficients * 3);
         check_points(points, count, settings.radius, settings.bias);
-        check_samples(settings.samples);
-        if (settings.bounces < 1 || settings.bounces > 4)
-            throw std::invalid_argument("bounces must be in [1, 4]");
-        if (!settings.sky.is_finite() || settings.sky.min_component() < 0)
-            throw std::invalid_argument("sky must contain finite non-negative radiance");
-        for (const auto lights : {settings.mixed, settings.baked})
-            for (const Light& light : lights)
-                check_light(light);
-        const size_t patch_size = settings.resolution * settings.resolution * surface_channels;
-        for (size_t i = 0; i < triangles_.size() * patch_size; ++i) {
-            if (!std::isfinite(settings.surfaces[i]))
-                throw std::invalid_argument("non-finite surface value in triangle " + std::to_string(i / patch_size));
-        }
+        check_transport(settings, triangles_.size());
 
         std::atomic<bool> overflow{false};
         parallel_probes(count, settings.samples, [&](size_t i) {
@@ -459,8 +513,9 @@ namespace termin::bake {
                 const double r = std::sqrt(1 - z * z);
                 const double angle = rotation + golden_angle * j;
                 const Vec3 direction{r * std::cos(angle), r * std::sin(angle), z};
-                const Vec3 incoming = trace_indirect(point.to_double(), direction, settings, seed + j * 0x85ebca6bu);
-                if (settings.format == ProbeFormat::SH1)
+                const Vec3 incoming =
+                    trace_path(point.to_double(), direction, settings, seed + j * 0x85ebca6bu).indirect;
+                if (format == ProbeFormat::SH1)
                     project_sh(sum, direction, incoming);
                 else
                     sum[0] += incoming;
@@ -475,16 +530,60 @@ namespace termin::bake {
                     project_sh(sum, sample.L, sample.radiance / (4 * std::numbers::pi));
             }
             for (size_t c = 0; c < coefficients; ++c) {
-                if (!sum[c].is_finite() || sum[c].cwise_abs().max_component() > std::numeric_limits<float>::max()) {
+                if (!store_rgb(output.data() + 3 * (coefficients * i + c), sum[c])) {
                     overflow.store(true, std::memory_order_relaxed);
                     return;
                 }
-                for (int channel = 0; channel < 3; ++channel)
-                    output[3 * (coefficients * i + c) + channel] = static_cast<float>(sum[c][channel]);
             }
         });
         if (overflow.load(std::memory_order_relaxed))
             throw std::overflow_error("indirect radiance exceeds float32 range");
+    }
+
+    void StaticVisibility::surface_light(const float* points,
+                                         const float* normals,
+                                         const float* geometric_normals,
+                                         std::span<float> output,
+                                         const TransportSettings& settings) const {
+        const size_t count = output.size() / 4;
+        check_points(points, count, settings.radius, settings.bias);
+        check_normals(normals, count, "normal");
+        if (geometric_normals)
+            check_normals(geometric_normals, count, "geometric normal");
+        check_transport(settings, triangles_.size());
+
+        // A shared spiral and shared per-path seeds keep neighboring texels
+        // coherent, even across batches and UV seams. Avoid starting on an axis.
+        const auto directions = cosine_samples(settings.samples, golden_angle * 0.5);
+        std::atomic<bool> overflow{false};
+        parallel_probes(count, settings.samples, [&](size_t i) {
+            const Vec3 point = xyz(points + 3 * i).to_double();
+            const Vec3 normal = unit_normal(normals, i);
+            const Vec3 face = geometric_normals ? unit_normal(geometric_normals, i) : normal;
+            const Vec3 origin = point + face * settings.bias;
+            const Vec3 u = tangent_to(normal);
+            const Vec3 v = normal.cross(u);
+            int sky_hits = 0;
+            Vec3 indirect{};
+            for (int j = 0; j < settings.samples; ++j) {
+                const Vec3 d = directions[j];
+                const Vec3 direction = u * d.x + v * d.y + normal * d.z;
+                // Occluded samples retain zero contribution in the average.
+                if (direction.dot(face) <= 0)
+                    continue;
+                const auto hit = trace_path(origin, direction, settings, (j + 1) * 0x85ebca6bu);
+                sky_hits += hit.direct_sky;
+                indirect += hit.indirect;
+            }
+            const double sky = static_cast<double>(sky_hits) / settings.samples;
+            const Vec3 direct = direct_diffuse(point, origin, normal, face, settings.baked, settings.radius);
+            const Vec3 lighting = settings.sky * sky + indirect / settings.samples + direct;
+            output[4 * i] = static_cast<float>(sky);
+            if (!store_rgb(output.data() + 4 * i + 1, lighting))
+                overflow.store(true, std::memory_order_relaxed);
+        });
+        if (overflow.load(std::memory_order_relaxed))
+            throw std::overflow_error("surface lighting exceeds float32 range");
     }
 
     void StaticVisibility::filter_indirect(const float* rgb,

@@ -36,6 +36,7 @@
 | `python [args...]` | `termin_python` запускает изолированный Python SDK со штатными пакетами |
 | `inspect`, `validate`, `preview` | Через `termin_python -I -m` вызываются `termin.player.scene_inspection`, `termin.player.scene_validation`, `termin.scene_preview` соответственно |
 | `bake-lighting SCENE [--bounces N] [--check]` | 0 для видимости неба, 1–4 для направленного рассеянного света с учётом Mixed и Baked. `--probe X Y Z --normal NX NY NZ` даёт RGB по нормали в JSON. С `--check` код 1 означает, что требуется пересчёт |
+| `bake-lighting SCENE --lightmap-density 16` | Добавить [карту освещения](https://mirmik.github.io/termin/render/lightmaps/) статических мешей с плотностью 16 текселей/м. `--check` даёт оценку размера до расчёта. `--lightmap-probe ENTITY SECTION TRIANGLE U V` читает RGB в точке треугольника |
 | `show MODEL` | `termin_show` открывает [модель](models.md) без проекта |
 | `modules` | `termin_modules_cli` подготавливает [модули проекта](https://mirmik.github.io/termin/termin-modules/python-api/). Доступны также выборочная сборка, очистка и пересборка |
 | `shaderc` | `termin_shaderc` компилирует [варианты шейдеров](https://mirmik.github.io/termin/render/artifacts/) |

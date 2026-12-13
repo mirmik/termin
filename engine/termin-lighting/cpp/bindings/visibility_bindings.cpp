@@ -3,11 +3,14 @@
 #include <array>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/optional.h>
 #include <nanobind/stl/vector.h>
 #include <tcbase/tc_log.hpp>
 
@@ -26,17 +29,26 @@ namespace {
         return array.data();
     }
 
+    size_t point_count(const Input& points) {
+        if (points.ndim() != 2 || points.shape(1) != 3)
+            throw std::invalid_argument("points must have shape (N, 3)");
+        return points.shape(0);
+    }
+
+    const float* normal_data(const Input& normals, size_t count, const char* name) {
+        if (normals.ndim() != 2 || normals.shape(1) != 3 || normals.shape(0) != count)
+            throw std::invalid_argument(std::string(name) + " must have the same (N, 3) shape as points");
+        return aligned_data(normals);
+    }
+
     template <class Query> Output sample(const Input& points, const Input& normals, Query query) {
         try {
-            if (points.ndim() != 2 || points.shape(1) != 3)
-                throw std::invalid_argument("points must have shape (N, 3)");
-            const size_t count = points.shape(0);
-            if (normals.ndim() != 2 || normals.shape(1) != 3 || normals.shape(0) != count)
-                throw std::invalid_argument("normals must have the same (N, 3) shape as points");
+            const size_t count = point_count(points);
+            const float* n = normal_data(normals, count, "normals");
             auto values = std::make_unique_for_overwrite<float[]>(count);
             {
                 nb::gil_scoped_release release;
-                query(aligned_data(points), aligned_data(normals), std::span<float>(values.get(), count));
+                query(aligned_data(points), n, std::span<float>(values.get(), count));
             }
             nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
             return Output(values.release(), {count}, owner);
@@ -44,6 +56,30 @@ namespace {
             tc::Log::error(error, "[StaticVisibility] Cannot sample visibility");
             throw;
         }
+    }
+
+    StaticVisibility::TransportSettings transport_settings(const StaticVisibility& self,
+                                                           const Input& surfaces,
+                                                           const std::array<double, 3>& sky,
+                                                           int samples,
+                                                           int bounces,
+                                                           double radius,
+                                                           double bias,
+                                                           std::span<const termin::Light> mixed,
+                                                           std::span<const termin::Light> baked) {
+        if (surfaces.ndim() != 4 || surfaces.shape(0) != self.triangle_count() ||
+            surfaces.shape(1) != surfaces.shape(2) || surfaces.shape(1) < 1 || surfaces.shape(1) > 32 ||
+            surfaces.shape(3) != StaticVisibility::surface_channels)
+            throw std::invalid_argument("surfaces must have shape (triangle_count, R, R, 12) with R in [1, 32]");
+        return {aligned_data(surfaces),
+                surfaces.shape(1),
+                {sky[0], sky[1], sky[2]},
+                samples,
+                bounces,
+                radius,
+                bias,
+                mixed,
+                baked};
     }
 
     Probes sample_indirect(const StaticVisibility& self,
@@ -58,29 +94,13 @@ namespace {
                            std::span<const termin::Light> mixed,
                            std::span<const termin::Light> baked) {
         try {
-            if (points.ndim() != 2 || points.shape(1) != 3)
-                throw std::invalid_argument("points must have shape (N, 3)");
-            if (surfaces.ndim() != 4 || surfaces.shape(0) != self.triangle_count() ||
-                surfaces.shape(1) != surfaces.shape(2) || surfaces.shape(1) < 1 || surfaces.shape(1) > 32 ||
-                surfaces.shape(3) != StaticVisibility::surface_channels)
-                throw std::invalid_argument("surfaces must have shape (triangle_count, R, R, 12) with R in [1, 32]");
-
-            const size_t count = points.shape(0);
+            const size_t count = point_count(points);
+            const auto settings = transport_settings(self, surfaces, sky, samples, bounces, radius, bias, mixed, baked);
             const size_t size = count * (format == ProbeFormat::SH1 ? 12 : 3);
             auto values = std::make_unique_for_overwrite<float[]>(size);
-            const StaticVisibility::IndirectSettings settings{aligned_data(surfaces),
-                                                              surfaces.shape(1),
-                                                              {sky[0], sky[1], sky[2]},
-                                                              samples,
-                                                              bounces,
-                                                              radius,
-                                                              bias,
-                                                              format,
-                                                              mixed,
-                                                              baked};
             {
                 nb::gil_scoped_release release;
-                self.indirect(aligned_data(points), {values.get(), size}, settings);
+                self.indirect(aligned_data(points), {values.get(), size}, settings, format);
             }
             nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
             if (format == ProbeFormat::SH1)
@@ -117,6 +137,37 @@ namespace {
         // the GIL. The spans therefore never refer to a live Python object.
         return sample_indirect(
             self, points, surfaces, sky, samples, bounces, radius, bias, ProbeFormat::SH1, mixed, baked);
+    }
+
+    Probes surface_light(const StaticVisibility& self,
+                         const Input& points,
+                         const Input& normals,
+                         const Input& surfaces,
+                         const std::array<double, 3>& sky,
+                         std::vector<termin::Light> mixed,
+                         std::vector<termin::Light> baked,
+                         int samples,
+                         int bounces,
+                         double radius,
+                         double bias,
+                         const std::optional<Input>& geometric_normals) {
+        try {
+            const size_t count = point_count(points);
+            const float* n = normal_data(normals, count, "normals");
+            const float* faces =
+                geometric_normals ? normal_data(*geometric_normals, count, "geometric_normals") : nullptr;
+            const auto settings = transport_settings(self, surfaces, sky, samples, bounces, radius, bias, mixed, baked);
+            auto values = std::make_unique_for_overwrite<float[]>(4 * count);
+            {
+                nb::gil_scoped_release release;
+                self.surface_light(aligned_data(points), n, faces, {values.get(), 4 * count}, settings);
+            }
+            nb::capsule owner(values.get(), [](void* data) noexcept { delete[] static_cast<float*>(data); });
+            return Probes(values.release(), {count, 4}, owner);
+        } catch (const std::exception& error) {
+            tc::Log::error(error, "[StaticVisibility] Cannot sample surface light");
+            throw;
+        }
     }
 
     Probes filter_indirect(const StaticVisibility& self,
@@ -234,6 +285,22 @@ void bind_static_visibility(nb::module_& module) {
              nb::arg("radius") = 100.0,
              nb::arg("bias") = 0.001,
              "Diffuse DC, X, Y, Z coefficients per RGB probe. Mixed lights contribute only via reflections.")
+        .def("surface_light",
+             &surface_light,
+             nb::arg("points").noconvert(),
+             nb::arg("normals").noconvert(),
+             nb::arg("surfaces").noconvert(),
+             nb::arg("sky"),
+             nb::kw_only(),
+             nb::arg("mixed") = nb::tuple(),
+             nb::arg("baked") = nb::tuple(),
+             nb::arg("samples") = 32,
+             nb::arg("bounces") = 1,
+             nb::arg("radius") = 100.0,
+             nb::arg("bias") = 0.001,
+             nb::arg("geometric_normals").noconvert() = nb::none(),
+             "Per texel [sky visibility, RGB irradiance / pi] including sky, reflections and direct baked lights. "
+             "Supply world-space geometric normals for bias and hemisphere clipping with normal maps.")
         .def("filter_indirect",
              &filter_indirect,
              nb::arg("rgb").noconvert(),

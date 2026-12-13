@@ -1,4 +1,5 @@
 #include <termin/render/execute_context.hpp>
+#include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 
 #include <components/mesh_component.hpp>
@@ -21,8 +22,11 @@
 
 extern "C" {
 #include <core/tc_scene_pool.h>
+#include <core/tc_scene_render_state.h>
+#include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -176,7 +180,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         return termin::TcMesh::from_interleaved(create_info);
     }
 
-    termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {
+    termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material,
+                                    tc_entity_handle& receiver) {
         termin::TcSceneRef scene = termin::TcSceneRef::create("standard-gbuffer-pixel-smoke");
         termin::Entity entity = scene.create_entity("StandardGBufferTriangle");
         if (!entity.valid()) {
@@ -187,7 +192,9 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         entity.add_component(mesh_component);
         auto* renderer = new termin::MeshRenderer();
         renderer->set_material(material);
+        renderer->bake_static = true;
         entity.add_component(renderer);
+        receiver = entity.handle();
         return scene;
     }
 
@@ -196,7 +203,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         desc.width = WIDTH;
         desc.height = HEIGHT;
         desc.format = tgfx::PixelFormat::RGBA16F;
-        desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc;
+        desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::CopySrc | tgfx::TextureUsage::Sampled;
         return device.create_texture(desc);
     }
 
@@ -205,7 +212,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         termin::TcShader producer = create_surface_producer();
         termin::TcMaterial material = create_material(producer);
         termin::TcMesh mesh = create_mesh();
-        termin::TcSceneRef scene = create_scene(mesh, material);
+        tc_entity_handle receiver = TC_ENTITY_HANDLE_INVALID;
+        termin::TcSceneRef scene = create_scene(mesh, material, receiver);
         if (!producer.is_valid() || !material.is_valid() || !mesh.is_valid() || !scene.valid()) {
             std::fprintf(stderr, "Failed to create StandardGBufferPass smoke scene resources\n");
             return 1;
@@ -226,7 +234,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         depth_desc.width = WIDTH;
         depth_desc.height = HEIGHT;
         depth_desc.format = tgfx::PixelFormat::D32F;
-        depth_desc.usage = tgfx::TextureUsage::DepthStencilAttachment | tgfx::TextureUsage::CopySrc;
+        depth_desc.usage = tgfx::TextureUsage::DepthStencilAttachment | tgfx::TextureUsage::CopySrc |
+                           tgfx::TextureUsage::Sampled;
         const tgfx::TextureHandle depth = device->create_texture(depth_desc);
         if (!base_ao || !normal_rough || !metal_emit || !depth) {
             std::fprintf(stderr, "Failed to create StandardGBufferPass MRT textures\n");
@@ -294,6 +303,63 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         std::printf("metal/emission center: %.3f %.3f %.3f %.3f\n", metal[0], metal[1], metal[2], metal[3]);
         std::printf("depth center/corner: %.3f %.3f\n", depth_pixels[center], depth_pixels[corner]);
 
+        // Select the bottom-left texel independently of the material's UV0.
+        // Its diagnostic sky visibility is zero, but its diffuse irradiance
+        // includes all baked sources. A bright sky and SH field must not add
+        // a second diffuse term in the subsequent deferred lighting pass.
+        std::array<uint8_t, 8> sky{};
+        sky.fill(255);
+        std::array<float, 8 * 12> sh{};
+        for (size_t i = 0; i < sky.size(); ++i)
+            sh[12 * i] = 8.0f;
+        constexpr std::array<float, 16> atlas{1, 0, 0, 0,  1, 0, 0, 0,  0, 2, 0.5f, 4,  1, 0, 0, 0};
+        constexpr std::array<float, 6> lightmap_uv{0.25f, 0.75f, 0.25f, 0.75f, 0.25f, 0.75f};
+        const tc_sky_visibility field{sky.data(), 2, 2, 2, {-1, -1, -1}, 2, 0, nullptr, sh.data(), atlas.data(), 2, 2};
+        const tc_lightmap_binding binding{receiver, mesh.handle, lightmap_uv.data(), 3};
+        if (!tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1) ||
+            !source.publish(snapshot, source_request)) {
+            std::fprintf(stderr, "Failed to publish lightmapped triangle\n");
+            return 1;
+        }
+        tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 2.0f);
+        std::vector<termin::TcShader> lightmap_usages;
+        pass.collect_scene_shader_usages(
+            scene.handle(), [&](termin::TcShader shader) { lightmap_usages.push_back(std::move(shader)); });
+        const auto hdr = create_color_target(*device);
+        termin::StandardDeferredLightingPass resolve;
+        resolve.shadow_res.clear();
+        context.tex2_reads.emplace(resolve.base_ao_res, base_ao);
+        context.tex2_reads.emplace(resolve.normal_rough_res, normal_rough);
+        context.tex2_reads.emplace(resolve.metal_emit_res, metal_emit);
+        context.tex2_reads.emplace(resolve.background_res, normal_rough);
+        context.tex2_depth_reads.emplace(resolve.depth_res, depth);
+        context.tex2_writes.emplace(resolve.output_res, hdr);
+        render_context.begin_frame();
+        pass.execute(context);
+        resolve.execute(context);
+        render_context.end_frame();
+        device->wait_idle();
+        std::vector<float> hdr_pixels(WIDTH * HEIGHT * 4u);
+        const bool lightmap_read = device->read_texture_rgba_float(base_ao, base_pixels.data()) &&
+                                   device->read_texture_rgba_float(metal_emit, metal_pixels.data()) &&
+                                   device->read_texture_rgba_float(hdr, hdr_pixels.data());
+        const float* lit = &hdr_pixels[center * 4u];
+        constexpr float weight = 0.75f * (1.0f - 0.25f); // AO and dielectric fraction
+        constexpr std::array expected{0.02f + 0.2f * 2.0f * weight, 0.04f + 0.4f * 0.5f * weight,
+                                      0.06f + 0.6f * 4.0f * weight};
+        std::printf("lightmapped G-buffer AO %.3f, metallic %.3f, lighting %.3f %.3f %.3f\n",
+                    base[3], metal[0], lit[0], lit[1], lit[2]);
+        bool lightmap_ok = lightmap_read && near(base[3], 0, 0.001f) && near(metal[0], 0.25f, 0.001f) &&
+                           lightmap_usages.size() == 1 &&
+                           std::strstr(lightmap_usages.front().fragment_source(), "#define TERMIN_LIGHTMAPPED 1");
+        for (size_t c = 0; c < 3; ++c)
+            lightmap_ok &= near(metal[c + 1], expected[c], 0.005f) && near(lit[c], expected[c], 0.005f);
+        if (!lightmap_ok)
+            std::fprintf(stderr, "Lightmap was not applied exactly once in the G-buffer and deferred resolve\n");
+
+        resolve.destroy();
+        pass.destroy();
+        device->destroy(hdr);
         device->destroy(base_ao);
         device->destroy(normal_rough);
         device->destroy(metal_emit);
@@ -301,7 +367,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         const bool usage_ok =
             packaged_usages.size() == 1u && packaged_usages[0].is_executable() &&
             std::strstr(packaged_usages[0].fragment_source(), "termin_standard_gbuffer_fs") != nullptr;
-        if (!read_ok || !center_ok || !corner_ok || cache.size() == 0u || !usage_ok) {
+        if (!read_ok || !center_ok || !corner_ok || cache.size() == 0u || !usage_ok || !lightmap_ok) {
             std::fprintf(stderr,
                          "StandardGBufferPass pixel smoke failed: read=%s center=%s corner=%s cache=%zu usage=%s\n",
                          read_ok ? "true" : "false",
@@ -326,6 +392,8 @@ int main() {
     tc_mesh_init();
     tc_shader_init();
     tc_material_init();
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
     tc_scene_pool_init();
     tc_surface_contract_registry_clear();
     if (!tc_surface_contract_registry_register_builtins()) {
@@ -337,6 +405,7 @@ int main() {
 
     tc_surface_contract_registry_clear();
     tc_scene_pool_shutdown();
+    tc_scene_ext_registry_shutdown();
     tc_material_shutdown();
     tc_shader_shutdown();
     tc_mesh_shutdown();

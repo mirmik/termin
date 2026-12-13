@@ -2,6 +2,7 @@
 #include "core/tc_scene_render_state.h"
 #include "core/tc_scene.h"
 #include "core/tc_scene_extension.h"
+#include "tc_scene_lightmaps.h"
 #include "tc_value.h"
 #include <math.h>
 #include <stdatomic.h>
@@ -139,6 +140,7 @@ static void release_sky_visibility(tc_sky_visibility* field) {
     free((void*)field->values);
     free((void*)field->indirect);
     free((void*)field->sh);
+    free((void*)field->lightmap);
 }
 
 static void render_state_destroy(void* ext, void* type_userdata) {
@@ -149,6 +151,7 @@ static void render_state_destroy(void* ext, void* type_userdata) {
     tc_scene_render_state* state = (tc_scene_render_state*)ext;
     tc_scene_skybox_free(&state->skybox);
     release_sky_visibility(&state->sky_visibility);
+    tc_scene_lightmaps_destroy(state->lightmaps);
     free(state);
 }
 
@@ -352,6 +355,36 @@ const tc_sky_visibility* tc_scene_get_sky_visibility(tc_scene_handle h) {
 }
 
 bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* field) {
+    return tc_scene_set_sky_visibility_with_lightmaps(h, field, NULL, 0);
+}
+
+static float* copy_lightmap(const tc_sky_visibility* field) {
+    if (!field->sh || !field->lightmap_width || !field->lightmap_height ||
+        field->lightmap_width > 4096 || field->lightmap_height > 4096) {
+        tc_log(TC_LOG_ERROR, "Lightmap requires SH probes and dimensions in [1, 4096]");
+        return NULL;
+    }
+    const size_t count = (size_t)field->lightmap_width * field->lightmap_height * 4;
+    for (size_t i = 0; i < count; ++i) {
+        const float value = field->lightmap[i];
+        if (!isfinite(value) || value < 0 || (i % 4 == 0 && value > 1)) {
+            tc_log(TC_LOG_ERROR, "Invalid lightmap value at pixel %zu, channel %zu", i / 4, i % 4);
+            return NULL;
+        }
+    }
+    float* pixels = malloc(count * sizeof(float));
+    if (!pixels) {
+        tc_log(TC_LOG_ERROR, "Cannot allocate scene lightmap");
+        return NULL;
+    }
+    memcpy(pixels, field->lightmap, count * sizeof(float));
+    return pixels;
+}
+
+bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h,
+                                                 const tc_sky_visibility* field,
+                                                 const tc_lightmap_binding* bindings,
+                                                 size_t binding_count) {
     static atomic_uint_fast64_t next_revision = 1;
     if (!tc_scene_alive(h) || !tc_scene_render_state_ensure(h)) {
         tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: scene render state unavailable");
@@ -359,6 +392,13 @@ bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* fie
     }
     tc_scene_render_state* state = tc_scene_render_state_get(h);
     tc_sky_visibility next = {0};
+    struct tc_scene_lightmaps* next_maps = NULL;
+    const bool has_map = field && field->lightmap;
+    if (has_map != (binding_count > 0) || (has_map && !bindings) ||
+        (!has_map && field && (field->lightmap_width || field->lightmap_height))) {
+        tc_log(TC_LOG_ERROR, "Lightmap atlas and nonempty bindings must be supplied together");
+        return false;
+    }
     if (field) {
         if (field->indirect && field->sh) {
             tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: provide either indirect RGB or SH coefficients");
@@ -404,10 +444,23 @@ bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* fie
         next.values = values;
         next.indirect = field->indirect ? samples : NULL;
         next.sh = field->sh ? samples : NULL;
+        if (has_map) {
+            next.lightmap = copy_lightmap(field);
+            if (next.lightmap)
+                next_maps = tc_scene_lightmaps_create(h, bindings, binding_count);
+            if (!next_maps) {
+                release_sky_visibility(&next);
+                return false;
+            }
+        }
         next.revision = atomic_fetch_add_explicit(&next_revision, 1, memory_order_relaxed);
     }
-    release_sky_visibility(&state->sky_visibility);
+    tc_sky_visibility previous = state->sky_visibility;
+    struct tc_scene_lightmaps* previous_maps = state->lightmaps;
     state->sky_visibility = next;
+    state->lightmaps = next_maps;
+    release_sky_visibility(&previous);
+    tc_scene_lightmaps_destroy(previous_maps);
     // The light collector also switches Baked sources in and out of the direct list.
     tc_scene_request_render(h);
     return true;

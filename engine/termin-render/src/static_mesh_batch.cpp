@@ -143,7 +143,8 @@ namespace termin {
             const auto& item = items[begin];
             constexpr uint32_t prohibited =
                 TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES | TC_RENDER_ITEM_FLAG_HAS_OVERRIDE_COLOR |
-                TC_RENDER_ITEM_FLAG_HAS_INLINE_UNIFORM | TC_RENDER_ITEM_FLAG_BATCHED_GEOMETRY;
+                TC_RENDER_ITEM_FLAG_HAS_INLINE_UNIFORM | TC_RENDER_ITEM_FLAG_BATCHED_GEOMETRY |
+                TC_RENDER_ITEM_FLAG_LIGHTMAPPED;
             if (item.kind != TC_RENDER_ITEM_KIND_MESH || !(item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE) ||
                 !(item.flags & TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX) || (item.flags & prohibited))
                 return false;

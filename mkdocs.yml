@@ -132,6 +132,7 @@ nav:
       - Что лежит по смещению 2064: render/layout.md
       - Свет в сцене и в точке: render/lighting.md
       - Запекание освещения: render/bake-lighting.md
+      - Карты статических поверхностей: render/lightmaps.md
       - Карты теней и каскады: render/shadows.md
       - Линии и надписи в мире: render/annotations.md
       - Спрайт в пространстве сцены: render/world2d.md

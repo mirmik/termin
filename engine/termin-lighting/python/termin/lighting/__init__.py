@@ -13,6 +13,8 @@ from termin.lighting._lighting_native import (
     ShadowSettings,
     StaticVisibility,
     light_type_from_value,
+    lightmap_layout,
+    trace_lightmap,
 )
 
 __all__ = [
@@ -24,4 +26,6 @@ __all__ = [
     "ShadowSettings",
     "StaticVisibility",
     "light_type_from_value",
+    "lightmap_layout",
+    "trace_lightmap",
 ]

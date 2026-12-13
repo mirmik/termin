@@ -325,6 +325,19 @@ struct VertexInput {
         return adapter;
     }
 
+    void material_pipeline_add_lightmap_uv(VertexTransformProvider& provider, VertexOutputAdapter& adapter) {
+        const auto uv = semantic("lightmap_uv", MaterialPipelineValueType::Float2);
+        provider.vertex_inputs.mesh_attributes.push_back(uv);
+        provider.produced_fragment_input.semantics.push_back(uv);
+        provider.produced_world_semantics.semantics.push_back(uv);
+        adapter.consumed_world_semantics.semantics.push_back(uv);
+        adapter.produced_output_semantics.semantics.push_back(uv);
+        adapter.entry_extra_parameters += ", float2 lightmap_uv : TEXCOORD1";
+        adapter.output_extra_arguments += ", lightmap_uv";
+        adapter.output_type_name = "LightmappedVertexOutput";
+        adapter.output_function = "termin_lightmapped_material_vertex_output";
+    }
+
     VertexTransformProvider material_pipeline_make_foliage_material_vertex_transform_provider(std::string debug_name) {
         return material_pipeline_make_foliage_vertex_transform_provider(std::move(debug_name),
                                                                         MeshVertexTransformProfile::Material);

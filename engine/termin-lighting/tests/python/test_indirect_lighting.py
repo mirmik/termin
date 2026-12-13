@@ -255,3 +255,158 @@ def test_invalid_light_rejected_before_sampling():
         field.indirect_sh(ORIGIN, patches(triangles), BLACK, baked=[Light(direction=Vec3(0, 0, 0))])
     with pytest.raises(TypeError):
         field.indirect_sh(ORIGIN, patches(triangles), BLACK, mixed=["lamp"])
+
+
+UP = np.array([[0, 0, 1]], np.float32)
+
+
+def test_surface_sky_is_cosine_weighted_and_only_above_the_world_horizon():
+    empty = np.empty((0, 3, 3), np.float32)
+    field = StaticVisibility(empty)
+    normals = np.array([[0, 0, 2], [1, 0, 0], [3, 0, 4], [3, 0, -4], [0, 0, -1]], np.float32)
+    points = np.zeros_like(normals)
+    sky = (0.25, 1, 2)
+    result = field.surface_light(points, normals, patches(empty), sky, samples=4096, geometric_normals=None)
+    assert result.shape == (5, 4) and result.dtype == np.float32 and result.flags.c_contiguous
+    # Integral of the visible cosine lobe above the horizon is (1 + n.z) / 2.
+    np.testing.assert_allclose(result[:, 0], [1, 0.5, 0.9, 0.1, 0], atol=0.002)
+    np.testing.assert_allclose(result[:, 1:], result[:, :1] * sky)
+    assert field.surface_light(points[:0], normals[:0], patches(empty), sky).shape == (0, 4)
+
+
+def test_surface_receiver_has_no_self_emission_or_self_shadow():
+    floor = np.array(square(0, 0, 0, 100), np.float32)
+    field = StaticVisibility(floor)
+    surfaces = patches(floor, base=BLACK, emission=(10, 4, 5))
+    surfaces[..., 8] = 1  # The receiving material is applied only in the shader.
+    for bias in (0, 0.001):
+        np.testing.assert_array_equal(field.surface_light(ORIGIN, UP, surfaces, WHITE, bias=bias), [[1, 1, 1, 1]])
+        np.testing.assert_array_equal(field.surface_light(ORIGIN, -UP, surfaces, WHITE, bias=bias), [[0, 0, 0, 0]])
+
+    # Rasterization put the receiver just below the floor. Offset along the
+    # face, then reject rays aimed into the floor by the tilted normal map.
+    point = np.array([[0, 0, -0.0005]], np.float32)
+    normal = np.array([[1, 0, 0.05]], np.float32)
+    result = field.surface_light(point, normal, surfaces, BLACK, geometric_normals=UP, samples=512)
+    assert 0.5 < result[0, 0] < 0.55
+    np.testing.assert_array_equal(result[:, 1:], ORIGIN)
+
+
+@pytest.mark.parametrize("kind", [LightType.POINT, LightType.SPOT])
+def test_direct_surface_lights_use_unbiased_attenuation_cosine_and_visibility(kind):
+    floor = np.array(square(0, 0, 0, 100), np.float32)
+    sun = Light(direction=Vec3(3, 0, -4), color=Vec3(1, 0, 0), intensity=math.pi)
+    lamp = Light(
+        type=kind,
+        direction=Vec3(0, 0, -1),
+        position=Vec3(0, 0, 2),
+        color=Vec3(0, 1, 0),
+        intensity=4 * math.pi,
+        attenuation=AttenuationCoefficients.inverse_square(),
+    )
+    mixed = Light(direction=Vec3(0, 0, -1), color=Vec3(0, 0, 1), intensity=math.pi)
+
+    def received(triangles, samples):
+        return StaticVisibility(triangles).surface_light(
+            ORIGIN,
+            UP,
+            patches(triangles, base=BLACK),
+            BLACK,
+            mixed=[mixed],
+            baked=[sun, lamp],
+            samples=samples,
+            bias=0.25,
+        )
+
+    for samples in (1, 32):
+        np.testing.assert_allclose(received(floor, samples), [[1, 0.8, 1, 0]])
+    roof = floor + np.array([0, 0, 1], np.float32)
+    np.testing.assert_array_equal(received(np.concatenate([floor, roof]), 32), [[0, 0, 0, 0]])
+
+    empty = np.empty((0, 3, 3), np.float32)
+    tilted = np.array([[1, 0, 0.1]], np.float32)
+    sun.direction = Vec3(-1, 0, 0.1)
+    result = StaticVisibility(empty).surface_light(
+        ORIGIN, tilted, patches(empty), BLACK, baked=[sun], geometric_normals=UP
+    )
+    np.testing.assert_array_equal(result[:, 1:], ORIGIN)
+
+
+def test_surface_color_bleed_from_sky_and_both_light_modes_ignores_material_ao():
+    floor = np.array(square(0, 0, 0, 100), np.float32)
+    field = StaticVisibility(floor)
+    surfaces = patches(floor, base=(0.8, 0.4, 0.2))
+    surfaces[..., 8] = 0.25
+    sun = Light(direction=Vec3(0, 0, -1), color=Vec3(0, 1, 2), intensity=math.pi)
+    # A downward-facing receiver sees only the floor, illuminated by the sky
+    # and sun. Direct sun has zero cosine even in baked mode.
+    expected = [[0, 0.6, 0.6, 0.45]]
+    for mode in ("mixed", "baked"):
+        for ao in (0, 1):
+            surfaces[..., 3] = ao
+            result = field.surface_light(UP, -UP, surfaces, WHITE, **{mode: [sun]})
+            np.testing.assert_allclose(result, expected)
+
+
+@pytest.mark.parametrize("bounces", [1, 2, 3, 4])
+def test_closed_surface_receives_only_emission_and_its_reflections(bounces):
+    triangles = cube(2)
+    rho = np.array([0.25, 0.5, 0.75])
+    emission = np.array([1.5, 0.25, 0.5])
+    surfaces = patches(triangles, base=rho, emission=emission)
+    lamp = Light(type=LightType.POINT, position=Vec3(0, 0, 4), intensity=100)
+    received = StaticVisibility(triangles).surface_light(
+        -2 * UP,
+        UP,
+        surfaces,
+        (10, 20, 30),
+        baked=[lamp],
+        bounces=bounces,
+        samples=256,
+    )
+    assert received[0, 0] == 0
+    np.testing.assert_allclose(received[0, 1:], emission * sum(rho**i for i in range(bounces + 1)))
+
+
+def test_surface_sky_and_emission_share_paths_independent_of_batch_and_texel_order():
+    canopy = np.array(square(0, 0, 1, 1), np.float32)
+    field = StaticVisibility(canopy)
+    emission = (2, 0, 1)
+    sky = (0.5, 1, 2)
+    surfaces = patches(canopy, base=BLACK, emission=emission)
+    points = np.zeros((1024, 3), np.float32)
+    points[:, 0] = np.linspace(-2, 2, len(points))
+
+    def sample(points):
+        normals = np.tile(UP, (len(points), 1))
+        return field.surface_light(points, normals, surfaces, sky, geometric_normals=normals)
+
+    whole = sample(points)
+    visible = whole[:, :1]
+    assert np.ptp(visible) > 0.3
+    np.testing.assert_allclose(whole[:, 1:], visible * sky + (1 - visible) * emission)
+    order = np.random.default_rng(42).permutation(len(points))
+    parts = [sample(chunk) for chunk in np.array_split(points[order], 5)]
+    np.testing.assert_array_equal(np.concatenate(parts), whole[order])
+
+
+def test_surface_input_domain():
+    triangles = cube(1)
+    field = StaticVisibility(triangles)
+    surfaces = patches(triangles)
+    with pytest.raises(ValueError, match="normals"):
+        field.surface_light(ORIGIN, UP[:0], surfaces, WHITE)
+    with pytest.raises(ValueError, match="geometric_normals"):
+        field.surface_light(ORIGIN, UP, surfaces, WHITE, geometric_normals=UP[:0])
+    for bad in (ORIGIN, UP * np.nan):
+        with pytest.raises(ValueError, match="geometric normal"):
+            field.surface_light(ORIGIN, UP, surfaces, WHITE, geometric_normals=bad)
+    with pytest.raises(TypeError):
+        field.surface_light(ORIGIN, UP, surfaces, WHITE, geometric_normals=UP.astype(np.float64))
+    with pytest.raises(ValueError, match="surfaces"):
+        field.surface_light(ORIGIN, UP, surfaces[:2], WHITE)
+    with pytest.raises(ValueError, match="samples"):
+        field.surface_light(ORIGIN, UP, surfaces, WHITE, samples=0)
+    surfaces[2, ..., 5] = np.nan
+    with pytest.raises(ValueError, match="triangle 2"):
+        field.surface_light(ORIGIN, UP, surfaces, WHITE)

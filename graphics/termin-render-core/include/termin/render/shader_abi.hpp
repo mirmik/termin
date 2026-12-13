@@ -25,6 +25,8 @@ namespace termin {
         IblBrdfLut,
         SingleShadowMap,
         SkyVisibility,
+        Lightmap,
+        LightmapParams,
     };
 
     struct ShaderAbiResourceDecl {

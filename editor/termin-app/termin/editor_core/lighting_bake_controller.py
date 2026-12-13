@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 import json
 import logging
+import math
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryFile
@@ -94,6 +95,11 @@ class LightingBakeController:
         if state.has_indirect_lighting:
             return "rgb"
         return "sky" if state.has_sky_visibility else None
+
+    @property
+    def active_lightmaps(self) -> bool:
+        target = self.target()
+        return target is not None and scene_render_state(target.scene).has_lightmaps
 
     @property
     def next_deadline(self) -> float | None:
@@ -205,7 +211,8 @@ class LightingBakeController:
 
     def start(
         self, *, quality: str | None = None, spacing: float | None = None,
-        bounces: int | None = None, check: bool = False, force: bool = False,
+        bounces: int | None = None, lightmap_density: float | None = None,
+        check: bool = False, force: bool = False,
     ) -> bool:
         """Start the SDK command. Omitted settings reuse the on-disk bake, like the CLI."""
         if self.running:
@@ -221,6 +228,14 @@ class LightingBakeController:
         if bounces is not None and (type(bounces) is not int or not 0 <= bounces <= 4):
             self._notify("Bounces must be an integer from 0 to 4.")
             return False
+        if lightmap_density is not None:
+            if (type(lightmap_density) not in (int, float)
+                    or not math.isfinite(lightmap_density) or lightmap_density < 0):
+                self._notify("Lightmap density must be a finite, non-negative number of texels per metre.")
+                return False
+            if lightmap_density > 0 and bounces == 0:
+                self._notify("Lightmaps require 1–4 bounces. Set lightmap density to 0 for sky visibility only.")
+                return False
         try:
             python = resolve_sdk_tool("termin_python", Path(__file__))
             if python is None:
@@ -235,6 +250,8 @@ class LightingBakeController:
                 args.extend(["--spacing", str(spacing)])
             if bounces is not None:
                 args.extend(["--bounces", str(bounces)])
+            if lightmap_density is not None:
+                args.extend(["--lightmap-density", str(lightmap_density)])
             if check:
                 args.append("--check")
             elif force:

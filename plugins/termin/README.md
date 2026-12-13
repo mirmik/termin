@@ -74,6 +74,19 @@ bakes only reflections and `"baked"` includes diffuse direct light too.
 See the [lighting guide](../../docs/render/bake-lighting.md) for the JSON
 report, editor workflow and supported materials.
 
+For detailed shadows on static surfaces keep the sphere on directional probes
+and add a [lightmap](../../docs/render/lightmaps.md) to the same file.
+Use `--check --lightmap-density 16` first to estimate the atlas size without writing.
+
+```sh
+termin bake-lighting Scenes/Room.scene --lightmap-density 16
+termin bake-lighting Scenes/Room.scene --check --lightmap-probe Floor 0 2 0.25 0.40
+```
+
+The second command reads the actual texture under a point on the floor.
+See `lightmap_probes[0].diffuse_rgb`. The editor uses the same setting in
+**Scene → Bake Lighting…** and `lighting_bake.start(lightmap_density=16)`.
+
 ## Connect the editor
 
 Enable the local MCP server in the editor settings or start it with `TERMIN_EDITOR_MCP=1`. From the project directory:

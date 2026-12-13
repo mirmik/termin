@@ -40,6 +40,9 @@ typedef enum tc_render_item_flags {
        submesh positions and the model matrix, ignoring the bone pose. This
        does not guarantee containment of the animated geometry. */
     TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS = 1u << 8,
+    /* This instance has a second UV set named lightmap_uv, mapped into
+       the active scene's baked diffuse atlas. */
+    TC_RENDER_ITEM_FLAG_LIGHTMAPPED = 1u << 9,
 } tc_render_item_flags;
 
 typedef enum tc_render_item_bounds_state {

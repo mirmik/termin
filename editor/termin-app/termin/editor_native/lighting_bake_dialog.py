@@ -24,6 +24,14 @@ def _light_text(lights: dict) -> str:
     return f'{lights["mixed"]} mixed, {lights["baked"]} baked'
 
 
+def _lightmap_text(lightmap: dict) -> str:
+    width, height = lightmap["size"]
+    info = f'{width} × {height} at {lightmap["density"]:g} texels/m   {lightmap["instances"]:,} instances'
+    if lightmap["texels"] is None:
+        return f"Estimated lightmap {info}"
+    return f'Lightmap {info}, {lightmap["texels"]:,} texels'
+
+
 def _report(message: str, result: dict | None, live_changes: dict, saved: dict | None = None) -> str:
     lines = [message]
     result = result or {}
@@ -34,6 +42,9 @@ def _report(message: str, result: dict | None, live_changes: dict, saved: dict |
     lights = result.get("lights")
     if lights and lights != saved.get("lights"):
         lines.append(f'Light sources   {_light_text(lights)}')
+    lightmap = result.get("lightmap")
+    if lightmap and lightmap != saved.get("lightmap"):
+        lines.append(_lightmap_text(lightmap))
     changed = any(live_changes.get(key) for key in ("changed_entities", "changed_lights", "sky_changed"))
     changes = live_changes if changed else result
     if changes.get("sky_changed") and "Sky lighting changed." not in message:
@@ -64,14 +75,12 @@ class NativeLightingBakeDialog:
         self._showing_job = False
         root = document.create_vstack("native-bake-lighting")
         root.stable_id = "editor.bake-lighting"
-        root.preferred_size = Size(580.0, 460.0)
+        root.preferred_size = Size(630.0, 500.0)
         root.set_layout_padding(METRICS.dialog_insets)
         root.set_layout_spacing(METRICS.dialog_spacing)
-        for text in (
-            "Enable Bake Static Lighting on each static Mesh Renderer.",
-            "Only the saved scene is used. Press Ctrl+S to include edits.",
-        ):
-            root.add_fixed_child(document.create_label(text), METRICS.section_row)
+        root.add_fixed_child(document.create_label(
+            "Enable Bake Static Lighting on static Mesh Renderers. Save edits with Ctrl+S.",
+        ), METRICS.section_row)
         self.quality = document.create_combo_box()
         for name in _QUALITIES:
             self.quality.add_item(name.title())
@@ -83,26 +92,34 @@ class NativeLightingBakeDialog:
         self.bounces.set_range(0.0, 4.0)
         self.bounces.step = 1.0
         self.bounces.decimals = 0
+        self.lightmap_density = document.create_spin_box(0.0)
+        self.lightmap_density.set_range(0.0, 4096.0)
+        self.lightmap_density.step = 1.0
+        self.lightmap_density.decimals = 2
         for key, label, control in (
             ("quality", "Quality", self.quality),
             ("spacing", "Grid step (m)", self.spacing),
             ("bounces", "Bounces", self.bounces),
+            ("lightmap-density", "Lightmap (texels/m)", self.lightmap_density),
         ):
             row = document.create_hstack(f"lighting-{key}")
             row.set_layout_spacing(METRICS.spacing)
-            row.add_fixed_child(document.create_label(label), METRICS.form_label)
+            row.add_fixed_child(document.create_label(label), 168.0)
             control.widget.stable_id = f"editor.bake-lighting.{key}"
             row.add_stretch_child(control.widget)
             root.add_fixed_child(row, METRICS.field_row)
         for text in (
-            "0 saves sky visibility. 1–4 bounces use Surface Bake on Vulkan.",
+            "Choose 0 bounces for sky visibility or 1–4 for Surface Bake on Vulkan.",
             "Directional probes include sky, emission, mixed and baked lights.",
             "Mixed lights bake indirect light. Baked lights also bake direct light.",
+            "Use 0 texels/m for probes only. Lightmaps on static meshes need 1–4 bounces.",
         ):
             root.add_fixed_child(document.create_label(text), METRICS.section_row)
         self.probes = document.create_label("", "lighting-probes")
+        self.lightmaps = document.create_label("", "lighting-lightmaps")
         self.lights = document.create_label("", "lighting-sources")
         root.add_fixed_child(self.probes, METRICS.section_row)
+        root.add_fixed_child(self.lightmaps, METRICS.section_row)
         root.add_fixed_child(self.lights, METRICS.section_row)
         self.report = document.create_text_area()
         self.report.widget.enabled = False
@@ -111,6 +128,16 @@ class NativeLightingBakeDialog:
         self.dialog.set_content(root)
         weak_self = weakref.ref(self)
 
+        def density_changed(value: float) -> None:
+            owner = weak_self()
+            if owner is not None and value > 0 and round(owner.bounces.value) == 0:
+                owner.bounces.value = 2
+
+        def bounces_changed(value: float) -> None:
+            owner = weak_self()
+            if owner is not None and round(value) == 0:
+                owner.lightmap_density.value = 0
+
         def finished(value) -> None:
             owner = weak_self()
             if owner is not None and value.action_id in {"bake", "rebuild", "check"}:
@@ -118,10 +145,13 @@ class NativeLightingBakeDialog:
                     quality=_QUALITIES[owner.quality.selected_index],
                     spacing=owner.spacing.value,
                     bounces=round(owner.bounces.value),
+                    lightmap_density=owner.lightmap_density.value,
                     check=value.action_id == "check",
                     force=value.action_id == "rebuild",
                 )
 
+        self.lightmap_density.connect_changed(density_changed)
+        self.bounces.connect_changed(bounces_changed)
         self.dialog.connect_finished(finished)
         self.controller.changed.connect(self._updated)
 
@@ -144,7 +174,14 @@ class NativeLightingBakeDialog:
             self.quality.selected_index = _QUALITIES.index(settings["quality"]) if settings else 0
             self.spacing.value = settings["spacing"] if settings else 1.0
             self.bounces.value = settings.get("bounces", 0) if settings else 0
+            self.lightmap_density.value = settings.get("lightmap_density", 0) if settings else 0
             self._settings_key = key
+        lightmap = self._summary.get("lightmap") if self._summary else None
+        if lightmap:
+            status = "Active" if self.controller.active_lightmaps else "Inactive"
+            self.lightmaps.text = f"{status}   {_lightmap_text(lightmap)}"
+        else:
+            self.lightmaps.text = "No saved lightmaps."
         if self._summary is None:
             self.probes.text = "No saved probes."
             self.lights.text = "Use Check to estimate the grid and count the lights."
@@ -185,6 +222,7 @@ class NativeLightingBakeDialog:
         self.quality.widget.enabled = enabled
         self.spacing.widget.enabled = enabled
         self.bounces.widget.enabled = enabled
+        self.lightmap_density.widget.enabled = enabled
         self._refresh_report(message)
 
     def close(self) -> None:

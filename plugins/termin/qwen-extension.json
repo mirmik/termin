@@ -1,5 +1,5 @@
 {
   "name": "termin",
-  "version": "0.4.0",
-  "description": "Build scenes and prefabs, bake directional lighting from sky, emissive surfaces and scene lights, test gameplay and inspect rendering in Termin projects."
+  "version": "0.5.0",
+  "description": "Build scenes and prefabs, bake static lightmaps and directional probes, test gameplay and inspect rendering in Termin projects."
 }

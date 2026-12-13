@@ -9,6 +9,7 @@
 #include <optional>
 #include <stdexcept>
 
+#include <termin/entity/entity.hpp>
 #include <termin/geom/color.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
 #include <termin/render/tc_scene_render_ext.hpp>
@@ -140,11 +141,15 @@ namespace termin {
 
         using IndirectGrid = nb::ndarray<const float, nb::ndim<4>, nb::c_contig, nb::device::cpu>;
         using DirectionalGrid = nb::ndarray<const float, nb::ndim<5>, nb::c_contig, nb::device::cpu>;
+        using Lightmap = nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
+        using LightmapUVs = nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
+        using LightmapBindings = std::vector<std::tuple<Entity, TcMesh, LightmapUVs>>;
         nb::class_<SceneRenderState>(m, "SceneRenderState")
             .def("set_sky_visibility",
                  [](SceneRenderState& self, const std::array<float, 3>& origin, float spacing,
                     nb::ndarray<const uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> values,
-                    const std::optional<IndirectGrid>& indirect, const std::optional<DirectionalGrid>& sh) {
+                    const std::optional<IndirectGrid>& indirect, const std::optional<DirectionalGrid>& sh,
+                    const std::optional<Lightmap>& lightmap, const std::optional<LightmapBindings>& lightmap_bindings) {
                      if (indirect && sh)
                          throw nb::value_error("indirect and sh are mutually exclusive");
                      if (values.shape(2) > UINT32_MAX || values.shape(1) > UINT32_MAX || values.shape(0) > UINT32_MAX)
@@ -155,21 +160,45 @@ namespace termin {
                      if (sh && (sh->shape(0) != values.shape(0) || sh->shape(1) != values.shape(1) ||
                                 sh->shape(2) != values.shape(2) || sh->shape(3) != 4 || sh->shape(4) != 3))
                          throw nb::value_error("SH light must match the [z, y, x, 4, 3] sky grid");
+                     if (lightmap.has_value() != lightmap_bindings.has_value() ||
+                         (lightmap && (!sh || lightmap_bindings->empty())))
+                         throw nb::value_error("lightmap requires SH probes and nonempty lightmap_bindings");
+                     std::vector<tc_lightmap_binding> bindings;
+                     if (lightmap) {
+                         if (lightmap->shape(2) != 4 || !lightmap->shape(0) || !lightmap->shape(1) ||
+                             lightmap->shape(0) > 4096 || lightmap->shape(1) > 4096)
+                             throw nb::value_error("lightmap must be [height, width, 4], at most 4096 x 4096");
+                         bindings.reserve(lightmap_bindings->size());
+                         for (const auto& [entity, mesh, uvs] : *lightmap_bindings) {
+                             if (uvs.shape(1) != 2)
+                                 throw nb::value_error("lightmap UVs must be [corner_count, 2]");
+                             bindings.push_back({entity.handle(), mesh.handle, uvs.data(), uvs.shape(0)});
+                         }
+                     }
                      tc_sky_visibility field{values.data(),
                                              static_cast<uint32_t>(values.shape(2)),
                                              static_cast<uint32_t>(values.shape(1)),
                                              static_cast<uint32_t>(values.shape(0)),
                                              {origin[0], origin[1], origin[2]}, spacing, 0,
-                                             indirect ? indirect->data() : nullptr, sh ? sh->data() : nullptr};
-                     if (!tc_scene_set_sky_visibility(self.handle(), &field))
+                                             indirect ? indirect->data() : nullptr, sh ? sh->data() : nullptr,
+                                             lightmap ? lightmap->data() : nullptr,
+                                             lightmap ? static_cast<uint32_t>(lightmap->shape(1)) : 0,
+                                             lightmap ? static_cast<uint32_t>(lightmap->shape(0)) : 0};
+                     if (!tc_scene_set_sky_visibility_with_lightmaps(self.handle(), &field,
+                                                                      bindings.data(), bindings.size()))
                          throw nb::value_error("Cannot set sky grid. Check atlas dimensions, origin, spacing, "
-                                               "finite coefficients and non-negative indirect RGB or SH DC.");
+                                               "finite coefficients, non-negative indirect RGB or SH DC, "
+                                               "lightmap values, scene entities and corner UVs.");
                  },
                  nb::arg("origin"), nb::arg("spacing"), nb::arg("values").noconvert(),
                  nb::arg("indirect").noconvert() = nb::none(),
                  nb::kw_only(), nb::arg("sh").noconvert() = nb::none(),
+                 nb::arg("lightmap").noconvert() = nb::none(),
+                 nb::arg("lightmap_bindings").noconvert() = nb::none(),
                  "Copy C-contiguous uint8 [z,y,x] sky visibility and optional float32 diffuse light (including 1/pi). "
-                 "Supply either indirect [z,y,x,3] RGB or sh [z,y,x,4,3] RGB coefficients in DC,X,Y,Z order.")
+                 "Supply either indirect [z,y,x,3] RGB or sh [z,y,x,4,3] RGB coefficients in DC,X,Y,Z order. "
+                 "With SH, optionally supply lightmap float32 [h,w,4] (visibility and diffuse RGB) and "
+                 "lightmap_bindings [(Entity, TcMesh, float32[corner_count,2])], UVs in section draw order.")
             .def("clear_sky_visibility", [](SceneRenderState& self) {
                 if (!tc_scene_set_sky_visibility(self.handle(), nullptr))
                     throw std::runtime_error("cannot clear scene sky visibility");
@@ -184,6 +213,10 @@ namespace termin {
             .def_prop_ro("has_directional_lighting", [](const SceneRenderState& self) {
                 const auto* field = tc_scene_get_sky_visibility(self.handle());
                 return field && field->sh;
+            })
+            .def_prop_ro("has_lightmaps", [](const SceneRenderState& self) {
+                const auto* field = tc_scene_get_sky_visibility(self.handle());
+                return field && field->lightmap;
             })
             .def_prop_rw(
                 "background_srgb_color",

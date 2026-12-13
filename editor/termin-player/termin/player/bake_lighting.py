@@ -12,7 +12,8 @@ import sys
 from termin.base import log
 from termin.player._lighting_artifact import Lighting, lighting_path, settings_for
 from termin.player._lighting_lights import light_counts
-from termin.player._lighting_scene import Geometry, probe_grid, static_layout, trace_lighting
+from termin.player._lighting_maps import prepare_layout
+from termin.player._lighting_scene import Geometry, lightmap_bindings, probe_grid, static_layout, trace_lighting
 from termin.player._lighting_surfaces import rasterize
 from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
 
@@ -54,7 +55,9 @@ def apply_baked_lighting(scene, scene_path: str | Path, *, diagnostics: dict | N
         if lighting:
             if lighting.scene_uuid != scene.uuid:
                 raise ValueError("the bake belongs to another scene")
-            geometry = Geometry.collect(scene, keep_triangles=False, include_materials=lighting.sky is not None)
+            atlas = lighting.lightmap
+            geometry = Geometry.collect(scene, keep_triangles=False, include_materials=lighting.sky is not None,
+                                        include_lightmaps=atlas is not None)
             changes = _changes(geometry, lighting)
             if diagnostics is not None:
                 diagnostics.update(changes)
@@ -65,6 +68,8 @@ def apply_baked_lighting(scene, scene_path: str | Path, *, diagnostics: dict | N
             else:
                 state.set_sky_visibility(
                     lighting.grid["origin"], lighting.grid["spacing"], lighting.values, lighting.indirect, sh=lighting.sh,
+                    lightmap=atlas.pixels if atlas else None,
+                    lightmap_bindings=lightmap_bindings(scene, lighting.objects, atlas.layout) if atlas else None,
                 )
                 return True
     except (OSError, ValueError, RuntimeError, TypeError) as error:
@@ -101,7 +106,9 @@ def _problem(report: dict, status: str, code: str, message: str) -> dict:
 
 
 def _prepare(report, scene, settings, previous, *, check, force):
-    geometry = Geometry.collect(scene, keep_triangles=not check, include_materials=settings["bounces"] > 0)
+    density = settings.get("lightmap_density", 0)
+    geometry = Geometry.collect(scene, keep_triangles=not check, include_materials=settings["bounces"] > 0,
+                                include_lightmaps=bool(density), estimate_layout=check and bool(density))
     report.update(
         scene_uuid=scene.uuid, settings=settings, bounds=geometry.bounds, static_meshes=len(geometry.objects),
         triangles=sum(obj["triangles"] for obj in geometry.objects.values()),
@@ -131,24 +138,31 @@ def _prepare(report, scene, settings, previous, *, check, force):
             reasons.append("sky or ambient lighting changed")
         if settings != previous.settings:
             reasons.append("bake settings changed")
+    triangles = layout = None
     if not reasons and not force:
         # A matching saved RGB field remains usable until the next bake.
         report.update(previous.summary())
     else:
         report["grid"] = probe_grid(geometry.bounds, settings["spacing"], directional=settings["bounces"] > 0)
+        if not check or density:
+            triangles = geometry.triangle_soup()
+        if density:
+            layout = prepare_layout(geometry.objects, triangles, density,
+                                    previous if matching and not force else None, report)
     if check and reasons:
         _problem(
             report, "missing" if previous is None else "stale", "lighting_outdated",
             "Run termin bake-lighting again (" + ", ".join(reasons) + ").",
         )
         return None
-    return geometry, bool(reasons)
+    return geometry, triangles, layout
 
 
 def bake_lighting(
     scene: str | Path, *, project: str | Path | None = None,
     quality: str | None = None, spacing: float | None = None, check: bool = False,
     bounces: int | None = None, force: bool = False, probes=(), normals=(),
+    lightmap_density: float | None = None, lightmap_probes=(),
 ) -> dict:
     """Run in a dedicated SDK Python process. The result is the CLI's JSON report."""
     source = Path(scene).expanduser()
@@ -156,7 +170,7 @@ def bake_lighting(
     try:
         if check and force:
             raise ValueError("--check and --force are mutually exclusive")
-        probes, normals = tuple(probes), tuple(normals)
+        probes, normals, lightmap_probes = tuple(probes), tuple(normals), tuple(lightmap_probes)
         if normals and not probes:
             raise ValueError("--normal requires at least one --probe")
         if project is None and source.is_file():
@@ -179,28 +193,37 @@ def bake_lighting(
         with _open_scene(project_file, source) as live:
             uid = live.uuid
             defaults = previous.settings if previous and previous.scene_uuid == uid else {}
+            density = lightmap_density if lightmap_density is not None else (
+                0 if bounces == 0 else defaults.get("lightmap_density", 0))
+            if bounces is None:
+                bounces = defaults.get("bounces", 0) or (2 if density else 0)
             settings = settings_for(
                 quality if quality is not None else defaults.get("quality", "preview"),
                 float(spacing if spacing is not None else defaults.get("spacing", 1.0)),
-                bounces if bounces is not None else defaults.get("bounces", 0),
+                bounces, density,
             )
+            if lightmap_probes and not density:
+                raise ValueError("--lightmap-probe needs a lightmap. Supply --lightmap-density or open a mapped scene.")
             prepared = _prepare(report, live, settings, previous, check=check, force=force)
             if prepared is None:
                 return report
-            geometry, outdated = prepared
+            geometry, triangles, layout = prepared
             surfaces = None
-            if (outdated or force) and settings["bounces"]:
+            if triangles is not None and settings["bounces"]:
                 surfaces = rasterize(project_file.parent, geometry.batches, settings["quality"], force=force, report=report)
             geometry.batches.clear()
-        if outdated or force:
-            values, sh = trace_lighting(geometry, report["grid"], settings, surfaces)
+        if triangles is not None:
+            values, sh, lightmap = trace_lighting(geometry, report["grid"], settings, surfaces, triangles, layout)
             result = Lighting(uid, settings, geometry.objects, report["grid"], values, geometry.sky,
-                              sh=sh, lights=geometry.lights.manifest)
+                              sh=sh, lights=geometry.lights.manifest, lightmap=lightmap)
+            report.update(result.summary())
             status = "baked"
         else:
             result = previous
             status = "current"
         report["probes"] = [result.sample(point, normals) for point in probes]
+        if lightmap_probes:
+            report["lightmap_probes"] = [result.lightmap.sample(geometry.objects, *args) for args in lightmap_probes]
         if _source_digest(source) != before:
             return _problem(report, "error", "scene_changed", "Scene changed during the operation. Retry after saving.")
         if status == "baked":
@@ -223,6 +246,9 @@ def _main() -> int:
     parser.add_argument("--quality", choices=["preview", "final"], help="32 or 256 rays per probe (default: preview)")
     parser.add_argument("--spacing", type=float, help="Distance between probes in metres (default: 1)")
     parser.add_argument("--bounces", type=int, help="0 for sky visibility only (default), 1-4 for diffuse lighting")
+    parser.add_argument("--lightmap-density", type=float, metavar="TEXELS_PER_METRE",
+                        help="Bake per-instance diffuse maps on static meshes. 0 disables maps. "
+                             "Enabling maps selects 2 bounces if none were set.")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--check", action="store_true", help="Check the inputs and existing result without writing")
     modes.add_argument("--force", action="store_true", help="Recompute even if the result is current or corrupt")
@@ -230,6 +256,9 @@ def _main() -> int:
                         default=[], help="Report visibility and optional indirect RGB at a world position (repeatable)")
     parser.add_argument("--normal", action="append", type=float, nargs=3, metavar=("NX", "NY", "NZ"), dest="normals",
                         default=[], help="Evaluate each probe for this world-space surface normal (repeatable)")
+    parser.add_argument("--lightmap-probe", action="append", nargs=5, dest="lightmap_probes", default=[],
+                        metavar=("ENTITY", "SECTION", "TRIANGLE", "U", "V"),
+                        help="Sample the map by UUID or unique name, zero-based indices and barycentric U,V (repeatable)")
     args = parser.parse_args()
     with reserve_json_output() as output:
         report = bake_lighting(**vars(args))

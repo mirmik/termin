@@ -56,6 +56,17 @@ TEST_CASE("shader ABI exposes canonical resource contracts") {
     CHECK(sky->kind == TC_SHADER_RESOURCE_TEXTURE);
     CHECK(sky->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
 
+    const auto* lightmap = find_shader_abi_resource("lightmap");
+    REQUIRE(lightmap != nullptr);
+    CHECK(lightmap->id == ShaderAbiResourceId::Lightmap);
+    CHECK(lightmap->kind == TC_SHADER_RESOURCE_TEXTURE);
+    CHECK(lightmap->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
+    const auto* params = find_shader_abi_resource("lightmap_params");
+    REQUIRE(params != nullptr);
+    CHECK(params->id == ShaderAbiResourceId::LightmapParams);
+    CHECK(params->kind == TC_SHADER_RESOURCE_CONSTANT_BUFFER);
+    CHECK(params->scope == TC_SHADER_RESOURCE_SCOPE_PASS);
+
     for (ShaderAbiResourceId id : {ShaderAbiResourceId::IblDiffuseIrradiance,
                                    ShaderAbiResourceId::IblPrefilteredSpecular,
                                    ShaderAbiResourceId::IblBrdfLut}) {

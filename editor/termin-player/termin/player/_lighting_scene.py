@@ -11,6 +11,7 @@ import numpy as np
 from termin.mesh import TcDrawMode
 from termin.mesh.components import MeshComponent
 from termin.player._lighting_lights import LightInputs
+from termin.player._lighting_maps import Layout, Lightmap
 from termin.render_components import MeshRenderer
 from termin.player._lighting_surfaces import SurfaceBatch, SurfaceInputs, material_signature, sky_radiance, surface_batches
 
@@ -47,6 +48,14 @@ def static_layout(scene, *, include_materials: bool = False) -> tuple:
         layout.append(item)
     environment = (sky_radiance(scene), LightInputs.collect(scene).manifest) if include_materials else None
     return environment, tuple(sorted(layout))
+
+
+def lightmap_bindings(scene, objects, layout: Layout):
+    """Resolve UUIDs against the live scene only after freshness checks have passed."""
+    receivers = {entity.uuid: (entity, component.mesh) for entity, component, _, _ in _static_meshes(scene)}
+    if receivers.keys() != objects.keys():
+        raise ValueError("the scene changed while resolving lightmap bindings")
+    return [(*receivers[uid], uv) for uid, uv in layout.bindings(objects)]
 
 
 def _triangles(mesh, model: np.ndarray):
@@ -102,20 +111,28 @@ class Geometry:
     lights: LightInputs
 
     @classmethod
-    def collect(cls, scene, *, keep_triangles: bool = True, include_materials: bool = False) -> Geometry:
+    def collect(cls, scene, *, keep_triangles: bool = True, include_materials: bool = False,
+                include_lightmaps: bool = False, estimate_layout: bool = False) -> Geometry:
         objects = {}
         buffers = []
         batches = []
         inputs = SurfaceInputs()
-        for entity, component, model, renderer in _static_meshes(scene):
+        meshes = _static_meshes(scene)
+        if include_lightmaps:
+            # File offsets, BVH triangle IDs and surface patches share the same order.
+            meshes = sorted(meshes, key=lambda row: row[0].uuid)
+        for entity, component, model, renderer in meshes:
             uid = entity.uuid
             if not uid or uid in objects:
                 raise ValueError(f"{entity.name}: expected one static renderer per unique entity UUID")
             try:
-                triangles, indices, sections = _triangles(component.mesh, model)
+                mesh = component.mesh
+                if include_lightmaps and mesh.mesh.layout.find("lightmap_uv") is not None:
+                    raise ValueError("lightmap_uv is reserved for generated lightmap coordinates")
+                triangles, indices, sections = _triangles(mesh, model)
                 if include_materials:
                     digest = hashlib.sha256()
-                    for batch in surface_batches(renderer, component.mesh, model, indices, sections, triangles, inputs):
+                    for batch in surface_batches(renderer, mesh, model, indices, sections, triangles, inputs):
                         digest.update(batch.digest.encode())
                         if keep_triangles:
                             batches.append(batch)
@@ -130,18 +147,30 @@ class Geometry:
             }
             if include_materials:
                 objects[uid]["surface_digest"] = digest.hexdigest()
-            if keep_triangles:
+            if include_lightmaps:
+                # Slot numbers may repeat. The section index is the draw identity.
+                section_ids = [i for i, part in enumerate(mesh.submeshes) if part.index_count] or [0]
+                objects[uid]["sections"] = [[i, slot, count] for i, (slot, count) in
+                                           zip(section_ids, sections, strict=True)]
+            if keep_triangles or estimate_layout:
                 buffers.append(triangles)
         return cls(objects, union_bounds(obj["bounds"] for obj in objects.values()), buffers, batches,
                    sky_radiance(scene) if include_materials else None,
                    LightInputs.collect(scene) if include_materials else LightInputs())
+
+    def triangle_soup(self) -> np.ndarray:
+        result = np.concatenate(self.triangles, dtype=np.float32)
+        self.triangles.clear()
+        return result
 
     def changes(self, previous: dict) -> dict:
         changed, boxes = [], []
         for uid in sorted(self.objects.keys() | previous.keys()):
             old, new = previous.get(uid), self.objects.get(uid)
             surface_only = bool(old and new and old["digest"] == new["digest"])
-            if surface_only and (self.sky is None or not old.get("surface_digest")
+            sections_changed = (surface_only and "sections" in old and "sections" in new
+                                and old["sections"] != new["sections"])
+            if surface_only and not sections_changed and (self.sky is None or not old.get("surface_digest")
                                  or old["surface_digest"] == new["surface_digest"]):
                 continue
             changed.append({
@@ -149,7 +178,7 @@ class Geometry:
                 "change": "modified" if old and new else "added" if new else "removed",
             })
             if surface_only:
-                changed[-1]["reason"] = "surface"
+                changed[-1]["reason"] = "sections" if sections_changed else "surface"
             boxes.extend(obj["bounds"] for obj in (old, new) if obj)
         return {"changed_entities": changed, "affected_bounds": union_bounds(boxes)}
 
@@ -172,10 +201,11 @@ def probe_grid(bounds: dict, spacing: float, *, directional: bool = False) -> di
     return {"size": size, "origin": origin, "spacing": spacing, "probes": nx * ny * nz}
 
 
-def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.ndarray | None):
-    from termin.lighting import StaticVisibility
+def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.ndarray | None,
+                   triangles: np.ndarray, layout: Layout | None):
+    from termin.lighting import StaticVisibility, trace_lightmap
 
-    visibility = StaticVisibility(np.concatenate(geometry.triangles))
+    visibility = StaticVisibility(triangles)
     origin = np.asarray(grid["origin"], dtype=np.float32)
     spacing = grid["spacing"]
     nx, ny, nz = grid["size"]
@@ -203,4 +233,13 @@ def trace_lighting(geometry: Geometry, grid: dict, settings: dict, surfaces: np.
             )
     if sh is not None:
         sh = visibility.filter_indirect(sh.reshape(nz, ny, nx, 4, 3), grid["origin"], spacing, bias=bias)
-    return values.reshape(nz, ny, nx), sh
+    lightmap = None
+    if layout is not None:
+        pixels, texels = trace_lightmap(
+            visibility, triangles, layout.uv, (layout.width, layout.height), surfaces, geometry.sky,
+            samples=samples, bounces=settings["bounces"], radius=radius,
+            bias=min(0.001, 0.01 / settings["lightmap_density"]),
+            mixed=geometry.lights.mixed, baked=geometry.lights.baked,
+        )
+        lightmap = Lightmap(layout, pixels, texels)
+    return values.reshape(nz, ny, nx), sh, lightmap

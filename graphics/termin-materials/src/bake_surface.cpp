@@ -83,7 +83,8 @@ namespace termin {
             if (word == "get_camera_position" || word == "u_view" || word == "u_projection" ||
                 word == "u_model" || word == "per_frame" || word == "u_camera_light_count" ||
                 word == "termin_lighting" || word == "termin_shadows" || word == "termin_sky_visibility" ||
-                word == "termin_ibl" || word == "termin_standard_pbr") {
+                word == "termin_ibl" || word == "termin_ibl_specular" || word == "termin_lightmap" ||
+                word == "termin_standard_pbr") {
                 reject("Bake surface must be independent of camera and lighting: " + std::string(word));
             }
             if (i > 0 && words[i - 1] == ".") {
