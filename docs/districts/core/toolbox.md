@@ -1,98 +1,75 @@
-# Инженерные службы
+# Семь пакетов Core
 
-Core лучше понимать не как одну библиотеку, а как семь маленьких
-договорённостей. Они живут в одном районе не потому, что кому-то понравилось
-слово `common`, а потому, что должны одинаково работать для всех верхних
-доменов и не знать ни одного из них по имени.
+У каждого из семи пакетов есть свой прямой потребитель. Для вектора
+это может быть одна строка в библиотеке C. Для инструментов сборки —
+программа, подготавливающая целый SDK. Поэтому получить список
+пакетов района, просто пересчитав динамические библиотеки в `lib/`,
+не удастся.
 
-## termin-base: пол, стены и рулетка
+## Значения и адреса
 
-`termin-base` содержит вещи, которым нельзя знать, что такое сцена или
-редактор:
+В [`termin-base`](https://github.com/mirmik/termin/blob/master/core/termin-base/docs/index.md) соседствуют два
+вида данных. Точку можно скопировать и забыть, откуда она пришла.
+Скопированный дескриптор сохраняет зависимость от пула, который его
+выдал. Похожая развилка возникает при передаче целого массива.
 
-- C/C++ logging и bounded capture queue;
-- UUID, строки, handles, pools и resource map;
-- `tc_value` и Trent для value trees, JSON и YAML;
-- ABI-friendly `tc_tensor` для typed strided memory;
-- настройки;
-- векторы, матрицы, poses, quaternions, AABB и spatial algebra;
-- чистую математику orbit camera;
-- низкоуровневый profiler vocabulary.
+| Тип | Что у него есть | Что нужно знать вызывающему коду |
+| --- | --- | --- |
+| `tc_vec3`, `termin::Vec3` | Три последовательных `double` | [В каком базисе выражены](../../core/geometry.md) координаты |
+| `tc_handle` | Индекс и поколение | В каком [пуле](../../core/storage.md) его проверять |
+| `tc_value` | Тип и одно из возможных значений | Кому принадлежит дерево после [помещения узла в словарь](../../core/values.md) |
+| `tc_tensor` | Тип элемента, размерности, шаги в байтах, данные и сведения о владельце | Допустимо ли [неплотное представление](../../core/values.md) и как долго доступна память |
+| `tc_event` | Имя события, источник и полезная нагрузка | Доступны ли данные после [возврата из обработчика](../../core/events.md) |
 
-Здесь C ABI держит границу, C++ API убирает шум, а Python binding даёт тем же
-значениям выйти в инструменты и тесты без второго самодельного мира.
+Этому же пакету принадлежат [журнал и настройки](../../core/log.md),
+часы [профилировщика](../../diagnostics/sections.md), геометрия
+[камеры](getting-started.md) и преобразования [цвета](../../render/materials.md).
 
-[Паспорт termin-base](https://github.com/mirmik/termin/blob/master/core/termin-base/docs/index.md)
+## Описание и исполнение
 
-## termin-dispatch: очередь без скрытого правительства
+[`termin-inspect`](https://github.com/mirmik/termin/blob/master/core/termin-inspect/docs/index.md) отвечает
+на два вопроса. Какие поля есть у данного типа и что лежит в поле
+данного экземпляра? В первом случае объект может вообще не существовать.
+Во втором нужен живой объект и подходящая реализация чтения.
+[Реестр](../../core/registry.md) связывает тип, его базовый класс,
+описания полей и код, который ими распоряжается. На уровне Python
+здесь появляются `InspectRegistry` и `KindRegistry`.
 
-Dispatcher принимает работу из разных потоков, но не создаёт собственный
-поток и не назначает себя главным. Callback исполняется только при явном
-`drain()` или `run_pending()`.
+[`termin-dispatch`](https://github.com/mirmik/termin/blob/master/core/termin-dispatch/include/termin/dispatch/dispatcher.h)
+отвечает за очередь вызовов. Постановка работы возвращает билет,
+по которому её можно отменить, пока она ещё в очереди. У каждого
+разбора своя [граница выборки](../../core/events.md). Задача, которую
+обработчик поставил в ту же очередь, дождётся следующего разбора.
 
-Producer говорит «сделай потом». Владелец приложения решает, где находится
-это «потом»: начало кадра, конец транзакции, idle phase или тестовый метод.
-Generation tickets не дают вчерашней отмене попасть в сегодняшнюю задачу,
-занявшую тот же slot.
+У [`termin-mcp`](https://github.com/mirmik/termin/tree/master/core/termin-mcp)
+есть другая причина отложить вызов. Сетевой поток уже получил
+запрос, а состояние приложения принадлежит другому потоку.
+`PythonScriptExecutor` даёт владельцу возможность разбирать
+[пришедшие заявки](../../core/mcp.md). Сервер, поиск доступного сеанса
+и исполнитель могут участвовать в одной программе, у каждого своё
+время жизни. Это отдельная очередь со своими правилами ожидания ответа.
 
-[Контракт termin-dispatch](https://github.com/mirmik/termin/blob/master/core/termin-dispatch/docs/index.md)
+## Интерпретатор, расширения и установка
 
-## termin-inspect: таможня типов
+[`termin-python-host`](https://github.com/mirmik/termin/blob/master/core/termin-python-host/include/termin/python_host/python_host.hpp)
+связывает нативное приложение с CPython. Программа задаёт параметры
+при [первой инициализации](../../embedding/python-host.md). Если Python
+уже работает, повторный вызов проверит совместимость с ним. Использовать
+его для смены домашнего каталога в уже работающем процессе нельзя.
 
-Inspect связывает три мира:
+[`termin-nanobind-sdk`](https://github.com/mirmik/termin/blob/master/core/termin-nanobind-sdk/docs/index.md)
+даёт расширениям общую реализацию nanobind и вспомогательные функции
+для [загрузки библиотек](../../embedding/extension.md). Имя пакета
+в CMake — `nanobind`, в Python — `termin_nanobind`. Внешнему модулю
+не нужно повторно описывать привязки `Vec3`, чтобы взять этот тип
+из соседнего модуля.
 
-- C dispatcher задаёт language-neutral операции;
-- C++ registries знают поля, наследование и kind handlers;
-- Python bridge регистрирует Python-классы и преобразования.
-
-Задача не в том, чтобы сделать C++ динамическим языком. Задача — дать
-редактору, сериализатору и инструментам один явный способ спросить объект о
-полях и значениях, не выдумывая lifetime по выражению его лица.
-
-[Документация termin-inspect](https://github.com/mirmik/termin/blob/master/core/termin-inspect/docs/index.md)
-
-## Python host: один интерпретатор, одна история
-
-`termin-python-host` и `termin_python` отвечают за изолированный запуск
-канонического CPython:
-
-- конфигурацию через современный `PyConfig`;
-- Python home и `sys.argv` до инициализации;
-- проверку runtime ABI против headers и SOABI сборки;
-- явный lifecycle для тестов и embedding processes.
-
-Host не владеет editor state, scene state или callbacks конкретного продукта.
-Приложение обязано отпустить свои Python-объекты до финализации
-интерпретатора. Core предоставляет границу, но не изображает хозяина процесса.
-
-[README Python host](https://github.com/mirmik/termin/blob/master/core/termin-python-host/README.md)
-
-## nanobind SDK: прекращение ABI-анархии
-
-Каждый extension мог бы собрать свою копию nanobind runtime и надеяться, что
-вечером все версии совпадут. Core выбирает менее азартный путь: один
-`nanobind-ft`, один CPython 3.14t ABI и CMake contract, который отвергает
-несовместимого consumer-а до превращения ошибки в загадочный crash.
-
-[Паспорт termin-nanobind-sdk](https://github.com/mirmik/termin/blob/master/core/termin-nanobind-sdk/docs/index.md)
-
-## termin-mcp: связь без знания о мире
-
-Core-owned MCP слой содержит транспорт, execution primitives и
-SDK-scoped discovery. Он не знает, что такое сцена, asset manager, editor
-selection или GPU texture. Graphics добавляет screenshot/readback adapter,
-Editor — власть над своим процессом; транспорт остаётся нейтральным.
-
-[Исходники termin-mcp](https://github.com/mirmik/termin/tree/master/core/termin-mcp)
-
-## termin-build-tools: машина под половицами
-
-Этим пакетом редко пользуется runtime. Он готовит pinned Python, строит wheels,
-пишет manifests, проверяет hashes и ABI, собирает SDK profiles и испытывает
-получившийся артефакт.
-
-Если остальные модули — инструменты в чемодане, `termin-build-tools` — человек,
-который сверяет опись, запирает чемодан и бросает его с лестницы, чтобы
-убедиться, что замки настоящие.
-
-[Паспорт termin-build-tools](https://github.com/mirmik/termin/blob/master/core/termin-build-tools/docs/index.md)
+[`termin-build-tools`](https://github.com/mirmik/termin/tree/master/core/termin-build-tools/termin_build)
+читает планы сборки и тестов. Его код выбирает [профиль](../../embedding/profiles.md),
+готовит [инструменты Python](../../building/tools.md), составляет
+[описи установки](../../building/artifacts.md) и проверяет, что после
+[переезда](../../embedding/move.md) они всё ещё описывают её содержимое.
+Исходные перечни пакетов и рецепты профилей находятся в общем
+[`build-system/`](https://github.com/mirmik/termin/tree/master/build-system).
+Их изменение не требует добавлять понятие приложения в базовую
+библиотеку.

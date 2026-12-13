@@ -1,203 +1,236 @@
-# termin-base / tcbase
+# termin-base. Общие типы и службы
 
-`termin-base` содержит базовые типы и утилиты, на которые могут опираться остальные библиотеки Termin без зависимости от scene/render/gui/application слоев.
+`termin-base` можно установить в составе любого [профиля SDK](../../../docs/embedding/profiles.md).
+Этой библиотеке уже знакомы луч, время кадра, кнопка мыши и запрос
+на загрузку ресурса. Какой предмет попал под луч при нажатии кнопки,
+решит приложение. Программа, которая только пересчитывает координаты,
+обойдётся без окна и графического устройства.
 
-Python-пакет: `tcbase`.
+| Где искать | Имя |
+| --- | --- |
+| [Пакет и цель CMake](../../../docs/districts/core/sdk.md) | `find_package(termin_base CONFIG REQUIRED)`, `tcbase::termin_base` |
+| [Общие заголовки](../include/tcbase/) | `tcbase/` и отдельно [`tc_profiler.h`](../include/tc_profiler.h) |
+| Геометрия | [`geom/`](../include/geom/), [`termin/geom/`](../include/termin/geom/), [`termin/camera/`](../include/termin/camera/) |
+| Python | `termin.base` и `termin.geombase` |
 
-## Process-wide resource loader
+## Величины и преобразования
 
-Ленивые native-ресурсы проходят через один нейтральный UUID callback из
-`tcbase/tc_resource.h`. Host устанавливает его через
-`tc_resource_set_loader()`, registries запрашивают загрузку через
-`tc_resource_request_load()`, а shutdown снимает через
-`tc_resource_clear_loader()`. Resource handles хранят только identity и loaded
-state, но не callbacks или Python objects.
+[`Vec3`](../include/termin/geom/vec3.hpp) и `tc_vec3` в C++ обозначают
+один тип. Для тройки чисел важна роль, в которой она встретилась.
+Например, к координатам точки при смене базиса добавляют перенос,
+к направлению — нет. [Геометрия Core](../../../docs/core/geometry.md)
+охватывает также матрицы, позы, лучи и ограничивающие объёмы.
+[`OrbitCamera`](../include/termin/camera/orbit_camera.hpp)
+и `termin.geombase.OrbitCamera` пользуются ими для
+[проекции и переноса камеры](../../../docs/districts/core/getting-started.md).
 
-Жизненным циклом Python bridge владеет
-`termin_assets.set_resource_manager_factory()`. На каждый запрос bridge получает
-текущий canonical manager, находит canonical asset по UUID и вызывает
-`Asset.ensure_loaded()`. Поэтому замена manager не удерживает старый экземпляр
-в native interop state.
+У [`Basis3d` и `Affine3d`](../include/termin/geom/affine3.hpp)
+координаты двойной точности. Первое представление хранит подряд три
+векторных столбца. Второе добавляет перенос. В записи `basis * point + translation`
+точка — столбец. В произведении `parent * child` первым действует `child`.
+В матрице 4 × 4 в памяти тоже последовательно лежат столбцы.
 
-Связанные документы:
+### Поворот и четыре числа
 
-- [Module Map](../../../docs/modules.md#termin-base--tcbase)
-- [Build system](../../../docs/build-system.md)
-- [Canonical naming](../../../docs/architecture/2026-03-15-canonical-naming.md)
+Конструктор [`Quat`](../include/termin/geom/quat.hpp) сохраняет
+компоненты в порядке `xyzw`. Ни создание, ни произведение не приводят
+длину к единице. У нормализации, обращения, поворота и обратного поворота
+вектора, перехода к матрице, оси и углу, углам Эйлера и сферической
+интерполяции есть варианты с проверкой. При отказе они оставляют
+выходную переменную прежней.
 
-## Основные области
+Нормализация с проверкой сначала делит компоненты на наибольший модуль.
+Даже при нескольких `DBL_MAX` или субнормальных значениях она может
+получить единичный кватернион. `norm` и `norm_squared` по-прежнему
+могут переполниться. В `normalized_or` запасное значение передаётся
+явно. Углы Эйлера XYZ задаются одним `Vec3`. В нативном коде `Pose3`
+рассчитывает на единичный кватернион. На границе Python для задания
+поворота нормализуется временная копия, ошибка даёт `ValueError`.
 
-- `tc_log` - общий C/C++ logging API. Помимо stderr и опционального platform
-  callback, host может включить bounded capture queue через
-  `tc_log_capture_start()`, забирать целостные `tc_log_record` вызовом
-  `tc_log_capture_drain()` и завершить capture через
-  `tc_log_capture_stop()`. Producer threads не вызывают consumer language/UI
-  callbacks; при переполнении удаляются самые старые записи, а drain возвращает
-  наблюдаемый `dropped_count`.
-- `tc_pool` - единый handle/generation pool primitive. Обычный
-  `tc_pool_init()` сохраняет неограниченный growable contract; владельцы с
-  жёстким лимитом используют `tc_pool_init_ex()` с `max_capacity`, начальным
-  generation и порядком выдачи индексов. Та же конфигурация принимает пару
-  allocator/deallocator; тесты `tc_pool` используют её для детерминированного
-  fault-injection. Инициализация и рост транзакционны: ошибка одной из
-  storage-аллокаций не публикует частично заменённые массивы. Process-global
-  registry с shutdown/rebootstrap хранит свой `tc_pool_generation_epoch` и
-  передаёт его в `tc_pool_init_rebootstrap()` либо
-  `tc_pool_config.generation_epoch`: `tc_pool_free()` продвигает epoch выше
-  всех поколений прежнего pool, включая выросшие и переиспользованные slots.
-  Переполнившийся slot выводится из обращения, а исчерпанный epoch запрещает
-  rebootstrap fail-closed.
-- `tc_resource_map` - generic resource map.
-- `tc_tensor` - ABI-friendly typed strided memory descriptor для bulk buffers.
-- `tc_value` - C tagged-union value type для сериализации и межмодульных данных.
-- `tc_dlist` - intrusive doubly-linked list utility.
-- `Settings` - JSON-backed settings API, доступный из C++/Python.
-- `trent` - JSON/YAML/value tree utilities.
-- `termin/geom/*` - базовые геометрические/value-типы: vectors, matrices,
-  poses, quaternions, rays, AABB, colors, sizes, rectangles.
-- `Quat` хранит raw `xyzw` без неявного unit-invariant. Нормализация, настоящий
-  inverse, rotate/inverse-rotate, quaternion-to-matrix, axis-angle, slerp и
-  Euler-конверсия имеют checked-варианты с транзакционным выходом. Checked
-  нормализация использует scale-by-max и поддерживает multi-`DBL_MAX` и
-  subnormal входы с представимым результатом, не меняя overflow-семантику
-  `norm`/`norm_squared`. Только `normalized_or` задаёт общий fallback явно.
-  Euler XYZ передаётся одним `Vec3`; native `Pose3` сохраняет unit-precondition,
-  а Python semantic boundary нормализует временную копию или бросает
-  `ValueError`.
-- `tc_quat_try_from_rotation_matrix` и `Quat::try_from_rotation_matrix`
-  проверяют конечную row-major матрицу 3×3, ортонормальность и determinant +1;
-  выход при отказе не изменяется. Допуск конечный, `0 <= epsilon < 1`
-  (по умолчанию `1e-8` в C++/Python). Python `Quat.from_rotation_matrix`
-  принимает native-endian ndarray `float64` формы `(3, 3)`, включая strided/read-only buffers,
-  и логирует ошибку перед исключением. Низкоуровневый unchecked C++ overload
-  сохраняет precondition корректной rotation matrix.
-- Python `Quat.left_multiply_rows` умножает raw `float64` ndarray `(N, 4)`
-  через native quaternion kernel и возвращает отдельный массив. Вход и выход
-  не нормализуются: нулевые и non-unit строки могут представлять animation
-  tangents. Non-finite данные и непредставимый результат отвергаются с логом.
-- `termin/geom/color.hpp` разделяет scalar colors по смыслу. `SrgbColor`
-  хранит authored/display-referred SDR-компоненты в кодировке IEC sRGB, а
-  `LinearColor` — линейный RGB в рабочем пространстве renderer-а: sRGB
-  primaries и D65. Явные `srgb_to_linear()`/`linear_to_srgb()` преобразуют
-  только RGB; alpha остаётся линейным coverage и не преобразуется.
-  Преобразования ничего не clamp-ят: для отрицательных конечных RGB transfer
-  function продолжается симметрично с сохранением знака, а non-finite input
-  остаётся non-finite. `LinearColor` не ограничивает HDR-компоненты значением
-  `1.0`. Между двумя типами нет implicit conversion, а unrelated четыре числа
-  должны оставаться `Vec4`.
-- `termin/geom/screw3.hpp`, `se3.hpp` и `spatial_inertia3.hpp` — общий слой
-  spatial algebra. `Screw3` хранит пару `[angular, linear]`, а явные
-  `screw3_to_vec6_vw()`/`screw3_from_vec6_vw()` задают dense-порядок
-  `[linear, angular]`. `se3_exp()`/`se3_log()` учитывают связь вращения и
-  переноса через левый SO(3) Jacobian; deprecated `Screw3::to_pose()`
-  экспонентой не является. `SpatialInertia3` является каноническим
-  представлением массы, COM и главных моментов и отображает twist в momentum
-  без зависимости от конкретного физического движка или QP-сборщика.
-  `rotated_by(Quat)` меняет только оси; изменение frame/origin выполняют
-  `transform_as_twist_by(Pose3)` и `transform_as_wrench_by(Pose3)`. Перенос к
-  точке задаётся отдельно через `velocity_at_offset()` и
-  `wrench_at_offset()`, поэтому трансляция `Pose3` не может быть молча
-  проигнорирована.
-- `geom/tc_affine3.h` / `termin/geom/affine3.hpp` - exact
-  double-precision `Basis3d` и `Affine3d`. Basis хранится тремя подряд идущими
-  column vectors; affine добавляет translation и действует на column vector
-  как `basis * point + translation`. Композиция `parent * child` сначала
-  применяет child. Преобразование в 4x4 использует общий column-major
-  OpenGL-style layout Termin.
-- `termin/camera/orbit_camera.hpp` / `termin.geombase.OrbitCamera` - чистая математика orbit camera без ECS, UI и render backend.
-- `tc_profiler` / `tcbase.profiler` - base-level profiler без зависимости от `termin-app`.
-- input enums (`Action`, `MouseButton`, `Mods`, `Key`) для общего event vocabulary.
-  `tcbase::MouseButton` / `tcbase.MouseButton` является единственным
-  каноническим типом кнопки мыши: `NONE=-1`, `LEFT=0`, `RIGHT=1`,
-  `MIDDLE=2`, `OTHER=3`. Platform и C ABI adapters сохраняют эти числовые
-  значения, но не объявляют собственные engine-level enum-типы.
+| Операция | Данные и ограничения |
+| --- | --- |
+| [`tc_quat_try_from_rotation_matrix`](../include/geom/tc_quat.h), `Quat::try_from_rotation_matrix` | Матрица 3 × 3 передана по строкам. Проверяются конечность, ортонормальность и определитель +1. Допуск конечный, `0 ≤ epsilon < 1`. В C++ и Python по умолчанию `1e-8`. Вариант C++ без проверки предполагает корректный поворот |
+| `Quat.from_rotation_matrix` в Python | Массив `float64` формы `(3, 3)` с родным порядком байтов. Чтение возможно с шагами и из массива только для чтения. Отказ сопровождается записью в журнал и исключением |
+| `q.left_multiply_rows(rows)` в Python | Возвращает новый массив произведений `q * rows[i]` для `float64` формы `(N, 4)`. Нулевые строки и длины, отличные от единицы, сохраняют смысл, например у касательных в анимации. Нормализации нет. Неконечный вход или непредставимый результат дают ошибку с записью в журнал |
 
-## Публичный API
+Ограничения можно сверить с [проверками Python](../tests/python/test_quat_checked_ops.py).
 
-C/C++ headers лежат в `include/tcbase/`, `include/tc_profiler.h`,
-`include/termin/geom/` и `include/termin/camera/`.
+### Цвет
 
-`tc_tensor` описывает typed memory block/view: dtype, shape, byte strides,
-optional owner/deleter и readonly flag. Это не math tensor library; конкретные
-API должны явно решать, принимают ли strided view или требуют contiguous copy.
+[`SrgbColor`](../include/termin/geom/color.hpp) хранит компоненты
+в кодировке IEC sRGB. У `LinearColor` линейная шкала с теми же
+основными цветами и белой точкой D65. Переходы `srgb_to_linear()`
+и `linear_to_srgb()` меняют только RGB. Альфа остаётся линейной.
+
+Обе функции сохраняют знак при продолжении кривой на отрицательные
+числа и не ограничивают диапазон. Неконечные значения остаются
+неконечными. Линейная яркость может превышать единицу. Неявного
+преобразования между типами нет. Для произвольной четвёрки есть `Vec4`.
+См. также [цвет в материале](../../../docs/render/materials.md).
+
+### Движение и инерция
+
+[`Screw3`](../include/termin/geom/screw3.hpp) хранит пару
+`[angular, linear]`. При передаче в плотный вектор с обратным порядком
+`[linear, angular]` используются `screw3_to_vec6_vw()` и
+`screw3_from_vec6_vw()`.
+
+| Что меняется | Операция |
+| --- | --- |
+| Направление осей при прежнем начале | `rotated_by(Quat)` |
+| Система координат вместе с началом | `transform_as_twist_by(Pose3)` для скоростей, `transform_as_wrench_by(Pose3)` для сил и моментов |
+| Точка, к которой отнесена величина | `velocity_at_offset()`, `wrench_at_offset()` |
+| Представление конечного перемещения через элемент алгебры | [`se3_exp()`, `se3_log()`](../include/termin/geom/se3.hpp) с левым якобианом SO(3). Устаревший `Screw3::to_pose()` не вычисляет экспоненту |
+
+[`SpatialInertia3`](../include/termin/geom/spatial_inertia3.hpp)
+связывает скорость с импульсом. Сведения о массе, центре масс и главных
+моментах инерции можно передать дальше без привязки к определённому
+решателю уравнений движения.
+
+## Адреса и хранение
+
+[`tc_pool`](../include/tcbase/tc_pool.h) даёт объекту индекс и поколение.
+При повторном использовании ячейки старый [дескриптор](../../../docs/core/storage.md)
+уже не открывает новый объект. `tc_pool_init()` разрешает рост без
+пользовательской верхней границы. У `tc_pool_init_ex()` настраиваются
+`max_capacity`, начальное поколение, порядок выдачи индексов и пара
+функций для выделения и освобождения памяти. Если одной из внутренних
+таблиц не хватило памяти, частично заменённые массивы не публикуются.
+
+Владелец, переживающий повторные запуски, хранит `tc_pool_generation_epoch`
+отдельно и передаёт его в `tc_pool_init_rebootstrap()` либо через
+`tc_pool_config.generation_epoch`. При `tc_pool_free()` учитывается
+наибольшее из поколений прежнего пула, в том числе у добавленных
+и повторно занятых ячеек. Ячейка с исчерпанным счётчиком выбывает
+из обращения. При исчерпании счётчика эпох повторный запуск запрещён.
+
+У [`tc_dlist`](../include/tcbase/tc_dlist.h) звено двусвязного списка
+встроено в элемент. Для поиска ресурсов есть [`tc_resource_map`](../include/tcbase/tc_resource_map.h).
+При ленивой загрузке за пределы библиотеки уходит идентификатор.
+Функции `tc_resource_set_loader()`, `tc_resource_request_load()`
+и `tc_resource_clear_loader()` работают с [одним обработчиком
+на процесс](../../../docs/districts/core/boundaries.md).
+В полном SDK `termin_assets.set_resource_manager_factory()` позволяет
+при каждом запросе найти текущий менеджер, объект по UUID и вызвать
+`ensure_loaded()`. Ссылку на менеджер в каждый дескриптор класть не нужно.
+
+## Дерево и буфер
+
+[`tc_value`](../include/tcbase/tc_value.h) передаёт значение вместе
+с признаком типа. Для деревьев и работы с JSON и YAML на стороне C++
+есть [`trent`](../include/tcbase/trent/). Для однородного массива
+у [`tc_tensor`](../include/tcbase/tc_tensor.h) достаточно описать
+тип, форму, шаги в байтах, режим доступа и владельца памяти.
+Какие [представления](../../../docs/core/values.md) допустимы,
+определяет операция над массивом.
+
+У четырёх плотно записанных вершин из трёх `float` начало следующей
+вершины на 12 байт дальше, начало следующей координаты — на 4.
+В этом примере памятью владеет дескриптор.
 
 ```cpp
 #include <tcbase/tc_tensor.h>
+#include <iostream>
 
-size_t shape[2] = {vertex_count, 3};
-tc_tensor positions = tc_tensor_empty();
-
-if (tc_tensor_init_owned(&positions, TC_DTYPE_F32, 2, shape, 0)) {
-    float* data = (float*)positions.data;
+int main() {
+    const size_t shape[2] = {4, 3};
+    tc_tensor positions = tc_tensor_empty();
+    if (!tc_tensor_init_owned(&positions, TC_DTYPE_F32, 2, shape, 0)) {
+        std::cerr << "Cannot allocate vertex positions\n";
+        return 1;
+    }
+    auto* data = static_cast<float*>(positions.data);
     data[0] = 1.0f;
+    std::cout << positions.strides[0] << " " << positions.strides[1] << "\n";
+    tc_tensor_free(&positions);
 }
-
-tc_tensor_free(&positions);
 ```
 
-Python API экспортируется из `tcbase`:
+## Журнал, уведомления и настройки
+
+Для захвата [журнала](../../../docs/core/log.md) есть
+`tc_log_capture_start()`, `tc_log_capture_drain()` и `tc_log_capture_stop()`.
+Владелец читает готовые записи `tc_log_record` порциями. При переполнении
+первыми выбывают старейшие. Чтение возвращает число потерянных записей
+с прошлого чтения. На `stderr` и платформенный обработчик захват не влияет.
+
+В отдельном процессе Python при включённом уровне `INFO` этот пример
+печатает `The light is on 0` и `dark`. Новый экземпляр `Settings`
+находит значение по тому же ключу в том же файле.
 
 ```python
-import termin.base
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from termin.base import Settings, log
 
-tcbase.log.info("hello")
-tcbase.log.capture_start(2048)
-records, dropped_count = tcbase.log.capture_drain(512)
-tcbase.log.capture_stop()
-settings = tcbase.Settings("settings.json", True)
-settings.set("ui/theme", "dark")
-settings.save()
+log.capture_start(2048)
+try:
+    log.info("The light is on")
+    records, dropped_count = log.capture_drain(512)
+    print(records[0][1], dropped_count)
+finally:
+    log.capture_stop()
+
+with TemporaryDirectory() as work:
+    file = str(Path(work) / "settings.json")
+    Settings(file, True).set("ui/theme", "dark")
+    print(Settings(file, True).get("ui/theme", "light"))
+
 ```
 
-Native Editor владеет capture queue на протяжении editor session и является
-pull-consumer. Стандартный Python `logging` подключается в редакторе handler-ом,
-который переводит записи в `tc_log`; editor/build helpers также пишут через
-`tcbase.log`. Поэтому единственный путь в Editor Console — native drain, а
-stderr и platform callback остаются независимыми sinks. Перехват произвольных
-`stdout`/`stderr` в этот контракт не входит.
+В редакторе очередь уже занята консолью. Обработчик Python `logging`
+передаёт сообщения в `tc_log`. Произвольные `stdout` и `stderr`
+в консоль от этого не попадают.
 
-## Когда использовать
+`tc_log_capture_pending()` проверяет остаток без чтения.
+`tc_log_capture_set_wakeup(callback, user_data)` сообщает о переходе
+от пустой очереди к непустой. Подписка на уже непустую очередь
+также даёт сигнал. На стороне Python это `log.capture_pending()`
+и `log.capture_set_wakeup(callback_or_none)`.
 
-Код можно переносить в `termin-base`, если он:
+Вызов происходит после записи за пределами блокировки, в потоке
+отправителя. Его задача — разбудить получателя через живой объект
+сигнализации. Читать очередь, рисовать, писать в журнал и менять
+подписку внутри него нельзя. Установкой и снятием занимается поток
+владельца. Отписка ждёт уже начатые вызовы, привязка Python на это
+время освобождает GIL. `capture_stop()` сначала отписывается и только
+затем сбрасывает остаток. После частичного чтения перед уходом в ожидание
+[проверяют, осталась ли работа](../../../docs/editor-idle-smoke.md).
 
-- не знает о конкретной domain-модели;
-- не требует GPU, scene, mesh, renderer, UI или editor API;
-- нужен нескольким нижним/средним модулям;
-- может быть протестирован отдельно от основного приложения.
+## События и время кадра
 
-Если utility начинает знать о runtime lifecycle конкретного модуля, он должен остаться в этом модуле или переехать в более подходящий слой.
+Среди общих для [обработчиков](../../../docs/core/events.md) имён
+есть `Action`, `MouseButton`, `Mods`, `Key`. Коды
+[`tcbase::MouseButton`](../include/tcbase/input_enums.hpp) в C++
+и `termin.base.MouseButton` в Python совпадают. `NONE` равно −1,
+`LEFT` равно 0, `RIGHT` равно 1, `MIDDLE` равно 2, `OTHER` равно 3.
+Платформенные адаптеры сохраняют эти числа.
 
-## Profiler timing vocabulary
+[`tc_frame_profile`](../include/tc_profiler.h) хранит исходные измерения
+без сглаживания. Интервалы в миллисекундах относятся к разным парам
+событий.
 
-`tc_frame_profile` хранит сырые, не сглаженные величины:
+| Поле | Смысл |
+| --- | --- |
+| `interval_ms` | От начала предыдущего кадра до начала этого |
+| `active_ms` | Время по часам между `begin_frame` и `end_frame`. Прежнее имя `total_ms` сохраняется |
+| `target_interval_ms` | Желаемый интервал планировщика |
+| `deadline_lateness_ms` | Опоздание фактического старта относительно назначенного |
+| `missed_intervals` | Сколько полных целевых интервалов поместилось в опоздание |
 
-- `interval_ms` — start-to-start интервал между соседними кадрами;
-- `active_ms` — wall-clock CPU duration между `begin_frame` и `end_frame`;
-- `target_interval_ms` — целевой интервал scheduler-а;
-- `deadline_lateness_ms` — насколько фактический старт опоздал относительно ожидаемого;
-- `missed_intervals` — число полных target-интервалов в этом опоздании.
+В [расхождение интервалов](../../../docs/diagnostics/cadence.md)
+могут войти ожидание вывода, работа за границами кадра и решения
+планировщика ОС. По одной разности длительность сна определить нельзя.
 
-`total_ms` пока сохраняется как compatibility alias для `active_ms`. Разница
-`interval_ms - active_ms` сама по себе не является чистым `sleep`: в ней могут
-быть OS scheduling, presentation wait и другая работа между frame scopes.
+Для последовательного чтения кольцевой истории есть
+`tc_profiler_history_after` и `TcProfiler.history_after` из
+`termin.base.profiler`. Открытый кадр в выдачу не попадает.
+Отставание читателя за границу [сохранённой истории](../../../docs/diagnostics/capture.md)
+видно по `dropped_count`.
 
-История ограничена кольцевым буфером. Для последовательного потребления следует
-использовать `tc_profiler_history_after` / `Profiler.history_after`: API исключает
-открытый кадр и явно возвращает `dropped_count`, если cursor отстал от буфера.
-## Capture notifications
+## Граница библиотеки
 
-Native log capture exposes `tc_log_capture_pending()` for non-consuming queue
-readiness and `tc_log_capture_set_wakeup(callback, user_data)` for an optional
-empty-to-nonempty notification. Python exposes the same operations as
-`log.capture_pending()` and `log.capture_set_wakeup(callback_or_none)`.
-
-Notifications run on the producer thread after publishing the record, outside
-the queue lock. The callback must only signal a lifetime-safe wake handle; it
-must not render, drain records, log, or change the subscription. Installing a
-callback while records are queued also notifies. A bounded drain can leave
-work behind, so schedulers must inspect pending records before waiting.
-
-Install/remove on the capture owner's thread. Unsubscription waits for active
-callbacks to finish before returning; the Python binding releases the GIL
-while waiting. `capture_stop()` unsubscribes before discarding records. This
-notification is separate from the existing log interception callback.
+Код, которому нужно знать время жизни конкретной сцены, устройство
+рендеринга или формат данных одного приложения, обычно остаётся рядом
+с этой подсистемой. В [Core](../../../docs/districts/core/index.md)
+его общую часть можно проверять отдельно от всех трёх.

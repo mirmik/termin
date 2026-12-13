@@ -271,12 +271,12 @@ nav:
       - MCP и главный поток: core/mcp.md
   - Районы Termin:
       - Карта районов: districts/index.md
-      - Core — нулевой этаж:
-          - Вход: districts/core/index.md
-          - Первый спуск: districts/core/getting-started.md
-          - Инженерные службы: districts/core/toolbox.md
-          - Контракт SDK: districts/core/sdk.md
-          - Пограничная служба: districts/core/boundaries.md
+      - Core:
+          - Нулевой этаж: districts/core/index.md
+          - За какой огонь держится камера: districts/core/getting-started.md
+          - Семь пакетов Core: districts/core/toolbox.md
+          - Что установлено в Core SDK: districts/core/sdk.md
+          - Где кончается Core: districts/core/boundaries.md
           - Сборка и проверка: districts/core/build-and-test.md
       - Graphics — машинное отделение:
           - Вход: districts/graphics/index.md
