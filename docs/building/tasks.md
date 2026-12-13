@@ -134,7 +134,7 @@
 | `task docs:setup` | Linux | Подготовка окружения по [фиксированным версиям](https://github.com/mirmik/termin/blob/master/build-system/python-docs-lock.txt) |
 | `task docs:graph` | Linux | Обновление [графа зависимостей](../library-dependencies.md) из исходников и манифестов. `-- --check` сверяет HTML, DOT и JS без записи |
 | `task docs:build` | Linux | Строгая сборка [всех публикуемых сайтов](../documentation-system.md) |
-| `task docs:serve` | — | Локальный сервер MkDocs с обновлением при правках. Обслуживает корневой сайт |
+| `task docs:serve` | — | Локальный сервер MkDocs для корневого сайта. В Linux использует окружение `docs:setup`, на Windows нужен установленный MkDocs с темой Material |
 
 ## Знак и логотип
 
