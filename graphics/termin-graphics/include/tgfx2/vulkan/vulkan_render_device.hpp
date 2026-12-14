@@ -457,6 +457,13 @@ namespace tgfx {
                                   termin::Bounds2i src_rect, termin::Bounds2i dst_rect);
 
         TcTextureCache tc_texture_cache_;
+        class TextureUploads;
+        std::unique_ptr<ITcTextureUploadQueue> texture_uploads_;
+        uint64_t upload_image_bytes_ = 0;
+        TextureHandle create_texture_impl(const TextureDesc& desc, bool initialize_layout);
+        TextureHandle create_upload_image(const TextureDesc& desc) override;
+        void discard_upload_image(TextureHandle image) override;
+        void destroy_texture_now(TextureHandle image);
         TcMeshBufferCache tc_mesh_cache_;
         TcDependencyRetirements tc_retirements_;
         TcShaderCache tc_shader_cache_;
@@ -731,6 +738,7 @@ namespace tgfx {
         // The device owns all returned handles. The mesh cache retains a
         // distinct VBO/EBO pair for each live version. Submission schedules
         // retired buffers for destruction after the corresponding fence.
+        ITcTextureUploadQueue* texture_upload_queue() override;
         TextureHandle ensure_tc_texture(const tc_texture* texture) override {
             return tc_texture_cache_.ensure(*this, tc_retirements_, texture);
         }

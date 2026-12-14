@@ -37,6 +37,7 @@ struct tc_shader;
 }
 
 namespace tgfx {
+    class ITcTextureUploadQueue;
 
     // Per-frame budget for renderer-owned immediate vertex streams. Surface
     // previews can legitimately emit several megabytes in one frame; keeping
@@ -50,7 +51,14 @@ namespace tgfx {
 
     class IRenderDevice {
         friend class TcShaderCache;
+        friend class TcTextureCache;
+        friend class TcTextureTransfer;
     private:
+        // A private upload image must not depend on unsubmitted frame commands.
+        // Discard runs only after its last batch, before any consumer can see it.
+        virtual TextureHandle create_upload_image(const TextureDesc& desc) { return create_texture(desc); }
+        virtual void discard_upload_image(TextureHandle image) { destroy(image); }
+
         struct LifetimeToken {};
 
         using SamplerKey = std::tuple<FilterMode, FilterMode, FilterMode, AddressMode, AddressMode, AddressMode,
@@ -480,6 +488,7 @@ namespace tgfx {
         //
         // Backends that cannot materialize canonical tc_* resources leave the
         // default empty implementation in place.
+        virtual ITcTextureUploadQueue* texture_upload_queue() { return nullptr; }
         virtual TextureHandle ensure_tc_texture(const tc_texture* /*tex*/) {
             return {};
         }

@@ -94,14 +94,14 @@ namespace tgfx {
             return it == entries.end() ? TextureHandle{} : it->second;
         }
 
-        TextureHandle publish(TcDependencyRetirements& retirements, const tc_texture& source, PendingImage& image) {
+        TextureHandle publish(TcDependencyRetirements& retirements, const tc_texture& source, TextureHandle& image) {
             // The retained read excludes retirement through observation and insertion.
             // Device calls (including destruction of a losing upload) stay outside the lock.
             retirements.observe(source);
             std::lock_guard lock(mutex);
-            auto [it, inserted] = entries.try_emplace(image_key(source), image.handle);
+            auto [it, inserted] = entries.try_emplace(image_key(source), image);
             if (inserted)
-                image.handle = {};
+                image = {};
             return it->second;
         }
     };
@@ -125,7 +125,7 @@ namespace tgfx {
                 const auto& level = plan.upload->levels[mip];
                 device.upload_texture(image.handle, {level.data, level.size}, mip);
             }
-            return impl_->publish(retirements, *source, image);
+            return impl_->publish(retirements, *source, image.handle);
         } catch (const std::exception& e) {
             tc_log_error("TcTextureCache: upload failed for '%s': %s", source->uuid, e.what());
             return {};
@@ -136,7 +136,8 @@ namespace tgfx {
         TcTextureCache& cache;
         std::weak_ptr<const void> lifetime;
         termin::TcTextureRead source;
-        PendingImage image;
+        IRenderDevice& device;
+        TextureHandle image{};
         const tc_texture_upload* upload = nullptr;
         size_t pixel_bytes = 0;
         uint32_t mip = 0, row = 0;
@@ -145,15 +146,16 @@ namespace tgfx {
 
         State(TcTextureCache& owner, IRenderDevice& device, const tc_texture* version)
             : cache(owner), lifetime(device.lifetime_token()), source(termin::TcTextureRead::retain(version)),
-              image{device} {
+              device(device) {
             if (!source)
                 throw std::runtime_error("cannot retain texture version");
         }
 
-        ~State() {
-            if (lifetime.expired())
-                image.handle = {}; // Device teardown has already reclaimed the image.
+        void discard() {
+            if (image && !lifetime.expired())
+                device.discard_upload_image(std::exchange(image, {}));
         }
+        ~State() { discard(); }
     };
 
     TcTextureTransferStatus TcTextureTransfer::status() const {
@@ -180,8 +182,8 @@ namespace tgfx {
             state.pixel_bytes = pixel_format_byte_size(plan.desc.format);
             if (!state.pixel_bytes || is_depth_format(plan.desc.format))
                 throw std::runtime_error("expected an uncompressed color image");
-            state.image.handle = device.create_texture(plan.desc);
-            if (!state.image.handle)
+            state.image = device.create_upload_image(plan.desc);
+            if (!state.image)
                 throw std::runtime_error("image allocation failed");
             return transfer;
         } catch (const std::exception& e) {
@@ -198,13 +200,13 @@ namespace tgfx {
         auto& state = *transfer.state_;
         const auto& source = *state.source.get();
         try {
-            if (!state.image.handle) {
+            if (!state.image) {
                 if (auto cached = impl_->find(source))
                     return cached;
                 throw std::runtime_error("cached image was invalidated");
             }
             auto result = impl_->publish(retirements, source, state.image);
-            state.image.discard(); // A synchronous ensure may have won the race.
+            state.discard(); // A synchronous ensure may have won the race.
             return result;
         } catch (const std::exception& e) {
             state.failed = true;
@@ -228,7 +230,7 @@ namespace tgfx {
     }
 
     TcTextureUploadBatch::Result TcTextureUploadBatch::append(TcTextureTransfer& transfer) {
-        if (transfer.status() != TcTextureTransferStatus::Recording || &transfer.state_->image.device != &device_) {
+        if (transfer.status() != TcTextureTransferStatus::Recording || &transfer.state_->device != &device_) {
             tc_log_error("TcTextureUploadBatch: expected a recording transfer from this device");
             return Result::Failed;
         }
@@ -264,7 +266,7 @@ namespace tgfx {
             height - state.row, std::min(capacity_ - offset, max_strip_bytes_) / stride));
         if (!rows)
             return Result::Full;
-        TcTextureCopy copy{state.image.handle, state.mip, state.row, width, rows, offset,
+        TcTextureCopy copy{state.image, state.mip, state.row, width, rows, offset,
                            {level.data + stride * state.row, stride * rows}};
         entries_.push_back({transfer.state_, copy});
         ++state.outstanding;

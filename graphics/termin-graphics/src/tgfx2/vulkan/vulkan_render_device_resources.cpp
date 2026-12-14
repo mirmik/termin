@@ -190,6 +190,10 @@ namespace tgfx {
     }
 
     TextureHandle VulkanRenderDevice::create_texture(const TextureDesc& desc) {
+        return create_texture_impl(desc, true);
+    }
+
+    TextureHandle VulkanRenderDevice::create_texture_impl(const TextureDesc& desc, bool initialize_layout) {
         if (!supports_texture(desc)) {
             tc::Log::error("VulkanRenderDevice::create_texture: unsupported descriptor "
                            "(format=%u, usage=0x%x, extent=%ux%u, layers=%u, mips=%u, samples=%u)",
@@ -239,7 +243,7 @@ namespace tgfx {
         // COLOR/DEPTH attachment if the texture is used as an attachment
         // first. Cheap (one immediate barrier, no allocation).
         bool is_sampled = (static_cast<uint32_t>(desc.usage) & static_cast<uint32_t>(TextureUsage::Sampled)) != 0;
-        if (is_sampled) {
+        if (initialize_layout && is_sampled) {
             VkImage image = res.image;
             VkImageAspectFlags aspect = vk::format_image_aspect_flags(desc.format);
             execute_immediate([&](VkCommandBuffer cb) {
@@ -463,6 +467,18 @@ namespace tgfx {
             pending_destroy_current_.resource_sets.push_back(h);
     }
 
+    void VulkanRenderDevice::destroy_texture_now(TextureHandle h) {
+        if (auto* r = textures_.get(h.id)) {
+            if (r->attachment_view)
+                vkDestroyImageView(device_, r->attachment_view, nullptr);
+            if (r->view)
+                vkDestroyImageView(device_, r->view, nullptr);
+            if (r->image && !r->external)
+                vmaDestroyImage(allocator_, r->image, r->allocation);
+            textures_.remove(h.id);
+        }
+    }
+
     void VulkanRenderDevice::drain_pending_destroy(PendingDestroyQueue& q) {
         for (auto h : q.buffers) {
             if (auto* r = buffers_.get(h.id)) {
@@ -471,17 +487,8 @@ namespace tgfx {
                 buffers_.remove(h.id);
             }
         }
-        for (auto h : q.textures) {
-            if (auto* r = textures_.get(h.id)) {
-                if (r->attachment_view)
-                    vkDestroyImageView(device_, r->attachment_view, nullptr);
-                if (r->view)
-                    vkDestroyImageView(device_, r->view, nullptr);
-                if (r->image && !r->external)
-                    vmaDestroyImage(allocator_, r->image, r->allocation);
-                textures_.remove(h.id);
-            }
-        }
+        for (auto h : q.textures)
+            destroy_texture_now(h);
         for (auto h : q.samplers) {
             if (auto* r = samplers_.get(h.id)) {
                 if (r->sampler)

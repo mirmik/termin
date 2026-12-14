@@ -1,11 +1,12 @@
-// Isolated budget experiment for cold_relay_upload.py. The images belong to
-// the probe, never to the live cache. The Player keeps drawing the menu.
+// The original budget experiment uses private images. The optional queue
+// experiment publishes through the device cache while the menu keeps drawing.
 #include <tgfx/tgfx2_interop.h>
 #include <tgfx/tgfx_texture_handle.hpp>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/pixel_format_utils.hpp>
 #include <tgfx2/tc_texture_cache.hpp>
+#include <tgfx2/tc_texture_transfer.hpp>
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -28,11 +29,15 @@ namespace {
         tgfx::IRenderDevice& device;
         std::set<tgfx::TcTextureKey> keys;
         std::vector<Image> images;
+        std::vector<tgfx::TcTextureTransfer> transfers;
+        tgfx::ITcTextureUploadQueue* queue = nullptr;
         size_t index = 0;
         uint32_t mip = 0, row = 0;
 
         explicit Probe(tgfx::IRenderDevice& owner) : device(owner) {}
         ~Probe() {
+            if (queue)
+                return; // Published images belong to the device cache.
             for (const auto& image : images)
                 if (image.handle)
                     device.destroy(image.handle);
@@ -63,6 +68,45 @@ namespace {
                 bytes += upload->levels[m].size;
             std::fprintf(stderr, "PLAN %zu %u %s\n", bytes, upload->count, source->name ? source->name : source->uuid);
             images.push_back({std::move(source), upload, desc});
+        }
+
+        size_t queue_step(int micros) {
+            using Queue = tgfx::ITcTextureUploadQueue;
+            using Status = tgfx::TcTextureTransferStatus;
+            const auto deadline = micros ? Queue::Clock::now() + std::chrono::microseconds(micros)
+                                         : Queue::Clock::time_point::max();
+            queue->poll();
+            unsigned ops = 0;
+            while (transfers.size() < images.size() && ops < 32 && Queue::Clock::now() < deadline) {
+                transfers.push_back(queue->begin(images[transfers.size()].source.get()));
+                if (transfers.back().status() == Status::Failed)
+                    throw std::runtime_error("cannot start texture transfer");
+                ++ops;
+            }
+            while (index < transfers.size() && transfers[index].status() == Status::Complete) {
+                auto& image = images[index];
+                image.handle = queue->publish(transfers[index]);
+                if (!image.handle || device.ensure_tc_texture(image.source.get()) != image.handle)
+                    throw std::runtime_error("publication or cache hit failed");
+                ++index;
+            }
+            const auto before = queue->stats();
+            if (index == images.size()) {
+                std::fprintf(stderr, "QUEUE submitted=%llu strips=%llu payload=%llu staging=%llu "
+                                     "allocation=%llu destination=%llu pending=%zu\n",
+                             static_cast<unsigned long long>(before.submissions),
+                             static_cast<unsigned long long>(before.copies),
+                             static_cast<unsigned long long>(before.copied_bytes),
+                             static_cast<unsigned long long>(before.staging_capacity),
+                             static_cast<unsigned long long>(before.staging_allocation_bytes),
+                             static_cast<unsigned long long>(before.destination_allocation_bytes),
+                             before.in_flight);
+                return 0;
+            }
+            auto work = std::span(transfers).subspan(index);
+            if (queue->submit(work, 32 - ops, deadline) == Queue::Result::Failed)
+                throw std::runtime_error("texture queue submission failed");
+            return queue->stats().copied_bytes - before.copied_bytes;
         }
 
         size_t step(size_t limit, int micros) {
@@ -107,12 +151,17 @@ namespace {
     };
 }
 
-extern "C" void* plan_images(const char** materials, size_t count) {
+extern "C" void* plan_images(const char** materials, size_t count, int use_queue) {
     try {
         auto* device = tgfx::get_tgfx2_device();
         if (!device)
             throw std::runtime_error("no active render device");
         auto probe = std::make_unique<Probe>(*device);
+        if (use_queue) {
+            probe->queue = device->texture_upload_queue();
+            if (!probe->queue)
+                throw std::runtime_error("device does not support texture uploads in batches");
+        }
         for (size_t i = 0; i < count; ++i) {
             std::unique_ptr<const tc_material, decltype(&tc_material_read_release)> mat(
                 tc_material_read(tc_material_find(materials[i])), tc_material_read_release);
@@ -138,7 +187,7 @@ extern "C" void* plan_images(const char** materials, size_t count) {
 
 extern "C" int upload_step(Probe* probe, size_t limit, int micros, size_t* bytes) {
     try {
-        *bytes = probe->step(limit, micros);
+        *bytes = probe->queue ? probe->queue_step(micros) : probe->step(limit, micros);
         return probe->index == probe->images.size();
     } catch (const std::exception& e) {
         std::fprintf(stderr, "upload_step: %s\n", e.what());

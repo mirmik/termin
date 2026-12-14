@@ -14,6 +14,7 @@ namespace tgfx::vulkan_detail {
         PFN_vkResetFences reset_fences = vkResetFences;
         PFN_vkQueueWaitIdle queue_wait_idle = vkQueueWaitIdle;
         PFN_vkDeviceWaitIdle device_wait_idle = vkDeviceWaitIdle;
+        PFN_vkGetFenceStatus get_fence_status = vkGetFenceStatus;
     };
 
     // A submit/fence lifecycle failure leaves frame-slot ownership ambiguous.

@@ -14,6 +14,7 @@
 
 #include "tgfx2/pixel_format_utils.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
+#include "tgfx2/tc_texture_transfer.hpp"
 #include "tgfx2/vulkan/vulkan_shader_compiler.hpp"
 #include "vulkan_spirv_reflection.hpp"
 #include "vulkan_stats.hpp"
@@ -275,8 +276,15 @@ namespace tgfx {
             // proven. Keep the swapchain object too: its destructor releases
             // semaphores, fences and views belonging to this device.
             (void)swapchain_.release();
+            // Detach the native device. Drop CPU reads held by upload batches,
+            // but never recycle their native allocations or claim completion.
+            device_ = VK_NULL_HANDLE;
+            texture_uploads_.reset();
             return;
         }
+
+        // Release upload batches while the device and its image pool are alive.
+        texture_uploads_.reset();
 
         // Tear down the swapchain first — its sync objects and image
         // views are bound to device_ which is still alive at this point.

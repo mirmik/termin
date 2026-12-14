@@ -2,6 +2,7 @@
 
 #include "tgfx2/tc_texture_cache.hpp"
 
+#include <chrono>
 #include <cstddef>
 #include <span>
 #include <vector>
@@ -24,6 +25,34 @@ namespace tgfx {
         friend class TcTextureUploadBatch;
         struct State;
         std::shared_ptr<State> state_;
+    };
+
+    struct TcTextureUploadStats {
+        size_t in_flight = 0;
+        uint64_t submissions = 0;
+        uint64_t copies = 0;
+        uint64_t copied_bytes = 0;
+        uint64_t staging_capacity = 0;
+        uint64_t staging_allocation_bytes = 0;
+        uint64_t destination_allocation_bytes = 0; // Cumulative, including cancelled images.
+    };
+
+    // Optional, owned by the device. All calls are serialized on its owner.
+    // Poll even after cancellation to release submitted work without a frame.
+    class TGFX2_TYPE_API ITcTextureUploadQueue {
+    public:
+        enum class Result { Submitted, Busy, Idle, Failed };
+        using Clock = std::chrono::steady_clock;
+        virtual ~ITcTextureUploadQueue() = default;
+        [[nodiscard]] virtual TcTextureTransfer begin(const tc_texture* source) = 0;
+        // Submit at most one batch, skipping complete and waiting transfers.
+        // Busy means both slots are occupied. Idle means no work fit the step.
+        // Terminal device errors throw as they do on frame submission.
+        [[nodiscard]] virtual Result submit(std::span<TcTextureTransfer> transfers, size_t max_copies = 32,
+                                             Clock::time_point deadline = Clock::time_point::max()) = 0;
+        virtual void poll() = 0;
+        [[nodiscard]] virtual TextureHandle publish(TcTextureTransfer& transfer) = 0;
+        virtual TcTextureUploadStats stats() const = 0;
     };
 
     struct TcTextureCopy {

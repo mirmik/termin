@@ -7,6 +7,7 @@
 #include "tgfx2/vulkan/internal/image_transition_sync.hpp"
 #include "tgfx2/vulkan/vulkan_render_device.hpp"
 #include "tgfx2/vulkan/vulkan_type_conversions.hpp"
+#include "vulkan_texture_copy.hpp"
 
 #include <vk_mem_alloc.h>
 
@@ -273,93 +274,53 @@ namespace tgfx {
         }
     }
 
+    bool vulkan_detail::prepare_texture_copy(const VkTextureResource& image, uint32_t mip, uint32_t x, uint32_t y,
+                                             uint32_t width, uint32_t height, size_t offset, size_t bytes,
+                                             VkBufferImageCopy& region) {
+        const auto& desc = image.desc;
+        if (mip >= desc.mip_levels || mip >= 32) {
+            tc_log_error("[Vulkan upload] invalid mip %u (levels=%u)", mip, desc.mip_levels);
+            return false;
+        }
+        const uint32_t w = std::max(1u, desc.width >> mip);
+        const uint32_t h = std::max(1u, desc.height >> mip);
+        const size_t texel = pixel_format_byte_size(desc.format);
+        if (!width || !height || x >= w || y >= h || width > w - x || height > h - y ||
+            !texel || offset % texel || bytes % texel || bytes / texel != uint64_t(width) * height) {
+            tc_log_error("[Vulkan upload] invalid region (%u,%u %ux%u) mip %u (%ux%u), offset=%zu bytes=%zu",
+                         x, y, width, height, mip, w, h, offset, bytes);
+            return false;
+        }
+        region = {};
+        region.bufferOffset = offset;
+        region.imageSubresource.aspectMask = vk::format_aspect_flags(desc.format);
+        region.imageSubresource.mipLevel = mip;
+        region.imageSubresource.layerCount = 1;
+        region.imageOffset = {int32_t(x), int32_t(y), 0};
+        region.imageExtent = {width, height, 1};
+        return true;
+    }
+
+    void vulkan_detail::record_texture_copies(VulkanRenderDevice& device, VkCommandBuffer cmd, VkBuffer staging,
+                                              VkTextureResource& image, std::span<const VkBufferImageCopy> regions) {
+        const auto aspects = vk::format_image_aspect_flags(image.desc.format);
+        constexpr auto dst = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+        device.transition_image_layout(cmd, image.image, image.current_layout, dst, aspects);
+        vkCmdCopyBufferToImage(cmd, staging, image.image, dst, uint32_t(regions.size()), regions.data());
+        image.current_layout = texture_post_upload_layout(image.desc);
+        if (image.current_layout != dst)
+            device.transition_image_layout(cmd, image.image, dst, image.current_layout, aspects);
+    }
+
     void VulkanRenderDevice::upload_texture(TextureHandle dst, std::span<const uint8_t> data, uint32_t mip) {
         device_failure_.require_operational("texture upload");
         auto* res = textures_.get(dst.id);
-        if (!res) {
-            tc_log(TC_LOG_ERROR, "VulkanRenderDevice::upload_texture: invalid texture handle %u", dst.id);
+        if (!res || mip >= res->desc.mip_levels || mip >= 32) {
+            tc_log_error("[Vulkan upload] invalid texture %u or mip %u", dst.id, mip);
             return;
         }
-        if (mip >= res->desc.mip_levels) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture: mip %u out of range for texture %u (mips=%u)",
-                   mip,
-                   dst.id,
-                   res->desc.mip_levels);
-            return;
-        }
-
-        uint32_t w = std::max(1u, res->desc.width >> mip);
-        uint32_t h = std::max(1u, res->desc.height >> mip);
-        const uint32_t bytes_per_pixel = pixel_format_byte_size(res->desc.format);
-        if (bytes_per_pixel == 0) {
-            tc_log(
-                TC_LOG_ERROR, "VulkanRenderDevice::upload_texture: unsupported texture format for texture %u", dst.id);
-            return;
-        }
-        const size_t expected_size = static_cast<size_t>(w) * h * bytes_per_pixel;
-        if (data.size() != expected_size) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture: data size mismatch for texture %u mip %u (%zu bytes, expected "
-                   "%zu)",
-                   dst.id,
-                   mip,
-                   data.size(),
-                   expected_size);
-            return;
-        }
-
-        // Staging buffer
-        VkBufferCreateInfo stage_ci{};
-        stage_ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        stage_ci.size = data.size();
-        stage_ci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-        VmaAllocationCreateInfo stage_alloc_ci{};
-        stage_alloc_ci.usage = VMA_MEMORY_USAGE_CPU_ONLY;
-
-        VkBuffer staging = VK_NULL_HANDLE;
-        VmaAllocation staging_alloc = VK_NULL_HANDLE;
-        if (!vulkan_detail::create_and_fill_upload_buffer(
-                allocator_, stage_ci, stage_alloc_ci, data, staging, staging_alloc)) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture: failed to prepare staging buffer for texture %u",
-                   dst.id);
-            return;
-        }
-
-        try {
-            execute_immediate([&](VkCommandBuffer cmd) {
-                transition_image_layout(cmd,
-                                        res->image,
-                                        res->current_layout,
-                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                        vk::format_image_aspect_flags(res->desc.format));
-
-                VkBufferImageCopy region{};
-                region.imageSubresource.aspectMask = vk::format_aspect_flags(res->desc.format);
-                region.imageSubresource.mipLevel = mip;
-                region.imageSubresource.layerCount = 1;
-                region.imageExtent = {w, h, 1};
-
-                vkCmdCopyBufferToImage(cmd, staging, res->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-                VkImageLayout final_layout = texture_post_upload_layout(res->desc);
-                if (final_layout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-                    transition_image_layout(cmd,
-                                            res->image,
-                                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                            final_layout,
-                                            vk::format_image_aspect_flags(res->desc.format));
-                }
-            });
-        } catch (...) {
-            vmaDestroyBuffer(allocator_, staging, staging_alloc);
-            throw;
-        }
-
-        res->current_layout = texture_post_upload_layout(res->desc);
-        defer_vma_buffer_destroy(staging, staging_alloc);
+        upload_texture_region(dst, 0, 0, std::max(1u, res->desc.width >> mip),
+                              std::max(1u, res->desc.height >> mip), data, mip);
     }
 
     void VulkanRenderDevice::upload_texture_region(TextureHandle dst,
@@ -372,110 +333,32 @@ namespace tgfx {
         device_failure_.require_operational("texture region upload");
         auto* res = textures_.get(dst.id);
         if (!res) {
-            tc_log(TC_LOG_ERROR, "VulkanRenderDevice::upload_texture_region: invalid texture handle %u", dst.id);
+            tc_log_error("[Vulkan upload] invalid texture handle %u", dst.id);
             return;
         }
-        if (w == 0 || h == 0) {
+        VkBufferImageCopy region{};
+        if (!w || !h || !vulkan_detail::prepare_texture_copy(*res, mip, x, y, w, h, 0, data.size(), region))
             return;
-        }
-        if (mip >= res->desc.mip_levels) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture_region: mip %u out of range for texture %u (mips=%u)",
-                   mip,
-                   dst.id,
-                   res->desc.mip_levels);
-            return;
-        }
-
-        const uint32_t mip_w = std::max(1u, res->desc.width >> mip);
-        const uint32_t mip_h = std::max(1u, res->desc.height >> mip);
-        if (x >= mip_w || y >= mip_h || w > mip_w - x || h > mip_h - y) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture_region: region (%u,%u %ux%u) outside texture %u mip %u (%ux%u)",
-                   x,
-                   y,
-                   w,
-                   h,
-                   dst.id,
-                   mip,
-                   mip_w,
-                   mip_h);
-            return;
-        }
-
-        const uint32_t bytes_per_pixel = pixel_format_byte_size(res->desc.format);
-        if (bytes_per_pixel == 0) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture_region: unsupported texture format for texture %u",
-                   dst.id);
-            return;
-        }
-
-        const size_t expected_size = static_cast<size_t>(w) * h * bytes_per_pixel;
-        if (data.size() != expected_size) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture_region: data size mismatch for texture %u region (%zu bytes, "
-                   "expected %zu)",
-                   dst.id,
-                   data.size(),
-                   expected_size);
-            return;
-        }
 
         VkBufferCreateInfo stage_ci{};
         stage_ci.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO;
-        stage_ci.size = expected_size;
+        stage_ci.size = data.size();
         stage_ci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
         VmaAllocationCreateInfo stage_alloc_ci{};
         stage_alloc_ci.usage = VMA_MEMORY_USAGE_CPU_ONLY;
-
         VkBuffer staging = VK_NULL_HANDLE;
         VmaAllocation staging_alloc = VK_NULL_HANDLE;
         if (!vulkan_detail::create_and_fill_upload_buffer(
-                allocator_, stage_ci, stage_alloc_ci, data, staging, staging_alloc)) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::upload_texture_region: failed to prepare staging buffer for texture %u",
-                   dst.id);
+                allocator_, stage_ci, stage_alloc_ci, data, staging, staging_alloc))
             return;
-        }
-
-        const VkImageAspectFlags aspect = vk::format_aspect_flags(res->desc.format);
-        const auto image_aspects = vk::format_image_aspect_flags(res->desc.format);
         try {
             execute_immediate([&](VkCommandBuffer cmd) {
-                transition_image_layout(
-                    cmd, res->image, res->current_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, image_aspects);
-
-                VkBufferImageCopy region{};
-                region.bufferOffset = 0;
-                region.bufferRowLength = 0;
-                region.bufferImageHeight = 0;
-                region.imageSubresource.aspectMask = aspect;
-                region.imageSubresource.mipLevel = mip;
-                region.imageSubresource.baseArrayLayer = 0;
-                region.imageSubresource.layerCount = 1;
-                region.imageOffset = {
-                    static_cast<int32_t>(x),
-                    static_cast<int32_t>(y),
-                    0,
-                };
-                region.imageExtent = {w, h, 1};
-
-                vkCmdCopyBufferToImage(cmd, staging, res->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-                VkImageLayout final_layout = texture_post_upload_layout(res->desc);
-                if (final_layout != VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) {
-                    transition_image_layout(
-                        cmd, res->image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, final_layout, image_aspects);
-                }
+                vulkan_detail::record_texture_copies(*this, cmd, staging, *res, {&region, 1});
             });
         } catch (...) {
             vmaDestroyBuffer(allocator_, staging, staging_alloc);
             throw;
         }
-
-        res->current_layout = texture_post_upload_layout(res->desc);
         defer_vma_buffer_destroy(staging, staging_alloc);
     }
 

@@ -300,6 +300,7 @@ if(TGFX2_ENABLE_VULKAN)
         src/tgfx2/vulkan/vulkan_spirv_reflection.cpp
         src/tgfx2/vulkan/vulkan_type_conversions.cpp
         src/tgfx2/vulkan/vulkan_transfer.cpp
+        src/tgfx2/vulkan/vulkan_texture_uploads.cpp
         src/tgfx2/vulkan/vulkan_readback.cpp
         src/tgfx2/vulkan/vulkan_shader_compiler.cpp
         src/tgfx2/vulkan/vulkan_stats.cpp
@@ -1056,6 +1057,14 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         add_test(NAME tgfx2_vulkan_texture_views_test COMMAND tgfx2_vulkan_texture_views_test)
         set_tests_properties(tgfx2_vulkan_texture_views_test PROPERTIES TIMEOUT 60)
         termin_add_test_labels(tgfx2_vulkan_texture_views_test "termin:capability:vulkan")
+
+        add_executable(tgfx2_vulkan_texture_uploads_test tests/test_tgfx2_vulkan_texture_uploads.cpp)
+        target_compile_definitions(tgfx2_vulkan_texture_uploads_test PRIVATE TGFX2_HAS_VULKAN)
+        target_link_libraries(tgfx2_vulkan_texture_uploads_test PRIVATE termin_graphics2 Vulkan::Vulkan)
+        termin_set_rpath_test(tgfx2_vulkan_texture_uploads_test)
+        add_test(NAME tgfx2_vulkan_texture_uploads_test COMMAND tgfx2_vulkan_texture_uploads_test)
+        set_tests_properties(tgfx2_vulkan_texture_uploads_test PROPERTIES TIMEOUT 60)
+        termin_add_test_labels(tgfx2_vulkan_texture_uploads_test "termin:capability:vulkan")
 
         add_executable(tgfx2_vulkan_clear_rect_test tests/test_tgfx2_vulkan_clear_rect.cpp)
         target_compile_definitions(tgfx2_vulkan_clear_rect_test PRIVATE TGFX2_HAS_VULKAN)

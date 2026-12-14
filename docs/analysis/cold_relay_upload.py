@@ -1,4 +1,4 @@
-"""Measure private texture uploads with a live menu after explicit CPU preload."""
+"""Measure private or device-queued texture uploads with a live menu after CPU preload."""
 
 import argparse
 import ctypes as C
@@ -51,7 +51,7 @@ class UploadProbe(MenuProbe):
         scene = self._engine.scene_manager.get_scene(SceneKey(MISSION, SceneRole.RUNTIME))
         roots = collect_scene_resources(scene)
         ids = sorted(r.uuid.encode() for r in roots if isinstance(r, TcMaterial))
-        self.plan = lib.plan_images((C.c_char_p * len(ids))(*ids), len(ids))
+        self.plan = lib.plan_images((C.c_char_p * len(ids))(*ids), len(ids), int(args.queue))
         if not self.plan:
             raise RuntimeError("Failed to select images")
         try:
@@ -93,9 +93,14 @@ if __name__ == "__main__":
     parser.add_argument("--mib", type=int, choices=(4, 8, 16, 32), default=16)
     parser.add_argument("--micros", type=int, default=2000, help="CPU budget per frame, 0 to disable")
     parser.add_argument("--verify", action="store_true")
+    parser.add_argument("--queue", action="store_true", help="use the device upload queue and publish to its cache")
     args = parser.parse_args()
+    if args.queue and args.mib != 16:
+        parser.error("--queue uses a fixed 16 MiB packet")
+    if args.micros < 0:
+        parser.error("--micros must be non-negative")
     lib = C.CDLL(str(args.library.resolve()))
-    lib.plan_images.argtypes = [C.POINTER(C.c_char_p), C.c_size_t]
+    lib.plan_images.argtypes = [C.POINTER(C.c_char_p), C.c_size_t, C.c_int]
     lib.plan_images.restype = C.c_void_p
     lib.upload_step.argtypes = [C.c_void_p, C.c_size_t, C.c_int, C.POINTER(C.c_size_t)]
     lib.verify_images.argtypes = [C.c_void_p]
