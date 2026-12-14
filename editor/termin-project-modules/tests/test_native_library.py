@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -13,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from termin.project_modules import runtime as runtime_module
-from termin_modules import ModuleState
+from termin_modules import CppModuleBackend, ModuleRuntime, ModuleState
 from termin_nanobind.runtime import find_sdk
 
 
@@ -90,6 +91,82 @@ def native_project(tmp_path: Path, monkeypatch):
         yield _NativeProject(runtime, artifact, source / "probe.cpp", build_marker, compile_version)
     finally:
         assert runtime.close()
+
+
+def test_relative_discovery_ignores_absolute_generated_header(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    header = tmp_path / "generated.hpp"
+    (tmp_path / "probe.module").write_text(json.dumps({
+        "name": "probe", "build": {
+            "output": "probe.bin",
+            "additional_outputs": [str(header)],
+            "command": "cmake -E touch probe.bin generated.hpp",
+        },
+    }), encoding="utf-8")
+    runtime = ModuleRuntime()
+    runtime.register_cpp_backend(CppModuleBackend())
+    try:
+        assert runtime.discover("."), runtime.last_error
+        assert runtime.build_module("probe"), runtime.last_error
+        future = header.stat().st_mtime + 60
+        os.utime(header, (future, future))
+        assert not runtime.needs_rebuild("probe")
+    finally:
+        runtime.shutdown()
+
+
+def test_native_additional_outputs_survive_partial_build_and_worker_warmup(native_project):
+    runtime = native_project.runtime
+    root = native_project.artifact.parent
+    descriptor = root / "probe.module"
+    config = json.loads(descriptor.read_text())
+    config["build"]["additional_outputs"] = [
+        "python/_${name}${python_ext_suffix}",
+        "generated/probe.hpp",
+    ]
+    descriptor.write_text(json.dumps(config), encoding="utf-8")
+    suffix = sysconfig.get_config_var("EXT_SUFFIX")
+    extension = root / "python" / f"_probe{suffix}"
+    header = root / "generated" / "probe.hpp"
+    (root / "runtime-build.cmake").write_text(
+        'file(APPEND "runtime-build.marker" "built\\n")\n'
+        f'file(WRITE "python/_probe{suffix}" "extension")\n'
+        'file(WRITE "generated/probe.hpp" "// generated")\n'
+        'message(STATUS "companions ready")\n',
+        encoding="utf-8",
+    )
+    primary_time = native_project.artifact.stat().st_mtime_ns
+    assert runtime.needs_rebuild("probe")
+    assert runtime.find("probe").native_additional_outputs == [extension, header]
+    assert runtime.prepare_module_artifacts(), runtime.last_error
+    assert extension.is_file() and header.is_file()
+    assert native_project.artifact.stat().st_mtime_ns == primary_time
+    for generated in (extension, header, native_project.artifact):
+        assert runtime.mark_modules_dirty_for_path(generated) == []
+    assert not runtime.needs_rebuild("probe")
+    assert runtime.load_project(root), runtime.last_error
+    assert native_project.build_marker.read_text().splitlines() == ["built"]
+
+    extension.unlink()
+    assert runtime.changed_modules() == ["probe"]
+    assert runtime.prepare_changed_modules_for_play(), runtime.last_error
+    assert extension.is_file()
+    assert not runtime.needs_rebuild("probe")
+    assert native_project.build_marker.read_text().splitlines() == ["built", "built"]
+
+    # A watcher notification arriving during the build belongs to the next one.
+    def observe_edit(module_id, line):
+        if "companions ready" in line:
+            runtime.mark_inputs_changed(module_id)
+
+    runtime.add_build_output_listener(observe_edit)
+    try:
+        assert runtime.build_module("probe"), runtime.last_error
+    finally:
+        runtime.remove_build_output_listener(observe_edit)
+    assert runtime.needs_rebuild("probe")
+    assert runtime.build_module("probe"), runtime.last_error
+    assert not runtime.needs_rebuild("probe")
 
 
 def test_native_binding_follows_dependency_reload(native_project):
