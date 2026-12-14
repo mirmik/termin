@@ -80,7 +80,9 @@ int main() {
         m.light_space_matrix = Mat44f::identity();
         m.light_space_matrix(3, 0) = -2.0f - i;
     }
-    const auto block = pack_shadow_block(maps, view, maps.size());
+    std::array<Light, 4> lights{};
+    lights[3].shadows.bias = 0.0;
+    const auto block = pack_shadow_block(maps, lights, view, maps.size());
     const auto bytes = std::bit_cast<std::array<unsigned char, sizeof(block)>>(block);
     std::printf("bytes ");
     for (unsigned char byte : bytes)

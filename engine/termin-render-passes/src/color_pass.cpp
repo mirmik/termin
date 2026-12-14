@@ -693,7 +693,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         }
 
         const size_t active_shadow_budget = std::min<size_t>(MAX_SHADOW_MAPS, device.capabilities().max_shadow_maps);
-        const ShadowBlockStd140 sb = pack_shadow_block(data.shadow_maps, data.view, active_shadow_budget);
+        const ShadowBlockStd140 sb = pack_shadow_block(data.shadow_maps, data.lights, data.view, active_shadow_budget);
 
         auto begin_output_pass = [&](bool clear_depth_now) -> bool {
             if (!multiview_mode_) {

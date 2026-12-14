@@ -88,17 +88,26 @@ def _assert_query_path(query: DetourQuerySession, start: tuple[float, float, flo
     assert path[-1][1] == pytest.approx(end[1])
 
 
-def test_scaled_translated_cube_keeps_scale_in_bake_space_pathfinding() -> None:
+@pytest.mark.parametrize(("scale_x", "limit"), [(5.0, 45.0), (-5.0, 45.0), (5.0, 0.0), (5.0, 90.0)])
+def test_scaled_translated_cube_keeps_scale_in_bake_space_pathfinding(scale_x, limit, capfd) -> None:
     root = Entity("navmesh_scaled_root")
     root.transform.set_local_position(Vec3(10.0, 20.0, 0.0))
-    root.transform.set_local_scale(5.0, 5.0, 0.3)
+    root.transform.set_local_scale(scale_x, 5.0, 0.3)
 
     builder = RecastNavMeshBuilderComponent()
     root.add_component(builder)
     _configure_builder(builder)
+    builder.agent_max_slope = limit
     _attach_cube_mesh(root, "navmesh-scaled-root-cube")
 
     query = _build_query_session(builder)
+
+    # Only the two top triangles pass classification, even for a mirrored mesh.
+    # Check the final height too, since the underside has the same footprint.
+    out, err = capfd.readouterr()
+    assert "Walkable triangles: 2 / 12" in out + err
+    closest = query.closest_point((0.0, 0.0, 0.2))
+    assert closest.success and closest.point[2] == pytest.approx(0.15, abs=builder.cell_height)
 
     _assert_query_path(
         query,

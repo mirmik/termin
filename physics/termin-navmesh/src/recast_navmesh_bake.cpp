@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <numbers>
+#include <termin/geom/vec3.hpp>
 #include <termin/navmesh/navmesh_bake_source.hpp>
 #include <vector>
 
@@ -93,7 +95,7 @@ namespace termin {
         constexpr float max_erosion_radius = std::numeric_limits<unsigned char>::max() / 2;
         if (!valid_voxel_count(walkable_height) || !valid_voxel_count(walkable_climb) ||
             !(walkable_radius >= 0.0f && walkable_radius <= max_erosion_radius) || !valid_voxel_count(max_edge) ||
-            !std::isfinite(build_config.agent_max_slope) ||
+            !(build_config.agent_max_slope >= 0.0f && build_config.agent_max_slope <= 90.0f) ||
             !std::isfinite(build_config.max_simplification_error) ||
             !std::isfinite(build_config.detail_sample_dist) ||
             !std::isfinite(build_config.detail_sample_max_error) ||
@@ -154,22 +156,29 @@ namespace termin {
             return result;
         }
 
-        std::vector<unsigned char> tri_areas(ntris, navmesh_detour_area_to_recast_area(build_config.default_area_id));
-        rcMarkWalkableTriangles(&ctx, cfg.walkableSlopeAngle, verts, nverts, tris, ntris, tri_areas.data());
+        // The editor allows both 0 and 90 degrees. Recast's strict float
+        // cosine comparison rejects flat floors at 0 and accepts walls at 90.
+        // Keep rejected faces solid for rasterization, with no Detour area.
+        const double max_slope = cfg.walkableSlopeAngle * (std::numbers::pi / 180.0);
+        const auto vertex = [verts](int index) {
+            const float* p = verts + index * 3;
+            return Vec3{p[0], p[1], p[2]};
+        };
+        std::vector<unsigned char> tri_areas(ntris, RC_NULL_AREA);
+        int walkable_count = 0;
         for (int i = 0; i < ntris; ++i) {
-            if (tri_areas[i] == RC_NULL_AREA) {
+            const int* tri = tris + i * 3;
+            const Vec3 a = vertex(tri[0]);
+            const Vec3 normal = (vertex(tri[1]) - a).cross(vertex(tri[2]) - a);
+            if (normal.y <= 0.0 || std::atan2(std::hypot(normal.x, normal.z), normal.y) > max_slope) {
                 continue;
             }
+            ++walkable_count;
             const int area_id =
                 triangle_area_ids ? static_cast<int>(triangle_area_ids[i]) : build_config.default_area_id;
             tri_areas[i] = navmesh_detour_area_to_recast_area(area_id);
         }
 
-        int walkable_count = 0;
-        for (int i = 0; i < ntris; i++) {
-            if (tri_areas[i] != RC_NULL_AREA)
-                walkable_count++;
-        }
         tc_log_info("[NavMesh] Walkable triangles: %d / %d", walkable_count, ntris);
 
         if (!rcRasterizeTriangles(&ctx, verts, nverts, tris, tri_areas.data(), ntris, *hf, cfg.walkableClimb)) {

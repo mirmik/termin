@@ -676,6 +676,7 @@ def test_light_component_inspector_and_scene_roundtrip(mode):
         for field, value in {
             "light_type": "spot", "bake_mode": mode, "range": 12,
             "inner_angle": 0.2, "outer_angle": 0.6, "attenuation": [1, 0.3, 0.04],
+            "shadows_bias": 0.012, "shadows_normal_bias": 0.035,
         }.items():
             ref.set_field_checked(field, value)
         for invalid in ("", "static", "Baked", 2, None):
@@ -688,6 +689,8 @@ def test_light_component_inspector_and_scene_roundtrip(mode):
         data = next(item["data"] for item in hierarchy["components"] if item["type"] == "LightComponent")
         assert data["bake_mode"] == mode
         assert data["attenuation"] == pytest.approx((1, 0.3, 0.04))
+        assert data["shadows_bias"] == pytest.approx(0.012)
+        assert data["shadows_normal_bias"] == pytest.approx(0.035)
         restored = Entity.deserialize_hierarchy(hierarchy, destination, None).get_component(LightComponent)
         assert restored.bake_mode == mode and restored.light_type == "spot"
         assert restored.attenuation == pytest.approx((1, 0.3, 0.04))
@@ -697,6 +700,8 @@ def test_light_component_inspector_and_scene_roundtrip(mode):
         assert light.outer_angle == pytest.approx(0.6)
         assert light.attenuation.linear == pytest.approx(0.3)
         assert light.attenuation.quadratic == pytest.approx(0.04)
+        assert light.shadows.bias == pytest.approx(0.012)
+        assert light.shadows.normal_bias == pytest.approx(0.035)
     finally:
         source.destroy()
         destination.destroy()

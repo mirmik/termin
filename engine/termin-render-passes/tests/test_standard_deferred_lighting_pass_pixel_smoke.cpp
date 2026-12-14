@@ -360,6 +360,31 @@ namespace {
         }
         check_shader_contract(*device);
 
+        // The first map belongs to the directional light, even when it is
+        // second in the light array. Depth 0.2 with a split length of 2
+        // needs a total receiver bias of at least 0.4 scene units.
+        std::swap(lights[0], lights[1]);
+        lights[0].shadows.bias = 1.0;
+        shadows[0].light_index = 1;
+        shadows[0].cascade_split_far = 2.0f;
+        const auto check_bias = [&](float scene_bias, float light_bias, bool shadowed) {
+            lights[1].shadows.bias = light_bias;
+            tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, scene_bias);
+            render_lighting(0.0f);
+            const float red = pixel_at(pixels, 13, 7)[0];
+            require(shadowed ? near(red, EMISSION[0]) : red > EMISSION[0] + 0.1f,
+                    "Deferred receiver bias did not match the map's light and split range");
+        };
+        check_bias(0, 0.25f, true);
+        check_bias(0.25f, 0, true);
+        check_bias(0.25f, 0.25f, false);
+        check_bias(0, 0.5f, false);
+        check_bias(0.5f, 0, false);
+        tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
+        lights = create_lights();
+        shadows[0].light_index = 0;
+        shadows[0].cascade_split_far = 1.0f;
+
         // Only the local light contributes green above emission. Divide by its
         // unattenuated response at the same pixel to cancel the material BRDF.
         const termin::Vec3 receiver{0.4 + 0.5 / WIDTH, 1.0 / HEIGHT, 0.65};

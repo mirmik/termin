@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <span>
 
+#include <termin/lighting/light.hpp>
 #include <termin/lighting/lighting_upload.hpp>
 #include <tgfx2/descriptors.hpp>
 
@@ -23,6 +24,7 @@ namespace termin {
     static_assert(sizeof(ShadowBlockStd140) == SHADOW_BLOCK_STD140_SIZE);
 
     inline ShadowBlockStd140 pack_shadow_block(std::span<const ShadowMapArrayEntry> maps,
+                                               std::span<const Light> lights,
                                                const Mat44f& view,
                                                size_t max_maps) {
         ShadowBlockStd140 block{};
@@ -42,6 +44,10 @@ namespace termin {
             block.split_far[i][0] = map.cascade_split_far;
             block.texel_size[i][0] = map.width > 0 ? 1.0f / static_cast<float>(map.width) : 0.0f;
             block.texel_size[i][1] = map.height > 0 ? 1.0f / static_cast<float>(map.height) : 0.0f;
+            // Cascades of the same light share its receiver bias. Use the
+            // spare z lane to keep the shadow block layout unchanged.
+            if (map.light_index >= 0 && static_cast<size_t>(map.light_index) < lights.size())
+                block.texel_size[i][2] = static_cast<float>(lights[map.light_index].shadows.bias);
         }
         for (int col = 0; col < 4; ++col) {
             block.camera_view_depth[col] = view(col, 1);
