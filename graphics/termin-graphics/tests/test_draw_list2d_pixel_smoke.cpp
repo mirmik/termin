@@ -102,13 +102,13 @@ namespace {
                                NoFonts& resources,
                                tgfx::TextureHandle target) {
         using Pixels = std::vector<float>;
-        const termin::LinearColor black{0, 0, 0, 1};
-        const auto render = [&](tgfx::DrawList2DBuilder& builder, Pixels& pixels) {
+        const auto render_to = [&](tgfx::DrawList2DBuilder& builder, Pixels& pixels,
+                                   tgfx::TextureHandle output, termin::LinearColor background) {
             auto list = builder.freeze();
             if (!list)
                 return false;
             context.begin_frame();
-            context.begin_pass(target, {}, &black, 1.0f, false);
+            context.begin_pass(output, {}, &background, 1.0f, false);
             canvas.begin(context, width, height);
             const bool executed = canvas.execute(*list, resources);
             canvas.end();
@@ -116,7 +116,10 @@ namespace {
             context.end_frame();
             device.wait_idle();
             pixels.resize(width * height * 4);
-            return device.read_texture_rgba_float(target, pixels.data()) && executed;
+            return device.read_texture_rgba_float(output, pixels.data()) && executed;
+        };
+        const auto render = [&](tgfx::DrawList2DBuilder& builder, Pixels& pixels) {
+            return render_to(builder, pixels, target, {0, 0, 0, 1});
         };
         const auto pixel = [](const Pixels& p, unsigned x, unsigned y) {
             return p.data() + (y * width + x) * 4;
@@ -135,6 +138,48 @@ namespace {
                 std::fprintf(stderr, "DrawList2D regression failed: %s\n", name);
             passed &= condition;
         };
+
+        tgfx::TextureDesc layer_desc;
+        layer_desc.width = width;
+        layer_desc.height = height;
+        layer_desc.format = tgfx::PixelFormat::RGBA32F;
+        layer_desc.usage = tgfx::TextureUsage::ColorAttachment | tgfx::TextureUsage::Sampled |
+                           tgfx::TextureUsage::CopySrc;
+        const auto layer = device.create_texture(layer_desc);
+        if (!layer)
+            return false;
+        Pixels frame;
+        const auto matches = [&](unsigned x, std::array<float, 4> expected) {
+            const auto* actual = pixel(frame, x, height / 2);
+            for (unsigned c = 0; c < 4; ++c)
+                if (!(std::abs(actual[c] - expected[c]) < 0.005f))
+                    return false;
+            return true;
+        };
+        for (float a : {1.0f, 0.0f}) {
+            tgfx::DrawList2DBuilder shapes;
+            check(shapes.push_opacity(0.5f) &&
+                      shapes.rect({16, 0, 48, 64}, tgfx::FillPaint{{1, 0, 0, 1}}) &&
+                      shapes.rect({32, 0, 32, 64}, tgfx::FillPaint{{0, 1, 0, 1}}) &&
+                      shapes.pop_opacity() && render_to(shapes, frame, layer, {0, 0, a, a}) &&
+                      matches(8, {0, 0, a, a}) && matches(24, {0.5f, 0, 0.5f * a, 0.5f + 0.5f * a}) &&
+                      matches(40, {0.25f, 0.5f, 0.25f * a, 0.75f + 0.25f * a}),
+                  "source over preserves opaque alpha and accumulates coverage on transparent black");
+        }
+        for (float opacity : {1.0f, 0.5f}) {
+            tgfx::DrawList2DBuilder composite;
+            check(composite.push_opacity(opacity) &&
+                      composite.image(layer, {0, 0, 64, 64}, {0, 0, 1, 1}, {1, 1, 1, 1},
+                                      tgfx::DrawTextureSampling2D::Nearest, tgfx::DrawTextureAlpha2D::Premultiplied) &&
+                      composite.pop_opacity() &&
+                      composite.rect({48, 0, 16, 64}, tgfx::FillPaint{{1, 0, 0, 0.5f}}) &&
+                      render_to(composite, frame, target, {0, 0, 1, 1}) &&
+                      matches(8, {0, 0, 1, 1}) && matches(24, {0.5f * opacity, 0, 1 - 0.5f * opacity, 1}) &&
+                      matches(40, {0.25f * opacity, 0.5f * opacity, 1 - 0.75f * opacity, 1}) &&
+                      matches(56, {0.5f + 0.125f * opacity, 0.25f * opacity, 0.5f - 0.375f * opacity, 1}),
+                  "composite a transparent Canvas layer once, then resume straight-alpha drawing");
+        }
+        device.destroy(layer);
 
         tgfx::Canvas2DRenderer background_canvas;
         const auto retained_frame = [&](RetainedBackground::ChangeState change_state, Pixels& pixels) {

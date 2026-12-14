@@ -455,6 +455,9 @@ def test_canvas2d_binding_smoke():
     renderer = tgfx.Canvas2DRenderer()
     assert renderer.default_font is None
     assert renderer.measure_text("no font", 14.0) == (0.0, 0.0)
+    texture = tgfx.Tgfx2TextureHandle()
+    renderer.draw_texture(texture, 0, 0, 1, 1)
+    renderer.draw_texture(texture, 0, 0, 1, 1, alpha=tgfx.DrawTextureAlpha2D.Premultiplied)
     with pytest.raises(TypeError):
         renderer.draw_rect(0.0, 0.0, 1.0, 1.0, (1.0, 0.5, 0.25, 1.0))
 

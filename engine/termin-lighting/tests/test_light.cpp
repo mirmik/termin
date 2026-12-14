@@ -42,4 +42,28 @@ TEST_CASE("Point and spot lights preserve range and cone boundaries") {
     CHECK_EQ(outside.attenuation, 0.0);
 }
 
+TEST_CASE("Local lights smoothly reach zero over the last fifth of their range") {
+    termin::Light light;
+    light.direction = {0, 0, -1};
+    light.attenuation = {1.25, 0, 1};
+    for (auto type : {termin::LightType::Point, termin::LightType::Spot}) {
+        light.type = type;
+        const auto window = [&](double distance) {
+            return light.sample({0, 0, -distance}).attenuation * (1.25 + distance * distance);
+        };
+        light.range = 3.0;
+        CHECK(std::abs(window(2.4) - 1.0) < 1e-12);
+        CHECK(std::abs(window(2.55) - 0.84375) < 1e-12);
+        CHECK(std::abs(window(2.7) - 0.5) < 1e-12);
+        CHECK(std::abs(window(2.85) - 0.15625) < 1e-12);
+        CHECK(window(3.0 - 1e-5) < 1e-9);
+        CHECK_EQ(window(3.0), 0.0);
+        CHECK_EQ(window(3.01), 0.0);
+        light.range = 0.0;
+        CHECK(std::abs(window(4.0) - 1.0) < 1e-12);
+        light.range.reset();
+        CHECK(std::abs(window(4.0) - 1.0) < 1e-12);
+    }
+}
+
 GUARD_TEST_MAIN();

@@ -188,6 +188,10 @@ def test_local_source_attenuation_range_cone_and_occlusion(kind):
     source.position = Vec3(0, 0, 2)
     np.testing.assert_array_equal(received(), np.zeros_like(expected))
     source.position = Vec3(0, 0, 1)
+    source.range = 1 / 0.9
+    np.testing.assert_allclose(received(), expected * 0.5)
+    source.range = 1.0
+    np.testing.assert_array_equal(received(), np.zeros_like(expected))
     source.range = 0.5
     np.testing.assert_array_equal(received(), np.zeros_like(expected))
     if kind == LightType.SPOT:

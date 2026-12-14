@@ -1,5 +1,7 @@
 #include <termin/lighting/light.hpp>
 
+#include <algorithm>
+
 namespace termin {
 
     Vec3 Light::intensity_rgb() const {
@@ -35,11 +37,13 @@ namespace termin {
     }
 
     double Light::distance_weight(double distance) const {
-        double weight = attenuation.evaluate(distance);
-        if (range.has_value() && distance > range.value()) {
-            weight = 0.0;
-        }
-        return weight;
+        const double weight = attenuation.evaluate(distance);
+        if (!range || *range <= 0.0)
+            return weight;
+        // Match compute_distance_attenuation in termin_lighting.slang. Fade
+        // over the last fifth with zero slope at both ends of the window.
+        const double t = std::clamp((1.0 - distance / *range) * 5.0, 0.0, 1.0);
+        return weight * t * t * (3.0 - 2.0 * t);
     }
 
     double Light::spot_weight(const Vec3& light_direction) const {

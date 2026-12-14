@@ -109,6 +109,8 @@ namespace tgfx {
         hash_combine(h, std::hash<bool>{}(k.blend.enabled));
         hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.src_color)));
         hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.dst_color)));
+        hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.src_alpha)));
+        hash_combine(h, std::hash<int>{}(static_cast<int>(k.blend.dst_alpha)));
         hash_combine(h, std::hash<uint32_t>{}(k.color_format_count));
         for (uint32_t i = 0; i < k.color_format_count; ++i) {
             hash_combine(h, std::hash<int>{}(static_cast<int>(k.color_formats[i])));

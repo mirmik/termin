@@ -278,6 +278,8 @@ namespace tgfx {
         void set_depth_func(CompareOp op);
         void set_blend(bool enabled);
         void set_blend_func(BlendFactor src, BlendFactor dst);
+        void set_blend_func_separate(BlendFactor src_color, BlendFactor dst_color,
+                                     BlendFactor src_alpha, BlendFactor dst_alpha);
         void set_cull(CullMode mode);
         void set_polygon_mode(PolygonMode mode);
         void set_depth_bias(bool enabled, float constant = 0.0f, float slope = 0.0f, float clamp = 0.0f);

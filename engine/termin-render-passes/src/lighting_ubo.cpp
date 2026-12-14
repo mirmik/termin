@@ -43,7 +43,7 @@ namespace termin {
             ld.color = Vec3f{float(light.color.x), float(light.color.y), float(light.color.z)};
             ld.intensity = float(light.intensity);
             ld.direction = Vec3f{float(light.direction.x), float(light.direction.y), float(light.direction.z)};
-            ld.range = light.range ? float(*light.range) : 1e9f;
+            ld.range = float(light.range.value_or(0.0));
             ld.position = Vec3f{float(light.position.x), float(light.position.y), float(light.position.z)};
             ld.type = light.type == LightType::Directional ? 0.0f : light.type == LightType::Point ? 1.0f : 2.0f;
             ld.attenuation = Vec3f{

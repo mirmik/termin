@@ -54,13 +54,14 @@ public float get_light_blend_distance(int i) { return lighting.u_lights[i].outer
 public float compute_distance_attenuation(float3 attenuation, float range, float dist) {
     float denom = attenuation.x + attenuation.y * dist + attenuation.z * dist * dist;
     if (denom <= 0.0) {
-        return 1.0;
+        return 0.0;
     }
     float weight = 1.0 / denom;
-    if (range > 0.0 && dist > range) {
-        weight = 0.0;
-    }
-    return weight;
+    if (range <= 0.0)
+        return weight;
+    // Same finite-range window as Light::distance_weight in the offline baker.
+    float t = saturate((1.0 - dist / range) * 5.0);
+    return weight * t * t * (3.0 - 2.0 * t);
 }
 
 public float compute_spot_weight(float3 light_dir, float3 L, float inner_angle, float outer_angle) {

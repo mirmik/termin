@@ -605,6 +605,8 @@ namespace tgfx_bindings {
                  nb::arg("clamp") = 0.0f)
             .def("set_blend", &tgfx::RenderContext2::set_blend)
             .def("set_blend_func", &tgfx::RenderContext2::set_blend_func, nb::arg("src"), nb::arg("dst"))
+            .def("set_blend_func_separate", &tgfx::RenderContext2::set_blend_func_separate,
+                 nb::arg("src_color"), nb::arg("dst_color"), nb::arg("src_alpha"), nb::arg("dst_alpha"))
             .def("set_cull",
                  [](tgfx::RenderContext2& self, int mode) { self.set_cull(static_cast<tgfx::CullMode>(mode)); })
             .def("set_color_mask", &tgfx::RenderContext2::set_color_mask)
@@ -1304,6 +1306,10 @@ namespace tgfx_bindings {
             .value("Linear", tgfx::CanvasTextureSampling::Linear)
             .value("Nearest", tgfx::CanvasTextureSampling::Nearest);
 
+        nb::enum_<tgfx::DrawTextureAlpha2D>(m, "DrawTextureAlpha2D")
+            .value("Straight", tgfx::DrawTextureAlpha2D::Straight)
+            .value("Premultiplied", tgfx::DrawTextureAlpha2D::Premultiplied);
+
         m.attr("CanvasSrgbColor") = nb::module_::import_("termin.base._geom_native").attr("SrgbColor");
 
         m.attr("CanvasVec2") = nb::module_::import_("termin.base._geom_native").attr("Vec2f");
@@ -1382,9 +1388,10 @@ namespace tgfx_bindings {
                    float h,
                    std::optional<tgfx::CanvasSrgbColor> tint,
                    bool flip_v,
-                   tgfx::CanvasTextureSampling sampling) {
+                   tgfx::CanvasTextureSampling sampling,
+                   tgfx::DrawTextureAlpha2D alpha) {
                     self.draw_texture(
-                        texture, x, y, w, h, tint.value_or(tgfx::CanvasSrgbColor{1, 1, 1, 1}), flip_v, sampling);
+                        texture, x, y, w, h, tint.value_or(tgfx::CanvasSrgbColor{1, 1, 1, 1}), flip_v, sampling, alpha);
                 },
                 nb::arg("texture"),
                 nb::arg("x"),
@@ -1393,7 +1400,8 @@ namespace tgfx_bindings {
                 nb::arg("h"),
                 nb::arg("tint").none() = nb::none(),
                 nb::arg("flip_v") = false,
-                nb::arg("sampling") = tgfx::CanvasTextureSampling::Linear)
+                nb::arg("sampling") = tgfx::CanvasTextureSampling::Linear,
+                nb::arg("alpha") = tgfx::DrawTextureAlpha2D::Straight)
             .def(
                 "draw_text",
                 [resolve_text2d_anchor](tgfx::Canvas2DRenderer& self,

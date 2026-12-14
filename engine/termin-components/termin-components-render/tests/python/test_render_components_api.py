@@ -641,7 +641,9 @@ def test_light_component_bake_defaults_and_direct_api():
     sample = light.to_light()
     assert sample.range == 2.0
     assert (sample.inner_angle, sample.outer_angle) == (0.1, 0.5)
-    assert sample.sample(Vec3(0, 0, 2)).attenuation == pytest.approx(0.25)
+    assert sample.sample(Vec3(0, 0, 1)).attenuation == pytest.approx(1.0)
+    assert sample.sample(Vec3(0, 0, 1.8)).attenuation == pytest.approx(0.5 / 1.8**2)
+    assert sample.sample(Vec3(0, 0, 2)).attenuation == 0.0
     assert sample.sample(Vec3(0, 0, 3)).attenuation == 0.0
     light.range = None
     assert light.to_light().range is None

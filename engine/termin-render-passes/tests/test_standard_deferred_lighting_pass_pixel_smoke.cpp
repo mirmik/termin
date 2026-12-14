@@ -296,7 +296,7 @@ namespace {
         require(scene.valid(), "Failed to create deferred lighting smoke scene");
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.0f);
         tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
-        const auto lights = create_lights();
+        auto lights = create_lights();
         termin::SceneRenderServices scene_services(scene);
         scene_services.lights = lights;
         termin::RenderExecutionCapabilities capabilities;
@@ -359,6 +359,34 @@ namespace {
             check_pixels(pixels, metallic);
         }
         check_shader_contract(*device);
+
+        // Only the local light contributes green above emission. Divide by its
+        // unattenuated response at the same pixel to cancel the material BRDF.
+        const termin::Vec3 receiver{0.4 + 0.5 / WIDTH, 1.0 / HEIGHT, 0.65};
+        auto& local = lights[1];
+        local.position = {0.4, 0, 2.17};
+        local.direction = {0, 0, -1};
+        local.intensity = 8;
+        const auto green = [&]() {
+            scene_services.lights = lights;
+            render_lighting(0.0f);
+            return pixel_at(pixels, WIDTH / 2, HEIGHT / 2)[1] - EMISSION[1];
+        };
+        const float reference = green();
+        require(reference > 0.2f, "Missing local light reference");
+        local.attenuation = {1.25, 0, 1};
+        const double distance = (local.position - receiver).norm();
+        for (auto type : {termin::LightType::Point, termin::LightType::Spot}) {
+            local.type = type;
+            for (double fraction : {0.0, 0.75, 0.8, 0.85, 0.9, 0.95, 1.0, 1.001}) {
+                local.range = fraction > 0 ? distance / fraction : 0.0;
+                const double cpu = local.sample(receiver).attenuation;
+                const double gpu = green() / reference;
+                require(std::abs(cpu - gpu) < 0.002, "Deferred local light attenuation differs from Light::sample");
+            }
+        }
+        lights = create_lights();
+        scene_services.lights = lights;
 
         // Occluding the whole sky must not attenuate the directional light,
         // the point light, their specular response or the HDR emission.

@@ -368,6 +368,11 @@ with open_authoring_project("Demo.terminproj") as project:
     before = inputs.manifest
     assert len(inputs.mixed) == len(inputs.baked) == 1
     assert inputs.baked[0].range is None
+    assert "range_falloff" not in before[point.uuid]["sources"][0]
+    from copy import deepcopy
+    previous = deepcopy(before)
+    del previous[spot.uuid]["sources"][0]["range_falloff"]
+    assert inputs.changes(previous) == [{"name": "spot", "uuid": spot.uuid, "change": "modified"}]
     value = inputs.mixed[0]
     assert value.direction.z < -0.999 and value.range == 8
     assert value.inner_angle == 0.25 and value.outer_angle == 0.5 and value.attenuation.quadratic == 0.25

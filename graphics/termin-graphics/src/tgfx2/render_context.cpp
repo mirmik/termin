@@ -571,11 +571,17 @@ namespace tgfx {
     }
 
     void RenderContext2::set_blend_func(BlendFactor src, BlendFactor dst) {
-        if (blend_.src_color != src || blend_.dst_color != dst || blend_.src_alpha != src || blend_.dst_alpha != dst) {
-            blend_.src_color = src;
-            blend_.dst_color = dst;
-            blend_.src_alpha = src;
-            blend_.dst_alpha = dst;
+        set_blend_func_separate(src, dst, src, dst);
+    }
+
+    void RenderContext2::set_blend_func_separate(BlendFactor src_color, BlendFactor dst_color,
+                                                 BlendFactor src_alpha, BlendFactor dst_alpha) {
+        if (blend_.src_color != src_color || blend_.dst_color != dst_color ||
+            blend_.src_alpha != src_alpha || blend_.dst_alpha != dst_alpha) {
+            blend_.src_color = src_color;
+            blend_.dst_color = dst_color;
+            blend_.src_alpha = src_alpha;
+            blend_.dst_alpha = dst_alpha;
             pipeline_dirty_ = true;
         }
     }
