@@ -12,6 +12,7 @@ struct tc_texture;
 namespace tgfx {
     class IRenderDevice;
     class TcDependencyRetirements;
+    class TcTextureTransfer;
 
     struct TcTextureKey {
         uint32_t index = 0;
@@ -30,6 +31,10 @@ namespace tgfx {
         ~TcTextureCache();
 
         TextureHandle ensure(IRenderDevice& device, TcDependencyRetirements& retirements, const tc_texture* source);
+        // See tc_texture_transfer.hpp. The transfer pins the CPU publication.
+        // Only publish after all its batches have completed on this device.
+        [[nodiscard]] TcTextureTransfer begin_upload(IRenderDevice& device, const tc_texture* source);
+        TextureHandle publish(TcDependencyRetirements& retirements, TcTextureTransfer& transfer);
         void invalidate(IRenderDevice& device, TcTextureKey key);
         void clear(IRenderDevice& device);
 
