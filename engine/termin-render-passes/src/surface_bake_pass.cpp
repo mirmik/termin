@@ -10,6 +10,7 @@
 #include <tcbase/tc_log.hpp>
 #include <termin/materials/bake_surface.hpp>
 #include <termin/render/material_pipeline.hpp>
+#include <termin/render/material_ubo_apply.hpp>
 #include <termin/render/standard_gbuffer_pass.hpp>
 #include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx2/device_factory.hpp>
@@ -189,7 +190,8 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             return shader;
         }
 
-        void render(const tc_material_phase* phase, const TcShader& shader, uint32_t columns, uint32_t rows) {
+        void render(const tc_material_phase* phase, const MaterialPhaseTextureReads& textures,
+                    const TcShader& shader, uint32_t columns, uint32_t rows) {
             tgfx::RenderContextFrameScope frame;
             frame.begin(context);
             if (!context.begin_pass(pass)) {
@@ -214,7 +216,8 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             resources.uniforms = &draw;
             resources.uniform_count = 1;
             if (!draw.binding ||
-                !prepare_material_pipeline_resources(context, *device, binding.shader, phase, resources)) {
+                !prepare_material_pipeline_resources(context, *device, binding.shader, phase, resources,
+                                                     textures.captured())) {
                 throw std::runtime_error("SurfaceBakePass cannot bind material resources");
             }
             context.draw_transient_arrays(stream.data(),
@@ -282,6 +285,8 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
         }
         const auto held = material.read_loaded();
         const tc_material_phase* phase = bake_phase(held.get());
+        // A multi-batch bake must see one image and sampler per authored slot.
+        const MaterialPhaseTextureReads textures(*phase);
         const TcShader shader = impl_->shader_for(TcShader(phase->shader).pinned());
         // Bound both GPU attachments and expanded vertex data even for R=1.
         const uint32_t max_axis = std::min(2048u, impl_->device->capabilities().max_texture_dimension_2d) / resolution;
@@ -302,7 +307,7 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
                         vertices.data() + tri * TRIANGLE_FLOATS + index * VERTEX_FLOATS, VERTEX_FLOATS, dst);
                 }
             }
-            impl_->render(phase, shader, columns, rows);
+            impl_->render(phase, textures, shader, columns, rows);
             impl_->read_tiles(batch, columns, resolution, output.data() + start * tile_size);
         }
     } catch (const std::exception& e) {

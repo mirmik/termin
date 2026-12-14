@@ -12,9 +12,9 @@ extern "C" {
 #include <cstdint>
 #include <cstring>
 #include <string>
-#include <utility>
 #include <tgfx/tgfx_api.h>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace termin {
@@ -34,148 +34,166 @@ namespace termin {
         std::string source_path;
         std::string uuid_hint;
         tgfx::TextureEncoding encoding = tgfx::TextureEncoding::Linear;
+        bool mipmap = false;
+        tc_sampler_desc sampler = tc_sampler_desc_default();
     };
 
-    // TcTexture - texture wrapper with registry integration
-    // Stores handle (index + generation) instead of raw pointer
+    class TcTextureRead {
+        const tc_texture* data_ = nullptr;
+        explicit TcTextureRead(const tc_texture* data)
+            : data_(data) {}
+
+    public:
+        TcTextureRead() = default;
+        static TcTextureRead read(tc_texture_handle h) {
+            return TcTextureRead(tc_texture_read(h));
+        }
+        static TcTextureRead read_loaded(tc_texture_handle h) {
+            return TcTextureRead(tc_texture_read_loaded(h));
+        }
+        static TcTextureRead retain(const tc_texture* data) {
+            return TcTextureRead(tc_texture_read_retain(data));
+        }
+        TcTextureRead(const TcTextureRead& other)
+            : data_(tc_texture_read_retain(other.data_)) {}
+        TcTextureRead(TcTextureRead&& other) noexcept
+            : data_(std::exchange(other.data_, nullptr)) {}
+        TcTextureRead& operator=(TcTextureRead other) noexcept {
+            std::swap(data_, other.data_);
+            return *this;
+        }
+        ~TcTextureRead() {
+            if (data_)
+                tc_texture_read_release(data_);
+        }
+        explicit operator bool() const {
+            return data_ != nullptr;
+        }
+        const tc_texture* get() const& {
+            return data_;
+        }
+        const tc_texture* get() const&& = delete;
+        const tc_texture* operator->() const& {
+            return data_;
+        }
+        const tc_texture* operator->() const&& = delete;
+    };
+
     class TGFX_API TcTexture {
+        TcTextureRead pinned_;
+
     public:
         tc_texture_handle handle = tc_texture_handle_invalid();
-
         TcTexture() = default;
-
         explicit TcTexture(tc_texture_handle h) {
             if (tc_texture_acquire(h))
                 handle = h;
         }
-
-        // The caller must own the input while its identity is read.
-        explicit TcTexture(tc_texture* data)
-            : TcTexture(data ? tc_texture_handle{data->header.pool_index, data->pool_generation}
-                            : tc_texture_handle_invalid()) {}
-
+        static TcTexture adopt(tc_texture_handle h) {
+            TcTexture result;
+            result.handle = h;
+            return result;
+        }
         TcTexture(const TcTexture& other)
-            : TcTexture(other.handle) {}
-
+            : pinned_(other.pinned_) {
+            if (other.pinned_ ? bool(pinned_)
+                              : (!tc_texture_handle_is_invalid(other.handle) && tc_texture_acquire(other.handle)))
+                handle = other.handle;
+        }
         TcTexture(TcTexture&& other) noexcept
-            : handle(std::exchange(other.handle, tc_texture_handle_invalid())) {}
-
+            : pinned_(std::move(other.pinned_)),
+              handle(std::exchange(other.handle, tc_texture_handle_invalid())) {}
         TcTexture& operator=(TcTexture other) noexcept {
             std::swap(handle, other.handle);
+            std::swap(pinned_, other.pinned_);
             return *this;
         }
-
         ~TcTexture() {
-            if (!tc_texture_handle_is_invalid(handle))
+            if (!pinned_ && !tc_texture_handle_is_invalid(handle))
                 tc_texture_release_handle(handle);
         }
-
-        // Get raw pointer (may return nullptr if handle is stale)
-        tc_texture* get() const {
-            return tc_texture_get(handle);
+        TcTextureRead read() const {
+            return pinned_ ? pinned_ : TcTextureRead::read(handle);
         }
-
-        // Query (safe - returns defaults if handle is stale)
+        TcTextureRead read_loaded() const {
+            return pinned_ ? pinned_ : TcTextureRead::read_loaded(handle);
+        }
+        bool is_pinned() const {
+            return bool(pinned_);
+        }
+        TcTexture pinned() const {
+            TcTexture result;
+            result.pinned_ = read();
+            if (result.pinned_)
+                result.handle = handle;
+            return result;
+        }
         bool is_valid() const {
-            return tc_texture_is_valid(handle);
+            return pinned_ || tc_texture_is_valid(handle);
         }
-
-        const char* uuid() const {
-            tc_texture* t = get();
-            return t ? t->header.uuid : "";
+        std::string uuid() const;
+        std::string name() const;
+        std::string source_path() const {
+            auto t = read();
+            return t && t->source_path ? t->source_path : "";
         }
-
-        const char* name() const {
-            tc_texture* t = get();
-            return (t && t->header.name) ? t->header.name : "";
-        }
-
         uint32_t version() const {
-            tc_texture* t = get();
-            return t ? t->header.version : 0;
+            auto t = read();
+            return t ? t->version : 0;
         }
-
+        uint32_t revision() const {
+            auto t = read();
+            return t ? t->revision : 0;
+        }
         uint32_t width() const {
-            tc_texture* t = get();
+            auto t = read();
             return t ? t->width : 0;
         }
-
         uint32_t height() const {
-            tc_texture* t = get();
+            auto t = read();
             return t ? t->height : 0;
         }
-
         uint8_t channels() const {
-            tc_texture* t = get();
+            auto t = read();
             return t ? t->channels : 0;
         }
-
         tgfx::TextureEncoding encoding() const {
-            tc_texture_encoding value;
-            return tc_texture_get_encoding(handle, &value) ? tgfx::from_tc_texture_encoding(value)
-                                                           : tgfx::TextureEncoding::Linear;
+            auto t = read();
+            return t ? tgfx::from_tc_texture_encoding(static_cast<tc_texture_encoding>(t->encoding))
+                     : tgfx::TextureEncoding::Linear;
         }
-
-        const void* data() const {
-            tc_texture* t = get();
-            return t ? t->data : nullptr;
-        }
-
         size_t data_size() const {
-            tc_texture* t = get();
-            return t ? tc_texture_data_size(t) : 0;
+            auto t = read();
+            return tc_texture_data_size(t.get());
         }
-
-        // Transform flags
         bool flip_x() const {
-            tc_texture* t = get();
+            auto t = read();
             return t && t->flip_x;
         }
-
         bool flip_y() const {
-            tc_texture* t = get();
+            auto t = read();
             return t && t->flip_y;
         }
-
         bool transpose() const {
-            tc_texture* t = get();
+            auto t = read();
             return t && t->transpose;
         }
-
-        const char* source_path() const {
-            tc_texture* t = get();
-            return (t && t->source_path) ? t->source_path : "";
+        bool bump_version() {
+            return !pinned_ && tc_texture_bump_version(handle);
         }
-
-        void bump_version() {
-            if (tc_texture* t = get()) {
-                t->header.version++;
-            }
-        }
-
         bool set_encoding(tgfx::TextureEncoding value) {
-            tc_texture* t = get();
-            return t && tc_texture_set_encoding(t, tgfx::to_tc_texture_encoding(value));
+            return !pinned_ && tc_texture_set_encoding(handle, tgfx::to_tc_texture_encoding(value));
         }
-
-        // Set texture data
         bool set_data(const TexturePixelDataView& pixels,
                       const std::string& tex_name = "",
                       const std::string& src_path = "") {
-            tc_texture* t = get();
-            if (!t)
-                return false;
-            return tc_texture_set_data(t,
-                                       &pixels,
-                                       tex_name.empty() ? nullptr : tex_name.c_str(),
-                                       src_path.empty() ? nullptr : src_path.c_str());
+            return !pinned_ && tc_texture_set_data(handle,
+                                                   &pixels,
+                                                   tex_name.empty() ? nullptr : tex_name.c_str(),
+                                                   src_path.empty() ? nullptr : src_path.c_str());
         }
-
-        // Set transform flags
-        void set_transforms(bool fx, bool fy, bool trans) {
-            if (tc_texture* t = get()) {
-                tc_texture_set_transforms(t, fx, fy, trans);
-            }
+        bool set_transforms(bool fx, bool fy, bool trans) {
+            return !pinned_ && tc_texture_set_transforms(handle, fx, fy, trans);
         }
 
         // Create TcTexture from raw pixel data
@@ -205,40 +223,26 @@ namespace termin {
 
         // Get or create by UUID
         static TcTexture get_or_create(const std::string& uuid) {
-            tc_texture_handle h = tc_texture_get_or_create(uuid.c_str());
-            if (tc_texture_handle_is_invalid(h)) {
-                return TcTexture();
-            }
-            return TcTexture(h);
+            return adopt(tc_texture_get_or_create(uuid.c_str()));
         }
 
         // Get transformed data for GPU upload
         // Returns new buffer with transforms applied, plus final width and height
         std::tuple<std::vector<uint8_t>, uint32_t, uint32_t> get_upload_data() const;
 
-        // Sync GPU-first texture data to CPU. No-op for CPU-first textures.
-        // After a successful call, data() returns the pixel content.
-        bool sync_to_cpu() {
-            tc_texture* t = get();
-            return tc_texture_sync_to_cpu(t);
+        bool sync_to_cpu() const {
+            auto t = read();
+            return tc_texture_sync_to_cpu(t.get());
         }
-
-        // Set mipmap flag (affects next upload)
-        void set_mipmap(bool enable) {
-            if (tc_texture* t = get()) {
-                tc_texture_set_mipmap(t, enable);
-            }
+        bool set_mipmap(bool enable) {
+            return !pinned_ && tc_texture_set_mipmap(handle, enable);
         }
-
         tc_sampler_desc sampler() const {
-            tc_texture* t = get();
+            auto t = read();
             return t ? t->sampler : tc_sampler_desc_default();
         }
-
-        // Sampler changes leave the image version unchanged.
         bool set_sampler(const tc_sampler_desc& value) {
-            tc_texture* t = get();
-            return t && tc_texture_set_sampler(t, &value);
+            return !pinned_ && tc_texture_set_sampler(handle, &value);
         }
 
         bool set_filters(tc_sampler_filter min_filter, tc_sampler_filter mag_filter, tc_sampler_filter mip_filter);
@@ -270,19 +274,18 @@ namespace termin {
         }
 
         // Convenience wrap setting, preserving filters and comparison state.
-        void set_clamp(bool enable) {
-            const tc_sampler_address address =
-                enable ? TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE : TC_SAMPLER_ADDRESS_REPEAT;
-            set_wraps(address, address, address);
+        bool set_clamp(bool enable) {
+            const tc_sampler_address address = enable ? TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE : TC_SAMPLER_ADDRESS_REPEAT;
+            return set_wraps(address, address, address);
         }
 
         bool mipmap() const {
-            tc_texture* t = get();
+            auto t = read();
             return t && t->mipmap;
         }
 
         bool clamp() const {
-            tc_texture* t = get();
+            auto t = read();
             return t && t->sampler.address_u == TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE &&
                    t->sampler.address_v == TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE &&
                    t->sampler.address_w == TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;

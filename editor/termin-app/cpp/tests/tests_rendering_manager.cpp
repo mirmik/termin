@@ -19,6 +19,7 @@
 #include <set>
 #include <string>
 #include <tcbase/trent/json.h>
+#include <tgfx/tgfx_texture_handle.hpp>
 
 extern "C" {
 #include "core/tc_component.h"
@@ -993,16 +994,25 @@ TEST_CASE("Render target ensure_textures refreshes owned texture size") {
     tc_render_target_set_height(rt, 64);
     tc_render_target_ensure_textures(rt);
 
-    tc_texture* color = tc_texture_get(tc_render_target_get_color_texture(rt));
-    REQUIRE(color != nullptr);
+    const auto handle = tc_render_target_get_color_texture(rt);
+    auto color = termin::TcTextureRead::read(handle);
+    REQUIRE(color);
     CHECK_EQ(color->width, 128u);
     CHECK_EQ(color->height, 64u);
 
-    tc_texture_set_size_format(color, 32, 32, TC_TEXTURE_RGBA8);
+    REQUIRE(tc_texture_configure_target(handle, 32, 32, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR, color->usage));
+    auto temporary = termin::TcTextureRead::read(handle);
+    REQUIRE(temporary);
     tc_render_target_ensure_textures(rt);
 
-    CHECK_EQ(color->width, 128u);
-    CHECK_EQ(color->height, 64u);
+    auto restored = termin::TcTextureRead::read(handle);
+    REQUIRE(restored);
+    CHECK_EQ(restored->width, 128u);
+    CHECK_EQ(restored->height, 64u);
+    CHECK_EQ(restored->format, color->format);
+    CHECK(restored->version > temporary->version);
+    CHECK_EQ(temporary->width, 32u);
+    CHECK_EQ(temporary->height, 32u);
 
     tc_render_target_free(rt);
 }

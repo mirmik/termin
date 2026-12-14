@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <span>
 
+#include "tgfx/tgfx_texture_handle.hpp"
 #include "tgfx2/backend_binding_plan.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_sampler_bridge.hpp"
@@ -46,14 +47,14 @@ void main() {
     const bool ok = [&]() {
         for (size_t i = 0; i < cpu_textures.size(); ++i) {
             cpu_textures[i] = tc_texture_create(i == 0 ? "vulkan-sampler-checker-mips" : "vulkan-sampler-checker-base");
-            tc_texture* texture = tc_texture_get(cpu_textures[i]);
+            const auto handle = cpu_textures[i];
             const tc_texture_pixel_data pixels{checker, sizeof(checker), 2, 2, 4};
-            if (!texture || !tc_texture_set_data(texture, &pixels, nullptr, nullptr))
+            if (!tc_texture_set_data(handle, &pixels, nullptr, nullptr))
                 return false;
-            if (!tc_texture_set_encoding(texture, TC_TEXTURE_ENCODING_LINEAR))
+            if (!tc_texture_set_encoding(handle, TC_TEXTURE_ENCODING_LINEAR) || !tc_texture_set_mipmap(handle, i == 0))
                 return false;
-            tc_texture_set_mipmap(texture, i == 0);
-            images[i] = device.ensure_tc_texture(texture);
+            auto texture = termin::TcTextureRead::read(handle);
+            images[i] = device.ensure_tc_texture(texture.get());
             if (!images[i] || device.texture_desc(images[i]).mip_levels != (i == 0 ? 2u : 1u)) {
                 fprintf(stderr, "Vulkan sampler checker: unexpected generated mip count for image %zu\n", i);
                 return false;
@@ -132,11 +133,14 @@ void main() {
 
         const auto sample = [&](const char* name, size_t image_index, const tc_sampler_desc& sampler,
                                 const std::array<float, 4>& parameters, bool strip, float expected) {
-            tc_texture* texture = tc_texture_get(cpu_textures[image_index]);
-            const uint32_t version = texture->header.version;
+            const auto handle = cpu_textures[image_index];
+            auto previous = termin::TcTextureRead::read(handle);
+            if (!previous || !tc_texture_set_sampler(handle, &sampler))
+                return false;
+            auto texture = termin::TcTextureRead::read(handle);
             tgfx::SamplerDesc native_desc;
-            if (!tc_texture_set_sampler(texture, &sampler) || texture->header.version != version ||
-                device.ensure_tc_texture(texture) != images[image_index] ||
+            if (!texture || texture->version != previous->version ||
+                device.ensure_tc_texture(texture.get()) != images[image_index] ||
                 !tgfx::tc_sampler_to_tgfx2(texture->sampler, native_desc)) {
                 fprintf(stderr, "Vulkan sampler checker: sampler edit changed image or conversion failed (%s)\n", name);
                 return false;
@@ -235,7 +239,7 @@ void main() {
         device.destroy(vs);
     for (const auto texture : cpu_textures) {
         if (!tc_texture_handle_is_invalid(texture))
-            tc_texture_destroy(texture);
+            tc_texture_release_handle(texture);
     }
     tc_texture_shutdown();
     return ok;

@@ -36,15 +36,21 @@ class _Phase:
 
 class _Texture:
     is_valid = True
-    encoding = "srgb"
+    is_builtin = False
     uuid = "texture-uuid"
 
     def __init__(self) -> None:
+        from termin.graphics import TextureEncoding
+
+        self.encoding = TextureEncoding.SRGB
         self._image_data = np.array([[[32, 64, 128, 255]]], dtype=np.uint8)
         self.data = self._image_data
 
-    def sync_to_cpu(self) -> None:
-        pass
+    def pinned(self):
+        return self
+
+    def _same_record(self, other):
+        return self.uuid == other.uuid
 
 
 class _Material:
@@ -123,6 +129,7 @@ class _Resources:
                 "uuid": "texture-uuid",
                 "encoding": "srgb",
                 "texture_data": self.texture,
+                "cached_data": self.texture,
             },
         )()
 

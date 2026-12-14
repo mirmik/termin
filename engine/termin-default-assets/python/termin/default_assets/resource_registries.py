@@ -143,26 +143,37 @@ class DefaultAssetRegistryFactoryMixin:
         from termin.default_assets.render.texture_asset import TextureAsset
         from termin.graphics import TcTexture
 
-        def data_from_asset(asset: TextureAsset) -> TcTexture | None:
-            texture = TcTexture.from_uuid(asset.uuid)
-            if texture.is_valid:
-                return texture
-            if asset.texture_data is None:
-                asset.ensure_loaded()
-            return asset.texture_data
+        class TextureRegistry(AssetRegistry[TextureAsset, TcTexture]):
+            """Tie native declaration ownership to UUID membership, including lazy entries."""
+
+            def register(self, name, asset, source_path=None, uuid=None):
+                previous = self.get_asset_by_uuid(uuid or asset.uuid)
+                super().register(name, asset, source_path, uuid)
+                try:
+                    asset.declare_runtime_texture()
+                except Exception:
+                    if previous is None:
+                        super().unregister_by_uuid(asset.uuid)
+                    raise
+
+            def unregister_by_uuid(self, uuid):
+                asset = super().unregister_by_uuid(uuid)
+                if asset is not None:
+                    asset.unpublish()
+                return asset
 
         def data_to_asset(texture: TcTexture) -> TextureAsset | None:
             if texture is None or not texture.is_valid:
                 return None
-            for asset in self._texture_registry.iter_assets():
-                if asset.uuid == texture.uuid:
-                    return asset
-            return None
+            asset = self._texture_registry.get_asset_by_uuid(texture.uuid)
+            if asset is None or asset.cached_data is None:
+                return None
+            return asset if asset.cached_data._same_record(texture) else None
 
-        return AssetRegistry[TextureAsset, TcTexture](
+        return TextureRegistry(
             asset_class=TextureAsset,
             asset_store=self._asset_store,
-            data_from_asset=data_from_asset,
+            data_from_asset=TextureAsset.declare_runtime_texture,
             data_to_asset=data_to_asset,
         )
 

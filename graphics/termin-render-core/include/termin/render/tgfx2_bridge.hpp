@@ -25,30 +25,15 @@ namespace tgfx {
 
 namespace termin {
 
-    // Wrap a Termin C texture as a tgfx2 TextureHandle. The active
-    // IRenderDevice owns the bridge cache keyed by pool_index + version.
-    // OpenGL and Vulkan both create real tgfx2 texture handles through
-    // IRenderDevice::ensure_tc_texture().
-    //
-    // Returns an invalid handle (id == 0) if the tc_texture handle is
-    // invalid, the CPU-first tc_texture has no pixel data, or allocation/upload
-    // fails.
-    RENDER_CORE_API tgfx::TextureHandle wrap_tc_texture_as_tgfx2(tgfx::IRenderDevice& device, tc_texture_handle handle);
-
     struct Tgfx2TextureBinding {
         tgfx::TextureHandle texture;
         tgfx::SamplerHandle sampler;
     };
 
-    // Both handles are borrowed from the device. Resolve the CPU handle again
-    // after lazy image loading, which may relocate or destroy registry entries.
+    // Both handles are borrowed from the device. Keep the selected version
+    // alive through draw recording. Resolve the image and sampler from one read.
     RENDER_CORE_API Tgfx2TextureBinding resolve_tc_texture_binding(tgfx::IRenderDevice& device,
-                                                                  tc_texture_handle handle);
-
-    // Complement to wrap_tc_texture_as_tgfx2. Currently a no-op: the
-    // IRenderDevice cache owns the handle and releases it on cache
-    // invalidation, device teardown, or tc_texture destroy-hook.
-    RENDER_CORE_API void release_texture_binding(tgfx::IRenderDevice& device, tgfx::TextureHandle binding);
+                                                                  const tc_texture& texture);
 
     using Tgfx2MeshBinding = tgfx::Tgfx2MeshBinding;
 

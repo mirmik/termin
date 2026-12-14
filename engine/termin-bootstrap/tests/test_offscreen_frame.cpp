@@ -16,6 +16,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <map>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -33,8 +34,8 @@ namespace {
         unsigned recorded_blits = 0;
         unsigned submitted_blits = 0;
 
-        tgfx::TextureHandle ensure_tc_texture(tc_texture* source) override {
-            auto& handle = textures_[source->header.pool_index];
+        tgfx::TextureHandle ensure_tc_texture(const tc_texture* source) override {
+            auto& handle = textures_[{source->pool_index, source->pool_generation, source->version}];
             if (!handle) {
                 tgfx::TextureDesc desc;
                 desc.width = source->width;
@@ -68,7 +69,7 @@ namespace {
         }
 
     private:
-        std::unordered_map<uint32_t, tgfx::TextureHandle> textures_;
+        std::map<tgfx::TcTextureKey, tgfx::TextureHandle> textures_;
     };
 
     class Pass final : public termin::CxxFramePass {

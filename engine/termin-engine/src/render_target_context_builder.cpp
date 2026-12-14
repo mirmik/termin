@@ -5,10 +5,12 @@
 #include "termin/render/camera_capability.hpp"
 #include "termin/render/frame_graph_schedule.hpp"
 #include "termin/render/render_camera.hpp"
-#include "termin/render/tgfx2_bridge.hpp"
 
 #include <algorithm>
+#include <string>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include <tgfx2/i_render_device.hpp>
 
@@ -42,7 +44,28 @@ namespace termin::rendering_manager_detail {
         ctx.clear_depth = tc_render_target_get_clear_depth_value(rt);
     }
 
-    static tgfx::TextureHandle resolve_pipeline_texture_ref(tgfx::IRenderDevice& device,
+    static tgfx::TextureHandle bind_texture(RenderTargetContext& ctx, tgfx::IRenderDevice& device,
+                                             tc_texture_handle handle) {
+        if (tc_texture_handle_is_invalid(handle))
+            return {};
+        // A named input may also be exposed as a material source. Both must
+        // reference the same image even if a reload intervenes during binding.
+        for (const auto& version : ctx.texture_versions) {
+            if (version->pool_index == handle.index && version->pool_generation == handle.generation)
+                return device.ensure_tc_texture(version.get());
+        }
+        auto version = TcTextureRead::read_loaded(handle);
+        if (!version) {
+            tc_log_error("[RenderingManager] cannot read texture (%u,%u)", handle.index, handle.generation);
+            return {};
+        }
+        const auto image = device.ensure_tc_texture(version.get());
+        if (image)
+            ctx.texture_versions.push_back(std::move(version));
+        return image;
+    }
+
+    static tgfx::TextureHandle resolve_pipeline_texture_ref(RenderTargetContext& ctx, tgfx::IRenderDevice& device,
                                                             tc_scene_handle preferred_scene,
                                                             const std::vector<tc_render_target_handle>& render_targets,
                                                             const char* ref) {
@@ -62,12 +85,12 @@ namespace termin::rendering_manager_detail {
                 tc_log(TC_LOG_WARN, "[RenderingManager] pipeline texture ref '%s' not found", ref);
                 return {};
             }
-            return wrap_tc_texture_as_tgfx2(device, tex);
+            return bind_texture(ctx, device, tex);
         }
 
         if (classified.kind == PipelineTextureRefKind::RenderTarget) {
             tc_render_target_ensure_textures(classified.render_target);
-            return wrap_tc_texture_as_tgfx2(device, tc_render_target_get_color_texture(classified.render_target));
+            return bind_texture(ctx, device, tc_render_target_get_color_texture(classified.render_target));
         }
 
         const char* texture_name = classified.texture_name;
@@ -79,7 +102,7 @@ namespace termin::rendering_manager_detail {
             tc_log(TC_LOG_WARN, "[RenderingManager] pipeline texture ref '%s' not found", ref);
             return {};
         }
-        return wrap_tc_texture_as_tgfx2(device, tex);
+        return bind_texture(ctx, device, tex);
     }
 
     static void fill_external_textures_from_render_target(RenderTargetContext& ctx,
@@ -92,16 +115,21 @@ namespace termin::rendering_manager_detail {
             return;
         }
 
+        // A lazy loader can replace the whole parameter dictionary, including
+        // keys and values. Select all inputs before calling out to it.
+        std::vector<std::pair<std::string, std::string>> inputs;
         for (size_t i = 0; i < params->data.dict.count; i++) {
             const char* slot = params->data.dict.entries[i].key;
-            tc_value* value = params->data.dict.entries[i].value;
-            if (!slot || slot[0] == '\0' || !value || value->type != TC_VALUE_STRING ||
+            const tc_value* value = params->data.dict.entries[i].value;
+            if (!slot || slot[0] == '\0' || !value || value->type != TC_VALUE_STRING || !value->data.s ||
                 (schedule && !schedule->resources.contains(slot))) {
                 continue;
             }
-
-            tc_scene_handle scene = tc_render_target_get_scene(rt);
-            tgfx::TextureHandle tex = resolve_pipeline_texture_ref(device, scene, render_targets, value->data.s);
+            inputs.emplace_back(slot, value->data.s);
+        }
+        const tc_scene_handle scene = tc_render_target_get_scene(rt);
+        for (const auto& [slot, ref] : inputs) {
+            tgfx::TextureHandle tex = resolve_pipeline_texture_ref(ctx, device, scene, render_targets, ref.c_str());
             if (tex) {
                 ctx.external_textures[slot] = tex;
             }
@@ -112,23 +140,67 @@ namespace termin::rendering_manager_detail {
                                               tc_scene_handle scene,
                                               tgfx::IRenderDevice& device,
                                               const std::vector<tc_render_target_handle>& render_targets) {
+        // Device callbacks can rename targets or change the managed list.
+        // Never keep a borrowed name or iterator across an upload.
+        struct Source {
+            std::string name;
+            tc_texture_handle color;
+            tc_texture_handle depth;
+        };
+        std::vector<Source> sources;
         for (tc_render_target_handle target : render_targets) {
             if (!tc_render_target_alive(target) || !tc_scene_handle_eq(tc_render_target_get_scene(target), scene))
                 continue;
             const char* name = tc_render_target_get_name(target);
             if (!name || !name[0])
                 continue;
-            const tgfx::TextureHandle color =
-                wrap_tc_texture_as_tgfx2(device, tc_render_target_get_color_texture(target));
+            const auto color = tc_render_target_get_color_texture(target);
+            const auto depth = tc_render_target_get_depth_texture(target);
+            if (!tc_texture_handle_is_invalid(color) || !tc_texture_handle_is_invalid(depth))
+                sources.push_back({name, color, depth});
+        }
+        for (const auto& [name, color_handle, depth_handle] : sources) {
+            const tgfx::TextureHandle color = bind_texture(ctx, device, color_handle);
             if (color) {
                 ctx.material_texture_sources.push_back({"render_target", name, "color", color});
             }
-            const tgfx::TextureHandle depth =
-                wrap_tc_texture_as_tgfx2(device, tc_render_target_get_depth_texture(target));
+            const tgfx::TextureHandle depth = bind_texture(ctx, device, depth_handle);
             if (depth) {
                 ctx.material_texture_sources.push_back({"render_target", name, "depth", depth});
             }
         }
+    }
+
+    static bool bind_resources(const RenderTargetContextBuildRequest& request, RenderTargetContext* single) {
+        if (request.engine)
+            request.engine->ensure_tgfx2();
+        tgfx::IRenderDevice* device = request.engine ? request.engine->tgfx2_device() : nullptr;
+        if (!device) {
+            tc_log(TC_LOG_ERROR, "[RenderingManager] cannot bind target '%s': tgfx2 device unavailable",
+                   tc_render_target_get_name(request.rt));
+            return false;
+        }
+        const bool texture_target = tc_render_target_get_kind(request.rt) == TC_RENDER_TARGET_TEXTURE_2D;
+        if (texture_target)
+            tc_render_target_ensure_textures(request.rt);
+        const auto bind = [&](RenderTargetContext& context) {
+            if (texture_target) {
+                context.output_color.texture = bind_texture(context, *device, tc_render_target_get_color_texture(request.rt));
+                context.output_depth_tex = bind_texture(context, *device, tc_render_target_get_depth_texture(request.rt));
+            }
+            fill_external_textures_from_render_target(context, request.rt, *device, request.managed_render_targets,
+                                                      request.schedule);
+            context.material_texture_sources.clear();
+            fill_material_texture_sources(context, tc_render_target_get_scene(request.rt), *device,
+                                          request.managed_render_targets);
+        };
+        if (single) {
+            bind(*single);
+        } else {
+            for (auto& [name, context] : request.contexts)
+                bind(context);
+        }
+        return true;
     }
 
     bool build_render_target_contexts(const RenderTargetContextBuildRequest& request) {
@@ -241,39 +313,21 @@ namespace termin::rendering_manager_detail {
         ctx.render_category_mask = camera_render_category_mask;
         ctx.output_depth_format = render_target_format_to_tgfx2(tc_render_target_get_depth_format(rt));
         fill_render_target_clear_settings(ctx, rt);
+        // A multi-viewport request may already hold bound contexts from
+        // earlier targets. Their images and named inputs belong to those views.
+        if (request.bind_resources && !bind_resources(request, &ctx))
+            return false;
         request.contexts[context_name] = std::move(ctx);
         request.internal_entities_by_context[context_name] = request.internal_entities;
 
         if (request.default_context_name.empty()) {
             request.default_context_name = context_name;
         }
-        return !request.bind_resources || bind_render_target_context_resources(request);
+        return true;
     }
 
     bool bind_render_target_context_resources(const RenderTargetContextBuildRequest& request) {
-        if (request.engine)
-            request.engine->ensure_tgfx2();
-        tgfx::IRenderDevice* device = request.engine ? request.engine->tgfx2_device() : nullptr;
-        if (!device) {
-            tc_log(TC_LOG_ERROR, "[RenderingManager] cannot bind target '%s': tgfx2 device unavailable",
-                   tc_render_target_get_name(request.rt));
-            return false;
-        }
-        const bool texture_target = tc_render_target_get_kind(request.rt) == TC_RENDER_TARGET_TEXTURE_2D;
-        if (texture_target)
-            tc_render_target_ensure_textures(request.rt);
-        for (auto& [name, context] : request.contexts) {
-            if (texture_target) {
-                context.output_color.texture = wrap_tc_texture_as_tgfx2(*device, tc_render_target_get_color_texture(request.rt));
-                context.output_depth_tex = wrap_tc_texture_as_tgfx2(*device, tc_render_target_get_depth_texture(request.rt));
-            }
-            fill_external_textures_from_render_target(context, request.rt, *device, request.managed_render_targets,
-                                                      request.schedule);
-            context.material_texture_sources.clear();
-            fill_material_texture_sources(context, tc_render_target_get_scene(request.rt), *device,
-                                          request.managed_render_targets);
-        }
-        return true;
+        return bind_resources(request, nullptr);
     }
 
 } // namespace termin::rendering_manager_detail

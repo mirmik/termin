@@ -640,23 +640,15 @@ def _save_material_file(material, path: str | Path, uuid: str) -> None:
                 continue
             if tex is None or not tex.is_valid:
                 continue
-            tex_name = tex.name
-            # Skip default placeholder textures (by name)
-            if tex_name in (
-                "__white_1x1__",
-                "__white_srgb_1x1__",
-                "__normal_1x1__",
-            ):
+            if tex.is_builtin:
                 continue
-            # Texture handles and assets share one canonical UUID. Resolve by
-            # that identity directly: asset names are display metadata and may
-            # legitimately be duplicated within a project.
+            # A new generation can already be published under this UUID
+            # while the material still owns the original record.
             asset = rm.get_texture_asset_by_uuid(str(tex.uuid or ""))
-            if asset is not None:
+            if asset is not None and asset.cached_data is not None and asset.cached_data._same_record(tex):
                 textures_data[name] = asset.uuid
                 continue
-            # Fallback: maybe it's an RT-owned texture. Walk live RTs
-            # and match on tc_texture uuid.
+            # Render-target attachments belong to their target, not the catalog.
             ref = _classify_render_target_texture(tex)
             if ref is not None:
                 texture_refs_data[name] = ref
@@ -703,17 +695,14 @@ def _classify_render_target_texture(tc_tex) -> Dict[str, str] | None:
     """
     if tc_tex is None or not tc_tex.is_valid:
         return None
-    target_uuid = tc_tex.uuid
     for h, name in _iter_render_targets():
         if not name:
             continue
         color_tex = h.color_texture
-        if color_tex is not None and color_tex.is_valid \
-                and color_tex.uuid == target_uuid:
+        if color_tex is not None and color_tex._same_record(tc_tex):
             return {"kind": "render_target", "target": name, "channel": "color"}
         depth_tex = h.depth_texture
-        if depth_tex is not None and depth_tex.is_valid \
-                and depth_tex.uuid == target_uuid:
+        if depth_tex is not None and depth_tex._same_record(tc_tex):
             return {"kind": "render_target", "target": name, "channel": "depth"}
     return None
 

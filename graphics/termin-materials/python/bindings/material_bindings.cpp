@@ -41,9 +41,18 @@ namespace termin {
             return false;
         }
 
+        void require_texture_record(const TcTexture& texture) {
+            if (texture.is_pinned()) {
+                tc::Log::error("Material bindings require a texture record, got a pinned version");
+                throw nb::value_error("Cannot bind a pinned texture to a material");
+            }
+        }
+
         TcTexture require_tc_texture(nb::object value, const std::string& context) {
             if (nb::isinstance<TcTexture>(value)) {
-                return nb::cast<TcTexture>(value);
+                const auto& texture = nb::cast<const TcTexture&>(value);
+                require_texture_record(texture);
+                return texture;
             }
             tc::Log::error("%s expects TcTexture; asset-layer lookups must resolve to TcTexture", context.c_str());
             throw std::runtime_error(context + " expects TcTexture");
@@ -292,6 +301,7 @@ namespace termin {
                 for (auto [key, value] : *textures) {
                     auto name = nb::cast<std::string>(key);
                     const auto& texture = nb::cast<const TcTexture&>(value);
+                    require_texture_record(texture);
                     if (!tc_material_set_texture(begin().get(), name.c_str(), texture.handle))
                         throw std::runtime_error("failed to set texture '" + name + "'");
                 }
@@ -332,6 +342,7 @@ namespace termin {
                     write_uniform(target, name, TC_UNIFORM_LINEAR_COLOR, &c);
                 })
                 .def("set_texture", [](Target& target, const char* name, const TcTexture& tex) {
+                    require_texture_record(tex);
                     const bool applied = target.update([&](tc_material_phase* phase) {
                         return tc_material_phase_set_texture(phase, name, tex.handle);
                     });
@@ -950,17 +961,9 @@ namespace termin {
                     for (auto item : tex_dict) {
                         std::string key = nb::cast<std::string>(item.first);
                         nb::object val = nb::borrow<nb::object>(item.second);
-                        if (nb::isinstance<TcTexture>(val)) {
-                            TcTexture tex = nb::cast<TcTexture>(val);
-                            if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle)) {
-                                throw std::runtime_error("Failed to bind texture '" + key + "'");
-                            }
-                        } else {
-                            TcTexture tex = require_tc_texture(val, "create_material_from_parsed(textures)");
-                            if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle)) {
-                                throw std::runtime_error("Failed to bind texture '" + key + "'");
-                            }
-                        }
+                        TcTexture tex = require_tc_texture(val, "create_material_from_parsed(textures)");
+                        if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle))
+                            throw std::runtime_error("Failed to bind texture '" + key + "'");
                     }
                 }
 
@@ -1273,15 +1276,9 @@ namespace termin {
                          for (auto item : tex_dict) {
                              std::string key = nb::cast<std::string>(item.first);
                              nb::object val = nb::borrow<nb::object>(item.second);
-                             if (nb::isinstance<TcTexture>(val)) {
-                                 TcTexture tex = nb::cast<TcTexture>(val);
-                                 if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle))
-                                     throw std::runtime_error("failed to set texture '" + key + "'");
-                             } else {
-                                 TcTexture tex = require_tc_texture(val, "TcMaterial(textures)");
-                                 if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle))
-                                     throw std::runtime_error("failed to set texture '" + key + "'");
-                             }
+                             TcTexture tex = require_tc_texture(val, "TcMaterial(textures)");
+                             if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle))
+                                 throw std::runtime_error("failed to set texture '" + key + "'");
                          }
                      }
 
@@ -1549,6 +1546,7 @@ namespace termin {
             .def(
                 "set_texture",
                 [](TcMaterial& self, const char* name, TcTexture& tex, const char* target, const char* channel) -> size_t {
+                    require_texture_record(tex);
                     if (!*target)
                         return self.set_texture(name, tex);
                     auto draft = self.edit();

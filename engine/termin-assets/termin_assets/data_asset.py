@@ -145,6 +145,10 @@ class DataAsset(Asset, Generic[T]):
             log.error(f"[{self.__class__.__name__}] Failed to parse content: " + str(self.name), exc_info=True)
             return False
 
+        return self._accept_loaded_data(parsed_data)
+
+    def _accept_loaded_data(self, parsed_data: T | None) -> bool:
+        """Install successfully prepared content, including custom file decoders."""
         if parsed_data is None:
             return False
 

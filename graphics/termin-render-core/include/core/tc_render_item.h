@@ -150,7 +150,9 @@ typedef enum tc_world_quad_sampling {
 } tc_world_quad_sampling;
 
 typedef struct tc_render_item_world_quad_payload {
-    struct tc_texture* texture;
+    /* Borrowed during emit, retained by the collection. Handle-only producers
+       leave this NULL so the sink selects the current image at emission. */
+    const tc_texture* texture;
     tc_texture_handle texture_handle;
     /* Local XZ rectangle. The quad front faces world -Y. */
     float min_x;
@@ -178,6 +180,12 @@ typedef union tc_render_item_payload {
     tc_render_item_world_quad_payload world_quad;
 } tc_render_item_payload;
 
+/* Exact image and sampler publications, indexed like the captured phase.
+   The collection owns both this table and its non-null entries. */
+typedef struct tc_render_item_textures {
+    const tc_texture* slots[TC_MATERIAL_MAX_TEXTURES];
+} tc_render_item_textures;
+
 typedef struct tc_render_item {
     uint32_t kind;
     uint32_t flags;
@@ -190,6 +198,7 @@ typedef struct tc_render_item {
     // Borrowed during emit. The collection retains this exact publication of
     // material_phase->shader, or selects it at emission if omitted.
     const struct tc_shader* material_shader;
+    const tc_render_item_textures* material_textures;
     tc_material_handle material;
     size_t material_phase_index;
     float model_matrix[16];

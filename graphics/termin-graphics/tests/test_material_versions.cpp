@@ -107,6 +107,7 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
         CHECK(!tc_material_destroy(h));
     }
     REQUIRE(publish(owner, 0, shader, texture, 2));
+    REQUIRE(tc_texture_release_handle(texture));
     REQUIRE(tc_shader_release_handle(shader));
     auto old = owner.read();
     REQUIRE(matches(old, 1, 2));
@@ -117,7 +118,7 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
         CHECK(catalog.version() == 1);
     }
     CHECK(tc_shader_owner_count(shader) == 1);
-    CHECK(tc_texture_get(texture)->header.ref_count == 1);
+    CHECK(tc_texture_owner_count(texture) == 1);
     CHECK(!tc_shader_destroy(shader));
     CHECK(!tc_texture_destroy(texture));
     auto candidate = TcMaterial::adopt(tc_material_declare("temporary", "temporary"));
@@ -127,11 +128,12 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
         draft->texture_handles[0].texture = inspect_only;
         REQUIRE(draft.commit());
     }
+    REQUIRE(tc_texture_release_handle(inspect_only));
     CHECK(tc_material_replace_content(h, 1, candidate.handle));
     CHECK(!tc_material_replace_content(h, 1, candidate.handle));
     CHECK(tc_shader_owner_count(shader) == 3);
-    CHECK(tc_texture_get(texture)->header.ref_count == 3);
-    CHECK(tc_texture_get(inspect_only)->header.ref_count == 2);
+    CHECK(tc_texture_owner_count(texture) == 3);
+    CHECK(tc_texture_owner_count(inspect_only) == 2);
     candidate = {};
     auto current = owner.read();
     REQUIRE(current && current->header.version == 2 && current->phase_count == 1);
@@ -139,8 +141,8 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     CHECK(tc_handle_eq(current.default_phase()->owner_material, h));
     CHECK(current.default_phase()->owner_version == current.get());
     CHECK(tc_shader_owner_count(shader) == 2);
-    CHECK(tc_texture_get(texture)->header.ref_count == 2);
-    CHECK(tc_texture_get(inspect_only)->header.ref_count == 1);
+    CHECK(tc_texture_owner_count(texture) == 2);
+    CHECK(tc_texture_owner_count(inspect_only) == 1);
     CHECK(matches(old, 1, 2));
     CHECK(tc_material_unpublish(h));
     auto reissued = TcMaterial::adopt(tc_material_declare("material", "replacement"));
@@ -150,9 +152,9 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     CHECK(reused.handle.index == h.index && reused.handle.generation != h.generation);
     CHECK(tc_handle_eq(tc_material_find("material"), reissued.handle));
     current = {};
-    CHECK(tc_texture_get(inspect_only)->header.ref_count == 0);
+    CHECK(tc_texture_owner_count(inspect_only) == 0);
     CHECK(tc_shader_owner_count(shader) == 1);
-    CHECK(tc_texture_get(texture)->header.ref_count == 1);
+    CHECK(tc_texture_owner_count(texture) == 1);
     reused = {};
     reissued = {};
     CHECK(tc_material_count() == 0);
@@ -163,9 +165,9 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     std::thread consumer([held = std::move(old)]() mutable { held = {}; });
     consumer.join();
     CHECK(!tc_shader_is_valid(shader));
-    CHECK(tc_texture_get(texture)->header.ref_count == 0);
-    CHECK(tc_texture_destroy(texture));
-    CHECK(tc_texture_destroy(inspect_only));
+    CHECK(tc_texture_owner_count(texture) == 0);
+    CHECK(!tc_texture_is_valid(texture));
+    CHECK(!tc_texture_is_valid(inspect_only));
 }
 
 TEST_CASE("failed edits cannot change working data or leak candidate dependencies") {
@@ -174,7 +176,18 @@ TEST_CASE("failed edits cannot change working data or leak candidate dependencie
     const auto shader = tc_shader_create("original");
     const auto texture = tc_texture_create("texture");
     REQUIRE(publish(owner, 0, shader, texture, 2));
+    REQUIRE(tc_texture_release_handle(texture));
     REQUIRE(tc_shader_release_handle(shader));
+    {
+        // A pinned view may have a live handle but cannot stand in for
+        // a record-following binding. Reject it before creating a draft.
+        const auto pinned = termin::TcTexture(texture).pinned();
+        REQUIRE(pinned.is_valid());
+        REQUIRE(tc_texture_bump_version(texture));
+        CHECK(owner.set_texture("sample", pinned) == 0);
+        CHECK(matches(owner.read(), 1, 2));
+        CHECK(tc_texture_owner_count(texture) == 1);
+    }
     {
         auto draft = owner.edit();
         REQUIRE(draft);
@@ -182,12 +195,12 @@ TEST_CASE("failed edits cannot change working data or leak candidate dependencie
         REQUIRE(draft.add_phase(temporary, "depth"));
         REQUIRE(tc_shader_release_handle(temporary));
         const auto stale = tc_texture_create("stale");
-        REQUIRE(tc_texture_destroy(stale));
+        REQUIRE(tc_texture_release_handle(stale));
         draft->texture_handles[0].texture = stale;
         CHECK(!draft.commit());
         CHECK(matches(owner.read(), 1, 2));
         CHECK(tc_shader_owner_count(shader) == 1);
-        CHECK(tc_texture_get(texture)->header.ref_count == 1);
+        CHECK(tc_texture_owner_count(texture) == 1);
     }
     CHECK(!tc_shader_contains("candidate"));
     auto late = owner.edit();
@@ -208,6 +221,7 @@ TEST_CASE("material readers survive competing commits, growth and final release"
     auto shader = tc_shader_create("shader");
     auto texture = tc_texture_create("texture");
     REQUIRE(publish(owner, 0, shader, texture, 2));
+    REQUIRE(tc_texture_release_handle(texture));
     REQUIRE(tc_shader_release_handle(shader));
     constexpr uint32_t rounds = 128;
     std::barrier gate(3);
@@ -244,7 +258,7 @@ TEST_CASE("material readers survive competing commits, growth and final release"
     b.join();
     CHECK(errors == 0);
     CHECK(!tc_shader_is_valid(shader));
-    CHECK(tc_texture_get(texture)->header.ref_count == 0);
+    CHECK(tc_texture_owner_count(texture) == 0);
     others.clear();
     CHECK(tc_material_count() == 0);
 }
@@ -275,6 +289,7 @@ TEST_CASE("only one material writer can commit a given revision") {
     const auto shader = tc_shader_create("winner");
     const auto texture = tc_texture_create("texture");
     REQUIRE(publish(owner, 1, shader, texture, 1));
+    REQUIRE(tc_texture_release_handle(texture));
     REQUIRE(tc_shader_release_handle(shader));
     bool ok[2]{};
     std::barrier gate(2);
@@ -292,7 +307,7 @@ TEST_CASE("only one material writer can commit a given revision") {
     CHECK(current->header.version == 3);
     CHECK(current.default_phase()->priority == (ok[0] ? 10 : 11));
     CHECK(tc_shader_owner_count(shader) == 1);
-    CHECK(tc_texture_get(texture)->header.ref_count == 1);
+    CHECK(tc_texture_owner_count(texture) == 1);
 }
 
 TEST_CASE("material loader may grow the pool, fail and retry without reviving an old declaration") {

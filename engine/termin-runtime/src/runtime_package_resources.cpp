@@ -113,43 +113,17 @@ namespace termin::runtime {
             return false;
         }
 
-        std::vector<TcTexture>& runtime_builtin_texture_keepalive() {
-            static std::vector<TcTexture> textures;
-            return textures;
-        }
-
-        void ensure_runtime_builtin_textures() {
-            auto& textures = runtime_builtin_texture_keepalive();
-            if (textures.size() == 3 && textures[0].is_valid() && textures[1].is_valid() && textures[2].is_valid()) {
-                return;
-            }
-            textures.clear();
-            textures.push_back(TcTexture::white_1x1());
-            textures.push_back(TcTexture::white_1x1_srgb());
-            textures.push_back(TcTexture::normal_1x1());
-            for (const TcTexture& texture : textures) {
-                if (!texture.is_valid()) {
-                    tc_log_error("RuntimePackageLoader: failed to create builtin texture");
-                    textures.clear();
-                    return;
-                }
-            }
-        }
-
         TcTexture runtime_builtin_texture(const std::string& name, tc_texture_encoding expected_encoding) {
-            ensure_runtime_builtin_textures();
-            const auto& textures = runtime_builtin_texture_keepalive();
-            if (textures.size() != 3)
-                return {};
             if (name == "white") {
-                return expected_encoding == TC_TEXTURE_ENCODING_SRGB ? textures[1] : textures[0];
+                return expected_encoding == TC_TEXTURE_ENCODING_SRGB ? TcTexture::white_1x1_srgb()
+                                                                      : TcTexture::white_1x1();
             }
             if (name == "normal") {
                 if (expected_encoding != TC_TEXTURE_ENCODING_LINEAR) {
                     tc_log_error("RuntimePackageLoader: builtin normal texture is only valid for Linear slots");
                     return {};
                 }
-                return textures[2];
+                return TcTexture::normal_1x1();
             }
             return {};
         }
@@ -1269,26 +1243,40 @@ namespace termin::runtime {
         bool load_texture_resource(const RuntimePackageReader& reader,
                                    const nos::trent& entry,
                                    const std::string& spec_path,
-                                   const nos::trent& spec,
                                    RuntimePackageResourceKeepalive& keepalive,
                                    std::string& error) {
+            const std::string uuid = string_field(entry, "uuid");
+            if (uuid.empty()) {
+                error = "texture resource requires a manifest uuid";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            // Reading the spec can itself run a newer import. Capture the
+            // manifest identity and revision before the first reader call.
+            TcTexture texture = TcTexture::adopt(tc_texture_declare(uuid.c_str(), nullptr));
+            if (!texture.is_valid()) {
+                error = "failed to declare texture '" + uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            const auto expected = texture.revision();
+            const nos::trent spec = nos::json::parse(read_text_file(reader, spec_path));
             if (!spec.is_dict()) {
                 error = "texture spec must be an object";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
 
-            const std::string uuid = string_field(spec, "uuid");
+            const std::string spec_uuid = string_field(spec, "uuid");
             const std::string name = string_field(spec, "name");
             const std::string source_rel_path = string_field(spec, "source_path");
-            if (uuid.empty() || name.empty() || source_rel_path.empty()) {
+            if (spec_uuid.empty() || name.empty() || source_rel_path.empty()) {
                 error = "texture resource requires uuid, name and source_path";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
-            const std::string manifest_uuid = string_field(entry, "uuid");
-            if (manifest_uuid.empty() || manifest_uuid != uuid) {
-                error = "texture resource manifest uuid does not match spec uuid '" + uuid + "'";
+            if (uuid != spec_uuid) {
+                error = "texture resource manifest uuid does not match spec uuid '" + spec_uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
@@ -1300,26 +1288,51 @@ namespace termin::runtime {
                 return false;
             }
 
-            TextureTransformFlags transform;
+            tc_texture_desc desc{};
+            desc.sampler = tc_sampler_desc_default();
             const std::string settings_context = "texture '" + uuid + "' import_settings";
-            if (!required_bool_field(*import_settings, "flip_x", transform.flip_x, error, settings_context) ||
-                !required_bool_field(*import_settings, "flip_y", transform.flip_y, error, settings_context) ||
-                !required_bool_field(*import_settings, "transpose", transform.transpose, error, settings_context)) {
+            if (!required_bool_field(*import_settings, "flip_x", desc.flip_x, error, settings_context) ||
+                !required_bool_field(*import_settings, "flip_y", desc.flip_y, error, settings_context) ||
+                !required_bool_field(*import_settings, "transpose", desc.transpose, error, settings_context)) {
                 return false;
             }
             std::string encoding_name;
             if (!required_string_field(*import_settings, "encoding", encoding_name, error, settings_context)) {
                 return false;
             }
-            tgfx::TextureEncoding encoding;
             if (encoding_name == "srgb") {
-                encoding = tgfx::TextureEncoding::SRGB;
+                desc.encoding = TC_TEXTURE_ENCODING_SRGB;
             } else if (encoding_name == "linear") {
-                encoding = tgfx::TextureEncoding::Linear;
+                desc.encoding = TC_TEXTURE_ENCODING_LINEAR;
             } else {
                 error = settings_context + " field 'encoding' must be 'srgb' or 'linear'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
+            }
+
+            if (dict_get(*import_settings, "mipmaps") &&
+                !required_bool_field(*import_settings, "mipmaps", desc.mipmap, error, settings_context)) {
+                return false;
+            }
+            if (dict_get(*import_settings, "filter")) {
+                const auto filter = string_field(*import_settings, "filter");
+                if (filter != "linear" && filter != "nearest") {
+                    error = settings_context + " field 'filter' must be 'linear' or 'nearest'";
+                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                    return false;
+                }
+                desc.sampler.min_filter = desc.sampler.mag_filter = desc.sampler.mip_filter =
+                    filter == "nearest" ? TC_SAMPLER_FILTER_NEAREST : TC_SAMPLER_FILTER_LINEAR;
+            }
+            if (dict_get(*import_settings, "wrap")) {
+                const auto wrap = string_field(*import_settings, "wrap");
+                if (wrap != "clamp" && wrap != "repeat") {
+                    error = settings_context + " field 'wrap' must be 'clamp' or 'repeat'";
+                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                    return false;
+                }
+                desc.sampler.address_u = desc.sampler.address_v = desc.sampler.address_w =
+                    wrap == "clamp" ? TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE : TC_SAMPLER_ADDRESS_REPEAT;
             }
 
             try {
@@ -1337,22 +1350,15 @@ namespace termin::runtime {
                     return false;
                 }
 
-                TcTexture texture = TcTexture::from_data(TcTextureCreateInfo{
-                    TexturePixelDataView{
-                        decoded.pixels.data(),
-                        decoded.pixels.size(),
-                        static_cast<std::uint32_t>(decoded.width),
-                        static_cast<std::uint32_t>(decoded.height),
-                        static_cast<std::uint8_t>(decoded.channels),
-                    },
-                    transform,
-                    name,
-                    source_path,
-                    uuid,
-                    encoding,
-                });
-                if (!texture.is_valid()) {
-                    error = "failed to create texture '" + uuid + "' from " + reader.describe(spec_path);
+                desc.pixels = {decoded.pixels.data(),
+                               decoded.pixels.size(),
+                               static_cast<std::uint32_t>(decoded.width),
+                               static_cast<std::uint32_t>(decoded.height),
+                               static_cast<std::uint8_t>(decoded.channels)};
+                desc.name = name.c_str();
+                desc.source_path = source_path.c_str();
+                if (!tc_texture_publish(texture.handle, expected, &desc)) {
+                    error = "failed to publish texture '" + uuid + "' from " + reader.describe(spec_path);
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
                 }
@@ -1790,8 +1796,12 @@ namespace termin::runtime {
     detail::make_resource_keepalive(const std::shared_ptr<RuntimePackageReader>& reader, bool load_builtin_textures) {
         auto keepalive = std::make_shared<RuntimePackageResourceKeepalive>();
         keepalive->reader = reader;
-        if (load_builtin_textures) {
-            ensure_runtime_builtin_textures();
+        // The registry holds one pin per built-in until graphics shutdown.
+        if (load_builtin_textures &&
+            (tc_texture_handle_is_invalid(tc_texture_get_white_1x1()) ||
+             tc_texture_handle_is_invalid(tc_texture_get_white_1x1_srgb()) ||
+             tc_texture_handle_is_invalid(tc_texture_get_normal_1x1()))) {
+            throw std::runtime_error("failed to initialize built-in textures");
         }
         return keepalive;
     }
@@ -1823,6 +1833,9 @@ namespace termin::runtime {
         if (type == "pipeline") {
             return load_pipeline_resource(reader, entry, keepalive, error);
         }
+        if (type == "texture") {
+            return load_texture_resource(reader, entry, rel_path, keepalive, error);
+        }
         if (type == "foliage_data") {
 #ifdef TERMIN_RUNTIME_RENDER_ONLY
             error = "render runtime profile does not support foliage_data resources";
@@ -1844,9 +1857,6 @@ namespace termin::runtime {
         }
         if (type == "material") {
             return load_material_resource(spec, keepalive, error);
-        }
-        if (type == "texture") {
-            return load_texture_resource(reader, entry, spec_path, spec, keepalive, error);
         }
         if (type == "mesh") {
             return load_mesh_resource(spec, keepalive, error);

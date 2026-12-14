@@ -110,8 +110,15 @@ TGFX_API bool tc_sampler_desc_validate(const tc_sampler_desc* sampler);
 // ============================================================================
 
 typedef struct tc_texture {
-    tc_resource_header header; // common resource fields (uuid, name, version, etc.)
-    void* data;                // raw pixel data blob (may be NULL for GPU_FIRST)
+    // Immutable published view. Keep the read alive for every pointer access.
+    const struct tc_resource_snapshot* _snapshot;
+    uint32_t pool_index;
+    uint32_t pool_generation;
+    uint32_t revision; // Every publication, including sampler-only changes.
+    uint32_t version;  // Image identity within this generation, shared by sampler revisions.
+    char uuid[TC_UUID_SIZE];
+    const char* name;
+    const void* data; // CPU pixels, NULL for GPU-first attachments.
     uint32_t width;
     uint32_t height;
     uint8_t channels;        // 1, 2, 3, or 4
@@ -124,9 +131,7 @@ typedef struct tc_texture {
     tc_sampler_desc sampler; // authoritative sampling state, independent of image version
     uint8_t storage_kind;    // tc_texture_storage_kind, default = CPU_FIRST
     uint32_t usage;          // tc_texture_usage_flags bitset, default = SAMPLED
-    const char* source_path; // optional source file path (interned string)
-    // Zero for a stand-alone object. Registered payloads keep their slot generation.
-    uint32_t pool_generation;
+    const char* source_path; // optional source file path owned by this version
 } tc_texture;
 
 // ============================================================================
@@ -168,51 +173,12 @@ static inline size_t tc_texture_data_size(const tc_texture* tex) {
 // Storage / usage accessors
 // ============================================================================
 
-// Setter for storage_kind. Marking a texture GPU_FIRST tells subsequent
-// upload paths not to require `tex->data` and to allocate the GPU image
-// with the texture's `usage` flags.
-TGFX_API void tc_texture_set_storage_kind(tc_texture* tex, tc_texture_storage_kind kind);
-
-// Replace the usage bitset. Pass an OR of tc_texture_usage_flags values.
-TGFX_API void tc_texture_set_usage(tc_texture* tex, uint32_t usage);
-
-// Change the transfer encoding used by sampled RGB channels. Returns false
-// for an unknown enum value. A real change bumps header.version so every
-// per-device native texture cache recreates the image with the new format.
-TGFX_API bool tc_texture_set_encoding(tc_texture* tex, tc_texture_encoding encoding);
-
-// Atomic sampler replacement. Changes do not bump header.version or reupload
-// the image; material binding resolves the descriptor on each use.
-TGFX_API bool tc_texture_set_sampler(tc_texture* tex, const tc_sampler_desc* sampler);
-
-// Generated mip levels belong to the image. A changed flag bumps its version;
-// reapplying the same flag is a no-op.
-TGFX_API void tc_texture_set_mipmap(tc_texture* tex, bool enable);
-
-// Set width/height/format in one call. Bumps `header.version` so cached
-// GPU handles get re-created on the next bridge lookup. Used by render
-// targets when they are resized.
-TGFX_API void tc_texture_set_size_format(tc_texture* tex, uint32_t width, uint32_t height, tc_texture_format format);
-
 static inline bool tc_texture_is_gpu_first(const tc_texture* tex) {
     return tex && tex->storage_kind == TC_TEXTURE_STORAGE_GPU_FIRST;
 }
 
-// Sync GPU-first texture data to CPU. No-op for CPU-first textures.
-// On success, tex->data is filled with pixel data in the texture's format.
-// Returns true if data is available (either already CPU-first, or synced).
-TGFX_API bool tc_texture_sync_to_cpu(tc_texture* tex);
-
-// ============================================================================
-// Reference counting
-// ============================================================================
-
-// Increment reference count
-TGFX_API void tc_texture_add_ref(tc_texture* tex);
-
-// Returns true when the count reaches zero. Only transient records retire
-// automatically. Callers must hold a live owner while passing a raw pointer.
-TGFX_API bool tc_texture_release(tc_texture* tex);
+// GPU-first images do not expose mutable CPU storage. Read back through the device.
+TGFX_API bool tc_texture_sync_to_cpu(const tc_texture* tex);
 
 // ============================================================================
 // UUID computation

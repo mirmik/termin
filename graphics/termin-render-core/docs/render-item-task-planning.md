@@ -60,6 +60,34 @@ that a delayed frame cannot replace the current publication. Device-specific
 resource bindings live in `MaterialPipelineShaderBinding::resolved_shader`
 and remain owned by the render context while it uses the layout.
 
+## Texture lifetime
+
+The material phase owns texture records. At emission the collection selects
+the current texture publication for each bound slot, resolving any cold
+declaration before accepting the item. Repeated slots for the same handle
+select one version. If a producer supplies an existing capture, the receiving
+collection retains the supplied versions and stores its own table.
+
+`item.material_textures` indexes the same slots as `item.material_phase`.
+Keep the collection alive through submission. The encoder receives this
+table in its draw request. Image upload and sampler creation both read the
+selected publication, even after reimport. A sampler-only edit can reuse
+the device image. Static batching still separates draws with different
+sample states, while geometry can be reused across frames. Cache entries
+for GUI canvas draws own their texture reads until the draw list expires.
+
+Direct passes use `MaterialPhaseTextureReads` and pass its `captured()`
+table to `prepare_material_pipeline_resources`. Keep that owner alive until
+the last draw using the phase has been recorded. A surface bake uses one
+selection for all batches. If a required image or sampler cannot be bound,
+preparation fails and the caller skips the draw.
+
+World quads similarly capture `payload.world_quad.texture`. A tile cache
+stores only a weak handle and the sink selects the image for each frame.
+Render target sources use the device images selected by the render target
+context. Retaining those images preserves allocation identity. Their pixels
+continue to change in render pass order.
+
 ## Shader planning migration boundary
 
 Every encoder registration provides `plan_task_shader` explicitly. The

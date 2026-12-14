@@ -168,11 +168,7 @@ namespace tgfx {
         std::unordered_map<GLProgramKey, GLSharedProgram, GLProgramKeyHash> program_cache_;
         std::unordered_map<GLuint, GLProgramKey> program_to_key_;
 
-        struct CachedTcTextureEntry {
-            TextureHandle handle;
-            uint32_t version = 0;
-        };
-        std::unordered_map<uint32_t, CachedTcTextureEntry> tc_texture_cache_;
+        TcTextureCache tc_texture_cache_;
 
         TcMeshBufferCache tc_mesh_cache_;
         TcDependencyRetirements tc_retirements_;
@@ -393,8 +389,12 @@ namespace tgfx {
         }
         void ring_ubo_reset_frame();
 
-        TextureHandle ensure_tc_texture(tc_texture* tex) override;
-        void invalidate_tc_texture_cache(uint32_t pool_index) override;
+        TextureHandle ensure_tc_texture(const tc_texture* texture) override {
+            return tc_texture_cache_.ensure(*this, tc_retirements_, texture);
+        }
+        void invalidate_tc_texture_cache(TcTextureKey key) override {
+            tc_texture_cache_.invalidate(*this, key);
+        }
         std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* mesh) override;
         bool ensure_tc_shader(const tc_shader* shader,
                               ShaderHandle* out_vs,

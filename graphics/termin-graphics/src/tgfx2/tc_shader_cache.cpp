@@ -91,7 +91,7 @@ namespace tgfx {
         }
         if (!tc_shader_require_executable(source, "TcShaderCache::ensure"))
             return false;
-        retirements.observe(device, *source);
+        retirements.observe(*source);
         const TcShaderKey key{source->pool_index, source->pool_generation, source->version};
         const uint64_t revision = device.shader_artifact_revision();
         {

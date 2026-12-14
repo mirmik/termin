@@ -16,7 +16,6 @@
 
 extern "C" {
 #include "tgfx/resources/tc_shader_registry.h"
-#include "tgfx/resources/tc_texture_registry.h"
 }
 
 namespace tgfx {
@@ -656,10 +655,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     WebGpuRenderDevice::~WebGpuRenderDevice() {
         release_texture_op_state();
         tc_mesh_cache_.clear(*this);
-        for (auto& [_, entry] : tc_texture_cache_) {
-            if (entry.handle)
-                destroy(entry.handle);
-        }
+        tc_texture_cache_.clear(*this);
         tc_shader_cache_.clear(*this);
         if (default_sampler_)
             destroy(default_sampler_);

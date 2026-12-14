@@ -1,15 +1,12 @@
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <tcbase/tc_log.hpp>
-#include <tcbase/tc_string.h>
 #include <tgfx/tgfx_texture_handle.hpp>
 
 namespace termin {
 
-    bool TcTexture::set_filters(tc_sampler_filter min_filter,
-                                tc_sampler_filter mag_filter,
-                                tc_sampler_filter mip_filter) {
+    bool
+    TcTexture::set_filters(tc_sampler_filter min_filter, tc_sampler_filter mag_filter, tc_sampler_filter mip_filter) {
         const auto valid_filter = [](tc_sampler_filter value) {
             return value == TC_SAMPLER_FILTER_NEAREST || value == TC_SAMPLER_FILTER_LINEAR;
         };
@@ -17,11 +14,14 @@ namespace termin {
             tc::Log::error("TcTexture::set_filters: invalid sampler filter");
             return false;
         }
-        tc_sampler_desc value = sampler();
+        auto current = read();
+        if (is_pinned() || !current)
+            return false;
+        tc_sampler_desc value = current->sampler;
         value.min_filter = static_cast<uint8_t>(min_filter);
         value.mag_filter = static_cast<uint8_t>(mag_filter);
         value.mip_filter = static_cast<uint8_t>(mip_filter);
-        return set_sampler(value);
+        return tc_texture_set_sampler_if_current(handle, current->revision, &value);
     }
 
     bool TcTexture::set_wraps(tc_sampler_address u, tc_sampler_address v, tc_sampler_address w) {
@@ -33,11 +33,14 @@ namespace termin {
             tc::Log::error("TcTexture::set_wraps: invalid sampler address mode");
             return false;
         }
-        tc_sampler_desc value = sampler();
+        auto current = read();
+        if (is_pinned() || !current)
+            return false;
+        tc_sampler_desc value = current->sampler;
         value.address_u = static_cast<uint8_t>(u);
         value.address_v = static_cast<uint8_t>(v);
         value.address_w = static_cast<uint8_t>(w);
-        return set_sampler(value);
+        return tc_texture_set_sampler_if_current(handle, current->revision, &value);
     }
 
     TcTexture TcTexture::from_data(const TcTextureCreateInfo& info) {
@@ -63,55 +66,37 @@ namespace termin {
             final_uuid = uuid_buf;
         }
 
-        // Check if texture already exists
-        tc_texture_handle h = tc_texture_find(final_uuid);
-        if (!tc_texture_handle_is_invalid(h)) {
-            TcTexture result(h);
-            tc_texture* tex = result.get();
-            if (tex) {
-                if (!tc_texture_set_data(tex,
-                                         &pixels,
-                                         info.name.empty() ? nullptr : info.name.c_str(),
-                                         info.source_path.empty() ? nullptr : info.source_path.c_str())) {
-                    tc::Log::error("TcTexture::from_data: failed to set data on declared texture");
-                    return TcTexture();
-                }
-                tc_texture_set_transforms(tex, info.transform.flip_x, info.transform.flip_y, info.transform.transpose);
-                if (!tc_texture_set_encoding(tex, tgfx::to_tc_texture_encoding(info.encoding))) {
-                    tc::Log::error("TcTexture::from_data: failed to set texture encoding");
-                    return TcTexture();
-                }
-            }
-            return result;
+        TcTexture result = adopt(tc_texture_declare(final_uuid, nullptr));
+        if (!result.is_valid())
+            return {};
+        const tc_texture_desc desc{pixels,
+                                   info.name.empty() ? nullptr : info.name.c_str(),
+                                   info.source_path.empty() ? nullptr : info.source_path.c_str(),
+                                   tgfx::to_tc_texture_encoding(info.encoding),
+                                   info.transform.flip_x,
+                                   info.transform.flip_y,
+                                   info.transform.transpose,
+                                   info.mipmap,
+                                   info.sampler};
+        if (!tc_texture_publish(result.handle, result.revision(), &desc)) {
+            tc::Log::error("TcTexture::from_data: cannot publish texture '%s'", final_uuid);
+            return {};
         }
+        return result;
+    }
 
-        // Create new texture
-        h = tc_texture_create(final_uuid);
-        tc_texture* tex = tc_texture_get(h);
-        if (!tex) {
-            tc::Log::error("TcTexture::from_data: failed to add texture");
-            return TcTexture();
-        }
+    std::string TcTexture::uuid() const {
+        if (pinned_)
+            return pinned_->uuid;
+        tc_texture_info info{};
+        return tc_texture_get_info(handle, &info) ? info.uuid : "";
+    }
 
-        // Set data
-        if (!tc_texture_set_data(tex,
-                                 &pixels,
-                                 info.name.empty() ? nullptr : info.name.c_str(),
-                                 info.source_path.empty() ? nullptr : info.source_path.c_str())) {
-            tc::Log::error("TcTexture::from_data: failed to set data");
-            tc_texture_destroy(h);
-            return TcTexture();
-        }
-
-        // Set transforms
-        tc_texture_set_transforms(tex, info.transform.flip_x, info.transform.flip_y, info.transform.transpose);
-        if (!tc_texture_set_encoding(tex, tgfx::to_tc_texture_encoding(info.encoding))) {
-            tc::Log::error("TcTexture::from_data: failed to set texture encoding");
-            tc_texture_destroy(h);
-            return TcTexture();
-        }
-
-        return TcTexture(h);
+    std::string TcTexture::name() const {
+        if (pinned_)
+            return pinned_->name ? pinned_->name : "";
+        tc_texture_info info{};
+        return tc_texture_get_info(handle, &info) && info.name ? info.name : "";
     }
 
     TcTexture TcTexture::white_1x1() {
@@ -127,57 +112,11 @@ namespace termin {
     }
 
     TcTexture TcTexture::dummy_shadow_1x1() {
-        static const char* SHADOW_UUID = "__dummy_shadow_1x1__";
-
-        // Check if already exists
-        tc_texture_handle h = tc_texture_find(SHADOW_UUID);
-        if (!tc_texture_handle_is_invalid(h)) {
-            return TcTexture(h);
-        }
-
-        // Create new texture
-        h = tc_texture_create(SHADOW_UUID);
-        tc_texture* tex = tc_texture_get(h);
-        if (!tex) {
-            tc::Log::error("TcTexture::dummy_shadow_1x1: failed to create texture");
-            return TcTexture();
-        }
-
-        // 1x1 depth texture with value 1.0 (max depth = fully lit, no shadow)
-        float depth_value = 1.0f;
-
-        // Allocate and copy data
-        tex->data = malloc(sizeof(float));
-        if (!tex->data) {
-            tc::Log::error("TcTexture::dummy_shadow_1x1: failed to allocate data");
-            tc_texture_destroy(h);
-            return TcTexture();
-        }
-        std::memcpy(tex->data, &depth_value, sizeof(float));
-
-        tex->width = 1;
-        tex->height = 1;
-        tex->channels = 1;
-        tex->format = TC_TEXTURE_DEPTH24;
-        tc_sampler_desc sampler = tc_sampler_desc_default();
-        sampler.address_u = sampler.address_v = sampler.address_w = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
-        sampler.compare_enable = 1;
-        sampler.compare_op = TC_SAMPLER_COMPARE_LESS_EQUAL;
-        if (!tc_texture_set_sampler(tex, &sampler)) {
-            tc::Log::error("TcTexture::dummy_shadow_1x1: failed to set comparison sampler");
-            tc_texture_destroy(h);
-            return TcTexture();
-        }
-        tc_texture_set_mipmap(tex, false);
-        tex->header.version = 1;
-
-        tex->header.name = tc_intern_string(SHADOW_UUID);
-
-        return TcTexture(h);
+        return TcTexture(tc_texture_get_dummy_shadow_1x1());
     }
 
     std::tuple<std::vector<uint8_t>, uint32_t, uint32_t> TcTexture::get_upload_data() const {
-        tc_texture* tex = get();
+        const auto tex = read();
         if (!tex || !tex->data) {
             return {{}, 0, 0};
         }
@@ -185,7 +124,7 @@ namespace termin {
         uint32_t w = tex->width;
         uint32_t h = tex->height;
         const size_t ch = tc_texture_format_bpp(static_cast<tc_texture_format>(tex->format));
-        const size_t size = tc_texture_data_size(tex);
+        const size_t size = tc_texture_data_size(tex.get());
         if (size == 0) {
             tc_log_error("TcTexture::get_upload_data: invalid extent/format");
             return {{}, 0, 0};

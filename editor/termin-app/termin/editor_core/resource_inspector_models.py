@@ -127,23 +127,14 @@ class TextureInspectorController:
         width = height = channels = 0
         pixels = None
         if isinstance(texture, Texture):
-            if texture._size is not None:
-                width, height = texture._size
-            pixels = texture._image_data
             source = source or str(texture.source_path or "")
-            if asset is None:
-                flip_x, flip_y, transpose = texture.flip_x, texture.flip_y, texture.transpose
-                encoding = (
-                    "srgb"
-                    if texture.texture_data is not None
-                    and texture.texture_data.encoding == TextureEncoding.SRGB
-                    else "linear"
-                )
-        elif isinstance(texture, TcTexture):
+            texture = texture.texture_data
+        if isinstance(texture, TcTexture):
+            texture = texture.pinned()
             width, height, channels = texture.width, texture.height, texture.channels
             pixels = texture.data
             source = source or str(texture.source_path or "")
-            if asset is None:
+            if texture.is_valid:
                 flip_x, flip_y, transpose = texture.flip_x, texture.flip_y, texture.transpose
                 encoding = (
                     "srgb"

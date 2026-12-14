@@ -6,57 +6,26 @@
 #include <tcbase/tc_log.hpp>
 
 #include "tgfx/resources/tc_texture.h"
-#include "tgfx/resources/tc_texture_registry.h"
 #include "tgfx2/descriptors.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_sampler_bridge.hpp"
 
 namespace termin {
 
-    tgfx::TextureHandle wrap_tc_texture_as_tgfx2(tgfx::IRenderDevice& device, tc_texture_handle handle) {
-        if (tc_texture_handle_is_invalid(handle))
-            return {};
-
-        tc_texture* tex = tc_texture_get(handle);
-        if (!tex) {
-            tc::Log::error("wrap_tc_texture_as_tgfx2: tc_texture not found "
-                           "for handle (index=%u gen=%u)",
-                           handle.index,
-                           handle.generation);
-            return {};
-        }
-
-        return device.ensure_tc_texture(tex);
-    }
-
-    Tgfx2TextureBinding resolve_tc_texture_binding(tgfx::IRenderDevice& device, tc_texture_handle handle) {
-        const tgfx::TextureHandle image = wrap_tc_texture_as_tgfx2(device, handle);
+    Tgfx2TextureBinding resolve_tc_texture_binding(tgfx::IRenderDevice& device, const tc_texture& texture) {
+        const tgfx::TextureHandle image = device.ensure_tc_texture(&texture);
         if (!image)
             return {};
-        const tc_texture* texture = tc_texture_get(handle);
-        if (!texture) {
-            tc::Log::error("resolve_tc_texture_binding: texture disappeared during image loading (index=%u gen=%u)",
-                           handle.index, handle.generation);
-            return {};
-        }
         tgfx::SamplerDesc descriptor;
-        if (!tgfx::tc_sampler_to_tgfx2(texture->sampler, descriptor)) {
+        if (!tgfx::tc_sampler_to_tgfx2(texture.sampler, descriptor)) {
             tc::Log::error("resolve_tc_texture_binding: invalid sampler (index=%u gen=%u)",
-                           handle.index, handle.generation);
+                           texture.pool_index, texture.pool_generation);
             return {};
         }
         const tgfx::SamplerHandle sampler = device.ensure_sampler(descriptor);
         if (!sampler)
             return {};
         return {image, sampler};
-    }
-
-    void release_texture_binding(tgfx::IRenderDevice& device, tgfx::TextureHandle binding) {
-        (void)device;
-        (void)binding;
-        // The active IRenderDevice owns tc_texture bridge handles through
-        // its per-device cache. Destroy happens on cache invalidation,
-        // device teardown, or tc_texture destroy-hook.
     }
 
     Tgfx2MeshBinding wrap_mesh_as_tgfx2(tgfx::IRenderDevice& device, const tc_mesh* mesh) {

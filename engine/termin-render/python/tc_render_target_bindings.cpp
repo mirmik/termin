@@ -6,6 +6,7 @@
 
 #include <tcbase/tc_log.hpp>
 #include <termin/geom/color.hpp>
+#include <tgfx/tgfx_texture_handle.hpp>
 
 extern "C" {
 #include "core/tc_component.h"
@@ -306,9 +307,9 @@ void bind_tc_render_target(nb::module_& m) {
 
                 tc_texture_handle color_handle = tc_render_target_get_color_texture(h);
                 tc_texture_handle depth_handle = tc_render_target_get_depth_texture(h);
-                tc_texture* color = tc_texture_get(color_handle);
-                tc_texture* depth = tc_texture_get(depth_handle);
-                tc_texture* primary = depth_texture_resource ? depth : color;
+                auto color = termin::TcTextureRead::read(color_handle);
+                auto depth = termin::TcTextureRead::read(depth_handle);
+                const auto& primary = depth_texture_resource ? depth : color;
                 if (!primary) {
                     return nb::none();
                 }
@@ -330,7 +331,7 @@ void bind_tc_render_target(nb::module_& m) {
                         tc_render_target_format_to_string(static_cast<tc_texture_format>(color->format));
                 } else {
                     d["resource_type"] = "fbo";
-                    d["has_depth"] = depth != nullptr;
+                    d["has_depth"] = static_cast<bool>(depth);
                     d["color_format_name"] =
                         tc_render_target_format_to_string(static_cast<tc_texture_format>(color->format));
                 }

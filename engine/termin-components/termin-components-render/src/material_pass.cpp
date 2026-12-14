@@ -13,6 +13,7 @@
 
 #include <termin/render/material_pass.hpp>
 #include <termin/render/material_pipeline.hpp>
+#include <termin/render/material_ubo_apply.hpp>
 #include <termin/render/tgfx2_bridge.hpp>
 
 #include <tgfx2/i_render_device.hpp>
@@ -238,9 +239,15 @@ namespace termin {
         // Compute graph-dependent uniforms before packing this draw's UBO.
         // Graph textures themselves are bound last to override authored slots.
         detail::MaterialPassParameters parameters(*phase);
-        auto update_texel_size = [&](const std::string& res_name, const std::string& uniform_name) {
+        auto prepare_graph_input = [&](const std::string& res_name, const std::string& uniform_name) {
             if (res_name.empty() || uniform_name.empty())
                 return;
+            const auto* binding = tc_shader_find_resource_binding(shader_binding.shader, uniform_name.c_str());
+            const auto input = ctx.tex2_reads.find(res_name);
+            if (!binding || binding->kind != TC_SHADER_RESOURCE_TEXTURE ||
+                input == ctx.tex2_reads.end() || !input->second)
+                return;
+            parameters.override_texture(uniform_name);
             constexpr char suffix[] = "_texel_size";
             char field[TC_UNIFORM_NAME_MAX];
             if (uniform_name.size() > sizeof(field) - sizeof(suffix))
@@ -249,20 +256,20 @@ namespace termin {
             std::memcpy(field + uniform_name.size(), suffix, sizeof(suffix));
             if (!shader_has_material_field(shader_binding.shader, field))
                 return;
-            const auto* binding = tc_shader_find_resource_binding(shader_binding.shader, uniform_name.c_str());
-            const auto input = ctx.tex2_reads.find(res_name);
-            if (!binding || binding->kind != TC_SHADER_RESOURCE_TEXTURE ||
-                input == ctx.tex2_reads.end() || !input->second)
-                return;
             const auto desc = device.texture_desc(input->second);
             if (!parameters.set_texel_size(field, desc.width, desc.height))
                 tc::Log::error("[MaterialPass] '%s': failed to override '%s'", get_pass_name().c_str(), field);
         };
         for (const auto& [res_name, uniform_name] : extra_resources)
-            update_texel_size(res_name, uniform_name);
+            prepare_graph_input(res_name, uniform_name);
         for (const auto& [uniform_name, res_name] : texture_resources)
-            update_texel_size(res_name, uniform_name);
-        prepare_material_pipeline_resources(*ctx2, device, shader_binding.shader, &parameters.phase(), material_resources);
+            prepare_graph_input(res_name, uniform_name);
+        const MaterialPhaseTextureReads textures(parameters.phase());
+        if (!prepare_material_pipeline_resources(*ctx2, device, shader_binding.shader, &parameters.phase(),
+                                                 material_resources, textures.captured())) {
+            ctx2->end_pass();
+            return;
+        }
 
         auto bind_graph_texture = [&](const std::string& res_name, const std::string& uniform_name) {
             if (res_name.empty() || uniform_name.empty()) {

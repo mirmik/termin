@@ -10,6 +10,7 @@ GUARD_TEST_MAIN();
 #include <iterator>
 #include <memory>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,7 @@ GUARD_TEST_MAIN();
 #include <termin/scene/tc_scene_render_ext.hpp>
 #include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx/tgfx_shader_program_handle.hpp>
+#include <tgfx/tgfx_texture_handle.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
 
 extern "C" {
@@ -765,10 +767,12 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     CHECK(normal_slot->has_expected_encoding != 0);
     CHECK_EQ(albedo_slot->expected_encoding, TC_TEXTURE_ENCODING_SRGB);
     CHECK_EQ(normal_slot->expected_encoding, TC_TEXTURE_ENCODING_LINEAR);
-    REQUIRE(tc_texture_get(albedo_slot->texture) != nullptr);
-    REQUIRE(tc_texture_get(normal_slot->texture) != nullptr);
-    CHECK_EQ(tc_texture_get(albedo_slot->texture)->encoding, TC_TEXTURE_ENCODING_SRGB);
-    CHECK_EQ(tc_texture_get(normal_slot->texture)->encoding, TC_TEXTURE_ENCODING_LINEAR);
+    auto albedo = termin::TcTextureRead::read(albedo_slot->texture);
+    auto normal = termin::TcTextureRead::read(normal_slot->texture);
+    REQUIRE(albedo);
+    REQUIRE(normal);
+    CHECK_EQ(albedo->encoding, TC_TEXTURE_ENCODING_SRGB);
+    CHECK_EQ(normal->encoding, TC_TEXTURE_ENCODING_LINEAR);
 
     tc_scene_handle scene = result.scene.handle();
     CHECK_EQ(tc_scene_count_components_of_type(scene, "LightComponent"), 1);
@@ -1088,8 +1092,8 @@ TEST_CASE("RuntimePackageLoader accepts shader texture property without encoding
     const tc_material_texture* slot = require_texture(held_material.default_phase(), "u_albedo_texture");
     CHECK(slot->is_declared != 0);
     CHECK(slot->has_expected_encoding == 0);
-    tc_texture* texture = tc_texture_get(slot->texture);
-    REQUIRE(texture != nullptr);
+    auto texture = termin::TcTextureRead::read(slot->texture);
+    REQUIRE(texture);
     CHECK(texture->encoding == TC_TEXTURE_ENCODING_SRGB);
 }
 
@@ -1289,7 +1293,9 @@ TEST_CASE("RuntimePackageLoader loads packaged textures before dependent materia
     CHECK_EQ(std::string(texture.name()), std::string(kTextureName));
     CHECK_EQ(std::filesystem::path(texture.source_path()), root / "textures" / "albedo.png");
 
-    const auto* pixels = static_cast<const std::uint8_t*>(texture.data());
+    auto version = texture.read();
+    REQUIRE(version);
+    const auto* pixels = static_cast<const std::uint8_t*>(version->data);
     REQUIRE(pixels != nullptr);
     CHECK_EQ(pixels[0], 0x10);
     CHECK_EQ(pixels[7], 0x80);
@@ -1298,9 +1304,95 @@ TEST_CASE("RuntimePackageLoader loads packaged textures before dependent materia
     REQUIRE(material.is_valid());
     auto held_material = material.read_loaded();
     const tc_material_texture* binding = require_texture(held_material.default_phase(), "u_albedo_texture");
-    tc_texture* bound_texture = tc_texture_get(binding->texture);
-    REQUIRE(bound_texture != nullptr);
-    CHECK_EQ(std::string(bound_texture->header.uuid), std::string(kTextureUuid));
+    auto bound_texture = termin::TcTextureRead::read(binding->texture);
+    REQUIRE(bound_texture);
+    CHECK_EQ(std::string(bound_texture->uuid), std::string(kTextureUuid));
+    CHECK_EQ(bound_texture.get(), version.get());
+}
+
+TEST_CASE("RuntimePackageLoader publishes pixels and sampling settings as one texture revision") {
+    const auto root = make_package_root();
+    write_test_package_with_texture(root);
+    auto first = termin::runtime::load_runtime_package(root.string());
+    REQUIRE(first.ok);
+    const auto texture = termin::TcTexture::from_uuid(kTextureUuid);
+    auto original = texture.read();
+    REQUIRE(original);
+    const auto spec_path = root / "textures" / "test.texture.json";
+    const auto sampled_spec = replace_once(
+        texture_spec(), R"("flip_x": true)", R"("flip_x": false, "filter": "nearest", "mipmaps": true, "wrap": "clamp")");
+    write_text(spec_path, sampled_spec);
+    const std::vector<std::uint8_t> pixels{0x41, 0x42, 0x43, 0x44, 0x45, 0x46, 0x47, 0x48};
+    write_binary(root / "textures" / "albedo.png", termin::image::encode_png_rgba8(pixels, 2, 1));
+    auto reloaded = termin::runtime::load_runtime_package(root.string());
+    REQUIRE(reloaded.ok);
+    auto current = texture.read();
+    REQUIRE(current);
+    CHECK_EQ(current->revision, original->revision + 1);
+    CHECK_EQ(current->sampler.min_filter, TC_SAMPLER_FILTER_NEAREST);
+    CHECK_EQ(current->sampler.mag_filter, TC_SAMPLER_FILTER_NEAREST);
+    CHECK_EQ(current->sampler.mip_filter, TC_SAMPLER_FILTER_NEAREST);
+    CHECK_EQ(current->sampler.address_u, TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE);
+    CHECK_EQ(current->sampler.address_v, TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE);
+    CHECK(current->mipmap);
+    CHECK_FALSE(current->flip_x);
+    CHECK_EQ(static_cast<const std::uint8_t*>(current->data)[0], 0x41);
+    CHECK_EQ(original->sampler.min_filter, TC_SAMPLER_FILTER_LINEAR);
+    CHECK_FALSE(original->mipmap);
+    CHECK(original->flip_x);
+    CHECK_EQ(static_cast<const std::uint8_t*>(original->data)[0], 0x10);
+
+    write_text(spec_path, replace_once(sampled_spec, R"("nearest")", R"("bad-filter")"));
+    const auto failed = termin::runtime::load_runtime_package(root.string());
+    CHECK_FALSE(failed.ok);
+    CHECK(failed.message.find("field 'filter'") != std::string::npos);
+    auto after = texture.read();
+    CHECK_EQ(current.get(), after.get());
+}
+
+TEST_CASE("RuntimePackageLoader rejects an import superseded while reading the texture spec") {
+    using namespace termin::runtime;
+    struct SupersedingReader final : RuntimePackageReader {
+        std::shared_ptr<RuntimePackageReader> directory;
+        mutable termin::TcTextureRead newer;
+
+        RuntimePackageBytes read(std::string_view path) const override {
+            auto bytes = directory->read(path);
+            if (path == "textures/test.texture.json") {
+                auto texture = termin::TcTexture::from_uuid(kTextureUuid);
+                const std::uint8_t pixel[] = {91, 92, 93, 94};
+                if (!texture.set_data({pixel, sizeof(pixel), 1, 1, 4}, "newer"))
+                    throw std::runtime_error("could not publish newer texture during spec read");
+                newer = texture.read();
+            }
+            return bytes;
+        }
+        bool contains(std::string_view path) const override {
+            return directory->contains(path);
+        }
+        std::string describe(std::string_view path) const override {
+            return directory->describe(path);
+        }
+        std::string materialized_path(std::string_view path) const override {
+            return directory->materialized_path(path);
+        }
+    };
+
+    const auto root = make_package_root();
+    write_test_package_with_texture(root);
+    auto first = load_runtime_package(root.string());
+    REQUIRE(first.ok);
+    auto reader = std::make_shared<SupersedingReader>();
+    reader->directory = open_runtime_package_directory(root.string());
+    const auto stale = RuntimePackageLoader{}.load(reader);
+    REQUIRE(reader->newer);
+    CHECK_FALSE(stale.ok);
+    CHECK(stale.message.find("failed to publish texture") != std::string::npos);
+    const auto current = termin::TcTexture::from_uuid(kTextureUuid).read();
+    REQUIRE(current);
+    CHECK_EQ(current.get(), reader->newer.get());
+    CHECK_EQ(static_cast<const std::uint8_t*>(current->data)[0], 91u);
+    first.destroy();
 }
 
 TEST_CASE("RuntimePackageLoader binds material texture encoding mismatch") {
@@ -1316,8 +1408,8 @@ TEST_CASE("RuntimePackageLoader binds material texture encoding mismatch") {
     REQUIRE(material.is_valid());
     auto held_material = material.read_loaded();
     const tc_material_texture* binding = require_texture(held_material.default_phase(), "u_albedo_texture");
-    tc_texture* bound_texture = tc_texture_get(binding->texture);
-    REQUIRE(bound_texture != nullptr);
+    auto bound_texture = termin::TcTextureRead::read(binding->texture);
+    REQUIRE(bound_texture);
     CHECK_EQ(bound_texture->encoding, TC_TEXTURE_ENCODING_LINEAR);
 }
 

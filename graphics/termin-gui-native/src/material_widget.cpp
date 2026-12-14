@@ -95,7 +95,7 @@ namespace termin::gui_native {
                              material_.uuid(), resource->name);
                 return;
             }
-            ready.textures.push_back({resource->name, texture->texture, texture->sampler});
+            ready.textures.push_back({resource->name, texture->texture, texture->sampler, texture->source});
         }
 
         ready.device = &device;

@@ -214,6 +214,8 @@ namespace termin {
 
             if (copy.kind == TC_RENDER_ITEM_KIND_MESH && !data->collection->retain_mesh(copy.payload.mesh))
                 return true;
+            if (copy.kind == TC_RENDER_ITEM_KIND_WORLD_QUAD && !data->collection->retain_world_quad(copy.payload.world_quad))
+                return true;
             if (copy.kind == TC_RENDER_ITEM_KIND_FOLIAGE_BATCH &&
                 !data->collection->retain_mesh(copy.payload.foliage_batch))
                 return true;

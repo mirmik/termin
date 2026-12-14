@@ -395,22 +395,16 @@ class _GLBSampler:
         }
 
     def matches(self, texture: TcTexture) -> bool:
+        texture = texture.pinned()
         return (
-            texture.min_filter == self.min_filter
+            texture.is_valid
+            and texture.min_filter == self.min_filter
             and texture.mag_filter == self.mag_filter
             and texture.mipmap == self.mipmap
             and (not self.mipmap or texture.mip_filter == self.mip_filter)
             and texture.address_u == self.u
             and texture.address_v == self.v
         )
-
-    def apply(self, texture: TcTexture) -> None:
-        if not texture.set_filters(self.min_filter, self.mag_filter, self.mip_filter):
-            raise RuntimeError("Failed to set glTF texture filters")
-        if not texture.set_wraps(self.u, self.v, TextureAddress.REPEAT):
-            raise RuntimeError("Failed to set glTF texture address modes")
-        texture.set_mipmap(self.mipmap)
-
 
 def _native_sampler(texture: "GLBTcTexture") -> _GLBSampler:
     mag, mini, wrap_s, wrap_t = _sampler_identity(texture)
@@ -740,16 +734,17 @@ def _decode_glb_texture(
             texture_uuid,
             encoding if collision else None,
         )
-        decoded = decode_rgba8(texture.data, texture.name or f"glb-texture-{texture.index}")
-        data = decoded.to_numpy(copy=True)
-        asset = TextureAsset(
+        asset = existing_asset if existing_asset is not None else TextureAsset(
             texture_data=None,
             name=texture_name,
             uuid=texture_uuid,
             encoding=encoding,
         )
-        tc_texture = TcTexture.from_data(
-            data,
+        tc_texture = asset.declare_runtime_texture()
+        expected = tc_texture.revision
+        decoded = decode_rgba8(texture.data, texture.name or f"glb-texture-{texture.index}")
+        if not tc_texture.publish(
+            expected, decoded.to_numpy(copy=False),
             width=decoded.width,
             height=decoded.height,
             channels=decoded.channels,
@@ -757,20 +752,23 @@ def _decode_glb_texture(
             flip_y=True,
             transpose=False,
             name=texture_name,
-            uuid=texture_uuid,
             encoding=(
                 TextureEncoding.SRGB
                 if encoding == "srgb"
                 else TextureEncoding.LINEAR
             ),
-        )
-        sampler.apply(tc_texture)
+            mipmap=sampler.mipmap,
+            filters=(sampler.min_filter, sampler.mag_filter, sampler.mip_filter),
+            wraps=(sampler.u, sampler.v, TextureAddress.REPEAT),
+        ):
+            raise RuntimeError(f"Rejected glTF texture publication for '{texture_uuid}'")
         asset.texture_data = tc_texture
-        rm.register_runtime_asset(TEXTURE_ASSET_TYPE, texture_name, asset, uuid=texture_uuid)
+        if existing_asset is None:
+            rm.register_runtime_asset(TEXTURE_ASSET_TYPE, texture_name, asset, uuid=texture_uuid)
         log.info(
             f"[glb_instantiator] decoded glTF texture bytes into runtime asset: "
             f"index={texture.index} name='{texture.name}' registered_name='{texture_name}' "
-            f"uuid={asset.uuid} size={asset.texture_data.width}x{asset.texture_data.height}"
+            f"uuid={asset.uuid} size={decoded.width}x{decoded.height}"
         )
         return asset.texture_data
     except Exception:
@@ -921,7 +919,7 @@ def _find_texture_name_for_tc_texture(rm, tc_texture) -> str | None:
         if asset is None:
             continue
         cached_texture = asset.cached_data
-        if cached_texture is not None and cached_texture.is_valid and cached_texture.uuid == tc_texture.uuid:
+        if cached_texture is not None and cached_texture._same_record(tc_texture):
             return name
     return None
 

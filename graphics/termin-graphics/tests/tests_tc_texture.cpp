@@ -4,8 +4,8 @@
 #include <cstring>
 #include <limits>
 #include <string>
-#include <vector>
 #include <type_traits>
+#include <vector>
 
 extern "C" {
 #include "tcbase/tc_log.h"
@@ -14,9 +14,18 @@ extern "C" {
 #include "tgfx/resources/tc_texture_registry.h"
 }
 
+using termin::TcTexture;
+using termin::TcTextureRead;
+
 namespace {
 
-    enum class TextureLoadAction { Grow, Destroy, Replace, Rename, Rebootstrap };
+    enum class TextureLoadAction {
+        Grow,
+        Destroy,
+        Replace,
+        Unpublish,
+        Rebootstrap
+    };
 
     struct TextureLoadProbe {
         tc_texture_handle handle;
@@ -32,24 +41,32 @@ namespace {
         auto& probe = *static_cast<TextureLoadProbe*>(user_data);
         ++probe.calls;
         const std::string expected_uuid(uuid);
-        const auto* original = tc_texture_get(probe.handle);
+        if (tc_texture_ensure_loaded(probe.handle))
+            return false; // reentrant cold lookup
         const auto previous_count = tc_texture_count();
         switch (probe.action) {
         case TextureLoadAction::Grow:
             // Force registry growth while the original record remains live.
             for (int i = 0; i < 64; ++i)
                 tc_texture_create(nullptr);
-            probe.stable_after_growth = tc_texture_count() == previous_count + 64 && tc_texture_get(probe.handle) == original;
+            probe.stable_after_growth =
+                tc_texture_count() == previous_count + 64 && tc_texture_handle_eq(tc_texture_find(uuid), probe.handle);
+            if (probe.success) {
+                const uint8_t bytes[] = {7, 8, 9};
+                const tc_texture_pixel_data pixels{bytes, 3, 1, 1, 3};
+                if (!tc_texture_set_data(probe.handle, &pixels, nullptr, nullptr))
+                    return false;
+            }
             break;
         case TextureLoadAction::Destroy:
-            tc_texture_destroy(probe.handle);
+            tc_texture_release_handle(probe.handle);
             break;
         case TextureLoadAction::Replace:
-            tc_texture_destroy(probe.handle);
+            tc_texture_release_handle(probe.handle);
             probe.replacement = tc_texture_declare(expected_uuid.c_str(), "replacement");
             break;
-        case TextureLoadAction::Rename:
-            tc_resource_header_set_uuid(&tc_texture_get(probe.handle)->header, "changed-identity", "test");
+        case TextureLoadAction::Unpublish:
+            tc_texture_unpublish(probe.handle);
             break;
         case TextureLoadAction::Rebootstrap:
             tc_texture_shutdown();
@@ -74,7 +91,7 @@ namespace {
         }
     };
 
-    void grow_texture_registry_on_destroy(uint32_t, void*) {
+    void grow_texture_registry_on_destroy(uint32_t, uint32_t, uint32_t, void*) {
         for (int i = 0; i < 64; ++i)
             tc_texture_create(nullptr);
     }
@@ -97,6 +114,9 @@ TEST_CASE("tc_texture lazy loading keeps records stable across registry growth")
         TextureLoaderScope scope(probe);
         probe.handle = tc_texture_declare("texture-load-relocation", "deferred");
         probe.success = success;
+        auto found = TcTexture::get_or_create("texture-load-relocation");
+        REQUIRE(tc_texture_handle_eq(found.handle, probe.handle));
+        CHECK_FALSE(found.read());
         REQUIRE(tc_texture_is_valid(probe.handle));
         CHECK_EQ(tc_texture_ensure_loaded(probe.handle), success);
         CHECK(probe.stable_after_growth);
@@ -111,8 +131,10 @@ TEST_CASE("tc_texture lazy loading keeps records stable across registry growth")
 }
 
 TEST_CASE("tc_texture lazy loading rejects destroyed or replaced resource identity") {
-    for (const auto action : {TextureLoadAction::Destroy, TextureLoadAction::Replace,
-                              TextureLoadAction::Rename, TextureLoadAction::Rebootstrap}) {
+    for (const auto action : {TextureLoadAction::Destroy,
+                              TextureLoadAction::Replace,
+                              TextureLoadAction::Unpublish,
+                              TextureLoadAction::Rebootstrap}) {
         for (const bool success : {false, true}) {
             TextureLoadProbe probe{};
             TextureLoaderScope scope(probe);
@@ -127,20 +149,20 @@ TEST_CASE("tc_texture lazy loading rejects destroyed or replaced resource identi
                 CHECK_EQ(probe.handle.index, probe.replacement.index);
                 CHECK_FALSE(tc_texture_is_loaded(probe.replacement));
             }
-            if (action == TextureLoadAction::Rename)
+            if (action == TextureLoadAction::Unpublish)
                 CHECK_FALSE(tc_texture_is_loaded(probe.handle));
         }
     }
 }
 
-TEST_CASE("tc_texture destroy reacquires storage after a destroy hook grows the registry") {
+TEST_CASE("tc_texture retirement hook can reenter and grow the registry") {
     tc_texture_init();
     const auto handle = tc_texture_create("texture-destroy-relocation");
     const uint8_t pixel[4] = {1, 2, 3, 4};
     const tc_texture_pixel_data pixels{pixel, sizeof(pixel), 1, 1, 4};
-    REQUIRE(tc_texture_set_data(tc_texture_get(handle), &pixels, nullptr, nullptr));
+    REQUIRE(tc_texture_set_data(handle, &pixels, nullptr, nullptr));
     tc_texture_registry_add_destroy_hook(grow_texture_registry_on_destroy, nullptr);
-    const bool destroyed = tc_texture_destroy(handle);
+    const bool destroyed = tc_texture_release_handle(handle);
     tc_texture_registry_remove_destroy_hook(grow_texture_registry_on_destroy, nullptr);
     CHECK(destroyed);
     CHECK_FALSE(tc_texture_is_valid(handle));
@@ -205,9 +227,11 @@ TEST_CASE("sized texture input preserves canonical channel formats and bytes") {
         info.transform = {false, false, false};
         auto texture = termin::TcTexture::from_data(info);
         REQUIRE(texture.is_valid());
-        CHECK_EQ(texture.get()->format, formats[channels - 1]);
+        const auto read = texture.read();
+        REQUIRE(read);
+        CHECK_EQ(read->format, formats[channels - 1]);
         CHECK_EQ(texture.data_size(), bytes.size());
-        CHECK(std::memcmp(texture.data(), bytes.data(), bytes.size()) == 0);
+        CHECK(std::memcmp(read->data, bytes.data(), bytes.size()) == 0);
         auto [upload, width, height] = texture.get_upload_data();
         CHECK(upload == bytes);
         CHECK_EQ(width, 3u);
@@ -219,23 +243,29 @@ TEST_CASE("sized texture input preserves canonical channel formats and bytes") {
 TEST_CASE("invalid sized texture updates leave the existing payload intact") {
     tc_texture_init();
     const auto handle = tc_texture_create("sized-texture-update");
-    auto* texture = tc_texture_get(handle);
-    REQUIRE(texture != nullptr);
+    auto texture = TcTextureRead::read(handle);
+    REQUIRE(texture);
     const uint8_t bytes[] = {10, 20, 30};
     const tc_texture_pixel_data good{bytes, sizeof(bytes), 1, 1, 3};
-    REQUIRE(tc_texture_set_data(texture, &good, "original", nullptr));
+    REQUIRE(tc_texture_set_data(handle, &good, "original", nullptr));
+    texture = TcTextureRead::read(handle);
     const auto* original = texture->data;
-    const uint32_t version = texture->header.version;
+    const uint32_t version = texture->version;
     const tc_texture_pixel_data bad[] = {
-        {bytes, 2, 1, 1, 3}, {bytes, 4, 1, 1, 3},
-        {bytes, 3, 0, 1, 3}, {bytes, 3, 1, 0, 3},
-        {bytes, 3, 1, 1, 0}, {bytes, 3, 1, 1, 5},
-        {bytes, 3, UINT32_MAX, UINT32_MAX, 4}, {nullptr, 3, 1, 1, 3},
+        {bytes, 2, 1, 1, 3},
+        {bytes, 4, 1, 1, 3},
+        {bytes, 3, 0, 1, 3},
+        {bytes, 3, 1, 0, 3},
+        {bytes, 3, 1, 1, 0},
+        {bytes, 3, 1, 1, 5},
+        {bytes, 3, UINT32_MAX, UINT32_MAX, 4},
+        {nullptr, 3, 1, 1, 3},
     };
     for (const auto& input : bad) {
-        CHECK_FALSE(tc_texture_set_data(texture, &input, "invalid", nullptr));
+        CHECK_FALSE(tc_texture_set_data(handle, &input, "invalid", nullptr));
+        texture = TcTextureRead::read(handle);
         CHECK(texture->data == original);
-        CHECK_EQ(texture->header.version, version);
+        CHECK_EQ(texture->version, version);
         CHECK_EQ(texture->format, TC_TEXTURE_RGB8);
         CHECK(std::memcmp(texture->data, bytes, sizeof(bytes)) == 0);
         termin::TcTextureCreateInfo info;
@@ -243,30 +273,35 @@ TEST_CASE("invalid sized texture updates leave the existing payload intact") {
         CHECK_FALSE(termin::TcTexture::from_data(info).is_valid());
     }
     CHECK_EQ(tc_texture_byte_size(UINT32_MAX, UINT32_MAX, TC_TEXTURE_RGBA16F), 0u);
-    tc_texture_set_size_format(texture, 2, 2, TC_TEXTURE_RGBA8);
-    CHECK(texture->data == nullptr);
-    CHECK_EQ(tc_texture_data_size(texture), 16u);
+    CHECK_FALSE(tc_texture_configure_target(
+        handle, 2, 2, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR, TC_TEXTURE_USAGE_SAMPLED));
+    CHECK_FALSE(tc_texture_set_formatted_data(handle, bytes, 3, 2, 2, TC_TEXTURE_RGBA8));
+    auto still_valid = TcTextureRead::read(handle);
+    CHECK(still_valid.get() == texture.get());
     tc_texture_shutdown();
 }
 
 TEST_CASE("tc_texture encoding changes are validated and versioned") {
     tc_texture_init();
     const tc_texture_handle handle = tc_texture_create("texture-encoding-version");
-    tc_texture* texture = tc_texture_get(handle);
-    REQUIRE(texture != nullptr);
+    auto texture = TcTextureRead::read(handle);
+    REQUIRE(texture);
     CHECK_EQ(texture->encoding, TC_TEXTURE_ENCODING_LINEAR);
 
-    const uint32_t initial_version = texture->header.version;
-    CHECK(tc_texture_set_encoding(texture, TC_TEXTURE_ENCODING_SRGB));
+    const uint32_t initial_version = texture->version;
+    CHECK(tc_texture_set_encoding(handle, TC_TEXTURE_ENCODING_SRGB));
+    texture = TcTextureRead::read(handle);
     CHECK_EQ(texture->encoding, TC_TEXTURE_ENCODING_SRGB);
-    CHECK_EQ(texture->header.version, initial_version + 1u);
+    CHECK_EQ(texture->version, initial_version + 1u);
 
-    CHECK(tc_texture_set_encoding(texture, TC_TEXTURE_ENCODING_SRGB));
-    CHECK_EQ(texture->header.version, initial_version + 1u);
+    CHECK(tc_texture_set_encoding(handle, TC_TEXTURE_ENCODING_SRGB));
+    texture = TcTextureRead::read(handle);
+    CHECK_EQ(texture->version, initial_version + 1u);
 
-    CHECK_FALSE(tc_texture_set_encoding(texture, static_cast<tc_texture_encoding>(255)));
+    CHECK_FALSE(tc_texture_set_encoding(handle, static_cast<tc_texture_encoding>(255)));
+    texture = TcTextureRead::read(handle);
     CHECK_EQ(texture->encoding, TC_TEXTURE_ENCODING_SRGB);
-    CHECK_EQ(texture->header.version, initial_version + 1u);
+    CHECK_EQ(texture->version, initial_version + 1u);
     tc_texture_shutdown();
 }
 
@@ -278,8 +313,9 @@ TEST_CASE("tc texture creation and lazy declaration share explicit sampler defau
     const auto declared = tc_texture_declare("sampler-default-declared", "deferred");
     REQUIRE(tc_texture_is_valid(created));
     REQUIRE(tc_texture_is_valid(declared));
+    CHECK_FALSE(TcTextureRead::read(declared));
     for (const auto handle : {created, declared}) {
-        const auto& sampler = tc_texture_get(handle)->sampler;
+        const auto sampler = TcTexture(handle).sampler();
         CHECK_EQ(sampler.min_filter, TC_SAMPLER_FILTER_LINEAR);
         CHECK_EQ(sampler.mag_filter, TC_SAMPLER_FILTER_LINEAR);
         CHECK_EQ(sampler.mip_filter, TC_SAMPLER_FILTER_LINEAR);
@@ -297,9 +333,9 @@ TEST_CASE("tc texture creation and lazy declaration share explicit sampler defau
 TEST_CASE("tc sampler replacement is atomic and does not change the image version") {
     tc_texture_init();
     const auto handle = tc_texture_create("sampler-atomic-setter");
-    auto* texture = tc_texture_get(handle);
-    REQUIRE(texture != nullptr);
-    const auto version = texture->header.version;
+    auto texture = TcTextureRead::read(handle);
+    REQUIRE(texture);
+    const auto version = texture->version;
     auto sampler = tc_sampler_desc_default();
     sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
     sampler.mag_filter = TC_SAMPLER_FILTER_NEAREST;
@@ -310,9 +346,13 @@ TEST_CASE("tc sampler replacement is atomic and does not change the image versio
     sampler.max_anisotropy = 2.0f;
     sampler.compare_enable = 1;
     sampler.compare_op = TC_SAMPLER_COMPARE_LESS_EQUAL;
-    REQUIRE(tc_texture_set_sampler(texture, &sampler));
-    CHECK_EQ(texture->header.version, version);
+    REQUIRE(tc_texture_set_sampler(handle, &sampler));
+    CHECK_EQ(texture->version, version);
+    const auto unchanged = texture;
     const auto equal_state = [&]() {
+        texture = TcTextureRead::read(handle);
+        CHECK_EQ(unchanged->revision + 1, texture->revision);
+        CHECK_EQ(unchanged->sampler.min_filter, TC_SAMPLER_FILTER_LINEAR);
         CHECK_EQ(texture->sampler.min_filter, sampler.min_filter);
         CHECK_EQ(texture->sampler.mag_filter, sampler.mag_filter);
         CHECK_EQ(texture->sampler.mip_filter, sampler.mip_filter);
@@ -322,31 +362,39 @@ TEST_CASE("tc sampler replacement is atomic and does not change the image versio
         CHECK_EQ(texture->sampler.max_anisotropy, sampler.max_anisotropy);
         CHECK_EQ(texture->sampler.compare_enable, sampler.compare_enable);
         CHECK_EQ(texture->sampler.compare_op, sampler.compare_op);
-        CHECK_EQ(texture->header.version, version);
+        CHECK_EQ(texture->version, version);
     };
     equal_state();
-    REQUIRE(tc_texture_set_sampler(texture, &sampler));
+    REQUIRE(tc_texture_set_sampler(handle, &sampler));
     equal_state();
 
     // Reject every invalid enum field, a nonboolean comparison flag, and
     // nonfinite/out-of-range anisotropy without partially applying the edit.
-    for (const auto field : {&tc_sampler_desc::min_filter, &tc_sampler_desc::mag_filter,
-            &tc_sampler_desc::mip_filter, &tc_sampler_desc::address_u, &tc_sampler_desc::address_v,
-            &tc_sampler_desc::address_w, &tc_sampler_desc::compare_enable, &tc_sampler_desc::compare_op}) {
+    for (const auto field : {&tc_sampler_desc::min_filter,
+                             &tc_sampler_desc::mag_filter,
+                             &tc_sampler_desc::mip_filter,
+                             &tc_sampler_desc::address_u,
+                             &tc_sampler_desc::address_v,
+                             &tc_sampler_desc::address_w,
+                             &tc_sampler_desc::compare_enable,
+                             &tc_sampler_desc::compare_op}) {
         auto invalid = sampler;
         invalid.*field = 255;
-        CHECK_FALSE(tc_texture_set_sampler(texture, &invalid));
+        CHECK_FALSE(tc_texture_set_sampler(handle, &invalid));
         equal_state();
     }
-    for (const auto value : {0.0f, -1.0f, std::numeric_limits<float>::infinity(),
-                            -std::numeric_limits<float>::infinity(), std::numeric_limits<float>::quiet_NaN()}) {
+    for (const auto value : {0.0f,
+                             -1.0f,
+                             std::numeric_limits<float>::infinity(),
+                             -std::numeric_limits<float>::infinity(),
+                             std::numeric_limits<float>::quiet_NaN()}) {
         auto invalid = sampler;
         invalid.max_anisotropy = value;
-        CHECK_FALSE(tc_texture_set_sampler(texture, &invalid));
+        CHECK_FALSE(tc_texture_set_sampler(handle, &invalid));
         equal_state();
     }
-    CHECK_FALSE(tc_texture_set_sampler(texture, nullptr));
-    CHECK_FALSE(tc_texture_set_sampler(nullptr, &sampler));
+    CHECK_FALSE(tc_texture_set_sampler(handle, nullptr));
+    CHECK_FALSE(tc_texture_set_sampler(tc_texture_handle_invalid(), &sampler));
     CHECK_FALSE(tc_sampler_desc_validate(nullptr));
     equal_state();
     tc_texture_shutdown();
@@ -355,34 +403,45 @@ TEST_CASE("tc sampler replacement is atomic and does not change the image versio
 TEST_CASE("tc texture mip generation changes the image version independently of its sampler") {
     tc_texture_init();
     const auto handle = tc_texture_create("sampler-mip-image-version");
-    auto* texture = tc_texture_get(handle);
-    REQUIRE(texture != nullptr);
-    const auto version = texture->header.version;
-    tc_texture_set_mipmap(texture, false);
-    CHECK_EQ(texture->header.version, version);
-    tc_texture_set_mipmap(texture, true);
+    auto texture = TcTextureRead::read(handle);
+    REQUIRE(texture);
+    const auto version = texture->version;
+    REQUIRE(tc_texture_set_mipmap(handle, false));
+    texture = TcTextureRead::read(handle);
+    CHECK_EQ(texture->version, version);
+    REQUIRE(tc_texture_set_mipmap(handle, true));
+    texture = TcTextureRead::read(handle);
     CHECK_EQ(texture->mipmap, 1u);
-    CHECK_EQ(texture->header.version, version + 1u);
-    tc_texture_set_mipmap(texture, true);
-    CHECK_EQ(texture->header.version, version + 1u);
+    CHECK_EQ(texture->version, version + 1u);
+    REQUIRE(tc_texture_set_mipmap(handle, true));
+    texture = TcTextureRead::read(handle);
+    CHECK_EQ(texture->version, version + 1u);
     auto sampler = texture->sampler;
     sampler.mip_filter = TC_SAMPLER_FILTER_NEAREST;
-    REQUIRE(tc_texture_set_sampler(texture, &sampler));
+    REQUIRE(tc_texture_set_sampler(handle, &sampler));
+    texture = TcTextureRead::read(handle);
     CHECK_EQ(texture->mipmap, 1u);
-    CHECK_EQ(texture->header.version, version + 1u);
-    tc_texture_set_mipmap(texture, false);
+    CHECK_EQ(texture->version, version + 1u);
+    REQUIRE(tc_texture_set_mipmap(handle, false));
+    texture = TcTextureRead::read(handle);
     CHECK_EQ(texture->mipmap, 0u);
-    CHECK_EQ(texture->header.version, version + 2u);
+    CHECK_EQ(texture->version, version + 2u);
     CHECK_EQ(texture->sampler.mip_filter, TC_SAMPLER_FILTER_NEAREST);
     tc_texture_shutdown();
 }
 
 TEST_CASE("texture wrapper preserves independent sampler axes and rejects wide invalid enums") {
     struct RegistryAndLogScope {
-        RegistryAndLogScope() { tc_texture_init(); tc_log_capture_start(32); }
-        ~RegistryAndLogScope() { tc_log_capture_stop(); tc_texture_shutdown(); }
+        RegistryAndLogScope() {
+            tc_texture_init();
+            tc_log_capture_start(32);
+        }
+        ~RegistryAndLogScope() {
+            tc_log_capture_stop();
+            tc_texture_shutdown();
+        }
     } scope;
-    termin::TcTexture texture(tc_texture_create("wrapper-sampler-axes"));
+    auto texture = TcTexture::adopt(tc_texture_create("wrapper-sampler-axes"));
     REQUIRE(texture.is_valid());
     auto expected = tc_sampler_desc_default();
     expected.min_filter = TC_SAMPLER_FILTER_NEAREST;
@@ -392,7 +451,7 @@ TEST_CASE("texture wrapper preserves independent sampler axes and rejects wide i
     expected.compare_op = TC_SAMPLER_COMPARE_LESS_EQUAL;
     REQUIRE(texture.set_sampler(expected));
     texture.set_mipmap(true);
-    const auto version = texture.get()->header.version;
+    const auto version = texture.version();
     const auto check_state = [&]() {
         const auto actual = texture.sampler();
         CHECK_EQ(actual.min_filter, expected.min_filter);
@@ -404,19 +463,19 @@ TEST_CASE("texture wrapper preserves independent sampler axes and rejects wide i
         CHECK_EQ(actual.max_anisotropy, expected.max_anisotropy);
         CHECK_EQ(actual.compare_enable, expected.compare_enable);
         CHECK_EQ(actual.compare_op, expected.compare_op);
-        CHECK_EQ(texture.get()->header.version, version);
+        CHECK_EQ(texture.version(), version);
         CHECK(texture.mipmap());
     };
-    REQUIRE(texture.set_wraps(TC_SAMPLER_ADDRESS_MIRRORED_REPEAT, TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE,
-                              TC_SAMPLER_ADDRESS_REPEAT));
+    REQUIRE(texture.set_wraps(
+        TC_SAMPLER_ADDRESS_MIRRORED_REPEAT, TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE, TC_SAMPLER_ADDRESS_REPEAT));
     expected.address_u = TC_SAMPLER_ADDRESS_MIRRORED_REPEAT;
     expected.address_v = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
     CHECK(texture.address_u() == TC_SAMPLER_ADDRESS_MIRRORED_REPEAT);
     CHECK(texture.address_v() == TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE);
     CHECK(texture.address_w() == TC_SAMPLER_ADDRESS_REPEAT);
     check_state();
-    REQUIRE(texture.set_wraps(TC_SAMPLER_ADDRESS_REPEAT, TC_SAMPLER_ADDRESS_MIRRORED_REPEAT,
-                              TC_SAMPLER_ADDRESS_CLAMP_TO_BORDER));
+    REQUIRE(texture.set_wraps(
+        TC_SAMPLER_ADDRESS_REPEAT, TC_SAMPLER_ADDRESS_MIRRORED_REPEAT, TC_SAMPLER_ADDRESS_CLAMP_TO_BORDER));
     expected.address_u = TC_SAMPLER_ADDRESS_REPEAT;
     expected.address_v = TC_SAMPLER_ADDRESS_MIRRORED_REPEAT;
     expected.address_w = TC_SAMPLER_ADDRESS_CLAMP_TO_BORDER;
@@ -491,13 +550,15 @@ TEST_CASE("tc_texture registry owns canonical default textures") {
     CHECK(tc_texture_handle_eq(normal, normal_again));
     CHECK_FALSE(tc_texture_handle_eq(white, normal));
     CHECK_FALSE(tc_texture_handle_eq(white, white_srgb));
-    CHECK_EQ(tc_texture_get(white)->encoding, TC_TEXTURE_ENCODING_LINEAR);
-    CHECK_EQ(tc_texture_get(white_srgb)->encoding, TC_TEXTURE_ENCODING_SRGB);
-
-    const tc_texture* white_texture = tc_texture_get(white);
-    const tc_texture* normal_texture = tc_texture_get(normal);
-    REQUIRE(white_texture != nullptr);
-    REQUIRE(normal_texture != nullptr);
+    const auto white_texture = TcTextureRead::read(white);
+    const auto normal_texture = TcTextureRead::read(normal);
+    const auto srgb_texture = TcTextureRead::read(white_srgb);
+    REQUIRE(white_texture && normal_texture && srgb_texture);
+    CHECK_EQ(white_texture->encoding, TC_TEXTURE_ENCODING_LINEAR);
+    CHECK_EQ(srgb_texture->encoding, TC_TEXTURE_ENCODING_SRGB);
+    CHECK(tc_texture_is_builtin(white));
+    CHECK_FALSE(tc_texture_unpublish(white));
+    CHECK_EQ(tc_texture_owner_count(white), 1u);
     REQUIRE(white_texture->data != nullptr);
     REQUIRE(normal_texture->data != nullptr);
 
@@ -572,8 +633,7 @@ TEST_CASE("material texture sources remain symbolic until an ordinary texture re
     material.phase_count = 1;
     REQUIRE(tc_material_phase_declare_texture_slot(&material.phases[0], "u_input"));
 
-    REQUIRE(tc_material_set_texture_source(
-        &material, "u_input", "render_target", "Panel Texture", "color"));
+    REQUIRE(tc_material_set_texture_source(&material, "u_input", "render_target", "Panel Texture", "color"));
     REQUIRE_EQ(material.texture_source_count, 1u);
     const tc_material_texture_source* source = tc_material_find_texture_source(&material, "u_input");
     REQUIRE(source != nullptr);

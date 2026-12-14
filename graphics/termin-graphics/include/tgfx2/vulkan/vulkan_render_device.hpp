@@ -278,18 +278,6 @@ namespace tgfx {
             }
         };
 
-        // Per-device tc_texture cache. `tgfx2_bridge::wrap_tc_texture_as_tgfx2`
-        // on the Vulkan path asks the device to produce a TextureHandle for a
-        // given tc_texture; we keep one handle per tc_resource_header::pool_index
-        // and re-upload when the generation or header.version changes.
-        // Destroy hooks queue invalidation for device-side consumption.
-        struct CachedTcTextureEntry {
-            TextureHandle handle;
-            uint32_t version = 0;
-        };
-
-
-
         enum class PixelReadbackKind : uint8_t {
             Rgba8,
             DepthF32,
@@ -468,8 +456,7 @@ namespace tgfx {
         void blit_to_texture_impl(VkCommandBuffer command_buffer, TextureHandle dst, TextureHandle src,
                                   termin::Bounds2i src_rect, termin::Bounds2i dst_rect);
 
-        std::unordered_map<uint32_t, CachedTcTextureEntry> tc_texture_cache_;
-        std::mutex tc_texture_cache_mtx_;
+        TcTextureCache tc_texture_cache_;
         TcMeshBufferCache tc_mesh_cache_;
         TcDependencyRetirements tc_retirements_;
         TcShaderCache tc_shader_cache_;
@@ -744,8 +731,12 @@ namespace tgfx {
         // The device owns all returned handles. The mesh cache retains a
         // distinct VBO/EBO pair for each live version. Submission schedules
         // retired buffers for destruction after the corresponding fence.
-        TextureHandle ensure_tc_texture(tc_texture* tex) override;
-        void invalidate_tc_texture_cache(uint32_t pool_index) override;
+        TextureHandle ensure_tc_texture(const tc_texture* texture) override {
+            return tc_texture_cache_.ensure(*this, tc_retirements_, texture);
+        }
+        void invalidate_tc_texture_cache(TcTextureKey key) override {
+            tc_texture_cache_.invalidate(*this, key);
+        }
 
         // Returns {vbo, ebo}. Either is zero-id on upload failure, in which
         // case the cache entry is left empty so the next call retries.

@@ -3,6 +3,16 @@ from types import SimpleNamespace
 import numpy as np
 
 from termin.editor_core.material_texture_sources import MaterialTextureSourceCatalog
+from termin.graphics import TextureEncoding
+
+
+class _Texture:
+    def __init__(self, data, encoding):
+        self.data = data
+        self.encoding = TextureEncoding.SRGB if encoding == "srgb" else TextureEncoding.LINEAR
+
+    def pinned(self):
+        return self
 
 
 class _Resources:
@@ -16,11 +26,7 @@ class _Resources:
                 name=name,
                 uuid=uuid,
                 encoding=encoding,
-                texture_data=SimpleNamespace(
-                    is_valid=True,
-                    data=self.pixels[name],
-                    sync_to_cpu=lambda: None,
-                ),
+                texture_data=_Texture(self.pixels[name], encoding),
             )
             for name, uuid, encoding in (
                 ("brick", "brick-uuid", "srgb"),
@@ -93,11 +99,7 @@ def test_material_texture_sources_keep_duplicate_names_distinct_by_uuid():
             name="brick",
             uuid="other-brick-uuid",
             encoding="srgb",
-            texture_data=SimpleNamespace(
-                is_valid=True,
-                data=duplicate_pixels,
-                sync_to_cpu=lambda: None,
-            ),
+            texture_data=_Texture(duplicate_pixels, "srgb"),
         ),
     )
     catalog = MaterialTextureSourceCatalog(resources, render_target_pool=tuple)

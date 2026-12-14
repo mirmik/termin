@@ -18,8 +18,8 @@ GUARD_C_TEST(test_render_target_rejects_invalid_dimensions_without_mutation) {
     tc_render_target_set_height(target, 48);
     tc_render_target_ensure_textures(target);
 
-    tc_texture* color = tc_texture_get(tc_render_target_get_color_texture(target));
-    tc_texture* depth = tc_texture_get(tc_render_target_get_depth_texture(target));
+    const tc_texture* color = tc_texture_read(tc_render_target_get_color_texture(target));
+    const tc_texture* depth = tc_texture_read(tc_render_target_get_depth_texture(target));
     GUARD_C_REQUIRE(color != NULL);
     GUARD_C_REQUIRE(depth != NULL);
     GUARD_C_CHECK_EQ_INT(64, tc_render_target_get_width(target));
@@ -39,9 +39,88 @@ GUARD_C_TEST(test_render_target_rejects_invalid_dimensions_without_mutation) {
     tc_render_target_ensure_textures(target);
     GUARD_C_CHECK_EQ_INT(128, tc_render_target_get_width(target));
     GUARD_C_CHECK_EQ_INT(96, tc_render_target_get_height(target));
-    GUARD_C_CHECK_EQ_UINT(128, color->width);
-    GUARD_C_CHECK_EQ_UINT(96, color->height);
+    const tc_texture_handle color_handle = tc_render_target_get_color_texture(target);
+    const tc_texture_handle depth_handle = tc_render_target_get_depth_texture(target);
+    const tc_texture* resized_color = tc_texture_read(color_handle);
+    const tc_texture* resized_depth = tc_texture_read(depth_handle);
+    GUARD_C_REQUIRE(resized_color != NULL && resized_depth != NULL);
+    GUARD_C_CHECK_EQ_UINT(128, resized_color->width);
+    GUARD_C_CHECK_EQ_UINT(96, resized_color->height);
+    GUARD_C_CHECK_EQ_UINT(128, resized_depth->width);
+    GUARD_C_CHECK_EQ_UINT(96, resized_depth->height);
+    GUARD_C_CHECK_EQ_UINT(color->version + 2, resized_color->version);
+    GUARD_C_CHECK_EQ_UINT(depth->version + 2, resized_depth->version);
 
+    tc_render_target_free(target);
+    GUARD_C_CHECK(!tc_texture_is_valid(color_handle));
+    GUARD_C_CHECK(!tc_texture_is_valid(depth_handle));
+    GUARD_C_CHECK_EQ_UINT(64, color->width);
+    GUARD_C_CHECK_EQ_UINT(48, depth->height);
+    GUARD_C_CHECK_EQ_UINT(128, resized_color->width);
+    GUARD_C_CHECK_EQ_UINT(96, resized_depth->height);
+    tc_texture_read_release(resized_depth);
+    tc_texture_read_release(resized_color);
+    tc_texture_read_release(depth);
+    tc_texture_read_release(color);
+    return 0;
+}
+
+typedef struct {
+    tc_render_target_handle target;
+    tc_texture_handle color;
+    tc_render_target_handle replacement;
+    int observed_width;
+} ResizeCallback;
+
+static void replace_target_on_retirement(uint32_t index, uint32_t generation, uint32_t version, void* user_data) {
+    (void)version;
+    ResizeCallback* state = user_data;
+    if (state->color.index != index || state->color.generation != generation || state->observed_width)
+        return;
+    state->observed_width = tc_render_target_get_width(state->target);
+    tc_render_target_free(state->target);
+    state->replacement = tc_render_target_new("reentrant-replacement");
+    tc_render_target_set_width(state->replacement, 123);
+}
+
+GUARD_C_TEST(test_resize_commits_before_retirement_reuses_target_index) {
+    ResizeCallback state = {0};
+    state.target = tc_render_target_new("reentrant-resize");
+    tc_render_target_ensure_textures(state.target);
+    state.color = tc_render_target_get_color_texture(state.target);
+    GUARD_C_REQUIRE(tc_texture_registry_add_destroy_hook(replace_target_on_retirement, &state));
+    tc_render_target_set_width(state.target, 777);
+    tc_texture_registry_remove_destroy_hook(replace_target_on_retirement, &state);
+    GUARD_C_CHECK_EQ_INT(777, state.observed_width);
+    GUARD_C_CHECK(!tc_render_target_alive(state.target));
+    GUARD_C_REQUIRE(tc_render_target_alive(state.replacement));
+    GUARD_C_CHECK_EQ_UINT(state.target.index, state.replacement.index);
+    GUARD_C_CHECK_EQ_INT(123, tc_render_target_get_width(state.replacement));
+    tc_render_target_free(state.replacement);
+    return 0;
+}
+
+GUARD_C_TEST(test_failed_attachment_publication_preserves_both_images_and_target_size) {
+    const tc_render_target_handle target = tc_render_target_new("rejected-resize");
+    tc_render_target_ensure_textures(target);
+    const tc_texture_handle color = tc_render_target_get_color_texture(target);
+    const tc_texture_handle depth = tc_render_target_get_depth_texture(target);
+    const tc_texture* first = tc_texture_read(color);
+    const tc_texture* second = tc_texture_read(depth);
+    GUARD_C_REQUIRE(first && second);
+    const uint64_t revision = tc_render_target_render_revision(target);
+    GUARD_C_REQUIRE(tc_texture_unpublish(depth));
+    tc_render_target_set_width(target, 777);
+    const tc_texture* current_color = tc_texture_read(color);
+    const tc_texture* current_depth = tc_texture_read(depth);
+    GUARD_C_CHECK(current_color == first);
+    GUARD_C_CHECK(current_depth == second);
+    GUARD_C_CHECK_EQ_INT((int)first->width, tc_render_target_get_width(target));
+    GUARD_C_CHECK(revision == tc_render_target_render_revision(target));
+    tc_texture_read_release(current_color);
+    tc_texture_read_release(current_depth);
+    tc_texture_read_release(first);
+    tc_texture_read_release(second);
     tc_render_target_free(target);
     return 0;
 }
@@ -58,7 +137,7 @@ GUARD_C_TEST(test_render_target_color_encoding_owns_texture_contract) {
     tc_render_target_set_color_format(target, TC_TEXTURE_RGBA8);
     tc_render_target_set_color_encoding(target, TC_TEXTURE_ENCODING_SRGB);
     tc_render_target_ensure_textures(target);
-    tc_texture* color = tc_texture_get(tc_render_target_get_color_texture(target));
+    const tc_texture* color = tc_texture_read(tc_render_target_get_color_texture(target));
     GUARD_C_REQUIRE(color != NULL);
     GUARD_C_CHECK_EQ_INT(TC_TEXTURE_RGBA8, color->format);
     GUARD_C_CHECK_EQ_INT(TC_TEXTURE_ENCODING_SRGB, color->encoding);
@@ -71,10 +150,20 @@ GUARD_C_TEST(test_render_target_color_encoding_owns_texture_contract) {
     GUARD_C_CHECK_EQ_INT(TC_TEXTURE_ENCODING_SRGB, color->encoding);
 
     tc_render_target_set_color_encoding(target, TC_TEXTURE_ENCODING_LINEAR);
-    GUARD_C_CHECK_EQ_INT(TC_TEXTURE_ENCODING_LINEAR, color->encoding);
+    const tc_texture* linear = tc_texture_read(tc_render_target_get_color_texture(target));
+    GUARD_C_REQUIRE(linear != NULL);
+    GUARD_C_CHECK_EQ_UINT(color->version + 1, linear->version);
+    GUARD_C_CHECK_EQ_INT(TC_TEXTURE_ENCODING_LINEAR, linear->encoding);
     tc_render_target_set_color_format(target, TC_TEXTURE_RGBA16F);
     GUARD_C_CHECK_EQ_INT(TC_TEXTURE_RGBA16F, tc_render_target_get_color_format(target));
-
+    const tc_texture* reformatted = tc_texture_read(tc_render_target_get_color_texture(target));
+    GUARD_C_REQUIRE(reformatted != NULL);
+    GUARD_C_CHECK_EQ_INT(TC_TEXTURE_RGBA16F, reformatted->format);
+    GUARD_C_CHECK_EQ_INT(TC_TEXTURE_RGBA8, linear->format);
+    GUARD_C_CHECK_EQ_INT(TC_TEXTURE_ENCODING_SRGB, color->encoding);
+    tc_texture_read_release(reformatted);
+    tc_texture_read_release(linear);
+    tc_texture_read_release(color);
     tc_render_target_free(target);
     return 0;
 }
@@ -302,6 +391,8 @@ GUARD_C_TEST(test_render_target_resolves_xr_origin_and_rejects_stale_scene) {
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_render_target_rejects_invalid_dimensions_without_mutation);
+    GUARD_C_RUN(test_resize_commits_before_retirement_reuses_target_index);
+    GUARD_C_RUN(test_failed_attachment_publication_preserves_both_images_and_target_size);
     GUARD_C_RUN(test_render_target_color_encoding_owns_texture_contract);
     GUARD_C_RUN(test_render_target_attachments_retire_after_the_last_material_owner);
     GUARD_C_RUN(test_render_target_pool_grows_and_rejects_stale_handle);

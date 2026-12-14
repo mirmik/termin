@@ -3,27 +3,7 @@
 #include <tcbase/tc_resource_store.h>
 #include <tgfx/resources/tc_shader_registry.h>
 
-#ifdef _WIN32
-#include <windows.h>
-typedef SRWLOCK shader_mutex;
-#define SHADER_MUTEX_INITIALIZER SRWLOCK_INIT
-static inline void shader_lock(shader_mutex* m) {
-    AcquireSRWLockExclusive(m);
-}
-static inline void shader_unlock(shader_mutex* m) {
-    ReleaseSRWLockExclusive(m);
-}
-#else
-#include <pthread.h>
-typedef pthread_mutex_t shader_mutex;
-#define SHADER_MUTEX_INITIALIZER PTHREAD_MUTEX_INITIALIZER
-static inline void shader_lock(shader_mutex* m) {
-    pthread_mutex_lock(m);
-}
-static inline void shader_unlock(shader_mutex* m) {
-    pthread_mutex_unlock(m);
-}
-#endif
+#include "tc_dependency_registry_internal.h"
 
 // Private protocol for atomic program + phase publication. A prepared shader
 // belongs to the caller until successful commit. Restore it on any rejection.

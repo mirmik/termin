@@ -24,12 +24,11 @@ TEST_CASE("Material dependency pins survive concurrent wrapper copies and regist
     Registries registries;
     const auto shader = tc_shader_create("owned-shader");
     const auto texture = tc_texture_create("owned-texture");
-    REQUIRE(tc_texture_acquire(texture));
     const auto program = termin::TcShaderRead::read(shader);
-    auto* image = tc_texture_get(texture);
     REQUIRE(program);
+    REQUIRE(tc_texture_set_encoding(texture, TC_TEXTURE_ENCODING_SRGB));
+    const auto image = termin::TcTextureRead::read(texture);
     REQUIRE(image);
-    REQUIRE(tc_texture_set_encoding(image, TC_TEXTURE_ENCODING_SRGB));
     CHECK_FALSE(tc_shader_destroy(shader));
     CHECK_FALSE(tc_texture_destroy(texture));
 
@@ -45,7 +44,8 @@ TEST_CASE("Material dependency pins survive concurrent wrapper copies and regist
             termin::TcTexture d(b);
             tc_texture_encoding encoding{};
             const auto shader_version = c.read();
-            if (shader_version.get() != program.get() || d.get() != image || !tc_texture_get_encoding(texture, &encoding) ||
+            const auto view = d.read();
+            if (shader_version.get() != program.get() || view.get() != image.get() || !tc_texture_get_encoding(texture, &encoding) ||
                 encoding != TC_TEXTURE_ENCODING_SRGB)
                 reader_ok = false;
             step.arrive_and_wait();
@@ -66,25 +66,24 @@ TEST_CASE("Material dependency pins survive concurrent wrapper copies and regist
     CHECK_EQ(tc_shader_count(), count + 1u);
     CHECK_EQ(tc_texture_count(), count + 1u);
     CHECK_EQ(tc_shader_owner_count(shader), 1u);
-    CHECK_EQ(image->header.ref_count, 1u);
+    CHECK_EQ(tc_texture_owner_count(texture), 1u);
     for (const auto h : shaders)
         CHECK(tc_shader_release_handle(h));
     for (const auto h : textures)
-        CHECK(tc_texture_destroy(h));
+        CHECK(tc_texture_release_handle(h));
 
     REQUIRE(tc_shader_release_handle(shader));
     CHECK_FALSE(tc_shader_is_valid(shader));
     CHECK_EQ(std::strcmp(program->uuid, "owned-shader"), 0);
     REQUIRE(tc_texture_release_handle(texture));
-    CHECK(tc_texture_is_valid(texture));
-    CHECK(tc_texture_destroy(texture));
+    CHECK_FALSE(tc_texture_is_valid(texture));
+    CHECK_EQ(image->encoding, TC_TEXTURE_ENCODING_SRGB);
 }
 
 TEST_CASE("Stale dependency owners cannot release a replacement after slot reuse or restart") {
     Registries registries;
     auto shader = tc_shader_create("shader");
     auto texture = tc_texture_create("texture");
-    REQUIRE(tc_texture_acquire(texture));
     for (bool restart : {false, true}) {
         if (restart) {
             tc_texture_shutdown();
@@ -94,11 +93,10 @@ TEST_CASE("Stale dependency owners cannot release a replacement after slot reuse
         } else {
             CHECK(tc_shader_release_handle(shader));
             CHECK(tc_texture_release_handle(texture));
-            CHECK(tc_texture_destroy(texture));
+            CHECK_FALSE(tc_texture_is_valid(texture));
         }
         const auto current_shader = tc_shader_create("shader");
         const auto current_texture = tc_texture_create("texture");
-        REQUIRE(tc_texture_acquire(current_texture));
         REQUIRE_EQ(shader.index, current_shader.index);
         REQUIRE_EQ(texture.index, current_texture.index);
         CHECK_FALSE(tc_shader_acquire(shader));
@@ -108,11 +106,11 @@ TEST_CASE("Stale dependency owners cannot release a replacement after slot reuse
         tc_texture_encoding encoding{};
         CHECK_FALSE(tc_texture_get_encoding(texture, &encoding));
         CHECK_EQ(tc_shader_owner_count(current_shader), 1u);
-        CHECK_EQ(tc_texture_get(current_texture)->header.ref_count, 1u);
+        CHECK_EQ(tc_texture_owner_count(current_texture), 1u);
         shader = current_shader;
         texture = current_texture;
     }
     CHECK(tc_shader_release_handle(shader));
     CHECK(tc_texture_release_handle(texture));
-    CHECK(tc_texture_destroy(texture));
+    CHECK_FALSE(tc_texture_is_valid(texture));
 }

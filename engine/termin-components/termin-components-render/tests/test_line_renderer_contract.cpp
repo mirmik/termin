@@ -577,8 +577,8 @@ TEST_CASE("MeshRenderer override data treats builtin textures as symbolic defaul
     const auto read = overridden.read();
     const auto* binding = tc_material_phase_find_texture(read.default_phase(), "u_albedo");
     REQUIRE(binding != nullptr);
-    const tc_texture* texture = tc_texture_get(binding->texture);
-    REQUIRE(texture != nullptr);
+    auto texture = termin::TcTextureRead::read(binding->texture);
+    REQUIRE(texture);
     CHECK_EQ(texture->encoding, TC_TEXTURE_ENCODING_SRGB);
 
     tc_material_shutdown();
@@ -1232,6 +1232,18 @@ TEST_CASE("LineRenderer can emit material-phaseless line render items for pick p
     scene.destroy();
     tc_material_shutdown();
     tc_shader_shutdown();
+}
+
+TEST_CASE("MaterialPass graph input suppresses only the overridden authored texture") {
+    tc_material_phase phase{};
+    const tc_texture_handle color{4, 1}, depth{5, 1};
+    REQUIRE(tc_material_phase_set_texture(&phase, "u_color", color));
+    REQUIRE(tc_material_phase_set_texture(&phase, "u_depth", depth));
+    termin::detail::MaterialPassParameters parameters(phase);
+    parameters.override_texture("u_color");
+    CHECK(tc_texture_handle_is_invalid(parameters.phase().textures[0].texture));
+    CHECK(tc_texture_handle_eq(parameters.phase().textures[1].texture, depth));
+    CHECK(tc_texture_handle_eq(phase.textures[0].texture, color));
 }
 
 TEST_CASE("MaterialPass texel sizes are local to the current fullscreen draw") {

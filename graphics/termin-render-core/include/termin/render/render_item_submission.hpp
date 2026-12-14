@@ -60,6 +60,8 @@ namespace termin {
         const char* debug_pass_name = nullptr;
         const char* debug_entity_name = nullptr;
         const RenderItemResourceBinding* resources = nullptr;
+        // Filled from the submitted item before invoking any draw encoder.
+        const tc_render_item_textures* material_textures = nullptr;
     };
 
     using RenderItemDrawEncoderFn = bool (*)(tgfx::RenderContext2& ctx,

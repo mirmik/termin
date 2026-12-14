@@ -3,12 +3,14 @@
 #include "tgfx/resources/tc_shader_registry.h"
 #include "tgfx/resources/tc_texture_registry.h"
 #include "tgfx/tgfx_mesh_handle.hpp"
+#include "tgfx/tgfx_texture_handle.hpp"
 #include "tgfx2/tc_dependency_retirements.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_bridge.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tc_shader_cache.hpp"
+#include "tgfx2/tc_texture_cache.hpp"
 
 #include <functional>
 #include <memory>
@@ -25,7 +27,13 @@ namespace {
         int fail_buffer_number = 0;
         std::vector<tgfx::BufferHandle> destroyed;
         std::vector<tgfx::TcShaderKey> retired_shaders;
-        std::vector<uint32_t> retired_textures;
+        std::vector<tgfx::TcTextureKey> retired_textures;
+        std::vector<tgfx::TextureDesc> created_textures;
+        std::vector<tgfx::TextureHandle> destroyed_textures;
+        std::vector<uint8_t> uploaded_pixels;
+        tgfx::TcTextureCache texture_cache;
+        bool fail_texture = false;
+        std::function<void()> before_upload;
         std::vector<tgfx::ShaderHandle> destroyed_shaders;
         tgfx::TcShaderCache shader_cache;
         tgfx::TcDependencyRetirements retirements;
@@ -43,8 +51,12 @@ namespace {
             retired_shaders.push_back(key);
             shader_cache.invalidate(*this, key);
         }
-        void invalidate_tc_texture_cache(uint32_t index) override {
-            retired_textures.push_back(index);
+        tgfx::TextureHandle ensure_tc_texture(const tc_texture* source) override {
+            return texture_cache.ensure(*this, retirements, source);
+        }
+        void invalidate_tc_texture_cache(tgfx::TcTextureKey key) override {
+            retired_textures.push_back(key);
+            texture_cache.invalidate(*this, key);
         }
 
         tgfx::BackendType backend_type() const override {
@@ -61,8 +73,11 @@ namespace {
                 return {};
             return tgfx::BufferHandle{100u + static_cast<uint32_t>(create_buffer_count)};
         }
-        tgfx::TextureHandle create_texture(const tgfx::TextureDesc&) override {
-            return {};
+        tgfx::TextureHandle create_texture(const tgfx::TextureDesc& desc) override {
+            if (fail_texture)
+                return {};
+            created_textures.push_back(desc);
+            return tgfx::TextureHandle{static_cast<uint32_t>(created_textures.size())};
         }
         tgfx::SamplerHandle create_sampler(const tgfx::SamplerDesc&) override {
             return {};
@@ -86,7 +101,9 @@ namespace {
         void destroy(tgfx::BufferHandle buffer) override {
             destroyed.push_back(buffer);
         }
-        void destroy(tgfx::TextureHandle) override {}
+        void destroy(tgfx::TextureHandle image) override {
+            destroyed_textures.push_back(image);
+        }
         void destroy(tgfx::SamplerHandle) override {}
         void destroy(tgfx::ShaderHandle shader) override {
             destroyed_shaders.push_back(shader);
@@ -97,7 +114,13 @@ namespace {
         void upload_buffer(tgfx::BufferHandle, std::span<const uint8_t>, uint64_t = 0) override {
             ++upload_buffer_count;
         }
-        void upload_texture(tgfx::TextureHandle, std::span<const uint8_t>, uint32_t = 0) override {}
+        void upload_texture(tgfx::TextureHandle, std::span<const uint8_t> data, uint32_t = 0) override {
+            if (before_upload) {
+                auto callback = std::exchange(before_upload, {});
+                callback();
+            }
+            uploaded_pixels.push_back(data.front());
+        }
         void upload_texture_region(tgfx::TextureHandle,
                                    uint32_t,
                                    uint32_t,
@@ -326,13 +349,20 @@ TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused sl
     {
         auto source = termin::TcShaderRead::read(shader);
         REQUIRE(source);
-        retirements.observe(device, *source);
+        retirements.observe(*source);
     }
-    retirements.observe(device, *tc_texture_get(texture));
+    {
+        const uint8_t byte = 17;
+        const tc_texture_pixel_data pixel{&byte, 1, 1, 1, 1};
+        REQUIRE(tc_texture_set_data(texture, &pixel, nullptr, nullptr));
+        auto image = termin::TcTextureRead::read(texture);
+        REQUIRE(image);
+        retirements.observe(*image.get());
+    }
 
     bool released = false;
     auto release = [&]() {
-        released = tc_shader_release_handle(shader) && tc_texture_destroy(texture);
+        released = tc_shader_release_handle(shader) && tc_texture_release_handle(texture);
     };
     std::thread(release).join();
     REQUIRE(released);
@@ -353,19 +383,26 @@ TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused sl
     {
         auto source = termin::TcShaderRead::read(shader);
         REQUIRE(source);
-        retirements.observe(device, *source);
+        retirements.observe(*source);
     }
-    retirements.observe(device, *tc_texture_get(texture));
-    // Shader generations have disjoint cache keys. Only textures must
-    // synchronously evict the previous occupant before slot reuse.
+    {
+        const uint8_t byte = 17;
+        const tc_texture_pixel_data pixel{&byte, 1, 1, 1, 1};
+        REQUIRE(tc_texture_set_data(texture, &pixel, nullptr, nullptr));
+        auto image = termin::TcTextureRead::read(texture);
+        REQUIRE(image);
+        retirements.observe(*image.get());
+    }
+    // Earlier generations no longer occupy the same cache entry.
     CHECK(device.retired_shaders.empty());
-    REQUIRE_EQ(device.retired_textures.size(), 1u);
-    CHECK_EQ(device.retired_textures.front(), texture.index);
+    CHECK(device.retired_textures.empty());
     retirements.collect(device);
     REQUIRE_EQ(device.retired_shaders.size(), 1u);
     CHECK_EQ(device.retired_shaders.front().index, old_shader.index);
     CHECK_EQ(device.retired_shaders.front().generation, old_shader.generation);
-    CHECK_EQ(device.retired_textures.size(), 1u);
+    REQUIRE_EQ(device.retired_textures.size(), 1u);
+    CHECK_EQ(device.retired_textures.front().index, old_texture.index);
+    CHECK_EQ(device.retired_textures.front().generation, old_texture.generation);
 
     std::thread(release).join();
     REQUIRE(released);
@@ -375,6 +412,139 @@ TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused sl
     retirements.collect(device);
     CHECK_EQ(device.retired_shaders.size(), 2u);
     CHECK_EQ(device.retired_textures.size(), 2u);
+}
+
+TEST_CASE("Texture cache keeps old images until every sampler revision is retired, even after slot reuse") {
+    FakeRenderDevice device;
+    auto owner = termin::TcTexture::adopt(tc_texture_create("cache-sampled-image"));
+    const uint8_t bytes[] = {17, 81, 209};
+    REQUIRE(owner.set_data({bytes, 1, 1, 1, 1}));
+    auto old = owner.read();
+    REQUIRE(old);
+    // A copy of the public struct cannot claim an existing cache key.
+    tc_texture detached = *old.get();
+    CHECK_FALSE(device.ensure_tc_texture(&detached));
+    CHECK(device.created_textures.empty());
+    const auto original = device.ensure_tc_texture(old.get());
+    REQUIRE(original);
+    auto sampler = old->sampler;
+    sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
+    REQUIRE(owner.set_sampler(sampler));
+    auto resampled = owner.read();
+    REQUIRE(resampled);
+    CHECK(resampled->revision != old->revision);
+    CHECK_EQ(resampled->version, old->version);
+    CHECK(device.ensure_tc_texture(resampled.get()) == original);
+    CHECK_EQ(device.uploaded_pixels.size(), 1u);
+
+    REQUIRE(owner.set_data({bytes + 1, 1, 1, 1, 1}));
+    auto current = owner.read();
+    REQUIRE(current);
+    device.fail_texture = true;
+    CHECK_FALSE(device.ensure_tc_texture(current.get()));
+    CHECK(device.ensure_tc_texture(old.get()) == original);
+    device.fail_texture = false;
+    const auto replacement = device.ensure_tc_texture(current.get());
+    REQUIRE(replacement);
+    CHECK(replacement != original);
+    const auto previous = owner.handle;
+    REQUIRE(tc_texture_unpublish(previous));
+    owner = {};
+    REQUIRE(!tc_texture_is_valid(previous));
+    auto reused = termin::TcTexture::adopt(tc_texture_create("cache-sampled-image"));
+    REQUIRE_EQ(reused.handle.index, previous.index);
+    REQUIRE(reused.handle.generation != previous.generation);
+    REQUIRE(reused.set_data({bytes + 2, 1, 1, 1, 1}));
+    auto latest = reused.read();
+    REQUIRE(latest);
+    CHECK_EQ(latest->version, old->version);
+    const auto next = device.ensure_tc_texture(latest.get());
+    REQUIRE(next);
+    CHECK(next != original);
+    CHECK(next != replacement);
+    CHECK(device.ensure_tc_texture(old.get()) == original);
+    CHECK(device.ensure_tc_texture(current.get()) == replacement);
+    CHECK(device.uploaded_pixels == std::vector<uint8_t>({17, 81, 209}));
+    old = {};
+    device.retirements.collect(device);
+    CHECK(device.destroyed_textures.empty());
+
+    std::thread([read = std::move(resampled)]() mutable { read = {}; }).join();
+    CHECK(device.destroyed_textures.empty());
+    device.retirements.collect(device);
+    REQUIRE_EQ(device.destroyed_textures.size(), 1u);
+    CHECK(device.destroyed_textures[0] == original);
+    REQUIRE_EQ(device.retired_textures.size(), 1u);
+    CHECK_EQ(device.retired_textures[0].generation, previous.generation);
+    CHECK_EQ(device.retired_textures[0].version, latest->version);
+    current = {};
+    device.retirements.collect(device);
+    REQUIRE_EQ(device.destroyed_textures.size(), 2u);
+    CHECK(device.destroyed_textures[1] == replacement);
+    CHECK(device.ensure_tc_texture(latest.get()) == next);
+    device.texture_cache.clear(device);
+    latest = {};
+    reused = {};
+    device.retirements.collect(device);
+    REQUIRE_EQ(device.destroyed_textures.size(), 3u);
+    CHECK(device.destroyed_textures[2] == next);
+}
+
+TEST_CASE("Texture cache publishes only a completed upload and discards a duplicate from reentrant device work") {
+    FakeRenderDevice device;
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    const uint8_t byte = 71;
+    REQUIRE(owner.set_data({&byte, 1, 1, 1, 1}));
+    auto read = owner.read();
+    REQUIRE(read);
+    tgfx::TextureHandle nested;
+    device.before_upload = [&] { nested = device.ensure_tc_texture(read.get()); };
+    auto image = device.ensure_tc_texture(read.get());
+    REQUIRE(image);
+    CHECK(image == nested);
+    CHECK_EQ(device.created_textures.size(), 2u);
+    REQUIRE_EQ(device.destroyed_textures.size(), 1u);
+    CHECK(device.destroyed_textures[0] != image);
+    CHECK(device.ensure_tc_texture(read.get()) == image);
+    device.texture_cache.clear(device);
+    REQUIRE_EQ(device.destroyed_textures.size(), 2u);
+    CHECK(device.destroyed_textures[1] == image);
+}
+
+TEST_CASE("GPU-first texture versions allocate disjoint attachments without CPU uploads") {
+    FakeRenderDevice device;
+    auto target = termin::TcTexture::adopt(tc_texture_create_transient());
+    const uint32_t usage = TC_TEXTURE_USAGE_SAMPLED | TC_TEXTURE_USAGE_COLOR_ATTACHMENT | TC_TEXTURE_USAGE_COPY_SRC;
+    REQUIRE(tc_texture_configure_target(target.handle, 21, 14, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR, usage));
+    auto before = target.read();
+    REQUIRE(before);
+    auto first = device.ensure_tc_texture(before.get());
+    REQUIRE(first);
+    REQUIRE(tc_texture_configure_target(target.handle, 42, 28, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_SRGB, usage));
+    auto after = target.read();
+    REQUIRE(after);
+    auto second = device.ensure_tc_texture(after.get());
+    REQUIRE(second);
+    CHECK(second != first);
+    CHECK(device.ensure_tc_texture(before.get()) == first);
+    CHECK(device.uploaded_pixels.empty());
+    REQUIRE_EQ(device.created_textures.size(), 2u);
+    CHECK_EQ(device.created_textures.front().width, 21u);
+    CHECK_EQ(device.created_textures.back().width, 42u);
+    CHECK(device.created_textures.front().format == tgfx::PixelFormat::RGBA8_UNorm);
+    CHECK(device.created_textures.back().format == tgfx::PixelFormat::RGBA8_sRGB);
+    CHECK(device.created_textures.front().usage ==
+          (tgfx::TextureUsage::Sampled | tgfx::TextureUsage::ColorAttachment |
+           tgfx::TextureUsage::CopySrc | tgfx::TextureUsage::CopyDst));
+    target = {};
+    after = {};
+    device.retirements.collect(device);
+    REQUIRE_EQ(device.destroyed_textures.size(), 1u);
+    CHECK(device.destroyed_textures[0] == second);
+    before = {};
+    device.retirements.collect(device);
+    REQUIRE_EQ(device.destroyed_textures.size(), 2u);
+    CHECK(device.destroyed_textures[1] == first);
 }
 
 TEST_CASE("Shader device cache retains old frames through failed and successful reload and slot reuse") {

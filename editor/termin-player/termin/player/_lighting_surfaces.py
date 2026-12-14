@@ -53,9 +53,7 @@ class SurfaceInputs:
         self._shaders = {}
 
     def pixels(self, texture):
-        if not texture.is_valid or not tc_texture_ensure_loaded(texture):
-            raise ValueError(f"cannot load texture {texture.name!r} for baked lighting")
-        key = texture.uuid, texture.version
+        key = texture._image_key
         if key not in self._pixels:
             data = texture.source_pixels()
             if data is None:
@@ -74,7 +72,15 @@ class SurfaceInputs:
 
 
 def _texture_signature(texture, inputs: SurfaceInputs | None):
-    pixels = inputs.pixels(texture) if inputs else (texture.uuid, texture.version)
+    if inputs and (not texture.is_valid or not tc_texture_ensure_loaded(texture)):
+        raise ValueError(f"cannot load texture {texture.name!r} for baked lighting")
+    current = texture.pinned()
+    if not current.is_valid:
+        if inputs:
+            raise ValueError(f"cannot read texture {texture.name!r} for baked lighting")
+        return (texture.uuid, texture._image_key)
+    texture = current
+    pixels = inputs.pixels(texture) if inputs else texture._image_key
     # Sampler state can change independently of the texture version.
     return (
         pixels, texture.width, texture.height, texture.channels, texture.encoding.name,

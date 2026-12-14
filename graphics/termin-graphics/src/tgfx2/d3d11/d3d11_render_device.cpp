@@ -30,8 +30,6 @@
 extern "C" {
 #include "tgfx/resources/tc_shader.h"
 #include "tgfx/resources/tc_shader_registry.h"
-#include "tgfx/resources/tc_texture.h"
-#include "tgfx/resources/tc_texture_registry.h"
 }
 
 namespace tgfx {
@@ -225,11 +223,7 @@ namespace tgfx {
         }
 
         tc_mesh_cache_.clear(*this);
-        for (auto& pair : tc_texture_cache_) {
-            if (pair.second.handle)
-                destroy(pair.second.handle);
-        }
-        tc_texture_cache_.clear();
+        tc_texture_cache_.clear(*this);
         tc_shader_cache_.clear(*this);
         reset_state();
         wait_idle();

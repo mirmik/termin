@@ -1,5 +1,6 @@
 #include "guard_main.h"
 
+#include "tgfx/tgfx_texture_handle.hpp"
 #include "tgfx2/pixel_format_utils.hpp"
 #include "tgfx2/tc_texture_upload.hpp"
 
@@ -13,17 +14,18 @@ extern "C" {
 }
 
 TEST_CASE("sized RGB texture upload expands exactly three source bytes per pixel") {
-    tc_texture texture{};
     // Separate three-byte heap allocation reproduces the audited ASan case.
     const std::vector<uint8_t> pixels{10, 20, 30};
     const tc_texture_pixel_data input{pixels.data(), pixels.size(), 1, 1, 3};
-    REQUIRE(tc_texture_set_data(&texture, &input, nullptr, nullptr));
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    REQUIRE(owner.set_data(input));
+    auto texture = owner.read();
+    REQUIRE(texture);
     tgfx::TcTextureUpload upload;
-    REQUIRE(tgfx::prepare_tc_texture_upload(&texture, upload));
+    REQUIRE(tgfx::prepare_tc_texture_upload(texture.get(), upload));
     CHECK(upload.format == tgfx::PixelFormat::RGBA8_UNorm);
     REQUIRE(upload.levels.size() == 1u);
     CHECK(upload.levels[0] == std::vector<uint8_t>({10, 20, 30, 255}));
-    std::free(texture.data);
 }
 
 #ifdef TGFX2_HAS_OPENGL

@@ -19,6 +19,7 @@
 #include "tgfx2/shader_artifact_resolver.hpp"
 #include "tgfx2/shader_artifact_target.hpp"
 #include "tgfx2/tc_shader_cache.hpp"
+#include "tgfx2/tc_texture_cache.hpp"
 #include "tgfx2/tgfx2_api.h"
 #include <termin/geom/bounds2.hpp>
 #include <termin/geom/color.hpp>
@@ -457,11 +458,12 @@ namespace tgfx {
         // caller keeps its immutable version pinned through command recording.
         // Cache keys include index, generation and geometry version.
         // Shader callers pin the immutable source version through recording.
-        // Texture pointers require a live owner and serialization against edits.
+        // Texture callers pin the version through recording. Sampler-only
+        // changes share an image. Bind the sampler from the same read.
         //
         // Backends that cannot materialize canonical tc_* resources leave the
         // default empty implementation in place.
-        virtual TextureHandle ensure_tc_texture(tc_texture* /*tex*/) {
+        virtual TextureHandle ensure_tc_texture(const tc_texture* /*tex*/) {
             return {};
         }
         virtual std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* /*mesh*/) {
@@ -474,8 +476,8 @@ namespace tgfx {
             return false;
         }
         // Device-side invalidation. Registry hooks enqueue a retirement,
-        // consumed before slot reuse or at submit.
-        virtual void invalidate_tc_texture_cache(uint32_t /*pool_index*/) {}
+        // consumed on submit. A reused slot has a distinct generation.
+        virtual void invalidate_tc_texture_cache(TcTextureKey /*key*/) {}
         virtual void invalidate_tc_shader_cache(TcShaderKey /*key*/) {}
     };
 

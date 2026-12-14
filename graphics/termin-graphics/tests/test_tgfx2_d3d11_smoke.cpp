@@ -1,3 +1,4 @@
+#include "tgfx/tgfx_texture_handle.hpp"
 #include "tgfx2/backend_binding_plan.hpp"
 #include "tgfx2/canvas2d_renderer.hpp"
 #include "tgfx2/device_factory.hpp"
@@ -812,8 +813,6 @@ int main() {
             return 1;
         }
 
-        tc_texture_handle texture_handle = tc_texture_create("d3d11-smoke-texture");
-        tc_texture* texture = tc_texture_get(texture_handle);
         const uint8_t texture_pixels[] = {
             128,
             128,
@@ -833,27 +832,24 @@ int main() {
             128,
         };
         const tc_texture_pixel_data texture_input{texture_pixels, sizeof(texture_pixels), 2, 2, 4};
-        if (!texture || !tc_texture_set_encoding(texture, TC_TEXTURE_ENCODING_SRGB) ||
-            !tc_texture_set_data(texture, &texture_input, "D3D11 smoke texture", nullptr)) {
-            std::fprintf(stderr, "D3D11 smoke: failed to create tc_texture\n");
-            return 1;
-        }
-        texture->mipmap = 1;
-        auto texture_gpu = device->ensure_tc_texture(texture);
-        auto texture_gpu_again = device->ensure_tc_texture(texture);
+        auto texture_owner = termin::TcTexture::from_data(
+            {texture_input, {}, "D3D11 smoke texture", {}, "d3d11-smoke-texture", tgfx::TextureEncoding::SRGB, true});
+        auto texture = texture_owner.read();
+        auto texture_gpu = device->ensure_tc_texture(texture.get());
+        auto texture_gpu_again = device->ensure_tc_texture(texture.get());
         if (!texture_gpu || texture_gpu != texture_gpu_again) {
             std::fprintf(stderr, "D3D11 smoke: ensure_tc_texture failed or did not cache\n");
             return 1;
         }
-        tc_texture_handle linear_texture_handle = tc_texture_create("d3d11-smoke-linear-texture");
-        tc_texture* linear_texture = tc_texture_get(linear_texture_handle);
-        if (!linear_texture || !tc_texture_set_encoding(linear_texture, TC_TEXTURE_ENCODING_LINEAR) ||
-            !tc_texture_set_data(linear_texture, &texture_input, "D3D11 smoke linear texture", nullptr)) {
-            std::fprintf(stderr, "D3D11 smoke: failed to create Linear tc_texture\n");
-            return 1;
-        }
-        linear_texture->mipmap = 1;
-        auto linear_texture_gpu = device->ensure_tc_texture(linear_texture);
+        auto linear_owner = termin::TcTexture::from_data({texture_input,
+                                                          {},
+                                                          "D3D11 smoke linear texture",
+                                                          {},
+                                                          "d3d11-smoke-linear-texture",
+                                                          tgfx::TextureEncoding::Linear,
+                                                          true});
+        auto linear_texture = linear_owner.read();
+        auto linear_texture_gpu = device->ensure_tc_texture(linear_texture.get());
         if (!linear_texture_gpu) {
             std::fprintf(stderr, "D3D11 smoke: ensure_tc_texture failed for Linear texture\n");
             return 1;

@@ -374,6 +374,20 @@ def test_shared_same_encoding_lookup_reuses_one_native_asset() -> None:
     assert lookup[(0, "srgb")].uuid == lookup[(1, "srgb")].uuid
 
 
+def test_glb_rebuild_republishes_all_sampler_axes_in_one_revision() -> None:
+    scene = _scene([_texture(0)], [GLBMaterialData("Base", base_color_texture=0)])
+    rm = _RuntimeTextureManager()
+    first = _build_texture_lookup(rm, scene)[(0, "srgb")]
+    assert first.set_wraps(*(TextureAddress.CLAMP_TO_EDGE,) * 3)
+    held = first.pinned()
+
+    rebuilt = _build_texture_lookup(rm, scene)[(0, "srgb")]
+    assert rebuilt._same_record(first)
+    assert rebuilt.revision == held.revision + 1
+    assert (rebuilt.address_u, rebuilt.address_v, rebuilt.address_w) == (TextureAddress.REPEAT,) * 3
+    assert held.clamp
+
+
 @pytest.mark.parametrize("external", [False, True])
 def test_shared_image_uses_distinct_native_samplers(tmp_path, external) -> None:
     source_path = tmp_path / "shared.png" if external else None

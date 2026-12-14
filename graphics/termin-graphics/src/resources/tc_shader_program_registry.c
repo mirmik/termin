@@ -8,7 +8,7 @@
 
 static _Atomic(tc_resource_store*) store;
 static tc_pool_generation_epoch epoch;
-static shader_mutex bootstrap = SHADER_MUTEX_INITIALIZER;
+static registry_mutex bootstrap = REGISTRY_MUTEX_INITIALIZER;
 
 typedef struct phase_input {
     tc_shader* edit;
@@ -54,10 +54,10 @@ static void dispose_program(void* payload) {
 }
 
 void tc_shader_program_init(void) {
-    shader_lock(&bootstrap);
+    registry_lock(&bootstrap);
     if (!store)
         store = tc_resource_store_create(&epoch, dispose_program);
-    shader_unlock(&bootstrap);
+    registry_unlock(&bootstrap);
 }
 void tc_shader_program_shutdown(void) {
     tc_resource_store* closing = store;

@@ -46,6 +46,29 @@ class TextureSpec:
 
     def __post_init__(self) -> None:
         self.encoding = validate_texture_encoding(self.encoding)
+        if self.filter not in {"linear", "nearest"}:
+            raise ValueError(f"Unsupported texture filter: {self.filter}")
+        if self.wrap not in {"clamp", "repeat"}:
+            raise ValueError(f"Unsupported texture wrap: {self.wrap}")
+        if self.alpha_mode not in {"straight", "opaque"}:
+            raise ValueError(f"Unsupported texture alpha mode: {self.alpha_mode}")
+
+    @classmethod
+    def from_mapping(cls, data: dict) -> "TextureSpec":
+        if not isinstance(data, dict):
+            raise ValueError("Texture metadata root must be an object")
+        if "color_space" in data:
+            raise ValueError("Texture metadata field 'color_space' is obsolete; rename it to 'encoding'")
+        return cls(
+            flip_x=data.get("flip_x", False),
+            flip_y=data.get("flip_y", True),
+            transpose=data.get("transpose", False),
+            filter=data.get("filter", "linear"),
+            mipmaps=data.get("mipmaps", False),
+            wrap=data.get("wrap", "clamp"),
+            encoding=data.get("encoding", "srgb"),
+            alpha_mode=data.get("alpha_mode", "straight"),
+        )
 
     @classmethod
     def load(cls, spec_path: str | Path) -> "TextureSpec":
@@ -57,23 +80,7 @@ class TextureSpec:
         try:
             with open(path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            if not isinstance(data, dict):
-                raise ValueError("Texture metadata root must be an object")
-            if "color_space" in data:
-                raise ValueError(
-                    "Texture metadata field 'color_space' is obsolete; "
-                    "rename it to 'encoding'"
-                )
-            return cls(
-                flip_x=data.get("flip_x", False),
-                flip_y=data.get("flip_y", True),
-                transpose=data.get("transpose", False),
-                filter=data.get("filter", "linear"),
-                mipmaps=data.get("mipmaps", False),
-                wrap=data.get("wrap", "clamp"),
-                encoding=data.get("encoding", "srgb"),
-                alpha_mode=data.get("alpha_mode", "straight"),
-            )
+            return cls.from_mapping(data)
         except Exception:
             log.error(f"[TextureSpec] Failed to load spec from {spec_path}", exc_info=True)
             raise

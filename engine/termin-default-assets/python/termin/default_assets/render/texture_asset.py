@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING
 
 from termin_assets import DataAsset
 from termin.base import log
-from termin.graphics import TcTexture, TextureEncoding, TextureFilter
+from termin.graphics import TcTexture, TextureAddress, TextureEncoding, TextureFilter, tc_texture_is_loaded
 
-from termin.default_assets.render.texture_spec import validate_texture_encoding
+from termin.default_assets.render.texture_spec import TextureSpec, validate_texture_encoding
 
 if TYPE_CHECKING:
     import numpy as np
@@ -36,34 +37,68 @@ class TextureAsset(DataAsset[TcTexture]):
         uuid: str | None = None,
         encoding: str | None = None,
     ):
+        if texture_data is not None:
+            if not texture_data.is_valid or texture_data.is_pinned:
+                raise ValueError("A texture asset must own a live record")
+            if uuid is None:
+                uuid = texture_data.uuid
         super().__init__(data=texture_data, name=name, source_path=source_path, uuid=uuid)
-        # Spec settings (parsed from spec file)
-        self._flip_x: bool = False
-        self._flip_y: bool = True  # Default import convention: texture origin at bottom-left.
-        self._transpose: bool = False
-        self._filter: str = "linear"
-        self._mipmaps: bool = False
-        self._wrap: str = "clamp"
+        if texture_data is not None:
+            self._loaded = tc_texture_is_loaded(texture_data)
+        self._unpublished = False
+        self._publication_lock = RLock()
         if encoding is None and texture_data is not None and texture_data.is_valid:
             encoding = (
                 "srgb"
                 if texture_data.encoding == TextureEncoding.SRGB
                 else "linear"
             )
-        self._encoding = validate_texture_encoding(encoding or "srgb")
-        self._alpha_mode: str = "straight"
+        self._spec = TextureSpec(encoding=encoding or "srgb")
+
+    def declare_runtime_texture(self) -> TcTexture:
+        """Retain the same generation through lazy loading and reimport."""
+        from termin.graphics import tc_texture_declare
+
+        with self._publication_lock:
+            if self._unpublished:
+                raise RuntimeError(f"Cannot redeclare an unpublished texture asset '{self.uuid}'")
+            if self._data is None:
+                texture = tc_texture_declare(self.uuid, self.name)
+                if not texture.is_valid:
+                    raise RuntimeError(f"Cannot declare texture '{self.uuid}'")
+                self._data = texture
+                self._loaded = tc_texture_is_loaded(texture)
+            if not self._data.is_valid or self._data.is_pinned or self._data.uuid != self.uuid:
+                raise ValueError(f"Invalid record for texture asset '{self.uuid}'")
+            return self._data
+
+    def unpublish(self) -> None:
+        """Release catalog ownership. Other owners may still use this generation."""
+        with self._publication_lock:
+            self._unpublished = True
+            texture = self._data
+            if texture is not None and texture.is_valid and not texture.is_builtin and not texture._unpublish():
+                log.warn(f"[TextureAsset] Already unpublished texture '{self.uuid}'")
+            self.unload()
 
     # --- Convenience property ---
 
     @property
     def texture_data(self) -> TcTexture | None:
         """Texture data (lazy-loaded)."""
-        return self.data
+        return self._data if self.ensure_loaded() else None
 
     @texture_data.setter
     def texture_data(self, value: TcTexture | None) -> None:
         """Set texture data and bump version."""
-        self.data = value
+        with self._publication_lock:
+            if self._unpublished:
+                raise RuntimeError(f"Cannot update an unpublished texture asset '{self.uuid}'")
+            if value is not None and (not value.is_valid or value.is_pinned or value.uuid != self.uuid):
+                raise ValueError(f"Invalid record for texture asset '{self.uuid}'")
+            if value is not None and self._data is not None and not value._same_record(self._data):
+                raise ValueError(f"Cannot replace the record of texture asset '{self.uuid}'")
+            self.set_runtime_data(value, loaded=value is not None and tc_texture_is_loaded(value))
 
     @property
     def width(self) -> int:
@@ -86,159 +121,160 @@ class TextureAsset(DataAsset[TcTexture]):
     @property
     def flip_x(self) -> bool:
         """Texture horizontal flip import flag."""
-        return self._flip_x
+        return self._spec.flip_x
 
     @property
     def flip_y(self) -> bool:
         """Texture vertical flip import flag."""
-        return self._flip_y
+        return self._spec.flip_y
 
     @property
     def transpose(self) -> bool:
         """Texture transpose import flag."""
-        return self._transpose
+        return self._spec.transpose
 
     @property
     def filter(self) -> str:
-        return self._filter
+        return self._spec.filter
 
     @property
     def mipmaps(self) -> bool:
-        return self._mipmaps
+        return self._spec.mipmaps
 
     @property
     def wrap(self) -> str:
-        return self._wrap
+        return self._spec.wrap
 
     @property
     def encoding(self) -> str:
-        return self._encoding
+        return self._spec.encoding
 
     @property
     def alpha_mode(self) -> str:
-        return self._alpha_mode
+        return self._spec.alpha_mode
 
     # --- Spec parsing ---
 
-    def _parse_spec_fields(self, spec_data: dict) -> None:
-        """Parse texture-specific spec fields."""
-        self._flip_x = spec_data.get("flip_x", False)
-        self._flip_y = spec_data.get("flip_y", True)
-        self._transpose = spec_data.get("transpose", False)
-        self._filter = spec_data.get("filter", "linear")
-        self._mipmaps = spec_data.get("mipmaps", False)
-        self._wrap = spec_data.get("wrap", "clamp")
-        if "color_space" in spec_data:
-            raise ValueError(
-                "Texture metadata field 'color_space' is obsolete; rename it to 'encoding'"
-            )
-        self._encoding = validate_texture_encoding(spec_data.get("encoding", "srgb"))
-        self._alpha_mode = spec_data.get("alpha_mode", "straight")
-        if self._filter not in {"linear", "nearest"}:
-            raise ValueError(f"Unsupported texture filter: {self._filter}")
-        if self._wrap not in {"clamp", "repeat"}:
-            raise ValueError(f"Unsupported texture wrap: {self._wrap}")
-        if self._alpha_mode not in {"straight", "opaque"}:
-            raise ValueError(f"Unsupported texture alpha mode: {self._alpha_mode}")
+    def parse_spec(self, spec_data: dict | None) -> None:
+        settings = TextureSpec.from_mapping({} if spec_data is None else spec_data)
+        with self._publication_lock:
+            if spec_data is not None and spec_data.get("uuid") is not None:
+                self._accept_spec_uuid(spec_data["uuid"])
+                self._has_uuid_in_spec = True
+            self._spec = settings
+
+    def _accept_spec_uuid(self, uuid: str) -> None:
+        if self._data is not None and self.uuid != uuid:
+            raise ValueError(f"Cannot change texture UUID '{self.uuid}' once declared")
+        self._adopt_uuid(uuid)
 
     def reload_with_spec(self, spec_data: dict | None) -> bool:
-        """Apply import settings and reload without exposing a partial state."""
-        previous_settings = (
-            self._flip_x,
-            self._flip_y,
-            self._transpose,
-            self._filter,
-            self._mipmaps,
-            self._wrap,
-            self._encoding,
-            self._alpha_mode,
-        )
-        try:
-            self.parse_spec(spec_data)
-            if self.reload():
-                return True
-        except Exception:
-            (
-                self._flip_x,
-                self._flip_y,
-                self._transpose,
-                self._filter,
-                self._mipmaps,
-                self._wrap,
-                self._encoding,
-                self._alpha_mode,
-            ) = previous_settings
-            raise
-
-        (
-            self._flip_x,
-            self._flip_y,
-            self._transpose,
-            self._filter,
-            self._mipmaps,
-            self._wrap,
-            self._encoding,
-            self._alpha_mode,
-        ) = previous_settings
-        return False
+        """Publish the new settings only if this particular import wins."""
+        data = {} if spec_data is None else spec_data
+        candidate = TextureSpec.from_mapping(data)
+        if data.get("uuid", self.uuid) != self.uuid:
+            raise ValueError(f"Cannot change texture UUID '{self.uuid}' during reload")
+        if not self._load_from_file(candidate, has_uuid="uuid" in data):
+            return False
+        self._bump_version()
+        return True
 
     def _build_spec_data(self) -> dict:
         """Build spec data with texture settings."""
         spec = super()._build_spec_data()
+        settings = self._spec
         # Only save non-default values
-        if self._flip_x:
+        if settings.flip_x:
             spec["flip_x"] = True
-        if not self._flip_y:  # Default is True
+        if not settings.flip_y:  # Default is True
             spec["flip_y"] = False
-        if self._transpose:
+        if settings.transpose:
             spec["transpose"] = True
-        spec["filter"] = self._filter
-        spec["mipmaps"] = self._mipmaps
-        spec["wrap"] = self._wrap
-        spec["encoding"] = self._encoding
-        spec["alpha_mode"] = self._alpha_mode
+        spec["filter"] = settings.filter
+        spec["mipmaps"] = settings.mipmaps
+        spec["wrap"] = settings.wrap
+        spec["encoding"] = settings.encoding
+        spec["alpha_mode"] = settings.alpha_mode
         return spec
 
     # --- Content parsing ---
 
-    def _texture_from_decoded(self, decoded, source_path: str = "") -> TcTexture:
-        native_filter = self._native_filter()
-        if self._wrap not in {"clamp", "repeat"}:
-            message = f"Unsupported texture wrap: {self._wrap}"
-            log.error(f"[TextureAsset] {message}")
-            raise ValueError(message)
-        data = decoded.to_numpy(copy=True)
-        texture = TcTexture.from_data(
-            data=data,
-            width=decoded.width,
-            height=decoded.height,
-            channels=decoded.channels,
-            flip_x=self._flip_x,
-            flip_y=self._flip_y,
-            transpose=self._transpose,
-            name=self._name,
-            source_path=source_path,
-            uuid=self.uuid,
-            encoding=self._native_encoding(),
-        )
-        self._apply_sampler_settings(texture, native_filter)
-        return texture
+    def _texture_from_decoded(
+        self, decoded, source_path: str, destination: TcTexture, expected_revision: int, settings: TextureSpec,
+    ) -> TcTexture:
+        native_filter = TextureFilter.NEAREST if settings.filter == "nearest" else TextureFilter.LINEAR
+        address = TextureAddress.CLAMP_TO_EDGE if settings.wrap == "clamp" else TextureAddress.REPEAT
+        data = decoded.to_numpy(copy=False)
+        # Reimporters may decode concurrently. Only the successful publication
+        # can advance the asset metadata or replace its sampling parameters.
+        with self._publication_lock:
+            if self._data is not destination or not destination.publish(
+                expected_revision, data,
+                width=decoded.width,
+                height=decoded.height,
+                channels=decoded.channels,
+                flip_x=settings.flip_x,
+                flip_y=settings.flip_y,
+                transpose=settings.transpose,
+                name=self._name,
+                source_path=source_path,
+                encoding=TextureEncoding.SRGB if settings.encoding == "srgb" else TextureEncoding.LINEAR,
+                mipmap=settings.mipmaps,
+                filters=(native_filter,) * 3,
+                wraps=(address,) * 3,
+            ):
+                raise RuntimeError(f"Rejected stale or invalid publication for texture '{self.uuid}'")
+            self._spec = settings
+            return destination
 
-    def _apply_sampler_settings(self, texture: TcTexture, native_filter: TextureFilter) -> None:
-        if not texture.set_filters(native_filter, native_filter, native_filter):
-            message = f"Failed to configure sampler for texture {self._name!r}"
-            log.error(f"[TextureAsset] {message}")
-            raise RuntimeError(message)
-        texture.set_mipmap(self._mipmaps)
-        texture.set_clamp(self._wrap == "clamp")
+    def _load_from_file(self, settings: TextureSpec | None = None, *, has_uuid: bool = False) -> bool:
+        """Select the destination before file I/O, including the first lazy load."""
+        if self._source_path is None or self._unpublished:
+            return False
+        return self._load_image(None, settings, has_uuid)
+
+    def load_from_content(self, content: bytes | None, spec_data: dict | None = None) -> bool:
+        """Do not install import settings until the new bytes are ready."""
+        if content is None or self._unpublished:
+            return False
+        settings = TextureSpec.from_mapping(spec_data) if spec_data is not None else None
+        uuid = spec_data.get("uuid") if spec_data is not None else None
+        if uuid is not None:
+            with self._publication_lock:
+                self._accept_spec_uuid(uuid)
+        return self._load_image(content, settings, uuid is not None)
+
+    def _load_image(self, content: bytes | None, settings: TextureSpec | None, has_uuid: bool) -> bool:
+        try:
+            return self._decode_and_publish(content, settings, accept=True, has_uuid=has_uuid) is not None
+        except Exception:
+            log.error(f"[TextureAsset] Failed to load {self._source_path or self.name}", exc_info=True)
+            return False
 
     def _parse_content(self, content: bytes) -> TcTexture | None:
-        """Parse image bytes into TcTexture."""
-        from termin.image import decode_rgba8
+        return self._decode_and_publish(content, None)
 
-        source_path = str(self._source_path) if self._source_path else ""
-        decoded = decode_rgba8(content, source_path or self._name)
-        return self._texture_from_decoded(decoded, source_path)
+    def _decode_and_publish(
+        self, content: bytes | None, settings: TextureSpec | None, *, accept: bool = False, has_uuid: bool = False,
+    ) -> TcTexture | None:
+        from termin.image import decode_rgba8, decode_rgba8_file
+
+        with self._publication_lock:
+            destination = self.declare_runtime_texture()
+            expected = destination.revision
+            path = self._source_path
+            previous = self._spec
+        source = str(path) if path else ""
+        decoded = decode_rgba8_file(path) if content is None else decode_rgba8(content, source or self._name)
+        with self._publication_lock:
+            if self._spec is not previous or self._source_path != path:
+                raise RuntimeError(f"Texture import settings changed during decode for '{self.uuid}'")
+            result = self._texture_from_decoded(decoded, source, destination, expected, settings or previous)
+            if accept:
+                self._has_uuid_in_spec |= has_uuid
+                if not self._accept_loaded_data(result):
+                    return None
+            return result
 
     # --- Factory methods ---
 
@@ -250,13 +286,9 @@ class TextureAsset(DataAsset[TcTexture]):
         uuid: str | None = None,
     ) -> "TextureAsset":
         """Create TextureAsset from image file."""
-        from termin.default_assets.render.texture_spec import TextureSpec
         from termin.image import decode_rgba8_file
 
         path = Path(path)
-        spec = TextureSpec.for_texture_file(path)
-        decoded = decode_rgba8_file(path)
-
         texture_name = name or path.stem
         asset = cls(
             texture_data=None,
@@ -264,15 +296,11 @@ class TextureAsset(DataAsset[TcTexture]):
             source_path=path,
             uuid=uuid,
         )
-        asset._flip_x = spec.flip_x
-        asset._flip_y = spec.flip_y
-        asset._transpose = spec.transpose
-        asset._filter = spec.filter
-        asset._mipmaps = spec.mipmaps
-        asset._wrap = spec.wrap
-        asset._encoding = spec.encoding
-        asset._alpha_mode = spec.alpha_mode
-        asset.texture_data = asset._texture_from_decoded(decoded, str(path))
+        destination = asset.declare_runtime_texture()
+        expected = destination.revision
+        spec = TextureSpec.for_texture_file(path)
+        decoded = decode_rgba8_file(path)
+        asset.texture_data = asset._texture_from_decoded(decoded, str(path), destination, expected, spec)
         return asset
 
     @classmethod
@@ -299,6 +327,7 @@ class TextureAsset(DataAsset[TcTexture]):
             flip_y=flip_y,
             transpose=transpose,
             name=name,
+            wraps=(TextureAddress.CLAMP_TO_EDGE,) * 3,
             encoding=(
                 TextureEncoding.SRGB
                 if validate_texture_encoding(encoding) == "srgb"
@@ -311,7 +340,7 @@ class TextureAsset(DataAsset[TcTexture]):
             uuid=texture_data.uuid,
             encoding=encoding,
         )
-        asset._apply_sampler_settings(texture_data, TextureFilter.LINEAR)
+        asset._spec = TextureSpec(flip_x=flip_x, flip_y=flip_y, transpose=transpose, encoding=encoding)
         return asset
 
     @classmethod
@@ -322,17 +351,3 @@ class TextureAsset(DataAsset[TcTexture]):
             name="__white_1x1__",
             encoding="linear",
         )
-
-    def _native_encoding(self) -> TextureEncoding:
-        if self._encoding == "srgb":
-            return TextureEncoding.SRGB
-        return TextureEncoding.LINEAR
-
-    def _native_filter(self) -> TextureFilter:
-        if self._filter == "nearest":
-            return TextureFilter.NEAREST
-        if self._filter == "linear":
-            return TextureFilter.LINEAR
-        message = f"Unsupported texture filter: {self._filter}"
-        log.error(f"[TextureAsset] {message}")
-        raise ValueError(message)
