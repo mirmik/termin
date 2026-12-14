@@ -220,7 +220,7 @@ class NativeGLBDocument:
         """Publish one animation as exact bulk tracks.
 
         This is the runtime bridge for the native discovery format: all keys
-        cross the Python/native boundary in one ``set_tracks`` call.  STEP and
+        cross the Python/native boundary in one ``publish_tracks`` call.  STEP and
         non-uniform vec3 scale remain exact. CUBICSPLINE and morph weights are
         retained by TcAnimationClip but are deliberately rejected by the
         player until their runtime lowering exists.
@@ -365,14 +365,7 @@ class NativeGLBDocument:
                 }
             )
 
-        clip_name = name or animation["name"]
-        clip = TcAnimationClip.from_uuid(animation_uuid)
-        if not clip.is_valid:
-            clip = TcAnimationClip.create(clip_name, animation_uuid)
-        clip.set_tps(1.0)
-        clip.set_loop(True)
-        clip.set_tracks(tracks)
-        return clip
+        return TcAnimationClip.publish_tracks(name or animation["name"], animation_uuid, 1.0, True, tracks)
 
     def prepared_rig_data(
         self,

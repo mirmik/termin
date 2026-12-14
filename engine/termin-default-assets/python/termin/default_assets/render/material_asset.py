@@ -293,7 +293,12 @@ def _property_values(properties: list[dict], uniforms: dict) -> dict:
     def apply_value(name: str, prop_type: str, value) -> None:
         if prop_type == "Float":
             values[name] = float(value)
-        elif prop_type in ("Int", "Bool"):
+        elif prop_type == "Bool":
+            # Older .material files stored Bool uniforms as integers.
+            if not isinstance(value, int):
+                raise ValueError(f"Material uniform '{name}' (Bool) requires a boolean or integer")
+            values[name] = bool(value)
+        elif prop_type == "Int":
             values[name] = int(value)
         elif prop_type == "Vec2":
             vector = value if isinstance(value, Vec2) else Vec2(*value[:2])
@@ -341,8 +346,6 @@ def _property_values(properties: list[dict], uniforms: dict) -> dict:
         prop_type = property_types.get(name)
         if prop_type is not None:
             apply_value(name, prop_type, value)
-        elif isinstance(value, bool):
-            values[name] = int(value)
         elif isinstance(value, (Vec2, Vec3, Vec4, Mat44, Mat44f, float, int)):
             values[name] = value
 

@@ -100,7 +100,7 @@ for phase in sample.phases:
 | `set_params(params, phase=0, textures=None, expected_version=None)` | Вместе обновить параметры и получить фазы опубликованной версии. Текстуры задаются для материала целиком |
 | `add_phase(shader, phase_mark="opaque", priority=0)` | Добавить фазу для `TcShader` |
 | `clear_phases()`, `replace_content(source)` | Удалить фазы или заменить содержимое материала, сохранив саму запись |
-| `set_uniform_float`, `set_uniform_int`, `set_uniform_vec3`, `set_uniform_vec4`, `set_uniform_mat4` | Задать одно значение по имени для материала |
+| `set_uniform_float`, `set_uniform_bool`, `set_uniform_int`, `set_uniform_vec3`, `set_uniform_vec4`, `set_uniform_mat4` | Задать одно значение по имени для материала |
 | `set_uniform_srgb_color`, `set_uniform_linear_color` | Передать значение с явным смыслом цвета |
 | `set_texture`, `set_texture_source` | Назначить текстуру либо источник, разрешаемый при отрисовке |
 
@@ -119,6 +119,12 @@ Python-объект фазы удерживает материал даже по
 Чтобы опубликовать несколько изменений вместе, используйте `set_params`.
 Если переданы только uniform и все значения уже совпадают, копирования
 фаз и новой публикации не будет.
+
+Для свойства `Bool` передавайте в `set_param` и `set_params` значения
+`True` или `False`. Целые числа задают тип `Int`. При загрузке старого
+файла `.material` целое значение свойства `Bool` преобразуется по схеме
+шейдера. Ноль означает `False`, любое другое число — `True`.
+При сохранении в JSON попадут `true` или `false`.
 
 Чтобы прочитать одну и ту же фазу до и после переимпорта, сохраните
 снимок. Даже отдельно взятая фаза снимка удерживает исходную версию.

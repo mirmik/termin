@@ -1,3 +1,4 @@
+import json
 from dataclasses import dataclass
 from uuid import uuid4
 
@@ -154,6 +155,63 @@ def test_material_inspector_snapshot_and_property_edits_share_one_controller():
         assert isinstance(phase.params["tint"], SrgbColor)
         assert tuple(phase.params["tint"]) == pytest.approx((0.1, 0.2, 0.3, 1.0))
     assert len(changes) == 4
+
+
+def test_inspector_toggles_and_saves_bool_from_material_file(tmp_path):
+    from termin.default_assets.render.material_asset import MaterialAsset
+    from termin.default_assets.render.shader_plugin import ShaderImportPlugin
+    from termin.default_assets.resource_manager import DefaultResourceManager
+
+    shader_path = tmp_path / "Switch.shader"
+    shader_path.write_text(
+        """@program Switch
+@language slang
+@property Bool enabled = true
+@property Bool visible = true
+@property Int count = 1
+@phase opaque
+@stage vertex
+[shader("vertex")] float4 main(float3 position : POSITION) : SV_Position { return float4(position, 1.0); }
+@endstage
+@stage fragment
+[shader("fragment")] float4 main() : SV_Target0 {
+    return float4(material.enabled && material.visible ? material.count : 0);
+}
+@endstage
+@endphase
+""",
+        encoding="utf-8",
+    )
+    shader_uuid = str(uuid4())
+    shader_path.with_suffix(".shader.meta").write_text(json.dumps({"uuid": shader_uuid}), encoding="utf-8")
+    path = tmp_path / "Sample.material"
+    path.write_text(json.dumps({
+        "uuid": str(uuid4()), "shader": "Switch", "shader_uuid": shader_uuid,
+        "uniforms": {"enabled": 0, "count": 1},
+    }), encoding="utf-8")
+
+    DefaultResourceManager._reset_for_testing()
+    manager = DefaultResourceManager.instance()
+    try:
+        manager.register_file(ShaderImportPlugin().preload(str(shader_path)))
+        asset = MaterialAsset.from_file(path)
+        manager.register_material_asset("Sample", asset)
+        material = asset.material
+        assert material.uniforms["enabled"] is False
+        assert material.uniforms["visible"] is True
+        controller = MaterialInspectorController(manager)
+        controller.set_target(material)
+        for value in (True, False):
+            snapshot = controller.set_property("enabled", value)
+            assert next(p.value for p in snapshot.properties if p.name == "enabled") is value
+            assert material.uniforms["enabled"] is value
+            saved = json.loads(path.read_text(encoding="utf-8"))["uniforms"]
+            assert saved["enabled"] is value
+            assert type(saved["count"]) is int
+            assert asset.reload()
+            assert material.uniforms["enabled"] is value
+    finally:
+        DefaultResourceManager._reset_for_testing()
 
 
 def test_material_inspector_resolves_native_inspect_projection():

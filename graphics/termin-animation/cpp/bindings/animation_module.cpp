@@ -371,11 +371,16 @@ void bind_tc_animation_clip(nb::module_& m) {
             "set_tps",
             [](TcAnimationClip& self, double value) {
                 if (!self.set_tps(value)) {
-                    throw std::invalid_argument("animation ticks per second must be finite and positive");
+                    if (!TcAnimationClip::valid_tps(value))
+                        throw std::invalid_argument("animation ticks per second must be finite and positive");
+                    throw std::runtime_error("set_tps: cannot load animation clip");
                 }
             },
             nb::arg("value"))
-        .def("set_loop", &TcAnimationClip::set_loop, nb::arg("value"))
+        .def("set_loop", [](TcAnimationClip& self, bool value) {
+            if (!self.set_loop(value))
+                throw std::runtime_error("set_loop: cannot load animation clip");
+        }, nb::arg("value"))
         .def("ensure_loaded", &TcAnimationClip::ensure_loaded)
         .def("recompute_duration", &TcAnimationClip::recompute_duration)
         .def("find_channel", &TcAnimationClip::find_channel, nb::arg("target_name"))

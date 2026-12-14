@@ -334,6 +334,10 @@ namespace termin {
         bool set_uniform_float(const char* name, float value) {
             return set_uniform(name, TC_UNIFORM_FLOAT, &value);
         }
+        bool set_uniform_bool(const char* name, bool value) {
+            const int v = value ? 1 : 0;
+            return set_uniform(name, TC_UNIFORM_BOOL, &v);
+        }
         bool set_uniform_int(const char* name, int value) {
             return set_uniform(name, TC_UNIFORM_INT, &value);
         }

@@ -293,6 +293,52 @@ def test_parse_property_directive_rejects_partial_numeric_defaults(directive):
         parse_property_directive(directive)
 
 
+def test_bool_uniform_preserves_type_across_live_and_transactional_writes():
+    program = parse_shader_text("""@program BoolParams
+@language slang
+@property Bool u_on = true
+@property Int u_count = 1
+@phase opaque
+@stage vertex
+[shader("vertex")] float4 main(float3 position : POSITION) : SV_Position { return float4(position, 1.0); }
+@endstage
+@stage fragment
+[shader("fragment")] float4 main() : SV_Target0 { return float4(material.u_on ? material.u_count : 0); }
+@endstage
+@endphase
+""")
+    material = create_material_from_parsed(program)
+    held = material.read()
+    phase = material.get_phase(0)
+    assert held.uniforms["u_on"] is True
+    assert type(held.uniforms["u_count"]) is int
+    phase.set_param("u_on", False)
+    assert held.get_phase(0).uniforms["u_on"] is False
+    assert material.set_uniform_bool("u_on", True)
+    assert held.uniforms["u_on"] is True
+    phase.set_uniform_bool("u_on", False)
+    assert material.read().version_key == held.version_key
+    with pytest.raises(RuntimeError, match="u_count"):
+        material.set_params({"u_on": True, "u_count": False})
+    assert material.uniforms["u_on"] is False
+    assert material.read().version_key == held.version_key
+    with pytest.raises(RuntimeError, match="u_on"):
+        phase.set_param("u_on", 1)
+    material.set_params({"u_on": True, "u_count": 2})
+    assert material.uniforms["u_on"] is True
+    assert material.uniforms["u_count"] == 2
+    assert held.uniforms["u_on"] is False
+    version = material.version
+    material.set_params({"u_on": True})
+    assert material.version == version
+    overridden = create_material_from_parsed(program, uniforms={"u_on": False})
+    assert overridden.uniforms["u_on"] is False
+    overridden.get_phase(0).set_param("u_on", True)
+    assert overridden.uniforms["u_on"] is True
+    with pytest.raises(RuntimeError, match="u_count"):
+        create_material_from_parsed(program, uniforms={"u_count": True})
+
+
 def test_parse_property_directive_vec3():
     """Тест парсинга @property директивы для Vec3."""
     prop = parse_property_directive("@property Vec3 u_lightDir = Vec3(0.0, 1.0, 0.0)")

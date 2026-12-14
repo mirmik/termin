@@ -1,5 +1,7 @@
 import uuid
 
+import pytest
+
 from termin.animation import clip_from_glb
 from termin.animation._animation_native import (
     TcAnimationClip,
@@ -55,5 +57,60 @@ def test_declared_animation_process_loader_populates_same_resource() -> None:
         assert declared.uuid == animation_uuid
         assert tc_animation_is_loaded(declared)
         assert declared.track_count == 1
+    finally:
+        clear_resource_loader()
+
+
+@pytest.mark.parametrize("first_edit", ["tps", "loop"])
+def test_first_edit_loads_once_and_is_visible_to_other_owners(first_edit) -> None:
+    uid = str(uuid.uuid4())
+    owner = tc_animation_declare(uid, "Cold")
+    other = TcAnimationClip.from_uuid(uid)
+    calls = []
+
+    def load(resource_uuid):
+        calls.append(resource_uuid)
+        return TcAnimationClip.publish_tracks("Loaded", resource_uuid, 13.0, False, []).is_valid
+
+    set_resource_loader(load)
+    try:
+        if first_edit == "tps":
+            assert owner.set_tps(7.0) is None
+            assert calls == [uid]
+            assert other.tps == 7.0 and other.loop is False
+        else:
+            assert owner.set_loop(True) is None
+            assert calls == [uid]
+            assert other.tps == 13.0 and other.loop is True
+        version = other.version
+        other.set_tps(5.0)
+        other.set_loop(True)
+        assert owner.tps == 5.0 and owner.loop
+        assert owner.version == version
+        assert calls == [uid]
+    finally:
+        clear_resource_loader()
+
+
+def test_cold_edit_reports_loader_failure_and_validates_before_loading() -> None:
+    uid = str(uuid.uuid4())
+    clip = tc_animation_declare(uid, "Unavailable")
+    calls = []
+
+    def fail(resource_uuid):
+        calls.append(resource_uuid)
+        return False
+
+    set_resource_loader(fail)
+    try:
+        with pytest.raises(ValueError, match="finite and positive"):
+            clip.set_tps(0.0)
+        assert not calls
+        with pytest.raises(RuntimeError, match="set_tps"):
+            clip.set_tps(7.0)
+        with pytest.raises(RuntimeError, match="set_loop"):
+            clip.set_loop(True)
+        assert calls == [uid, uid]
+        assert not tc_animation_is_loaded(clip)
     finally:
         clear_resource_loader()

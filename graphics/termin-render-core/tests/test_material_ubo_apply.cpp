@@ -519,10 +519,12 @@ TEST_CASE("deferred texture bindings preserve pixels encoding and sampler across
 TEST_CASE("material UBO Bool field packs Bool uniforms as int32") {
     std::array<uint8_t, 16> buffer{};
     const tc_uniform_value enabled = uniform_bool("u_enabled", true);
+    const tc_uniform_value disabled = uniform_bool("u_enabled", false);
 
     REQUIRE(termin::pack_material_uniform_value_to_std140_field(enabled, "Bool", buffer.data()));
-
     CHECK_EQ(read_int_at(buffer, 0), 1);
+    REQUIRE(termin::pack_material_uniform_value_to_std140_field(disabled, "Bool", buffer.data()));
+    CHECK_EQ(read_int_at(buffer, 0), 0);
 }
 
 TEST_CASE("material UBO Bool field accepts Int uniforms as 0 or 1") {

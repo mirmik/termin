@@ -1141,6 +1141,35 @@ def test_native_animation_bridge_preserves_step_vec3_scale_and_node_index(tmp_pa
     assert tuple(clip.sample_track(1, 0.5)) == pytest.approx([2.0, 6.0, 4.0])
 
 
+def test_native_animation_loader_publishes_before_first_edit(tmp_path):
+    from termin.animation._animation_native import TcAnimationClip, tc_animation_declare
+    from termin.base import clear_resource_loader, set_resource_loader
+
+    document = NativeStaticMeshDocument(_write_bulk_animation_glb(tmp_path / "lazy.glb"))
+    uid = str(uuid.uuid4())
+    clip = tc_animation_declare(uid, "Cold")
+    other = TcAnimationClip.from_uuid(uid)
+    calls = []
+
+    def load(resource_uuid):
+        calls.append(resource_uuid)
+        assert calls == [uid]
+        return document.build_animation_clip(0, resource_uuid).is_valid
+
+    set_resource_loader(load)
+    try:
+        clip.set_tps(2.0)
+        assert calls == [uid]
+        assert other.name == "ExactTracks"
+        assert other.track_count == 2
+        assert other.loop is True
+        assert other.tps == 2.0
+        assert other.duration == pytest.approx(0.5)
+        assert calls == [uid]
+    finally:
+        clear_resource_loader()
+
+
 def test_native_skin_keeps_column_major_inverse_bind_storage(tmp_path):
     path = _write_column_major_skin_glb(tmp_path / "column-major-skin.glb")
     document = NativeStaticMeshDocument(path)

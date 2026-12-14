@@ -3,6 +3,7 @@
 #include <barrier>
 #include <climits>
 #include <cmath>
+#include <optional>
 #include <tgfx/resources/tc_primitive_mesh.h>
 #include <tgfx/tgfx_mesh_handle.hpp>
 #include <thread>
@@ -85,6 +86,47 @@ TEST_CASE("record acquisition, adoption, aliases and version ownership are indep
     CHECK(matches(old, 1, 10));
     CHECK(!tc_mesh_is_valid(h));
     old = {};
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("mesh restart distinguishes stale owner release from a stale read") {
+    auto old = TcMesh::get_or_create("restart");
+    const auto stale = old.handle;
+    REQUIRE(publish(stale, 0, 10));
+    std::optional<TcMesh> discarded(old);
+    tc_mesh_shutdown();
+
+    auto current = TcMesh::get_or_create("restart");
+    const auto h = current.handle;
+    REQUIRE(h.index == stale.index && h.generation != stale.generation);
+    REQUIRE(publish(h, 0, 20));
+    tc_mesh_info info{};
+    static int errors;
+    static int stale_reads;
+    errors = stale_reads = 0;
+    tc_log_set_callback([](tc_log_level level, const char* message) {
+        if (level != TC_LOG_ERROR)
+            return;
+        ++errors;
+        if (std::strstr(message, "stale resource handle dereference: type=tc_mesh "))
+            ++stale_reads;
+    });
+    CHECK(!old.is_valid());
+    discarded.reset();
+    CHECK(errors == 0);
+    CHECK(tc_mesh_get_info(h, &info) && info.ref_count == 1);
+    old = current;
+    CHECK(errors == 0);
+    CHECK(tc_mesh_get_info(h, &info) && info.ref_count == 2);
+    old = {};
+    CHECK(tc_mesh_get_info(h, &info) && info.ref_count == 1);
+    CHECK(!TcMeshRead::read(stale));
+    tc_log_set_callback(nullptr);
+    CHECK(errors == 1 && stale_reads == 1);
+    CHECK(matches(current.read(), 1, 20));
+    current = {};
+    CHECK(!tc_mesh_is_valid(h));
+    CHECK(tc_mesh_count() == 0);
     tc_mesh_shutdown();
 }
 

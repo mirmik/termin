@@ -107,6 +107,16 @@ def test_set_param_rejects_ambiguous_raw_mat4_buffer() -> None:
     assert "u_transform" not in phase.uniforms
 
 
+def test_constructor_distinguishes_bool_and_int_uniforms() -> None:
+    shader = TcShader.get_or_create(str(uuid4()))
+    material = TcMaterial(name="Switch", shader=shader, uniforms={"u_on": True, "u_count": 1})
+    assert material.uniforms["u_on"] is True
+    assert type(material.uniforms["u_count"]) is int
+    material.set_params({"u_on": False, "u_count": 0})
+    assert material.uniforms["u_on"] is False
+    assert type(material.uniforms["u_count"]) is int
+
+
 def test_set_param_preserves_distinct_color_kinds() -> None:
     phase = _phase()
 
@@ -366,7 +376,7 @@ def test_texture_and_parameters_publish_together_and_retain_previous_bindings() 
         {"u_enabled": True}, textures={"u_texture": replacement}, expected_version=old.version
     )
     assert material.version == old.version + 1
-    assert updated.uniforms["u_enabled"] == 1
+    assert updated.uniforms["u_enabled"] is True
     assert updated.textures["u_texture"].uuid == replacement.uuid
     assert material.texture_sources == {}
     assert old.textures["u_texture"].uuid == original.uuid

@@ -108,6 +108,8 @@ namespace termin {
         void put_uniform_value(nb::dict& result, const std::string& name, const tc_uniform_value& u) {
             switch (u.type) {
             case TC_UNIFORM_BOOL:
+                result[nb::cast(name)] = u.data.i != 0;
+                break;
             case TC_UNIFORM_INT:
                 result[nb::cast(name)] = u.data.i;
                 break;
@@ -172,7 +174,10 @@ namespace termin {
         }
 
         template <class Set> void visit_param(const std::string& name, nb::handle value, Set&& set) {
-            if (nb::isinstance<nb::int_>(value)) {
+            if (nb::isinstance<nb::bool_>(value)) {
+                const int v = nb::cast<bool>(value) ? 1 : 0;
+                set(TC_UNIFORM_BOOL, &v, sizeof(v));
+            } else if (nb::isinstance<nb::int_>(value)) {
                 const int v = nb::cast<int>(value);
                 set(TC_UNIFORM_INT, &v, sizeof(v));
             } else if (nb::isinstance<nb::float_>(value)) {
@@ -220,6 +225,16 @@ namespace termin {
                 }
             } else {
                 throw nb::type_error("unsupported material parameter type");
+            }
+        }
+
+        void apply_phase_uniforms(tc_material_phase* phase, const nb::dict& uniforms) {
+            for (auto [key, value] : uniforms) {
+                const auto name = nb::cast<std::string>(key);
+                visit_param(name, value, [&](tc_uniform_type type, const void* data, size_t) {
+                    if (!tc_material_phase_set_uniform(phase, name.c_str(), type, data))
+                        throw std::runtime_error("failed to set uniform '" + name + "'");
+                });
             }
         }
 
@@ -374,6 +389,10 @@ namespace termin {
             using Target = TcMaterialPhaseRef;
             cls.def("set_uniform_float", [](Target& target, const char* name, float v) {
                     write_uniform(target, name, TC_UNIFORM_FLOAT, &v);
+                })
+                .def("set_uniform_bool", [](Target& target, const char* name, bool value) {
+                    const int v = value ? 1 : 0;
+                    write_uniform(target, name, TC_UNIFORM_BOOL, &v);
                 })
                 .def("set_uniform_int", [](Target& target, const char* name, int v) {
                     write_uniform(target, name, TC_UNIFORM_INT, &v);
@@ -918,48 +937,8 @@ namespace termin {
                     }
                 }
 
-                // Apply extra uniforms
-                if (!options.uniforms.is_none()) {
-                    nb::dict extras = nb::cast<nb::dict>(options.uniforms);
-                    for (auto item : extras) {
-                        std::string key = nb::cast<std::string>(item.first);
-                        nb::object val = nb::borrow<nb::object>(item.second);
-                        if (nb::isinstance<nb::bool_>(val)) {
-                            int v = nb::cast<bool>(val) ? 1 : 0;
-                            set_uniform_or_throw(key, TC_UNIFORM_BOOL, &v);
-                        } else if (nb::isinstance<nb::int_>(val)) {
-                            int v = nb::cast<int>(val);
-                            set_uniform_or_throw(key, TC_UNIFORM_INT, &v);
-                        } else if (nb::isinstance<nb::float_>(val)) {
-                            float v = nb::cast<float>(val);
-                            set_uniform_or_throw(key, TC_UNIFORM_FLOAT, &v);
-                        } else if (nb::isinstance<Vec3>(val)) {
-                            Vec3 v = nb::cast<Vec3>(val);
-                            float arr[3] = {(float)v.x, (float)v.y, (float)v.z};
-                            set_uniform_or_throw(key, TC_UNIFORM_VEC3, arr);
-                        } else if (nb::isinstance<Vec4>(val)) {
-                            Vec4 v = nb::cast<Vec4>(val);
-                            float arr[4] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
-                            set_uniform_or_throw(key, TC_UNIFORM_VEC4, arr);
-                        } else if (nb::isinstance<SrgbColor>(val)) {
-                            const SrgbColor c = nb::cast<SrgbColor>(val);
-                            const tc_srgb_color value{c.r, c.g, c.b, c.a};
-                            if (!tc_material_phase_set_srgb_color(phase, key.c_str(), value)) {
-                                tc::Log::error("create_material_from_parsed rejected SrgbColor uniform '%s'",
-                                               key.c_str());
-                                throw std::runtime_error("uniform kind mismatch for '" + key + "'");
-                            }
-                        } else if (nb::isinstance<LinearColor>(val)) {
-                            const LinearColor c = nb::cast<LinearColor>(val);
-                            const tc_linear_color value{c.r, c.g, c.b, c.a};
-                            if (!tc_material_phase_set_linear_color(phase, key.c_str(), value)) {
-                                tc::Log::error("create_material_from_parsed rejected LinearColor uniform '%s'",
-                                               key.c_str());
-                                throw std::runtime_error("uniform kind mismatch for '" + key + "'");
-                            }
-                        }
-                    }
-                }
+                if (!options.uniforms.is_none())
+                    apply_phase_uniforms(phase, nb::cast<nb::dict>(options.uniforms));
 
                 // Declare encoding-checked slots and set symbolic defaults.
                 for (const auto& prop : shader_uniforms) {
@@ -1301,47 +1280,8 @@ namespace termin {
                          }
                      }
 
-                     // Set uniforms
-                     if (kwargs.contains("uniforms") && !kwargs["uniforms"].is_none() && phase) {
-                         nb::dict uniforms_dict = nb::cast<nb::dict>(kwargs["uniforms"]);
-                         for (auto item : uniforms_dict) {
-                             std::string key = nb::cast<std::string>(item.first);
-                             nb::object val = nb::borrow<nb::object>(item.second);
-                             if (nb::isinstance<nb::bool_>(val)) {
-                                 int v = nb::cast<bool>(val) ? 1 : 0;
-                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_INT, &v))
-                                     throw std::runtime_error("failed to set uniform '" + key + "'");
-                             } else if (nb::isinstance<nb::int_>(val)) {
-                                 int v = nb::cast<int>(val);
-                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_INT, &v))
-                                     throw std::runtime_error("failed to set uniform '" + key + "'");
-                             } else if (nb::isinstance<nb::float_>(val)) {
-                                 float v = nb::cast<float>(val);
-                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_FLOAT, &v))
-                                     throw std::runtime_error("failed to set uniform '" + key + "'");
-                             } else if (nb::isinstance<Vec3>(val)) {
-                                 Vec3 v = nb::cast<Vec3>(val);
-                                 float arr[3] = {(float)v.x, (float)v.y, (float)v.z};
-                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_VEC3, arr))
-                                     throw std::runtime_error("failed to set uniform '" + key + "'");
-                             } else if (nb::isinstance<Vec4>(val)) {
-                                 Vec4 v = nb::cast<Vec4>(val);
-                                 float arr[4] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
-                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_VEC4, arr))
-                                     throw std::runtime_error("failed to set uniform '" + key + "'");
-                             } else if (nb::isinstance<SrgbColor>(val)) {
-                                 const SrgbColor c = nb::cast<SrgbColor>(val);
-                                 if (!tc_material_phase_set_srgb_color(
-                                         phase, key.c_str(), tc_srgb_color{c.r, c.g, c.b, c.a}))
-                                     throw std::runtime_error("uniform kind mismatch for '" + key + "'");
-                             } else if (nb::isinstance<LinearColor>(val)) {
-                                 const LinearColor c = nb::cast<LinearColor>(val);
-                                 if (!tc_material_phase_set_linear_color(
-                                         phase, key.c_str(), tc_linear_color{c.r, c.g, c.b, c.a}))
-                                     throw std::runtime_error("uniform kind mismatch for '" + key + "'");
-                             }
-                         }
-                     }
+                     if (kwargs.contains("uniforms") && !kwargs["uniforms"].is_none() && phase)
+                         apply_phase_uniforms(phase, nb::cast<nb::dict>(kwargs["uniforms"]));
 
                      commit_or_throw(draft);
                      // Use placement new to construct in-place
@@ -1553,6 +1493,7 @@ namespace termin {
                  })
             // Uniforms
             .def("set_uniform_float", &TcMaterial::set_uniform_float)
+            .def("set_uniform_bool", &TcMaterial::set_uniform_bool)
             .def("set_uniform_int", &TcMaterial::set_uniform_int)
             .def("set_uniform_vec3", &TcMaterial::set_uniform_vec3)
             .def("set_uniform_vec4", &TcMaterial::set_uniform_vec4)

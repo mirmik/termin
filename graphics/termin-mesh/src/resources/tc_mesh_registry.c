@@ -271,9 +271,13 @@ bool tc_mesh_is_loaded(tc_mesh_handle h) {
 }
 
 const tc_mesh* tc_mesh_read(tc_mesh_handle h) {
-    if (!store)
+    if (tc_mesh_handle_is_invalid(h))
         return NULL;
-    const tc_resource_snapshot* held = tc_resource_store_read(store, h);
+    const tc_resource_snapshot* held = NULL;
+    if (!store || !tc_resource_store_read_info(store, h, NULL, &held)) {
+        tc_log_error("stale resource handle dereference: type=tc_mesh index=%u generation=%u", h.index, h.generation);
+        return NULL;
+    }
     return tc_resource_snapshot_data(held);
 }
 

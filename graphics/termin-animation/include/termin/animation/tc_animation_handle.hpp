@@ -159,15 +159,19 @@ namespace termin {
                 return tc_animation_ensure_loaded(handle);
             }
 
-            // Set properties
+            static bool valid_tps(double value) {
+                return std::isfinite(value) && value > 0.0;
+            }
+
+            // Edit the loaded payload. Loaders publish properties and tracks together.
             bool set_tps(double value) {
-                tc_animation* a = get();
-                if (!a) {
-                    tc::Log::error("TcAnimationClip::set_tps: animation clip is invalid");
+                if (!valid_tps(value)) {
+                    tc::Log::error("TcAnimationClip::set_tps: ticks per second must be finite and positive");
                     return false;
                 }
-                if (!std::isfinite(value) || value <= 0.0) {
-                    tc::Log::error("TcAnimationClip::set_tps: ticks per second must be finite and positive");
+                tc_animation* a = get_loaded();
+                if (!a) {
+                    tc::Log::error("TcAnimationClip::set_tps: cannot load animation clip");
                     return false;
                 }
                 a->tps = value;
@@ -175,10 +179,14 @@ namespace termin {
                 return true;
             }
 
-            void set_loop(bool value) {
-                if (tc_animation* a = get()) {
-                    a->loop = value ? 1 : 0;
+            bool set_loop(bool value) {
+                tc_animation* a = get_loaded();
+                if (!a) {
+                    tc::Log::error("TcAnimationClip::set_loop: cannot load animation clip");
+                    return false;
                 }
+                a->loop = value ? 1 : 0;
+                return true;
             }
 
             // Recompute duration from channels
