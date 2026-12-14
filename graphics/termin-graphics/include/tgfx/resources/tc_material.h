@@ -164,7 +164,6 @@ typedef struct tc_material_texture_source {
 // Material phase
 // ============================================================================
 
-#define TC_PHASE_MARK_MAX 32
 #define TC_MATERIAL_MAX_TEXTURES 16
 #define TC_MATERIAL_MAX_UNIFORMS 32
 #define TC_MATERIAL_MAX_MARKS 8

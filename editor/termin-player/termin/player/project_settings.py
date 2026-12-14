@@ -11,6 +11,7 @@ import json
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from termin.project.render_phases import PROJECT_RENDER_PHASE_CAPACITY, normalize_render_phase_names
 from termin.project.resource_paths import (
     DEFAULT_BUILD_OUTPUT_DIR,
     SERVICE_RESOURCE_IGNORE_PATHS as SERVICE_RESOURCE_IGNORE_PATHS,
@@ -21,7 +22,6 @@ DEFAULT_PLAYER_WINDOW_WIDTH = 1280
 DEFAULT_PLAYER_WINDOW_HEIGHT = 720
 DEFAULT_PLAYER_WINDOW_FULLSCREEN = True
 DEFAULT_PLAYER_WINDOW_VSYNC = True
-PROJECT_RENDER_PHASE_CAPACITY = 48
 ENTITY_CLASSIFICATION_NAME_COUNT = 64
 
 
@@ -93,7 +93,7 @@ class ProjectRuntimeSettings:
                     warning=lambda message: _log_warning(f"[PlayerProjectSettings] {message}"),
                 )
             ),
-            render_phase_names=_render_phase_names(data.get("render_phase_names")),
+            render_phase_names=tuple(normalize_render_phase_names(data.get("render_phase_names"))),
             layer_names=_classification_names(data.get("layer_names"), "layer_names"),
             flag_names=_classification_names(data.get("flag_names"), "flag_names"),
             player_window=ProjectPlayerWindowSettings.from_dict(data.get("player_window")),
@@ -119,19 +119,6 @@ def load_project_runtime_settings(project_path: str | Path) -> ProjectRuntimeSet
         return ProjectRuntimeSettings()
 
     return ProjectRuntimeSettings.from_dict(data)
-
-
-def _render_phase_names(value: object) -> tuple[str, ...]:
-    if value is None:
-        return ("",) * PROJECT_RENDER_PHASE_CAPACITY
-    if not isinstance(value, list) or len(value) != PROJECT_RENDER_PHASE_CAPACITY:
-        raise ValueError(
-            "render_phase_names must contain exactly "
-            f"{PROJECT_RENDER_PHASE_CAPACITY} indexed entries"
-        )
-    if any(not isinstance(name, str) for name in value):
-        raise ValueError("render_phase_names entries must be strings")
-    return tuple(name.strip() for name in value)
 
 
 def _classification_names(value: object, field_name: str) -> tuple[str, ...]:

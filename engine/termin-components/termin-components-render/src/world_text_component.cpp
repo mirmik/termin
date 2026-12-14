@@ -118,13 +118,6 @@ namespace termin {
             return true;
         }
 
-        std::string sanitize_phase_mark(const std::string& value) {
-            if (value.empty()) {
-                return "transparent";
-            }
-            return value.substr(0, TC_PHASE_MARK_MAX - 1);
-        }
-
         bool decode_text_anchor(uint32_t value, WorldTextAnchor& anchor) {
             switch (value) {
             case static_cast<uint32_t>(WorldTextAnchor::Left):
@@ -361,7 +354,12 @@ namespace termin {
     }
 
     void WorldTextComponent::set_phase_mark(const std::string& value) {
-        phase_mark = sanitize_phase_mark(value);
+        if (!value.empty() && !tc_phase_name_is_valid(value.data(), value.size())) {
+            tc::Log::error("[WorldTextComponent] invalid phase '%s' (maximum %d ASCII characters)",
+                           value.c_str(), TC_PHASE_MARK_MAX - 1);
+            return;
+        }
+        phase_mark = value.empty() ? "transparent" : value;
         material_ = TcMaterial();
     }
 
@@ -484,7 +482,6 @@ namespace termin {
 
     void WorldTextComponent::deserialize_data(const tc_value* data, tc_scene_handle scene) {
         Component::deserialize_data(data, scene);
-        phase_mark = sanitize_phase_mark(phase_mark);
         size = std::max(size, 0.001f);
         set_orientation(orientation);
         set_plane_normal(plane_normal);
@@ -496,7 +493,7 @@ namespace termin {
     }
 
     TcMaterialRead WorldTextComponent::sync_material_phase() const {
-        const std::string mark = sanitize_phase_mark(phase_mark);
+        const auto& mark = phase_mark;
         const tc_phase_mask resolved_phase = tc_phase_find(mark.c_str());
         if (resolved_phase == TC_PHASE_NONE) {
             tc::Log::error("[WorldTextComponent] phase '%s' is not present in the project registry", mark.c_str());
@@ -528,8 +525,8 @@ namespace termin {
             }
             detail::copy_c_string_truncated(edit->shader_name, "Text3DEngineVSFS");
         }
-        phase->phase = resolved_phase;
-        detail::copy_c_string_truncated(phase->phase_mark, mark.c_str());
+        if (!tc_material_phase_select_mark(phase, mark.c_str()))
+            return {};
         phase->priority = priority;
         phase->state = state;
         if (!edit.commit()) {
@@ -570,7 +567,7 @@ namespace termin {
         if (text.empty()) {
             return TC_PHASE_NONE;
         }
-        return tc_phase_find(sanitize_phase_mark(phase_mark).c_str()) | TC_PHASE_ID;
+        return tc_phase_find(phase_mark.c_str()) | TC_PHASE_ID;
     }
 
     TcMaterialRead WorldTextComponent::select_material_phase(
@@ -579,8 +576,7 @@ namespace termin {
             return {};
         }
         const bool is_id_pass = context.phase == TC_PHASE_ID;
-        const std::string mark = sanitize_phase_mark(phase_mark);
-        if (context.phase != TC_PHASE_NONE && !is_id_pass && context.phase != tc_phase_find(mark.c_str())) {
+        if (context.phase != TC_PHASE_NONE && !is_id_pass && context.phase != tc_phase_find(phase_mark.c_str())) {
             return {};
         }
         return sync_material_phase();

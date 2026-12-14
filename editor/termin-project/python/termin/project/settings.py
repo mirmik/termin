@@ -25,8 +25,12 @@ from termin.project.application_identity import (
     ProjectApplicationIdentity,
     default_project_application_identity,
 )
-from termin.render import (
+from termin.project.render_phases import (
     PROJECT_RENDER_PHASE_CAPACITY,
+    RenderPhaseNameError,
+    normalize_render_phase_names,
+)
+from termin.render import (
     RenderSyncMode as CRenderSyncMode,
     configure_project_render_phases,
     set_render_sync_mode as c_set_render_sync_mode,
@@ -45,11 +49,6 @@ DEFAULT_PLAYER_WINDOW_WIDTH = 1280
 DEFAULT_PLAYER_WINDOW_HEIGHT = 720
 DEFAULT_PLAYER_WINDOW_FULLSCREEN = True
 DEFAULT_PLAYER_WINDOW_VSYNC = True
-_BUILTIN_RENDER_PHASE_NAMES = frozenset({
-    "opaque", "transparent", "normal", "depth", "id", "shadow", "ui",
-    "editor", "editor_debug", "editor_debug_transparent",
-})
-_RENDER_PHASE_NAME_PATTERN = re.compile(r"^[A-Za-z0-9_.-]+$")
 ENTITY_CLASSIFICATION_CAPACITY = 64
 
 
@@ -198,7 +197,7 @@ class ProjectSettings:
             "entry_scene": self.entry_scene,
             "background_scene_loading": self.background_scene_loading,
             "ignored_resource_paths": list(self.ignored_resource_paths),
-            "render_phase_names": list(self.render_phase_names),
+            "render_phase_names": normalize_render_phase_names(self.render_phase_names),
             "layer_names": list(self.layer_names),
             "flag_names": list(self.flag_names),
             "player_window": self.player_window.to_dict(),
@@ -228,7 +227,7 @@ class ProjectSettings:
             data.get("ignored_resource_paths", []),
             field_name="ignored_resource_paths",
         )
-        render_phase_names = _normalize_render_phase_names(data.get("render_phase_names"))
+        render_phase_names = normalize_render_phase_names(data.get("render_phase_names"))
         try:
             layer_names = _normalize_classification_names(data.get("layer_names"), "layer_names")
             flag_names = _normalize_classification_names(data.get("flag_names"), "flag_names")
@@ -298,8 +297,13 @@ class ProjectSettingsManager:
 
     def set_project_path(self, path: Path) -> None:
         """Set project path and load settings."""
+        previous_path = self._project_path
         self._project_path = path
-        self._load()
+        try:
+            self._load()
+        except RenderPhaseNameError:
+            self._project_path = previous_path
+            raise
 
     def _get_settings_path(self) -> Optional[Path]:
         """Get path to settings file."""
@@ -331,6 +335,9 @@ class ProjectSettingsManager:
             self._settings = ProjectSettings.from_dict(data, project_name=project_name)
             self._migrate_scene_classification_names(path, data)
             self._sync_to_c()
+        except RenderPhaseNameError as error:
+            log.error(f"[ProjectSettings] Invalid render phases in {path}: {error}")
+            raise
         except WorldControllerSelectionError as e:
             log.error(
                 "[ProjectSettings] Failed to load explicit WorldController "
@@ -368,11 +375,12 @@ class ProjectSettingsManager:
             return False
 
         try:
-            # Create directory if needed
+            # Validate the settings before opening the existing file for writing.
+            payload = self._settings.to_dict()
             path.parent.mkdir(parents=True, exist_ok=True)
 
             with open(path, "w", encoding="utf-8") as f:
-                json.dump(self._settings.to_dict(), f, indent=2)
+                json.dump(payload, f, indent=2)
             return True
         except Exception as e:
             log.error(f"[ProjectSettings] Failed to save settings: {e}")
@@ -402,7 +410,7 @@ class ProjectSettingsManager:
 
     def set_render_phase_names(self, values: list[str]) -> None:
         """Replace the indexed project render-phase registry and save it."""
-        normalized = _normalize_render_phase_names(values)
+        normalized = normalize_render_phase_names(values)
         configure_project_render_phases(normalized)
         self._settings.render_phase_names = normalized
         self.save()
@@ -716,37 +724,6 @@ def _find_legacy_scene_by_suffix(project_root: Path, stored_path: str) -> Path |
         if candidate.is_file():
             return candidate
     return None
-
-
-def _normalize_render_phase_names(value: object) -> list[str]:
-    if value is None:
-        return [""] * PROJECT_RENDER_PHASE_CAPACITY
-    if not isinstance(value, list) or len(value) != PROJECT_RENDER_PHASE_CAPACITY:
-        raise ValueError(
-            "render_phase_names must be a list with exactly "
-            f"{PROJECT_RENDER_PHASE_CAPACITY} entries"
-        )
-
-    result: list[str] = []
-    used: set[str] = set()
-    for index, raw_name in enumerate(value):
-        if not isinstance(raw_name, str):
-            raise ValueError(f"render_phase_names[{index}] must be a string")
-        name = raw_name.strip()
-        if not name:
-            result.append("")
-            continue
-        if name in _BUILTIN_RENDER_PHASE_NAMES:
-            raise ValueError(
-                f"render_phase_names[{index}] duplicates built-in phase '{name}'"
-            )
-        if not _RENDER_PHASE_NAME_PATTERN.fullmatch(name):
-            raise ValueError(f"render_phase_names[{index}] has invalid name '{name}'")
-        if name in used:
-            raise ValueError(f"render phase '{name}' is assigned more than once")
-        used.add(name)
-        result.append(name)
-    return result
 
 
 def _normalize_classification_names(value: object, field_name: str) -> list[str]:

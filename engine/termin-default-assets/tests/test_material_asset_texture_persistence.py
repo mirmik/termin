@@ -550,6 +550,54 @@ def test_material_reload_keeps_a_concurrent_publication_during_dependency_resolu
     assert material.uniforms["u_concurrent"] == 42
 
 
+def test_project_phase_name_round_trips_without_aliasing_longer_names(tmp_path) -> None:
+    from termin.default_assets.render.material_asset import MaterialAsset
+    from termin.materials import parse_shader_text
+    from termin.render import configure_project_render_phases, find_render_phase
+
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    assert SurfaceContractRegistry.register_builtins()
+    mark = "pier." + "a" * 26
+    configure_project_render_phases([mark] + [""] * 47)
+    try:
+        source = (stdlib_root() / "shaders" / "CookTorrancePBR.shader").read_text(encoding="utf-8")
+        shader = ShaderAsset.from_program(parse_shader_text(source.replace("transparent", mark)), uuid=str(uuid4()))
+        rm.register_shader_asset("CookTorrancePBR", shader)
+        path = tmp_path / "Pier.material"
+        payload = {
+            "uuid": str(uuid4()), "shader": "CookTorrancePBR", "shader_uuid": shader.uuid,
+            "phase_marks": ["", mark],
+        }
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        asset = MaterialAsset.from_file(path)
+        material = asset.material
+        phase = material.get_phase(1)
+        assert phase.phase_mark == mark and phase.phase == find_render_phase(mark)
+        assert asset.save_to_file()
+        assert json.loads(path.read_bytes())["phase_marks"] == ["", mark]
+        phase.set_phase_mark("opaque")
+        assert asset.reload()
+        assert phase.phase_mark == mark and phase.phase == find_render_phase(mark)
+        material.active_phase_mark = mark
+        version = material.version
+        for invalid in (mark + "b", mark + "c"):
+            with pytest.raises(ValueError, match="31"):
+                phase.set_phase_mark(invalid)
+            with pytest.raises(ValueError, match="31"):
+                material.add_phase(phase.shader, invalid)
+            with pytest.raises(ValueError, match="31"):
+                material.active_phase_mark = invalid
+            path.write_text(json.dumps(dict(payload, phase_marks=["", invalid])), encoding="utf-8")
+            assert not asset.reload()
+            assert material.version == version
+            assert material.active_phase_mark == phase.phase_mark == mark
+            assert phase.phase == find_render_phase(mark)
+    finally:
+        configure_project_render_phases([""] * 48)
+        DefaultResourceManager._reset_for_testing()
+
+
 def test_material_reload_rejects_missing_dependencies_and_incomplete_phases() -> None:
     DefaultResourceManager._reset_for_testing()
     rm = DefaultResourceManager.instance()

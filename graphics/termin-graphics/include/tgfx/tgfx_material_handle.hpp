@@ -140,6 +140,10 @@ namespace termin {
             return add_phase(shader.handle, mark, priority);
         }
         tc_material_phase* add_phase_from_sources(const TcMaterialPhaseFromSourcesInfo& info) & {
+            if (!tc_phase_name_is_valid(info.phase_mark.data(), info.phase_mark.size())) {
+                tc_log_error("Invalid material phase name (maximum %d ASCII characters)", TC_PHASE_MARK_MAX - 1);
+                return nullptr;
+            }
             TcShader shader = TcShader::from_sources(info.shader);
             if (!shader.is_valid())
                 return nullptr;
@@ -378,13 +382,21 @@ namespace termin {
             auto m = read_loaded();
             return m ? m->active_phase_mark : "";
         }
-        void set_active_phase_mark(const char* mark) {
-            auto draft = edit();
-            if (draft) {
-                detail::copy_c_string_truncated(draft->active_phase_mark, mark);
-                if (!draft.commit())
-                    tc_log_error("TcMaterial: failed to set active mark");
+        bool set_active_phase_mark(const char* mark) {
+            const size_t length = mark ? std::strlen(mark) : 0;
+            if (length && !tc_phase_name_is_valid(mark, length)) {
+                tc_log_error("TcMaterial: invalid active phase name (maximum %d ASCII characters)", TC_PHASE_MARK_MAX - 1);
+                return false;
             }
+            auto draft = edit();
+            if (!draft)
+                return false;
+            std::memcpy(draft->active_phase_mark, mark ? mark : "", length + 1);
+            if (!draft.commit()) {
+                tc_log_error("TcMaterial: failed to set active mark");
+                return false;
+            }
+            return true;
         }
 
         std::vector<std::string> get_phase_names() const {

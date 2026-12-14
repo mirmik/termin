@@ -22,6 +22,8 @@ from termin.project_build.desktop_build import _load_project_settings
 from termin.render import (
     PROJECT_RENDER_PHASE_CAPACITY,
     RenderSyncMode as CRenderSyncMode,
+    configure_project_render_phases,
+    find_render_phase,
     get_render_sync_mode,
     set_render_sync_mode,
 )
@@ -43,6 +45,43 @@ def test_project_render_phase_registry_is_indexed_and_explicit() -> None:
 
     assert settings.render_phase_names[3] == "gameplay_overlay"
     assert settings.to_dict()["render_phase_names"] == names
+
+
+def test_project_phase_name_limit_preserves_previous_project_and_file(tmp_path) -> None:
+    mark = "pier." + "a" * 26
+    names = [""] * PROJECT_RENDER_PHASE_CAPACITY
+    names[-1] = mark
+    manager = ProjectSettingsManager()
+    manager.set_project_path(tmp_path)
+    path = tmp_path / "project_settings" / "project.json"
+    try:
+        manager.set_render_phase_names(names)
+        saved = path.read_bytes()
+        manager.set_project_path(tmp_path)
+        assert manager.settings.render_phase_names == names
+        assert ProjectRuntimeSettings.from_dict(json.loads(saved)).render_phase_names == tuple(names)
+        assert find_render_phase(mark) == 1 << 63
+        other = tmp_path / "other"
+        legacy = other / "project_settings" / "project.json"
+        legacy.parent.mkdir(parents=True)
+        for suffix in ("b", "c"):
+            invalid = ["new", *names[1:-1], mark + suffix]
+            with pytest.raises(ValueError, match="31"):
+                manager.set_render_phase_names(invalid)
+            legacy.write_text(json.dumps({"render_phase_names": invalid}), encoding="utf-8")
+            with pytest.raises(ValueError, match="31"):
+                manager.set_project_path(other)
+            with pytest.raises(ValueError, match="31"):
+                ProjectRuntimeSettings.from_dict(json.loads(legacy.read_bytes()))
+            assert manager.project_path == tmp_path
+            assert manager.settings.render_phase_names == names
+            assert find_render_phase(mark) == 1 << 63
+            assert path.read_bytes() == saved
+        manager.settings.render_phase_names[-1] = mark + "b"
+        assert not manager.save()
+        assert path.read_bytes() == saved
+    finally:
+        configure_project_render_phases([""] * PROJECT_RENDER_PHASE_CAPACITY)
 
 
 def test_project_render_phase_registry_rejects_duplicates_and_builtins() -> None:
