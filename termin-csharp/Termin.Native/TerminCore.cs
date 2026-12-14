@@ -598,6 +598,18 @@ public static class TerminCore
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool MaterialGetInfo(TcMaterialHandle handle, out TcMaterialInfo info);
 
+    /// <summary>Publish one phase. Use MaterialEdit for several structural changes at once.</summary>
+    public static bool MaterialAddPhase(TcMaterialHandle material, TcShaderHandle shader,
+        string phaseMark = "opaque", int priority = 0, bool transparent = false)
+    {
+        using var edit = new MaterialEdit(material);
+        return edit.AddPhase(shader, phaseMark, priority, transparent) && edit.Commit();
+    }
+
+    /// <summary>Update the shared material in place. The caller coordinates with rendering and edits.</summary>
+    public static bool MaterialSetLinearColor(TcMaterialHandle material, string name, TcLinearColor value)
+        => material.SetLinearColor(name, value);
+
     // ========================================================================
     // Component Registry
     // ========================================================================
@@ -1065,39 +1077,45 @@ public static class TerminCore
     // Primitive Mesh Generation (tc_primitive_mesh)
     // ========================================================================
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_cube")]
-    public static extern IntPtr PrimitiveCube(float sizeX, float sizeY, float sizeZ);
+    /// <summary>Creates a box. Release the returned strong reference once with MeshRelease.</summary>
+    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_create_cube")]
+    public static extern TcMeshHandle PrimitiveCube(float sizeX, float sizeY, float sizeZ);
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_sphere")]
-    public static extern IntPtr PrimitiveSphere(float radius, int meridians, int parallels);
+    /// <summary>Creates a sphere. Release the returned strong reference once with MeshRelease.</summary>
+    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_create_sphere")]
+    public static extern TcMeshHandle PrimitiveSphere(float radius, int meridians, int parallels);
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_cylinder")]
-    public static extern IntPtr PrimitiveCylinder(float radius, float height, int segments);
+    /// <summary>Creates a cylinder. Release the returned strong reference once with MeshRelease.</summary>
+    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_create_cylinder")]
+    public static extern TcMeshHandle PrimitiveCylinder(float radius, float height, int segments);
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_cone")]
-    public static extern IntPtr PrimitiveCone(float radius, float height, int segments);
+    /// <summary>Creates a cone. Release the returned strong reference once with MeshRelease.</summary>
+    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_create_cone")]
+    public static extern TcMeshHandle PrimitiveCone(float radius, float height, int segments);
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_plane")]
-    public static extern IntPtr PrimitivePlane(float width, float height, int segmentsW, int segmentsH);
+    /// <summary>Creates a plane. Release the returned strong reference once with MeshRelease.</summary>
+    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_create_plane")]
+    public static extern TcMeshHandle PrimitivePlane(float width, float height, int segmentsW, int segmentsH);
 
-    // Lazy singleton primitives - return handles to shared meshes in registry
+    /// <summary>Borrows the shared unit cube. Use MeshAcquire for independent ownership.</summary>
     [DllImport(MESH_DLL, EntryPoint = "tc_primitive_unit_cube")]
     public static extern TcMeshHandle PrimitiveUnitCube();
 
+    /// <summary>Borrows the shared unit sphere. Use MeshAcquire for independent ownership.</summary>
     [DllImport(MESH_DLL, EntryPoint = "tc_primitive_unit_sphere")]
     public static extern TcMeshHandle PrimitiveUnitSphere();
 
+    /// <summary>Borrows the shared unit cylinder. Use MeshAcquire for independent ownership.</summary>
     [DllImport(MESH_DLL, EntryPoint = "tc_primitive_unit_cylinder")]
     public static extern TcMeshHandle PrimitiveUnitCylinder();
 
+    /// <summary>Borrows the shared unit cone. Use MeshAcquire for independent ownership.</summary>
     [DllImport(MESH_DLL, EntryPoint = "tc_primitive_unit_cone")]
     public static extern TcMeshHandle PrimitiveUnitCone();
 
+    /// <summary>Borrows the shared unit plane. Use MeshAcquire for independent ownership.</summary>
     [DllImport(MESH_DLL, EntryPoint = "tc_primitive_unit_plane")]
     public static extern TcMeshHandle PrimitiveUnitPlane();
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_primitive_cleanup")]
-    public static extern void PrimitiveCleanup();
 
     // ========================================================================
     // Collision Detection (tc_collision)

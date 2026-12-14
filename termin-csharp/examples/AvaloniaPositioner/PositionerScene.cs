@@ -288,11 +288,8 @@ internal sealed partial class PositionerScene : IDisposable
             throw new InvalidOperationException("Termin could not create the positioner material.");
         try
         {
-            using (var edit = new MaterialEdit(material))
-            {
-                if (!edit.AddPhase(shader) || !edit.Commit())
-                    throw new InvalidOperationException("Termin could not publish the positioner material.");
-            }
+            if (!material.AddPhase(shader))
+                throw new InvalidOperationException("Termin could not add the positioner material phase.");
             var steel = CreateOwned("Steel", new Vector3(0.17f, 0.20f, 0.22f));
             var amber = CreateOwned("Amber", new Vector3(0.92f, 0.33f, 0.025f));
             var blue = CreateOwned("Blue", new Vector3(0.025f, 0.44f, 0.85f));
