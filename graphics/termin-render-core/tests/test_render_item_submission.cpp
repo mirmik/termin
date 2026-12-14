@@ -3,6 +3,7 @@
 GUARD_TEST_MAIN();
 
 #include <termin/render/render_item_submission.hpp>
+#include <termin/materials/slang_vertex_inputs.hpp>
 #include <termin/render/render_item_collection.hpp>
 #include <termin/render/render_task.hpp>
 #include <tgfx/resources/tc_mesh_registry.h>
@@ -796,11 +797,12 @@ TEST_CASE("RenderItem planner preserves a compact authored static vertex contrac
     termin::TcShaderCreateInfo create_info{};
     create_info.sources.vertex = R"(
 struct VertexInput { float3 position : POSITION; };
-struct VertexOutput { float4 position : SV_Position; };
+struct VertexOutput { float4 position : SV_Position; float2 coords : TEXCOORD0; };
 [shader("vertex")]
 VertexOutput vs_main(VertexInput input) {
     VertexOutput output;
     output.position = float4(input.position, 1.0);
+    output.coords = input.position.xy;
     return output;
 }
 )";
@@ -819,13 +821,11 @@ FragmentOutput fs_main() {
     create_info.language = TC_SHADER_LANGUAGE_SLANG;
     create_info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
 
-    tc_shader_contract_vertex_input position{};
-    std::snprintf(position.semantic, sizeof(position.semantic), "%s", "position");
-    position.type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
-    position.required = 1;
+    const auto inputs = termin::slang_vertex_inputs(create_info.sources.vertex, create_info.sources.vertex_entry);
+    REQUIRE(inputs.size() == 1);
     tc_shader_contract_desc shader_contract_desc{};
     shader_contract_desc.source_kind = TC_SHADER_CONTRACT_SOURCE_DECLARED;
-    shader_contract_desc.vertex_inputs = &position;
+    shader_contract_desc.vertex_inputs = inputs.data();
     shader_contract_desc.vertex_input_count = 1;
     create_info.declared_contract = &shader_contract_desc;
     termin::TcMaterialPhaseFromSourcesInfo phase_info{};
@@ -906,11 +906,11 @@ FragmentOutput fs_main() {
     CHECK(multiview_tasks.empty());
 
     contract.shader_contract = &shader_contract;
-    tc_shader_contract_vertex_input textured_inputs[2]{position, {}};
-    std::snprintf(textured_inputs[1].semantic, sizeof(textured_inputs[1].semantic), "uv");
-    textured_inputs[1].type = TC_SHADER_CONTRACT_VALUE_FLOAT2;
-    textured_inputs[1].required = 1;
-    shader_contract_desc.vertex_inputs = textured_inputs;
+    const auto textured_inputs = termin::slang_vertex_inputs(
+        "float4 vs_main(float3 p : POSITION, float2 uv : TEXCOORD0) : SV_Position { return float4(p.xy + uv, p.z, 1); }",
+        "vs_main");
+    REQUIRE(textured_inputs.size() == 2);
+    shader_contract_desc.vertex_inputs = textured_inputs.data();
     shader_contract_desc.vertex_input_count = 2;
     auto edit = candidate.edit();
     REQUIRE(tc_shader_set_contract(edit.get(), &shader_contract_desc));

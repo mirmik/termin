@@ -31,12 +31,14 @@ include(TerminRpath)
 set(TERMIN_MATERIALS_SOURCES
     src/bake_surface.cpp
     src/shader_parser.cpp
+    src/slang_vertex_inputs.cpp
     src/surface_contract_registry.cpp
 )
 
 set(TERMIN_MATERIALS_HEADERS
     include/termin/materials/bake_surface.hpp
     include/termin/materials/shader_parser.hpp
+    include/termin/materials/slang_vertex_inputs.hpp
     include/termin/materials/surface_contract_registry.h
     include/termin/materials/surface_contract_registry.hpp
 )

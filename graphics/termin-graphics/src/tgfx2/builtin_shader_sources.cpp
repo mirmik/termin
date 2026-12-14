@@ -1,6 +1,7 @@
 #include "tgfx2/builtin_shader_sources.hpp"
 #include "tgfx/tgfx_shader_handle.hpp"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -232,6 +233,38 @@ namespace tgfx {
                 return {};
             }
             return field->as_string();
+        }
+
+        // The planner needs the mesh contract before a device has reflected
+        // any resources, including in packages that ship only stage artifacts.
+        bool read_vertex_inputs(const nos::trent& inputs, std::vector<tc_shader_contract_vertex_input>& out) {
+            if (inputs.get_type() != nos::trent_type::list)
+                return false;
+            std::unordered_set<std::string> seen;
+            for (const auto& field : inputs.as_list()) {
+                const std::string semantic = string_field(field, "semantic");
+                const std::string type = string_field(field, "type");
+                tc_shader_contract_vertex_input input{};
+                if (semantic.empty() || semantic.size() >= sizeof(input.semantic) ||
+                    semantic.find('\0') != std::string::npos || !seen.insert(semantic).second)
+                    return false;
+                if (type == "float")
+                    input.type = TC_SHADER_CONTRACT_VALUE_FLOAT;
+                else if (type == "float2")
+                    input.type = TC_SHADER_CONTRACT_VALUE_FLOAT2;
+                else if (type == "float3")
+                    input.type = TC_SHADER_CONTRACT_VALUE_FLOAT3;
+                else if (type == "float4")
+                    input.type = TC_SHADER_CONTRACT_VALUE_FLOAT4;
+                else if (type == "uint")
+                    input.type = TC_SHADER_CONTRACT_VALUE_UINT;
+                else
+                    return false;
+                std::snprintf(input.semantic, sizeof(input.semantic), "%s", semantic.c_str());
+                input.required = 1;
+                out.push_back(input);
+            }
+            return true;
         }
 
         bool validate_builtin_shader_catalog(const nos::trent& catalog) {
@@ -478,13 +511,17 @@ namespace tgfx {
             tc::Log::error("[BuiltInShaderCatalog] Missing shader uuid");
             return tc_shader_handle_invalid();
         }
-        const tc_shader_handle registered = tc_shader_find(uuid);
         // A concurrent importer may have declared the UUID without yet
         // publishing its stages. Never hand a borrower an unowned record.
-        if (const auto data = termin::TcShaderRead::read(registered);
-            data && data->fragment_source && *data->fragment_source && tc_shader_retain_static(registered)) {
+        const auto find_registered = [uuid]() {
+            const auto handle = tc_shader_find(uuid);
+            const auto data = termin::TcShaderRead::read(handle);
+            if (data && data->fragment_source && *data->fragment_source && tc_shader_retain_static(handle))
+                return handle;
+            return tc_shader_handle_invalid();
+        };
+        if (const auto registered = find_registered(); !tc_shader_handle_is_invalid(registered))
             return registered;
-        }
 
         std::optional<nos::trent> entry = find_builtin_shader_catalog_entry(uuid);
         if (!entry) {
@@ -573,17 +610,39 @@ namespace tgfx {
         const std::string vertex_entry = stage_entry("vertex");
         const std::string fragment_entry = stage_entry("fragment");
 
-        const tc_shader_create_desc shader_desc = {{vertex_source.empty() ? nullptr : vertex_source.c_str(),
-                                                    fragment_source.empty() ? nullptr : fragment_source.c_str(),
-                                                    nullptr,
-                                                    name.c_str(),
-                                                    /*source_path=*/nullptr,
-                                                    vertex_entry.empty() ? nullptr : vertex_entry.c_str(),
-                                                    fragment_entry.empty() ? nullptr : fragment_entry.c_str(),
-                                                    nullptr},
-                                                   uuid,
-                                                   shader_language,
-                                                   artifact_policy};
+        tc_shader_create_desc shader_desc{};
+        shader_desc.sources.vertex_source = vertex_source.empty() ? nullptr : vertex_source.c_str();
+        shader_desc.sources.fragment_source = fragment_source.empty() ? nullptr : fragment_source.c_str();
+        shader_desc.sources.name = name.c_str();
+        shader_desc.sources.vertex_entry = vertex_entry.empty() ? nullptr : vertex_entry.c_str();
+        shader_desc.sources.fragment_entry = fragment_entry.empty() ? nullptr : fragment_entry.c_str();
+        shader_desc.uuid = uuid;
+        shader_desc.language = shader_language;
+        shader_desc.artifact_policy = artifact_policy;
+
+        std::vector<tc_shader_contract_vertex_input> inputs;
+        tc_shader_contract_desc contract{};
+        const auto* stages = dict_get(*entry, "stages");
+        const auto* vertex = stages ? dict_get(*stages, "vertex") : nullptr;
+        if (const auto* declared = vertex ? dict_get(*vertex, "inputs") : nullptr) {
+            if (!read_vertex_inputs(*declared, inputs)) {
+                tc::Log::error("[BuiltInShaderCatalog] Invalid vertex inputs for '%s'", uuid);
+                return tc_shader_handle_invalid();
+            }
+            contract.schema_version = TC_SHADER_CONTRACT_SCHEMA_VERSION;
+            contract.source_kind = TC_SHADER_CONTRACT_SOURCE_DECLARED;
+            contract.vertex_inputs = inputs.data();
+            contract.vertex_input_count = static_cast<uint32_t>(inputs.size());
+            contract.debug_name = name.c_str();
+            contract.source_debug_name = "engine-shader-catalog.json";
+            shader_desc.declared_contract = &contract;
+        }
+        // The registry can't deduplicate declared contracts by source hash.
+        // Serialize only first publication, keeping I/O and callbacks outside the lock.
+        static std::mutex publication_mutex;
+        std::lock_guard<std::mutex> lock(publication_mutex);
+        if (const auto registered = find_registered(); !tc_shader_handle_is_invalid(registered))
+            return registered;
         auto owner = termin::TcShader::adopt(tc_shader_from_sources_desc(&shader_desc));
         const tc_shader_handle handle = owner.handle;
 

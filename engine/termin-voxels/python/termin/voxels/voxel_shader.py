@@ -7,6 +7,8 @@ import os
 import sys
 from pathlib import Path
 
+import numpy as np
+
 from termin.graphics import TcShader
 
 
@@ -14,6 +16,27 @@ VOXEL_DISPLAY_SHADER_UUID = "termin-engine-voxel-display"
 _VOXEL_DISPLAY_SHADER_SOURCE = f"{VOXEL_DISPLAY_SHADER_UUID}.slang"
 _BUILTIN_SHADER_CATALOG = "engine-shader-catalog.json"
 _LOG = logging.getLogger(__name__)
+
+
+def voxel_display_params(
+    bounds_min,
+    bounds_max,
+    *,
+    color_below=(1.0, 1.0, 1.0, 1.0),
+    color_above=(1.0, 1.0, 1.0, 1.0),
+    color_surface=(1.0, 1.0, 1.0, 1.0),
+    slice_axis=(0.0, 0.0, 1.0),
+    fill_fraction: float = 1.0,
+) -> dict[str, np.ndarray]:
+    """Pack linear RGBA and grid-local bounds for VoxelDisplay and debug meshes."""
+    return {
+        "u_color_below": np.asarray(color_below, dtype=np.float32),
+        "u_color_above": np.asarray(color_above, dtype=np.float32),
+        "u_color_surface": np.asarray(color_surface, dtype=np.float32),
+        "u_slice_axis_fill_percent": np.array([*slice_axis, fill_fraction], dtype=np.float32),
+        "u_bounds_min": np.array([*bounds_min, 0.0], dtype=np.float32),
+        "u_bounds_max": np.array([*bounds_max, 0.0], dtype=np.float32),
+    }
 
 
 def _candidate_builtin_shader_roots() -> list[Path]:

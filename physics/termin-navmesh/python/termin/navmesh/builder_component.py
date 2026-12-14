@@ -22,6 +22,7 @@ from termin.voxels.voxel_mesh import (
     create_voxel_mesh,
 )
 from termin.voxels import VoxelizeSource
+from termin.voxels.voxel_shader import voxel_display_params, voxel_display_shader
 from termin.render.drawable import RenderItem, RenderItemCollectContext
 from termin.inspect import InspectField
 from termin.navmesh.inspect_fields import (
@@ -380,18 +381,8 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
         result: list[RenderItem] = []
         for mesh, material, phases, geometry_id, voxel_params in self._selected_layers(context):
             if voxel_params:
-                white_color = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
-                phases = material.set_params({
-                    "u_color_below": white_color,
-                    "u_color_above": white_color,
-                    "u_color_surface": white_color,
-                    "u_slice_axis": np.array([0.0, 0.0, 1.0], dtype=np.float32),
-                    "u_fill_percent": 1.0,
-                    "u_bounds_min": self._debug_bounds_min,
-                    "u_bounds_max": self._debug_bounds_max,
-                    "u_ambient_color": np.array([1.0, 1.0, 1.0], dtype=np.float32),
-                    "u_ambient_intensity": 0.5,
-                }, phase=context.phase)
+                params = voxel_display_params(self._debug_bounds_min, self._debug_bounds_max)
+                phases = material.set_params(params, phase=context.phase)
             phases.sort(key=lambda p: p.priority)
             result.extend(
                 RenderItem.mesh(mesh=mesh, phase=phase, geometry_id=geometry_id)
@@ -402,7 +393,6 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
     def _get_or_create_debug_material(self) -> Material:
         """Create material for debug visualization."""
         if self._debug_material is None:
-            from termin.voxels.voxel_shader import voxel_display_shader
             from termin.graphics import RenderState
 
             shader = voxel_display_shader()

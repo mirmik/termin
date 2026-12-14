@@ -1,8 +1,8 @@
 #include "termin/materials/shader_parser.hpp"
+#include "termin/materials/slang_vertex_inputs.hpp"
 #include <termin/materials/bake_surface.hpp>
 #include "tgfx/render_state.hpp"
 #include <cstring>
-#include <initializer_list>
 #include <memory>
 #include <tuple>
 #include <nanobind/nanobind.h>
@@ -32,15 +32,6 @@ namespace termin {
 
         constexpr uint32_t STAGE_ALL_GRAPHICS =
             TC_SHADER_STAGE_VERTEX | TC_SHADER_STAGE_FRAGMENT | TC_SHADER_STAGE_GEOMETRY;
-
-        bool source_contains_any(const std::string& source, std::initializer_list<const char*> tokens) {
-            for (const char* token : tokens) {
-                if (source.find(token) != std::string::npos) {
-                    return true;
-                }
-            }
-            return false;
-        }
 
         void require_texture_record(const TcTexture& texture) {
             if (texture.is_pinned()) {
@@ -524,61 +515,6 @@ namespace termin {
             return *abi;
         }
 
-        bool contract_has_vertex_input(const std::vector<tc_shader_contract_vertex_input>& inputs,
-                                       const char* semantic) {
-            for (const auto& input : inputs) {
-                if (std::strncmp(input.semantic, semantic, TC_SHADER_RESOURCE_NAME_MAX) == 0) {
-                    return true;
-                }
-            }
-            return false;
-        }
-
-        void append_contract_vertex_input(std::vector<tc_shader_contract_vertex_input>& inputs,
-                                          const char* semantic,
-                                          uint32_t type) {
-            if (contract_has_vertex_input(inputs, semantic)) {
-                return;
-            }
-
-            tc_shader_contract_vertex_input input{};
-            std::strncpy(input.semantic, semantic, TC_SHADER_RESOURCE_NAME_MAX - 1);
-            input.semantic[TC_SHADER_RESOURCE_NAME_MAX - 1] = '\0';
-            input.type = type;
-            input.required = 1;
-            inputs.push_back(input);
-        }
-
-        std::vector<tc_shader_contract_vertex_input> infer_material_vertex_contract(const ShaderPhase& shader_phase) {
-            std::vector<tc_shader_contract_vertex_input> inputs;
-            auto it = shader_phase.stages.find("vertex");
-            if (it == shader_phase.stages.end()) {
-                return inputs;
-            }
-
-            const std::string& source = it->second.source;
-            if (source_contains_any(source, {": POSITION", ":POSITION", "a_position", "in_position"})) {
-                append_contract_vertex_input(inputs, "position", TC_SHADER_CONTRACT_VALUE_FLOAT3);
-            }
-            if (source_contains_any(source, {": NORMAL", ":NORMAL", "a_normal", "in_normal"})) {
-                append_contract_vertex_input(inputs, "normal", TC_SHADER_CONTRACT_VALUE_FLOAT3);
-            }
-            if (source_contains_any(
-                    source, {": TEXCOORD0", ":TEXCOORD0", ": TEXCOORD", ":TEXCOORD", "a_uv", "in_uv", "a_texcoord"})) {
-                append_contract_vertex_input(inputs, "uv", TC_SHADER_CONTRACT_VALUE_FLOAT2);
-            }
-            if (source_contains_any(source, {": TANGENT", ":TANGENT", "a_tangent", "in_tangent"})) {
-                append_contract_vertex_input(inputs, "tangent", TC_SHADER_CONTRACT_VALUE_FLOAT4);
-            }
-            if (source_contains_any(source, {": BLENDINDICES", ":BLENDINDICES", "a_joints", "in_joints"})) {
-                append_contract_vertex_input(inputs, "joints", TC_SHADER_CONTRACT_VALUE_FLOAT4);
-            }
-            if (source_contains_any(source, {": BLENDWEIGHT", ":BLENDWEIGHT", "a_weights", "in_weights"})) {
-                append_contract_vertex_input(inputs, "weights", TC_SHADER_CONTRACT_VALUE_FLOAT4);
-            }
-            return inputs;
-        }
-
         struct ResourceRequirementInfo {
             std::string name;
             uint32_t kind = 0;
@@ -732,7 +668,9 @@ namespace termin {
                 throw std::runtime_error("Shader edit is invalid");
             }
 
-            std::vector<tc_shader_contract_vertex_input> vertex_inputs = infer_material_vertex_contract(shader_phase);
+            std::vector<tc_shader_contract_vertex_input> vertex_inputs;
+            if (const auto vertex = shader_phase.stages.find("vertex"); vertex != shader_phase.stages.end())
+                vertex_inputs = slang_vertex_inputs(vertex->second.source, vertex->second.entry);
             std::vector<tc_shader_resource_field> material_fields = material_fields_from_layout(layout);
             std::vector<tc_shader_resource_requirement> resources =
                 parser_shader_resource_requirements(shader_phase, layout, material_fields);

@@ -119,6 +119,14 @@ def test_navmesh_builder_prepares_distance_geometry_before_material_selection(mo
     assert component.collect_materials(context) == [material]
     assert material.phases[0].uniforms == {}
     assert [item[1] for item in component.collect_render_items(context)] == material.phases
+    params = material.phases[0].uniforms
+    assert set(params) == {
+        "u_color_below", "u_color_above", "u_color_surface",
+        "u_slice_axis_fill_percent", "u_bounds_min", "u_bounds_max",
+    }
+    assert params["u_color_surface"].tolist() == [1, 1, 1, 1]
+    assert params["u_slice_axis_fill_percent"].tolist() == [0, 0, 1, 1]
+    assert all(value.shape == (4,) for value in params.values())
     assert rebuilds == [True]
     component.prepare_render(None)
     assert rebuilds == [True]

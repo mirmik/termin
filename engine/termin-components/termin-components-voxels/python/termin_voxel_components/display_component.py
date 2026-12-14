@@ -18,6 +18,7 @@ from termin.render import DrawableComponent
 from termin.materials import TcMaterial as Material
 from termin.render.drawable import RenderItem, RenderItemCollectContext
 from termin.voxels._voxels_native import TcVoxelGrid
+from termin.voxels.voxel_shader import voxel_display_params, voxel_display_shader
 from termin.voxels.voxel_mesh import (
     CUBE_NORMALS, CUBE_SCALE, CUBE_TRIANGLES, CUBE_VERTICES, TRIS_PER_CUBE, VERTS_PER_CUBE,
     create_voxel_mesh,
@@ -99,7 +100,8 @@ class VoxelDisplayComponent(DrawableComponent):
         # Цвета с альфа-каналом (RGBA)
         self.color_below: Tuple[float, float, float, float] = (0.2, 0.6, 1.0, 0.8)
         self.color_above: Tuple[float, float, float, float] = (1.0, 0.3, 0.2, 0.8)
-        self.color_surface: Tuple[float, float, float, float] = (0.2, 1.0, 0.3, 0.9)
+        # Белый множитель сохраняет исходную раскраску по нормалям.
+        self.color_surface: Tuple[float, float, float, float] = (1.0, 1.0, 1.0, 1.0)
 
         # Процент заполнения (0-100), 100 = вся сетка
         self.fill_percent: float = 100.0
@@ -107,7 +109,7 @@ class VoxelDisplayComponent(DrawableComponent):
         # Ось отсечки (нормализованный вектор), по умолчанию Z вверх
         self.slice_axis: Tuple[float, float, float] = (0.0, 0.0, 1.0)
 
-        # Границы сетки в мировых координатах (вычисляются при построении меша)
+        # Границы сетки до применения преобразования сущности.
         self._bounds_min: np.ndarray = np.zeros(3, dtype=np.float32)
         self._bounds_max: np.ndarray = np.zeros(3, dtype=np.float32)
 
@@ -143,7 +145,6 @@ class VoxelDisplayComponent(DrawableComponent):
     def _get_or_create_material(self) -> Material:
         """Получить материал с voxel шейдером."""
         if self._material is None:
-            from termin.voxels.voxel_shader import voxel_display_shader
             from termin.graphics import RenderState
 
             shader = voxel_display_shader()
@@ -209,34 +210,15 @@ class VoxelDisplayComponent(DrawableComponent):
         if mat is None:
             return []
 
-        color_below_arr = np.array(self._authored_color_to_linear(self.color_below), dtype=np.float32)
-        color_above_arr = np.array(self._authored_color_to_linear(self.color_above), dtype=np.float32)
-        slice_axis_arr = np.array(self.slice_axis, dtype=np.float32)
-        slice_axis_fill = np.array(
-            [
-                slice_axis_arr[0],
-                slice_axis_arr[1],
-                slice_axis_arr[2],
-                self.fill_percent / 100.0,
-            ],
-            dtype=np.float32,
+        params = voxel_display_params(
+            self._bounds_min, self._bounds_max,
+            color_below=self._authored_color_to_linear(self.color_below),
+            color_above=self._authored_color_to_linear(self.color_above),
+            color_surface=self._authored_color_to_linear(self.color_surface),
+            slice_axis=self.slice_axis,
+            fill_fraction=self.fill_percent / 100.0,
         )
-        bounds_min = np.array(
-            [self._bounds_min[0], self._bounds_min[1], self._bounds_min[2], 0.0],
-            dtype=np.float32,
-        )
-        bounds_max = np.array(
-            [self._bounds_max[0], self._bounds_max[1], self._bounds_max[2], 0.0],
-            dtype=np.float32,
-        )
-
-        phases = mat.set_params({
-            "u_color_below": color_below_arr,
-            "u_color_above": color_above_arr,
-            "u_slice_axis_fill_percent": slice_axis_fill,
-            "u_bounds_min": bounds_min,
-            "u_bounds_max": bounds_max,
-        }, phase=context.phase)
+        phases = mat.set_params(params, phase=context.phase)
         phases.sort(key=lambda p: p.priority)
         return [RenderItem.mesh(mesh=self._voxel_mesh, phase=p) for p in phases]
 

@@ -518,7 +518,13 @@
       "stages": {
         "vertex": {
           "path": "termin-engine-voxel-display.slang",
-          "entry": "vs_main"
+          "entry": "vs_main",
+          "inputs": [
+            {"semantic": "position", "type": "float3"},
+            {"semantic": "normal", "type": "float3"},
+            {"semantic": "uv", "type": "float2"},
+            {"semantic": "color", "type": "float3"}
+          ]
         },
         "fragment": {
           "path": "termin-engine-voxel-display.slang",
