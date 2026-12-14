@@ -167,7 +167,90 @@ namespace termin_modules {
                    extension == ".cmake";
         }
 
-        bool path_is_newer_than(const std::filesystem::path& input,
+        // A successful incremental build may relink only one of several targets.
+        // Only a successful invocation of the whole build can acknowledge all inputs.
+        std::filesystem::path build_stamp(const ModuleRecord& record, const CppModuleConfig& config) {
+            if (config.additional_outputs.empty() || config.build_command.empty())
+                return {};
+            const auto& descriptor = record.spec.descriptor_path;
+            return descriptor.parent_path() / "build" / ".termin" /
+                   (descriptor.filename().string() + ".last_successful_build");
+        }
+
+        bool invalidate_build_stamp(ModuleRecord& record, const std::filesystem::path& stamp) {
+            if (stamp.empty())
+                return true;
+            std::error_code ec;
+            std::filesystem::remove(stamp, ec);
+            if (!ec)
+                return true;
+            record.error_message = "Cannot invalidate build stamp '" + stamp.string() + "': " + ec.message();
+            return false;
+        }
+
+        bool publish_build_stamp(ModuleRecord& record, const std::filesystem::path& stamp,
+                                 std::filesystem::file_time_type started) {
+            auto temporary = stamp;
+            temporary += ".tmp-" + std::to_string(process_id());
+            try {
+                std::filesystem::create_directories(stamp.parent_path());
+                std::ofstream file(temporary);
+                file.close();
+                if (!file) {
+                    record.error_message = "Cannot create build stamp '" + temporary.string() + "'";
+                    return false;
+                }
+                // Changes made while the command ran must still trigger the next build.
+                std::filesystem::last_write_time(temporary, started);
+                std::filesystem::rename(temporary, stamp);
+                return true;
+            } catch (const std::filesystem::filesystem_error& e) {
+                record.error_message = "Cannot publish build stamp '" + stamp.string() + "': " + e.what();
+                std::error_code ec;
+                std::filesystem::remove(temporary, ec);
+                if (ec)
+                    tc::Log::warn("Cannot remove temporary build stamp '%s': %s", temporary.string().c_str(),
+                                  ec.message().c_str());
+                return false;
+            }
+        }
+
+        bool outputs_present(const CppModuleConfig& config, ModuleRecord* diagnostic = nullptr) {
+            const auto check = [diagnostic](const std::filesystem::path& path, const char* field) {
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(path, ec))
+                    return true;
+                if (diagnostic) {
+                    diagnostic->error_message = "Missing " + std::string(field) + " file for module '" +
+                                                diagnostic->spec.id + "': " + path.string();
+                    if (ec)
+                        diagnostic->error_message += " (" + ec.message() + ")";
+                }
+                return false;
+            };
+            if (!check(config.artifact_path, "build.output")) {
+                if (diagnostic && config.additional_outputs.empty())
+                    diagnostic->error_message = "Artifact not found: " + config.artifact_path.string();
+                return false;
+            }
+            for (const auto& output : config.additional_outputs) {
+                if (!check(output, "build.additional_outputs"))
+                    return false;
+            }
+            return true;
+        }
+
+        bool is_generated_output(const CppModuleConfig& config, const std::filesystem::path& path) {
+            if (config.additional_outputs.empty())
+                return false;
+            // Discovery and explicit inputs can use different roots for the same file.
+            const auto normalized = std::filesystem::absolute(path).lexically_normal();
+            return normalized == std::filesystem::absolute(config.artifact_path).lexically_normal() ||
+                   std::find(config.additional_outputs.begin(), config.additional_outputs.end(), normalized) !=
+                       config.additional_outputs.end();
+        }
+
+        bool path_is_newer_than(const std::filesystem::path& input, const CppModuleConfig& config,
                                 const std::filesystem::file_time_type artifact_time) {
             std::error_code ec;
             const bool exists = std::filesystem::exists(input, ec);
@@ -183,7 +266,8 @@ namespace termin_modules {
                                   input.string().c_str());
                     return true;
                 }
-                return std::filesystem::last_write_time(input) > artifact_time;
+                return std::filesystem::last_write_time(input) > artifact_time &&
+                       !is_generated_output(config, input);
             }
             if (!std::filesystem::is_directory(input, ec) || ec) {
                 tc::Log::warn(
@@ -193,7 +277,8 @@ namespace termin_modules {
             }
 
             for (const auto& entry : std::filesystem::recursive_directory_iterator(input)) {
-                if (entry.is_regular_file() && entry.last_write_time() > artifact_time) {
+                if (entry.is_regular_file() && entry.last_write_time() > artifact_time &&
+                    !is_generated_output(config, entry.path())) {
                     return true;
                 }
             }
@@ -738,26 +823,31 @@ namespace termin_modules {
         if (config->artifact_path.empty())
             return true;
         try {
-            if (!std::filesystem::exists(config->artifact_path))
+            if (!outputs_present(*config))
                 return true;
-            const auto artifact_time = std::filesystem::last_write_time(config->artifact_path);
+            if (!config->additional_outputs.empty() && config->build_command.empty())
+                return false; // Prebuilt set, no build invocation to timestamp.
+            const auto stamp = build_stamp(record, *config);
+            if (!stamp.empty() && !std::filesystem::is_regular_file(stamp))
+                return true;
+            const auto build_time = std::filesystem::last_write_time(stamp.empty() ? config->artifact_path : stamp);
             // Every native descriptor embeds TC_VERSION. A changed SDK can
             // invalidate C++ layouts even when project sources are untouched.
             if (!environment.sdk_prefix.empty() && !config->build_command.empty()) {
                 const auto version = environment.sdk_prefix / "include" / "tcbase" / "tc_version.h";
-                if (std::filesystem::exists(version) && std::filesystem::last_write_time(version) > artifact_time)
+                if (std::filesystem::exists(version) && std::filesystem::last_write_time(version) > build_time)
                     return true;
             }
-            if (record.inputs_changed_at && *record.inputs_changed_at >= artifact_time)
+            if (record.inputs_changed_at && *record.inputs_changed_at >= build_time)
                 return true;
             const std::filesystem::path module_dir = record.spec.descriptor_path.parent_path();
             if (!std::filesystem::exists(module_dir))
                 return true;
-            if (std::filesystem::last_write_time(record.spec.descriptor_path) > artifact_time) {
+            if (std::filesystem::last_write_time(record.spec.descriptor_path) > build_time) {
                 return true;
             }
             for (const std::filesystem::path& input : config->rebuild_inputs) {
-                if (path_is_newer_than(input, artifact_time)) {
+                if (path_is_newer_than(input, *config, build_time)) {
                     return true;
                 }
             }
@@ -779,7 +869,8 @@ namespace termin_modules {
                 if (!entry.is_regular_file())
                     continue;
 
-                if (is_default_cpp_rebuild_input(entry.path()) && entry.last_write_time() > artifact_time) {
+                if (is_default_cpp_rebuild_input(entry.path()) && entry.last_write_time() > build_time &&
+                    !is_generated_output(*config, entry.path())) {
                     return true;
                 }
             }
@@ -835,12 +926,16 @@ namespace termin_modules {
         record.error_message.clear();
 
         if (config->build_command.empty()) {
-            return true;
+            return config->additional_outputs.empty() || outputs_present(*config, &record);
         }
 
+        const auto stamp = build_stamp(record, *config);
+        if (!invalidate_build_stamp(record, stamp))
+            return false;
         std::string output;
         std::string error;
         const auto input_revision = record.input_revision;
+        const auto started = std::filesystem::file_time_type::clock::now();
         if (!run_build_command(record.spec.id,
                                config->build_command,
                                record.spec.descriptor_path.parent_path(),
@@ -852,6 +947,8 @@ namespace termin_modules {
             return false;
         }
         record.diagnostics = output;
+        if (!stamp.empty() && (!outputs_present(*config, &record) || !publish_build_stamp(record, stamp, started)))
+            return false;
         if (record.input_revision == input_revision)
             record.inputs_changed_at.reset();
         return true;
@@ -869,8 +966,7 @@ namespace termin_modules {
             return false;
         }
 
-        if (!std::filesystem::exists(config->artifact_path)) {
-            record.error_message = "Artifact not found: " + config->artifact_path.string();
+        if (!outputs_present(*config, &record)) {
             return false;
         }
 
@@ -1092,6 +1188,8 @@ namespace termin_modules {
 
         record.diagnostics.clear();
         record.error_message.clear();
+        if (!invalidate_build_stamp(record, build_stamp(record, *config)))
+            return ModuleCleanResult::Failed;
 
         std::string output;
         std::string error;

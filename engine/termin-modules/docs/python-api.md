@@ -49,6 +49,7 @@
 | `error_message`, `diagnostics` | Причина отказа и дополнительный вывод, например журнал компилятора |
 | `python_root`, `python_packages`, `python_requirements` | Окружение импорта |
 | `native_artifact_path`, `native_runtime_files`, `clean_command` | Основной файл библиотеки, соседние файлы и команда очистки |
+| `native_additional_outputs` | Список путей `pathlib.Path` к дополнительным результатам сборки после подстановки переменных |
 
 У `ModuleEvent` читаются `kind`, `module_id` и `message`. События
 `Loading` и `Loaded` относятся к разным моментам. Например, после

@@ -39,14 +39,16 @@ namespace termin_modules {
 #endif
         }
 
-        std::string resolve_template_vars(std::string value, const std::string& module_id) {
-            const std::string name_placeholder = "${name}";
-            size_t pos = value.find(name_placeholder);
+        void replace_placeholder(std::string& value, const std::string& placeholder, const std::string& replacement) {
+            size_t pos = value.find(placeholder);
             while (pos != std::string::npos) {
-                value.replace(pos, name_placeholder.size(), module_id);
-                pos = value.find(name_placeholder, pos + module_id.size());
+                value.replace(pos, placeholder.size(), replacement);
+                pos = value.find(placeholder, pos + replacement.size());
             }
+        }
 
+        std::string resolve_template_vars(std::string value, const std::string& module_id) {
+            replace_placeholder(value, "${name}", module_id);
             return value;
         }
 
@@ -103,6 +105,53 @@ namespace termin_modules {
             }
 
             return result;
+        }
+
+        bool parse_additional_outputs(tc::trent_view build, const ModuleSpec& spec, CppModuleConfig& config,
+                                      std::string& error) {
+            if (!build.contains("additional_outputs"))
+                return true;
+            auto outputs = build["additional_outputs"];
+            if (outputs.is_dict()) {
+                const auto platform = current_platform_key();
+                if (platform.empty() || !outputs.contains(platform)) {
+                    error = "Missing build.additional_outputs for current platform '" + platform + "'";
+                    return false;
+                }
+                outputs = outputs[platform];
+            }
+            if (!outputs.is_list()) {
+                error = "Expected a list of paths in build.additional_outputs";
+                return false;
+            }
+            std::set<std::filesystem::path> seen{std::filesystem::absolute(config.artifact_path).lexically_normal()};
+            for (const auto entry : outputs.as_list()) {
+                auto value = entry.as_string();
+                if (!entry.is_string() || value.empty() || value.find('\0') != std::string::npos) {
+                    error = "Expected a non-empty path in build.additional_outputs";
+                    return false;
+                }
+                replace_placeholder(value, "${name}", spec.id);
+#ifdef TERMIN_MODULES_PYTHON_EXT_SUFFIX
+                replace_placeholder(value, "${python_ext_suffix}", TERMIN_MODULES_PYTHON_EXT_SUFFIX);
+#else
+                if (value.find("${python_ext_suffix}") != std::string::npos) {
+                    error = "build.additional_outputs requires a Python-enabled SDK for ${python_ext_suffix}";
+                    return false;
+                }
+#endif
+                auto output = std::filesystem::absolute(spec.descriptor_path.parent_path() / value).lexically_normal();
+                if (output.filename().empty() || output.filename() == "." || output.filename() == "..") {
+                    error = "Expected a file path in build.additional_outputs: " + value;
+                    return false;
+                }
+                if (!seen.insert(output).second) {
+                    error = "Duplicate build.additional_outputs entry: " + value;
+                    return false;
+                }
+                config.additional_outputs.push_back(std::move(output));
+            }
+            return true;
         }
 
         bool get_optional_bool(tc::trent_view node, const char* key, bool def) {
@@ -223,6 +272,10 @@ namespace termin_modules {
             config->artifact_path = std::filesystem::path(*output);
             if (config->artifact_path.is_relative()) {
                 config->artifact_path = path.parent_path() / config->artifact_path;
+            }
+            if (!parse_additional_outputs(build, spec, *config, error)) {
+                error += " in " + path.string();
+                return std::nullopt;
             }
             config->runtime_files = get_optional_string_list(build, "runtime_files", error);
             if (!error.empty()) {

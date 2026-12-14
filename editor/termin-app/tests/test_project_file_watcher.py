@@ -301,6 +301,7 @@ def test_project_modules_runtime_marks_cpp_module_dirty_for_native_input(tmp_pat
                 id="native_core",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(descriptor),
+                native_additional_outputs=[],
             )
         ]
     )
@@ -324,6 +325,7 @@ def test_project_modules_runtime_ignores_cpp_build_directory_inputs(tmp_path: Pa
                 id="native_core",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(descriptor),
+                native_additional_outputs=[],
             )
         ]
     )
@@ -377,6 +379,7 @@ def test_project_modules_runtime_reload_dirty_modules_coalesces_loaded_dependent
                 id="core",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(core_descriptor),
+                native_additional_outputs=[],
                 dependencies=[],
                 state=ModuleState.Loaded,
             ),
@@ -384,6 +387,7 @@ def test_project_modules_runtime_reload_dirty_modules_coalesces_loaded_dependent
                 id="leaf",
                 kind=ModuleKind.Cpp,
                 descriptor_path=str(leaf_descriptor),
+                native_additional_outputs=[],
                 dependencies=["core"],
                 state=ModuleState.Loaded,
             ),

@@ -105,6 +105,10 @@ if(TERMIN_BUILD_PYTHON)
     nanobind_add_module(_termin_modules_native NB_SHARED
         python/bindings/termin_modules_module.cpp
     )
+    # Resolve descriptor output names with the same ABI tag as the SDK,
+    # without starting an interpreter or linking the core against Python.
+    get_target_property(_termin_python_ext_suffix _termin_modules_native SUFFIX)
+    target_compile_definitions(termin_modules PRIVATE TERMIN_MODULES_PYTHON_EXT_SUFFIX="${_termin_python_ext_suffix}")
     target_link_libraries(_termin_modules_native PRIVATE termin_modules_python)
     termin_set_rpath_python(_termin_modules_native)
 

@@ -566,6 +566,12 @@ class ProjectModulesRuntime:
             return True
         if target != module_dir and module_dir not in target.parents:
             return False
+        # Generated extensions may live in a source package outside build/.
+        # Their absence is detected by needs_rebuild, not by an input event.
+        outputs = record.native_additional_outputs
+        if outputs and (target == Path(record.native_artifact_path).resolve()
+                        or any(target == output.resolve() for output in outputs)):
+            return False
         return not self._is_module_input_ignored(target, module_dir)
 
     def _is_module_input_ignored(self, target: Path, module_dir: Path) -> bool:
