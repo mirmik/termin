@@ -2,7 +2,9 @@
 
 import argparse
 import ctypes
+import os
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from threading import Event
 from time import monotonic
 from unittest.mock import patch
@@ -66,10 +68,13 @@ class MenuProbe(PlayerRuntime):
         menu.select_mission(index)
         self.frame()
         request = self.launch(menu, world)
-        if self.mode == "retry":
+        if self.mode in ("retry", "shader-retry"):
             while world.scene_load_status.pending:
                 self.frame()
             assert world.scene_load_status.transition == SceneTransitionState.FAILED
+            if self.mode == "shader-retry":
+                assert self.shader_marker.exists() and "chronosquad-fog-of-war" in world.scene_load_status.error
+                print("SMOKE compiler failure retained menu", flush=True)
             assert menu._destination is None and world.primary_scene.equal(first)
             assert len(self._engine.runtime_scenes()) == 1
             previous = request
@@ -86,6 +91,9 @@ class MenuProbe(PlayerRuntime):
             times.append(monotonic())
             if times[-1] - times[0] > 60:
                 raise TimeoutError("ColdRelay did not finish loading")
+            if self.mode == "shader-cancel" and self.shader_marker.exists():
+                self.request_quit()
+                return
             if self.loaded.is_set() and self.mode in ("cancel", "lighting"):
                 assert not self.lighting_finished.is_set()
                 self.request_quit()
@@ -134,10 +142,42 @@ class MenuProbe(PlayerRuntime):
         self.request_quit()
 
 
+def probe_compiler(game):
+    """Intercept the real project compiler only for the first fog vertex stage."""
+    from termin.shader_runtime import resolve_termin_shaderc
+
+    compiler = resolve_termin_shaderc()
+    assert compiler is not None
+    with TemporaryDirectory() as root:
+        wrapper = Path(root) / "termin_shaderc"
+        game.shader_marker = Path(root) / "started"
+        wrapper.write_text("""#!/bin/sh
+case "$*" in
+    *ChronoSquadFog:vertex*)
+        if mkdir "$PROBE_ROOT/started" 2>/dev/null; then
+            if [ "$PROBE_MODE" = shader-retry ]; then exit 7; fi
+            sleep 0.4
+        fi ;;
+    *ChronoSquadFog:fragment*) touch "$PROBE_ROOT/fragment" ;;
+esac
+exec "$REAL_TERMIN_SHADERC" "$@"
+""")
+        wrapper.chmod(0o700)
+        with patch.dict(os.environ, TERMIN_SHADERC=str(wrapper), REAL_TERMIN_SHADERC=str(compiler),
+                        PROBE_ROOT=root, PROBE_MODE=game.mode):
+            result = game.run()
+        if game.mode == "shader-cancel":
+            assert game.world.scene_load_status.state == SceneLoadState.CANCELLED
+            assert game.shader_marker.exists() and not (Path(root) / "fragment").exists()
+            print("SMOKE cancelled between shader stages", flush=True)
+        return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
-    parser.add_argument("mode", choices=("cold", "barrier", "retry", "cancel", "lighting"))
+    parser.add_argument("mode", choices=("cold", "barrier", "retry", "cancel", "lighting",
+                                         "shader-retry", "shader-cancel"))
     args = parser.parse_args()
     sync_stdlib(args.project)
     game = MenuProbe(args.project, MENU, width=960, height=540, fullscreen=False)
@@ -148,6 +188,8 @@ def main():
     game.lighting_finished = lighting_finished = Event()
     if args.mode == "cold":
         return game.run()
+    if args.mode in ("shader-retry", "shader-cancel"):
+        return probe_compiler(game)
 
     populate = runtime_scene.populate_runtime_scene
     lighting = runtime_scene.apply_baked_lighting

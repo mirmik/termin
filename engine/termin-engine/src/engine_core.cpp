@@ -2,6 +2,7 @@
 #include "termin/engine/engine_core.hpp"
 #include "frame_cadence.hpp"
 #include "scene_load_worker.hpp"
+#include "scene_shader_preparation.hpp"
 #include <core/tc_scene_render_state.h>
 #include <termin/engine/scene_resources.hpp>
 #include "world_context_internal.hpp"
@@ -452,16 +453,24 @@ namespace termin {
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during resource publication");
                         }
+                        EngineCore::SceneResourceWork work;
                         if (prepared->lightmap_roots) {
-                            auto work = plan_lightmaps(candidate, *prepared->lightmap_roots);
+                            work = plan_lightmaps(candidate, *prepared->lightmap_roots);
                             prepared->lightmap_roots.reset();
-                            if (work) {
-                                prepared->extra = loader->submit_resources(std::move(work));
-                                prepared->request = std::move(request);
-                                prepared->job = std::move(job);
-                                _preparing = std::move(prepared);
-                                return;
-                            }
+                            prepared->plan_shaders = true;
+                        }
+                        if (!work && prepared->plan_shaders) {
+                            prepared->plan_shaders = false;
+                            work = _shaders.plan(_engine.rendering_manager, candidate);
+                            if (!valid_target(request, candidate, job.get()))
+                                throw std::runtime_error("target changed during shader selection");
+                        }
+                        if (work) {
+                            prepared->extra = loader->submit_resources(std::move(work));
+                            prepared->request = std::move(request);
+                            prepared->job = std::move(job);
+                            _preparing = std::move(prepared);
+                            return;
                         }
                     }
                     if (job) {
@@ -490,6 +499,7 @@ namespace termin {
                 ResourcePreload resources;
                 std::shared_ptr<SceneLoader::Extra> extra;
                 std::optional<ResourceSet> lightmap_roots;
+                bool plan_shaders = false;
 
                 bool ready() const {
                     const auto status = resources.status();
@@ -765,6 +775,7 @@ namespace termin {
             tc_world_context* _context = nullptr;
             std::vector<tc_scene_handle> _bound_scenes;
             std::unique_ptr<Preparation> _preparing;
+            SceneShaderPreparation _shaders;
             bool _active = false;
         };
 

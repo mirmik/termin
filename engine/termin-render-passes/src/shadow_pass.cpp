@@ -84,10 +84,11 @@ namespace termin {
         bool plan_shadow_item_shader(const tc_render_item& item,
                                      const tc_material_phase* phase,
                                      tc_shader_handle base_shader,
-                                     const MaterialPipelinePassContract& shader_contract,
+                                     MaterialShaderVariantBatch& variants,
                                      const char* debug_pass_name,
                                      RenderTaskList& tasks) {
-            RenderItemTaskPlanningContract contract = shadow_task_planning_contract(shader_contract, debug_pass_name);
+            auto contract = shadow_task_planning_contract(variants.contract(), debug_pass_name);
+            contract.shader_variants = &variants;
             RenderItemTaskPlanningRequest request{};
             request.item = &item;
             request.material_phase = phase;
@@ -282,7 +283,7 @@ struct VertexInput {
 
         struct CollectShadowShaderUsagesData {
             tc_shader_handle base_shader = tc_shader_handle_invalid();
-            MaterialPipelinePassContract pass_contract;
+            MaterialShaderVariantBatch variants{shadow_material_pass_contract()};
             const std::function<void(TcShader)>* emit = nullptr;
         };
 
@@ -296,15 +297,12 @@ struct VertexInput {
                 return true;
             }
 
-            RenderContext render_context;
-            render_context.phase = TC_PHASE_SHADOW;
-            render_context.pass_contract = data->pass_contract;
             tc_render_item_collect_context item_context{};
             item_context.phase = TC_PHASE_SHADOW;
             item_context.layer_mask = UINT64_MAX;
             item_context.render_category_mask = UINT64_MAX;
             item_context.debug_pass_name = "ShadowPass/ShaderUsage";
-            item_context.pass_contract = &data->pass_contract;
+            item_context.pass_contract = &data->variants.contract();
 
             RenderItemCollection items;
             if (!collect_drawable_render_items(tc, item_context, items)) {
@@ -319,7 +317,7 @@ struct VertexInput {
 
                 RenderTaskList tasks;
                 if (!plan_shadow_item_shader(
-                        item, phase, data->base_shader, data->pass_contract, "ShadowPass/ShaderUsage", tasks)) {
+                        item, phase, data->base_shader, data->variants, "ShadowPass/ShaderUsage", tasks)) {
                     continue;
                 }
                 // Report every executable pass variant, not evaluator-only planner
@@ -407,9 +405,9 @@ struct VertexInput {
             return;
         }
 
+        emit(TcShader(shadow_shader_handle_));
         CollectShadowShaderUsagesData data;
         data.base_shader = shadow_shader_handle_;
-        data.pass_contract = shadow_material_pass_contract();
         data.emit = &emit;
 
         tc_scene_foreach_drawable(scene, collect_shadow_drawable_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);

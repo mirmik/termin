@@ -1037,6 +1037,41 @@ namespace {
     };
 }
 
+TEST_CASE("scene preparation and device stage reads share artifact keys without sharing a resolver lock") {
+    FailedShaderCompileFixture fixture;
+    auto source = termin::TcShaderRead::read(fixture.handle);
+    REQUIRE(source);
+    const auto target = tgfx::ShaderArtifactTarget::Vulkan;
+    auto prepare = [&](const tc_shader* shader, std::stop_token stop = {}) {
+        const auto resolver = fixture.resolver;
+        return tgfx::prepare_shader_artifacts(resolver, tgfx::BackendType::Vulkan, target, shader, stop);
+    };
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    CHECK_FALSE(prepare(source.get(), cancelled.get_token()));
+    CHECK_FALSE(std::filesystem::exists(fixture.root / "attempts"));
+    CHECK_FALSE(prepare(source.get()));
+    CHECK_EQ(fixture.attempts(), 1);
+    fixture.write(fixture.root / "succeed", "");
+    REQUIRE(prepare(source.get()));
+    CHECK_EQ(fixture.attempts(), 3);
+    std::vector<uint8_t> bytes;
+    for (auto stage : {tgfx::ShaderStage::Vertex, tgfx::ShaderStage::Fragment}) {
+        REQUIRE(fixture.load(bytes, nullptr, target, stage));
+        CHECK_EQ(std::string(bytes.begin(), bytes.end()), "COMPILED");
+    }
+    CHECK_EQ(fixture.attempts(), 3);
+    REQUIRE(tc_shader_set_sources(fixture.shader, "void main() { /* changed */ }",
+                                  FailedShaderCompileFixture::fragment, nullptr, "failed_shader", nullptr));
+    REQUIRE(prepare(fixture.shader));
+    CHECK_EQ(fixture.attempts(), 5);
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(fixture.attempts(), 5);
+    // The pinned earlier input still has its own identity.
+    REQUIRE(prepare(source.get()));
+    CHECK_EQ(fixture.attempts(), 7);
+}
+
 TEST_CASE("shader artifact failures retry only after changed inputs or explicit retry") {
     using Status = termin::ShaderArtifactLoadStatus;
     FailedShaderCompileFixture fixture;
