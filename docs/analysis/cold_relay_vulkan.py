@@ -71,6 +71,65 @@ def texture_selection(path):
         raise ValueError(f"{path}: no ColdRelay entry")
 
 
+def transition(path):
+    """Keep every frame from the Enter event through the end of the run."""
+    profiles = sections(path.with_suffix(".tree"))
+    readings = iter(path.with_suffix(".link").read_text().splitlines())
+    sample = next(readings, "").split()
+    if not sample:
+        raise ValueError(f"{path}: missing PCIe samples")
+    marks = []
+    queue = (0,) * 7
+    transfer = None
+    enter = 5  # Four startup frames and the level selection page.
+    traced = False
+    selected, used, misses = set(), set(), set()
+    for line in path.read_text(errors="replace").splitlines():
+        if line.startswith("PRELOADED "):
+            enter = int(line.split()[1])
+        elif line.startswith("QUEUE "):
+            queue = tuple(map(int, line.split()[1:]))
+        elif line.startswith("TRANSFER "):
+            transfer = tuple(map(int, line.split()[1:]))
+        elif line.startswith("SELECTION "):
+            traced = True
+            selected.clear()
+        elif line.startswith(("SELECTED ", "USED ", "MISS ")):
+            event, index, generation, version, *_ = line.split()
+            {"SELECTED": selected, "USED": used, "MISS": misses}[event].add((index, generation, version))
+        elif line.startswith("MARK "):
+            mark = ast.literal_eval(line[5:])
+            if mark["i"] != len(marks) or transfer is None:
+                raise ValueError(f"{path}: missing frame or transfer at {mark['i']}")
+            hits = (len(selected & used), len(selected & misses)) if traced else ("", "")
+            marks.append((mark, queue, transfer, *hits))
+            transfer = None
+            used.clear()
+            misses.clear()
+    if len(marks) <= enter:
+        raise ValueError(f"{path}: missing Enter frame")
+    start = marks[enter][0]["start"]
+    previous = marks[enter - 1][1]
+    for i, (mark, queue, transfer, matches, duplicates) in enumerate(marks[enter:], enter):
+        profile = profiles[i]
+        end = marks[i + 1][0]["post_poll"] if i + 1 < len(marks) else None
+        speeds = {}
+        while sample and float(sample[0]) < (end or mark["returned"]):
+            if float(sample[0]) >= mark["post_poll"]:
+                speeds[f"{sample[1]}x{sample[2]}"] = None
+            sample = next(readings, "").split()
+        packets, copies, size = (queue[j] - previous[j] for j in (1, 2, 3))
+        if not (0 <= packets <= 1 and 0 <= copies <= 32 and 0 <= size <= 16 << 20):
+            raise ValueError(f"{path}: upload budget exceeded in frame {i}")
+        previous = queue
+        durations = [profile[key] for key in ("cpu", "gpu", "Present", "Scene shader selection",
+                     "Scene texture selection", "Scene texture poll", "Scene texture upload", "Probe create pipeline")]
+        yield [path.stem, i, Path(mark["scene"]).stem, round(1000 * (mark["returned"] - start), 3),
+               round(1000 * (end - mark["post_poll"]), 3) if end else "", "/".join(speeds),
+               *(round(t, 4) for t in durations), queue[0], packets, copies, size, *queue[4:],
+               matches, duplicates, transfer[1], transfer[3]]
+
+
 def samples(path):
     frames = sections(path.with_suffix(".tree"))
     link = path.with_suffix(".link")
@@ -118,11 +177,21 @@ def samples(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--monitor", nargs=2, metavar=("PCI_DEVICE_DIR", "OUTPUT"), type=Path)
-    parser.add_argument("--selection", action="store_true", help="compare PROBE_TEXTURE_SELECTION records")
+    report = parser.add_mutually_exclusive_group()
+    report.add_argument("--selection", action="store_true", help="compare PROBE_TEXTURE_SELECTION records")
+    report.add_argument("--transition", action="store_true", help="full transition CSV with upload and PCIe data")
     parser.add_argument("args", nargs="+", help="Player command after --, or probe logs")
     options = parser.parse_args()
     if options.monitor:
         monitor(*options.monitor, options.args)
+    elif options.transition:
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer.writerow("run frame scene returned_ms next_poll_ms link_GT_s_x_width cpu_ms gpu_ms present_ms "
+                        "shader_selection_ms texture_selection_ms poll_ms upload_ms pipeline_ms in_flight packets "
+                        "copies queued_bytes staging_capacity staging_bytes destination_bytes matched reuploaded "
+                        "texture_bytes buffer_bytes".split())
+        for log in options.args:
+            writer.writerows(transition(Path(log)))
     elif options.selection:
         writer = csv.writer(sys.stdout, lineterminator="\n")
         writer.writerow("run entry frame roots index generation version bytes selected used name".split())

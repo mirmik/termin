@@ -101,6 +101,17 @@ int system(const char* command) {
     return result;
 }
 
+// The rolling history drops the first upload steps during a cold load.
+static tc_profiler_capture* capture;
+
+int begin_capture(void) {
+    capture = tc_profiler_capture_create(4096);
+    if (!capture)
+        return -1;
+    tc_profiler_capture_set_active(capture, true);
+    return 0;
+}
+
 // Read after the following frames have supplied deferred GPU timestamps.
 // Keep the original label bytes for diagnosing #4343.
 int dump_frames(const char* path) {
@@ -109,8 +120,9 @@ int dump_frames(const char* path) {
         perror(path);
         return -1;
     }
-    for (int i = 0; i < tc_profiler_history_count(); ++i) {
-        const tc_frame_profile* f = tc_profiler_history_at(i);
+    const int lost = tc_profiler_capture_overwritten_count(capture);
+    for (int i = 0; i < tc_profiler_capture_count(capture); ++i) {
+        const tc_frame_profile* f = tc_profiler_capture_at(capture, i);
         fprintf(out, "F %d %.6f %.6f\n", f->frame_number, f->total_ms,
                 f->has_gpu_duration ? f->gpu_duration_ms : -1.);
         for (int j = 0; j < f->section_count; ++j) {
@@ -119,9 +131,15 @@ int dump_frames(const char* path) {
                     s->children_ms, s->call_count, s->name);
         }
     }
+    tc_profiler_capture_destroy(capture);
+    capture = NULL;
     const int failed = ferror(out);
     if (fclose(out) || failed) {
         fprintf(stderr, "Cannot write profile to %s\n", path);
+        return -1;
+    }
+    if (lost) {
+        fprintf(stderr, "Capture lost %d frames\n", lost);
         return -1;
     }
     return 0;

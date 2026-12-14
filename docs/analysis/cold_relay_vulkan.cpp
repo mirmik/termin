@@ -2,6 +2,8 @@
 // specific to the C++ ABI of the local SDK. Never link it into the runtime.
 #include <tgfx2/vulkan/vulkan_render_device.hpp>
 #include <tgfx2/tc_texture_cache.hpp>
+#include <tgfx2/tc_texture_transfer.hpp>
+#include "../../termin-thirdparty/vulkan-memory-allocator/include/vk_mem_alloc.h"
 #include <tgfx/resources/tc_texture_registry.h>
 #include <tgfx/resources/tc_mesh.h>
 #include <termin/lighting/lightmap.hpp>
@@ -11,6 +13,7 @@
 #include <tcbase/profiler_scope.hpp>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <dlfcn.h>
 #include <set>
 #include <unistd.h>
@@ -36,6 +39,18 @@ namespace {
 
     const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
     std::set<tgfx::TcTextureKey> used;
+    const char* upload_mode = std::getenv("PROBE_UPLOADS");
+    tgfx::ITcTextureUploadQueue* uploads = nullptr;
+    VmaAllocator allocator = nullptr;
+
+    void memory(const char* label, VmaAllocator owner) {
+        static auto calculate = resolve<decltype(&vmaCalculateStatistics)>("vmaCalculateStatistics");
+        VmaTotalStatistics stats{};
+        calculate(owner, &stats);
+        const auto& total = stats.total.statistics;
+        std::fprintf(stderr, "%s %u %lu %lu\n", label, total.allocationCount,
+                     total.allocationBytes, total.blockBytes);
+    }
 
     void log_image(const char* event, const tc_texture* source) {
         const auto* levels = tc_texture_get_upload(source);
@@ -47,6 +62,22 @@ namespace {
         std::fprintf(stderr, "%s %u %u %u %zu %s\n", event, source->pool_index, source->pool_generation,
                      source->version, bytes, source->name ? source->name : source->uuid);
     }
+}
+
+extern "C" void vmaDestroyAllocator(VmaAllocator owner) {
+    static auto destroy = resolve<decltype(&vmaDestroyAllocator)>("vmaDestroyAllocator");
+    if (upload_mode && owner)
+        memory("FINAL_VMA", owner);
+    destroy(owner);
+}
+
+extern "C" int upload_pending() {
+    return uploads && uploads->stats().in_flight;
+}
+
+extern "C" void sample_memory() {
+    if (allocator)
+        memory("LIVE_VMA", allocator);
 }
 
 // A pass may contain expensive CPU preparation before the first device call.
@@ -108,6 +139,31 @@ extern "C" bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc
 }
 
 namespace tgfx {
+    ITcTextureUploadQueue* VulkanRenderDevice::texture_upload_queue() {
+        static auto call = resolve<ITcTextureUploadQueue* (*)(VulkanRenderDevice*)>(
+            "_ZN4tgfx18VulkanRenderDevice20texture_upload_queueEv");
+        if (upload_mode && !std::strcmp(upload_mode, "off"))
+            return nullptr; // Same CPU preparation, synchronous first draw as reference.
+        auto* queue = call(this);
+        if (upload_mode) {
+            uploads = queue;
+            ::allocator = this->allocator();
+        }
+        return queue;
+    }
+
+    TextureHandle TcTextureCache::publish(TcDependencyRetirements& retirements, TcTextureTransfer& transfer) {
+        static auto call = resolve<TextureHandle (*)(TcTextureCache*, TcDependencyRetirements&, TcTextureTransfer&)>(
+            "_ZN4tgfx14TcTextureCache7publishERNS_23TcDependencyRetirementsERNS_17TcTextureTransferE");
+        static bool reject = upload_mode && !std::strcmp(upload_mode, "reject");
+        if (reject) {
+            reject = false;
+            std::fprintf(stderr, "REJECT first completed texture\n");
+            return {};
+        }
+        return call(this, retirements, transfer);
+    }
+
     TextureHandle TcTextureCache::ensure(IRenderDevice& device, TcDependencyRetirements& retirements,
                                          const tc_texture* source) {
         static auto call = resolve<TextureHandle (*)(TcTextureCache*, IRenderDevice&, TcDependencyRetirements&,
@@ -118,6 +174,8 @@ namespace tgfx {
         if (trace_selection && source && handle &&
             used.insert({source->pool_index, source->pool_generation, source->version}).second)
             log_image("USED", source);
+        if (trace_selection && source && frame.images != before)
+            log_image("MISS", source);
         if (source && frame.images != before)
             std::fprintf(stderr, "IMAGE %u %u %u %lu %s\n", handle.id, source->width, source->height,
                          frame.images - before, source->name ? source->name : source->uuid);
@@ -197,6 +255,11 @@ extern "C" VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* inf
             std::fprintf(stderr, "vkQueueWaitIdle failed: %d\n", result);
             return result;
         }
+    }
+    if (uploads) {
+        const auto s = uploads->stats();
+        std::fprintf(stderr, "QUEUE %zu %lu %lu %lu %lu %lu %lu\n", s.in_flight, s.submissions, s.copies,
+                     s.copied_bytes, s.staging_capacity, s.staging_allocation_bytes, s.destination_allocation_bytes);
     }
     std::fprintf(stderr, "TRANSFER %u %lu %u %lu\n", frame.uploads, frame.images, frame.copies, frame.buffers);
     frame = {};
