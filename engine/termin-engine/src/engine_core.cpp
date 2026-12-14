@@ -2,6 +2,7 @@
 #include "termin/engine/engine_core.hpp"
 #include "frame_cadence.hpp"
 #include "scene_load_worker.hpp"
+#include <core/tc_scene_render_state.h>
 #include <termin/engine/scene_resources.hpp>
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
@@ -451,6 +452,17 @@ namespace termin {
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during resource publication");
                         }
+                        if (prepared->lightmap_roots) {
+                            auto work = plan_lightmaps(candidate, *prepared->lightmap_roots);
+                            prepared->lightmap_roots.reset();
+                            if (work) {
+                                prepared->extra = loader->submit_resources(std::move(work));
+                                prepared->request = std::move(request);
+                                prepared->job = std::move(job);
+                                _preparing = std::move(prepared);
+                                return;
+                            }
+                        }
                     }
                     if (job) {
                         candidate = accept(key, *job);
@@ -477,6 +489,7 @@ namespace termin {
                 std::unique_ptr<SceneLoader::Job> job;
                 ResourcePreload resources;
                 std::shared_ptr<SceneLoader::Extra> extra;
+                std::optional<ResourceSet> lightmap_roots;
 
                 bool ready() const {
                     const auto status = resources.status();
@@ -496,6 +509,23 @@ namespace termin {
                     : request(request), resources(roots) {}
             };
 
+            // Snapshot only after the selected meshes are resident. Neither
+            // the owner nor the scene worker waits for a resource ticket.
+            static EngineCore::SceneResourceWork plan_lightmaps(tc_scene_handle scene, ResourceSet& roots) {
+                const tc::ProfilerScope scope("Scene lightmap selection", tc_profiler_enabled());
+                auto selected = [](tc_mesh_handle source, void* set) {
+                    return tc_resource_set_contains(static_cast<tc_resource_set*>(set), {TC_GRAPHICS_MESH, source});
+                };
+                auto* raw = tc_scene_plan_lightmaps(scene, selected, roots.get());
+                if (!raw) return {};
+                std::shared_ptr<tc_lightmap_plan> plan(raw, tc_lightmap_plan_free);
+                return [plan](std::stop_token stop) -> EngineCore::ScenePublication {
+                    auto cancelled = [](void* token) { return static_cast<std::stop_token*>(token)->stop_requested(); };
+                    if (!tc_lightmap_plan_build(plan.get(), cancelled, &stop)) return {};
+                    return [plan] { tc_lightmap_plan_publish(plan.get()); };
+                };
+            }
+
             std::unique_ptr<Preparation> prepare_resources(const WorldContextSceneRequest& request,
                                                            tc_scene_handle candidate,
                                                            const SceneLoader::Job* job) const {
@@ -510,6 +540,8 @@ namespace termin {
                 if (!valid_target(request, candidate, job))
                     throw std::runtime_error("target changed during resource selection");
                 auto result = std::make_unique<Preparation>(request, roots);
+                if (loader && policy.automatic())
+                    result->lightmap_roots.emplace(std::move(roots));
                 auto status = result->resources.status();
                 if (work && (status == TC_LOAD_PENDING || status == TC_LOAD_LOADED))
                     result->extra = loader->submit_resources(std::move(work));

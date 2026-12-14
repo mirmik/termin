@@ -1063,10 +1063,21 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         inspect(left_renderer, nullptr, 0);
         left_renderer->bake_static = true;
         CHECK_EQ(tc_mesh_count(), before);
+        // Compare prepared and on-demand receivers against the same seam
+        // and section contract, including all source vertex attributes.
+        right_renderer->bake_static = false;
+        auto* prepared = tc_scene_plan_lightmaps(handle, nullptr, nullptr);
+        REQUIRE(prepared);
+        REQUIRE(tc_lightmap_plan_build(prepared, nullptr, nullptr));
+        CHECK_EQ(tc_lightmap_plan_publish(prepared), 1u);
+        tc_lightmap_plan_free(prepared);
+        right_renderer->bake_static = true;
+        CHECK_EQ(tc_mesh_count(), before + 1);
         const auto a = inspect(left_renderer, left_uv, 5);
         CHECK_EQ(tc_mesh_count(), before + 1);
         const auto b = inspect(right_renderer, right_uv, 4);
         CHECK_EQ(tc_mesh_count(), before + 2);
+        CHECK_FALSE(tc_scene_plan_lightmaps(handle, nullptr, nullptr));
         CHECK_FALSE(tc_mesh_handle_eq(a, b));
         const auto original = source.read();
         REQUIRE(original.get() != nullptr);

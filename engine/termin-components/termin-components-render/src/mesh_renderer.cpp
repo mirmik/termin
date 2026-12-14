@@ -188,6 +188,13 @@ namespace termin {
     MeshRenderer::MeshRenderer(const char* type_name)
         : Component(type_name) {
         install_drawable_vtable(&_c);
+        tc_drawable_set_lightmap_source(&_c, [](void* userdata) {
+            auto* self = static_cast<MeshRenderer*>(static_cast<Drawable*>(userdata));
+            // Resolve again at publication: the scene can change while the
+            // worker holds its snapshots. Never retain a component in the plan.
+            auto* geometry = self->bake_static ? self->entity().get_component<MeshComponent>() : nullptr;
+            return geometry ? geometry->mesh.handle : tc_mesh_handle_invalid();
+        });
     }
 
     void MeshRenderer::register_type() {
