@@ -3,6 +3,7 @@
   "type": "cpp",
   "build": {
     "command": "cmake -S . -B build && cmake --build build",
+    "clean_command": "cmake --build build --target clean",
     "output": "build/libcpp_demo.so"
   }
 }

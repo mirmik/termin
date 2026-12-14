@@ -41,13 +41,6 @@ namespace termin {
         }
     };
 
-    struct TERMIN_NAVMESH_COMPONENTS_API DetourNavMeshBuildConfig {
-        int area_id = 0;
-        float agent_height = 2.0f;
-        float agent_radius = 0.5f;
-        float agent_max_climb = 0.4f;
-    };
-
     struct TERMIN_NAVMESH_COMPONENTS_API DetourNavMeshTileBuildResult {
         bool success = false;
         std::string error;

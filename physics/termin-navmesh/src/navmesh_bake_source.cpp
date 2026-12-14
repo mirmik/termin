@@ -99,8 +99,13 @@ namespace termin {
 
             const size_t triangle_count = m->index_count / 3;
             batch.tris.resize(triangle_count * 3);
-            for (size_t i = 0; i < triangle_count * 3; ++i) {
+            // Swapping Y and Z reverses winding. A mirrored mesh transform
+            // already reverses it once, so the two reflections cancel.
+            const bool flip = transform.determinant() > 0.0;
+            for (size_t i = 0; i < batch.tris.size(); i += 3) {
                 batch.tris[i] = static_cast<int>(m->indices[i]);
+                batch.tris[i + 1] = static_cast<int>(m->indices[i + (flip ? 2 : 1)]);
+                batch.tris[i + 2] = static_cast<int>(m->indices[i + (flip ? 1 : 2)]);
             }
             batch.triangle_area_ids.assign(triangle_count, static_cast<unsigned char>(std::clamp(area_id, 0, 63)));
 

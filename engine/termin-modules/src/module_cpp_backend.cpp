@@ -11,12 +11,15 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <exception>
 #include <filesystem>
 #include <fstream>
+#include <iomanip>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 #ifdef _WIN32
@@ -39,6 +42,63 @@ namespace termin_modules {
     namespace {
 
         constexpr auto kAbandonedShadowAge = std::chrono::hours(24);
+
+        enum class SdkMatch { Unchecked, Current, Stale, MissingDescriptor };
+
+        // Check the exported constant without opening the library. Even the
+        // standalone ABI validator executes static initializers on dlopen.
+        SdkMatch match_sdk(const ModuleEnvironment& environment, const std::filesystem::path& artifact) {
+            if (environment.sdk_prefix.empty())
+                return SdkMatch::Unchecked;
+            const auto header = environment.sdk_prefix / "include" / "termin_modules" / "sdk_header_id.h";
+            if (!std::filesystem::exists(header)) {
+                if (std::filesystem::exists(header.parent_path() / "native_module_abi.h"))
+                    throw std::runtime_error("Missing SDK header identity: " + header.string() + ". Reinstall the SDK.");
+                return SdkMatch::Unchecked; // Build tree or packaged runtime without SDK headers.
+            }
+            std::ifstream input(header);
+            std::string directive, name, id;
+            if (!(input >> directive >> name >> std::quoted(id)) || directive != "#define" ||
+                name != "TERMIN_SDK_HEADER_ID" || id.size() != 64 ||
+                id.find_first_not_of("0123456789abcdef") != std::string::npos)
+                throw std::runtime_error("Invalid SDK header identity: " + header.string());
+
+            const std::string expected = TERMIN_MODULE_SDK_ID_PREFIX + id;
+            std::ifstream binary(artifact, std::ios::binary);
+            if (!binary)
+                throw std::runtime_error("Cannot read native module: " + artifact.string());
+            std::array<char, 64 * 1024> buffer;
+            size_t retained = 0;
+            bool descriptor = false;
+            while (binary) {
+                binary.read(buffer.data() + retained, buffer.size() - retained);
+                const std::string_view chunk(buffer.data(), retained + binary.gcount());
+                if (chunk.find(expected) != std::string_view::npos)
+                    return SdkMatch::Current;
+                descriptor |= chunk.find(TERMIN_NATIVE_MODULE_DESCRIPTOR_SYMBOL) != std::string_view::npos;
+                // Preserve a marker split across two reads.
+                retained = std::min(chunk.size(), expected.size() - 1);
+                std::memmove(buffer.data(), chunk.data() + chunk.size() - retained, retained);
+            }
+            if (binary.bad())
+                throw std::runtime_error("Cannot read native module: " + artifact.string());
+            return descriptor ? SdkMatch::Stale : SdkMatch::MissingDescriptor;
+        }
+
+        bool check_module_sdk(ModuleRecord& record, const ModuleEnvironment& environment,
+                              const std::filesystem::path& artifact) {
+            try {
+                const auto match = match_sdk(environment, artifact);
+                if (match == SdkMatch::Current || match == SdkMatch::Unchecked)
+                    return true;
+                record.error_message = match == SdkMatch::Stale ? "Native module SDK header mismatch: "
+                                                               : "Missing native module descriptor: ";
+                record.error_message += artifact.string() + ". Rebuild the module from clean sources against this SDK.";
+            } catch (const std::exception& e) {
+                record.error_message = e.what();
+            }
+            return false;
+        }
 
         bool same_artifact_contents(const std::filesystem::path& artifact,
                                     const std::filesystem::path& loaded_shadow) {
@@ -831,12 +891,15 @@ namespace termin_modules {
             if (!stamp.empty() && !std::filesystem::is_regular_file(stamp))
                 return true;
             const auto build_time = std::filesystem::last_write_time(stamp.empty() ? config->artifact_path : stamp);
-            // Every native descriptor embeds TC_VERSION. A changed SDK can
-            // invalidate C++ layouts even when project sources are untouched.
             if (!environment.sdk_prefix.empty() && !config->build_command.empty()) {
-                const auto version = environment.sdk_prefix / "include" / "tcbase" / "tc_version.h";
-                if (std::filesystem::exists(version) && std::filesystem::last_write_time(version) > build_time)
+                const auto match = match_sdk(environment, config->artifact_path);
+                if (match == SdkMatch::Stale)
                     return true;
+                if (match == SdkMatch::Unchecked) {
+                    const auto version = environment.sdk_prefix / "include" / "tcbase" / "tc_version.h";
+                    if (std::filesystem::exists(version) && std::filesystem::last_write_time(version) > build_time)
+                        return true;
+                }
             }
             if (record.inputs_changed_at && *record.inputs_changed_at >= build_time)
                 return true;
@@ -929,6 +992,25 @@ namespace termin_modules {
             return config->additional_outputs.empty() || outputs_present(*config, &record);
         }
 
+        try {
+            if (std::filesystem::is_regular_file(config->artifact_path) &&
+                match_sdk(environment, config->artifact_path) == SdkMatch::Stale) {
+                // An incremental build can retain objects compiled against
+                // newer-dated copies of the old SDK headers.
+                if (config->clean_command.empty()) {
+                    record.error_message = "Native module SDK header mismatch for " + record.spec.id +
+                                           ". Clean the old build or provide build.clean_command.";
+                    return false;
+                }
+                tc::Log::info("SDK headers changed, rebuilding C++ module '%s' from scratch", record.spec.id.c_str());
+                if (clean(record, environment) != ModuleCleanResult::Succeeded)
+                    return false;
+            }
+        } catch (const std::exception& e) {
+            record.error_message = e.what();
+            return false;
+        }
+
         const auto stamp = build_stamp(record, *config);
         if (!invalidate_build_stamp(record, stamp))
             return false;
@@ -947,7 +1029,9 @@ namespace termin_modules {
             return false;
         }
         record.diagnostics = output;
-        if (!stamp.empty() && (!outputs_present(*config, &record) || !publish_build_stamp(record, stamp, started)))
+        if (!outputs_present(*config, &record) || !check_module_sdk(record, environment, config->artifact_path))
+            return false;
+        if (!stamp.empty() && !publish_build_stamp(record, stamp, started))
             return false;
         if (record.input_revision == input_revision)
             record.inputs_changed_at.reset();
@@ -979,7 +1063,8 @@ namespace termin_modules {
             }
         }
 
-        if (!validate_native_artifact(record, environment, config->artifact_path)) {
+        if (!check_module_sdk(record, environment, config->artifact_path) ||
+            !validate_native_artifact(record, environment, config->artifact_path)) {
             return false;
         }
 
@@ -999,7 +1084,9 @@ namespace termin_modules {
             remove_shadow_artifacts(record, load_path);
             return false;
         }
-        if (!stage_runtime_files(record, *config, load_path.parent_path())) {
+        // An external build may have replaced the artifact since validation.
+        if (!check_module_sdk(record, environment, load_path) ||
+            !stage_runtime_files(record, *config, load_path.parent_path())) {
             remove_shadow_artifacts(record, load_path);
             return false;
         }

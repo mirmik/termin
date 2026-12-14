@@ -15,7 +15,8 @@ public struct ShadowBlock {
     public float u_shadow_split_far[MAX_SHADOW_MAPS];
     // Row 1 of the camera view matrix. Termin uses +Y as view-space depth.
     public float4 u_camera_view_depth;
-    // xy = 1 / shadow-map dimensions. float4 keeps array stride explicit and
+    // xy = 1 / shadow-map dimensions, z = light receiver bias in scene units.
+    // float4 keeps array stride explicit and
     // identical across std140, HLSL constant buffers and older Vulkan drivers.
     public float4 u_shadow_texel_size[MAX_SHADOW_MAPS];
 };
@@ -51,5 +52,6 @@ public float shadow_bias_depth(int sm) {
     float depth_range = max(
         shadow_block.u_shadow_split_far[sm] - shadow_block.u_shadow_split_near[sm],
         0.0001);
-    return max(get_shadow_bias(), 0.0) / depth_range;
+    float light_bias = shadow_block.u_shadow_texel_size[sm].z;
+    return (max(get_shadow_bias(), 0.0) + max(light_bias, 0.0)) / depth_range;
 }

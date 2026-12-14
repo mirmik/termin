@@ -91,10 +91,8 @@ namespace termin {
     RecastBuildResult RecastNavMeshBuilderComponent::build_from_entity_geometry() {
         if (!entity().valid()) {
             tc_log_error("RecastNavMeshBuilderComponent: no entity");
-            RecastBuildResult result;
-            result.success = false;
-            result.error = "builder component has no entity";
-            return result;
+            last_result = {false, "builder component has no entity"};
+            return last_result;
         }
 
         double b_data[16];
@@ -142,7 +140,8 @@ namespace termin {
         std::string obstacle_error;
         if (!collect_obstacles(source_entities, obstacle_layer_mask, world_to_bake, obstacles, obstacle_error)) {
             tc_log_error("[NavMesh] %s", obstacle_error.c_str());
-            return {false, std::move(obstacle_error)};
+            last_result = {false, std::move(obstacle_error)};
+            return last_result;
         }
         NavMeshBakeInput bake_input = collect_navmesh_bake_input(context, source_entities);
 
@@ -159,10 +158,8 @@ namespace termin {
 
         if (verts.empty() || tris.empty()) {
             tc_log_error("RecastNavMeshBuilderComponent: no mesh geometry found");
-            RecastBuildResult result;
-            result.success = false;
-            result.error = "no mesh geometry found";
-            return result;
+            last_result = {false, "no mesh geometry found"};
+            return last_result;
         }
 
         int nverts = static_cast<int>(verts.size() / 3);

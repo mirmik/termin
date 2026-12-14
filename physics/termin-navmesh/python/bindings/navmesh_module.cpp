@@ -711,8 +711,7 @@ namespace termin {
             // Last build result
             .def_prop_ro(
                 "last_result",
-                [](RecastNavMeshBuilderComponent& self) -> const RecastBuildResult& { return self.last_result; },
-                nb::rv_policy::reference_internal)
+                [](const RecastNavMeshBuilderComponent& self) { return self.last_result; })
             // Build method - accepts numpy arrays
             .def(
                 "build",

@@ -65,13 +65,14 @@ def test_recast_builder_reports_empty_poly_mesh_as_failure() -> None:
     assert "empty polygon mesh" in result.error
 
 
-def test_recast_builder_preserves_triangle_area_ids_in_detour_tile() -> None:
+@pytest.mark.parametrize("slope", [0.0, 30.0])
+def test_recast_builder_preserves_triangle_area_ids_in_detour_tile(slope) -> None:
     builder = RecastNavMeshBuilderComponent()
     builder.cell_size = 0.2
     builder.cell_height = 0.1
     builder.agent_height = 1.0
     builder.agent_radius = 0.1
-    builder.agent_max_climb = 0.2
+    builder.agent_max_climb = 0.5
     builder.agent_max_slope = 45.0
     builder.min_region_area = 0
     builder.merge_region_area = 0
@@ -94,6 +95,17 @@ def test_recast_builder_preserves_triangle_area_ids_in_detour_tile() -> None:
         dtype=np.int32,
     )
     areas = np.array([9, 9], dtype=np.uint8)
+
+    # Array inputs are already Y-up. Facing down never produces support,
+    # even with a nonzero area ID. The upward ramp needs a sufficient slope limit.
+    vertices[:, 1] = vertices[:, 0] * np.tan(np.deg2rad(slope))
+    downward = builder.build_with_areas(vertices, triangles[:, ::-1].copy(), areas)
+    assert not downward.success and "empty polygon mesh" in downward.error
+    if slope:
+        builder.agent_max_slope = 20.0
+        steep = builder.build(vertices, triangles)
+        assert not steep.success and "empty polygon mesh" in steep.error
+        builder.agent_max_slope = 40.0
 
     recast_result = builder.build_with_areas(vertices, triangles, areas)
     assert recast_result.success, recast_result.error

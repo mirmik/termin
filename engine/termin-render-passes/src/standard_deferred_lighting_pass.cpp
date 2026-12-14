@@ -143,7 +143,7 @@ namespace termin {
             shadow_maps = resource->entries;
         }
         const auto shadow_budget = std::min<size_t>(MAX_SHADOW_MAPS, device.capabilities().max_shadow_maps);
-        const auto shadow_block = pack_shadow_block(shadow_maps, view.to_float(), shadow_budget);
+        const auto shadow_block = pack_shadow_block(shadow_maps, services->lights, view.to_float(), shadow_budget);
         std::array<tgfx::TextureHandle, MAX_SHADOW_MAPS> shadow_textures;
         const auto shadow_count = static_cast<size_t>(shadow_block.map_count);
         for (size_t i = 0; i < shadow_count; ++i) {

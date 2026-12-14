@@ -426,7 +426,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         light.color = {1, 1, 1};
         light.intensity = 2.0;
         light.shadows.enabled = true;
-        const std::array lights{light};
+        std::array lights{light};
         termin::SceneRenderServices services(scene);
         services.lights = lights;
         termin::RenderExecutionCapabilities capabilities;
@@ -481,6 +481,17 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         maps.add_entry({depth, kWidth, kHeight, termin::Mat44f::identity(), 0, 0, 0.0f, 1.0f});
         const bool one_map_lit = render_scene("forward one map lit", false, 0.75f);
         const bool one_map_shadowed = render_scene("forward one map shadowed", true, 0.25f);
+        // Receiver depth 0.5, map depth 0.25, split length 1. Each small
+        // bias is insufficient alone, but their sum must lift the shadow.
+        const auto check_bias = [&](float scene_bias, float light_bias, bool shadowed) {
+            tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, scene_bias);
+            lights[0].shadows.bias = light_bias;
+            return render_scene("forward receiver bias", shadowed, 0.25f);
+        };
+        const bool bias_ok = check_bias(0, 0.3f, false) && check_bias(0.3f, 0, false) &&
+                             check_bias(0, 0.15f, true) && check_bias(0.15f, 0, true) &&
+                             check_bias(0.15f, 0.15f, false);
+        tc_scene_set_shadow_settings(scene.handle(), TC_SHADOW_METHOD_HARD, 0.0f, 0.0f);
         maps.clear();
         services.lights = {};
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.5f);
@@ -554,7 +565,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
-        return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok && directional_ok &&
+        return no_maps && one_map_lit && one_map_shadowed && bias_ok && sky_ok && indirect_ok && directional_ok &&
                lightmap_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }
 
