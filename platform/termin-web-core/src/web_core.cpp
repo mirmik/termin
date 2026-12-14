@@ -648,7 +648,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_core_smoke() {
         termin::bootstrap::shutdown_runtime();
         return 4;
     }
-    tc_mesh_destroy(mesh);
+    tc_mesh_release(mesh);
     tc_mesh_shutdown();
 
     tc_scene_handle scene = tc_scene_new_named("Web smoke scene");

@@ -148,6 +148,10 @@ class DefaultResourceManagerBase(DefaultAssetRegistryFactoryMixin, AssetRuntimeM
         """Drop runtime asset registries."""
         self._destroy_cached_pipelines()
         self._destroy_native_ui_documents()
+        # Embedded assets may survive in parent/child cycles. Release the
+        # catalog's ownership now, leaving independent scene references alive.
+        for mesh_asset in self._mesh_registry.iter_assets():
+            mesh_asset.unload()
 
         for registry in list(self._runtime_asset_registries.values()):
             registry.clear()

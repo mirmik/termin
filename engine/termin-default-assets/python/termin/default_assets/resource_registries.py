@@ -116,10 +116,13 @@ class DefaultAssetRegistryFactoryMixin:
                 return None
             canonical = self._mesh_registry.get_asset_by_uuid(mesh.uuid)
             if canonical is not None:
-                return canonical
+                current = canonical.cached_data
+                if current is None:
+                    current = TcMesh.from_uuid(mesh.uuid)
+                return canonical if current._same_record(mesh) else None
             for asset in self._mesh_registry.iter_assets():
                 cached = asset.cached_data
-                if cached is not None and cached.uuid == mesh.uuid:
+                if cached is not None and cached._same_record(mesh):
                     return asset
             return None
 

@@ -675,6 +675,20 @@ class NativeGLBDocument:
             )
         return tuple(materials), tuple(textures)
 
+    def prepare_mesh(
+        self,
+        mesh_index: int,
+        mesh_uuid: str,
+        *,
+        name: str = "",
+        convert_to_z_up: bool = True,
+        existing=None,
+    ):
+        """Decode privately. Publication checks the captured generation and version."""
+        return self._document.prepare_mesh(
+            mesh_index, mesh_uuid, name or self._meshes[mesh_index].name, convert_to_z_up, existing
+        )
+
     def build_mesh(
         self,
         mesh_index: int,
@@ -684,10 +698,9 @@ class NativeGLBDocument:
         convert_to_z_up: bool = True,
     ):
         """Build one discovered mesh and return its existing native handle."""
-        self._document.build_mesh(
-            mesh_index, mesh_uuid, name, convert_to_z_up, False
-        )
-        return self._mesh_handle(mesh_uuid)
+        return self.prepare_mesh(
+            mesh_index, mesh_uuid, name=name, convert_to_z_up=convert_to_z_up
+        ).publish()
 
     def build_mesh_with_diagnostics(
         self,
@@ -698,25 +711,14 @@ class NativeGLBDocument:
         convert_to_z_up: bool = True,
     ):
         """Build one mesh and return its handle plus native hash/size oracle."""
-        values = self._document.build_mesh(
-            mesh_index, mesh_uuid, name, convert_to_z_up, True
+        prepared = self.prepare_mesh(
+            mesh_index, mesh_uuid, name=name, convert_to_z_up=convert_to_z_up
         )
-
-        return self._mesh_handle(mesh_uuid), NativeMeshBuildDiagnostics(
+        values = prepared.diagnostics()
+        return prepared.publish(), NativeMeshBuildDiagnostics(
             payload_bytes=values["payload_bytes"],
             payload_hash=values["payload_hash"],
         )
-
-    @staticmethod
-    def _mesh_handle(mesh_uuid: str):
-        from termin.mesh import tc_mesh_get
-
-        mesh = tc_mesh_get(mesh_uuid)
-        if mesh is None or not mesh.is_valid:
-            raise RuntimeError(
-                f"Native GLB build published no tc_mesh for UUID '{mesh_uuid}'"
-            )
-        return mesh
 
     @staticmethod
     def _texture_view(entry) -> NativeTextureViewInfo | None:

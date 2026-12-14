@@ -604,7 +604,7 @@ namespace termin {
         return MaterialMeshVertexInput::Position;
     }
 
-    bool draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, tc_mesh* mesh, MaterialMeshVertexInput input) {
+    bool draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input) {
         switch (input) {
         case MaterialMeshVertexInput::FullMaterial:
             return ::termin::draw_tc_mesh(ctx, mesh);
@@ -630,7 +630,7 @@ namespace termin {
     }
 
     bool draw_material_pipeline_submesh(tgfx::RenderContext2& ctx,
-                                        tc_mesh* mesh,
+                                        const tc_mesh* mesh,
                                         size_t submesh_index,
                                         MaterialMeshVertexInput input) {
         switch (input) {

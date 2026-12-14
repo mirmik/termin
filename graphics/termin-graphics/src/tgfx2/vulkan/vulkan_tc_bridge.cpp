@@ -12,7 +12,6 @@
 
 extern "C" {
 #include <tcbase/tc_log.h>
-#include <tgfx/resources/tc_mesh.h>
 #include <tgfx/resources/tc_shader.h>
 #include <tgfx/resources/tc_texture.h>
 #include <tgfx/resources/tc_texture_registry.h>
@@ -180,67 +179,8 @@ namespace tgfx {
         tc_texture_cache_.erase(it);
     }
 
-    std::pair<BufferHandle, BufferHandle> VulkanRenderDevice::ensure_tc_mesh(tc_mesh* mesh) {
-        if (!mesh)
-            return {};
-
-        if (!mesh->vertices || mesh->vertex_count == 0 || !mesh->indices || mesh->index_count == 0) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::ensure_tc_mesh: tc_mesh '%s' has no CPU data",
-                   mesh->header.name ? mesh->header.name : mesh->header.uuid);
-            return {};
-        }
-
-        const uint32_t pool_index = mesh->header.pool_index;
-        const uint32_t version = mesh->header.version;
-
-        std::lock_guard<std::mutex> lock(tc_mesh_cache_mtx_);
-        auto it = tc_mesh_cache_.find(pool_index);
-        if (it != tc_mesh_cache_.end() && it->second.version == version) {
-            return {it->second.vbo, it->second.ebo};
-        }
-
-        if (it != tc_mesh_cache_.end()) {
-            if (it->second.vbo)
-                destroy(it->second.vbo);
-            if (it->second.ebo)
-                destroy(it->second.ebo);
-            tc_mesh_cache_.erase(it);
-        }
-
-        const size_t vb_size = mesh->vertex_count * static_cast<size_t>(mesh->layout.stride);
-        const size_t ib_size = mesh->index_count * sizeof(uint32_t);
-
-        BufferDesc vb_desc;
-        vb_desc.size = vb_size;
-        vb_desc.usage = BufferUsage::Vertex | BufferUsage::CopyDst;
-        BufferHandle vbo = create_buffer(vb_desc);
-        upload_buffer(vbo, std::span<const uint8_t>(static_cast<const uint8_t*>(mesh->vertices), vb_size));
-
-        BufferDesc ib_desc;
-        ib_desc.size = ib_size;
-        ib_desc.usage = BufferUsage::Index | BufferUsage::CopyDst;
-        BufferHandle ebo = create_buffer(ib_desc);
-        upload_buffer(ebo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(mesh->indices), ib_size));
-
-        CachedTcMeshEntry entry;
-        entry.vbo = vbo;
-        entry.ebo = ebo;
-        entry.version = version;
-        tc_mesh_cache_.emplace(pool_index, entry);
-        return {vbo, ebo};
-    }
-
-    void VulkanRenderDevice::invalidate_tc_mesh_cache(uint32_t pool_index) {
-        std::lock_guard<std::mutex> lock(tc_mesh_cache_mtx_);
-        auto it = tc_mesh_cache_.find(pool_index);
-        if (it == tc_mesh_cache_.end())
-            return;
-        if (it->second.vbo)
-            destroy(it->second.vbo);
-        if (it->second.ebo)
-            destroy(it->second.ebo);
-        tc_mesh_cache_.erase(it);
+    std::pair<BufferHandle, BufferHandle> VulkanRenderDevice::ensure_tc_mesh(const tc_mesh* mesh) {
+        return tc_mesh_cache_.ensure(*this, mesh);
     }
 
     bool VulkanRenderDevice::ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) {

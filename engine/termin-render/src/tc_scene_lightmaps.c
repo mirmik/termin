@@ -102,8 +102,8 @@ static bool write_face_normals(tc_mesh_data_builder* builder) {
     return true;
 }
 
-static bool build_instance(lightmap_instance* dst, const tc_lightmap_binding* binding) {
-    const tc_mesh* src = tc_mesh_get(binding->mesh);
+static bool build_instance_from_geometry(lightmap_instance* dst, const tc_lightmap_binding* binding,
+                                         const tc_mesh* src) {
     if (!src || !src->header.is_loaded || !src->vertices || !src->indices ||
         !src->vertex_count || src->vertex_count > UINT32_MAX || src->index_count > UINT32_MAX ||
         (src->submesh_count && !src->submeshes) || !binding->uvs || !binding->corner_count ||
@@ -220,17 +220,23 @@ static bool build_instance(lightmap_instance* dst, const tc_lightmap_binding* bi
     // Creating a slot can relocate the registry, so all source reads must
     // finish first. The derived resource never appears in the asset catalog.
     const tc_mesh_handle handle = tc_mesh_create(NULL);
-    tc_mesh* mesh = tc_mesh_get(handle);
-    if (!mesh || !tc_mesh_unpublish(handle) || !tc_mesh_data_builder_commit(mesh, &builder, "Lightmap instance")) {
+    if (tc_mesh_handle_is_invalid(handle) || !tc_mesh_data_builder_commit(handle, 0, &builder, "Lightmap instance") ||
+        !tc_mesh_unpublish(handle)) {
         tc_log(TC_LOG_ERROR, "Cannot register transient lightmap mesh");
         tc_mesh_data_builder_discard(&builder);
-        if (mesh)
-            tc_mesh_destroy(handle);
+        if (!tc_mesh_handle_is_invalid(handle))
+            tc_mesh_release(handle);
         return false;
     }
-    tc_mesh_add_ref(mesh);
     dst->derived = handle;
     return true;
+}
+
+static bool build_instance(lightmap_instance* dst, const tc_lightmap_binding* binding) {
+    const tc_mesh* src = tc_mesh_read(binding->mesh);
+    bool ok = build_instance_from_geometry(dst, binding, src);
+    tc_mesh_read_release(src);
+    return ok;
 }
 
 static int compare_instances(const void* lhs, const void* rhs) {
@@ -245,9 +251,8 @@ void tc_scene_lightmaps_destroy(struct tc_scene_lightmaps* maps) {
     for (size_t i = 0; i < maps->count; ++i) {
         lightmap_instance* instance = &maps->instances[i];
         free(instance->section_map);
-        tc_mesh* mesh = tc_mesh_get(instance->derived);
-        if (mesh)
-            tc_mesh_release(mesh);
+        if (!tc_mesh_handle_is_invalid(instance->derived))
+            tc_mesh_release(instance->derived);
     }
     free(maps);
 }
@@ -286,6 +291,11 @@ struct tc_scene_lightmaps* tc_scene_lightmaps_create(tc_scene_handle scene,
 }
 
 tc_mesh_handle tc_scene_get_lightmap_mesh(tc_entity_handle entity, tc_mesh_handle source, size_t* submesh_index) {
+    return tc_scene_get_lightmap_mesh_version(entity, source, tc_mesh_version(source), submesh_index);
+}
+
+tc_mesh_handle tc_scene_get_lightmap_mesh_version(tc_entity_handle entity, tc_mesh_handle source,
+                                                  uint32_t version, size_t* submesh_index) {
     tc_entity_pool* pool = tc_entity_pool_registry_get(entity.pool);
     if (!pool || !tc_entity_pool_alive(pool, entity.id) || !submesh_index)
         return tc_mesh_handle_invalid();
@@ -299,8 +309,7 @@ tc_mesh_handle tc_scene_get_lightmap_mesh(tc_entity_handle entity, tc_mesh_handl
     if (!instance || !tc_entity_handle_eq(entity, instance->entity) || !tc_mesh_handle_eq(source, instance->source) ||
         *submesh_index >= instance->section_count || !tc_mesh_is_valid(instance->derived))
         return tc_mesh_handle_invalid();
-    const tc_mesh* mesh = tc_mesh_get(source);
-    if (!mesh || !mesh->header.is_loaded || mesh->header.version != instance->version)
+    if (version != instance->version)
         return tc_mesh_handle_invalid();
     if (instance->section_map) {
         const size_t mapped = instance->section_map[*submesh_index];

@@ -50,27 +50,29 @@ static int test_mesh_global_api(void) {
     TEST_ASSERT(tc_mesh_count() == 0, "initial count is 0");
 
     // Add mesh
-    tc_mesh* mesh1 = tc_mesh_add("test-001");
-    TEST_ASSERT(mesh1 != NULL, "add returns mesh");
+    tc_mesh_handle mesh1 = tc_mesh_create("test-001");
+    tc_mesh_info info;
+    TEST_ASSERT(tc_mesh_get_info(mesh1, &info), "add returns mesh");
     TEST_ASSERT(tc_mesh_count() == 1, "count is 1");
-    TEST_ASSERT(strcmp(mesh1->header.uuid, "test-001") == 0, "uuid matches");
+    TEST_ASSERT(strcmp(info.uuid, "test-001") == 0, "uuid matches");
 
     // Get by UUID
     tc_mesh_handle h1 = tc_mesh_find("test-001");
-    TEST_ASSERT(tc_mesh_get(h1) == mesh1, "get returns same mesh");
+    TEST_ASSERT(tc_handle_eq(h1, mesh1), "get returns same mesh");
     TEST_ASSERT(tc_mesh_contains("test-001"), "contains");
     TEST_ASSERT(!tc_mesh_contains("nonexistent"), "not contains");
 
     // Duplicate rejected
-    TEST_ASSERT(tc_mesh_add("test-001") == NULL, "duplicate rejected");
+    TEST_ASSERT(tc_mesh_handle_is_invalid(tc_mesh_create("test-001")), "duplicate rejected");
 
     // Auto UUID
-    tc_mesh* mesh2 = tc_mesh_add(NULL);
-    TEST_ASSERT(mesh2 != NULL, "auto uuid works");
+    tc_mesh_handle mesh2 = tc_mesh_create(NULL);
+    TEST_ASSERT(tc_mesh_is_valid(mesh2), "auto uuid works");
     TEST_ASSERT(tc_mesh_count() == 2, "count is 2");
 
     // Remove
-    TEST_ASSERT(tc_mesh_remove("test-001"), "remove returns true");
+    TEST_ASSERT(!tc_mesh_destroy(mesh1), "force destroy rejected");
+    TEST_ASSERT(tc_mesh_release(mesh1), "release returns true");
     TEST_ASSERT(tc_mesh_count() == 1, "count is 1");
     TEST_ASSERT(!tc_mesh_contains("test-001"), "removed mesh gone");
 
@@ -85,8 +87,8 @@ static int test_mesh_data(void) {
 
     tc_mesh_init();
 
-    tc_mesh* mesh = tc_mesh_add("data-test");
-    TEST_ASSERT(mesh->header.version == 1, "initial version");
+    tc_mesh_handle handle = tc_mesh_create("data-test");
+    TEST_ASSERT(tc_mesh_version(handle) == 0, "initial version");
 
     tc_vertex_layout layout = tc_vertex_layout_pos_normal_uv();
     float verts[] = {
@@ -94,15 +96,17 @@ static int test_mesh_data(void) {
     };
     uint32_t idx[] = {0, 1, 2};
 
-    tc_mesh_set_data(mesh, verts, 3, &layout, idx, 3, "data-test");
+    TEST_ASSERT(tc_mesh_set_data(handle, verts, 3, &layout, idx, 3, "data-test"), "data set");
+    const tc_mesh* mesh = tc_mesh_read(handle);
+    TEST_ASSERT(mesh != NULL, "data read");
 
     TEST_ASSERT(mesh->vertex_count == 3, "vertex count");
     TEST_ASSERT(mesh->index_count == 3, "index count");
-    TEST_ASSERT(mesh->header.version == 2, "version bumped");
+    TEST_ASSERT(mesh->header.version == 1, "version bumped");
     TEST_ASSERT(tc_mesh_triangle_count(mesh) == 1, "triangle count");
 
-    tc_mesh_bump_version(mesh);
-    TEST_ASSERT(mesh->header.version == 3, "manual bump");
+    tc_mesh_read_release(mesh);
+    TEST_ASSERT(tc_mesh_release(handle), "data released");
 
     tc_mesh_shutdown();
 
@@ -114,18 +118,20 @@ static int test_mesh_transactional_data_builder(void) {
     printf("Testing Mesh Transactional Data Builder...\n");
 
     tc_mesh_init();
-    tc_mesh* mesh = tc_mesh_add("transaction-test");
-    TEST_ASSERT(mesh != NULL, "transaction mesh created");
+    tc_mesh_handle handle = tc_mesh_create("transaction-test");
+    TEST_ASSERT(tc_mesh_is_valid(handle), "transaction mesh created");
 
     tc_vertex_layout layout = tc_vertex_layout_pos();
     float initial_vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
     uint32_t initial_indices[] = {0, 1, 2};
-    TEST_ASSERT(tc_mesh_set_data(mesh, initial_vertices, 3, &layout, initial_indices, 3, "initial"),
+    TEST_ASSERT(tc_mesh_set_data(handle, initial_vertices, 3, &layout, initial_indices, 3, "initial"),
                 "initial mesh data set");
 
-    void* initial_vertex_ptr = mesh->vertices;
-    uint32_t* initial_index_ptr = mesh->indices;
-    tc_submesh* initial_submesh_ptr = mesh->submeshes;
+    const tc_mesh* mesh = tc_mesh_read(handle);
+    TEST_ASSERT(mesh != NULL, "initial version read");
+    const void* initial_vertex_ptr = mesh->vertices;
+    const uint32_t* initial_index_ptr = mesh->indices;
+    const tc_submesh* initial_submesh_ptr = mesh->submeshes;
     uint32_t initial_version = mesh->header.version;
 
     tc_mesh_data_builder builder;
@@ -147,7 +153,12 @@ static int test_mesh_transactional_data_builder(void) {
     builder.submeshes[1].material_slot = 9;
     snprintf(builder.submeshes[1].name, sizeof(builder.submeshes[1].name), "%s", "second");
 
-    TEST_ASSERT(tc_mesh_data_builder_commit(mesh, &builder, "replacement"), "builder committed");
+    const tc_mesh* old = mesh;
+    const void* transferred = builder.vertices;
+    TEST_ASSERT(tc_mesh_data_builder_commit(handle, initial_version, &builder, "replacement"), "builder committed");
+    mesh = tc_mesh_read(handle);
+    TEST_ASSERT(mesh && mesh->vertices == transferred, "builder moves buffers");
+    TEST_ASSERT(old->vertex_count == 3 && old->indices[2] == 2, "old reader retained");
     TEST_ASSERT(builder.vertices == NULL && builder.indices == NULL && builder.submeshes == NULL,
                 "successful commit clears builder");
     TEST_ASSERT(mesh->vertices != initial_vertex_ptr, "vertices replaced");
@@ -161,15 +172,15 @@ static int test_mesh_transactional_data_builder(void) {
     TEST_ASSERT(mesh->header.version == initial_version + 1, "commit bumps version once");
     TEST_ASSERT(mesh->header.is_loaded == 1, "commit marks mesh loaded");
 
-    void* committed_vertices = mesh->vertices;
-    uint32_t* committed_indices = mesh->indices;
-    tc_submesh* committed_submeshes = mesh->submeshes;
+    const void* committed_vertices = mesh->vertices;
+    const uint32_t* committed_indices = mesh->indices;
+    const tc_submesh* committed_submeshes = mesh->submeshes;
     uint32_t committed_version = mesh->header.version;
 
     TEST_ASSERT(tc_mesh_data_builder_allocate(&builder, 3, &layout, 3, 1), "invalid builder allocated");
     builder.submeshes[0].first_index = 2;
     builder.submeshes[0].index_count = 3;
-    TEST_ASSERT(!tc_mesh_data_builder_commit(mesh, &builder, "must-not-commit"), "invalid range rejected");
+    TEST_ASSERT(!tc_mesh_data_builder_commit(handle, committed_version, &builder, "must-not-commit"), "invalid range rejected");
     TEST_ASSERT(mesh->vertices == committed_vertices, "failed commit preserves vertices");
     TEST_ASSERT(mesh->indices == committed_indices, "failed commit preserves indices");
     TEST_ASSERT(mesh->submeshes == committed_submeshes, "failed commit preserves submeshes");
@@ -187,12 +198,16 @@ static int test_mesh_transactional_data_builder(void) {
 
     TEST_ASSERT(tc_mesh_data_builder_allocate(&builder, 3, &layout, 3, 1), "bounds builder allocated");
     builder.vertex_count = 4;
-    TEST_ASSERT(!tc_mesh_data_builder_commit(mesh, &builder, "must-not-exceed-capacity"),
+    TEST_ASSERT(!tc_mesh_data_builder_commit(handle, committed_version, &builder, "must-not-exceed-capacity"),
                 "builder capacity violation rejected");
     TEST_ASSERT(mesh->vertices == committed_vertices, "capacity failure preserves vertices");
     TEST_ASSERT(mesh->header.version == committed_version, "capacity failure preserves version");
     tc_mesh_data_builder_discard(&builder);
 
+    TEST_ASSERT(tc_mesh_version(handle) == committed_version, "current version unchanged");
+    tc_mesh_read_release(old);
+    tc_mesh_read_release(mesh);
+    TEST_ASSERT(tc_mesh_release(handle), "mesh released");
     tc_mesh_shutdown();
     printf("  Mesh Transactional Data Builder: PASS\n");
     return 0;
@@ -205,32 +220,14 @@ static int test_ref_counting(void) {
 
     // Create mesh (ref_count starts at 0)
     tc_mesh_handle h1 = tc_mesh_get_or_create("ref-test");
-    tc_mesh* mesh1 = tc_mesh_get(h1);
-    TEST_ASSERT(mesh1 != NULL, "get_or_create returns mesh");
-    TEST_ASSERT(mesh1->header.ref_count == 0, "initial ref_count is 0");
-    TEST_ASSERT(tc_mesh_count() == 1, "count is 1");
-
-    // get_or_create again returns same mesh (no auto-increment)
+    tc_mesh_info info;
+    TEST_ASSERT(tc_mesh_get_info(h1, &info) && info.ref_count == 1, "first owner");
     tc_mesh_handle h2 = tc_mesh_get_or_create("ref-test");
-    tc_mesh* mesh2 = tc_mesh_get(h2);
-    TEST_ASSERT(mesh2 == mesh1, "same mesh returned");
-    TEST_ASSERT(mesh1->header.ref_count == 0, "ref_count unchanged");
-    TEST_ASSERT(tc_mesh_count() == 1, "count still 1");
-
-    // add_ref increments
-    tc_mesh_add_ref(mesh1);
-    TEST_ASSERT(mesh1->header.ref_count == 1, "ref_count is 1");
-
-    tc_mesh_add_ref(mesh1);
-    TEST_ASSERT(mesh1->header.ref_count == 2, "ref_count is 2");
-
-    // release decrements
-    tc_mesh_release(mesh1);
-    TEST_ASSERT(mesh1->header.ref_count == 1, "ref_count is 1");
-    TEST_ASSERT(tc_mesh_count() == 1, "mesh still exists");
-
-    // Last release destroys mesh
-    tc_mesh_release(mesh1);
+    TEST_ASSERT(tc_mesh_handle_eq(h1, h2), "same resource");
+    TEST_ASSERT(tc_mesh_get_info(h1, &info) && info.ref_count == 2, "two owners");
+    TEST_ASSERT(tc_mesh_release(h1), "release first");
+    TEST_ASSERT(tc_mesh_get_info(h2, &info) && info.ref_count == 1, "one owner");
+    TEST_ASSERT(tc_mesh_release(h2), "release last");
     TEST_ASSERT(tc_mesh_count() == 0, "mesh destroyed");
     TEST_ASSERT(!tc_mesh_contains("ref-test"), "mesh gone from registry");
 

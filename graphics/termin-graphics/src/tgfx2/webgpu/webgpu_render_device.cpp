@@ -15,7 +15,6 @@
 #include <tcbase/tc_log.h>
 
 extern "C" {
-#include "tgfx/resources/tc_mesh_registry.h"
 #include "tgfx/resources/tc_shader_registry.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
@@ -28,10 +27,6 @@ namespace {
 
     void webgpu_invalidate_tc_texture(uint32_t pool_index, void* user) {
         static_cast<tgfx::WebGpuRenderDevice*>(user)->invalidate_tc_texture_cache(pool_index);
-    }
-
-    void webgpu_invalidate_tc_mesh(uint32_t pool_index, void* user) {
-        static_cast<tgfx::WebGpuRenderDevice*>(user)->invalidate_tc_mesh_cache(pool_index);
     }
 
 } // namespace
@@ -670,20 +665,13 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         default_sampler_ = create_sampler({});
         tc_shader_registry_add_destroy_hook(&webgpu_invalidate_tc_shader, this);
         tc_texture_registry_add_destroy_hook(&webgpu_invalidate_tc_texture, this);
-        tc_mesh_registry_add_destroy_hook(&webgpu_invalidate_tc_mesh, this);
     }
 
     WebGpuRenderDevice::~WebGpuRenderDevice() {
-        tc_mesh_registry_remove_destroy_hook(&webgpu_invalidate_tc_mesh, this);
         tc_texture_registry_remove_destroy_hook(&webgpu_invalidate_tc_texture, this);
         tc_shader_registry_remove_destroy_hook(&webgpu_invalidate_tc_shader, this);
         release_texture_op_state();
-        for (auto& [_, entry] : tc_mesh_cache_) {
-            if (entry.vbo)
-                destroy(entry.vbo);
-            if (entry.ebo)
-                destroy(entry.ebo);
-        }
+        tc_mesh_cache_.clear(*this);
         for (auto& [_, entry] : tc_texture_cache_) {
             if (entry.handle)
                 destroy(entry.handle);
@@ -1530,6 +1518,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         if (!command)
             fail("command list was not ended before submit");
         queue_.Submit(1, &command);
+        tc_mesh_cache_.collect(*this);
     }
 
     void WebGpuRenderDevice::present() {

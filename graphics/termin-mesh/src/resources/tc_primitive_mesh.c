@@ -1,4 +1,5 @@
 #include "tgfx/resources/tc_primitive_mesh.h"
+#include "mesh_internal.h"
 #include <math.h>
 #include <stdlib.h>
 #include <tgfx/resources/tc_mesh_registry.h>
@@ -28,8 +29,8 @@ static tc_mesh* alloc_mesh(size_t vertex_count, size_t index_count) {
     mesh->indices = (uint32_t*)calloc(index_count, sizeof(uint32_t));
 
     if (!mesh->vertices || !mesh->indices) {
-        free(mesh->vertices);
-        free(mesh->indices);
+        free((void*)mesh->vertices);
+        free((void*)mesh->indices);
         free(mesh);
         return NULL;
     }
@@ -56,12 +57,11 @@ static void set_vertex(tc_mesh* mesh, size_t idx, tc_primitive_vertex vertex) {
     ptr[7] = vertex.uv[1];
 }
 
-static void free_temp_mesh(tc_mesh* mesh) {
+void tc_primitive_free(tc_mesh* mesh) {
     if (!mesh)
         return;
-    tc_mesh_clear_bounds_cache(mesh);
-    free(mesh->vertices);
-    free(mesh->indices);
+    free((void*)mesh->vertices);
+    free((void*)mesh->indices);
     free(mesh);
 }
 
@@ -70,40 +70,20 @@ static tc_mesh_handle create_primitive_in_registry(const char* name, tc_mesh* te
     if (!temp_mesh)
         return tc_mesh_handle_invalid();
 
-    tc_mesh_handle h = tc_mesh_find_by_name(name);
-    if (tc_mesh_is_valid(h)) {
-        free_temp_mesh(temp_mesh);
-
-        tc_mesh* existing = tc_mesh_get(h);
-        if (existing)
-            tc_mesh_add_ref(existing);
-        return h;
+    tc_mesh_handle h = tc_mesh_declare(name, name);
+    if (!tc_mesh_handle_is_invalid(h) && !tc_mesh_is_loaded(h) &&
+        !tc_mesh_set_data(h,
+                          temp_mesh->vertices,
+                          temp_mesh->vertex_count,
+                          &temp_mesh->layout,
+                          temp_mesh->indices,
+                          temp_mesh->index_count,
+                          name) &&
+        !tc_mesh_is_loaded(h)) {
+        tc_mesh_release(h);
+        h = tc_mesh_handle_invalid();
     }
-
-    h = tc_mesh_create(NULL);
-    if (!tc_mesh_is_valid(h)) {
-        free_temp_mesh(temp_mesh);
-        return tc_mesh_handle_invalid();
-    }
-
-    tc_mesh* mesh = tc_mesh_get(h);
-    if (!mesh) {
-        free_temp_mesh(temp_mesh);
-        return tc_mesh_handle_invalid();
-    }
-
-    tc_mesh_set_data(mesh,
-                     temp_mesh->vertices,
-                     temp_mesh->vertex_count,
-                     &temp_mesh->layout,
-                     temp_mesh->indices,
-                     temp_mesh->index_count,
-                     name);
-    mesh->draw_mode = temp_mesh->draw_mode;
-
-    tc_mesh_add_ref(mesh);
-    free_temp_mesh(temp_mesh);
-
+    tc_primitive_free(temp_mesh);
     return h;
 }
 
@@ -121,6 +101,7 @@ tc_mesh* tc_primitive_cube_new(float size_x, float size_y, float size_z) {
     float hz = size_z * 0.5f;
 
     size_t vi = 0;
+    uint32_t* indices = (uint32_t*)mesh->indices;
     size_t ii = 0;
 
     struct {
@@ -146,12 +127,12 @@ tc_mesh* tc_primitive_cube_new(float size_x, float size_y, float size_z) {
                                              {faces[f].nx, faces[f].ny, faces[f].nz},
                                              {uvs[c][0], uvs[c][1]}});
         }
-        mesh->indices[ii++] = base + 0;
-        mesh->indices[ii++] = base + 1;
-        mesh->indices[ii++] = base + 2;
-        mesh->indices[ii++] = base + 0;
-        mesh->indices[ii++] = base + 2;
-        mesh->indices[ii++] = base + 3;
+        indices[ii++] = base + 0;
+        indices[ii++] = base + 1;
+        indices[ii++] = base + 2;
+        indices[ii++] = base + 0;
+        indices[ii++] = base + 2;
+        indices[ii++] = base + 3;
     }
 
     return mesh;
@@ -203,6 +184,7 @@ tc_mesh* tc_primitive_sphere_new(float radius, int meridians, int parallels) {
         }
     }
 
+    uint32_t* indices = (uint32_t*)mesh->indices;
     size_t ii = 0;
     for (int r = 0; r < rings; r++) {
         for (int s = 0; s < segments; s++) {
@@ -212,13 +194,13 @@ tc_mesh* tc_primitive_sphere_new(float radius, int meridians, int parallels) {
             uint32_t v01 = r * segments + next_s;
             uint32_t v11 = (r + 1) * segments + next_s;
 
-            mesh->indices[ii++] = v00;
-            mesh->indices[ii++] = v10;
-            mesh->indices[ii++] = v11;
+            indices[ii++] = v00;
+            indices[ii++] = v10;
+            indices[ii++] = v11;
 
-            mesh->indices[ii++] = v00;
-            mesh->indices[ii++] = v11;
-            mesh->indices[ii++] = v01;
+            indices[ii++] = v00;
+            indices[ii++] = v11;
+            indices[ii++] = v01;
         }
     }
 
@@ -244,6 +226,7 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
 
     float half_h = height * 0.5f;
     size_t vi = 0;
+    uint32_t* indices = (uint32_t*)mesh->indices;
     size_t ii = 0;
 
     for (int ring = 0; ring < 2; ring++) {
@@ -268,12 +251,12 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
         uint32_t t0 = s + segments;
         uint32_t t1 = next_s + segments;
 
-        mesh->indices[ii++] = b0;
-        mesh->indices[ii++] = t0;
-        mesh->indices[ii++] = t1;
-        mesh->indices[ii++] = b0;
-        mesh->indices[ii++] = t1;
-        mesh->indices[ii++] = b1;
+        indices[ii++] = b0;
+        indices[ii++] = t0;
+        indices[ii++] = t1;
+        indices[ii++] = b0;
+        indices[ii++] = t1;
+        indices[ii++] = b1;
     }
 
     uint32_t bottom_base = (uint32_t)vi;
@@ -291,9 +274,9 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
 
     for (int s = 0; s < segments; s++) {
         int next_s = (s + 1) % segments;
-        mesh->indices[ii++] = bottom_center;
-        mesh->indices[ii++] = bottom_base + next_s;
-        mesh->indices[ii++] = bottom_base + s;
+        indices[ii++] = bottom_center;
+        indices[ii++] = bottom_base + next_s;
+        indices[ii++] = bottom_base + s;
     }
 
     uint32_t top_base = (uint32_t)vi;
@@ -311,9 +294,9 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
 
     for (int s = 0; s < segments; s++) {
         int next_s = (s + 1) % segments;
-        mesh->indices[ii++] = top_center;
-        mesh->indices[ii++] = top_base + s;
-        mesh->indices[ii++] = top_base + next_s;
+        indices[ii++] = top_center;
+        indices[ii++] = top_base + s;
+        indices[ii++] = top_base + next_s;
     }
 
     return mesh;
@@ -336,6 +319,7 @@ tc_mesh* tc_primitive_cone_new(float radius, float height, int segments) {
 
     float half_h = height * 0.5f;
     size_t vi = 0;
+    uint32_t* indices = (uint32_t*)mesh->indices;
     size_t ii = 0;
 
     uint32_t apex_idx = (uint32_t)vi;
@@ -358,9 +342,9 @@ tc_mesh* tc_primitive_cone_new(float radius, float height, int segments) {
 
     for (int s = 0; s < segments; s++) {
         int next_s = (s + 1) % segments;
-        mesh->indices[ii++] = apex_idx;
-        mesh->indices[ii++] = base_start + next_s;
-        mesh->indices[ii++] = base_start + s;
+        indices[ii++] = apex_idx;
+        indices[ii++] = base_start + next_s;
+        indices[ii++] = base_start + s;
     }
 
     uint32_t cap_start = (uint32_t)vi;
@@ -378,9 +362,9 @@ tc_mesh* tc_primitive_cone_new(float radius, float height, int segments) {
 
     for (int s = 0; s < segments; s++) {
         int next_s = (s + 1) % segments;
-        mesh->indices[ii++] = cap_center;
-        mesh->indices[ii++] = cap_start + next_s;
-        mesh->indices[ii++] = cap_start + s;
+        indices[ii++] = cap_center;
+        indices[ii++] = cap_start + next_s;
+        indices[ii++] = cap_start + s;
     }
 
     return mesh;
@@ -415,6 +399,7 @@ tc_mesh* tc_primitive_plane_new(float width, float height, int segments_w, int s
         }
     }
 
+    uint32_t* indices = (uint32_t*)mesh->indices;
     size_t ii = 0;
     for (int h = 0; h < segments_h; h++) {
         for (int w = 0; w < segments_w; w++) {
@@ -423,12 +408,12 @@ tc_mesh* tc_primitive_plane_new(float width, float height, int segments_w, int s
             uint32_t v2 = v0 + (segments_w + 1);
             uint32_t v3 = v2 + 1;
 
-            mesh->indices[ii++] = v0;
-            mesh->indices[ii++] = v2;
-            mesh->indices[ii++] = v1;
-            mesh->indices[ii++] = v1;
-            mesh->indices[ii++] = v2;
-            mesh->indices[ii++] = v3;
+            indices[ii++] = v0;
+            indices[ii++] = v2;
+            indices[ii++] = v1;
+            indices[ii++] = v1;
+            indices[ii++] = v2;
+            indices[ii++] = v3;
         }
     }
 
@@ -439,48 +424,66 @@ tc_mesh* tc_primitive_plane_new(float width, float height, int segments_w, int s
 // Lazy Singleton Primitives (registered in mesh registry)
 // ============================================================================
 
-static tc_mesh_handle g_unit_cube = {0};
-static tc_mesh_handle g_unit_sphere = {0};
-static tc_mesh_handle g_unit_cylinder = {0};
-static tc_mesh_handle g_unit_cone = {0};
-static tc_mesh_handle g_unit_plane = {0};
+static mesh_mutex primitive_mutex = MESH_MUTEX_INITIALIZER;
+static tc_mesh_handle shared_primitive(tc_mesh_handle* owner, const char* name, tc_mesh* (*build)(void)) {
+    mesh_lock(&primitive_mutex);
+    tc_mesh_handle cached = *owner;
+    mesh_unlock(&primitive_mutex);
+    if (tc_mesh_is_valid(cached))
+        return cached;
+    tc_mesh_handle candidate = create_primitive_in_registry(name, build());
+    mesh_lock(&primitive_mutex);
+    bool installed = tc_mesh_handle_eq(*owner, cached) && !tc_mesh_handle_is_invalid(candidate);
+    if (installed)
+        *owner = candidate;
+    tc_mesh_handle result = *owner;
+    mesh_unlock(&primitive_mutex);
+    if (!installed && !tc_mesh_handle_is_invalid(candidate))
+        tc_mesh_release(candidate);
+    return result;
+}
+
+static tc_mesh* build_cube(void) {
+    return tc_primitive_cube_new(1.0f, 1.0f, 1.0f);
+}
 
 tc_mesh_handle tc_primitive_unit_cube(void) {
-    if (!tc_mesh_is_valid(g_unit_cube)) {
-        tc_mesh* temp = tc_primitive_cube_new(1.0f, 1.0f, 1.0f);
-        g_unit_cube = create_primitive_in_registry("__primitive_unit_cube", temp);
-    }
-    return g_unit_cube;
+    static tc_mesh_handle owner = {UINT32_MAX, 0};
+    return shared_primitive(&owner, "__primitive_unit_cube", build_cube);
+}
+
+static tc_mesh* build_sphere(void) {
+    return tc_primitive_sphere_new(0.5f, 16, 16);
 }
 
 tc_mesh_handle tc_primitive_unit_sphere(void) {
-    if (!tc_mesh_is_valid(g_unit_sphere)) {
-        tc_mesh* temp = tc_primitive_sphere_new(0.5f, 16, 16);
-        g_unit_sphere = create_primitive_in_registry("__primitive_unit_sphere", temp);
-    }
-    return g_unit_sphere;
+    static tc_mesh_handle owner = {UINT32_MAX, 0};
+    return shared_primitive(&owner, "__primitive_unit_sphere", build_sphere);
+}
+
+static tc_mesh* build_cylinder(void) {
+    return tc_primitive_cylinder_new(0.5f, 1.0f, 16);
 }
 
 tc_mesh_handle tc_primitive_unit_cylinder(void) {
-    if (!tc_mesh_is_valid(g_unit_cylinder)) {
-        tc_mesh* temp = tc_primitive_cylinder_new(0.5f, 1.0f, 16);
-        g_unit_cylinder = create_primitive_in_registry("__primitive_unit_cylinder", temp);
-    }
-    return g_unit_cylinder;
+    static tc_mesh_handle owner = {UINT32_MAX, 0};
+    return shared_primitive(&owner, "__primitive_unit_cylinder", build_cylinder);
+}
+
+static tc_mesh* build_cone(void) {
+    return tc_primitive_cone_new(0.5f, 1.0f, 16);
 }
 
 tc_mesh_handle tc_primitive_unit_cone(void) {
-    if (!tc_mesh_is_valid(g_unit_cone)) {
-        tc_mesh* temp = tc_primitive_cone_new(0.5f, 1.0f, 16);
-        g_unit_cone = create_primitive_in_registry("__primitive_unit_cone", temp);
-    }
-    return g_unit_cone;
+    static tc_mesh_handle owner = {UINT32_MAX, 0};
+    return shared_primitive(&owner, "__primitive_unit_cone", build_cone);
+}
+
+static tc_mesh* build_plane(void) {
+    return tc_primitive_plane_new(1.0f, 1.0f, 1, 1);
 }
 
 tc_mesh_handle tc_primitive_unit_plane(void) {
-    if (!tc_mesh_is_valid(g_unit_plane)) {
-        tc_mesh* temp = tc_primitive_plane_new(1.0f, 1.0f, 1, 1);
-        g_unit_plane = create_primitive_in_registry("__primitive_unit_plane", temp);
-    }
-    return g_unit_plane;
+    static tc_mesh_handle owner = {UINT32_MAX, 0};
+    return shared_primitive(&owner, "__primitive_unit_plane", build_plane);
 }

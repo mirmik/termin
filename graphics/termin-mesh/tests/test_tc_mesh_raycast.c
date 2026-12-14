@@ -293,7 +293,7 @@ enum lazy_load_mode {
     LOAD_FAIL,
     LOAD_DESTROY,
     LOAD_REPLACE,
-    LOAD_CHANGE_UUID,
+    LOAD_UNPUBLISH,
     LOAD_REBOOTSTRAP
 };
 
@@ -302,33 +302,32 @@ typedef struct lazy_load_state {
     tc_mesh_handle replacement;
     enum lazy_load_mode mode;
     int calls;
-    bool moved;
+    bool grew;
     bool uuid_survived;
 } lazy_load_state;
 
 static bool mesh_test_loader(const char* uuid, void* user_data) {
     lazy_load_state* state = user_data;
     ++state->calls;
-    const uintptr_t old_address = (uintptr_t)tc_mesh_get(state->target);
-    // The initial pool holds 64 slots. Allocating 128 additional slots forces
-    // growth; tc_pool allocates the new storage before releasing the old one.
+    const size_t initial_count = tc_mesh_count();
+    // Force pool growth while the lazy-load callback is running.
     for (int i = 0; i < 128; ++i) {
         char extra_uuid[40];
         snprintf(extra_uuid, sizeof(extra_uuid), "mesh-loader-extra-%d", i);
         const tc_mesh_handle extra = tc_mesh_create(extra_uuid);
         GUARD_C_CHECK(tc_mesh_is_valid(extra));
     }
-    state->moved = old_address != (uintptr_t)tc_mesh_get(state->target);
+    state->grew = tc_mesh_count() == initial_count + 128;
     if (state->mode == LOAD_GROW && state->calls == 1) {
         // A loader may inspect its target after creating other resources.
-        GUARD_C_CHECK(tc_mesh_get_loaded(state->target) == NULL);
+        GUARD_C_CHECK(tc_mesh_read_loaded(state->target) == NULL);
     }
     // Read the loader argument after relocation, not just at callback entry.
     state->uuid_survived = strcmp(uuid, "mesh-loader-target") == 0;
     if (state->mode == LOAD_FAIL)
         return false;
     if (state->mode == LOAD_DESTROY || state->mode == LOAD_REPLACE) {
-        GUARD_C_CHECK(tc_mesh_destroy(state->target));
+        GUARD_C_CHECK(tc_mesh_release(state->target));
         if (state->mode == LOAD_REPLACE)
             state->replacement = tc_mesh_declare(uuid, "replacement");
         return true;
@@ -339,18 +338,14 @@ static bool mesh_test_loader(const char* uuid, void* user_data) {
         state->replacement = tc_mesh_declare(uuid, "replacement");
         return true;
     }
-    tc_mesh* mesh = tc_mesh_get(state->target);
-    if (state->mode == LOAD_CHANGE_UUID) {
-        tc_resource_header_set_uuid(&mesh->header, "changed-identity", "mesh_test_loader");
+    if (state->mode == LOAD_UNPUBLISH) {
+        GUARD_C_CHECK(tc_mesh_unpublish(state->target));
         return true;
     }
     const float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
     const uint32_t indices[] = {0, 1, 2};
     const tc_vertex_layout layout = tc_vertex_layout_pos();
-    const bool success = tc_mesh_set_data(mesh, vertices, 3, &layout, indices, 3, "lazy triangle");
-    // ensure_loaded, rather than set_data, must publish the load state.
-    mesh->header.is_loaded = 0;
-    return success;
+    return tc_mesh_set_data(state->target, vertices, 3, &layout, indices, 3, "lazy triangle");
 }
 
 static lazy_load_state begin_lazy_mesh_test(enum lazy_load_mode mode) {
@@ -396,7 +391,7 @@ GUARD_C_TEST(test_mesh_lazy_queries_reacquire_after_pool_growth) {
                 state.target, query.point, query.up, query.metric, &edge));
             GUARD_C_CHECK(isfinite(edge.distance));
         }
-        GUARD_C_CHECK(state.moved);
+        GUARD_C_CHECK(state.grew);
         GUARD_C_CHECK(state.uuid_survived);
         GUARD_C_CHECK(tc_mesh_is_loaded(state.target));
         GUARD_C_CHECK(tc_mesh_ensure_loaded(state.target));
@@ -418,11 +413,11 @@ GUARD_C_TEST(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_chan
         const tc_mesh_ray ray = make_default_ray();
         GUARD_C_CHECK_FALSE(tc_mesh_raycast_handle(state.target, &ray, &hit));
         GUARD_C_CHECK(memcmp(&hit, &unchanged, sizeof(hit)) == 0);
-        GUARD_C_CHECK(state.moved);
+        GUARD_C_CHECK(state.grew);
         GUARD_C_CHECK(state.uuid_survived);
         GUARD_C_CHECK(g_raycast_error_log_count > 0);
         GUARD_C_CHECK(strstr(g_last_raycast_error, "mesh-loader-target") != NULL);
-        if (mode == LOAD_FAIL || mode == LOAD_CHANGE_UUID) {
+        if (mode == LOAD_FAIL || mode == LOAD_UNPUBLISH) {
             GUARD_C_CHECK_FALSE(tc_mesh_is_loaded(state.target));
         } else {
             GUARD_C_CHECK_FALSE(tc_mesh_is_valid(state.target));
@@ -442,7 +437,9 @@ GUARD_C_TEST(test_mesh_pointer_queries_require_resident_data_without_loading) {
     lazy_load_state state = begin_lazy_mesh_test(LOAD_GROW);
     tc_resource_set_loader(mesh_test_loader, &state);
     const tc_mesh_ray ray = make_default_ray();
-    tc_mesh* mesh = tc_mesh_get(state.target);
+    GUARD_C_CHECK(tc_mesh_read(state.target) == NULL);
+    tc_mesh empty = {0};
+    const tc_mesh* mesh = &empty;
     expect_rejected(mesh, &ray, "unloaded pointer query", 1);
     tc_mesh_surface_edge_hit edge;
     const tc_mesh_surface_edge_query query = {
@@ -457,9 +454,7 @@ GUARD_C_TEST(test_mesh_pointer_queries_require_resident_data_without_loading) {
         tc_mesh_hit hit;
         GUARD_C_CHECK(tc_mesh_raycast(standalone, &ray, &hit));
         GUARD_C_CHECK_EQ_INT(0, state.calls);
-        free(standalone->vertices);
-        free(standalone->indices);
-        free(standalone);
+        tc_primitive_free(standalone);
     }
     end_lazy_mesh_test();
     return 0;
@@ -470,51 +465,37 @@ static void grow_mesh_pool(void) {
         GUARD_C_CHECK(tc_mesh_is_valid(tc_mesh_create(NULL)));
 }
 
-static void grow_mesh_pool_on_log(tc_log_level level, const char* message) {
-    if (level == TC_LOG_INFO && strstr(message, "DESTROYING mesh")) {
-        tc_log_set_callback(NULL);
-        grow_mesh_pool();
-    }
-}
-
-static void grow_mesh_pool_on_info_log(tc_log_level level, const char* message) {
-    if (level == TC_LOG_INFO && strstr(message, "[tc_mesh_get_all_info] pool_count=")) {
-        tc_log_set_callback(NULL);
-        grow_mesh_pool();
-    }
-}
-
-static void grow_mesh_pool_on_destroy(uint32_t pool_index, void* user_data) {
+static void grow_mesh_pool_on_destroy(tc_mesh_handle handle, uint32_t version, void* user_data) {
     unsigned* hook_calls = user_data;
-    (void)pool_index;
+    (void)handle;
+    GUARD_C_CHECK_EQ_UINT(1, version);
     ++*hook_calls;
     grow_mesh_pool();
 }
 
-GUARD_C_TEST(test_mesh_destroy_reacquires_after_log_and_hook_callbacks) {
-    for (int use_hook = 0; use_hook < 2; ++use_hook) {
-        lazy_load_state state = begin_lazy_mesh_test(LOAD_GROW);
-        unsigned hook_calls = 0;
-        if (use_hook)
-            tc_mesh_registry_add_destroy_hook(grow_mesh_pool_on_destroy, &hook_calls);
-        else
-            tc_log_set_callback(grow_mesh_pool_on_log);
-        GUARD_C_CHECK(tc_mesh_destroy(state.target));
-        GUARD_C_CHECK_FALSE(tc_mesh_contains("mesh-loader-target"));
-        GUARD_C_CHECK_FALSE(tc_mesh_is_valid(state.target));
-        GUARD_C_CHECK_EQ_UINT(128, tc_mesh_count());
-        if (use_hook) {
-            GUARD_C_CHECK_EQ_UINT(1, hook_calls);
-            tc_mesh_registry_remove_destroy_hook(grow_mesh_pool_on_destroy, &hook_calls);
-        }
-        end_lazy_mesh_test();
-    }
+GUARD_C_TEST(test_mesh_version_disposal_allows_reentrant_growth) {
+    lazy_load_state state = begin_lazy_mesh_test(LOAD_GROW);
+    unsigned hook_calls = 0;
+    tc_vertex_layout layout = tc_vertex_layout_pos();
+    GUARD_C_REQUIRE(tc_mesh_set_data(state.target, NULL, 0, &layout, NULL, 0, NULL));
+    GUARD_C_REQUIRE(tc_mesh_registry_add_destroy_hook(grow_mesh_pool_on_destroy, &hook_calls));
+    const tc_mesh* held = tc_mesh_read(state.target);
+    GUARD_C_REQUIRE(held);
+    GUARD_C_CHECK(tc_mesh_release(state.target));
+    GUARD_C_CHECK_FALSE(tc_mesh_contains("mesh-loader-target"));
+    GUARD_C_CHECK_FALSE(tc_mesh_is_valid(state.target));
+    GUARD_C_CHECK_EQ_UINT(0, hook_calls);
+    tc_mesh_read_release(held);
+    GUARD_C_CHECK_EQ_UINT(128, tc_mesh_count());
+    GUARD_C_CHECK_EQ_UINT(1, hook_calls);
+    tc_mesh_registry_remove_destroy_hook(grow_mesh_pool_on_destroy, &hook_calls);
+    end_lazy_mesh_test();
     return 0;
 }
 
-GUARD_C_TEST(test_mesh_info_sizes_snapshot_after_log_callback) {
+GUARD_C_TEST(test_mesh_info_snapshot_after_growth) {
     begin_lazy_mesh_test(LOAD_GROW);
-    tc_log_set_callback(grow_mesh_pool_on_info_log);
+    grow_mesh_pool();
     size_t count = 0;
     tc_mesh_info* infos = tc_mesh_get_all_info(&count);
     GUARD_C_CHECK(infos != NULL);
@@ -522,7 +503,7 @@ GUARD_C_TEST(test_mesh_info_sizes_snapshot_after_log_callback) {
     if (infos) {
         for (size_t i = 0; i < count; ++i)
             GUARD_C_CHECK(tc_mesh_is_valid(infos[i].handle));
-        free(infos);
+        tc_mesh_free_all_info(infos);
     }
     end_lazy_mesh_test();
     return 0;
@@ -537,8 +518,8 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_mesh_lazy_queries_reacquire_after_pool_growth);
     GUARD_C_RUN(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_change);
     GUARD_C_RUN(test_mesh_pointer_queries_require_resident_data_without_loading);
-    GUARD_C_RUN(test_mesh_destroy_reacquires_after_log_and_hook_callbacks);
-    GUARD_C_RUN(test_mesh_info_sizes_snapshot_after_log_callback);
+    GUARD_C_RUN(test_mesh_version_disposal_allows_reentrant_growth);
+    GUARD_C_RUN(test_mesh_info_snapshot_after_growth);
     tc_log_set_callback(NULL);
     return GUARD_C_END();
 }

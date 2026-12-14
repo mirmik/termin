@@ -38,7 +38,7 @@ TC_API void tc_scene_skybox_init(tc_scene_skybox* skybox);
 TC_API void tc_scene_skybox_free(tc_scene_skybox* skybox);
 
 // Ensure skybox mesh exists (creates lazily if needed)
-TC_API struct tc_mesh* tc_scene_skybox_ensure_mesh(tc_scene_skybox* skybox);
+TC_API tc_mesh_handle tc_scene_skybox_ensure_mesh(tc_scene_skybox* skybox);
 
 // Note: Scene skybox API functions (tc_scene_get_skybox,
 // tc_scene_set_skybox_srgb_color, etc.)

@@ -606,7 +606,7 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
     tc_material_phase* phase = tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 11);
     REQUIRE(phase != nullptr);
 
-    termin::TcMesh mesh(tc_mesh_declare("mesh-renderer-lazy-geometry", "Geometry"));
+    auto mesh = termin::TcMesh::adopt(tc_mesh_declare("mesh-renderer-lazy-geometry", "Geometry"));
     REQUIRE(mesh.is_valid());
 
     termin::TcSceneRef scene = termin::TcSceneRef::create("mesh-renderer-render-items");
@@ -673,6 +673,22 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
     CHECK_EQ(renderer->preparations, 3u);
     CHECK_EQ(renderer->populated_items, 5u);
 
+    // Eligibility for the old position-only frame must survive a layout change.
+    const auto normal_layout = tc_vertex_layout_pos_normal();
+    const float revised[18] = {};
+    const uint32_t indices[] = {0, 1, 2};
+    REQUIRE(tc_mesh_set_data(mesh.handle, revised, 3, &normal_layout, indices, 3, nullptr));
+    auto* component = renderer->tc_component_ptr();
+    REQUIRE(tc_phase_mask_contains(tc_component_phase_mask(component), TC_PHASE_NORMAL));
+    for (const auto& item : items) {
+        const auto mask = tc_render_item_component_phase_mask(&item, component);
+        CHECK(tc_phase_mask_contains(mask, TC_PHASE_DEPTH));
+        CHECK_FALSE(tc_phase_mask_contains(mask, TC_PHASE_NORMAL));
+    }
+    // Producers without a stored mask retain the live component contract.
+    tc_render_item uncaptured{};
+    CHECK(tc_phase_mask_contains(tc_render_item_component_phase_mask(&uncaptured, component), TC_PHASE_NORMAL));
+
     tc_mesh_shutdown();
     tc_material_shutdown();
 }
@@ -686,23 +702,24 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         const auto material = tc_material_create("lightmap-instance", "lightmap-instance");
         REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "opaque", 0));
         REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "shadow", 0));
-        termin::TcMesh source(tc_mesh_create("lightmap-shared-geometry"));
+        auto source = termin::TcMesh::adopt(tc_mesh_create("lightmap-shared-geometry"));
         const float vertices[][8] = {
             {0, 0, 0, 0, 0, 1, 0, 0}, {1, 0, 0, 0, 0, 1, 1, 0},
             {1, 1, 0, 0, 0, 1, 1, 1}, {0, 1, 0, 0, 0, 1, 0, 1},
         };
         const uint32_t indices[] = {0, 1, 2, 1, 3, 4};
         const auto layout = tc_vertex_layout_pos_normal_uv();
-        REQUIRE(tc_mesh_set_data(source.get(), vertices, 4, &layout, indices, 6, "shared quad"));
+        REQUIRE(tc_mesh_set_data(source.handle, vertices, 4, &layout, indices, 6, "shared quad"));
         const tc_submesh sections[] = {
             {3, 3, -1, 1, TC_DRAW_TRIANGLES, "second"},
-            {0, 3, 0, 0, TC_DRAW_TRIANGLES, "empty"},
             {0, 3, 0, 0, TC_DRAW_TRIANGLES, "first"},
         };
-        REQUIRE(tc_mesh_set_submeshes(source.get(), sections, 3));
-        // Legacy resources can contain empty sections, unlike the modern builder.
-        source.get()->submeshes[1].index_count = 0;
-        const auto version = source.get()->header.version;
+        REQUIRE(tc_mesh_set_submeshes(source.handle, sections, 2));
+        const auto version = source.version();
+        // Empty sections are rejected at publication. The last valid version remains current.
+        const tc_submesh invalid[] = {sections[0], {}, sections[1]};
+        CHECK_FALSE(tc_mesh_set_submeshes(source.handle, invalid, 3));
+        REQUIRE_EQ(source.version(), version);
         auto scene = termin::TcSceneRef::create("lightmap-scene");
         auto left = scene.create_entity("left");
         auto right = scene.create_entity("right");
@@ -753,7 +770,7 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
                 }
                 if (!opaque)
                     derived = payload.mesh_handle;
-                CHECK_EQ(item.geometry_id, static_cast<int>(opaque * 2));
+                CHECK_EQ(item.geometry_id, static_cast<int>(opaque));
                 CHECK_EQ(payload.submesh_index, opaque);
                 ++opaque;
                 CHECK(tc_mesh_handle_eq(derived, payload.mesh_handle));
@@ -763,8 +780,8 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
             if (!uv)
                 return derived;
             REQUIRE_EQ(opaque, 2u);
-            const auto* mesh = tc_mesh_get(derived);
-            REQUIRE(mesh != nullptr);
+            const auto mesh = termin::TcMeshRead::read(derived);
+            REQUIRE(mesh.get() != nullptr);
             CHECK_FALSE(tc_mesh_handle_eq(derived, source.handle));
             CHECK_FALSE(tc_mesh_contains(mesh->header.uuid));
             REQUIRE_EQ(mesh->vertex_count, expected_vertices);
@@ -796,10 +813,12 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         const auto a = inspect(left_renderer, left_uv, 5);
         const auto b = inspect(right_renderer, right_uv, 4);
         CHECK_FALSE(tc_mesh_handle_eq(a, b));
-        CHECK_EQ(source.get()->header.version, version);
-        CHECK_EQ(std::memcmp(source.get()->vertices, vertices, sizeof(vertices)), 0);
-        CHECK_EQ(std::memcmp(source.get()->indices, indices, sizeof(indices)), 0);
-        CHECK(tc_vertex_layout_find(&source.get()->layout, "lightmap_uv") == nullptr);
+        const auto original = source.read();
+        REQUIRE(original.get() != nullptr);
+        CHECK_EQ(original->header.version, version);
+        CHECK_EQ(std::memcmp(original->vertices, vertices, sizeof(vertices)), 0);
+        CHECK_EQ(std::memcmp(original->indices, indices, sizeof(indices)), 0);
+        CHECK(tc_vertex_layout_find(&original->layout, "lightmap_uv") == nullptr);
         const auto live = tc_mesh_count();
         const tc_lightmap_binding duplicate[] = {bindings[0], bindings[0]};
         CHECK_FALSE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, duplicate, 2));
@@ -809,7 +828,7 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         left_renderer->bake_static = false;
         inspect(left_renderer, nullptr, 0);
         left_renderer->bake_static = true;
-        tc_mesh_bump_version(source.get());
+        REQUIRE(tc_mesh_replace_content(source.handle, version, original.get()));
         inspect(left_renderer, nullptr, 0);
         REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 1));
         CHECK_FALSE(tc_mesh_is_valid(a));
@@ -840,12 +859,12 @@ TEST_CASE("Lightmap derives flat normals and missing material inputs without ove
     {
         auto scene = termin::TcSceneRef::create("lightmap-flat");
         auto entity = scene.create_entity("wedge");
-        termin::TcMesh source(tc_mesh_create("lightmap-wedge"));
+        auto source = termin::TcMesh::adopt(tc_mesh_create("lightmap-wedge"));
         auto layout = tc_vertex_layout_pos();
         REQUIRE(tc_vertex_layout_add(&layout, "custom", 1, TC_ATTRIB_FLOAT32, 4));
         const float vertices[][4] = {{0, 0, 0, 7}, {1, 0, 0, 8}, {0, 1, 0, 9}, {0, 0, 1, 10}};
         const uint32_t indices[] = {0, 1, 2, 0, 3, 1};
-        REQUIRE(tc_mesh_set_data(source.get(), vertices, 4, &layout, indices, 6, "wedge"));
+        REQUIRE(tc_mesh_set_data(source.handle, vertices, 4, &layout, indices, 6, "wedge"));
         const uint8_t sky = 255;
         const float sh[12] = {};
         const float atlas[] = {1, 1, 1, 1};
@@ -854,11 +873,13 @@ TEST_CASE("Lightmap derives flat normals and missing material inputs without ove
         const tc_lightmap_binding binding{entity.handle(), source.handle, uv, 6};
         REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1));
         size_t section = 0;
-        const auto* mesh = tc_mesh_get(tc_scene_get_lightmap_mesh(entity.handle(), source.handle, &section));
-        REQUIRE(mesh != nullptr);
+        const auto mesh = termin::TcMeshRead::read(tc_scene_get_lightmap_mesh(entity.handle(), source.handle, &section));
+        REQUIRE(mesh.get() != nullptr);
+        const auto original = source.read();
+        REQUIRE(original.get() != nullptr);
         REQUIRE_EQ(mesh->vertex_count, 6u);
-        CHECK_EQ(source.get()->layout.attrib_count, 2u);
-        CHECK_EQ(source.get()->vertex_count, 4u);
+        CHECK_EQ(original->layout.attrib_count, 2u);
+        CHECK_EQ(original->vertex_count, 4u);
         const auto* lightmap = tc_vertex_layout_find(&mesh->layout, "lightmap_uv");
         const auto* normal = tc_vertex_layout_find(&mesh->layout, "normal");
         const auto* uv0 = tc_vertex_layout_find(&mesh->layout, "uv");
@@ -1181,7 +1202,9 @@ TEST_CASE("Skinned material enumeration excludes unused slots and never prepares
         REQUIRE(tc_material_add_phase(tc_material_get(unused), tc_shader_handle_invalid(), "opaque", 0));
         termin::TcMesh mesh = make_two_submesh_mesh();
         REQUIRE(mesh.is_valid());
-        mesh.get()->submeshes[1].index_count = 0;
+        const auto original = mesh.read();
+        REQUIRE(original.get() != nullptr);
+        REQUIRE(tc_mesh_set_submeshes(mesh.handle, original->submeshes, 1));
 
         termin::TcSceneRef scene = termin::TcSceneRef::create("enumerated-skinned-mesh");
         termin::Entity owner = scene.create_entity("mesh");
@@ -1223,7 +1246,8 @@ TEST_CASE("Skinned material enumeration excludes unused slots and never prepares
         check_materials_match_render_items(*renderer, context);
         CHECK_EQ(renderer->skin_preparations, before_cutaway);
         renderer->visible_in_camera = true;
-        mesh.get()->submeshes[0].index_count = 0;
+        REQUIRE(tc_mesh_set_data(mesh.handle, original->vertices, original->vertex_count, &original->layout,
+                                 nullptr, 0, nullptr));
         CHECK(enumerate_materials(*renderer, context).empty());
         const size_t preparations = renderer->skin_preparations;
         check_materials_match_render_items(*renderer, context);

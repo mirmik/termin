@@ -1,4 +1,5 @@
 #include <termin/render/render_item_submission.hpp>
+#include <termin/render/render_item_collection.hpp>
 #include <termin/render/render_task.hpp>
 
 #include "render_item_mesh.hpp"
@@ -239,7 +240,7 @@ namespace termin {
                 out_detail = "mesh item has no stable mesh handle";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
-            if (!tc_mesh_is_valid(mesh_handle)) {
+            if (!request.item->payload.mesh.geometry && !tc_mesh_is_valid(mesh_handle)) {
                 out_detail = "mesh handle is stale or invalid";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
@@ -277,7 +278,7 @@ namespace termin {
                 planned = assemble_material_shader_override(override_request);
             }
 
-            tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
+            const auto mesh = read_render_item_mesh(request.item->payload.mesh);
             if (!mesh) {
                 out_detail =
                     tc_mesh_is_valid(mesh_handle) ? "mesh geometry is unavailable" : "mesh handle is stale or invalid";
@@ -285,7 +286,7 @@ namespace termin {
             }
 
             if (out_plan.vertex_transform_kind == VertexTransformKind::SkinnedMesh &&
-                !validate_render_item_skinning(mesh, *request.item)) {
+                !validate_render_item_skinning(mesh.get(), *request.item)) {
                 out_detail = "mesh influences cannot be represented by the skinning palette";
                 return RenderItemTaskRejection::MeshVertexInputMismatch;
             }
@@ -294,7 +295,11 @@ namespace termin {
                 // A malformed declaration can be planned every frame. Keep the
                 // diagnostic useful without turning it into a render-loop flood.
                 static std::mutex diagnostic_mutex;
-                static std::unordered_map<std::string, uint32_t> diagnosed_versions;
+                struct DiagnosedVersion {
+                    tc_mesh_handle handle;
+                    uint32_t version;
+                };
+                static std::unordered_map<std::string, DiagnosedVersion> diagnosed_versions;
                 std::string diagnostic_key =
                     request.contract->debug_pass_name ? request.contract->debug_pass_name : "MeshRenderItemPlanner";
                 diagnostic_key += '|';
@@ -306,9 +311,11 @@ namespace termin {
                 bool should_log = false;
                 {
                     std::lock_guard<std::mutex> lock(diagnostic_mutex);
-                    auto [it, inserted] = diagnosed_versions.emplace(diagnostic_key, mesh->header.version);
-                    should_log = inserted || it->second != mesh->header.version;
-                    it->second = mesh->header.version;
+                    const DiagnosedVersion current{mesh->handle, mesh->header.version};
+                    auto [it, inserted] = diagnosed_versions.emplace(diagnostic_key, current);
+                    should_log = inserted || !tc_mesh_handle_eq(it->second.handle, current.handle) ||
+                                 it->second.version != current.version;
+                    it->second = current;
                 }
                 if (should_log) {
                     tc::Log::error("[RenderItemPlan] skip mesh '%s' in pass '%s': phase contract "

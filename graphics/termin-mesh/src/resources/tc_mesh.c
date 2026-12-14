@@ -1,4 +1,4 @@
-// tc_mesh.c - Mesh reference counting and UUID computation
+#include "mesh_internal.h"
 #include "tgfx/resources/tc_mesh.h"
 #include "tgfx/resources/tc_mesh_registry.h"
 #include <float.h>
@@ -10,36 +10,6 @@
 #include <stdlib.h>
 #include <string.h>
 #include <tcbase/tc_log.h>
-
-// ============================================================================
-// Reference counting
-// ============================================================================
-
-void tc_mesh_add_ref(tc_mesh* mesh) {
-    if (mesh) {
-        mesh->header.ref_count++;
-    }
-}
-
-bool tc_mesh_release(tc_mesh* mesh) {
-    if (!mesh) {
-        return false;
-    }
-    if (mesh->header.ref_count == 0) {
-        tc_log(TC_LOG_WARN,
-               "[tc_mesh_release] uuid=%s name=%s refcount already zero!",
-               mesh->header.uuid,
-               mesh->header.name ? mesh->header.name : "(null)");
-        return false;
-    }
-
-    mesh->header.ref_count--;
-
-    if (mesh->header.ref_count == 0) {
-        return tc_mesh_destroy(tc_mesh_handle_for(mesh));
-    }
-    return false;
-}
 
 // ============================================================================
 // UUID computation (FNV-1a hash)
@@ -80,16 +50,6 @@ typedef struct tc_mesh_bounds_cache_entry {
     bool reported_skinning_error;
     bool available;
 } tc_mesh_bounds_cache_entry;
-
-void tc_mesh_clear_bounds_cache(tc_mesh* mesh) {
-    if (!mesh) {
-        return;
-    }
-    free(mesh->_bounds_cache);
-    mesh->_bounds_cache = NULL;
-    mesh->_bounds_cache_count = 0;
-    mesh->_bounds_cache_initialized = false;
-}
 
 static const tc_vertex_attrib* find_attribute(const tc_vertex_layout* layout, const char* name) {
     for (size_t i = 0; i < layout->attrib_count; ++i) {
@@ -163,10 +123,8 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
     return true;
 }
 
-static const char* tc_mesh_refresh_bounds_cache(tc_mesh* mesh) {
-    tc_mesh_clear_bounds_cache(mesh);
-    mesh->_bounds_cache_version = mesh->header.version;
-    mesh->_bounds_cache_initialized = true;
+static const char* tc_mesh_refresh_bounds_cache(const tc_mesh* mesh, tc_mesh_query_cache* cache) {
+    cache->initialized = true;
 
     if (mesh->submesh_count == 0) {
         return NULL;
@@ -196,17 +154,17 @@ static const char* tc_mesh_refresh_bounds_cache(tc_mesh* mesh) {
         invalid_reason = "bounds cache size overflows size_t";
         goto invalid;
     }
-    mesh->_bounds_cache = calloc(mesh->submesh_count, sizeof(tc_mesh_bounds_cache_entry));
-    if (!mesh->_bounds_cache) {
+    cache->entries = calloc(mesh->submesh_count, sizeof(tc_mesh_bounds_cache_entry));
+    if (!cache->entries) {
         invalid_reason = "bounds cache allocation failed";
         goto invalid;
     }
-    mesh->_bounds_cache_count = mesh->submesh_count;
+    cache->count = mesh->submesh_count;
     for (size_t i = 0; i < mesh->submesh_count; ++i) {
         if (mesh->submeshes[i].index_count == 0) {
             continue;
         }
-        tc_mesh_bounds_cache_entry* entry = &mesh->_bounds_cache[i];
+        tc_mesh_bounds_cache_entry* entry = &cache->entries[i];
         entry->available = tc_mesh_compute_section_bounds(mesh, &mesh->submeshes[i], position, entry);
         if (!entry->available && !invalid_reason) {
             invalid_reason = "submesh index range, referenced vertex or position is invalid";
@@ -216,59 +174,66 @@ invalid:
     return invalid_reason;
 }
 
-bool tc_mesh_validate_submesh_skinning(tc_mesh* mesh,
-                                       size_t submesh_index,
-                                       uint32_t bone_count,
-                                       uint32_t palette_limit) {
-    if (!mesh || !mesh->header.is_loaded || submesh_index >= mesh->submesh_count) {
-        tc_log_error("tc_mesh_validate_submesh_skinning: unavailable submesh %zu", submesh_index);
+// Copy the result before unlocking. Logging can reenter any mesh query.
+// Standalone CPU geometry has no private state and uses a transient scan.
+static bool query_section(const tc_mesh* mesh, size_t index, tc_mesh_bounds_cache_entry* out,
+                          const char** reason, uint32_t bones, uint32_t limit, bool skinning) {
+    tc_mesh_query_cache local = {0};
+    tc_mesh_query_cache* cache = mesh->_cache ? mesh->_cache : &local;
+    if (mesh->_cache)
+        mesh_lock(&cache->mutex);
+    if (!cache->initialized)
+        *reason = tc_mesh_refresh_bounds_cache(mesh, cache);
+    bool found = index < cache->count;
+    if (found) {
+        tc_mesh_bounds_cache_entry* entry = &cache->entries[index];
+        *out = *entry;
+        if (skinning && (!entry->available || !entry->valid_influences ||
+                         entry->required_bones > bones || entry->required_bones > limit))
+            entry->reported_skinning_error = true;
+    }
+    if (mesh->_cache)
+        mesh_unlock(&cache->mutex);
+    else
+        free(local.entries);
+    return found;
+}
+
+bool tc_mesh_validate_submesh_skinning(const tc_mesh* mesh, size_t index, uint32_t bones, uint32_t limit) {
+    if (!mesh || !mesh->header.is_loaded || index >= mesh->submesh_count) {
+        tc_log_error("tc_mesh_validate_submesh_skinning: unavailable submesh %zu", index);
         return false;
     }
     const char* reason = NULL;
-    if (!mesh->_bounds_cache_initialized || mesh->_bounds_cache_version != mesh->header.version)
-        reason = tc_mesh_refresh_bounds_cache(mesh);
     const char* name = mesh->header.name ? mesh->header.name : mesh->header.uuid;
-    if (submesh_index >= mesh->_bounds_cache_count) {
+    tc_mesh_bounds_cache_entry entry;
+    if (!query_section(mesh, index, &entry, &reason, bones, limit, true)) {
         tc_log_error("Cannot validate skinning for mesh '%s': %s (bones=%u, limit=%u)",
-                     name, reason ? reason : "invalid geometry", bone_count, palette_limit);
+                     name, reason ? reason : "invalid geometry", bones, limit);
         return false;
     }
-    tc_mesh_bounds_cache_entry* entry = &mesh->_bounds_cache[submesh_index];
-    const bool valid = entry->available && entry->valid_influences;
-    if (valid && entry->required_bones <= bone_count && entry->required_bones <= palette_limit)
+    const bool valid = entry.available && entry.valid_influences;
+    if (valid && entry.required_bones <= bones && entry.required_bones <= limit)
         return true;
-    if (!entry->reported_skinning_error) {
-        entry->reported_skinning_error = true;
+    if (!entry.reported_skinning_error)
         tc_log_error("Cannot skin mesh '%s' (%s) submesh %zu: %s (bones=%u, limit=%u, required=%u)",
-                     name, mesh->header.uuid, submesh_index,
+                     name, mesh->header.uuid, index,
                      valid ? "weighted joint outside palette" : "invalid geometry or joint attributes",
-                     bone_count, palette_limit, entry->required_bones);
-    }
+                     bones, limit, entry.required_bones);
     return false;
 }
 
-bool tc_mesh_get_submesh_bounds(tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds) {
-    if (!mesh || !out_bounds || !mesh->header.is_loaded || submesh_index >= mesh->submesh_count) {
+bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc_aabb* out_bounds) {
+    if (!mesh || !out_bounds || !mesh->header.is_loaded || index >= mesh->submesh_count)
         return false;
-    }
-    const char* invalid_reason = NULL;
-    if (!mesh->_bounds_cache_initialized || mesh->_bounds_cache_version != mesh->header.version) {
-        invalid_reason = tc_mesh_refresh_bounds_cache(mesh);
-    }
-    const bool available = submesh_index < mesh->_bounds_cache_count &&
-                           mesh->_bounds_cache[submesh_index].available;
-    if (available) {
-        *out_bounds = mesh->_bounds_cache[submesh_index].bounds;
-    }
-    // Log callbacks can mutate/grow the registry pool, so do not access mesh
-    // after invoking the callback.
-    if (invalid_reason) {
-        tc_log(TC_LOG_ERROR,
-               "tc_mesh_get_submesh_bounds: mesh '%s' version=%u: %s; unavailable bounds disable culling",
-               mesh->header.name ? mesh->header.name : mesh->header.uuid,
-               mesh->header.version,
-               invalid_reason);
-    }
+    const char* reason = NULL;
+    tc_mesh_bounds_cache_entry entry;
+    bool available = query_section(mesh, index, &entry, &reason, 0, 0, false) && entry.available;
+    if (available)
+        *out_bounds = entry.bounds;
+    if (reason)
+        tc_log_error("tc_mesh_get_submesh_bounds: mesh '%s' version=%u: %s; unavailable bounds disable culling",
+                     mesh->header.name ? mesh->header.name : mesh->header.uuid, mesh->header.version, reason);
     return available;
 }
 

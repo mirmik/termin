@@ -469,12 +469,28 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                 raise ValueError(f"Duplicate {kind} key '{key}' in '{self.name}'")
             active[kind].add(key)
             current = asset.cached_data
-            target = str(uuid4()) if current is not None else asset.uuid
             with self._load_stage(f"prepare-{kind}", child=key):
+                if kind == "mesh" and native:
+                    candidate = build(*args, asset.uuid, existing=current, **kwargs)
+                    prepared.append((asset, candidate.publish))
+                    return
+
+                target = str(uuid4()) if current is not None else asset.uuid
+                expected = current.version if kind == "mesh" and current is not None else None
                 handle = build(*args, target, **kwargs)
                 if handle is None or not handle.is_valid or handle.uuid != target:
                     raise RuntimeError(f"Failed to build {kind} '{key}' in '{self.name}'")
-                prepared.append((asset, current, handle))
+
+                def publish():
+                    if current is None:
+                        return handle
+                    if kind == "mesh":
+                        current._replace_content(handle, expected)
+                    else:
+                        current._exchange_payload(handle)
+                    return current
+
+                prepared.append((asset, publish))
 
         try:
             if native:
@@ -492,8 +508,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
                 key = mesh.resource_key if native else mesh.name
                 asset = self._mesh_assets.get(key) or self._create_new_mesh_asset(key, mesh.name)
                 if native:
-                    prepare("mesh", key, asset, document.build_mesh, mesh.native_index,
-                            name=mesh.name, convert_to_z_up=self._convert_to_z_up)
+                    prepare("mesh", key, asset, document.prepare_mesh, mesh.native_index,
+                            name=asset.name, convert_to_z_up=self._convert_to_z_up)
                 else:
                     prepare("mesh", key, asset, _glb_mesh_to_tc_mesh, mesh)
 
@@ -518,11 +534,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             raise
 
         with self._load_stage("publish-children"):
-            for asset, current, handle in prepared:
-                if current is not None:
-                    current._exchange_payload(handle)
-                    handle = current
-                asset.set_runtime_data(handle, loaded=True)
+            for asset, publish in prepared:
+                asset.set_runtime_data(publish(), loaded=True)
             self._retire_except(active)
 
         if (previous != active or self._mesh_spec_changed) and self._source_path:

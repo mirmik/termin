@@ -21,6 +21,7 @@ namespace tgfx {
     // Backend-neutral bridge from the canonical Termin C mesh resource to tgfx2
     // draw handles. The mesh remains the source of layout/index/topology data;
     // this layer only materializes or reuses backend buffers for the active device.
+    // Keep the source version pinned until the binding's last use in command recording.
     struct Tgfx2MeshBinding {
         BufferHandle vertex_buffer;
         BufferHandle index_buffer;
@@ -32,7 +33,7 @@ namespace tgfx {
         bool destroy_index_buffer = false;
     };
 
-    TGFX2_API Tgfx2MeshBinding wrap_mesh_as_tgfx2(IRenderDevice& device, tc_mesh* mesh);
+    TGFX2_API Tgfx2MeshBinding wrap_mesh_as_tgfx2(IRenderDevice& device, const tc_mesh* mesh);
 
     TGFX2_API void release_mesh_binding(IRenderDevice& device, const Tgfx2MeshBinding& binding);
 
@@ -63,36 +64,36 @@ namespace tgfx {
     // depth/id/shadow passes trim unused attributes while keeping the standard mesh
     // wrapping/upload/release path.
     TGFX2_API bool
-    draw_tc_mesh(RenderContext2& ctx, tc_mesh* mesh, const VertexBufferLayout* layout_override = nullptr);
+    draw_tc_mesh(RenderContext2& ctx, const tc_mesh* mesh, const VertexBufferLayout* layout_override = nullptr);
 
-    TGFX2_API bool draw_tc_mesh(RenderContext2& ctx, tc_mesh* mesh, const VertexLayoutDesc* layout_override);
+    TGFX2_API bool draw_tc_mesh(RenderContext2& ctx, const tc_mesh* mesh, const VertexLayoutDesc* layout_override);
 
     TGFX2_API bool draw_tc_submesh(RenderContext2& ctx,
-                                   tc_mesh* mesh,
+                                   const tc_mesh* mesh,
                                    size_t submesh_index,
                                    const VertexBufferLayout* layout_override = nullptr);
 
     TGFX2_API bool
-    draw_tc_submesh(RenderContext2& ctx, tc_mesh* mesh, size_t submesh_index, const VertexLayoutDesc* layout_override);
+    draw_tc_submesh(RenderContext2& ctx, const tc_mesh* mesh, size_t submesh_index, const VertexLayoutDesc* layout_override);
 
     TGFX2_API bool draw_tc_mesh(RenderContext2& ctx,
-                                tc_mesh* mesh,
+                                const tc_mesh* mesh,
                                 std::initializer_list<uint32_t> used_locations,
                                 bool use_shader_input_locations = false);
 
     TGFX2_API bool draw_tc_submesh(RenderContext2& ctx,
-                                   tc_mesh* mesh,
+                                   const tc_mesh* mesh,
                                    size_t submesh_index,
                                    std::initializer_list<uint32_t> used_locations,
                                    bool use_shader_input_locations = false);
 
     TGFX2_API bool draw_tc_mesh(RenderContext2& ctx,
-                                tc_mesh* mesh,
+                                const tc_mesh* mesh,
                                 std::initializer_list<std::string_view> used_semantics,
                                 bool use_shader_input_locations = false);
 
     TGFX2_API bool draw_tc_submesh(RenderContext2& ctx,
-                                   tc_mesh* mesh,
+                                   const tc_mesh* mesh,
                                    size_t submesh_index,
                                    std::initializer_list<std::string_view> used_semantics,
                                    bool use_shader_input_locations = false);

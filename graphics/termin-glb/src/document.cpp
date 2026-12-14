@@ -1370,15 +1370,14 @@ bool termin_glb_document_animation_channel_info(const termin_glb_document* docum
     return true;
 }
 
-bool termin_glb_document_build_mesh(termin_glb_document* document,
-                                    size_t mesh_index,
-                                    const char* mesh_uuid,
-                                    const char* mesh_name,
-                                    bool convert_to_z_up,
-                                    termin_glb_error* error) {
+bool termin_glb_document_prepare_mesh(termin_glb_document* document,
+                                      size_t mesh_index,
+                                      tc_mesh_data_builder* out,
+                                      bool convert_to_z_up,
+                                      termin_glb_error* error) {
     termin_glb_error_clear(error);
-    if (!document || !document->data || !mesh_uuid || mesh_uuid[0] == '\0') {
-        set_error(error, TERMIN_GLB_ERROR_INTERNAL, "static mesh build requires a document and non-empty UUID");
+    if (!document || !document->data || !out) {
+        set_error(error, TERMIN_GLB_ERROR_INTERNAL, "mesh preparation requires a document and destination builder");
         return false;
     }
 
@@ -1476,7 +1475,6 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
         return false;
     }
 
-    bool success = false;
     size_t vertex_base = 0;
     size_t index_base = 0;
     std::unordered_map<const cgltf_material*, uint32_t> material_slots;
@@ -1828,43 +1826,44 @@ bool termin_glb_document_build_mesh(termin_glb_document* document,
         goto cleanup;
     }
 
-    {
-        const char* effective_name = mesh_name && mesh_name[0] != '\0' ? mesh_name : info.name;
-        tc_mesh_handle handle = tc_mesh_declare(mesh_uuid, effective_name);
-        tc_mesh* target = tc_mesh_get(handle);
-        if (!target) {
-            set_error(error,
-                      TERMIN_GLB_ERROR_INTERNAL,
-                      "%s: mesh[%zu] '%s' could not resolve target tc_mesh UUID '%s'",
-                      document->path.c_str(),
-                      mesh_index,
-                      info.name,
-                      mesh_uuid);
-            goto cleanup;
-        }
-        if (!tc_mesh_data_builder_commit(target, &builder, effective_name)) {
-            set_error(error,
-                      TERMIN_GLB_ERROR_INTERNAL,
-                      "%s: mesh[%zu] '%s' transactional tc_mesh commit failed",
-                      document->path.c_str(),
-                      mesh_index,
-                      info.name);
-            goto cleanup;
-        }
-    }
-    success = true;
+    *out = builder;
+    return true;
 
 cleanup:
     tc_mesh_data_builder_discard(&builder);
-    return success;
+    return false;
+}
+
+bool termin_glb_document_build_mesh(termin_glb_document* document,
+                                    size_t mesh_index,
+                                    tc_mesh_handle target,
+                                    const char* mesh_name,
+                                    bool convert_to_z_up,
+                                    termin_glb_error* error) {
+    const uint32_t expected = tc_mesh_version(target);
+    tc_mesh_data_builder builder{};
+    if (!termin_glb_document_prepare_mesh(document, mesh_index, &builder, convert_to_z_up, error))
+        return false;
+    termin_glb_mesh_info info{};
+    if (!termin_glb_document_mesh_info(document, mesh_index, &info, error)) {
+        tc_mesh_data_builder_discard(&builder);
+        return false;
+    }
+    const char* name = mesh_name && *mesh_name ? mesh_name : info.name;
+    if (tc_mesh_data_builder_commit(target, expected, &builder, name))
+        return true;
+    tc_mesh_data_builder_discard(&builder);
+    set_error(error, TERMIN_GLB_ERROR_INTERNAL, "%s: mesh[%zu] '%s' transactional tc_mesh commit failed",
+              document->path.c_str(), mesh_index, name);
+    return false;
 }
 
 bool termin_glb_document_build_static_mesh(termin_glb_document* document,
                                            size_t mesh_index,
-                                           const char* mesh_uuid,
+                                           tc_mesh_handle target,
                                            const char* mesh_name,
                                            bool convert_to_z_up,
                                            termin_glb_error* error) {
     return termin_glb_document_build_mesh(
-        document, mesh_index, mesh_uuid, mesh_name, convert_to_z_up, error);
+        document, mesh_index, target, mesh_name, convert_to_z_up, error);
 }

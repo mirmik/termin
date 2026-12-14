@@ -40,7 +40,9 @@ def static_layout(scene, *, include_materials: bool = False) -> tuple:
     """Cheap in-process change detector for editor events. No vertex data is read."""
     layout = []
     for entity, component, model, renderer in _static_meshes(scene):
-        mesh = component.mesh
+        mesh = component.mesh.mesh if include_materials else component.mesh
+        if mesh is None:
+            raise ValueError(f"{entity.name}: cannot load mesh geometry")
         item = (entity.uuid, mesh.uuid, mesh.version, component.mesh_revision, model.tobytes())
         if include_materials:
             slots = {part.material_slot for part in mesh.submeshes if part.index_count} or {0}
@@ -126,8 +128,10 @@ class Geometry:
             if not uid or uid in objects:
                 raise ValueError(f"{entity.name}: expected one static renderer per unique entity UUID")
             try:
-                mesh = component.mesh
-                if include_lightmaps and mesh.mesh.layout.find("lightmap_uv") is not None:
+                mesh = component.mesh.mesh
+                if mesh is None:
+                    raise ValueError("cannot load mesh geometry")
+                if include_lightmaps and mesh.layout.find("lightmap_uv") is not None:
                     raise ValueError("lightmap_uv is reserved for generated lightmap coordinates")
                 triangles, indices, sections = _triangles(mesh, model)
                 if include_materials:

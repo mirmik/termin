@@ -36,8 +36,6 @@
 
 extern "C" {
 #include <tcbase/tc_log.h>
-#include <tgfx/resources/tc_mesh.h>
-#include <tgfx/resources/tc_mesh_registry.h>
 #include <tgfx/resources/tc_shader.h>
 #include <tgfx/resources/tc_shader_registry.h>
 #include <tgfx/resources/tc_texture.h>
@@ -55,10 +53,6 @@ static constexpr uint32_t TGFX2_VULKAN_DEFAULT_API_VERSION = VK_API_VERSION_1_3;
 // `tc_*_registry_remove_destroy_hook` can match against.
 static void vulkan_invalidate_tc_texture_trampoline(uint32_t pool_index, void* user) {
     static_cast<tgfx::VulkanRenderDevice*>(user)->invalidate_tc_texture_cache(pool_index);
-}
-
-static void vulkan_invalidate_tc_mesh_trampoline(uint32_t pool_index, void* user) {
-    static_cast<tgfx::VulkanRenderDevice*>(user)->invalidate_tc_mesh_cache(pool_index);
 }
 
 static void vulkan_invalidate_tc_shader_trampoline(uint32_t pool_index, void* user) {
@@ -276,11 +270,8 @@ namespace tgfx {
         gpu_timestamp_frames_.fill(-1);
         create_gpu_timestamp_pools();
 
-        // Subscribe to registry destroy-hooks so per-device tc_texture /
-        // tc_mesh / tc_shader caches get invalidated before a slot is recycled. The
-        // matching unregister calls live in the destructor.
+        // The mesh cache manages its own subscription to version retirement.
         tc_texture_registry_add_destroy_hook(&vulkan_invalidate_tc_texture_trampoline, this);
-        tc_mesh_registry_add_destroy_hook(&vulkan_invalidate_tc_mesh_trampoline, this);
         tc_shader_registry_add_destroy_hook(&vulkan_invalidate_tc_shader_trampoline, this);
     }
 
@@ -290,7 +281,6 @@ namespace tgfx {
         // half-destroyed device.
         tc_shader_registry_remove_destroy_hook(&vulkan_invalidate_tc_shader_trampoline, this);
         tc_texture_registry_remove_destroy_hook(&vulkan_invalidate_tc_texture_trampoline, this);
-        tc_mesh_registry_remove_destroy_hook(&vulkan_invalidate_tc_mesh_trampoline, this);
 
         // Shutdown is the one place where a full device-wide wait is actually
         // correct: everything queued must finish before we tear down VkImages,
@@ -315,13 +305,12 @@ namespace tgfx {
         // views are bound to device_ which is still alive at this point.
         swapchain_.reset();
 
-        // Drop per-device tc_texture / tc_mesh / tc_shader caches. The Vulkan
+        // Drop texture and shader maps. Mesh entries expire with the device. The Vulkan
         // objects those caches point at are owned through the handle pools
         // (buffers_, textures_) and get released by the blanket per-pool loops
         // below, so we just need to clear the cache maps here — no explicit
         // destroy() calls required.
         tc_texture_cache_.clear();
-        tc_mesh_cache_.clear();
         tc_shader_cache_.clear();
 
         // Deferred-destroy queues are now safe to release (GPU is idle).
@@ -1180,6 +1169,7 @@ namespace tgfx {
 
     void VulkanRenderDevice::submit(ICommandList& cmd) {
         device_failure_.require_operational("frame submit");
+        tc_mesh_cache_.collect(*this);
         const bool stats_enabled = vulkan_stats_enabled();
         auto& vcmd = static_cast<VulkanCommandList&>(cmd);
         VkCommandBuffer main_cb = vcmd.command_buffer();

@@ -625,7 +625,7 @@ float tc_scene_get_skybox_bottom_exponent(tc_scene_handle h) {
     return state ? state->skybox.bottom_exponent : 1.0f;
 }
 
-void tc_scene_set_skybox_mesh(tc_scene_handle h, tc_mesh* mesh) {
+void tc_scene_set_skybox_mesh(tc_scene_handle h, tc_mesh_handle mesh) {
     if (!tc_scene_alive(h))
         return;
     if (!tc_scene_render_state_ensure(h))
@@ -634,38 +634,22 @@ void tc_scene_set_skybox_mesh(tc_scene_handle h, tc_mesh* mesh) {
     if (!state)
         return;
     tc_scene_skybox* skybox = &state->skybox;
-    tc_mesh_handle mesh_handle = tc_mesh_handle_invalid();
-    if (mesh) {
-        mesh_handle = tc_mesh_find(mesh->header.uuid);
-        if (tc_mesh_handle_is_invalid(mesh_handle)) {
-            mesh_handle = tc_mesh_find_by_name(mesh->header.name);
-        }
-        if (tc_mesh_handle_is_invalid(mesh_handle)) {
-            return;
-        }
-        if (tc_mesh_handle_eq(skybox->mesh, mesh_handle)) {
-            return;
-        }
-    }
-    if (!tc_mesh_handle_is_invalid(skybox->mesh)) {
-        tc_mesh* old_mesh = tc_mesh_get(skybox->mesh);
-        if (old_mesh) {
-            tc_mesh_release(old_mesh);
-        }
-    }
-    skybox->mesh = tc_mesh_handle_invalid();
-    if (mesh) {
-        skybox->mesh = mesh_handle;
-        tc_mesh_add_ref(mesh);
-    }
+    if (tc_mesh_handle_eq(skybox->mesh, mesh))
+        return;
+    if (!tc_mesh_handle_is_invalid(mesh) && !tc_mesh_acquire(mesh))
+        return;
+    tc_mesh_handle old = skybox->mesh;
+    skybox->mesh = mesh;
+    if (!tc_mesh_handle_is_invalid(old))
+        tc_mesh_release(old);
 }
 
-tc_mesh* tc_scene_get_skybox_mesh(tc_scene_handle h) {
+tc_mesh_handle tc_scene_get_skybox_mesh(tc_scene_handle h) {
     if (!tc_scene_alive(h))
-        return NULL;
+        return tc_mesh_handle_invalid();
     tc_scene_render_state* state = tc_scene_render_state_get(h);
     if (!state)
-        return NULL;
+        return tc_mesh_handle_invalid();
     return tc_scene_skybox_ensure_mesh(&state->skybox);
 }
 

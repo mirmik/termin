@@ -451,10 +451,9 @@ namespace tgfx {
         //
         // Lookup-or-upload entry points consumed by `tgfx2_bridge::wrap_*_as_tgfx2`.
         // tc_* registries are the canonical engine resource layer; each backend
-        // materializes those resources into native GPU objects and caches them by
-        // `header.pool_index`, re-uploading when `header.version` bumps. Returned
-        // handles are OWNED by the device - the caller must NOT pass them to
-        // `destroy()`.
+        // materializes resources into device-owned GPU objects. The mesh
+        // caller keeps its immutable version pinned through command recording.
+        // Cache keys include index, generation and geometry version.
         // Texture loading may relocate the entire tc_texture registry. Incoming
         // pointers are borrowed only until the call; reacquire registry pointers
         // by their generation handles afterwards, including unrelated textures.
@@ -464,16 +463,15 @@ namespace tgfx {
         virtual TextureHandle ensure_tc_texture(tc_texture* /*tex*/) {
             return {};
         }
-        virtual std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(tc_mesh* /*mesh*/) {
+        virtual std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* /*mesh*/) {
             return {};
         }
         virtual bool ensure_tc_shader(tc_shader* /*shader*/, ShaderHandle* /*out_vs*/, ShaderHandle* /*out_fs*/) {
             return false;
         }
-        // Invoked by tc_texture_registry / tc_mesh_registry destroy-hooks to
+        // Invoked by tc_texture_registry / tc_shader_registry destroy-hooks to
         // drop a cached entry before the resource's pool slot is recycled.
         virtual void invalidate_tc_texture_cache(uint32_t /*pool_index*/) {}
-        virtual void invalidate_tc_mesh_cache(uint32_t /*pool_index*/) {}
         virtual void invalidate_tc_shader_cache(uint32_t /*pool_index*/) {}
     };
 

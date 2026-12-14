@@ -12,7 +12,6 @@
 #include <tcbase/tc_log.hpp>
 
 extern "C" {
-#include "tgfx/resources/tc_mesh.h"
 #include "tgfx/resources/tc_shader.h"
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
@@ -238,49 +237,8 @@ namespace tgfx {
         tc_texture_cache_.erase(entry);
     }
 
-    std::pair<BufferHandle, BufferHandle> WebGpuRenderDevice::ensure_tc_mesh(tc_mesh* mesh) {
-        if (!mesh || !mesh->vertices || mesh->vertex_count == 0 || !mesh->indices || mesh->index_count == 0 ||
-            mesh->layout.stride == 0) {
-            tc::Log::error("WebGpuRenderDevice::ensure_tc_mesh: mesh has no CPU geometry");
-            return {};
-        }
-        auto cached = tc_mesh_cache_.find(mesh->header.pool_index);
-        if (cached != tc_mesh_cache_.end() && cached->second.version == mesh->header.version) {
-            return {cached->second.vbo, cached->second.ebo};
-        }
-        if (cached != tc_mesh_cache_.end()) {
-            if (cached->second.vbo)
-                destroy(cached->second.vbo);
-            if (cached->second.ebo)
-                destroy(cached->second.ebo);
-            tc_mesh_cache_.erase(cached);
-        }
-
-        const size_t vertex_bytes = tc_mesh_vertices_size(mesh);
-        const size_t index_bytes = tc_mesh_indices_size(mesh);
-        BufferHandle vbo = create_buffer({vertex_bytes, BufferUsage::Vertex | BufferUsage::CopyDst});
-        if (!vbo)
-            return {};
-        upload_buffer(vbo, std::span<const uint8_t>(static_cast<const uint8_t*>(mesh->vertices), vertex_bytes));
-        BufferHandle ebo = create_buffer({index_bytes, BufferUsage::Index | BufferUsage::CopyDst});
-        if (!ebo) {
-            destroy(vbo);
-            return {};
-        }
-        upload_buffer(ebo, std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(mesh->indices), index_bytes));
-        tc_mesh_cache_.emplace(mesh->header.pool_index, CachedTcMeshEntry{vbo, ebo, mesh->header.version});
-        return {vbo, ebo};
-    }
-
-    void WebGpuRenderDevice::invalidate_tc_mesh_cache(uint32_t pool_index) {
-        auto entry = tc_mesh_cache_.find(pool_index);
-        if (entry == tc_mesh_cache_.end())
-            return;
-        if (entry->second.vbo)
-            destroy(entry->second.vbo);
-        if (entry->second.ebo)
-            destroy(entry->second.ebo);
-        tc_mesh_cache_.erase(entry);
+    std::pair<BufferHandle, BufferHandle> WebGpuRenderDevice::ensure_tc_mesh(const tc_mesh* mesh) {
+        return tc_mesh_cache_.ensure(*this, mesh);
     }
 
 } // namespace tgfx

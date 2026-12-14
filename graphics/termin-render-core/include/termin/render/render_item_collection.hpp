@@ -6,12 +6,34 @@
 #include <vector>
 
 #include <termin/render/render_export.hpp>
+#include <tgfx/tgfx_mesh_handle.hpp>
 
 extern "C" {
 #include <core/tc_render_item.h>
 }
 
 namespace termin {
+
+    // Collection-backed items must keep using the captured version even if
+    // the record has disappeared. Direct single-operation callers may supply
+    // just a handle and keep the result until their operation is complete.
+    inline TcMeshRead read_render_item_mesh(tc_mesh_handle handle, const tc_mesh* geometry) {
+        if (!geometry)
+            return TcMeshRead::read_loaded(handle);
+        if (!tc_mesh_handle_eq(handle, geometry->handle)) {
+            tc_log_error("[RenderItem] mesh handle does not match the captured geometry");
+            return {};
+        }
+        return TcMeshRead::retain(geometry);
+    }
+
+    inline TcMeshRead read_render_item_mesh(const tc_render_item_mesh_payload& payload) {
+        return read_render_item_mesh(payload.mesh_handle, payload.geometry);
+    }
+
+    inline TcMeshRead read_render_item_mesh(const tc_render_item_foliage_batch_payload& payload) {
+        return read_render_item_mesh(payload.prototype_mesh_handle, payload.geometry);
+    }
 
     // Owns every borrowed payload referenced by its active RenderItems. The
     // storage retains capacity between frame snapshots but publishes no source-
@@ -25,6 +47,7 @@ namespace termin {
         std::vector<std::vector<tc_render_item_vec3>> line_batch_points;
         std::vector<std::unique_ptr<std::string>> text_batch_strings;
         std::vector<std::unique_ptr<std::string>> foliage_batch_strings;
+        std::vector<TcMeshRead> mesh_versions;
         size_t active_line_batch_points = 0;
         size_t active_text_batch_strings = 0;
         size_t active_foliage_batch_strings = 0;
@@ -35,6 +58,30 @@ namespace termin {
         RenderItemCollection& operator=(RenderItemCollection&&) noexcept = default;
         RenderItemCollection(const RenderItemCollection&) = delete;
         RenderItemCollection& operator=(const RenderItemCollection&) = delete;
+
+        // Adjacent submeshes and material phases often share one version.
+        // Reallocating this vector moves owners only, never geometry.
+        bool retain_mesh(tc_mesh_handle handle, const tc_mesh*& geometry) {
+            if (geometry && !mesh_versions.empty() && mesh_versions.back().get() == geometry &&
+                tc_mesh_handle_eq(handle, geometry->handle))
+                return true;
+            auto read = read_render_item_mesh(handle, geometry);
+            if (!read) {
+                tc_log_error("[RenderItemCollection] cannot retain mesh (%u,%u)", handle.index, handle.generation);
+                return false;
+            }
+            mesh_versions.push_back(std::move(read));
+            geometry = mesh_versions.back().get();
+            return true;
+        }
+
+        bool retain_mesh(tc_render_item_mesh_payload& payload) {
+            return retain_mesh(payload.mesh_handle, payload.geometry);
+        }
+
+        bool retain_mesh(tc_render_item_foliage_batch_payload& payload) {
+            return retain_mesh(payload.prototype_mesh_handle, payload.geometry);
+        }
 
         template <typename Payload> const Payload* retain_adapter_payload(std::shared_ptr<const Payload> payload) {
             if (!payload) {
@@ -47,6 +94,7 @@ namespace termin {
 
         void clear() {
             items.clear();
+            mesh_versions.clear();
             adapter_payloads.clear();
             active_line_batch_points = 0;
             active_text_batch_strings = 0;

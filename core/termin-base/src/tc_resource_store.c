@@ -2,6 +2,7 @@
 #include <tcbase/tc_log.h>
 #include <tcbase/tc_registry_utils.h>
 #include <tcbase/tc_resource_store.h>
+#include <tcbase/tc_string.h>
 #include <tcbase/tc_uuid.h>
 
 #ifdef _WIN32
@@ -39,7 +40,15 @@ static void unlock(store_mutex* m) {
 
 // Records move with tc_pool. Only indices and generation handles escape a
 // pool operation. Snapshot storage is independent of the record and its UUID.
+typedef struct resource_alias {
+    struct resource_alias* next;
+    char uuid[TC_UUID_SIZE];
+} resource_alias;
+
 typedef struct resource_record {
+    resource_alias* aliases;
+    const char* name;
+    bool loading;
     char uuid[TC_UUID_SIZE];
     uint32_t owners;
     tc_resource_snapshot* current;
@@ -50,6 +59,7 @@ struct tc_resource_snapshot {
     uint64_t version;
     void* data;
     uint32_t refs;
+    tc_resource_snapshot* next_closed;
 };
 
 struct tc_resource_store {
@@ -58,6 +68,7 @@ struct tc_resource_store {
     tc_resource_map* by_uuid;
     tc_resource_free_fn dispose;
     size_t live_versions;
+    bool closed;
 };
 
 tc_resource_store* tc_resource_store_create(tc_pool_generation_epoch* epoch, tc_resource_free_fn dispose) {
@@ -108,6 +119,8 @@ static tc_handle find_locked(tc_resource_store* store, const char* uuid) {
 }
 
 tc_handle tc_resource_store_find(tc_resource_store* store, const char* uuid) {
+    if (!uuid)
+        return TC_HANDLE_INVALID;
     lock(&store->mutex);
     tc_handle h = find_locked(store, uuid);
     unlock(&store->mutex);
@@ -122,22 +135,36 @@ static bool retain_locked(resource_record* record) {
 }
 
 tc_handle tc_resource_store_declare(tc_resource_store* store, const char* uuid) {
+    return tc_resource_store_declare_named(store, uuid, NULL, false);
+}
+
+tc_handle
+tc_resource_store_declare_named(tc_resource_store* store, const char* uuid, const char* name, bool exclusive) {
     if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
         tc_log_error("[resource_store] invalid UUID");
         return TC_HANDLE_INVALID;
     }
+    const char* interned = name && *name ? tc_intern_string(name) : NULL;
+    if (name && *name && !interned)
+        return TC_HANDLE_INVALID;
     const char* error = NULL;
     lock(&store->mutex);
     tc_handle h = find_locked(store, uuid);
     if (!tc_handle_is_invalid(h)) {
-        if (!retain_locked(tc_pool_get(&store->records, h)))
+        resource_record* record = tc_pool_get(&store->records, h);
+        if (exclusive)
+            error = "UUID already exists";
+        else if (!retain_locked(record))
             error = "owner count exhausted";
+        else if (interned && strcmp(record->uuid, uuid) == 0)
+            record->name = interned;
     } else {
         h = tc_pool_try_alloc(&store->records, &error);
         if (!tc_handle_is_invalid(h)) {
             resource_record* record = tc_pool_get(&store->records, h);
             memcpy(record->uuid, uuid, strlen(uuid) + 1);
             record->owners = 1;
+            record->name = interned;
             if (!tc_resource_map_add(store->by_uuid, uuid, tc_pack_index(h.index))) {
                 tc_pool_try_free_slot(&store->records, h);
                 error = "could not index UUID";
@@ -163,9 +190,16 @@ bool tc_resource_store_acquire(tc_resource_store* store, tc_handle h) {
     return acquired;
 }
 
-static bool unpublish_locked(tc_resource_store* store, tc_handle h, const resource_record* record) {
-    return record && tc_handle_eq(find_locked(store, record->uuid), h) &&
-           tc_resource_map_remove(store->by_uuid, record->uuid);
+static bool unpublish_locked(tc_resource_store* store, tc_handle h, resource_record* record) {
+    if (!record || !tc_handle_eq(find_locked(store, record->uuid), h))
+        return false;
+    while (record->aliases) {
+        resource_alias* alias = record->aliases;
+        record->aliases = alias->next;
+        tc_resource_map_remove(store->by_uuid, alias->uuid);
+        free(alias);
+    }
+    return tc_resource_map_remove(store->by_uuid, record->uuid);
 }
 
 bool tc_resource_store_unpublish(tc_resource_store* store, tc_handle h) {
@@ -199,6 +233,18 @@ bool tc_resource_store_release(tc_resource_store* store, tc_handle h) {
 }
 
 bool tc_resource_store_publish(tc_resource_store* store, tc_handle h, uint64_t expected_version, void* payload) {
+    return tc_resource_store_publish_named(store, h, expected_version, payload, NULL, NULL);
+}
+
+bool tc_resource_store_publish_named(tc_resource_store* store,
+                                     tc_handle h,
+                                     uint64_t expected_version,
+                                     void* payload,
+                                     const char* name,
+                                     const tc_resource_snapshot** backlink) {
+    const char* interned = name ? tc_intern_string(name) : NULL;
+    if (name && !interned)
+        return false;
     if (!payload || expected_version == UINT64_MAX) {
         tc_log_error("[resource_store] missing payload or version exhausted");
         return false;
@@ -208,7 +254,7 @@ bool tc_resource_store_publish(tc_resource_store* store, tc_handle h, uint64_t e
         tc_log_error("[resource_store] snapshot allocation failed");
         return false;
     }
-    *next = (tc_resource_snapshot){store, expected_version + 1, payload, 1};
+    *next = (tc_resource_snapshot){store, expected_version + 1, payload, 1, NULL};
     lock(&store->mutex);
     resource_record* record = tc_pool_get(&store->records, h);
     if (!record || !tc_handle_eq(find_locked(store, record->uuid), h) ||
@@ -219,6 +265,10 @@ bool tc_resource_store_publish(tc_resource_store* store, tc_handle h, uint64_t e
         return false;
     }
     tc_resource_snapshot* previous = record->current;
+    if (backlink)
+        *backlink = next;
+    if (interned)
+        record->name = interned;
     record->current = next;
     ++store->live_versions;
     unlock(&store->mutex);
@@ -227,19 +277,9 @@ bool tc_resource_store_publish(tc_resource_store* store, tc_handle h, uint64_t e
 }
 
 const tc_resource_snapshot* tc_resource_store_read(tc_resource_store* store, tc_handle h) {
-    lock(&store->mutex);
-    resource_record* record = tc_pool_get(&store->records, h);
-    tc_resource_snapshot* snapshot = record ? record->current : NULL;
-    if (snapshot) {
-        if (snapshot->refs == UINT32_MAX) {
-            unlock(&store->mutex);
-            tc_log_error("[resource_store] snapshot reference count exhausted");
-            return NULL;
-        }
-        ++snapshot->refs;
-    }
-    unlock(&store->mutex);
-    return snapshot;
+    const tc_resource_snapshot* held;
+    tc_resource_store_read_info(store, h, NULL, &held);
+    return held;
 }
 
 uint64_t tc_resource_snapshot_version(const tc_resource_snapshot* snapshot) {
@@ -263,6 +303,198 @@ void tc_resource_snapshot_release(const tc_resource_snapshot* snapshot) {
         free(owned);
         lock(&store->mutex);
         --store->live_versions;
+        const bool finished = store->closed && !store->live_versions;
         unlock(&store->mutex);
+        if (finished) {
+            mutex_destroy(&store->mutex);
+            free(store);
+        }
+    }
+}
+
+bool tc_resource_snapshot_retain(const tc_resource_snapshot* snapshot) {
+    if (!snapshot)
+        return false;
+    tc_resource_snapshot* owned = (tc_resource_snapshot*)snapshot;
+    lock(&owned->store->mutex);
+    bool ok = owned->refs < UINT32_MAX;
+    if (ok)
+        ++owned->refs;
+    unlock(&owned->store->mutex);
+    if (!ok)
+        tc_log_error("[resource_store] snapshot reference count exhausted");
+    return ok;
+}
+
+bool tc_resource_store_alias(tc_resource_store* store, tc_handle h, const char* uuid) {
+    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
+        tc_log_error("[resource_store] invalid alias");
+        return false;
+    }
+    lock(&store->mutex);
+    resource_record* record = tc_pool_get(&store->records, h);
+    tc_handle existing = find_locked(store, uuid);
+    bool ok = record && tc_handle_eq(find_locked(store, record->uuid), h);
+    if (ok && tc_handle_is_invalid(existing)) {
+        resource_alias* alias = malloc(sizeof(*alias));
+        ok = alias && tc_resource_map_add(store->by_uuid, uuid, tc_pack_index(h.index));
+        if (ok) {
+            strcpy(alias->uuid, uuid);
+            alias->next = record->aliases;
+            record->aliases = alias;
+        } else {
+            free(alias);
+        }
+    } else {
+        ok = ok && tc_handle_eq(existing, h);
+    }
+    unlock(&store->mutex);
+    if (!ok)
+        tc_log_error("[resource_store] failed to register alias '%s' for (%u,%u)", uuid, h.index, h.generation);
+    return ok;
+}
+
+bool tc_resource_store_info(tc_resource_store* store, tc_handle h, tc_resource_record_info* out) {
+    return tc_resource_store_read_info(store, h, out, NULL);
+}
+
+bool tc_resource_store_read_info(tc_resource_store* store,
+                                 tc_handle h,
+                                 tc_resource_record_info* out,
+                                 const tc_resource_snapshot** snapshot) {
+    lock(&store->mutex);
+    resource_record* record = tc_pool_get(&store->records, h);
+    bool found = record != NULL;
+    if (snapshot) {
+        *snapshot = NULL;
+        if (record && record->current) {
+            if (record->current->refs == UINT32_MAX) {
+                unlock(&store->mutex);
+                tc_log_error("[resource_store] snapshot reference count exhausted");
+                return false;
+            }
+            ++record->current->refs;
+            *snapshot = record->current;
+        }
+    }
+    if (record && out) {
+        out->handle = h;
+        memcpy(out->uuid, record->uuid, sizeof(out->uuid));
+        out->name = record->name;
+        out->owners = record->owners;
+        out->version = tc_resource_snapshot_version(record->current);
+        out->published = tc_handle_eq(find_locked(store, record->uuid), h);
+        out->loading = record->loading;
+    }
+    unlock(&store->mutex);
+    return found;
+}
+
+tc_handle tc_resource_store_find_name(tc_resource_store* store, const char* name) {
+    if (!name)
+        return TC_HANDLE_INVALID;
+    tc_handle result = TC_HANDLE_INVALID;
+    lock(&store->mutex);
+    for (uint32_t i = 0; i < store->records.capacity; ++i) {
+        if (store->records.states[i] != TC_SLOT_OCCUPIED)
+            continue;
+        resource_record* record = tc_pool_get_unchecked(&store->records, i);
+        if (record->name && strcmp(record->name, name) == 0 &&
+            tc_resource_map_get(store->by_uuid, record->uuid) == tc_pack_index(i)) {
+            result = (tc_handle){i, store->records.generations[i]};
+            break;
+        }
+    }
+    unlock(&store->mutex);
+    return result;
+}
+
+size_t tc_resource_store_count(tc_resource_store* store) {
+    lock(&store->mutex);
+    size_t count = store->records.count;
+    unlock(&store->mutex);
+    return count;
+}
+
+void tc_resource_store_free_handles(tc_handle* handles) {
+    free(handles);
+}
+
+tc_handle* tc_resource_store_handles(tc_resource_store* store, size_t* count) {
+    *count = 0;
+    lock(&store->mutex);
+    size_t n = store->records.count;
+    tc_handle* handles = n ? calloc(n, sizeof(*handles)) : NULL;
+    if (handles) {
+        for (uint32_t i = 0; i < store->records.capacity; ++i) {
+            if (store->records.states[i] == TC_SLOT_OCCUPIED)
+                handles[(*count)++] = (tc_handle){i, store->records.generations[i]};
+        }
+    }
+    unlock(&store->mutex);
+    if (n && !handles)
+        tc_log_error("[resource_store] cannot allocate handle list");
+    return handles;
+}
+
+bool tc_resource_store_begin_load(tc_resource_store* store, tc_handle h, char uuid[TC_UUID_SIZE]) {
+    lock(&store->mutex);
+    resource_record* record = tc_pool_get(&store->records, h);
+    bool ok = record && !record->current && !record->loading && tc_handle_eq(find_locked(store, record->uuid), h);
+    if (ok) {
+        record->loading = true;
+        memcpy(uuid, record->uuid, TC_UUID_SIZE);
+    }
+    unlock(&store->mutex);
+    return ok;
+}
+
+bool tc_resource_store_end_load(tc_resource_store* store, tc_handle h) {
+    lock(&store->mutex);
+    resource_record* record = tc_pool_get(&store->records, h);
+    bool ok = record && record->loading && record->current && tc_handle_eq(find_locked(store, record->uuid), h);
+    if (record)
+        record->loading = false;
+    unlock(&store->mutex);
+    return ok;
+}
+
+void tc_resource_store_close(tc_resource_store* store) {
+    if (!store)
+        return;
+    // The registry has detached this store. Advance the epoch before any
+    // disposer can reenter and bootstrap a new registry.
+    tc_resource_snapshot* detached = NULL;
+    tc_pool old = store->records;
+    memset(&store->records, 0, sizeof(store->records));
+    for (uint32_t i = 0; i < old.capacity; ++i) {
+        if (old.states[i] != TC_SLOT_OCCUPIED)
+            continue;
+        resource_record* record = tc_pool_get_unchecked(&old, i);
+        if (record->current) {
+            record->current->next_closed = detached;
+            detached = record->current;
+        }
+        while (record->aliases) {
+            resource_alias* alias = record->aliases;
+            record->aliases = alias->next;
+            free(alias);
+        }
+    }
+    tc_resource_map_free(store->by_uuid);
+    store->by_uuid = NULL;
+    tc_pool_free(&old);
+    while (detached) {
+        tc_resource_snapshot* next = detached->next_closed;
+        tc_resource_snapshot_release(detached);
+        detached = next;
+    }
+    lock(&store->mutex);
+    store->closed = true;
+    const bool finished = !store->live_versions;
+    unlock(&store->mutex);
+    if (finished) {
+        mutex_destroy(&store->mutex);
+        free(store);
     }
 }

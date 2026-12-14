@@ -50,6 +50,7 @@ extern "C" {
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
+#include <tgfx/tgfx_mesh_handle.hpp>
 
 namespace {
 
@@ -869,14 +870,14 @@ int main() {
             return 1;
         }
 
-        tc_mesh_handle mesh_handle = tc_mesh_create("d3d11-smoke-mesh");
-        tc_mesh* mesh = tc_mesh_get(mesh_handle);
-        if (!mesh || !tc_mesh_set_data(mesh, vertices, 3, &tc_layout, indices, 3, "D3D11 smoke mesh")) {
+        auto mesh_owner = termin::TcMesh::adopt(tc_mesh_create("d3d11-smoke-mesh"));
+        if (!mesh_owner.is_valid() || !tc_mesh_set_data(mesh_owner.handle, vertices, 3, &tc_layout, indices, 3, "D3D11 smoke mesh")) {
             std::fprintf(stderr, "D3D11 smoke: failed to create tc_mesh\n");
             return 1;
         }
-        auto mesh_gpu = device->ensure_tc_mesh(mesh);
-        auto mesh_gpu_again = device->ensure_tc_mesh(mesh);
+        auto mesh = mesh_owner.read();
+        auto mesh_gpu = device->ensure_tc_mesh(mesh.get());
+        auto mesh_gpu_again = device->ensure_tc_mesh(mesh.get());
         if (!mesh_gpu.first || !mesh_gpu.second || mesh_gpu.first != mesh_gpu_again.first ||
             mesh_gpu.second != mesh_gpu_again.second) {
             std::fprintf(stderr, "D3D11 smoke: ensure_tc_mesh failed or did not cache\n");

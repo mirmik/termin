@@ -53,6 +53,18 @@ static inline tc_phase_mask tc_component_phase_mask(tc_component* c) {
     return TC_PHASE_NONE;
 }
 
+/* Use the producer's captured mask for frame-local decisions. In particular,
+ * querying a mesh component again could select a different vertex layout. */
+static inline tc_phase_mask tc_render_item_component_phase_mask(const tc_render_item* item, tc_component* component) {
+    if (item->flags & TC_RENDER_ITEM_FLAG_HAS_COMPONENT_PHASES) {
+        if (item->kind == TC_RENDER_ITEM_KIND_MESH)
+            return item->payload.mesh.component_phases;
+        if (item->kind == TC_RENDER_ITEM_KIND_FOLIAGE_BATCH)
+            return item->payload.foliage_batch.component_phases;
+    }
+    return tc_component_phase_mask(component);
+}
+
 static inline bool tc_component_collect_render_items(tc_component* c,
                                                      const tc_render_item_collect_context* context,
                                                      tc_render_item_sink* sink) {

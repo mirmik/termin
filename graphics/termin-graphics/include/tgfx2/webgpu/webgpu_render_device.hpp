@@ -10,6 +10,7 @@
 #include <webgpu/webgpu_cpp.h>
 
 #include "tgfx2/i_render_device.hpp"
+#include "tgfx2/tc_mesh_buffer_cache.hpp"
 #include "tgfx2/webgpu/webgpu_binding_layout.hpp"
 
 namespace tgfx {
@@ -150,8 +151,7 @@ namespace tgfx {
         void invalidate_tc_shader_cache(uint32_t pool_index) override;
         TextureHandle ensure_tc_texture(tc_texture* texture) override;
         void invalidate_tc_texture_cache(uint32_t pool_index) override;
-        std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(tc_mesh* mesh) override;
-        void invalidate_tc_mesh_cache(uint32_t pool_index) override;
+        std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* mesh) override;
 
         void configure_surface(uint32_t width, uint32_t height);
         TextureHandle acquire_surface_texture();
@@ -221,12 +221,7 @@ namespace tgfx {
         };
         std::unordered_map<uint32_t, CachedTcTextureEntry> tc_texture_cache_;
 
-        struct CachedTcMeshEntry {
-            BufferHandle vbo;
-            BufferHandle ebo;
-            uint32_t version = 0;
-        };
-        std::unordered_map<uint32_t, CachedTcMeshEntry> tc_mesh_cache_;
+        TcMeshBufferCache tc_mesh_cache_;
     };
 
 } // namespace tgfx

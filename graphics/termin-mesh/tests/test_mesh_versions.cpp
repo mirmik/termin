@@ -1,0 +1,214 @@
+#include "guard_main.h"
+#include <atomic>
+#include <barrier>
+#include <tgfx/tgfx_mesh_handle.hpp>
+#include <thread>
+
+namespace {
+    using termin::TcMesh;
+    using termin::TcMeshRead;
+
+    bool publish(tc_mesh_handle h, uint32_t version, float x) {
+        const auto layout = tc_vertex_layout_pos();
+        tc_mesh_data_builder builder{};
+        if (!tc_mesh_data_builder_allocate(&builder, 3, &layout, 3, 0))
+            return false;
+        const float vertices[] = {x, 0, 0, x + 1, 0, 0, x, 1, 0};
+        std::memcpy(builder.vertices, vertices, sizeof(vertices));
+        builder.indices[1] = 1;
+        builder.indices[2] = 2;
+        bool ok = tc_mesh_data_builder_commit(h, version, &builder, "ship");
+        tc_mesh_data_builder_discard(&builder);
+        return ok;
+    }
+
+    bool matches(const TcMeshRead& read, uint32_t version, float x) {
+        tc_aabb bounds{};
+        return read && read->header.version == version && read->vertex_count == 3 && read->index_count == 3 &&
+               read->submesh_count == 1 && read->submeshes[0].index_count == 3 && read->indices[2] == 2 &&
+               static_cast<const float*>(read->vertices)[0] == x &&
+               tc_mesh_get_submesh_bounds(read.get(), 0, &bounds) && bounds.min_point.x == x &&
+               bounds.max_point.x == x + 1;
+    }
+} // namespace
+
+TEST_CASE("record acquisition, adoption, aliases and version ownership are independent") {
+    tc_mesh_init();
+    const auto h = tc_mesh_declare("ship", "ship");
+    tc_mesh_info info{};
+    auto owner = TcMesh::adopt(h);
+    REQUIRE(tc_mesh_get_info(h, &info));
+    CHECK(info.ref_count == 1);
+    REQUIRE(tc_mesh_register_uuid_alias("old-ship", h));
+    {
+        auto alias = TcMesh::adopt(tc_mesh_declare("old-ship", "historical"));
+        auto second = TcMesh(tc_mesh_find("old-ship"));
+        auto third = second;
+        auto moved = std::move(third);
+        CHECK(!third.is_valid());
+        CHECK(tc_mesh_get_info(h, &info));
+        CHECK(info.ref_count == 4);
+        CHECK(std::string(info.name) == "ship");
+        CHECK(!tc_mesh_destroy(h));
+    }
+    REQUIRE(tc_mesh_get_info(h, &info));
+    CHECK(info.ref_count == 1);
+    REQUIRE(publish(h, 0, 10));
+    auto old = owner.read();
+    REQUIRE(publish(h, 1, 20));
+    CHECK(!publish(h, 1, 30));
+    CHECK(matches(owner.read(), 2, 20));
+    REQUIRE(tc_mesh_unpublish(h));
+    CHECK(!tc_mesh_contains("old-ship"));
+    CHECK(!tc_mesh_register_uuid_alias("late", h));
+    CHECK(!publish(h, 2, 40));
+    CHECK(matches(owner.read(), 2, 20));
+    auto replacement = TcMesh::get_or_create("ship");
+    REQUIRE(tc_mesh_register_uuid_alias("old-ship", replacement.handle));
+    owner = {};
+    CHECK(!TcMesh(h).is_valid());
+    CHECK(tc_mesh_handle_eq(tc_mesh_find("old-ship"), replacement.handle));
+    auto reused = TcMesh::adopt(tc_mesh_create("reused"));
+    CHECK(reused.handle.index == h.index);
+    CHECK(reused.handle.generation != h.generation);
+    REQUIRE(publish(reused.handle, 0, 100));
+    CHECK(matches(reused.read(), 1, 100));
+    CHECK(matches(old, 1, 10));
+    reused = {};
+    replacement = {};
+    CHECK(tc_mesh_count() == 0);
+    tc_mesh_shutdown();
+    tc_mesh_init();
+    CHECK(matches(old, 1, 10));
+    CHECK(!tc_mesh_is_valid(h));
+    old = {};
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("two cold bounds readers race publication, pool growth and last owner release") {
+    tc_mesh_init();
+    auto owner = TcMesh::get_or_create("race");
+    const auto h = owner.handle;
+    REQUIRE(publish(h, 0, 1));
+    std::barrier phase(3);
+    std::atomic<int> errors{0};
+    constexpr uint32_t rounds = 128;
+    auto read = [&] {
+        for (uint32_t i = 1; i <= rounds; ++i) {
+            auto held = TcMeshRead::read(h);
+            phase.arrive_and_wait();
+            if (!matches(held, i, float(i)))
+                ++errors;
+            phase.arrive_and_wait();
+            auto copy = held;
+            held = {};
+            if (!matches(copy, i, float(i)))
+                ++errors;
+            if (i == rounds && tc_mesh_is_valid(h))
+                ++errors;
+        }
+    };
+    std::thread a(read), b(read);
+    std::vector<TcMesh> others;
+    for (uint32_t i = 1; i <= rounds; ++i) {
+        phase.arrive_and_wait();
+        if (i == 1) {
+            for (int j = 0; j < 256; ++j)
+                others.emplace_back(TcMesh::adopt(tc_mesh_create(nullptr)));
+        }
+        if (i == rounds) {
+            CHECK(tc_mesh_unpublish(h));
+            owner = {};
+        } else {
+            CHECK(publish(h, i, float(i + 1)));
+        }
+        phase.arrive_and_wait();
+    }
+    a.join();
+    b.join();
+    CHECK(errors.load() == 0);
+    others.clear();
+    CHECK(tc_mesh_count() == 0);
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("two builders prepared from the same version cannot overwrite each other") {
+    tc_mesh_init();
+    const auto h = tc_mesh_declare("writers", "writers");
+    REQUIRE(publish(h, 0, 0));
+    const auto old = TcMeshRead::read(h);
+    std::barrier ready(2);
+    bool successes[2]{};
+    auto writer = [&](int id) {
+        const auto expected = tc_mesh_version(h);
+        ready.arrive_and_wait();
+        successes[id] = publish(h, expected, float(id + 1));
+    };
+    std::thread a(writer, 0), b(writer, 1);
+    a.join();
+    b.join();
+    CHECK(successes[0] != successes[1]);
+    CHECK(matches(old, 1, 0));
+    CHECK(matches(TcMeshRead::read(h), 2, successes[0] ? 1 : 2));
+    CHECK(tc_mesh_release(h));
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("a version disposer can recursively release a different mesh") {
+    tc_mesh_init();
+    struct State {
+        tc_mesh_handle other;
+        unsigned calls = 0;
+    } state{tc_mesh_create("other")};
+    const auto first = tc_mesh_create("first");
+    REQUIRE(publish(first, 0, 0));
+    REQUIRE(publish(state.other, 0, 1));
+    auto hook = +[](tc_mesh_handle handle, uint32_t, void* context) {
+        auto& current = *static_cast<State*>(context);
+        ++current.calls;
+        if (!tc_handle_eq(current.other, handle))
+            tc_mesh_release(current.other);
+    };
+    REQUIRE(tc_mesh_registry_add_destroy_hook(hook, &state));
+    CHECK(tc_mesh_release(first));
+    tc_mesh_registry_remove_destroy_hook(hook, &state);
+    CHECK(state.calls == 2);
+    CHECK(tc_mesh_count() == 0);
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("identical buffers with different interpretation have distinct generated identities") {
+    tc_mesh_init();
+    {
+        const float vertices[9]{};
+        const uint32_t indices[] = {0, 1, 2};
+        auto layout = tc_vertex_layout_pos();
+        termin::TcMeshCreateInfo info;
+        info.data = {vertices, 3, indices, 3, &layout};
+        auto first = TcMesh::from_interleaved(info);
+        auto identical = TcMesh::from_interleaved(info);
+        CHECK(tc_handle_eq(first.handle, identical.handle));
+        info.draw_mode = TC_DRAW_LINES;
+        auto lines = TcMesh::from_interleaved(info);
+        CHECK(lines.draw_mode() == TC_DRAW_LINES);
+        CHECK(first.draw_mode() == TC_DRAW_TRIANGLES);
+        info.draw_mode = TC_DRAW_TRIANGLES;
+        layout.attribs[0].location = 1;
+        auto other_layout = TcMesh::from_interleaved(info);
+        CHECK(!tc_handle_eq(first.handle, other_layout.handle));
+        tc_submesh section{};
+        section.material_slot = 3;
+        section.index_count = 3;
+        info.submeshes = &section;
+        info.submesh_count = 1;
+        auto sections = TcMesh::from_interleaved(info);
+        auto read = sections.read();
+        REQUIRE(read);
+        CHECK(read->submeshes[0].material_slot == 3);
+        CHECK(tc_mesh_count() == 4);
+    }
+    CHECK(tc_mesh_count() == 0);
+    tc_mesh_shutdown();
+}
+
+GUARD_TEST_MAIN();

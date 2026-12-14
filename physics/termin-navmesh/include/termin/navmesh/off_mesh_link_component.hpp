@@ -116,7 +116,7 @@ namespace termin {
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] cannot emit materials: sink callback is null");
                 return false;
             }
-            return visit_material_phases(collection_mode(context), [&](tc_material_phase*) {
+            return visit_material_phases(collection_mode(context), [&](const tc_mesh&, tc_material_phase*) {
                 return sink.emit(_debug_material.handle, sink.user_data);
             });
         }
@@ -130,7 +130,7 @@ namespace termin {
             if (mode == CollectionMode::None || !ensure_debug_resources()) {
                 return true;
             }
-            return visit_material_phases(mode, [&](tc_material_phase* phase) {
+            return visit_material_phases(mode, [&](const tc_mesh& mesh, tc_material_phase* phase) {
                 tc_render_item item{};
                 item.kind = TC_RENDER_ITEM_KIND_MESH;
                 item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
@@ -145,7 +145,8 @@ namespace termin {
                 }
                 Mat44f model = get_model_matrix(entity());
                 std::memcpy(item.model_matrix, model.data, sizeof(float) * 16);
-                item.payload.mesh.mesh_handle = _debug_mesh.handle;
+                item.payload.mesh.mesh_handle = mesh.handle;
+                item.payload.mesh.geometry = &mesh;
                 item.payload.mesh.submesh_index = 0;
                 return sink.emit(&item, sink.user_data);
             });
@@ -157,19 +158,19 @@ namespace termin {
             if (mode == CollectionMode::None) {
                 return true;
             }
-            const tc_mesh* mesh = _debug_mesh.get();
+            const auto mesh = _debug_mesh.read();
             tc_material* material = _debug_material.get();
             if (!mesh || mesh->index_count == 0 || !material) {
                 return true;
             }
             if (mode == CollectionMode::Picking) {
-                return visit(nullptr);
+                return visit(*mesh, nullptr);
             }
             tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
             const size_t count = tc_material_get_phases_for_phase(
                 material, TC_PHASE_EDITOR_DEBUG_TRANSPARENT, phases, TC_MATERIAL_MAX_PHASES);
             for (size_t i = 0; i < count; ++i) {
-                if (!visit(phases[i])) {
+                if (!visit(*mesh, phases[i])) {
                     return false;
                 }
             }
@@ -191,16 +192,15 @@ namespace termin {
 
         bool ensure_debug_mesh() const {
             if (!_debug_mesh.is_valid()) {
-                tc_mesh_handle handle = tc_mesh_create(nullptr);
-                _debug_mesh = TcMesh(handle);
+                _debug_mesh = TcMesh::adopt(tc_mesh_create(nullptr));
                 if (!_debug_mesh.is_valid()) {
                     tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] failed to create debug mesh");
                     return false;
                 }
             }
 
-            if (same_vec3(_mesh_start, start_local) && same_vec3(_mesh_end, end_local) &&
-                _mesh_bidirectional == bidirectional) {
+            if (_debug_mesh.version() && same_vec3(_mesh_start, start_local) &&
+                same_vec3(_mesh_end, end_local) && _mesh_bidirectional == bidirectional) {
                 return true;
             }
 
@@ -208,12 +208,7 @@ namespace termin {
         }
 
         bool rebuild_debug_mesh() const {
-            tc_mesh* mesh = _debug_mesh.get();
-            if (!mesh) {
-                tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] failed to rebuild debug mesh: mesh is null");
-                return false;
-            }
-
+            const uint32_t expected = _debug_mesh.version();
             std::vector<Vertex> vertices;
             std::vector<uint32_t> indices;
             vertices.reserve(bidirectional ? 10 : 6);
@@ -225,15 +220,16 @@ namespace termin {
                 append_arrow(vertices, indices, end_local, start_local);
             }
 
-            tc_vertex_layout layout = tc_vertex_layout_pos_normal_uv();
-            mesh->draw_mode = TC_DRAW_LINES;
-            if (!tc_mesh_set_data(mesh,
-                                  vertices.data(),
-                                  vertices.size(),
-                                  &layout,
-                                  indices.data(),
-                                  indices.size(),
-                                  "termin_off_mesh_link_debug_mesh")) {
+            const tc_vertex_layout layout = tc_vertex_layout_pos_normal_uv();
+            tc_mesh_data_builder builder{};
+            if (!tc_mesh_data_builder_allocate(&builder, vertices.size(), &layout, indices.size(), 0))
+                return false;
+            std::memcpy(builder.vertices, vertices.data(), vertices.size() * sizeof(Vertex));
+            std::memcpy(builder.indices, indices.data(), indices.size() * sizeof(uint32_t));
+            builder.draw_mode = TC_DRAW_LINES;
+            builder.submeshes[0].draw_mode = TC_DRAW_LINES;
+            if (!tc_mesh_data_builder_commit(_debug_mesh.handle, expected, &builder, "termin_off_mesh_link_debug_mesh")) {
+                tc_mesh_data_builder_discard(&builder);
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] failed to set debug mesh data");
                 return false;
             }

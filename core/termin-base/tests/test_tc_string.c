@@ -85,12 +85,40 @@ GUARD_C_TEST(test_tc_intern_string_null_is_null) {
     return 0;
 }
 
+static void grow_during_visit(const char* string, size_t bucket, size_t depth, void* user_data) {
+    InternVisitState* state = user_data;
+    if (state->count == 0) {
+        const size_t count = tc_intern_string_get_stats().bucket_count * 2;
+        for (size_t i = 0; i < count; ++i) {
+            char buffer[64];
+            snprintf(buffer, sizeof(buffer), "during-visit-%zu", i);
+            tc_intern_string(buffer);
+        }
+    }
+    visit_intern_string(string, bucket, depth, state);
+}
+
+GUARD_C_TEST(test_tc_intern_string_foreach_snapshot_allows_reentrant_growth) {
+    GUARD_C_REQUIRE(tc_intern_string("alpha") != NULL);
+    GUARD_C_REQUIRE(tc_intern_string("beta") != NULL);
+    const tc_intern_string_stats before = tc_intern_string_get_stats();
+    InternVisitState state = {0};
+    tc_intern_string_foreach(grow_during_visit, &state);
+    GUARD_C_CHECK(state.count == before.entry_count);
+    GUARD_C_CHECK(state.saw_alpha);
+    GUARD_C_CHECK(state.saw_beta);
+    GUARD_C_CHECK(state.max_depth_seen < before.max_bucket_depth);
+    GUARD_C_CHECK(tc_intern_string_get_stats().bucket_count > before.bucket_count);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_tc_intern_string_canonicalizes_equal_strings);
     GUARD_C_RUN(test_tc_intern_string_reports_table_state);
     GUARD_C_RUN(test_tc_intern_string_survives_table_growth);
     GUARD_C_RUN(test_tc_intern_string_null_is_null);
+    GUARD_C_RUN(test_tc_intern_string_foreach_snapshot_allows_reentrant_growth);
     tc_intern_cleanup();
     return GUARD_C_END();
 }

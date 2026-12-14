@@ -6,6 +6,52 @@
 
 namespace {
 
+    void test_mesh_capture() {
+        tc_mesh_init();
+        const auto h = tc_mesh_create("frame-mesh");
+        const auto layout = tc_vertex_layout_pos();
+        float vertices[9] = {1, 0, 0, 0, 1, 0, 0, 0, 1};
+        const uint32_t indices[3] = {0, 1, 2};
+        assert(tc_mesh_set_data(h, vertices, 3, &layout, indices, 3, nullptr));
+        termin::RenderItemCollection collection;
+        auto producer = termin::TcMeshRead::read(h);
+        assert(producer);
+        tc_render_item first{};
+        first.kind = TC_RENDER_ITEM_KIND_MESH;
+        first.payload.mesh.mesh_handle = h;
+        first.payload.mesh.geometry = producer.get();
+        vertices[0] = 2;
+        assert(tc_mesh_set_data(h, vertices, 3, &layout, indices, 3, nullptr));
+        // The emitter still borrows v1 even when v2 is already current.
+        assert(collection.retain_mesh(first.payload.mesh));
+        collection.items.push_back(first);
+        producer = {};
+        tc_render_item second{};
+        second.kind = TC_RENDER_ITEM_KIND_FOLIAGE_BATCH;
+        second.payload.foliage_batch.prototype_mesh_handle = h;
+        assert(collection.retain_mesh(second.payload.foliage_batch));
+        collection.items.push_back(second);
+        unsigned disposals = 0;
+        const auto on_destroy = +[](tc_mesh_handle, uint32_t, void* data) {
+            ++*static_cast<unsigned*>(data);
+        };
+        tc_mesh_registry_add_destroy_hook(on_destroy, &disposals);
+        assert(tc_mesh_release(h));
+        assert(!tc_mesh_is_valid(h));
+        assert(disposals == 0);
+        auto frame = std::move(collection);
+        auto held = termin::read_render_item_mesh(frame.items[0].payload.mesh);
+        assert(held && held->header.version == 1 && static_cast<const float*>(held->vertices)[0] == 1);
+        assert(frame.items[1].payload.foliage_batch.geometry->header.version == 2);
+        frame.clear();
+        assert(disposals == 1);
+        assert(static_cast<const float*>(held->vertices)[0] == 1);
+        held = {};
+        assert(disposals == 2);
+        tc_mesh_registry_remove_destroy_hook(on_destroy, &disposals);
+        tc_mesh_shutdown();
+    }
+
     class SnapshotTestSource final : public termin::RenderItemSource {
     private:
         tc_material_phase phase_{};
@@ -49,6 +95,7 @@ namespace {
 
 int main() {
     static_assert(std::is_standard_layout_v<tc_render_item_source>);
+    test_mesh_capture();
 
     SnapshotTestSource source;
     termin::RenderItemSnapshot snapshot;

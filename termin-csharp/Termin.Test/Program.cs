@@ -158,6 +158,42 @@ try
     if (empty.IsDrawable || empty.IsInputHandler)
         throw new InvalidOperationException("An empty component reference has capabilities.");
 
+    // Cover both P/Invoke out parameters and the stride of native info arrays.
+    if (Marshal.SizeOf<TcMeshInfo>() != (IntPtr.Size == 8 ? 128 : 108))
+        throw new InvalidOperationException($"TcMeshInfo ABI size mismatch: {Marshal.SizeOf<TcMeshInfo>()}");
+    const string meshUuid = "csharp-mesh-with-a-uuid-longer-than-forty-bytes-for-abi-checks";
+    const string meshName = "Проверка меша";
+    var mesh = TerminCore.MeshCreate(meshUuid);
+    var other = TerminCore.MeshCreate("csharp-mesh-array-stride");
+    try
+    {
+        var layout = TerminCore.VertexLayoutPos();
+        if (!TerminCore.MeshSetData(mesh, IntPtr.Zero, 3, ref layout, IntPtr.Zero, 3, meshName) ||
+            !TerminCore.MeshGetInfo(mesh, out var info) || info.GetUuid() != meshUuid || info.GetName() != meshName ||
+            info.RefCount != 1 || info.VertexCount != 3 || info.IndexCount != 3 || info.Stride != 12 ||
+            info.Version != 1 || info.IsLoaded == 0)
+            throw new InvalidOperationException("Managed mesh publication or metadata failed.");
+        var infos = TerminCore.GetAllMeshInfos();
+        if (!infos.Any(value => value.GetUuid() == meshUuid && value.GetName() == meshName) ||
+            !infos.Any(value => value.GetUuid() == "csharp-mesh-array-stride" && value.IsLoaded == 0))
+            throw new InvalidOperationException("Managed mesh info array lost a record.");
+        using (var preview = new Scene())
+        {
+            preview.Entities.CreateEntity("Mesh owner").AddComponentByName("MeshComponent").SetField("mesh", mesh);
+            if (!TerminCore.MeshGetInfo(mesh, out info) || info.RefCount != 2)
+                throw new InvalidOperationException("MeshComponent did not retain exactly one reference.");
+        }
+        if (!TerminCore.MeshGetInfo(mesh, out info) || info.RefCount != 1)
+            throw new InvalidOperationException("MeshComponent did not release its mesh.");
+    }
+    finally
+    {
+        TerminCore.MeshRelease(other);
+        TerminCore.MeshRelease(mesh);
+    }
+    if (TerminCore.MeshAcquire(mesh))
+        throw new InvalidOperationException("A stale mesh handle acquired a new reference.");
+
     var material = TerminCore.MaterialCreate(null, "Generation test");
     if (!TerminCore.MaterialIsValid(material))
         throw new InvalidOperationException("A fresh material handle must be live.");

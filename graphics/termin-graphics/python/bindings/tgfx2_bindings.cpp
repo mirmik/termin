@@ -1114,16 +1114,14 @@ namespace tgfx_bindings {
         // --- Mesh draw helper ---
         //
         // Backend-neutral TcMesh draw helper. Uses tgfx2's standard tc_mesh bridge:
-        // OpenGL wraps share-group VBO/EBO, Vulkan goes through
-        // IRenderDevice::ensure_tc_mesh. The currently bound shader/resources/state
-        // are used.
+        // All devices reuse the buffers of the retained version.
         m.def(
             "draw_tc_mesh",
             [](tgfx::RenderContext2& ctx, termin::TcMesh& mesh_wrapper) {
-                tc_mesh* mesh = mesh_wrapper.get_loaded();
+                auto mesh = mesh_wrapper.read_loaded();
                 if (!mesh)
                     return false;
-                return tgfx::draw_tc_mesh(ctx, mesh);
+                return tgfx::draw_tc_mesh(ctx, mesh.get());
             },
             nb::arg("ctx"),
             nb::arg("mesh"));

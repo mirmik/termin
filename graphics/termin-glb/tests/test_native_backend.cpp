@@ -1,6 +1,6 @@
 #include <termin/glb/native_backend.h>
 
-#include <tgfx/resources/tc_mesh_registry.h>
+#include <tgfx/tgfx_mesh_handle.hpp>
 
 #include <array>
 #include <chrono>
@@ -127,7 +127,7 @@ namespace {
             return false;
         }
         const auto sentinel_handle = tc_mesh_find("native-box");
-        const tc_mesh* sentinel = tc_mesh_get(sentinel_handle);
+        auto sentinel = termin::TcMeshRead::read(sentinel_handle);
         const uint32_t version = sentinel->header.version;
         const std::string name = sentinel->header.name;
         std::array<unsigned char, sizeof(tc_vertex_layout)> layout_bytes{};
@@ -150,9 +150,9 @@ namespace {
                 std::fprintf(stderr, "Native GLB math fixture %s did not reach mesh build: %s\n", label, error.message);
                 return false;
             }
-            const bool built = termin_glb_document_build_mesh(document, 0, "native-box", "Rejected replacement", false, &error);
+            const bool built = termin_glb_document_build_mesh(document, 0, sentinel_handle, "Rejected replacement", false, &error);
             termin_glb_document_close(document);
-            sentinel = tc_mesh_get(sentinel_handle);
+            sentinel = termin::TcMeshRead::read(sentinel_handle);
             const bool unchanged = sentinel && sentinel->header.version == version && name == sentinel->header.name &&
                 sentinel->vertex_count == vertex_count && sentinel->index_count == index_count &&
                 sentinel->submesh_count == submesh_count &&
@@ -177,10 +177,10 @@ namespace {
             if (!document)
                 return false;
             const std::string uuid = std::string("native-math-") + label;
-            const bool built = termin_glb_document_build_mesh(document, 0, uuid.c_str(), label, false, &error);
+            auto target = termin::TcMesh::get_or_create(uuid);
+            const bool built = termin_glb_document_build_mesh(document, 0, target.handle, label, false, &error);
             termin_glb_document_close(document);
-            const auto handle = tc_mesh_find(uuid.c_str());
-            const auto* mesh = tc_mesh_get(handle);
+            auto mesh = target.read();
             bool valid = built && mesh && mesh->vertex_count == 3 && mesh->layout.stride == (fixture.skinned ? 80u : 48u);
             for (size_t i = 0; valid && i < mesh->vertex_count; ++i) {
                 const auto* vertex = reinterpret_cast<const float*>(
@@ -208,8 +208,6 @@ namespace {
                     valid = valid && vertex[11] == fixture.tangent[3] && std::fabs(vertex[8] - 1) < 1e-6f;
                 }
             }
-            if (!tc_mesh_handle_is_invalid(handle))
-                tc_mesh_destroy(handle);
             if (!valid)
                 std::fprintf(stderr, "Native GLB accepted math fixture %s failed: %s\n", label, error.message);
             return valid;
@@ -309,10 +307,10 @@ int main() {
         return 19;
 
     tc_mesh_init();
-    if (!termin_glb_document_build_static_mesh(document, 0, "native-box", "Native Box", true, &error))
+    auto target = termin::TcMesh::get_or_create("native-box");
+    if (!termin_glb_document_build_static_mesh(document, 0, target.handle, "Native Box", true, &error))
         return 10;
-    tc_mesh_handle handle = tc_mesh_find("native-box");
-    tc_mesh* mesh = tc_mesh_get(handle);
+    auto mesh = target.read();
     if (!mesh || mesh->vertex_count != 24 || mesh->index_count != 36 || mesh->submesh_count != 1)
         return 11;
     if (mesh->layout.stride != 24 || mesh->submeshes[0].index_count != 36 ||
@@ -338,6 +336,10 @@ int main() {
     }
     if (!test_checked_mesh_math())
         return 20;
+    mesh = {};
+    target = {};
+    if (tc_mesh_count() != 0)
+        return 21;
     tc_mesh_shutdown();
     return 0;
 }

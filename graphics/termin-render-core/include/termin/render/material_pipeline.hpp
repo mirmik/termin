@@ -158,10 +158,10 @@ namespace termin {
                                                                                   MaterialMeshVertexInput static_input);
 
     RENDER_CORE_API bool
-    draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, tc_mesh* mesh, MaterialMeshVertexInput input);
+    draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input);
 
     RENDER_CORE_API bool draw_material_pipeline_submesh(tgfx::RenderContext2& ctx,
-                                                        tc_mesh* mesh,
+                                                        const tc_mesh* mesh,
                                                         size_t submesh_index,
                                                         MaterialMeshVertexInput input);
 

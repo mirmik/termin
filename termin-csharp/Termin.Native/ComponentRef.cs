@@ -184,11 +184,8 @@ public readonly struct ComponentRef
     public void SetFieldMesh(string path, TcMeshHandle handle, Scene? scene = null)
     {
         if (_ptr == IntPtr.Zero) return;
-        var uuid = PtrToString(TerminCore.MeshGetUuidStr(handle));
-        if (string.IsNullOrEmpty(uuid)) return;
-
-        var name = PtrToString(TerminCore.MeshGetNameStr(handle));
-        SetFieldAssetRef(path, uuid, name);
+        if (TerminCore.MeshGetInfo(handle, out var info))
+            SetFieldAssetRef(path, info.GetUuid(), info.GetName());
     }
 
     /// <summary>

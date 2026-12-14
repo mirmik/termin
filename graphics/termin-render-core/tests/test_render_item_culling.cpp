@@ -1,5 +1,6 @@
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <limits>
 #include <type_traits>
 
@@ -152,11 +153,10 @@ namespace {
     void test_snapshot_refresh() {
         tc_mesh_init();
         const tc_mesh_handle handle = tc_mesh_create("culling-test");
-        tc_mesh* mesh = tc_mesh_get(handle);
         const tc_vertex_layout layout = tc_vertex_layout_pos();
         float vertices[] = {-1, 0, 0, 1, 0, 0, 0, 2, 0};
         const uint32_t indices[] = {0, 1, 2};
-        assert(tc_mesh_set_data(mesh, vertices, 3, &layout, indices, 3, "culling-test"));
+        assert(tc_mesh_set_data(handle, vertices, 3, &layout, indices, 3, "culling-test"));
         BoundsSource source;
         source.prototype.kind = TC_RENDER_ITEM_KIND_MESH;
         source.prototype.flags = TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS;
@@ -165,14 +165,21 @@ namespace {
         assert(source.publish(snapshot, {}));
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_VALID);
         assert(snapshot.item(0)->world_bounds.min_point.x == -1);
+        const auto* geometry = snapshot.item(0)->payload.mesh.geometry;
+        assert(geometry && geometry->header.version == 1);
 
         vertices[0] = -8;
-        assert(tc_mesh_set_vertices(mesh, vertices, 3, &layout));
+        assert(tc_mesh_set_data(handle, vertices, 3, &layout, indices, 3, "culling-test"));
         assert(snapshot.item(0)->world_bounds.min_point.x == -1);
+        auto copy = *snapshot.item(0);
+        update_render_item_world_bounds(copy);
+        assert(copy.world_bounds.min_point.x == -1);
+        assert(copy.payload.mesh.geometry == geometry);
         source.prototype.flags |= TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
         Mat44f::identity().with_translation({20, 0, 0}).copy_column_major_to(source.prototype.model_matrix);
         assert(source.publish(snapshot, {}));
         assert(snapshot.item(0)->world_bounds.min_point.x == 12);
+        assert(snapshot.item(0)->payload.mesh.geometry->header.version == 2);
 
         source.prototype.flags |= TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES;
         assert(source.publish(snapshot, {}));
@@ -184,7 +191,7 @@ namespace {
         source.prototype.payload.mesh.mesh_handle = tc_mesh_handle_invalid();
         assert(source.publish(snapshot, {}));
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_MISSING);
-        assert(tc_mesh_destroy(handle));
+        assert(tc_mesh_release(handle));
         tc_mesh_shutdown();
     }
 
@@ -198,7 +205,6 @@ namespace {
     void test_undeformed_skinned_bounds_policy() {
         tc_mesh_init();
         const tc_mesh_handle handle = tc_mesh_create("skinned-culling-test");
-        tc_mesh* mesh = tc_mesh_get(handle);
         const tc_vertex_layout layout = tc_vertex_layout_pos();
         float vertices[] = {-1, 0, 0, 1, 0, 0, 0, 2, 0,
                             10, 0, 0, 12, 0, 0, 10, 2, 0};
@@ -207,8 +213,8 @@ namespace {
             {.first_index = 0, .index_count = 3},
             {.first_index = 3, .index_count = 3},
         };
-        assert(tc_mesh_set_data(mesh, vertices, 6, &layout, indices, 6, "skinned-culling-test"));
-        assert(tc_mesh_set_submeshes(mesh, submeshes, 2));
+        assert(tc_mesh_set_data(handle, vertices, 6, &layout, indices, 6, "skinned-culling-test"));
+        assert(tc_mesh_set_submeshes(handle, submeshes, 2));
 
         float bone_matrix[16];
         Mat44f::identity().copy_column_major_to(bone_matrix);
@@ -244,7 +250,7 @@ namespace {
         assert_bounds(*moved_pose.item(0), {18, -5, 0.5}, {22, 1, 0.5});
         assert(moved_pose.item(0)->payload.mesh.skinning_matrices[12] == 1000);
 
-        const uint32_t geometry_version = mesh->header.version;
+        const uint32_t geometry_version = tc_mesh_version(handle);
         const RenderItemCullingView main_camera(Mat44f::identity(), Mat44f::identity());
         const RenderItemCullingView near_cascade(Mat44f::identity().with_translation({-20, 0, 0}), Mat44f::identity());
         const RenderItemCullingView distant_cascade(Mat44f::identity().with_translation({-50, 0, 0}), Mat44f::identity());
@@ -255,7 +261,7 @@ namespace {
         assert(main_counters.tested == 1 && main_counters.culled == 1);
         assert(near_counters.tested == 1 && near_counters.culled == 0);
         assert(distant_counters.tested == 1 && distant_counters.culled == 1);
-        assert(mesh->header.version == geometry_version);
+        assert(tc_mesh_version(handle) == geometry_version);
         assert_bounds(*moved_pose.item(0), {18, -5, 0.5}, {22, 1, 0.5});
         RenderItemCullingCounters custom_vertex_counters;
         assert(main_camera.visible(*moved_pose.item(0), custom_vertex_counters, false));
@@ -268,15 +274,23 @@ namespace {
         assert_bounds(*snapshot.item(0), {-4, -5, 0.5}, {0, 1, 0.5});
         source.prototype.payload.mesh.submesh_index = 0;
         vertices[0] = -8;
-        assert(tc_mesh_set_vertices(mesh, vertices, 6, &layout));
+        const auto publish_geometry = [&] {
+            tc_mesh_data_builder builder{};
+            assert(tc_mesh_data_builder_allocate(&builder, 6, &layout, 6, 2));
+            std::memcpy(builder.vertices, vertices, sizeof(vertices));
+            std::memcpy(builder.indices, indices, sizeof(indices));
+            std::memcpy(builder.submeshes, submeshes, sizeof(submeshes));
+            assert(tc_mesh_data_builder_commit(handle, tc_mesh_version(handle), &builder, nullptr));
+        };
+        publish_geometry();
         assert_bounds(*moved_pose.item(0), {18, -5, 0.5}, {22, 1, 0.5});
         assert(source.publish(snapshot, {}));
         assert_bounds(*snapshot.item(0), {18, -5, 0.5}, {36, 1, 0.5});
-        // The existing cache requires a version bump for direct buffer edits.
-        static_cast<float*>(mesh->vertices)[0] = -9;
+        // Unpublished edits to producer storage cannot change the active geometry.
+        vertices[0] = -9;
         assert(source.publish(snapshot, {}));
         assert_bounds(*snapshot.item(0), {18, -5, 0.5}, {36, 1, 0.5});
-        tc_mesh_bump_version(mesh);
+        publish_geometry();
         assert(source.publish(snapshot, {}));
         assert_bounds(*snapshot.item(0), {18, -5, 0.5}, {38, 1, 0.5});
         model(3, 0) = 40;
@@ -310,8 +324,8 @@ namespace {
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_INVALID);
         assert(main_camera.visible(*snapshot.item(0), invalid_counters));
         Mat44f::identity().copy_column_major_to(source.prototype.model_matrix);
-        static_cast<float*>(mesh->vertices)[0] = std::numeric_limits<float>::quiet_NaN();
-        tc_mesh_bump_version(mesh);
+        vertices[0] = std::numeric_limits<float>::quiet_NaN();
+        publish_geometry();
         assert(source.publish(snapshot, {}));
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_MISSING);
         assert(main_camera.visible(*snapshot.item(0), invalid_counters));
@@ -320,7 +334,11 @@ namespace {
         assert(snapshot.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_MISSING);
         assert(main_camera.visible(*snapshot.item(0), invalid_counters));
         assert(invalid_counters.without_bounds == 4 && invalid_counters.tested == 0);
-        assert(tc_mesh_destroy(handle));
+        assert(tc_mesh_release(handle));
+        auto retained = *moved_pose.item(0);
+        update_render_item_world_bounds(retained);
+        assert_bounds(retained, {18, -5, 0.5}, {22, 1, 0.5});
+        moved_pose.invalidate_keep_capacity();
         tc_mesh_shutdown();
     }
 

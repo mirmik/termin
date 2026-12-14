@@ -35,15 +35,16 @@ def _scene_bounds(scene) -> AABB:
         renderer = entity.get_tc_component("MeshRenderer")
         if mesh_component is None or not renderer or not renderer.enabled:
             continue
-        mesh = mesh_component.get_mesh()
-        if not mesh.is_valid:
+        mesh = mesh_component.get_mesh().mesh
+        if mesh is None:
             continue
-        if mesh.uuid not in mesh_bounds:
+        key = mesh.version_key
+        if key not in mesh_bounds:
             vertices = mesh.vertices
-            mesh_bounds[mesh.uuid] = None if vertices is None else AABB(
+            mesh_bounds[key] = None if vertices is None else AABB(
                 Vec3(*vertices.min(axis=0)), Vec3(*vertices.max(axis=0)),
             )
-        box = mesh_bounds[mesh.uuid]
+        box = mesh_bounds[key]
         if box is None or not box.is_finite():
             continue
         offset = mesh_component.get_mesh_offset_matrix().to_double()

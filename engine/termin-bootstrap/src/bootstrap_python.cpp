@@ -43,7 +43,7 @@ namespace termin::bootstrap {
             H handle = nb::cast<H>(obj);
             nb::dict result;
             if (handle.is_valid()) {
-                result["uuid"] = nb::str(handle.uuid());
+                result["uuid"] = nb::str(std::string(handle.uuid()).c_str());
                 result["name"] = nb::str(handle.name());
                 result["type"] = "uuid";
                 result["kind"] = nb::str(kind_name);

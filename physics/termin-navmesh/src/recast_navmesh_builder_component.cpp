@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "navmesh_debug_geometry.hpp"
+#include "navmesh_debug_mesh.hpp"
 
 namespace termin {
 
@@ -68,16 +69,6 @@ namespace termin {
             };
             (void)inspect.add_field(std::move(field));
         }
-
-        // Raw vertex-buffer payload shared by the navmesh debug meshes.
-        struct NavMeshDebugVertex {
-            float position[3];
-            float color[4];
-        };
-
-        static_assert(sizeof(NavMeshDebugVertex) == sizeof(float) * 7);
-        static_assert(offsetof(NavMeshDebugVertex, position) == 0);
-        static_assert(offsetof(NavMeshDebugVertex, color) == sizeof(float) * 3);
 
         void append_recast_point(std::vector<float>& output, const Vec3f& point) {
             output.push_back(point.x);
@@ -493,13 +484,13 @@ namespace termin {
             if (!layer.visible || !layer.mesh || !layer.mesh->is_valid()) {
                 continue;
             }
-            tc_mesh* mesh = layer.mesh->get();
+            const auto mesh = layer.mesh->read();
             if (!mesh || mesh->index_count == 0) {
                 continue;
             }
             for (size_t i = 0; i < count; ++i) {
                 tc_material_phase* phase = phases[i];
-                if (!visit(layer.geometry_id, layer.mesh->handle, mat, phase)) {
+                if (!visit(layer.geometry_id, *mesh, mat, phase)) {
                     return false;
                 }
             }
@@ -513,7 +504,7 @@ namespace termin {
             tc_log_error("[RecastNavMeshBuilderComponent] cannot emit materials: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](int, tc_mesh_handle, const TcMaterial& mat, tc_material_phase*) {
+        return visit_material_phases(context, [&](int, const tc_mesh&, const TcMaterial& mat, tc_material_phase*) {
             return sink.emit(mat.handle, sink.user_data);
         });
     }
@@ -527,7 +518,7 @@ namespace termin {
         Mat44f model;
         bool has_model = false;
         return visit_material_phases(context,
-            [&](int geometry_id, tc_mesh_handle mesh_handle, const TcMaterial& mat, tc_material_phase* phase) {
+            [&](int geometry_id, const tc_mesh& mesh, const TcMaterial& mat, tc_material_phase* phase) {
                 if (!has_model) {
                     model = get_model_matrix(entity());
                     has_model = true;
@@ -540,7 +531,8 @@ namespace termin {
                 item.material = mat.handle;
                 item.material_phase_index = static_cast<size_t>(phase - mat.get()->phases);
                 std::memcpy(item.model_matrix, model.data, sizeof(float) * 16);
-                item.payload.mesh.mesh_handle = mesh_handle;
+                item.payload.mesh.mesh_handle = mesh.handle;
+                item.payload.mesh.geometry = &mesh;
                 item.payload.mesh.submesh_index = 0;
                 return sink.emit(&item, sink.user_data);
             });
@@ -571,18 +563,9 @@ namespace termin {
         if (!verts || nverts == 0 || !tris || ntris == 0)
             return;
 
-        // Vertex layout: position (vec3) + color (vec4)
-        // Debug shader attribute locations: 0=position, 1=color
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        using Vertex = NavMeshDebugVertex;
-
         const float input_color[4] = {0.3f, 0.6f, 0.9f, 0.5f}; // blue, semi-transparent
 
-        std::vector<Vertex> vertices;
+        std::vector<NavMeshDebugVertex> vertices;
         vertices.reserve(nverts);
 
         // Vertices are in the builder bake frame: base translation/rotation removed,
@@ -620,24 +603,7 @@ namespace termin {
             indices.push_back(static_cast<uint32_t>(tris[i]));
         }
 
-        // Compute UUID
-        size_t vertices_size = vertices.size() * sizeof(Vertex);
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(vertices.data(), vertices_size, indices.data(), indices.size(), uuid);
-
-        // Get or create mesh
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m)
-            return;
-
-        // Set data if mesh is new
-        if (m->vertex_count == 0) {
-            tc_mesh_set_data(
-                m, vertices.data(), vertices.size(), &layout, indices.data(), indices.size(), "navmesh_debug_input");
-        }
-
-        _input_mesh = TcMesh(h);
+        _input_mesh = make_navmesh_debug_mesh(vertices, indices, "navmesh_debug_input");
 
         tc_log_info("[NavMesh] Input mesh debug: %d verts, %d tris", nverts, ntris);
     }
@@ -654,16 +620,7 @@ namespace termin {
             "[NavMesh] HF debug: Recast bmin=(%.2f, %.2f, %.2f) bmax not stored", hf.bmin.x, hf.bmin.y, hf.bmin.z);
         tc_log_info("[NavMesh] HF debug: grid %dx%d, cs=%.3f ch=%.3f", hf.width, hf.height, hf.cs, hf.ch);
 
-        // Vertex layout: position (vec3) + color (vec4)
-        // Debug shader attribute locations: 0=position, 1=color
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        using Vertex = NavMeshDebugVertex;
-
-        std::vector<Vertex> vertices;
+        std::vector<NavMeshDebugVertex> vertices;
         std::vector<uint32_t> indices;
 
         // Colors
@@ -715,29 +672,7 @@ namespace termin {
         if (vertices.empty())
             return;
 
-        // Compute UUID from vertex data
-        size_t vertices_size = vertices.size() * sizeof(Vertex);
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(vertices.data(), vertices_size, indices.data(), indices.size(), uuid);
-
-        // Get or create mesh
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m)
-            return;
-
-        // Set data if mesh is new
-        if (m->vertex_count == 0) {
-            tc_mesh_set_data(m,
-                             vertices.data(),
-                             vertices.size(),
-                             &layout,
-                             indices.data(),
-                             indices.size(),
-                             "navmesh_debug_heightfield");
-        }
-
-        _heightfield_mesh = TcMesh(h);
+        _heightfield_mesh = make_navmesh_debug_mesh(vertices, indices, "navmesh_debug_heightfield");
 
         tc_log_info("[NavMesh] Heightfield mesh: %zu verts, %zu tris", vertices.size(), indices.size() / 3);
     }
@@ -752,16 +687,7 @@ namespace termin {
 
         tc_log_info("[NavMesh] Regions debug: grid %dx%d, %d spans", chf.width, chf.height, chf.span_count);
 
-        // Vertex layout: position (vec3) + color (vec4)
-        // Debug shader attribute locations: 0=position, 1=color
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        using Vertex = NavMeshDebugVertex;
-
-        std::vector<Vertex> vertices;
+        std::vector<NavMeshDebugVertex> vertices;
         std::vector<uint32_t> indices;
 
         // Generate color from region ID using golden ratio hue distribution
@@ -872,24 +798,7 @@ namespace termin {
         if (vertices.empty())
             return;
 
-        // Compute UUID from vertex data
-        size_t vertices_size = vertices.size() * sizeof(Vertex);
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(vertices.data(), vertices_size, indices.data(), indices.size(), uuid);
-
-        // Get or create mesh
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m)
-            return;
-
-        // Set data if mesh is new
-        if (m->vertex_count == 0) {
-            tc_mesh_set_data(
-                m, vertices.data(), vertices.size(), &layout, indices.data(), indices.size(), "navmesh_debug_regions");
-        }
-
-        _regions_mesh = TcMesh(h);
+        _regions_mesh = make_navmesh_debug_mesh(vertices, indices, "navmesh_debug_regions");
 
         // Count unique regions
         std::set<uint16_t> unique_regions;
@@ -927,16 +836,7 @@ namespace termin {
                     chf.span_count,
                     max_dist);
 
-        // Vertex layout: position (vec3) + color (vec4)
-        // Debug shader attribute locations: 0=position, 1=color
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        using Vertex = NavMeshDebugVertex;
-
-        std::vector<Vertex> vertices;
+        std::vector<NavMeshDebugVertex> vertices;
         std::vector<uint32_t> indices;
 
         // Color gradient: blue (boundary, dist=0) -> cyan -> green -> yellow -> red (center, max dist)
@@ -1026,29 +926,7 @@ namespace termin {
         if (vertices.empty())
             return;
 
-        // Compute UUID from vertex data
-        size_t vertices_size = vertices.size() * sizeof(Vertex);
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(vertices.data(), vertices_size, indices.data(), indices.size(), uuid);
-
-        // Get or create mesh
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m)
-            return;
-
-        // Set data if mesh is new
-        if (m->vertex_count == 0) {
-            tc_mesh_set_data(m,
-                             vertices.data(),
-                             vertices.size(),
-                             &layout,
-                             indices.data(),
-                             indices.size(),
-                             "navmesh_debug_distance_field");
-        }
-
-        _distance_field_mesh = TcMesh(h);
+        _distance_field_mesh = make_navmesh_debug_mesh(vertices, indices, "navmesh_debug_distance_field");
 
         tc_log_info("[NavMesh] Distance field mesh: %zu verts, %zu tris", vertices.size(), indices.size() / 3);
     }
@@ -1063,16 +941,7 @@ namespace termin {
 
         tc_log_info("[NavMesh] Contours debug: %zu contours", cset.contours.size());
 
-        // Vertex layout: position (vec3) + color (vec4)
-        // Debug shader attribute locations: 0=position, 1=color
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        using Vertex = NavMeshDebugVertex;
-
-        std::vector<Vertex> vertices;
+        std::vector<NavMeshDebugVertex> vertices;
         std::vector<uint32_t> indices;
 
         // Generate color from region ID using golden ratio hue distribution
@@ -1172,25 +1041,7 @@ namespace termin {
             vertex_offset += contour.nverts;
         }
 
-        // Compute UUID from vertex data
-        size_t vertices_size = vertices.size() * sizeof(Vertex);
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(vertices.data(), vertices_size, indices.data(), indices.size(), uuid);
-
-        // Get or create mesh
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m)
-            return;
-
-        // Set data if mesh is new
-        if (m->vertex_count == 0) {
-            m->draw_mode = TC_DRAW_LINES;
-            tc_mesh_set_data(
-                m, vertices.data(), vertices.size(), &layout, indices.data(), indices.size(), "navmesh_debug_contours");
-        }
-
-        _contours_mesh = TcMesh(h);
+        _contours_mesh = make_navmesh_debug_mesh(vertices, indices, "navmesh_debug_contours", TC_DRAW_LINES);
 
         tc_log_info("[NavMesh] Contours mesh: %zu verts, %zu lines", vertices.size(), indices.size() / 2);
     }
@@ -1205,16 +1056,7 @@ namespace termin {
 
         tc_log_info("[NavMesh] PolyMesh debug: %d verts, %d polys (nvp=%d)", pmesh.nverts, pmesh.npolys, pmesh.nvp);
 
-        // Vertex layout: position (vec3) + color (vec4)
-        // Debug shader attribute locations: 0=position, 1=color
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        using Vertex = NavMeshDebugVertex;
-
-        std::vector<Vertex> vertices;
+        std::vector<NavMeshDebugVertex> vertices;
         std::vector<uint32_t> indices;
 
         // Generate color from region ID using golden ratio hue distribution
@@ -1321,29 +1163,7 @@ namespace termin {
         if (vertices.empty())
             return;
 
-        // Compute UUID from vertex data
-        size_t vertices_size = vertices.size() * sizeof(Vertex);
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(vertices.data(), vertices_size, indices.data(), indices.size(), uuid);
-
-        // Get or create mesh
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m)
-            return;
-
-        // Set data if mesh is new
-        if (m->vertex_count == 0) {
-            tc_mesh_set_data(m,
-                             vertices.data(),
-                             vertices.size(),
-                             &layout,
-                             indices.data(),
-                             indices.size(),
-                             "navmesh_debug_poly_mesh");
-        }
-
-        _poly_mesh_debug = TcMesh(h);
+        _poly_mesh_debug = make_navmesh_debug_mesh(vertices, indices, "navmesh_debug_poly_mesh");
 
         tc_log_info("[NavMesh] PolyMesh debug mesh: %zu verts, %zu tris", vertices.size(), indices.size() / 3);
     }
@@ -1359,16 +1179,7 @@ namespace termin {
         tc_log_info(
             "[NavMesh] DetailMesh debug: %d meshes, %d verts, %d tris", dmesh.nmeshes, dmesh.nverts, dmesh.ntris);
 
-        // Vertex layout: position (vec3) + color (vec4)
-        // Debug shader attribute locations: 0=position, 1=color
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        using Vertex = NavMeshDebugVertex;
-
-        std::vector<Vertex> vertices;
+        std::vector<NavMeshDebugVertex> vertices;
         std::vector<uint32_t> indices;
 
         // Generate color from mesh index using golden ratio hue distribution
@@ -1469,29 +1280,7 @@ namespace termin {
         if (vertices.empty())
             return;
 
-        // Compute UUID from vertex data
-        size_t vertices_size = vertices.size() * sizeof(Vertex);
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(vertices.data(), vertices_size, indices.data(), indices.size(), uuid);
-
-        // Get or create mesh
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* mesh = tc_mesh_get(h);
-        if (!mesh)
-            return;
-
-        // Set data if mesh is new
-        if (mesh->vertex_count == 0) {
-            tc_mesh_set_data(mesh,
-                             vertices.data(),
-                             vertices.size(),
-                             &layout,
-                             indices.data(),
-                             indices.size(),
-                             "navmesh_debug_detail_mesh");
-        }
-
-        _detail_mesh_debug = TcMesh(h);
+        _detail_mesh_debug = make_navmesh_debug_mesh(vertices, indices, "navmesh_debug_detail_mesh");
 
         tc_log_info("[NavMesh] DetailMesh debug mesh: %zu verts, %zu tris", vertices.size(), indices.size() / 3);
     }

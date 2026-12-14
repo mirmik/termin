@@ -2,6 +2,7 @@
 #include "render_item_mesh.hpp"
 
 #include <termin/render/shader_abi.hpp>
+#include <termin/render/render_item_collection.hpp>
 
 #include <algorithm>
 #include <array>
@@ -23,7 +24,7 @@ namespace termin {
             RENDER_ITEM_BONE_BLOCK_MAX_BONES * 16u * sizeof(float) + 16u;
 
         struct RenderItemMeshDrawGeometry {
-            tc_mesh* mesh = nullptr;
+            TcMeshRead mesh;
             size_t submesh_index = 0;
         };
 
@@ -47,7 +48,7 @@ namespace termin {
                 return false;
             }
 
-            tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
+            auto mesh = read_render_item_mesh(item.payload.mesh);
             if (!mesh) {
                 const char* reason =
                     tc_mesh_is_valid(mesh_handle) ? "mesh geometry is unavailable" : "mesh handle is stale or invalid";
@@ -59,7 +60,7 @@ namespace termin {
                 return false;
             }
 
-            const tc_submesh* submesh = tc_mesh_get_submesh(mesh, item.payload.mesh.submesh_index);
+            const tc_submesh* submesh = tc_mesh_get_submesh(mesh.get(), item.payload.mesh.submesh_index);
             if (!submesh) {
                 tc::Log::error("[%s] skip RenderItem mesh draw for '%s': mesh has no submesh %zu (count=%zu)",
                                pass,
@@ -82,7 +83,7 @@ namespace termin {
                 return false;
             }
 
-            out_geometry.mesh = mesh;
+            out_geometry.mesh = std::move(mesh);
             out_geometry.submesh_index = item.payload.mesh.submesh_index;
             return true;
         }
@@ -120,7 +121,7 @@ namespace termin {
 
     } // namespace
 
-    bool validate_render_item_skinning(tc_mesh* mesh, const tc_render_item& item) {
+    bool validate_render_item_skinning(const tc_mesh* mesh, const tc_render_item& item) {
         const auto& payload = item.payload.mesh;
         if (payload.skinning_matrix_count && !payload.skinning_matrices) {
             tc::Log::error("Missing skinning matrices for mesh '%s' (bones=%u, limit=%u)",
@@ -150,7 +151,7 @@ namespace termin {
         }
 
         if (render_item_requires_bone_block(item)) {
-            if (!validate_render_item_skinning(mesh_geometry.mesh, item) ||
+            if (!validate_render_item_skinning(mesh_geometry.mesh.get(), item) ||
                 !shader_accepts_render_item_bone_block(request.shader, pass_name, entity_name)) {
                 return false;
             }
@@ -162,7 +163,7 @@ namespace termin {
 
         return draw_material_pipeline_submesh(
             ctx,
-            mesh_geometry.mesh,
+            mesh_geometry.mesh.get(),
             mesh_geometry.submesh_index,
             material_mesh_vertex_input_for_shader(request.shader, request.vertex_input));
     }

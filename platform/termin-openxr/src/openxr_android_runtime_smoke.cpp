@@ -218,7 +218,8 @@ namespace termin::openxr {
 
                 auto* mesh_component = new termin::MeshComponent();
                 const tc_mesh_handle mesh_handle = tc_primitive_unit_sphere();
-                if (!tc_mesh_is_valid(mesh_handle) || !tc_mesh_ensure_loaded(mesh_handle)) {
+                const auto mesh = termin::TcMeshRead::read_loaded(mesh_handle);
+                if (!mesh) {
                     log_error("tc_scene", "failed to create/load unit sphere mesh");
                     delete mesh_component;
                     scene.destroy();
@@ -229,8 +230,7 @@ namespace termin::openxr {
                 mesh_component->set_mesh(termin::TcMesh(mesh_handle));
                 primitive.add_component(mesh_component);
 
-                const tc_mesh* mesh = tc_mesh_get(mesh_handle);
-                if (!mesh || !mesh->vertices || !mesh->indices || mesh->vertex_count == 0 || mesh->index_count == 0) {
+                if (!mesh->vertices || !mesh->indices || mesh->vertex_count == 0 || mesh->index_count == 0) {
                     log_error("tc_scene", "unit sphere mesh has no CPU geometry");
                     scene.destroy();
                     scene = {};

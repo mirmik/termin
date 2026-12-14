@@ -15,7 +15,7 @@
 namespace tgfx {
     namespace {
 
-        bool fill_binding_from_mesh(Tgfx2MeshBinding& out, tc_mesh* mesh) {
+        bool fill_binding_from_mesh(Tgfx2MeshBinding& out, const tc_mesh* mesh) {
             out.layout_desc.stride = mesh->layout.stride;
             out.layout_desc.use_shader_input_locations = mesh->layout.use_shader_input_locations != 0;
             out.layout_desc.attribute_count = std::min<uint32_t>(mesh->layout.attrib_count, TGFX2_VERTEX_ATTRIBUTE_MAX);
@@ -182,12 +182,9 @@ namespace tgfx {
             return true;
         }
 
-        const tc_submesh* validate_submesh_range(tc_mesh* mesh, size_t submesh_index) {
+        const tc_submesh* validate_submesh_range(const tc_mesh* mesh, size_t submesh_index) {
             if (!mesh)
                 return nullptr;
-            if (mesh->submesh_count == 0 && !tc_mesh_ensure_default_submesh(mesh)) {
-                return nullptr;
-            }
             const tc_submesh* submesh = tc_mesh_get_submesh(mesh, submesh_index);
             if (!submesh) {
                 tc::Log::error("draw_tc_submesh: mesh '%s' has no submesh %zu (count=%zu)",
@@ -271,7 +268,7 @@ namespace tgfx {
         return false;
     }
 
-    Tgfx2MeshBinding wrap_mesh_as_tgfx2(IRenderDevice& device, tc_mesh* mesh) {
+    Tgfx2MeshBinding wrap_mesh_as_tgfx2(IRenderDevice& device, const tc_mesh* mesh) {
         Tgfx2MeshBinding out;
         if (!mesh) {
             tc::Log::error("wrap_mesh_as_tgfx2: null mesh");
@@ -373,7 +370,7 @@ namespace tgfx {
         return out;
     }
 
-    bool draw_tc_mesh(RenderContext2& ctx, tc_mesh* mesh, const VertexBufferLayout* layout_override) {
+    bool draw_tc_mesh(RenderContext2& ctx, const tc_mesh* mesh, const VertexBufferLayout* layout_override) {
         Tgfx2MeshBinding binding = wrap_mesh_as_tgfx2(ctx.device(), mesh);
         if (binding.index_count == 0)
             return false;
@@ -388,7 +385,7 @@ namespace tgfx {
         return true;
     }
 
-    bool draw_tc_mesh(RenderContext2& ctx, tc_mesh* mesh, const VertexLayoutDesc* layout_override) {
+    bool draw_tc_mesh(RenderContext2& ctx, const tc_mesh* mesh, const VertexLayoutDesc* layout_override) {
         Tgfx2MeshBinding binding = wrap_mesh_as_tgfx2(ctx.device(), mesh);
         if (binding.index_count == 0)
             return false;
@@ -402,7 +399,7 @@ namespace tgfx {
     }
 
     bool draw_tc_submesh(RenderContext2& ctx,
-                         tc_mesh* mesh,
+                         const tc_mesh* mesh,
                          size_t submesh_index,
                          const VertexBufferLayout* layout_override) {
         const tc_submesh* submesh = validate_submesh_range(mesh, submesh_index);
@@ -422,7 +419,7 @@ namespace tgfx {
     }
 
     bool
-    draw_tc_submesh(RenderContext2& ctx, tc_mesh* mesh, size_t submesh_index, const VertexLayoutDesc* layout_override) {
+    draw_tc_submesh(RenderContext2& ctx, const tc_mesh* mesh, size_t submesh_index, const VertexLayoutDesc* layout_override) {
         const tc_submesh* submesh = validate_submesh_range(mesh, submesh_index);
         if (!submesh) {
             return false;
@@ -438,7 +435,7 @@ namespace tgfx {
     }
 
     bool draw_tc_mesh(RenderContext2& ctx,
-                      tc_mesh* mesh,
+                      const tc_mesh* mesh,
                       std::initializer_list<uint32_t> used_locations,
                       bool use_shader_input_locations) {
         Tgfx2MeshBinding binding = wrap_mesh_as_tgfx2(ctx.device(), mesh);
@@ -456,7 +453,7 @@ namespace tgfx {
     }
 
     bool draw_tc_submesh(RenderContext2& ctx,
-                         tc_mesh* mesh,
+                         const tc_mesh* mesh,
                          size_t submesh_index,
                          std::initializer_list<uint32_t> used_locations,
                          bool use_shader_input_locations) {
@@ -477,7 +474,7 @@ namespace tgfx {
     }
 
     bool draw_tc_mesh(RenderContext2& ctx,
-                      tc_mesh* mesh,
+                      const tc_mesh* mesh,
                       std::initializer_list<std::string_view> used_semantics,
                       bool use_shader_input_locations) {
         Tgfx2MeshBinding binding = wrap_mesh_as_tgfx2(ctx.device(), mesh);
@@ -500,7 +497,7 @@ namespace tgfx {
     }
 
     bool draw_tc_submesh(RenderContext2& ctx,
-                         tc_mesh* mesh,
+                         const tc_mesh* mesh,
                          size_t submesh_index,
                          std::initializer_list<std::string_view> used_semantics,
                          bool use_shader_input_locations) {

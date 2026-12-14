@@ -1438,9 +1438,15 @@ def test_same_named_models_keep_distinct_children_across_reload_and_reopen(tmp_p
             assert manager.get_asset_by_uuid(child.uuid) is child
             assert type(child.data).from_uuid(child.uuid).uuid == child.uuid
     assert [_mesh_width(group[0]) for group in children] == [1., 3.]
+    retained = children[1][0].data.mesh
     _write_production_native_glb(paths[1], width=5., with_skin=True)
     assert manager.reload_file(loader.preload(str(paths[1])))
     assert [_mesh_width(group[0]) for group in children] == [1., 5.]
+    current = children[1][0].data.mesh
+    assert current.version_key[:2] == retained.version_key[:2]
+    assert current.version == retained.version + 1
+    assert retained.vertices[1, 0] == 3.
+    assert current.vertices[1, 0] == 5.
     reopened, reader = _glb_project()
     for path, group in zip(reversed(paths), reversed(children), strict=True):
         restored = _model_children(_register_model(reopened, reader, path))
@@ -1527,6 +1533,27 @@ def test_glb_file_removal_and_reopen_retains_sidecar_identity(tmp_path):
     reopened, reader = _glb_project()
     restored = _model_children(_register_model(reopened, reader, path))
     assert [child.uuid for child in children] == [child.uuid for child in restored]
+
+
+def test_native_prepared_mesh_rejects_stale_publication(tmp_path):
+    path = _write_production_native_glb(tmp_path / "Prepared.glb", width=2.)
+    doc = NativeStaticMeshDocument(path)
+    key = str(uuid.uuid4())
+    owner = doc.build_mesh(0, key)
+    held = owner.mesh
+    stale = doc.prepare_mesh(0, key, existing=owner)
+    fresh = doc.prepare_mesh(0, key, existing=owner)
+    current = fresh.publish()
+    assert current.version == held.version + 1
+    with pytest.raises(RuntimeError, match="could not publish prepared GLB mesh"):
+        stale.publish()
+    assert owner.mesh.version_key == current.mesh.version_key
+    assert owner.version == held.version + 1
+    assert owner._unpublish()
+    del stale, fresh, owner, current
+    gc.collect()
+    assert held.ref_count == 0
+    assert held.vertices[1, 0] == 2.
 
 
 def test_failed_glb_reimport_keeps_previous_children_and_payloads(tmp_path, monkeypatch):

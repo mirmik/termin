@@ -34,8 +34,21 @@ namespace termin {
         }
 
         for (size_t item_index = 0; item_index < storage_.items.size(); ++item_index) {
-            update_render_item_world_bounds(storage_.items[item_index]);
-            tc_material_phase* phase = resolve_phase(storage_.items[item_index]);
+            auto& item = storage_.items[item_index];
+            // Adapters that emit a borrowed version pin it at emission. A
+            // handle-only source selects its version at snapshot publication.
+            if (item.kind == TC_RENDER_ITEM_KIND_MESH) {
+                auto& mesh = item.payload.mesh;
+                if (!mesh.geometry && tc_mesh_is_valid(mesh.mesh_handle) && !storage_.retain_mesh(mesh))
+                    mesh.mesh_handle = tc_mesh_handle_invalid();
+            } else if (item.kind == TC_RENDER_ITEM_KIND_FOLIAGE_BATCH) {
+                auto& foliage = item.payload.foliage_batch;
+                if (!foliage.geometry && tc_mesh_is_valid(foliage.prototype_mesh_handle) &&
+                    !storage_.retain_mesh(foliage))
+                    foliage.prototype_mesh_handle = tc_mesh_handle_invalid();
+            }
+            update_render_item_world_bounds(item);
+            tc_material_phase* phase = resolve_phase(item);
             if (!phase || !tc_phase_is_single(phase->phase)) {
                 continue;
             }

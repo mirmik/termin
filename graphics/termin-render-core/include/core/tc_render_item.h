@@ -43,6 +43,9 @@ typedef enum tc_render_item_flags {
     /* This instance has a second UV set named lightmap_uv, mapped into
        the active scene's baked diffuse atlas. */
     TC_RENDER_ITEM_FLAG_LIGHTMAPPED = 1u << 9,
+    /* Mesh and foliage producers can derive pass eligibility from the
+       layout of the captured version. Other producers use their live mask. */
+    TC_RENDER_ITEM_FLAG_HAS_COMPONENT_PHASES = 1u << 10,
 } tc_render_item_flags;
 
 typedef enum tc_render_item_bounds_state {
@@ -102,6 +105,10 @@ typedef struct tc_render_item_mesh_payload {
     size_t submesh_index;
     const float* skinning_matrices;
     uint32_t skinning_matrix_count;
+    /* Borrowed during emit. RenderItemCollection retains this exact version
+       for the lifetime of the frame. Clear when changing mesh_handle. */
+    const tc_mesh* geometry;
+    tc_phase_mask component_phases;
 } tc_render_item_mesh_payload;
 
 typedef struct tc_render_item_line_batch_payload {
@@ -130,6 +137,9 @@ typedef struct tc_render_item_foliage_batch_payload {
     tc_mesh_handle prototype_mesh_handle;
     /* Borrowed unless the item is stored in termin::RenderItemCollection. */
     const char* foliage_uuid;
+    /* Same ownership as mesh.geometry, for prototype_mesh_handle. */
+    const tc_mesh* geometry;
+    tc_phase_mask component_phases;
 } tc_render_item_foliage_batch_payload;
 
 typedef enum tc_world_quad_sampling {

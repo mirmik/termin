@@ -191,7 +191,7 @@ namespace termin {
 
         for (const auto& dc : cached_draw_calls_) {
             const char* name = dc.entity.name();
-            const tc_render_item& item = dc.item;
+            const tc_render_item& item = snapshot->items()[dc.item_index];
 
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);

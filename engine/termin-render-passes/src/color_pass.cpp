@@ -523,7 +523,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             dc.priority = phase->priority;
             dc.geometry_id = item.geometry_id;
             dc.item_index = item_index;
-            dc.item = item;
             dc.material = item.material;
             dc.phase_index = item.material_phase_index;
             cached_draw_calls_.push_back(dc);

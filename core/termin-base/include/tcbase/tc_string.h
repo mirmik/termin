@@ -24,11 +24,13 @@ typedef void (*tc_intern_string_foreach_fn)(const char* string,
 
 // Intern a string in the process-wide table. Returned pointers are stable until
 // tc_intern_cleanup() and can be compared by pointer for canonical identity.
-// Thread-unsafe: call from the owning/runtime thread.
+// Interning, statistics and iteration can run concurrently. Cleanup is a
+// process teardown operation and must be serialized with all string users.
 TCBASE_API const char* tc_intern_string(const char* s);
 TCBASE_API void tc_intern_cleanup(void);
 
 TCBASE_API tc_intern_string_stats tc_intern_string_get_stats(void);
+// Visits a snapshot of the table. The callback may itself intern strings.
 TCBASE_API void tc_intern_string_foreach(tc_intern_string_foreach_fn callback, void* user_data);
 
 #ifdef __cplusplus

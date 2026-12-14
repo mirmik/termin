@@ -230,12 +230,8 @@ namespace termin {
         _mesh_component = owner.get_component<MeshComponent>();
     }
 
-    tc_mesh* MeshRenderer::current_mesh_ptr() const {
-        const_cast<MeshRenderer*>(this)->bind_mesh_component();
-        if (_mesh_component) {
-            return _mesh_component->mesh.get_loaded();
-        }
-        return nullptr;
+    TcMeshRead MeshRenderer::current_mesh_read() const {
+        return TcMeshRead::read_loaded(current_mesh_handle());
     }
 
     tc_mesh_handle MeshRenderer::current_mesh_handle() const {
@@ -286,11 +282,11 @@ namespace termin {
     }
 
     TcMaterial MeshRenderer::get_material_for_submesh(size_t submesh_index) const {
-        tc_mesh* mesh = current_mesh_ptr();
+        auto mesh = current_mesh_read();
         if (!mesh) {
             return get_material();
         }
-        const tc_submesh* submesh = tc_mesh_get_submesh(mesh, submesh_index);
+        const tc_submesh* submesh = tc_mesh_get_submesh(mesh.get(), submesh_index);
         if (!submesh) {
             tc::Log::warn("[MeshRenderer] Missing submesh %zu for mesh '%s'; using renderer material",
                           submesh_index,
@@ -602,6 +598,11 @@ namespace termin {
     }
 
     tc_phase_mask MeshRenderer::get_phase_mask() const {
+        const auto mesh = visible_in_camera ? current_mesh_read() : TcMeshRead{};
+        return phase_mask_for_geometry(mesh.get());
+    }
+
+    tc_phase_mask MeshRenderer::phase_mask_for_geometry(const tc_mesh* mesh) const {
         if (!visible_in_camera) {
             return cast_shadow ? TC_PHASE_SHADOW : TC_PHASE_NONE;
         }
@@ -617,7 +618,7 @@ namespace termin {
         for (size_t slot = 0; slot < materials.size(); ++slot) {
             add_material(get_material_ptr_for_slot(slot));
         }
-        if (const tc_mesh* mesh = current_mesh_ptr()) {
+        if (mesh) {
             mask |= TC_PHASE_DEPTH | TC_PHASE_ID;
             if (tc_vertex_layout_find(&mesh->layout, "normal")) {
                 mask |= TC_PHASE_NORMAL;
@@ -650,10 +651,12 @@ namespace termin {
         if (bake_static && (opaque || static_batching)) {
             auto& payload = item.payload.mesh;
             size_t section = payload.submesh_index;
-            const auto mapped = tc_scene_get_lightmap_mesh(entity().handle(), payload.mesh_handle, &section);
+            const auto mapped = tc_scene_get_lightmap_mesh_version(
+                entity().handle(), payload.mesh_handle, payload.geometry->header.version, &section);
             if (!tc_mesh_handle_is_invalid(mapped)) {
                 if (opaque) {
                     payload.mesh_handle = mapped;
+                    payload.geometry = nullptr;
                     payload.submesh_index = section;
                     item.flags |= TC_RENDER_ITEM_FLAG_LIGHTMAPPED;
                 }
@@ -675,30 +678,17 @@ namespace termin {
             (context.phase != TC_PHASE_NONE && !allows_phase(context.phase))) {
             return true;
         }
-        const tc_mesh_handle mesh_handle = current_mesh_handle();
-        tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
-        if (!mesh) {
+        auto mesh = current_mesh_read();
+        if (!mesh)
             return true;
-        }
-        if (mesh->submesh_count == 0 && !tc_mesh_ensure_default_submesh(mesh)) {
-            tc::Log::error("[MeshRenderer] cannot collect materials: failed to create default submesh for mesh '%s'",
-                           mesh->header.name ? mesh->header.name : mesh->header.uuid);
-            return false;
-        }
         const size_t submesh_count = mesh->submesh_count;
         for (size_t submesh_index = 0; submesh_index < submesh_count; ++submesh_index) {
-            // A material loader or a user-supplied sink can grow the mesh pool.
-            mesh = tc_mesh_get(mesh_handle);
-            if (!mesh) {
-                tc::Log::error("[MeshRenderer] mesh disappeared during render item collection");
-                return false;
-            }
             if (submesh_index > static_cast<size_t>(std::numeric_limits<int>::max())) {
                 tc::Log::error("[MeshRenderer] mesh '%s' has too many submeshes for RenderItem geometry_id",
                                mesh->header.name ? mesh->header.name : mesh->header.uuid);
                 return false;
             }
-            const tc_submesh* submesh = tc_mesh_get_submesh(mesh, submesh_index);
+            const tc_submesh* submesh = tc_mesh_get_submesh(mesh.get(), submesh_index);
             if (!submesh) {
                 tc::Log::error("[MeshRenderer] cannot collect materials: mesh '%s' has no submesh %zu (count=%zu)",
                                mesh->header.name ? mesh->header.name : mesh->header.uuid,
@@ -727,7 +717,7 @@ namespace termin {
             // The shadow pass only consumes explicit shadow phases from that snapshot.
             if (count == 0 && allows_phase(context.phase) &&
                 (context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) != 0u) {
-                if (!visit(submesh_index, material_ref, nullptr)) {
+                if (!visit(*mesh, submesh_index, material_ref, nullptr)) {
                     return false;
                 }
             }
@@ -735,7 +725,7 @@ namespace termin {
                 if (!allows_phase(phases[i]->phase)) {
                     continue;
                 }
-                if (!visit(submesh_index, material_ref, phases[i])) {
+                if (!visit(*mesh, submesh_index, material_ref, phases[i])) {
                     return false;
                 }
             }
@@ -748,7 +738,7 @@ namespace termin {
             tc::Log::error("[MeshRenderer] cannot emit materials: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](size_t, const TcMaterial& selected, tc_material_phase*) {
+        return visit_material_phases(context, [&](const tc_mesh&, size_t, const TcMaterial& selected, tc_material_phase*) {
             return sink.emit(selected.handle, sink.user_data);
         });
     }
@@ -761,17 +751,19 @@ namespace termin {
         // Model and deformation payload preparation belongs exclusively to the full collector.
         Mat44f model;
         bool has_model = false;
-        return visit_material_phases(context, [&](size_t submesh_index,
+        tc_phase_mask component_phases = TC_PHASE_NONE;
+        return visit_material_phases(context, [&](const tc_mesh& mesh, size_t submesh_index,
                                                   const TcMaterial& selected,
                                                   tc_material_phase* phase) {
             if (!has_model) {
+                component_phases = phase_mask_for_geometry(&mesh);
                 model = get_model_matrix(entity());
                 prepare_mesh_render_items();
                 has_model = true;
             }
             tc_render_item item{};
             item.kind = TC_RENDER_ITEM_KIND_MESH;
-            item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
+            item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX | TC_RENDER_ITEM_FLAG_HAS_COMPONENT_PHASES;
             item.geometry_id = static_cast<int>(submesh_index);
             item.material_phase = phase;
             item.material = selected.handle;
@@ -781,7 +773,9 @@ namespace termin {
                 item.material_phase_index = static_cast<size_t>(phase - selected.get()->phases);
             }
             std::copy(model.data, model.data + 16, item.model_matrix);
-            item.payload.mesh.mesh_handle = current_mesh_handle();
+            item.payload.mesh.mesh_handle = mesh.handle;
+            item.payload.mesh.geometry = &mesh;
+            item.payload.mesh.component_phases = component_phases;
             item.payload.mesh.submesh_index = submesh_index;
             populate_mesh_render_item(item);
             return sink.emit(&item, sink.user_data);

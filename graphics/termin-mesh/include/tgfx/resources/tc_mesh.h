@@ -57,22 +57,28 @@ typedef struct tc_submesh {
     char name[TC_SUBMESH_NAME_MAX];
 } tc_submesh;
 
+// Immutable publication metadata. Record owners and the current catalog
+// name are queried separately with tc_mesh_get_info.
+typedef struct tc_mesh_version_header {
+    char uuid[TC_UUID_SIZE];
+    const char* name;
+    uint32_t version;
+    bool is_loaded;
+} tc_mesh_version_header;
+
 typedef struct tc_mesh {
-    tc_resource_header header; // common resource fields (uuid, name, version, etc.)
-    void* vertices;            // raw vertex data blob
+    tc_mesh_version_header header;
+    tc_mesh_handle handle; // exact generation, independent of slot reuse
+    const struct tc_resource_snapshot* _snapshot;
+    const void* vertices; // raw vertex data blob
     size_t vertex_count;
-    uint32_t* indices;     // indices (3 per triangle or 2 per line)
-    size_t index_count;    // total indices
-    tc_submesh* submeshes; // owned draw sections/material slots
+    const uint32_t* indices;     // indices (3 per triangle or 2 per line)
+    size_t index_count;          // total indices
+    const tc_submesh* submeshes; // owned draw sections/material slots
     size_t submesh_count;
     tc_vertex_layout layout;
-    uint8_t draw_mode; // tc_draw_mode (TC_DRAW_TRIANGLES or TC_DRAW_LINES)
-    bool _loading;
-    uint8_t _pad2[2];
-    struct tc_mesh_bounds_cache_entry* _bounds_cache; // owned, private query state
-    size_t _bounds_cache_count;
-    uint32_t _bounds_cache_version;
-    bool _bounds_cache_initialized;
+    uint8_t draw_mode;                  // tc_draw_mode (TC_DRAW_TRIANGLES or TC_DRAW_LINES)
+    struct tc_mesh_query_cache* _cache; // private, synchronized per version
 } tc_mesh;
 
 // ============================================================================
@@ -153,16 +159,6 @@ static inline size_t tc_mesh_triangle_count(const tc_mesh* mesh) {
 #define tc_vertex_layout_skinned tgfx_vertex_layout_skinned
 
 // ============================================================================
-// Reference counting
-// ============================================================================
-
-// Increment reference count
-TGFX_API void tc_mesh_add_ref(tc_mesh* mesh);
-
-// Decrement reference count. Returns true if mesh was destroyed (ref_count reached 0)
-TGFX_API bool tc_mesh_release(tc_mesh* mesh);
-
-// ============================================================================
 // UUID computation
 // ============================================================================
 
@@ -183,24 +179,17 @@ TGFX_API bool tc_mesh_get_position3f(const tc_mesh* mesh, uint32_t vertex_index,
 
 // Conservative mesh-local bounds of the vertices referenced by one submesh,
 // including its signed vertex_offset. Requires resident, loaded CPU data and a
-// float32x3 position attribute. Cached (including unavailable bounds) for the
-// current header.version; callers editing data directly must bump that version.
-// Unsupported layouts, empty sections and malformed geometry return false;
-// malformed geometry is logged once per mesh version. On false, output is left
-// unchanged. Like other mesh mutations, cache creation requires external
-// synchronization when the mesh is shared between threads.
-TGFX_API bool tc_mesh_get_submesh_bounds(tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds);
+// float32x3 position attribute. Registry versions cache results under a
+// per-version mutex. Standalone geometry is scanned without storing state.
+// Unavailable bounds leave the output unchanged.
+TGFX_API bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds);
 
 // Check positively weighted joints referenced by this indexed section only.
 // Shares the versioned geometry scan and synchronization rules with bounds.
-TGFX_API bool tc_mesh_validate_submesh_skinning(tc_mesh* mesh,
-                                               size_t submesh_index,
-                                               uint32_t bone_count,
-                                               uint32_t palette_limit);
-
-// Release query storage. Registry destruction does this automatically; callers
-// owning standalone meshes must call it before freeing the mesh themselves.
-TGFX_API void tc_mesh_clear_bounds_cache(tc_mesh* mesh);
+TGFX_API bool tc_mesh_validate_submesh_skinning(const tc_mesh* mesh,
+                                                size_t submesh_index,
+                                                uint32_t bone_count,
+                                                uint32_t palette_limit);
 
 TGFX_API bool
 tc_mesh_get_triangle3f(const tc_mesh* mesh, uint32_t triangle_index, tc_vec3f* out_a, tc_vec3f* out_b, tc_vec3f* out_c);

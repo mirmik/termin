@@ -279,30 +279,45 @@ internal sealed partial class PositionerScene : IDisposable
             TerminCore.MaterialAddPhase(materialPtr, shader, "opaque", 0) == IntPtr.Zero)
             throw new InvalidOperationException("Termin could not create the positioner material.");
 
-        var steel = CreateBoxMesh("Steel", new Vector3(0.17f, 0.20f, 0.22f));
-        var amber = CreateBoxMesh("Amber", new Vector3(0.92f, 0.33f, 0.025f));
-        var blue = CreateBoxMesh("Blue", new Vector3(0.025f, 0.44f, 0.85f));
+        var owners = new System.Collections.Generic.List<TcMeshHandle>(3);
+        TcMeshHandle CreateOwned(string name, Vector3 color)
+        {
+            var handle = CreateBoxMesh(name, color);
+            owners.Add(handle);
+            return handle;
+        }
+        try
+        {
+            var steel = CreateOwned("Steel", new Vector3(0.17f, 0.20f, 0.22f));
+            var amber = CreateOwned("Amber", new Vector3(0.92f, 0.33f, 0.025f));
+            var blue = CreateOwned("Blue", new Vector3(0.025f, 0.44f, 0.85f));
 
-        _base = entities.CreateEntity("Base placement");
-        AddBox("Base", _base, new Vector3(0, 0, 0.08f), new Vector3(2.75f, 2.15f, 0.16f), steel);
-        _turntable = entities.CreateEntity("Azimuth");
-        _turntable.SetParent(_base);
-        AddBox("Platform", _turntable, new Vector3(0, 0, 0.12f), new Vector3(2.25f, 1.25f, 0.24f), amber);
-        AddBox("Left rail", _turntable, new Vector3(0.58f, -0.38f, 1.27f), new Vector3(0.14f, 0.14f, 2.1f), steel);
-        AddBox("Right rail", _turntable, new Vector3(0.58f, 0.38f, 1.27f), new Vector3(0.14f, 0.14f, 2.1f), steel);
-        AddBox("Rail brace", _turntable, new Vector3(0.58f, 0, 2.32f), new Vector3(0.19f, 0.9f, 0.14f), steel);
+            _base = entities.CreateEntity("Base placement");
+            AddBox("Base", _base, new Vector3(0, 0, 0.08f), new Vector3(2.75f, 2.15f, 0.16f), steel);
+            _turntable = entities.CreateEntity("Azimuth");
+            _turntable.SetParent(_base);
+            AddBox("Platform", _turntable, new Vector3(0, 0, 0.12f), new Vector3(2.25f, 1.25f, 0.24f), amber);
+            AddBox("Left rail", _turntable, new Vector3(0.58f, -0.38f, 1.27f), new Vector3(0.14f, 0.14f, 2.1f), steel);
+            AddBox("Right rail", _turntable, new Vector3(0.58f, 0.38f, 1.27f), new Vector3(0.14f, 0.14f, 2.1f), steel);
+            AddBox("Rail brace", _turntable, new Vector3(0.58f, 0, 2.32f), new Vector3(0.19f, 0.9f, 0.14f), steel);
 
-        _carriage = entities.CreateEntity("Z lift");
-        _carriage.SetParent(_turntable);
-        AddBox("Carriage", _carriage, Vector3.Zero, new Vector3(0.52f, 0.89f, 0.33f), blue);
-        _roll = entities.CreateEntity("Roll");
-        _roll.SetParent(_carriage);
-        _roll.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, Radians(20));
-        AddBox("Mount and probe", _roll, new Vector3(0.3f, 0, 0), new Vector3(0.3f, 0.47f, 0.15f), blue);
+            _carriage = entities.CreateEntity("Z lift");
+            _carriage.SetParent(_turntable);
+            AddBox("Carriage", _carriage, Vector3.Zero, new Vector3(0.52f, 0.89f, 0.33f), blue);
+            _roll = entities.CreateEntity("Roll");
+            _roll.SetParent(_carriage);
+            _roll.Rotation = Quaternion.CreateFromAxisAngle(Vector3.UnitX, Radians(20));
+            AddBox("Mount and probe", _roll, new Vector3(0.3f, 0, 0), new Vector3(0.3f, 0.47f, 0.15f), blue);
 
-        _probe = entities.CreateEntity("Reference probe");
-        _probe.Position = _probePose.Position;
-        AddBox("Probe body", _probe, Vector3.Zero, new Vector3(0.32f, 0.32f, 0.32f), steel);
+            _probe = entities.CreateEntity("Reference probe");
+            _probe.Position = _probePose.Position;
+            AddBox("Probe body", _probe, Vector3.Zero, new Vector3(0.32f, 0.32f, 0.32f), steel);
+        }
+        finally
+        {
+            foreach (var owner in owners)
+                TerminCore.MeshRelease(owner);
+        }
 
         void AddBox(string name, Entity parent, Vector3 position, Vector3 scale, TcMeshHandle mesh)
         {
@@ -375,7 +390,6 @@ internal sealed partial class PositionerScene : IDisposable
         }
 
         var handle = TerminCore.MeshCreate(null);
-        var mesh = TerminCore.MeshGet(handle);
         TcVertexLayout layout = default;
         TerminCore.VertexLayoutInit(ref layout);
         TerminCore.VertexLayoutAdd(ref layout, "position", 3, TcAttribType.Float32, 0);
@@ -387,9 +401,13 @@ internal sealed partial class PositionerScene : IDisposable
         fixed (float* data = vertices)
         fixed (uint* triangles = indices)
         {
-            if (mesh == IntPtr.Zero || !TerminCore.MeshSetData(mesh, (IntPtr)data, 24, ref layout,
+            if (handle.Index == uint.MaxValue || !TerminCore.MeshSetData(handle, (IntPtr)data, 24, ref layout,
                 (IntPtr)triangles, (nuint)indices.Length, name))
+            {
+                if (handle.Index != uint.MaxValue)
+                    TerminCore.MeshRelease(handle);
                 throw new InvalidOperationException($"Termin could not create mesh {name}.");
+            }
         }
         return handle;
     }

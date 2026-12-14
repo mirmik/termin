@@ -13,7 +13,7 @@ namespace tgfx {
 
 namespace termin {
 
-    bool validate_render_item_skinning(tc_mesh* mesh, const tc_render_item& item);
+    bool validate_render_item_skinning(const tc_mesh* mesh, const tc_render_item& item);
 
     struct MeshRenderItemEncodeRequest {
         const tc_shader* shader = nullptr;

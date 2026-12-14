@@ -13,6 +13,9 @@ extern "C" {
 // These functions create NEW meshes each time - caller must manage them.
 // For shared primitives, use the unit_* functions below.
 
+// Release a standalone primitive, including its CPU buffers.
+TGFX_API void tc_primitive_free(tc_mesh* mesh);
+
 // Generate a cube mesh (caller owns the returned mesh)
 TGFX_API tc_mesh* tc_primitive_cube_new(float size_x, float size_y, float size_z);
 

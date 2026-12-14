@@ -21,6 +21,7 @@ VK_DEFINE_HANDLE(VmaAllocation)
 #include <vector>
 
 #include "tgfx2/i_render_device.hpp"
+#include "tgfx2/tc_mesh_buffer_cache.hpp"
 #include "tgfx2/tgfx2_api.h"
 #include "tgfx2/vulkan/internal/device_failure.hpp"
 #include "tgfx2/vulkan/internal/non_coherent_dirty_range.hpp"
@@ -288,14 +289,6 @@ namespace tgfx {
             uint32_t version = 0;
         };
 
-        // Per-device tc_mesh cache. Same shape as the texture cache but with a
-        // VBO + EBO pair per pool_index. Re-uploaded on `header.version` bump,
-        // invalidated on mesh destruction via the registry hook.
-        struct CachedTcMeshEntry {
-            BufferHandle vbo;
-            BufferHandle ebo;
-            uint32_t version = 0;
-        };
 
         struct CachedTcShaderEntry {
             ShaderHandle vs;
@@ -483,16 +476,9 @@ namespace tgfx {
         void blit_to_texture_impl(VkCommandBuffer command_buffer, TextureHandle dst, TextureHandle src,
                                   termin::Bounds2i src_rect, termin::Bounds2i dst_rect);
 
-        // tc_texture / tc_mesh per-device resource caches. Keyed by
-        // tc_resource_header::pool_index. Replace the former file-scope
-        // g_tex_cache / g_mesh_cache singletons in tgfx2_bridge.cpp —
-        // ownership is now device-local, destruction is deterministic (caches
-        // are drained in ~VulkanRenderDevice), and registry destroy-hooks can
-        // invalidate entries without dangling device pointers.
         std::unordered_map<uint32_t, CachedTcTextureEntry> tc_texture_cache_;
         std::mutex tc_texture_cache_mtx_;
-        std::unordered_map<uint32_t, CachedTcMeshEntry> tc_mesh_cache_;
-        std::mutex tc_mesh_cache_mtx_;
+        TcMeshBufferCache tc_mesh_cache_;
         std::unordered_map<uint32_t, CachedTcShaderEntry> tc_shader_cache_;
         std::mutex tc_shader_cache_mtx_;
         uint64_t next_pixel_readback_id_ = 1;
@@ -763,29 +749,15 @@ namespace tgfx {
 
         // --- tc_texture / tc_mesh per-device resource cache ------------------
         //
-        // Called by `tgfx2_bridge::wrap_tc_texture_as_tgfx2` / `wrap_mesh_as_tgfx2`
-        // on the Vulkan path. Each tc_texture / tc_mesh gets one live handle
-        // per device, reused across frames until the source `header.version`
-        // bumps — then the old handle is destroyed and the resource is
-        // re-uploaded.
-        //
-        // Invariants:
-        //   - Returned handles are OWNED by the device. Callers must NOT pass
-        //     them to `destroy()` — doing so leaves the cache entry pointing
-        //     at a dead handle. `release_texture_binding` /
-        //     `release_mesh_binding` already no-op on the Vulkan path.
-        //   - Lookup / update is guarded by the cache's mutex; safe to call
-        //     from any thread.
-        //   - Entries live until (a) the device is destroyed, or (b) the
-        //     tc_texture / tc_mesh is freed and the registry hook invokes
-        //     `invalidate_tc_texture_cache` / `invalidate_tc_mesh_cache`.
+        // The device owns all returned handles. The mesh cache retains a
+        // distinct VBO/EBO pair for each live version. Submission schedules
+        // retired buffers for destruction after the corresponding fence.
         TextureHandle ensure_tc_texture(tc_texture* tex) override;
         void invalidate_tc_texture_cache(uint32_t pool_index) override;
 
         // Returns {vbo, ebo}. Either is zero-id on upload failure, in which
         // case the cache entry is left empty so the next call retries.
-        std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(tc_mesh* mesh) override;
-        void invalidate_tc_mesh_cache(uint32_t pool_index) override;
+        std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* mesh) override;
         bool ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) override;
         void invalidate_tc_shader_cache(uint32_t pool_index) override;
 

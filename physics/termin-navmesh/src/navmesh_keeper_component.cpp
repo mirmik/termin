@@ -114,7 +114,7 @@ namespace termin {
 
         const TcMaterial mat = _navmesh_debug_material;
         tc_material* material = mat.get();
-        tc_mesh* mesh = _navmesh_debug_mesh.get();
+        const auto mesh = _navmesh_debug_mesh.read();
         if (!material || !mesh || mesh->index_count == 0) {
             return true;
         }
@@ -123,7 +123,7 @@ namespace termin {
         const size_t count =
             tc_material_get_phases_for_phase(material, TC_PHASE_EDITOR_DEBUG, phases, TC_MATERIAL_MAX_PHASES);
         for (size_t i = 0; i < count; ++i) {
-            if (!visit(mat, phases[i])) {
+            if (!visit(*mesh, mat, phases[i])) {
                 return false;
             }
         }
@@ -135,7 +135,7 @@ namespace termin {
             tc_log_error("[NavMeshKeeperComponent] cannot emit materials: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](const TcMaterial& mat, tc_material_phase*) {
+        return visit_material_phases(context, [&](const tc_mesh&, const TcMaterial& mat, tc_material_phase*) {
             return sink.emit(mat.handle, sink.user_data);
         });
     }
@@ -154,7 +154,7 @@ namespace termin {
         }
         Mat44f model;
         bool has_model = false;
-        return visit_material_phases(context, [&](const TcMaterial& mat, tc_material_phase* phase) {
+        return visit_material_phases(context, [&](const tc_mesh& mesh, const TcMaterial& mat, tc_material_phase* phase) {
             if (!has_model) {
                 model = get_model_matrix(entity());
                 has_model = true;
@@ -167,7 +167,8 @@ namespace termin {
             item.material = mat.handle;
             item.material_phase_index = static_cast<size_t>(phase - mat.get()->phases);
             std::memcpy(item.model_matrix, model.data, sizeof(float) * 16);
-            item.payload.mesh.mesh_handle = _navmesh_debug_mesh.handle;
+            item.payload.mesh.mesh_handle = mesh.handle;
+            item.payload.mesh.geometry = &mesh;
             item.payload.mesh.submesh_index = 0;
             return sink.emit(&item, sink.user_data);
         });

@@ -445,7 +445,7 @@ namespace termin {
             double half_height = box_size.z / 2.0;
             return std::make_unique<colliders::CapsuleCollider>(half_height, radius);
         } else if (collider_type == "ConvexHull") {
-            tc_mesh* m = nullptr;
+            TcMeshRead m;
             Mat44f mesh_offset = Mat44f::identity();
             bool from_mesh_component = false;
 
@@ -462,11 +462,11 @@ namespace termin {
                     return nullptr;
                 }
 
-                m = mesh_component->mesh.get_loaded();
+                m = mesh_component->mesh.read_loaded();
                 mesh_offset = mesh_component->get_mesh_offset_matrix();
                 from_mesh_component = true;
             } else {
-                m = convex_hull_mesh.get_loaded();
+                m = convex_hull_mesh.read_loaded();
             }
 
             if (!m || !m->vertices || m->vertex_count == 0) {

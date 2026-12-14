@@ -59,7 +59,7 @@ namespace termin {
         // device teardown, or tc_texture destroy-hook.
     }
 
-    Tgfx2MeshBinding wrap_mesh_as_tgfx2(tgfx::IRenderDevice& device, tc_mesh* mesh) {
+    Tgfx2MeshBinding wrap_mesh_as_tgfx2(tgfx::IRenderDevice& device, const tc_mesh* mesh) {
         return tgfx::wrap_mesh_as_tgfx2(device, mesh);
     }
 
@@ -67,26 +67,26 @@ namespace termin {
         tgfx::release_mesh_binding(device, binding);
     }
 
-    bool draw_tc_mesh(tgfx::RenderContext2& ctx, tc_mesh* mesh, const tgfx::VertexBufferLayout* layout_override) {
+    bool draw_tc_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, const tgfx::VertexBufferLayout* layout_override) {
         return tgfx::draw_tc_mesh(ctx, mesh, layout_override);
     }
 
     bool draw_tc_submesh(tgfx::RenderContext2& ctx,
-                         tc_mesh* mesh,
+                         const tc_mesh* mesh,
                          size_t submesh_index,
                          const tgfx::VertexBufferLayout* layout_override) {
         return tgfx::draw_tc_submesh(ctx, mesh, submesh_index, layout_override);
     }
 
     bool draw_tc_mesh(tgfx::RenderContext2& ctx,
-                      tc_mesh* mesh,
+                      const tc_mesh* mesh,
                       std::initializer_list<uint32_t> used_locations,
                       bool use_shader_input_locations) {
         return tgfx::draw_tc_mesh(ctx, mesh, used_locations, use_shader_input_locations);
     }
 
     bool draw_tc_submesh(tgfx::RenderContext2& ctx,
-                         tc_mesh* mesh,
+                         const tc_mesh* mesh,
                          size_t submesh_index,
                          std::initializer_list<uint32_t> used_locations,
                          bool use_shader_input_locations) {
@@ -94,14 +94,14 @@ namespace termin {
     }
 
     bool draw_tc_mesh(tgfx::RenderContext2& ctx,
-                      tc_mesh* mesh,
+                      const tc_mesh* mesh,
                       std::initializer_list<std::string_view> used_semantics,
                       bool use_shader_input_locations) {
         return tgfx::draw_tc_mesh(ctx, mesh, used_semantics, use_shader_input_locations);
     }
 
     bool draw_tc_submesh(tgfx::RenderContext2& ctx,
-                         tc_mesh* mesh,
+                         const tc_mesh* mesh,
                          size_t submesh_index,
                          std::initializer_list<std::string_view> used_semantics,
                          bool use_shader_input_locations) {

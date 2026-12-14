@@ -1,4 +1,5 @@
 #include <termin/render/render_item_culling.hpp>
+#include <termin/render/render_item_collection.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -75,9 +76,9 @@ namespace termin {
         if (tc_mesh_handle_is_invalid(item.payload.mesh.mesh_handle)) {
             return;
         }
-        tc_mesh* mesh = tc_mesh_get_loaded(item.payload.mesh.mesh_handle);
+        const auto mesh = read_render_item_mesh(item.payload.mesh);
         tc_aabb local;
-        if (!mesh || !tc_mesh_get_submesh_bounds(mesh, item.payload.mesh.submesh_index, &local)) {
+        if (!mesh || !tc_mesh_get_submesh_bounds(mesh.get(), item.payload.mesh.submesh_index, &local)) {
             return;
         }
         const Mat44f model = (item.flags & TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX)

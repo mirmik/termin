@@ -1,3 +1,4 @@
+import gc
 from pathlib import Path
 from unittest.mock import patch
 from uuid import uuid4
@@ -250,6 +251,46 @@ def test_mesh_asset_registered_after_geometry_retains_resident_payload(tmp_path:
         assert manager.find_mesh_name(unrelated) is None
     finally:
         manager.clear_runtime_state()
+
+
+def test_catalog_balances_owners_when_mesh_uuid_is_reused(tmp_path: Path) -> None:
+    from termin.mesh import tc_mesh_get_all_info
+
+    key = str(uuid4())
+    path = tmp_path / "Ship.obj"
+    path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    registration = PreLoadResult(
+        resource_type="mesh", path=str(path), content=None, uuid=key, spec_data={"uuid": key}
+    )
+
+    def counts():
+        gc.collect()
+        return sorted(info["ref_count"] for info in tc_mesh_get_all_info() if info["uuid"] == key)
+
+    manager = DefaultResourceManager()
+    try:
+        assert manager.register_file(registration)
+        asset = manager.get_mesh_asset_by_uuid(key)
+        assert counts() == [1]
+        assert asset.ensure_loaded()
+        external = TcMesh.from_uuid(key)
+        retained = external.mesh
+        assert counts() == [2]
+        assert manager.unregister_file(registration)
+        assert asset.cached_data is None
+        assert counts() == [1]
+        assert not TcMesh.from_uuid(key).is_valid
+        assert manager.register_file(registration)
+        replacement = manager.get_mesh_asset_by_uuid(key)
+        assert counts() == [1, 1]
+        assert manager.find_mesh_name(external) is None
+        assert manager.find_mesh_name(replacement.cached_data) == replacement.name
+        del external
+        assert counts() == [1]
+        assert retained.ref_count == 0 and retained.vertex_count == 3
+    finally:
+        manager.clear_runtime_state()
+    assert counts() == []
 
 
 def test_builtin_registry_generates_only_the_requested_mesh(monkeypatch) -> None:

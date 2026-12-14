@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "tgfx2/i_render_device.hpp"
+#include "tgfx2/tc_mesh_buffer_cache.hpp"
 #include "tgfx2/opengl/gl_features.hpp"
 #include "tgfx2/opengl/gl_coordinates.hpp"
 #include "tgfx2/opengl/gl_platform_operations.hpp"
@@ -172,12 +173,7 @@ namespace tgfx {
         };
         std::unordered_map<uint32_t, CachedTcTextureEntry> tc_texture_cache_;
 
-        struct CachedTcMeshEntry {
-            BufferHandle vbo;
-            BufferHandle ebo;
-            uint32_t version = 0;
-        };
-        std::unordered_map<uint32_t, CachedTcMeshEntry> tc_mesh_cache_;
+        TcMeshBufferCache tc_mesh_cache_;
 
         struct CachedTcShaderEntry {
             ShaderHandle vs;
@@ -404,8 +400,7 @@ namespace tgfx {
 
         TextureHandle ensure_tc_texture(tc_texture* tex) override;
         void invalidate_tc_texture_cache(uint32_t pool_index) override;
-        std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(tc_mesh* mesh) override;
-        void invalidate_tc_mesh_cache(uint32_t pool_index) override;
+        std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* mesh) override;
         bool ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) override;
         void invalidate_tc_shader_cache(uint32_t pool_index) override;
 

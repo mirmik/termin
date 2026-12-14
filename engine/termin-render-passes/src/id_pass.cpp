@@ -272,7 +272,7 @@ struct VertexInput {
         };
 
         auto draw_item = [&](const DrawCall& dc) {
-            const tc_render_item& item = dc.item;
+            const tc_render_item& item = snapshot->items()[dc.item_index];
             const char* name = dc.entity.name();
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);

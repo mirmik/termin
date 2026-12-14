@@ -62,6 +62,14 @@ endif()
 if(TERMIN_BUILD_TESTS)
     enable_testing()
 
+    find_package(Threads REQUIRED)
+    add_executable(termin_mesh_versions_test tests/test_mesh_versions.cpp)
+    set_target_properties(termin_mesh_versions_test PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    target_include_directories(termin_mesh_versions_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)
+    target_link_libraries(termin_mesh_versions_test PRIVATE termin_mesh Threads::Threads)
+    termin_set_rpath_test(termin_mesh_versions_test)
+    add_test(NAME termin_mesh_versions_test COMMAND termin_mesh_versions_test)
+
     add_executable(termin_mesh_raycast_test
         tests/test_tc_mesh_raycast.c
     )

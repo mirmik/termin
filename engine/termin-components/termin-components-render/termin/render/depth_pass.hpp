@@ -108,7 +108,6 @@ namespace termin {
             TcShader final_shader;
             tc_material_phase* material_phase = nullptr;
             tc_material_handle material = tc_material_handle_invalid();
-            tc_render_item item{};
             size_t phase_index = SIZE_MAX;
             size_t item_index = 0;
             int geometry_id = 0;

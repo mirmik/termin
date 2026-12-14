@@ -185,10 +185,6 @@ public partial class MainWindow : Window
             var cubeMesh = TerminCore.PrimitiveUnitCube();
             Console.WriteLine($"[SceneApp] PrimitiveUnitCube: {cubeMesh.Index}:{cubeMesh.Generation}");
 
-            // Debug mesh
-            var meshPtr = TerminCore.MeshGet(cubeMesh);
-            Console.WriteLine($"[SceneApp] Mesh ptr: 0x{meshPtr:X}");
-
             meshComponent.SetField("mesh", cubeMesh);
             meshRenderer.SetField("material", _defaultMaterial);
             Console.WriteLine($"[SceneApp] MeshRenderer: mesh={cubeMesh.Index}:{cubeMesh.Generation}, mat={_defaultMaterial.Index}:{_defaultMaterial.Generation}");

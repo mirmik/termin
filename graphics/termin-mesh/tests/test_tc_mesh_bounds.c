@@ -15,17 +15,15 @@ static void capture_bounds_log(tc_log_level level, const char* message) {
     }
 }
 
-static tc_mesh* make_mesh(void) {
+static const float vertices[] = {-9, 2, 3, 4, -5, 6, 7, 8, -1, 90, 100, 110};
+static const uint32_t indices[] = {0, 1, 2};
+
+static tc_mesh_handle make_mesh(void) {
     tc_mesh_init();
     const tc_mesh_handle handle = tc_mesh_create("bounds-test");
-    tc_mesh* mesh = tc_mesh_get(handle);
-    const float vertices[] = {-9, 2, 3, 4, -5, 6, 7, 8, -1, 90, 100, 110};
-    const uint32_t indices[] = {0, 1, 2};
     const tc_vertex_layout layout = tc_vertex_layout_pos();
-    if (!mesh || !tc_mesh_set_data(mesh, vertices, 4, &layout, indices, 3, "bounds test")) {
-        return NULL;
-    }
-    return mesh;
+    GUARD_C_CHECK(tc_mesh_set_data(handle, vertices, 4, &layout, indices, 3, "bounds test"));
+    return handle;
 }
 
 static void check_bounds(tc_aabb bounds,
@@ -41,15 +39,16 @@ static void check_bounds(tc_aabb bounds,
 }
 
 GUARD_C_TEST(test_bounds_referenced_vertices_and_signed_offsets) {
-    tc_mesh* mesh = make_mesh();
-    GUARD_C_REQUIRE(mesh != NULL);
-    const uint32_t indices[] = {0, 1, 2, 1, 2, 3};
-    GUARD_C_REQUIRE(tc_mesh_set_indices(mesh, indices, 6));
+    tc_mesh_handle h = make_mesh();
+    const uint32_t expanded[] = {0, 1, 2, 1, 2, 3};
+    const tc_vertex_layout layout = tc_vertex_layout_pos();
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, vertices, 4, &layout, expanded, 6, NULL));
     const tc_submesh sections[] = {
         {.first_index = 0, .index_count = 3, .vertex_offset = 1},
         {.first_index = 3, .index_count = 3, .vertex_offset = -1},
     };
-    GUARD_C_REQUIRE(tc_mesh_set_submeshes(mesh, sections, 2));
+    GUARD_C_REQUIRE(tc_mesh_set_submeshes(h, sections, 2));
+    const tc_mesh* mesh = tc_mesh_read(h);
     tc_aabb bounds;
     GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
     check_bounds(bounds, 4, -5, -1, 90, 100, 110);
@@ -57,159 +56,146 @@ GUARD_C_TEST(test_bounds_referenced_vertices_and_signed_offsets) {
     check_bounds(bounds, -9, -5, -1, 7, 8, 6);
     GUARD_C_CHECK_FALSE(tc_mesh_get_submesh_bounds(mesh, 2, &bounds));
     GUARD_C_CHECK_FALSE(tc_mesh_get_submesh_bounds(mesh, 0, NULL));
+    tc_mesh_read_release(mesh);
+    tc_mesh_release(h);
     tc_mesh_shutdown();
     return 0;
 }
 
 GUARD_C_TEST(test_bounds_cache_and_geometry_mutations) {
-    tc_mesh* mesh = make_mesh();
-    GUARD_C_REQUIRE(mesh != NULL);
+    tc_mesh_handle h = make_mesh();
+    const tc_mesh* original = tc_mesh_read(h);
     tc_aabb bounds;
-    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
+    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(original, 0, &bounds));
     check_bounds(bounds, -9, -5, -1, 7, 8, 6);
-    // Direct edits require an explicit version bump. A cache hit must not scan.
-    ((float*)mesh->vertices)[0] = -20;
-    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
-    GUARD_C_CHECK_NEAR_DOUBLE(-9, bounds.min_point.x, 0);
-    tc_mesh_bump_version(mesh);
-    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
-    GUARD_C_CHECK_NEAR_DOUBLE(-20, bounds.min_point.x, 0);
-    tc_mesh_clear_bounds_cache(mesh);
-    GUARD_C_CHECK(mesh->_bounds_cache == NULL);
-    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
-    GUARD_C_CHECK_NEAR_DOUBLE(-20, bounds.min_point.x, 0);
-
-    const float vertices[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    const float updated[] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
     const tc_vertex_layout layout = tc_vertex_layout_pos();
-    GUARD_C_REQUIRE(tc_mesh_set_vertices(mesh, vertices, 4, &layout));
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, updated, 4, &layout, indices, 3, NULL));
+    const tc_mesh* mesh = tc_mesh_read(h);
     GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
     check_bounds(bounds, 1, 2, 3, 7, 8, 9);
-    const uint32_t indices[] = {1, 2, 3};
-    GUARD_C_REQUIRE(tc_mesh_set_indices(mesh, indices, 3));
-    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
-    check_bounds(bounds, 4, 5, 6, 10, 11, 12);
+    tc_mesh_read_release(mesh);
+    const uint32_t other[] = {1, 2, 3};
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, updated, 4, &layout, other, 3, NULL));
     const tc_submesh section = {.first_index = 1, .index_count = 1};
-    GUARD_C_REQUIRE(tc_mesh_set_submeshes(mesh, &section, 1));
+    GUARD_C_REQUIRE(tc_mesh_set_submeshes(h, &section, 1));
+    mesh = tc_mesh_read(h);
     GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
     check_bounds(bounds, 7, 8, 9, 7, 8, 9);
-    GUARD_C_REQUIRE(tc_mesh_ensure_default_submesh(mesh));
+    tc_mesh_read_release(mesh);
+    GUARD_C_REQUIRE(tc_mesh_set_submeshes(h, NULL, 0));
+    mesh = tc_mesh_read(h);
     GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
     check_bounds(bounds, 4, 5, 6, 10, 11, 12);
-
-    tc_mesh_data_builder builder;
-    GUARD_C_REQUIRE(tc_mesh_data_builder_allocate(&builder, 1, &layout, 1, 1));
-    const float point[] = {-1, -2, -3};
-    memcpy(builder.vertices, point, sizeof(point));
-    builder.indices[0] = 0;
-    builder.submeshes[0].index_count = 1;
-    GUARD_C_REQUIRE(tc_mesh_data_builder_commit(mesh, &builder, "replacement"));
-    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
-    check_bounds(bounds, -1, -2, -3, -1, -2, -3);
+    tc_mesh_read_release(mesh);
+    tc_mesh_release(h);
+    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(original, 0, &bounds));
+    check_bounds(bounds, -9, -5, -1, 7, 8, 6);
+    tc_mesh_read_release(original);
     tc_mesh_shutdown();
     return 0;
 }
 
-static void check_rejected_unchanged(tc_mesh* mesh) {
+static void check_rejected_unchanged(const tc_mesh* mesh) {
     tc_aabb bounds = tc_aabb_new(TC_VEC3(11, 12, 13), TC_VEC3(21, 22, 23));
     const tc_aabb original = bounds;
     GUARD_C_CHECK_FALSE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
     GUARD_C_CHECK(memcmp(&bounds, &original, sizeof(bounds)) == 0);
 }
 
+static void check_failure_cached(tc_mesh_handle h, unsigned expected_logs) {
+    const tc_mesh* mesh = tc_mesh_read(h);
+    GUARD_C_CHECK(mesh != NULL);
+    check_rejected_unchanged(mesh);
+    check_rejected_unchanged(mesh);
+    GUARD_C_CHECK_EQ_UINT(expected_logs, bounds_error_logs);
+    tc_mesh_read_release(mesh);
+}
+
 GUARD_C_TEST(test_bounds_invalid_geometry_cached_and_logged_once) {
-    tc_mesh* mesh = make_mesh();
-    GUARD_C_REQUIRE(mesh != NULL);
+    tc_mesh_handle h = make_mesh();
     tc_log_set_callback(capture_bounds_log);
     bounds_error_logs = 0;
-    mesh->indices[0] = UINT32_MAX;
-    check_rejected_unchanged(mesh);
-    check_rejected_unchanged(mesh);
-    GUARD_C_CHECK_EQ_UINT(1, bounds_error_logs);
-    mesh->indices[0] = 0;
-    check_rejected_unchanged(mesh); // Failure is also cached until a version bump.
-    tc_mesh_bump_version(mesh);
-    tc_aabb bounds;
-    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
-    GUARD_C_CHECK_EQ_UINT(1, bounds_error_logs);
-
-    mesh->submeshes[0].vertex_offset = -1;
-    tc_mesh_bump_version(mesh);
-    check_rejected_unchanged(mesh);
-    GUARD_C_CHECK_EQ_UINT(2, bounds_error_logs);
-    mesh->submeshes[0].vertex_offset = 0;
-    mesh->submeshes[0].first_index = UINT32_MAX;
-    tc_mesh_bump_version(mesh);
-    check_rejected_unchanged(mesh);
-    GUARD_C_CHECK_EQ_UINT(3, bounds_error_logs);
-    mesh->submeshes[0].first_index = 0;
-    ((float*)mesh->vertices)[1] = NAN;
-    tc_mesh_bump_version(mesh);
-    check_rejected_unchanged(mesh);
-    check_rejected_unchanged(mesh);
-    GUARD_C_CHECK_EQ_UINT(4, bounds_error_logs);
-    ((float*)mesh->vertices)[1] = INFINITY;
-    tc_mesh_bump_version(mesh);
-    check_rejected_unchanged(mesh);
-    GUARD_C_CHECK_EQ_UINT(5, bounds_error_logs);
+    const tc_vertex_layout layout = tc_vertex_layout_pos();
+    const uint32_t invalid[] = {UINT32_MAX, 1, 2};
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, vertices, 4, &layout, invalid, 3, NULL));
+    check_failure_cached(h, 1);
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, vertices, 4, &layout, indices, 3, NULL));
+    tc_submesh section = {.index_count = 3, .vertex_offset = -1};
+    GUARD_C_REQUIRE(tc_mesh_set_submeshes(h, &section, 1));
+    check_failure_cached(h, 2);
+    section.first_index = UINT32_MAX;
+    GUARD_C_CHECK_FALSE(tc_mesh_set_submeshes(h, &section, 1));
+    check_failure_cached(h, 2);
+    float malformed[12];
+    memcpy(malformed, vertices, sizeof(malformed));
+    malformed[1] = NAN;
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, malformed, 4, &layout, indices, 3, NULL));
+    check_failure_cached(h, 3);
+    malformed[1] = INFINITY;
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, malformed, 4, &layout, indices, 3, NULL));
+    check_failure_cached(h, 4);
     tc_log_set_callback(NULL);
+    tc_mesh_release(h);
     tc_mesh_shutdown();
     return 0;
 }
 
 GUARD_C_TEST(test_bounds_layout_support_and_unaligned_position) {
-    tc_mesh* mesh = make_mesh();
-    GUARD_C_REQUIRE(mesh != NULL);
+    tc_mesh_handle h = make_mesh();
     tc_log_set_callback(capture_bounds_log);
     bounds_error_logs = 0;
-    mesh->layout.attribs[0].type = TC_ATTRIB_INT32;
-    check_rejected_unchanged(mesh);
-    check_rejected_unchanged(mesh);
-    GUARD_C_CHECK_EQ_UINT(0, bounds_error_logs);
-    mesh->layout.attribs[0].type = TC_ATTRIB_FLOAT32;
-    mesh->layout.attribs[0].size = 4;
-    tc_mesh_bump_version(mesh);
-    check_rejected_unchanged(mesh);
-    GUARD_C_CHECK_EQ_UINT(0, bounds_error_logs);
-    mesh->layout.attribs[0].size = 3;
-    mesh->layout.attribs[0].offset = 1;
-    tc_mesh_bump_version(mesh);
-    check_rejected_unchanged(mesh); // Position extends past stride.
-    GUARD_C_CHECK_EQ_UINT(1, bounds_error_logs);
-
-    unsigned char vertices[13 * 3] = {0};
-    const float coordinates[] = {-4, 2, 3, 1, -5, 6, 7, 8, -9};
-    for (size_t i = 0; i < 3; ++i) {
-        memcpy(vertices + i * 13 + 1, coordinates + i * 3, 12);
-    }
     tc_vertex_layout layout = tc_vertex_layout_pos();
-    layout.stride = 13;
+    layout.attribs[0].type = TC_ATTRIB_INT32;
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, vertices, 4, &layout, indices, 3, NULL));
+    check_failure_cached(h, 0);
+    layout.attribs[0].type = TC_ATTRIB_FLOAT32;
+    layout.attribs[0].size = 4;
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, vertices, 4, &layout, indices, 3, NULL));
+    check_failure_cached(h, 0);
+    layout.attribs[0].size = 3;
     layout.attribs[0].offset = 1;
-    GUARD_C_REQUIRE(tc_mesh_set_vertices(mesh, vertices, 3, &layout));
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, vertices, 4, &layout, indices, 3, NULL));
+    check_failure_cached(h, 1);
+    unsigned char unaligned[13 * 3] = {0};
+    const float coordinates[] = {-4, 2, 3, 1, -5, 6, 7, 8, -9};
+    for (size_t i = 0; i < 3; ++i)
+        memcpy(unaligned + i * 13 + 1, coordinates + i * 3, 12);
+    layout.stride = 13;
+    GUARD_C_REQUIRE(tc_mesh_set_data(h, unaligned, 3, &layout, indices, 3, NULL));
+    const tc_mesh* mesh = tc_mesh_read(h);
     tc_aabb bounds;
     GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
     check_bounds(bounds, -4, -5, -9, 7, 8, 6);
+    tc_mesh_read_release(mesh);
     tc_log_set_callback(NULL);
+    tc_mesh_release(h);
     tc_mesh_shutdown();
     return 0;
 }
 
 GUARD_C_TEST(test_bounds_unavailable_sections_do_not_poison_valid_sections) {
-    tc_mesh* mesh = make_mesh();
-    GUARD_C_REQUIRE(mesh != NULL);
+    tc_mesh_handle h = make_mesh();
     const tc_submesh sections[] = {
         {.first_index = 0, .index_count = 3},
         {.first_index = 0, .index_count = 3, .vertex_offset = -1},
     };
-    GUARD_C_REQUIRE(tc_mesh_set_submeshes(mesh, sections, 2));
+    GUARD_C_REQUIRE(tc_mesh_set_submeshes(h, sections, 2));
+    const tc_mesh* mesh = tc_mesh_read(h);
     tc_aabb bounds;
     GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
     check_bounds(bounds, -9, -5, -1, 7, 8, 6);
     GUARD_C_CHECK_FALSE(tc_mesh_get_submesh_bounds(mesh, 1, &bounds));
-    mesh->submeshes[0].index_count = 0;
-    tc_mesh_bump_version(mesh);
-    check_rejected_unchanged(mesh);
-    mesh->header.is_loaded = 0;
-    GUARD_C_CHECK_FALSE(tc_mesh_get_submesh_bounds(mesh, 1, &bounds));
+    tc_submesh empty = {0};
+    tc_mesh standalone = *mesh;
+    standalone._cache = NULL;
+    standalone.submesh_count = 1;
+    standalone.submeshes = &empty;
+    check_rejected_unchanged(&standalone);
+    standalone.header.is_loaded = 0;
+    GUARD_C_CHECK_FALSE(tc_mesh_get_submesh_bounds(&standalone, 0, &bounds));
+    tc_mesh_read_release(mesh);
+    tc_mesh_release(h);
     tc_mesh_shutdown();
     return 0;
 }

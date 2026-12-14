@@ -534,11 +534,21 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         field.lightmap_width = field.lightmap_height = 0;
         const bool removed = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
                              render_scene("forward after lightmap removal", false, 1.0f, 0.25f, 0.125f);
+        // The current resource now contains a degenerate triangle with no
+        // normal or UV data. The already collected frame must still plan and
+        // draw the two original receivers, including their original layout.
+        const auto layout = tc_vertex_layout_pos();
+        const uint32_t indices[] = {0, 1, 2};
+        const bool captured_frame_ok =
+            tc_mesh_set_data(mesh.handle, nullptr, 3, &layout, indices, 3, nullptr) &&
+            render_scene("forward after mesh replacement", false, 1.0f, 0.25f, 0.125f) &&
+            source.publish(snapshot, {}) && snapshot.item_count() == 2 &&
+            snapshot.item(0)->payload.mesh.geometry && snapshot.item(0)->payload.mesh.geometry->vertex_count == 3;
         pass.destroy();
         device.destroy(depth);
         scene.destroy();
         return no_maps && one_map_lit && one_map_shadowed && sky_ok && indirect_ok && directional_ok &&
-               lightmap_ok && packaged_lightmap && packaged_probes && removed;
+               lightmap_ok && packaged_lightmap && packaged_probes && removed && captured_frame_ok;
     }
 
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {

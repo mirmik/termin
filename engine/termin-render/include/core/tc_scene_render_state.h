@@ -71,6 +71,8 @@ TC_API bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h,
                                                        size_t binding_count);
 // Borrowed render-only mesh. Invalid on a missing or stale binding. On success
 // the section index is remapped if the source included empty sections.
+TC_API tc_mesh_handle tc_scene_get_lightmap_mesh_version(tc_entity_handle entity, tc_mesh_handle source,
+                                                         uint32_t version, size_t* submesh_index);
 TC_API tc_mesh_handle tc_scene_get_lightmap_mesh(tc_entity_handle entity,
                                                  tc_mesh_handle source,
                                                  size_t* submesh_index);
@@ -94,8 +96,8 @@ TC_API void tc_scene_set_skybox_top_exponent(tc_scene_handle h, float exponent);
 TC_API float tc_scene_get_skybox_top_exponent(tc_scene_handle h);
 TC_API void tc_scene_set_skybox_bottom_exponent(tc_scene_handle h, float exponent);
 TC_API float tc_scene_get_skybox_bottom_exponent(tc_scene_handle h);
-TC_API void tc_scene_set_skybox_mesh(tc_scene_handle h, struct tc_mesh* mesh);
-TC_API struct tc_mesh* tc_scene_get_skybox_mesh(tc_scene_handle h);
+TC_API void tc_scene_set_skybox_mesh(tc_scene_handle h, tc_mesh_handle mesh);
+TC_API tc_mesh_handle tc_scene_get_skybox_mesh(tc_scene_handle h);
 TC_API void tc_scene_set_skybox_material(tc_scene_handle h, struct tc_material* material);
 TC_API struct tc_material* tc_scene_get_skybox_material(tc_scene_handle h);
 

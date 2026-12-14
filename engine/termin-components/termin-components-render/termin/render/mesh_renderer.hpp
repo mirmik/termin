@@ -32,7 +32,8 @@ namespace termin {
         MeshComponent* _mesh_component = nullptr;
 
         void bind_mesh_component();
-        tc_mesh* current_mesh_ptr() const;
+        TcMeshRead current_mesh_read() const;
+        tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh) const;
         tc_mesh_handle current_mesh_handle() const;
         void ensure_override_material_ready();
         void apply_pending_override_data();

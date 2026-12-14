@@ -107,7 +107,7 @@ def material_signature(material, inputs: SurfaceInputs | None) -> bytes:
 
 
 def _attributes(mesh, model, indices, triangles) -> np.ndarray:
-    layout = mesh.mesh.layout
+    layout = mesh.layout
     raw = mesh.get_vertices_buffer().reshape(-1, mesh.stride // 4)
 
     def read(name, size):

@@ -319,7 +319,7 @@ namespace termin {
         };
         for (const auto& dc : cached_draw_calls_) {
             const char* name = dc.entity.name();
-            const tc_render_item& item = dc.item;
+            const tc_render_item& item = snapshot->items()[dc.item_index];
 
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);
@@ -511,7 +511,7 @@ namespace termin {
             tc_component* component = render_scene_item_component(representative);
             Entity ent(component ? component->owner : TC_ENTITY_HANDLE_INVALID);
             if (!component || !ent.valid() ||
-                !tc_phase_mask_contains(tc_component_phase_mask(component), requested_phase) ||
+                !tc_phase_mask_contains(tc_render_item_component_phase_mask(&representative, component), requested_phase) ||
                 !render_item_encoder_supports_phase(representative.kind, requested_phase)) {
                 group_begin = group_end;
                 continue;
@@ -547,7 +547,6 @@ namespace termin {
                 DrawCall dc;
                 dc.entity = ent;
                 dc.component = component;
-                dc.item = item;
                 dc.item_index = selected_index;
                 dc.final_shader = TcShader(planned_shader.at(0).final_shader);
                 dc.geometry_id = item.geometry_id;
@@ -802,7 +801,7 @@ namespace termin {
         };
         for (const auto& dc : cached_draw_calls_) {
             const char* name = dc.entity.name();
-            const tc_render_item& item = dc.item;
+            const tc_render_item& item = snapshot->items()[dc.item_index];
 
             if (name && seen_entities.insert(name).second) {
                 entity_names.push_back(name);

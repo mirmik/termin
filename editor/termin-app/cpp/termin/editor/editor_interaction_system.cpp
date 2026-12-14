@@ -137,20 +137,6 @@ namespace termin {
                    scan.found_id.generation);
         }
 
-        static bool mesh_triangle_indices(const tc_mesh* mesh, uint32_t tri, uint32_t out[3]) {
-            if (!mesh || !mesh->indices) {
-                return false;
-            }
-            size_t first = static_cast<size_t>(tri) * 3;
-            if (first + 2 >= mesh->index_count) {
-                return false;
-            }
-            out[0] = mesh->indices[first];
-            out[1] = mesh->indices[first + 1];
-            out[2] = mesh->indices[first + 2];
-            return true;
-        }
-
         static bool try_affine3d_from_mat44f(const Mat44f& matrix, Affine3d& out_affine) {
             const Mat44 double_matrix = matrix.to_double();
             return Affine3d::try_from_matrix4(double_matrix.data, out_affine);

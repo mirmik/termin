@@ -1,5 +1,7 @@
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
 
+#include "navmesh_debug_mesh.hpp"
+
 #include <DetourNavMesh.h>
 #include <DetourStatus.h>
 #include <algorithm>
@@ -392,15 +394,6 @@ namespace termin {
         return {r, g, b, 0.9f};
     }
 
-    // Raw vertex-buffer payload consumed by the navmesh debug mesh layout.
-    struct NavMeshDebugVertex {
-        float pos[3];
-        float color[4];
-    };
-    static_assert(sizeof(NavMeshDebugVertex) == sizeof(float) * 7);
-    static_assert(offsetof(NavMeshDebugVertex, pos) == 0);
-    static_assert(offsetof(NavMeshDebugVertex, color) == sizeof(float) * 3);
-
     void push_detour_vertex(std::vector<NavMeshDebugVertex>& vertices,
                             const float* rc_pos,
                             SrgbColor color) {
@@ -498,33 +491,9 @@ namespace termin {
             return {};
         }
 
-        tc_vertex_layout layout;
-        tc_vertex_layout_init(&layout);
-        tc_vertex_layout_add(&layout, "position", 3, TC_ATTRIB_FLOAT32, 0);
-        tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
-
-        char uuid[TC_UUID_SIZE];
-        tc_mesh_compute_uuid(
-            vertices.data(), vertices.size() * sizeof(NavMeshDebugVertex), indices.data(), indices.size(), uuid);
-
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid);
-        tc_mesh* mesh = tc_mesh_get(h);
-        if (!mesh) {
-            return {};
-        }
-        if (mesh->vertex_count == 0) {
-            tc_mesh_set_data(mesh,
-                             vertices.data(),
-                             vertices.size(),
-                             &layout,
-                             indices.data(),
-                             indices.size(),
-                             "navmesh_keeper_debug_mesh");
-        }
-
         tc_log_info(
             "[NavMeshKeeperComponent] Detour debug mesh: %zu verts, %zu tris", vertices.size(), indices.size() / 3);
-        return TcMesh(h);
+        return make_navmesh_debug_mesh(vertices, indices, "navmesh_keeper_debug_mesh");
     }
 
     TcMesh build_detour_debug_mesh(const std::filesystem::path& asset_path) {

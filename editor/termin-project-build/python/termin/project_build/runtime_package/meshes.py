@@ -229,7 +229,10 @@ def mesh_source_to_spec(source_path: Path, uuid_value: str, name: str) -> dict[s
     return mesh_to_spec(mesh)
 
 
-def mesh_to_spec(mesh: Any) -> dict[str, Any]:
+def mesh_to_spec(handle: Any) -> dict[str, Any]:
+    mesh = handle.mesh
+    if mesh is None:
+        raise ValueError(f"Mesh '{handle.uuid}' has no resident geometry")
     vertices_buffer = mesh.get_vertices_buffer()
     indices_buffer = mesh.get_indices_buffer()
     if vertices_buffer is None or indices_buffer is None:
@@ -265,7 +268,7 @@ def mesh_submeshes_to_json(mesh: Any) -> list[dict[str, Any]]:
 
 
 def mesh_layout_to_json(mesh: Any) -> list[dict[str, Any]]:
-    layout_obj = mesh.mesh.layout
+    layout_obj = mesh.layout
     attributes: list[dict[str, Any]] = []
     for attr_name in ("position", "normal", "uv", "color", "tangent", "joints", "weights"):
         attr = layout_obj.find(attr_name)

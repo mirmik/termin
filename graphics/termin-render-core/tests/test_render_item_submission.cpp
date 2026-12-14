@@ -3,8 +3,10 @@
 GUARD_TEST_MAIN();
 
 #include <termin/render/render_item_submission.hpp>
+#include <termin/render/render_item_collection.hpp>
 #include <termin/render/render_task.hpp>
 #include <tgfx/resources/tc_mesh_registry.h>
+#include <tgfx/tgfx_mesh_handle.hpp>
 #include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx2/pipeline_cache.hpp>
 #include <tgfx2/render_context.hpp>
@@ -16,6 +18,11 @@ GUARD_TEST_MAIN();
 #include <utility>
 
 namespace {
+
+    bool publish_layout(tc_mesh_handle handle, const tc_vertex_layout& layout) {
+        const uint32_t indices[] = {0, 1, 2};
+        return tc_mesh_set_data(handle, nullptr, 3, &layout, indices, 3, nullptr);
+    }
 
     size_t vertex_contract_diagnostic_count = 0;
     size_t stale_mesh_diagnostic_count = 0;
@@ -179,18 +186,20 @@ TEST_CASE("Mesh RenderItem planner resolves its mesh handle after registry growt
 
     const tc_mesh_handle mesh_handle = tc_mesh_create("render-item-position-only-contract-test");
     REQUIRE(!tc_mesh_handle_is_invalid(mesh_handle));
-    tc_mesh* mesh = tc_mesh_get(mesh_handle);
-    REQUIRE(mesh != nullptr);
-    mesh->layout = tc_vertex_layout_pos();
+    REQUIRE(publish_layout(mesh_handle, tc_vertex_layout_pos()));
 
     tc_render_item item{};
     item.kind = TC_RENDER_ITEM_KIND_MESH;
     item.payload.mesh.mesh_handle = mesh_handle;
 
-    for (size_t i = 0; i < 64; ++i) {
-        REQUIRE(!tc_mesh_handle_is_invalid(tc_mesh_create(nullptr)));
+    {
+        std::array<termin::TcMesh, 128> extras;
+        for (auto& extra : extras) {
+            extra = termin::TcMesh::adopt(tc_mesh_create(nullptr));
+            REQUIRE(extra.is_valid());
+        }
     }
-    REQUIRE(tc_mesh_get(mesh_handle) != nullptr);
+    REQUIRE(tc_mesh_is_loaded(mesh_handle));
 
     termin::MaterialPipelinePassContract shader_contract{};
     shader_contract.debug_name = "normal";
@@ -222,6 +231,7 @@ TEST_CASE("Mesh RenderItem planner resolves its mesh handle after registry growt
     CHECK(tasks.empty());
     CHECK(repeated_tasks.empty());
     CHECK(vertex_contract_diagnostic_count == 1u);
+    REQUIRE(tc_mesh_release(mesh_handle));
 
     tc_mesh_shutdown();
 }
@@ -257,7 +267,7 @@ TEST_CASE("Mesh RenderItem planner distinguishes missing geometry from a stale m
     CHECK(unavailable_tasks.empty());
     CHECK_FALSE(tc_mesh_is_loaded(mesh_handle));
 
-    REQUIRE(tc_mesh_destroy(mesh_handle));
+    REQUIRE(tc_mesh_release(mesh_handle));
 
     stale_mesh_diagnostic_count = 0;
     tc_log_set_callback(capture_vertex_contract_diagnostic);
@@ -404,9 +414,7 @@ FragmentOutput fs_main() {
     item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
     const tc_mesh_handle mesh_handle = tc_mesh_create("supported-mesh-render-item-planner-test");
     REQUIRE(!tc_mesh_handle_is_invalid(mesh_handle));
-    tc_mesh* mesh = tc_mesh_get(mesh_handle);
-    REQUIRE(mesh != nullptr);
-    mesh->layout = tc_vertex_layout_pos_normal_uv_tangent();
+    REQUIRE(publish_layout(mesh_handle, tc_vertex_layout_pos_normal_uv_tangent()));
     item.payload.mesh.mesh_handle = mesh_handle;
     tc_material_phase phase{};
 
@@ -474,11 +482,25 @@ FragmentOutput fs_main() {
         auto cached = termin::plan_render_item_task(request, tasks);
         REQUIRE(cached.accepted());
         CHECK(tc_shader_handle_eq(tasks.at(cached.task_index).final_shader, tasks.at(0).final_shader));
+        termin::RenderItemCollection frame;
+        frame.items.push_back(item);
+        REQUIRE(frame.retain_mesh(frame.items[0].payload.mesh));
         // A memoized shader must not bypass validation of each mesh's attributes.
-        mesh->layout = tc_vertex_layout_pos();
+        REQUIRE(publish_layout(mesh_handle, tc_vertex_layout_pos()));
         auto incompatible_mesh = termin::plan_render_item_task(request, tasks);
         CHECK(incompatible_mesh.rejection == termin::RenderItemTaskRejection::MeshVertexInputMismatch);
         CHECK(tasks.size() == task_count + 1u);
+
+        // The frame still plans against the original layout after retirement
+        // and reuse of the slot by an incompatible mesh.
+        REQUIRE(tc_mesh_release(mesh_handle));
+        auto replacement = termin::TcMesh::adopt(tc_mesh_create("supported-mesh-render-item-planner-test"));
+        REQUIRE(replacement.handle.index == mesh_handle.index);
+        REQUIRE(replacement.handle.generation != mesh_handle.generation);
+        REQUIRE(publish_layout(replacement.handle, tc_vertex_layout_pos()));
+        request.item = &frame.items[0];
+        termin::RenderTaskList frame_tasks;
+        CHECK(termin::plan_render_item_task(request, frame_tasks).accepted());
     }
 
     tc_mesh_shutdown();
@@ -526,8 +548,7 @@ FragmentOutput fs_main() {
     std::array<float, 129 * 16> matrices{};
     payload.skinning_matrices = matrices.data();
     payload.skinning_matrix_count = 129;
-    tc_mesh* mesh = tc_mesh_get(payload.mesh_handle);
-    REQUIRE(mesh);
+    REQUIRE(tc_mesh_is_valid(payload.mesh_handle));
     const auto layout = tc_vertex_layout_skinned();
     struct Vertex {
         float geometry[12];
@@ -542,12 +563,20 @@ FragmentOutput fs_main() {
     vertices[3].joints[0] = 128;
     vertices[3].weights[0] = 1;
     const uint32_t indices[] = {0, 1, 2, 0, 1, 2};
-    REQUIRE(tc_mesh_set_data(mesh, vertices, 4, &layout, indices, 6, "TestRig"));
     tc_submesh sections[2]{};
     sections[0].index_count = sections[1].index_count = 3;
     sections[1].first_index = 3;
     sections[1].vertex_offset = 1;
-    REQUIRE(tc_mesh_set_submeshes(mesh, sections, 2));
+    const auto publish_geometry = [&] {
+        tc_mesh_data_builder builder{};
+        const auto expected = tc_mesh_version(payload.mesh_handle);
+        REQUIRE(tc_mesh_data_builder_allocate(&builder, 4, &layout, 6, 2));
+        std::memcpy(builder.vertices, vertices, sizeof(vertices));
+        std::memcpy(builder.indices, indices, sizeof(indices));
+        std::memcpy(builder.submeshes, sections, sizeof(sections));
+        REQUIRE(tc_mesh_data_builder_commit(payload.mesh_handle, expected, &builder, "TestRig"));
+    };
+    publish_geometry();
     termin::RenderItemTaskPlanningRequest request{};
     request.item = &item;
     request.candidate_shader = candidate.handle;
@@ -575,14 +604,15 @@ FragmentOutput fs_main() {
 
     vertices[3].joints[1] = 127;
     vertices[3].weights[0] = vertices[3].weights[1] = 0.5f;
-    REQUIRE(tc_mesh_set_vertices(mesh, vertices, 4, &layout));
+    publish_geometry();
     CHECK(plan() == Rejection::MeshVertexInputMismatch);
     vertices[3].joints[0] = 0;
     vertices[3].weights[0] = 1;
     vertices[3].weights[1] = 0;
-    REQUIRE(tc_mesh_set_vertices(mesh, vertices, 4, &layout));
+    publish_geometry();
     payload.skinning_matrix_count = 1;
     CHECK(plan() == Rejection::None);
+    REQUIRE(tc_mesh_release(payload.mesh_handle));
     tc_mesh_shutdown();
     tc_shader_shutdown();
 }
@@ -610,9 +640,7 @@ TEST_CASE("RenderItem planner assembles surface consumers without fallback") {
     item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
     const tc_mesh_handle mesh_handle = tc_mesh_create("surface-consumer-render-item-planner-test");
     REQUIRE(!tc_mesh_handle_is_invalid(mesh_handle));
-    tc_mesh* mesh = tc_mesh_get(mesh_handle);
-    REQUIRE(mesh != nullptr);
-    mesh->layout = tc_vertex_layout_pos_normal_uv_tangent();
+    REQUIRE(publish_layout(mesh_handle, tc_vertex_layout_pos_normal_uv_tangent()));
     item.payload.mesh.mesh_handle = mesh_handle;
     tc_material_phase phase{};
 
@@ -654,6 +682,7 @@ TEST_CASE("RenderItem planner assembles surface consumers without fallback") {
     CHECK(std::strcmp(rejected.detail, "failed to assemble the mesh shader") == 0);
 
     tc_surface_contract_registry_clear();
+    REQUIRE(tc_mesh_release(mesh_handle));
     tc_mesh_shutdown();
     tc_shader_shutdown();
 }
@@ -662,7 +691,7 @@ TEST_CASE("Slang position and UV inputs read the mesh UV offset for whole and se
     class LayoutDevice : public termin::test::ExecutionRecordingDevice {
     public:
         tgfx::VertexLayoutDesc layout{};
-        std::pair<tgfx::BufferHandle, tgfx::BufferHandle> ensure_tc_mesh(tc_mesh*) override {
+        std::pair<tgfx::BufferHandle, tgfx::BufferHandle> ensure_tc_mesh(const tc_mesh*) override {
             return {tgfx::BufferHandle{1}, tgfx::BufferHandle{2}};
         }
         tgfx::PipelineHandle create_pipeline(const tgfx::PipelineDesc& desc) override {
@@ -800,9 +829,7 @@ FragmentOutput fs_main() {
     item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
     const tc_mesh_handle mesh_handle = tc_mesh_create("static-position-debug-material-mesh");
     REQUIRE(!tc_mesh_handle_is_invalid(mesh_handle));
-    tc_mesh* mesh = tc_mesh_get(mesh_handle);
-    REQUIRE(mesh != nullptr);
-    mesh->layout = tc_vertex_layout_pos();
+    REQUIRE(publish_layout(mesh_handle, tc_vertex_layout_pos()));
     item.payload.mesh.mesh_handle = mesh_handle;
     termin::MaterialPipelinePassContract shader_contract{};
     shader_contract.debug_name = "static_color";
@@ -860,7 +887,7 @@ FragmentOutput fs_main() {
     const auto layout = tc_vertex_layout_pos_normal();
     const float vertices[3][6]{};
     const uint32_t indices[] = {0, 1, 2};
-    REQUIRE(tc_mesh_set_data(mesh, vertices, 3, &layout, indices, 3, "NoTexCoords"));
+    REQUIRE(tc_mesh_set_data(mesh_handle, vertices, 3, &layout, indices, 3, "NoTexCoords"));
     termin::RenderTaskList rejected;
     missing_uv_diagnostic = false;
     tc_log_set_callback(capture_vertex_contract_diagnostic);
@@ -869,6 +896,7 @@ FragmentOutput fs_main() {
     CHECK(missing_uv.rejection == termin::RenderItemTaskRejection::MeshVertexInputMismatch);
     CHECK(rejected.empty());
     CHECK(missing_uv_diagnostic);
+    REQUIRE(tc_mesh_release(mesh_handle));
 
     tc_mesh_shutdown();
     tc_material_shutdown();

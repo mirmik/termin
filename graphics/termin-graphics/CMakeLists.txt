@@ -175,6 +175,7 @@ set(TGFX2_SOURCES
     src/tgfx2/graphics_host.cpp
     src/tgfx2_interop.cpp
     src/tgfx2/tc_mesh_bridge.cpp
+    src/tgfx2/tc_mesh_buffer_cache.cpp
     src/tgfx2/tc_sampler_bridge.cpp
     src/tgfx2/tc_shader_bridge.cpp
     src/tgfx2/tc_texture_upload.cpp
@@ -823,7 +824,8 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
     )
     target_compile_definitions(tgfx2_device_factory_test PRIVATE
         TGFX2_TEST_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/recastnavigation/RecastDemo/Bin/DroidSans.ttf")
-    target_link_libraries(tgfx2_device_factory_test PRIVATE termin_graphics2)
+    find_package(Threads REQUIRED)
+    target_link_libraries(tgfx2_device_factory_test PRIVATE termin_graphics2 Threads::Threads)
     if(TGFX2_ENABLE_OPENGL)
         target_sources(tgfx2_device_factory_test PRIVATE
             src/tgfx2/opengl/opengl_type_conversions.cpp)

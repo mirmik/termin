@@ -4,6 +4,7 @@
 #include <geom/tc_vec3f.h>
 
 #include <cmath>
+#include <cstdio>
 #include <limits>
 
 namespace termin {
@@ -50,14 +51,6 @@ namespace termin {
             tc_vec3f metric{};
         };
 
-        tc_mesh* surface_edge_mesh(const TcMesh& handle, const char* operation) {
-            tc_mesh* mesh = handle.get();
-            if (!mesh) {
-                tc_log_error("[TcMesh] Cannot %s on an invalid or stale mesh handle", operation);
-            }
-            return mesh;
-        }
-
         bool try_pack_surface_edge_direction(const Vec3& value, const char* name, tc_vec3f& out) {
             Vec3 unit;
             if (!value.try_normalized(unit, 0.0) || !unit.try_to_float(out)) {
@@ -68,9 +61,7 @@ namespace termin {
             return true;
         }
 
-        bool validate_surface_edge_metric_product(const tc_vec3f& value,
-                                                  const tc_vec3f& metric,
-                                                  const char* name) {
+        bool validate_surface_edge_metric_product(const tc_vec3f& value, const tc_vec3f& metric, const char* name) {
             tc_vec3f product;
             if (!tc_vec3f_try_cwise_product(value, metric, &product)) {
                 tc_log_error("[TcMesh] Surface-edge %s and metric overflow or underflow packed-float math", name);
@@ -84,8 +75,7 @@ namespace termin {
                                           const std::optional<Vec3>& metric,
                                           PackedSurfaceEdgeInputs& out) {
             if (!point.try_to_float(out.point)) {
-                tc_log_error(
-                    "[TcMesh] Surface-edge point cannot be narrowed to float without overflow or underflow");
+                tc_log_error("[TcMesh] Surface-edge point cannot be narrowed to float without overflow or underflow");
                 return false;
             }
 
@@ -132,93 +122,146 @@ namespace termin {
             };
         }
 
+        // Raw bytes alone do not describe the interpretation of a buffer.
+        // Hash fields explicitly, excluding padding and unused attribute slots.
+        std::string geometry_uuid(const TcMeshInterleavedDataView& data,
+                                  tc_draw_mode mode = TC_DRAW_TRIANGLES,
+                                  const tc_submesh* sections = nullptr,
+                                  size_t count = 0) {
+            char bytes[TC_UUID_SIZE];
+            const auto& layout = *data.layout;
+            tc_mesh_compute_uuid(data.vertices, data.vertex_count * layout.stride, data.indices, data.index_count, bytes);
+            uint64_t hash = 14695981039346656037ull;
+            auto append = [&](uint32_t value) {
+                hash = (hash ^ value) * 1099511628211ull;
+            };
+            auto append_name = [&](const auto& name) {
+                for (char c : name) {
+                    if (!c)
+                        break;
+                    append(static_cast<unsigned char>(c));
+                }
+                append(0);
+            };
+            append(layout.stride);
+            append(layout.use_shader_input_locations);
+            append(layout.attrib_count);
+            for (size_t i = 0; i < layout.attrib_count; ++i) {
+                const auto& attr = layout.attribs[i];
+                append_name(attr.name);
+                append(attr.size);
+                append(attr.type);
+                append(attr.location);
+                append(attr.offset);
+            }
+            append(mode);
+            for (size_t i = 0; i < count; ++i) {
+                const auto& section = sections[i];
+                append(section.first_index);
+                append(section.index_count);
+                append(static_cast<uint32_t>(section.vertex_offset));
+                append(section.material_slot);
+                append(section.draw_mode);
+                append_name(section.name);
+            }
+            char suffix[18];
+            std::snprintf(suffix, sizeof(suffix), "-%016llx", static_cast<unsigned long long>(hash));
+            return std::string(bytes) + suffix;
+        }
+
+        struct GeometryBuilder {
+            tc_mesh_data_builder data{};
+            ~GeometryBuilder() {
+                tc_mesh_data_builder_discard(&data);
+            }
+            GeometryBuilder() = default;
+            GeometryBuilder(const GeometryBuilder&) = delete;
+            GeometryBuilder& operator=(const GeometryBuilder&) = delete;
+        };
+
+        bool pack_mesh(GeometryBuilder& builder, const Mesh3& mesh, const tc_vertex_layout* custom_layout) {
+            if (mesh.vertices.empty()) {
+                return false;
+            }
+
+            // Keep the default mesh layout compatible with PBR shaders. Missing tangents
+            // stay zero-filled in the interleaved buffer below.
+            tc_vertex_layout layout;
+            if (custom_layout) {
+                layout = *custom_layout;
+            } else {
+                layout = tc_vertex_layout_pos_normal_uv_tangent();
+            }
+
+            // Build interleaved vertex buffer
+            size_t num_verts = mesh.vertices.size();
+            size_t stride = layout.stride;
+            if (layout.attrib_count > TC_VERTEX_ATTRIBS_MAX ||
+                !tc_mesh_data_builder_allocate(&builder.data, num_verts, &layout, mesh.triangles.size(), 0))
+                return false;
+            if (!mesh.triangles.empty())
+                std::memcpy(builder.data.indices, mesh.triangles.data(), mesh.triangles.size() * sizeof(uint32_t));
+
+            const tc_vertex_attrib* pos_attr = tc_vertex_layout_find(&layout, "position");
+            const tc_vertex_attrib* norm_attr = tc_vertex_layout_find(&layout, "normal");
+            const tc_vertex_attrib* uv_attr = tc_vertex_layout_find(&layout, "uv");
+            const tc_vertex_attrib* tan_attr = tc_vertex_layout_find(&layout, "tangent");
+
+            auto fits = [stride](const tc_vertex_attrib* attr, size_t width) {
+                return !attr ||
+                       (attr->type == TC_ATTRIB_FLOAT32 && attr->size >= width && attr->offset % alignof(float) == 0 &&
+                        stride % alignof(float) == 0 && attr->offset + width * sizeof(float) <= stride);
+            };
+            if (!fits(pos_attr, 3) || !fits(norm_attr, 3) || !fits(uv_attr, 2) || !fits(tan_attr, 4)) {
+                tc_log_error("[TcMesh] invalid Mesh3 vertex layout");
+                return false;
+            }
+            for (size_t i = 0; i < num_verts; i++) {
+                uint8_t* dst = static_cast<uint8_t*>(builder.data.vertices) + i * stride;
+
+                if (pos_attr) {
+                    float* p = reinterpret_cast<float*>(dst + pos_attr->offset);
+                    p[0] = mesh.vertices[i].x;
+                    p[1] = mesh.vertices[i].y;
+                    p[2] = mesh.vertices[i].z;
+                }
+
+                if (norm_attr && i < mesh.normals.size()) {
+                    float* n = reinterpret_cast<float*>(dst + norm_attr->offset);
+                    n[0] = mesh.normals[i].x;
+                    n[1] = mesh.normals[i].y;
+                    n[2] = mesh.normals[i].z;
+                }
+
+                if (uv_attr && i < mesh.uvs.size()) {
+                    float* u = reinterpret_cast<float*>(dst + uv_attr->offset);
+                    u[0] = mesh.uvs[i].x;
+                    u[1] = mesh.uvs[i].y;
+                }
+
+                if (tan_attr && i < mesh.tangents.size()) {
+                    float* t = reinterpret_cast<float*>(dst + tan_attr->offset);
+                    t[0] = mesh.tangents[i].x;
+                    t[1] = mesh.tangents[i].y;
+                    t[2] = mesh.tangents[i].z;
+                    t[3] = mesh.tangents[i].w;
+                }
+            }
+
+            return true;
+        }
     } // namespace
 
-    static void set_mesh_submeshes(TcMesh& mesh, const TcMeshCreateInfo& create_info) {
-        if (!create_info.submeshes || create_info.submesh_count == 0) {
-            return;
-        }
-
-        tc_mesh* raw = mesh.get();
-        if (raw && !tc_mesh_set_submeshes(raw, create_info.submeshes, create_info.submesh_count)) {
-            tc_log_error("[TcMesh] Failed to set submeshes for '%s'", create_info.name.c_str());
-        }
-    }
-
     bool TcMesh::set_from_mesh3(const Mesh3& mesh, const tc_vertex_layout* custom_layout) {
-        tc_mesh* m = get();
-        if (!m) {
-            return false;
-        }
-
-        if (mesh.vertices.empty()) {
-            return false;
-        }
-
-        // Keep the default mesh layout compatible with PBR shaders. Missing tangents
-        // stay zero-filled in the interleaved buffer below.
-        tc_vertex_layout layout;
-        if (custom_layout) {
-            layout = *custom_layout;
-        } else {
-            layout = tc_vertex_layout_pos_normal_uv_tangent();
-        }
-
-        // Build interleaved vertex buffer
-        size_t num_verts = mesh.vertices.size();
-        size_t stride = layout.stride;
-        std::vector<uint8_t> buffer(num_verts * stride, 0);
-
-        const tc_vertex_attrib* pos_attr = tc_vertex_layout_find(&layout, "position");
-        const tc_vertex_attrib* norm_attr = tc_vertex_layout_find(&layout, "normal");
-        const tc_vertex_attrib* uv_attr = tc_vertex_layout_find(&layout, "uv");
-        const tc_vertex_attrib* tan_attr = tc_vertex_layout_find(&layout, "tangent");
-
-        for (size_t i = 0; i < num_verts; i++) {
-            uint8_t* dst = buffer.data() + i * stride;
-
-            if (pos_attr) {
-                float* p = reinterpret_cast<float*>(dst + pos_attr->offset);
-                p[0] = mesh.vertices[i].x;
-                p[1] = mesh.vertices[i].y;
-                p[2] = mesh.vertices[i].z;
-            }
-
-            if (norm_attr && i < mesh.normals.size()) {
-                float* n = reinterpret_cast<float*>(dst + norm_attr->offset);
-                n[0] = mesh.normals[i].x;
-                n[1] = mesh.normals[i].y;
-                n[2] = mesh.normals[i].z;
-            }
-
-            if (uv_attr && i < mesh.uvs.size()) {
-                float* u = reinterpret_cast<float*>(dst + uv_attr->offset);
-                u[0] = mesh.uvs[i].x;
-                u[1] = mesh.uvs[i].y;
-            }
-
-            if (tan_attr && i < mesh.tangents.size()) {
-                float* t = reinterpret_cast<float*>(dst + tan_attr->offset);
-                t[0] = mesh.tangents[i].x;
-                t[1] = mesh.tangents[i].y;
-                t[2] = mesh.tangents[i].z;
-                t[3] = mesh.tangents[i].w;
-            }
-        }
-
-        return tc_mesh_set_data(m,
-                                buffer.data(),
-                                num_verts,
-                                &layout,
-                                mesh.triangles.data(),
-                                mesh.triangles.size(),
-                                mesh.name.empty() ? nullptr : mesh.name.c_str());
+        const auto expected = version();
+        GeometryBuilder builder;
+        return is_valid() && pack_mesh(builder, mesh, custom_layout) &&
+               tc_mesh_data_builder_commit(
+                   handle, expected, &builder.data, mesh.name.empty() ? nullptr : mesh.name.c_str());
     }
 
-    std::optional<TcMeshRayHit>
-    TcMesh::raycast(const Ray3& ray, double min_distance, double max_distance) const {
-        tc_mesh* mesh = get();
-        if (!mesh) {
+    std::optional<TcMeshRayHit> TcMesh::raycast(const Ray3& ray, double min_distance, double max_distance) const {
+        if (!is_valid()) {
             tc_log_error("[TcMesh] Cannot raycast an invalid or stale mesh handle");
             return std::nullopt;
         }
@@ -241,8 +284,8 @@ namespace termin {
 
         tc_mesh_ray packed_ray{};
         if (!ray.origin.try_to_float(packed_ray.origin) || !direction.try_to_float(packed_ray.direction)) {
-            tc_log_error(
-                "[TcMesh] Raycast origin or normalized direction cannot be narrowed to float without overflow or underflow");
+            tc_log_error("[TcMesh] Raycast origin or normalized direction cannot be narrowed to float without overflow "
+                         "or underflow");
             return std::nullopt;
         }
         if (!try_narrow_float_lower_bound(min_distance, packed_ray.t_min) ||
@@ -274,14 +317,13 @@ namespace termin {
         };
     }
 
-    std::optional<TcMeshSurfaceEdgeHit>
-    TcMesh::find_surface_edge(uint32_t start_triangle,
-                              const Vec3& point,
-                              const Vec3& normal,
-                              std::optional<Vec3> up,
-                              std::optional<Vec3> metric) const {
-        tc_mesh* mesh = surface_edge_mesh(*this, "find a surface edge");
-        if (!mesh) {
+    std::optional<TcMeshSurfaceEdgeHit> TcMesh::find_surface_edge(uint32_t start_triangle,
+                                                                  const Vec3& point,
+                                                                  const Vec3& normal,
+                                                                  std::optional<Vec3> up,
+                                                                  std::optional<Vec3> metric) const {
+        if (!is_valid()) {
+            tc_log_error("[TcMesh] Cannot find a surface edge on an invalid or stale mesh handle");
             return std::nullopt;
         }
 
@@ -303,16 +345,15 @@ namespace termin {
         return unpack_surface_edge_hit(hit);
     }
 
-    std::optional<TcMeshSurfaceEdgeHit>
-    TcMesh::find_surface_edge_aligned(uint32_t start_triangle,
-                                      const Vec3& point,
-                                      const Vec3& normal,
-                                      const Vec3& edge_direction,
-                                      double max_angle_degrees,
-                                      std::optional<Vec3> up,
-                                      std::optional<Vec3> metric) const {
-        tc_mesh* mesh = surface_edge_mesh(*this, "find an aligned surface edge");
-        if (!mesh) {
+    std::optional<TcMeshSurfaceEdgeHit> TcMesh::find_surface_edge_aligned(uint32_t start_triangle,
+                                                                          const Vec3& point,
+                                                                          const Vec3& normal,
+                                                                          const Vec3& edge_direction,
+                                                                          double max_angle_degrees,
+                                                                          std::optional<Vec3> up,
+                                                                          std::optional<Vec3> metric) const {
+        if (!is_valid()) {
+            tc_log_error("[TcMesh] Cannot find an aligned surface edge on an invalid or stale mesh handle");
             return std::nullopt;
         }
         PackedSurfaceEdgeInputs packed;
@@ -342,11 +383,10 @@ namespace termin {
         return unpack_surface_edge_hit(hit);
     }
 
-    std::optional<TcMeshSurfaceEdgeHit> TcMesh::find_nearest_surface_edge(const Vec3& point,
-                                                                          std::optional<Vec3> up,
-                                                                          std::optional<Vec3> metric) const {
-        tc_mesh* mesh = surface_edge_mesh(*this, "find the nearest surface edge");
-        if (!mesh) {
+    std::optional<TcMeshSurfaceEdgeHit>
+    TcMesh::find_nearest_surface_edge(const Vec3& point, std::optional<Vec3> up, std::optional<Vec3> metric) const {
+        if (!is_valid()) {
+            tc_log_error("[TcMesh] Cannot find the nearest surface edge on an invalid or stale mesh handle");
             return std::nullopt;
         }
 
@@ -373,153 +413,55 @@ namespace termin {
         // Use override_uuid if provided, otherwise use mesh.uuid
         std::string uuid_str = override_uuid.empty() ? mesh.uuid : override_uuid;
 
-        // Check if already in registry
         if (!uuid_str.empty()) {
-            tc_mesh_handle h = tc_mesh_find(uuid_str.c_str());
-            if (tc_mesh_is_loaded(h)) {
-                return TcMesh(h);
-            }
+            auto existing = from_uuid(uuid_str);
+            if (existing.version())
+                return existing;
         }
-
-        // Keep the default mesh layout compatible with PBR shaders. Missing tangents
-        // stay zero-filled in the interleaved buffer below.
-        tc_vertex_layout layout;
-        if (custom_layout) {
-            layout = *custom_layout;
-        } else {
-            layout = tc_vertex_layout_pos_normal_uv_tangent();
-        }
-
-        // Build interleaved vertex buffer
-        size_t num_verts = mesh.vertices.size();
-        size_t stride = layout.stride;
-        std::vector<uint8_t> buffer(num_verts * stride, 0);
-
-        const tc_vertex_attrib* pos_attr = tc_vertex_layout_find(&layout, "position");
-        const tc_vertex_attrib* norm_attr = tc_vertex_layout_find(&layout, "normal");
-        const tc_vertex_attrib* uv_attr = tc_vertex_layout_find(&layout, "uv");
-        const tc_vertex_attrib* tan_attr = tc_vertex_layout_find(&layout, "tangent");
-
-        for (size_t i = 0; i < num_verts; i++) {
-            uint8_t* dst = buffer.data() + i * stride;
-
-            // Position
-            if (pos_attr) {
-                float* p = reinterpret_cast<float*>(dst + pos_attr->offset);
-                p[0] = mesh.vertices[i].x;
-                p[1] = mesh.vertices[i].y;
-                p[2] = mesh.vertices[i].z;
-            }
-
-            // Normal
-            if (norm_attr && i < mesh.normals.size()) {
-                float* n = reinterpret_cast<float*>(dst + norm_attr->offset);
-                n[0] = mesh.normals[i].x;
-                n[1] = mesh.normals[i].y;
-                n[2] = mesh.normals[i].z;
-            }
-
-            // UV
-            if (uv_attr && i < mesh.uvs.size()) {
-                float* u = reinterpret_cast<float*>(dst + uv_attr->offset);
-                u[0] = mesh.uvs[i].x;
-                u[1] = mesh.uvs[i].y;
-            }
-
-            // Tangent
-            if (tan_attr && i < mesh.tangents.size()) {
-                float* t = reinterpret_cast<float*>(dst + tan_attr->offset);
-                t[0] = mesh.tangents[i].x;
-                t[1] = mesh.tangents[i].y;
-                t[2] = mesh.tangents[i].z;
-                t[3] = mesh.tangents[i].w;
-            }
-        }
-
-        // Compute UUID from data if not provided
+        GeometryBuilder builder;
+        if (!pack_mesh(builder, mesh, custom_layout))
+            return {};
         if (uuid_str.empty()) {
-            char computed_uuid[TC_UUID_SIZE];
-            tc_mesh_compute_uuid(
-                buffer.data(), buffer.size(), mesh.triangles.data(), mesh.triangles.size(), computed_uuid);
-            uuid_str = computed_uuid;
+            const auto& b = builder.data;
+            uuid_str = geometry_uuid({b.vertices, b.vertex_count, b.indices, b.index_count, &b.layout});
         }
-
-        // Get or create mesh in registry
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid_str.c_str());
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m) {
-            return TcMesh();
-        }
-
-        // Set data if mesh is new (vertex_count == 0)
-        if (m->vertex_count == 0) {
-            std::string mesh_name = override_name.empty() ? mesh.name : override_name;
-            tc_mesh_set_data(m,
-                             buffer.data(),
-                             num_verts,
-                             &layout,
-                             mesh.triangles.data(),
-                             mesh.triangles.size(),
-                             mesh_name.empty() ? nullptr : mesh_name.c_str());
-        }
-
-        return TcMesh(h);
+        auto result = get_or_create(uuid_str);
+        const auto& label = override_name.empty() ? mesh.name : override_name;
+        if (!result.version() &&
+            !tc_mesh_data_builder_commit(result.handle, 0, &builder.data, label.empty() ? nullptr : label.c_str()) &&
+            !result.version())
+            return {};
+        return result;
     }
 
-    TcMesh TcMesh::from_interleaved(const TcMeshCreateInfo& create_info) {
-        const TcMeshInterleavedDataView& data = create_info.data;
-
-        if (data.vertices == nullptr || data.vertex_count == 0 || data.layout == nullptr) {
-            return TcMesh();
-        }
-
-        // Use uuid_hint if provided, otherwise compute from data
-        std::string uuid_str = create_info.uuid_hint;
-
-        // Check if already in registry
-        if (!uuid_str.empty()) {
-            tc_mesh_handle h = tc_mesh_find(uuid_str.c_str());
-            if (tc_mesh_is_loaded(h)) {
-                TcMesh mesh(h);
-                set_mesh_submeshes(mesh, create_info);
-                return mesh;
-            }
-        }
-
-        // Compute UUID from data if not provided
-        if (uuid_str.empty()) {
-            size_t vertices_size = data.vertex_count * data.layout->stride;
-            char computed_uuid[TC_UUID_SIZE];
-            tc_mesh_compute_uuid(data.vertices, vertices_size, data.indices, data.index_count, computed_uuid);
-            uuid_str = computed_uuid;
-        }
-
-        // Get or create mesh in registry
-        tc_mesh_handle h = tc_mesh_get_or_create(uuid_str.c_str());
-        tc_mesh* m = tc_mesh_get(h);
-        if (!m) {
-            return TcMesh();
-        }
-
-        // Set data if mesh is new (vertex_count == 0)
-        if (m->vertex_count == 0) {
-            tc_mesh_set_data(m,
-                             data.vertices,
-                             data.vertex_count,
-                             data.layout,
-                             data.indices,
-                             data.index_count,
-                             create_info.name.empty() ? nullptr : create_info.name.c_str());
-            m->draw_mode = static_cast<uint8_t>(create_info.draw_mode);
-        }
-
-        TcMesh mesh(h);
-        if (!mesh.is_valid()) {
-            return mesh;
-        }
-
-        set_mesh_submeshes(mesh, create_info);
-        return mesh;
+    TcMesh TcMesh::from_interleaved(const TcMeshCreateInfo& info) {
+        const auto& data = info.data;
+        if (!data.vertices || !data.vertex_count || !data.layout || (data.index_count && !data.indices) ||
+            (info.submesh_count && !info.submeshes) || !data.layout->stride ||
+            data.layout->attrib_count > TC_VERTEX_ATTRIBS_MAX || info.submesh_count > SIZE_MAX / sizeof(tc_submesh) ||
+            data.vertex_count > SIZE_MAX / data.layout->stride || data.index_count > SIZE_MAX / sizeof(uint32_t))
+            return {};
+        std::string uuid = info.uuid_hint;
+        if (uuid.empty())
+            uuid = geometry_uuid(data, info.draw_mode, info.submeshes, info.submesh_count);
+        auto result = get_or_create(uuid);
+        if (!result.is_valid() || result.version())
+            return result;
+        GeometryBuilder builder;
+        auto& b = builder.data;
+        if (!tc_mesh_data_builder_allocate(&b, data.vertex_count, data.layout, data.index_count, info.submesh_count))
+            return {};
+        std::memcpy(b.vertices, data.vertices, b.vertex_capacity_bytes);
+        if (data.index_count)
+            std::memcpy(b.indices, data.indices, data.index_count * sizeof(uint32_t));
+        b.draw_mode = info.draw_mode;
+        if (info.submesh_count)
+            std::memcpy(b.submeshes, info.submeshes, info.submesh_count * sizeof(tc_submesh));
+        else if (b.submesh_count)
+            b.submeshes[0].draw_mode = b.draw_mode;
+        if (!tc_mesh_data_builder_commit(result.handle, 0, &b, info.name.empty() ? nullptr : info.name.c_str()) &&
+            !result.version())
+            return {};
+        return result;
     }
-
 } // namespace termin

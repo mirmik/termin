@@ -311,8 +311,7 @@ namespace termin {
             .def("skybox_mesh",
                  [](const SceneRenderState& self) -> TcMesh {
                      tc_scene_render_state* state = tc_scene_render_state_get(self.handle());
-                     tc_mesh* mesh = state ? tc_scene_skybox_ensure_mesh(&state->skybox) : nullptr;
-                     return mesh ? TcMesh(mesh) : TcMesh();
+                     return state ? TcMesh(tc_scene_skybox_ensure_mesh(&state->skybox)) : TcMesh();
                  })
             .def("skybox_material",
                  [](const SceneRenderState& self) -> TcMaterial {

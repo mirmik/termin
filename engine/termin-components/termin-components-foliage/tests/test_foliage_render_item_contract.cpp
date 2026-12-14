@@ -296,10 +296,14 @@ TEST_CASE("FoliageLayerComponent emits foliage batch render items with owned ass
     REQUIRE(item.payload.foliage_batch.foliage_uuid != nullptr);
     CHECK(std::strcmp(item.payload.foliage_batch.foliage_uuid, "foliage-render-item-test-asset") == 0);
 
+    std::vector<termin::TcMesh> extra_meshes;
     for (size_t i = 0; i < 64; ++i) {
-        REQUIRE(!tc_mesh_handle_is_invalid(tc_mesh_create(nullptr)));
+        extra_meshes.push_back(termin::TcMesh::adopt(tc_mesh_create(nullptr)));
+        REQUIRE(extra_meshes.back().is_valid());
     }
-    REQUIRE(tc_mesh_get(item.payload.foliage_batch.prototype_mesh_handle) != nullptr);
+    REQUIRE(item.payload.foliage_batch.geometry != nullptr);
+    CHECK_EQ(item.payload.foliage_batch.geometry->header.version, mesh.version());
+    extra_meshes.clear();
 
     termin::MaterialPipelinePassContract shader_contract{};
     shader_contract.foliage_vertex_transform = termin::material_pipeline_make_foliage_vertex_transform_provider(
@@ -329,7 +333,8 @@ TEST_CASE("FoliageLayerComponent emits foliage batch render items with owned ass
     const tc_mesh_handle stale_handle = tc_mesh_create("foliage-render-item-stale-handle-test");
     REQUIRE(!tc_mesh_handle_is_invalid(stale_handle));
     stale_item.payload.foliage_batch.prototype_mesh_handle = stale_handle;
-    REQUIRE(tc_mesh_destroy(stale_handle));
+    stale_item.payload.foliage_batch.geometry = nullptr;
+    REQUIRE(tc_mesh_release(stale_handle));
     planning_request.item = &stale_item;
 
     termin::RenderTaskList stale_tasks;
@@ -355,6 +360,20 @@ TEST_CASE("FoliageLayerComponent emits foliage batch render items with owned ass
     REQUIRE(item.payload.foliage_batch.foliage_uuid == collected_uuid);
     CHECK(std::strcmp(item.payload.foliage_batch.foliage_uuid, "foliage-render-item-test-asset") == 0);
 
+    // The collection pins geometry even when the prototype record goes away.
+    layer->prototype_mesh = {};
+    mesh = {};
+    REQUIRE(!tc_mesh_is_valid(item.payload.foliage_batch.prototype_mesh_handle));
+    CHECK_EQ(layer->get_phase_mask(), TC_PHASE_NONE);
+    const auto mask = tc_render_item_component_phase_mask(&item, layer->tc_component_ptr());
+    CHECK(tc_phase_mask_contains(mask, TC_PHASE_NORMAL));
+    CHECK(tc_phase_mask_contains(mask, TC_PHASE_DEPTH));
+    CHECK(tc_phase_mask_contains(mask, TC_PHASE_ID));
+    planning_request.item = &item;
+    const auto detached = termin::plan_render_item_task(planning_request, relocated_tasks);
+    REQUIRE(detached.detail != nullptr);
+    CHECK(std::strcmp(detached.detail, "prototype mesh does not satisfy the foliage vertex input ABI") == 0);
+    scene.destroy();
     termin::TcFoliageData::clear_registry_for_tests();
     tc_mesh_shutdown();
     tc_material_shutdown();
@@ -391,10 +410,13 @@ TEST_CASE("Foliage material enumeration excludes empty batches without preparing
         CHECK(enumerate_materials(layer, context).empty());
         check_materials_match_render_items(layer, context);
         layer.enabled = true;
-        mesh.get()->index_count = 0;
+        const auto indexed = mesh.read();
+        REQUIRE(indexed.get() != nullptr);
+        REQUIRE(tc_mesh_set_data(mesh.handle, indexed->vertices, indexed->vertex_count, &indexed->layout,
+                                 nullptr, 0, nullptr));
         CHECK(enumerate_materials(layer, context).empty());
         check_materials_match_render_items(layer, context);
-        mesh.get()->index_count = 3;
+        REQUIRE(tc_mesh_replace_content(mesh.handle, mesh.version(), indexed.get()));
         foliage.get()->clear();
         CHECK(enumerate_materials(layer, context).empty());
         check_materials_match_render_items(layer, context);

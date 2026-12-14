@@ -72,7 +72,14 @@ class MeshRuntimePlugin:
         return asset.reload_with_spec(result.spec_data)
 
     def unregister(self, context: "AssetContext", result: "PreLoadResult") -> None:
-        context.resource_manager.unregister_runtime_asset_by_uuid(self.type_id, context.uuid)
+        from termin.base import log
+
+        asset = context.resource_manager.unregister_runtime_asset_by_uuid(self.type_id, context.uuid)
+        if asset is not None:
+            mesh = asset.cached_data
+            if mesh is not None and mesh.is_valid and not mesh._unpublish():
+                log.warn(f"[MeshAsset] Already unpublished mesh '{context.uuid}'")
+            asset.unload()
 
 
 class MeshAssetPlugin(MeshImportPlugin, MeshRuntimePlugin):

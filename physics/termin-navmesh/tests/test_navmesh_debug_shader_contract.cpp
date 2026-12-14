@@ -99,9 +99,9 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     tc_vertex_layout_add(&layout, "color", 4, TC_ATTRIB_FLOAT32, 1);
     const tc_mesh_handle mesh_handle = tc_mesh_create("navmesh-debug-shader-contract-test-mesh");
     REQUIRE(!tc_mesh_handle_is_invalid(mesh_handle));
-    tc_mesh* mesh = tc_mesh_get(mesh_handle);
-    REQUIRE(mesh != nullptr);
-    mesh->layout = layout;
+    const float vertices[3][7]{};
+    const uint32_t indices[] = {0, 1, 2};
+    REQUIRE(tc_mesh_set_data(mesh_handle, vertices, 3, &layout, indices, 3, nullptr));
 
     tc_render_item item{};
     item.kind = TC_RENDER_ITEM_KIND_MESH;
@@ -143,6 +143,7 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     REQUIRE_EQ(tasks.size(), 1u);
     CHECK(tc_shader_handle_eq(tasks.at(result.task_index).final_shader, phase->shader));
 
+    REQUIRE(tc_mesh_release(mesh_handle));
     tc_mesh_shutdown();
     tc_material_shutdown();
     tc_shader_shutdown();
@@ -164,7 +165,8 @@ TEST_CASE("OffMeshLink material enumeration consumes prepared geometry without r
         CHECK_EQ(link.model_queries, 0u);
         auto items = check_materials_match_render_items(link, context);
         REQUIRE_EQ(items.items.size(), 1u);
-        tc_mesh* mesh = tc_mesh_get(items.items[0].payload.mesh.mesh_handle);
+        const auto& payload = items.items[0].payload.mesh;
+        const tc_mesh* mesh = payload.geometry;
         REQUIRE(mesh != nullptr);
         const tc_submesh* submesh = tc_mesh_get_submesh(mesh, 0);
         REQUIRE(submesh != nullptr);
@@ -176,10 +178,16 @@ TEST_CASE("OffMeshLink material enumeration consumes prepared geometry without r
         CHECK_EQ(mesh->header.version, version);
         CHECK_EQ(link.model_queries, 1u);
         link.prepare_render(termin::RenderPrepareContext(TC_SCENE_HANDLE_INVALID));
-        CHECK(mesh->header.version > version);
-        const uint32_t refreshed_version = mesh->header.version;
+        const auto refreshed = termin::TcMeshRead::read(payload.mesh_handle);
+        REQUIRE(refreshed.get() != nullptr);
+        CHECK(refreshed->header.version > version);
+        CHECK_EQ(mesh->header.version, version);
+        CHECK_EQ(mesh->draw_mode, TC_DRAW_LINES);
+        CHECK_EQ(refreshed->draw_mode, TC_DRAW_LINES);
+        CHECK(refreshed.get() != mesh);
+        const uint32_t refreshed_version = refreshed->header.version;
         link.prepare_render(termin::RenderPrepareContext(TC_SCENE_HANDLE_INVALID));
-        CHECK_EQ(mesh->header.version, refreshed_version);
+        CHECK_EQ(tc_mesh_version(payload.mesh_handle), refreshed_version);
         link.enabled = false;
         check_materials_match_render_items(link, context);
         context.phase = TC_PHASE_OPAQUE;
@@ -269,7 +277,7 @@ TEST_CASE("NavMesh registry setting controls native overlays while preserving li
         const auto generated = check_materials_match_render_items(*builder, context);
         REQUIRE_EQ(generated.items.size(), count * 2u);
         if (visible) {
-            tc_mesh* contour_mesh = tc_mesh_get(generated.items[1].payload.mesh.mesh_handle);
+            const tc_mesh* contour_mesh = generated.items[1].payload.mesh.geometry;
             REQUIRE(contour_mesh != nullptr);
             const tc_submesh* contour = tc_mesh_get_submesh(contour_mesh, 0);
             REQUIRE(contour != nullptr);

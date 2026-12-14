@@ -194,14 +194,15 @@ public enum TcAttribType : byte
 }
 
 /// <summary>
-/// Mesh info matching tc_mesh_info in C. Used by MeshGetAllInfo.
+/// Mesh metadata matching tc_mesh_info in C. The name is interned until
+/// process string cleanup. Copy it with GetName before shutting down.
 /// </summary>
 [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
 public unsafe struct TcMeshInfo
 {
     public TcMeshHandle Handle;
-    public fixed byte Uuid[40];
-    public IntPtr Name; // const char*
+    public fixed byte Uuid[64]; // TC_UUID_SIZE
+    private IntPtr Name;
     public uint RefCount;
     public uint Version;
     public nuint VertexCount;
@@ -209,18 +210,17 @@ public unsafe struct TcMeshInfo
     public nuint Stride;
     public nuint MemoryBytes;
     public byte IsLoaded;
-    public byte HasLoadCallback;
-    public fixed byte Pad[6];
+    public fixed byte Pad[7];
 
     public string GetUuid()
     {
         fixed (byte* p = Uuid)
-            return Marshal.PtrToStringAnsi((IntPtr)p) ?? string.Empty;
+            return Marshal.PtrToStringUTF8((IntPtr)p) ?? string.Empty;
     }
 
     public string GetName()
     {
-        return Name != IntPtr.Zero ? Marshal.PtrToStringAnsi(Name) ?? string.Empty : string.Empty;
+        return Name != IntPtr.Zero ? Marshal.PtrToStringUTF8(Name) ?? string.Empty : string.Empty;
     }
 }
 

@@ -1,36 +1,315 @@
-// tc_mesh_registry.c - Mesh registry with pool + hash table
-#include "tgfx/resources/tc_mesh_registry.h"
+#include "mesh_internal.h"
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tcbase/tc_log.h>
-#include <tcbase/tc_pool.h>
 #include <tcbase/tc_registry_utils.h>
-#include <tcbase/tc_resource_map.h>
-#include <tcbase/tc_string.h>
+#include <tcbase/tc_resource_store.h>
 
-// ============================================================================
-// Global state
-// ============================================================================
+// Bootstrap/shutdown are process operations, serialized against registry use.
+// The bootstrap mutex also handles simultaneous first declarations.
+static _Atomic(tc_resource_store*) store;
+static tc_pool_generation_epoch epoch;
+static mesh_mutex bootstrap_mutex = MESH_MUTEX_INITIALIZER;
+static uint64_t next_uuid = 1;
 
-static tc_pool g_mesh_pool;
-static tc_pool_generation_epoch g_mesh_generation_epoch;
-static tc_resource_map* g_uuid_to_index = NULL;
-static uint64_t g_next_uuid = 1;
-static bool g_initialized = false;
+typedef struct mesh_version {
+    tc_mesh data;
+    tc_mesh_query_cache cache;
+    char name[];
+} mesh_version;
 
-typedef struct tc_mesh_uuid_alias {
+// Subscriptions have stable slots. A callback runs without either lock and
+// may release other versions. Unsubscribe waits only for its own callbacks.
+typedef struct mesh_hook {
+    tc_mesh_destroy_hook_fn callback;
+    void* user;
+    unsigned active;
+    bool removing;
+} mesh_hook;
+
+static mesh_mutex hook_mutex = MESH_MUTEX_INITIALIZER;
+static mesh_hook hooks[TC_MAX_MESH_DESTROY_HOOKS];
+#ifdef _WIN32
+static CONDITION_VARIABLE hook_idle = CONDITION_VARIABLE_INIT;
+#else
+static pthread_cond_t hook_idle = PTHREAD_COND_INITIALIZER;
+#endif
+
+bool tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+    if (!cb)
+        return false;
+    mesh_lock(&hook_mutex);
+    for (size_t i = 0; i < TC_MAX_MESH_DESTROY_HOOKS; ++i) {
+        if (!hooks[i].callback) {
+            hooks[i] = (mesh_hook){.callback = cb, .user = user};
+            mesh_unlock(&hook_mutex);
+            return true;
+        }
+    }
+    mesh_unlock(&hook_mutex);
+    tc_log_error("tc_mesh_registry: destroy-hook table full");
+    return false;
+}
+
+void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+    mesh_lock(&hook_mutex);
+    for (size_t i = 0; i < TC_MAX_MESH_DESTROY_HOOKS; ++i) {
+        mesh_hook* hook = &hooks[i];
+        if (hook->callback != cb || hook->user != user || hook->removing)
+            continue;
+        hook->removing = true;
+        while (hook->active) {
+#ifdef _WIN32
+            SleepConditionVariableSRW(&hook_idle, &hook_mutex, INFINITE, 0);
+#else
+            pthread_cond_wait(&hook_idle, &hook_mutex);
+#endif
+        }
+        *hook = (mesh_hook){0};
+        break;
+    }
+    mesh_unlock(&hook_mutex);
+}
+
+static void dispose_mesh(void* payload) {
+    mesh_version* version = payload;
+    const tc_mesh* mesh = &version->data;
+    mesh_lock(&hook_mutex);
+    for (size_t i = 0; i < TC_MAX_MESH_DESTROY_HOOKS; ++i) {
+        mesh_hook* hook = &hooks[i];
+        if (!hook->callback || hook->removing)
+            continue;
+        ++hook->active;
+        mesh_unlock(&hook_mutex);
+        hook->callback(mesh->handle, mesh->header.version, hook->user);
+        mesh_lock(&hook_mutex);
+        if (!--hook->active && hook->removing) {
+#ifdef _WIN32
+            WakeAllConditionVariable(&hook_idle);
+#else
+            pthread_cond_broadcast(&hook_idle);
+#endif
+        }
+    }
+    mesh_unlock(&hook_mutex);
+    free((void*)mesh->vertices);
+    free((void*)mesh->indices);
+    free((void*)mesh->submeshes);
+    free(version->cache.entries);
+    mesh_mutex_destroy(&version->cache.mutex);
+    free(version);
+}
+
+void tc_mesh_init(void) {
+    mesh_lock(&bootstrap_mutex);
+    if (!store)
+        store = tc_resource_store_create(&epoch, dispose_mesh);
+    mesh_unlock(&bootstrap_mutex);
+}
+
+void tc_mesh_shutdown(void) {
+    tc_resource_store* closing = store;
+    store = NULL;
+    tc_resource_store_close(closing);
+}
+
+tc_mesh_handle tc_mesh_create(const char* uuid) {
+    tc_mesh_init();
+    if (!store)
+        return TC_HANDLE_INVALID;
+    char generated[TC_UUID_SIZE];
+    if (!uuid || !*uuid) {
+        do {
+            mesh_lock(&bootstrap_mutex);
+            tc_generate_prefixed_uuid(generated, sizeof(generated), "mesh", &next_uuid);
+            mesh_unlock(&bootstrap_mutex);
+        } while (tc_mesh_contains(generated));
+        uuid = generated;
+    }
+    return tc_resource_store_declare_named(store, uuid, NULL, true);
+}
+
+tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name) {
+    tc_mesh_init();
+    return store ? tc_resource_store_declare_named(store, uuid, name, false) : TC_HANDLE_INVALID;
+}
+
+tc_mesh_handle tc_mesh_get_or_create(const char* uuid) {
+    return tc_mesh_declare(uuid, NULL);
+}
+
+tc_mesh_handle tc_mesh_find(const char* uuid) {
+    return store ? tc_resource_store_find(store, uuid) : TC_HANDLE_INVALID;
+}
+
+tc_mesh_handle tc_mesh_find_by_name(const char* name) {
+    return store ? tc_resource_store_find_name(store, name) : TC_HANDLE_INVALID;
+}
+
+bool tc_mesh_register_uuid_alias(const char* uuid, tc_mesh_handle target) {
+    return store && tc_resource_store_alias(store, target, uuid);
+}
+
+bool tc_mesh_acquire(tc_mesh_handle h) {
+    return store && tc_resource_store_acquire(store, h);
+}
+
+bool tc_mesh_release(tc_mesh_handle h) {
+    return store && tc_resource_store_release(store, h);
+}
+
+bool tc_mesh_destroy(tc_mesh_handle h) {
+    if (tc_mesh_is_valid(h))
+        tc_log_error("tc_mesh_destroy: (%u,%u) has live owners, use tc_mesh_release", h.index, h.generation);
+    return false;
+}
+
+bool tc_mesh_unpublish(tc_mesh_handle h) {
+    return store && tc_resource_store_unpublish(store, h);
+}
+
+bool tc_mesh_is_valid(tc_mesh_handle h) {
+    return store && tc_resource_store_info(store, h, NULL);
+}
+
+bool tc_mesh_contains(const char* uuid) {
+    return !tc_handle_is_invalid(tc_mesh_find(uuid));
+}
+
+size_t tc_mesh_count(void) {
+    return store ? tc_resource_store_count(store) : 0;
+}
+
+uint32_t tc_mesh_version(tc_mesh_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) ? (uint32_t)info.version : 0;
+}
+
+bool tc_mesh_is_loaded(tc_mesh_handle h) {
+    return tc_mesh_version(h) != 0;
+}
+
+const tc_mesh* tc_mesh_read(tc_mesh_handle h) {
+    if (!store)
+        return NULL;
+    const tc_resource_snapshot* held = tc_resource_store_read(store, h);
+    return tc_resource_snapshot_data(held);
+}
+
+const tc_mesh* tc_mesh_read_retain(const tc_mesh* mesh) {
+    return mesh && tc_resource_snapshot_retain(mesh->_snapshot) ? mesh : NULL;
+}
+
+void tc_mesh_read_release(const tc_mesh* mesh) {
+    if (mesh)
+        tc_resource_snapshot_release(mesh->_snapshot);
+}
+
+const tc_mesh* tc_mesh_read_loaded(tc_mesh_handle h) {
+    const tc_mesh* mesh = tc_mesh_read(h);
+    if (mesh || !store)
+        return mesh;
     char uuid[TC_UUID_SIZE];
-    tc_mesh_handle target;
-    struct tc_mesh_uuid_alias* next;
-} tc_mesh_uuid_alias;
+    if (!tc_resource_store_begin_load(store, h, uuid)) {
+        tc_resource_record_info info;
+        if (tc_resource_store_info(store, h, &info)) {
+            if (info.version)
+                return tc_mesh_read(h);
+            tc_log_error("tc_mesh_read_loaded: %s '%s'",
+                         info.loading ? "load already in progress for" : "unpublished mesh",
+                         info.uuid);
+        }
+        return NULL;
+    }
+    const bool success = tc_resource_request_load(uuid);
+    const bool ready = store && tc_resource_store_end_load(store, h);
+    if (!success || !ready) {
+        tc_log_error("tc_mesh_ensure_loaded: resource loader failed or lost identity for '%s'", uuid);
+        return NULL;
+    }
+    return tc_mesh_read(h);
+}
 
-static tc_mesh_uuid_alias* g_mesh_aliases = NULL;
+bool tc_mesh_ensure_loaded(tc_mesh_handle h) {
+    const tc_mesh* mesh = tc_mesh_read_loaded(h);
+    bool ready = mesh != NULL;
+    tc_mesh_read_release(mesh);
+    return ready;
+}
 
-// Destroy-hook subscription table. See tc_mesh_registry.h.
-static tc_mesh_destroy_hook_fn g_destroy_hooks[TC_MAX_MESH_DESTROY_HOOKS];
-static void* g_destroy_hook_user[TC_MAX_MESH_DESTROY_HOOKS];
-static int g_destroy_hook_count = 0;
+bool tc_mesh_raycast_handle(tc_mesh_handle h, const tc_mesh_ray* ray, tc_mesh_hit* out_hit) {
+    const tc_mesh* mesh = tc_mesh_read_loaded(h);
+    bool success = mesh && tc_mesh_raycast(mesh, ray, out_hit);
+    tc_mesh_read_release(mesh);
+    return success;
+}
+
+bool tc_mesh_find_surface_edge_query_handle(tc_mesh_handle h,
+                                            const tc_mesh_surface_edge_query* query,
+                                            tc_mesh_surface_edge_hit* out_hit) {
+    const tc_mesh* mesh = tc_mesh_read_loaded(h);
+    bool success = mesh && tc_mesh_find_surface_edge_query(mesh, query, out_hit);
+    tc_mesh_read_release(mesh);
+    return success;
+}
+
+bool tc_mesh_find_nearest_surface_edge_metric_handle(
+    tc_mesh_handle h, tc_vec3f point, tc_vec3f up, tc_vec3f metric, tc_mesh_surface_edge_hit* out_hit) {
+    const tc_mesh* mesh = tc_mesh_read_loaded(h);
+    bool success = mesh && tc_mesh_find_nearest_surface_edge_metric(mesh, point, up, metric, out_hit);
+    tc_mesh_read_release(mesh);
+    return success;
+}
+
+bool tc_mesh_get_info(tc_mesh_handle h, tc_mesh_info* out) {
+    tc_resource_record_info info;
+    const tc_resource_snapshot* held;
+    if (!out || !store || !tc_resource_store_read_info(store, h, &info, &held))
+        return false;
+    *out = (tc_mesh_info){.handle = h, .name = info.name, .ref_count = info.owners};
+    memcpy(out->uuid, info.uuid, sizeof(out->uuid));
+    const tc_mesh* mesh = tc_resource_snapshot_data(held);
+    if (mesh) {
+        out->version = mesh->header.version;
+        out->is_loaded = 1;
+        out->vertex_count = mesh->vertex_count;
+        out->index_count = mesh->index_count;
+        out->stride = mesh->layout.stride;
+        out->memory_bytes =
+            tc_mesh_vertices_size(mesh) + tc_mesh_indices_size(mesh) + mesh->submesh_count * sizeof(tc_submesh);
+        tc_mesh_read_release(mesh);
+    }
+    return true;
+}
+
+void tc_mesh_free_all_info(tc_mesh_info* infos) {
+    free(infos);
+}
+
+tc_mesh_info* tc_mesh_get_all_info(size_t* count) {
+    if (!count)
+        return NULL;
+    *count = 0;
+    if (!store)
+        return NULL;
+    size_t n;
+    tc_handle* handles = tc_resource_store_handles(store, &n);
+    if (!handles)
+        return NULL;
+    tc_mesh_info* infos = calloc(n, sizeof(*infos));
+    if (infos) {
+        for (size_t i = 0; i < n; ++i) {
+            if (tc_mesh_get_info(handles[i], &infos[*count]))
+                ++*count;
+        }
+    } else {
+        tc_log_error("tc_mesh_get_all_info: allocation failed");
+    }
+    tc_resource_store_free_handles(handles);
+    return infos;
+}
 
 static bool tc_mesh_checked_size_mul(size_t count, size_t element_size, size_t* out, const char* context) {
     if (!out)
@@ -41,26 +320,6 @@ static bool tc_mesh_checked_size_mul(size_t count, size_t element_size, size_t* 
     }
     *out = count * element_size;
     return true;
-}
-
-// Free mesh internal data (vertices, indices, submeshes)
-static void mesh_free_data(tc_mesh* mesh) {
-    if (!mesh)
-        return;
-    tc_mesh_clear_bounds_cache(mesh);
-    if (mesh->vertices) {
-        free(mesh->vertices);
-        mesh->vertices = NULL;
-    }
-    if (mesh->indices) {
-        free(mesh->indices);
-        mesh->indices = NULL;
-    }
-    if (mesh->submeshes) {
-        free(mesh->submeshes);
-        mesh->submeshes = NULL;
-    }
-    mesh->submesh_count = 0;
 }
 
 static bool tc_mesh_validate_submesh_range_for_count(
@@ -90,513 +349,6 @@ static bool tc_mesh_validate_submesh_range_for_count(
     }
     return true;
 }
-
-static bool tc_mesh_validate_submesh_range(const tc_mesh* mesh, const tc_submesh* submesh, size_t submesh_index) {
-    if (!mesh)
-        return false;
-    return tc_mesh_validate_submesh_range_for_count(mesh->index_count,
-                                                    mesh->header.name ? mesh->header.name : mesh->header.uuid,
-                                                    submesh,
-                                                    submesh_index,
-                                                    "tc_mesh_set_submeshes");
-}
-
-static void tc_mesh_make_default_submesh(tc_mesh* mesh, tc_submesh* out) {
-    memset(out, 0, sizeof(*out));
-    out->first_index = 0;
-    out->index_count = mesh && mesh->index_count <= UINT32_MAX ? (uint32_t)mesh->index_count : 0;
-    out->vertex_offset = 0;
-    out->material_slot = 0;
-    out->draw_mode = mesh ? mesh->draw_mode : TC_DRAW_TRIANGLES;
-    if (mesh && mesh->header.name && mesh->header.name[0]) {
-        snprintf(out->name, sizeof(out->name), "%s", mesh->header.name);
-    }
-}
-
-// ============================================================================
-// Lifecycle
-// ============================================================================
-
-void tc_mesh_init(void) {
-    TC_REGISTRY_INIT_GUARD(g_initialized, "tc_mesh");
-
-    if (!tc_pool_init_rebootstrap(&g_mesh_pool, sizeof(tc_mesh), 64, &g_mesh_generation_epoch)) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_init: failed to init pool");
-        return;
-    }
-
-    // UUID map doesn't own resources (indices are packed as void*)
-    g_uuid_to_index = tc_resource_map_new(NULL);
-    if (!g_uuid_to_index) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_init: failed to create uuid map");
-        tc_pool_free(&g_mesh_pool);
-        return;
-    }
-
-    g_next_uuid = 1;
-    g_initialized = true;
-}
-
-void tc_mesh_shutdown(void) {
-    TC_REGISTRY_SHUTDOWN_GUARD(g_initialized, "tc_mesh");
-
-    // Free mesh data for all occupied slots
-    for (uint32_t i = 0; i < g_mesh_pool.capacity; i++) {
-        if (g_mesh_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_mesh* mesh = (tc_mesh*)tc_pool_get_unchecked(&g_mesh_pool, i);
-            mesh_free_data(mesh);
-        }
-    }
-
-    tc_pool_free(&g_mesh_pool);
-    tc_resource_map_free(g_uuid_to_index);
-    g_uuid_to_index = NULL;
-    while (g_mesh_aliases) {
-        tc_mesh_uuid_alias* alias = g_mesh_aliases;
-        g_mesh_aliases = alias->next;
-        free(alias);
-    }
-    g_next_uuid = 1;
-    g_initialized = false;
-}
-
-// ============================================================================
-// Handle-based API
-// ============================================================================
-
-tc_mesh_handle tc_mesh_create(const char* uuid) {
-    if (!g_initialized) {
-        tc_mesh_init();
-    }
-
-    char uuid_buf[40];
-    const char* final_uuid;
-
-    if (uuid && uuid[0] != '\0') {
-        if (tc_mesh_contains(uuid)) {
-            tc_log(TC_LOG_WARN, "tc_mesh_create: uuid '%s' already exists", uuid);
-            return tc_mesh_handle_invalid();
-        }
-        final_uuid = uuid;
-    } else {
-        tc_generate_prefixed_uuid(uuid_buf, sizeof(uuid_buf), "mesh", &g_next_uuid);
-        final_uuid = uuid_buf;
-    }
-
-    // Allocate slot in pool
-    tc_handle h = tc_pool_alloc(&g_mesh_pool);
-    if (tc_handle_is_invalid(h)) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_create: pool alloc failed");
-        return tc_mesh_handle_invalid();
-    }
-
-    // Get mesh pointer and init
-    tc_mesh* mesh = (tc_mesh*)tc_pool_get(&g_mesh_pool, h);
-    memset(mesh, 0, sizeof(tc_mesh));
-    tc_resource_header_set_uuid(&mesh->header, final_uuid, "tc_mesh_create");
-    mesh->header.version = 1;
-    mesh->header.ref_count = 0;
-    mesh->header.pool_index = h.index;
-    mesh->header.is_loaded = 1; // Created meshes are considered loaded (data will be set)
-
-    // Add to UUID map
-    if (!tc_resource_map_add(g_uuid_to_index, mesh->header.uuid, tc_pack_index(h.index))) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_create: failed to add to uuid map");
-        tc_pool_free_slot(&g_mesh_pool, h);
-        return tc_mesh_handle_invalid();
-    }
-
-    return h;
-}
-
-tc_mesh_handle tc_mesh_find(const char* uuid) {
-    if (!g_initialized || !uuid) {
-        return tc_mesh_handle_invalid();
-    }
-
-    void* ptr = tc_resource_map_get(g_uuid_to_index, uuid);
-    if (!tc_has_index(ptr)) {
-        for (const tc_mesh_uuid_alias* alias = g_mesh_aliases; alias; alias = alias->next) {
-            if (strcmp(alias->uuid, uuid) == 0)
-                return alias->target;
-        }
-        return tc_mesh_handle_invalid();
-    }
-
-    uint32_t index = tc_unpack_index(ptr);
-    if (index >= g_mesh_pool.capacity) {
-        return tc_mesh_handle_invalid();
-    }
-
-    if (g_mesh_pool.states[index] != TC_SLOT_OCCUPIED) {
-        return tc_mesh_handle_invalid();
-    }
-
-    tc_mesh_handle h;
-    h.index = index;
-    h.generation = g_mesh_pool.generations[index];
-    return h;
-}
-
-bool tc_mesh_register_uuid_alias(const char* uuid, tc_mesh_handle target) {
-    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE || !tc_mesh_is_valid(target)) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: invalid UUID or target");
-        return false;
-    }
-    const tc_mesh_handle existing = tc_mesh_find(uuid);
-    if (!tc_mesh_handle_is_invalid(existing)) {
-        if (tc_handle_eq(existing, target))
-            return true;
-        tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: UUID '%s' is already bound to another mesh", uuid);
-        return false;
-    }
-    tc_mesh_uuid_alias* alias = malloc(sizeof(*alias));
-    if (!alias) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_register_uuid_alias: out of memory");
-        return false;
-    }
-    tc_resource_copy_uuid(alias->uuid, sizeof(alias->uuid), uuid, "tc_mesh_register_uuid_alias");
-    alias->target = target;
-    alias->next = g_mesh_aliases;
-    g_mesh_aliases = alias;
-    return true;
-}
-
-tc_mesh_handle tc_mesh_find_by_name(const char* name) {
-    if (!g_initialized || !name) {
-        return tc_mesh_handle_invalid();
-    }
-
-    for (uint32_t i = 0; i < g_mesh_pool.capacity; i++) {
-        if (g_mesh_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_mesh* mesh = (tc_mesh*)tc_pool_get_unchecked(&g_mesh_pool, i);
-            if (mesh->header.name && strcmp(mesh->header.name, name) == 0 &&
-                tc_resource_map_get(g_uuid_to_index, mesh->header.uuid) == tc_pack_index(i)) {
-                tc_mesh_handle h;
-                h.index = i;
-                h.generation = g_mesh_pool.generations[i];
-                return h;
-            }
-        }
-    }
-
-    return tc_mesh_handle_invalid();
-}
-
-tc_mesh_handle tc_mesh_get_or_create(const char* uuid) {
-    if (!uuid || uuid[0] == '\0') {
-        tc_log(TC_LOG_WARN, "tc_mesh_get_or_create: empty uuid");
-        return tc_mesh_handle_invalid();
-    }
-
-    tc_mesh_handle h = tc_mesh_find(uuid);
-    if (!tc_mesh_handle_is_invalid(h)) {
-        return h;
-    }
-
-    return tc_mesh_create(uuid);
-}
-
-// ============================================================================
-// Lazy loading API
-// ============================================================================
-
-tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name) {
-    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_declare: invalid mesh UUID");
-        return tc_mesh_handle_invalid();
-    }
-    if (!g_initialized) {
-        tc_mesh_init();
-    }
-
-    // Check if already exists
-    tc_mesh_handle existing = tc_mesh_find(uuid);
-    if (!tc_mesh_handle_is_invalid(existing)) {
-        tc_mesh* mesh = tc_mesh_get(existing);
-        if (!mesh) {
-            tc_log(TC_LOG_ERROR, "tc_mesh_declare: stale mesh registration for '%s'", uuid);
-            return tc_mesh_handle_invalid();
-        }
-        if (name && *name && strcmp(mesh->header.uuid, uuid) == 0)
-            mesh->header.name = tc_intern_string(name);
-        return existing;
-    }
-
-    // Allocate slot in pool
-    tc_handle h = tc_pool_alloc(&g_mesh_pool);
-    if (tc_handle_is_invalid(h)) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_declare: pool alloc failed");
-        return tc_mesh_handle_invalid();
-    }
-
-    // Get mesh pointer and init (declared but not loaded)
-    tc_mesh* mesh = (tc_mesh*)tc_pool_get(&g_mesh_pool, h);
-    memset(mesh, 0, sizeof(tc_mesh));
-    tc_resource_header_set_uuid(&mesh->header, uuid, "tc_mesh_declare");
-    mesh->header.version = 0;
-    mesh->header.ref_count = 0;
-    mesh->header.pool_index = h.index;
-    mesh->header.is_loaded = 0; // NOT loaded yet
-
-    if (name && name[0] != '\0') {
-        mesh->header.name = tc_intern_string(name);
-    }
-
-    // Add to UUID map
-    if (!tc_resource_map_add(g_uuid_to_index, mesh->header.uuid, tc_pack_index(h.index))) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_declare: failed to add to uuid map");
-        tc_pool_free_slot(&g_mesh_pool, h);
-        return tc_mesh_handle_invalid();
-    }
-
-    return h;
-}
-
-bool tc_mesh_is_loaded(tc_mesh_handle h) {
-    tc_mesh* mesh = tc_mesh_get(h);
-    if (!mesh)
-        return false;
-    return mesh->header.is_loaded != 0;
-}
-
-tc_mesh* tc_mesh_get_loaded(tc_mesh_handle h) {
-    tc_mesh* mesh = tc_mesh_get(h);
-    if (!mesh)
-        return NULL;
-    if (mesh->header.is_loaded)
-        return mesh;
-    if (mesh->_loading) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_get_loaded: recursive geometry load for '%s'", mesh->header.uuid);
-        return NULL;
-    }
-
-    // Loading may relocate the pool or destroy/replace this slot. Neither the
-    // pointer nor a UUID pointer into its header may survive the callback.
-    char uuid[TC_UUID_SIZE];
-    memcpy(uuid, mesh->header.uuid, sizeof(uuid));
-    if (!tc_handle_eq(tc_mesh_find(uuid), h)) {
-        tc_log_error("tc_mesh_get_loaded: unpublished mesh '%s'", uuid);
-        return NULL;
-    }
-    mesh->_loading = true;
-    const bool loaded = tc_resource_request_load(uuid);
-    mesh = tc_mesh_get(h);
-    if (!mesh || strcmp(mesh->header.uuid, uuid) != 0) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_ensure_loaded: resource '%s' disappeared or changed identity during loading", uuid);
-        return NULL;
-    }
-    mesh->_loading = false;
-    if (!loaded || !tc_handle_eq(tc_mesh_find(uuid), h)) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_ensure_loaded: resource loader failed for '%s'", uuid);
-        return NULL;
-    }
-    mesh->header.is_loaded = 1;
-    return mesh;
-}
-
-bool tc_mesh_ensure_loaded(tc_mesh_handle h) {
-    return tc_mesh_get_loaded(h) != NULL;
-}
-
-bool tc_mesh_raycast_handle(tc_mesh_handle h, const tc_mesh_ray* ray, tc_mesh_hit* out_hit) {
-    tc_mesh* mesh = tc_mesh_get_loaded(h);
-    return mesh && tc_mesh_raycast(mesh, ray, out_hit);
-}
-
-bool tc_mesh_find_surface_edge_query_handle(tc_mesh_handle h,
-                                           const tc_mesh_surface_edge_query* query,
-                                           tc_mesh_surface_edge_hit* out_hit) {
-    tc_mesh* mesh = tc_mesh_get_loaded(h);
-    return mesh && tc_mesh_find_surface_edge_query(mesh, query, out_hit);
-}
-
-bool tc_mesh_find_nearest_surface_edge_metric_handle(tc_mesh_handle h,
-                                                    tc_vec3f point,
-                                                    tc_vec3f up,
-                                                    tc_vec3f metric,
-                                                    tc_mesh_surface_edge_hit* out_hit) {
-    tc_mesh* mesh = tc_mesh_get_loaded(h);
-    return mesh && tc_mesh_find_nearest_surface_edge_metric(mesh, point, up, metric, out_hit);
-}
-
-tc_mesh* tc_mesh_get(tc_mesh_handle h) {
-    if (!g_initialized)
-        return NULL;
-    return (tc_mesh*)tc_pool_get_checked(&g_mesh_pool, h, "tc_mesh");
-}
-
-bool tc_mesh_is_valid(tc_mesh_handle h) {
-    if (!g_initialized)
-        return false;
-    return tc_pool_is_valid(&g_mesh_pool, h);
-}
-
-tc_mesh_handle tc_mesh_handle_for(const tc_mesh* mesh) {
-    if (!g_initialized || !mesh || mesh->header.pool_index >= g_mesh_pool.capacity)
-        return tc_mesh_handle_invalid();
-    const uint32_t i = mesh->header.pool_index;
-    tc_mesh_handle h = {i, g_mesh_pool.generations[i]};
-    return tc_pool_get(&g_mesh_pool, h) == mesh ? h : tc_mesh_handle_invalid();
-}
-
-bool tc_mesh_unpublish(tc_mesh_handle h) {
-    tc_mesh* mesh = tc_mesh_get(h);
-    if (!mesh || !tc_handle_eq(tc_mesh_find(mesh->header.uuid), h))
-        return false;
-    for (tc_mesh_uuid_alias** link = &g_mesh_aliases; *link;) {
-        tc_mesh_uuid_alias* alias = *link;
-        if (tc_handle_eq(alias->target, h)) {
-            *link = alias->next;
-            free(alias);
-        } else {
-            link = &alias->next;
-        }
-    }
-    return tc_resource_map_remove(g_uuid_to_index, mesh->header.uuid);
-}
-
-bool tc_mesh_destroy(tc_mesh_handle h) {
-    if (!g_initialized)
-        return false;
-
-    tc_mesh* mesh = tc_mesh_get(h);
-    if (!mesh)
-        return false;
-
-    char uuid[TC_UUID_SIZE];
-    memcpy(uuid, mesh->header.uuid, sizeof(uuid));
-    const uint32_t pool_index = mesh->header.pool_index;
-    tc_log(TC_LOG_INFO,
-           "[tc_mesh_destroy] DESTROYING mesh uuid=%s name=%s refcount=%d",
-           uuid,
-           mesh->header.name ? mesh->header.name : "(null)",
-           mesh->header.ref_count);
-
-    // Fire destroy-hooks before releasing CPU data / pool slot so GPU-side
-    // caches keyed by pool_index can drop their entries first.
-    for (int i = 0; i < g_destroy_hook_count; i++) {
-        if (!tc_mesh_is_valid(h))
-            break;
-        g_destroy_hooks[i](pool_index, g_destroy_hook_user[i]);
-    }
-
-    mesh = tc_mesh_get(h);
-    if (!mesh || strcmp(mesh->header.uuid, uuid) != 0) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_destroy: resource '%s' disappeared or changed identity during callbacks", uuid);
-        return false;
-    }
-
-    // The UUID may already have been republished in another slot.
-    tc_mesh_unpublish(h);
-
-    // Free mesh data
-    mesh_free_data(mesh);
-
-    // Free slot in pool (bumps generation)
-    return tc_pool_free_slot(&g_mesh_pool, h);
-}
-
-void tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data) {
-    if (!cb)
-        return;
-    if (g_destroy_hook_count >= TC_MAX_MESH_DESTROY_HOOKS) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_registry: destroy-hook table full (%d)", TC_MAX_MESH_DESTROY_HOOKS);
-        return;
-    }
-    g_destroy_hooks[g_destroy_hook_count] = cb;
-    g_destroy_hook_user[g_destroy_hook_count] = user_data;
-    g_destroy_hook_count++;
-}
-
-void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data) {
-    for (int i = 0; i < g_destroy_hook_count; i++) {
-        if (g_destroy_hooks[i] == cb && g_destroy_hook_user[i] == user_data) {
-            g_destroy_hooks[i] = g_destroy_hooks[g_destroy_hook_count - 1];
-            g_destroy_hook_user[i] = g_destroy_hook_user[g_destroy_hook_count - 1];
-            g_destroy_hook_count--;
-            return;
-        }
-    }
-}
-
-bool tc_mesh_contains(const char* uuid) {
-    return !tc_mesh_handle_is_invalid(tc_mesh_find(uuid));
-}
-
-size_t tc_mesh_count(void) {
-    if (!g_initialized)
-        return 0;
-    return tc_pool_count(&g_mesh_pool);
-}
-
-// ============================================================================
-// Mesh data export
-// ============================================================================
-
-const char* tc_mesh_get_uuid_str(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
-    return m ? m->header.uuid : NULL;
-}
-
-const char* tc_mesh_get_name_str(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
-    return m ? m->header.name : NULL;
-}
-
-const void* tc_mesh_get_vertices(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get_loaded(h);
-    return m ? m->vertices : NULL;
-}
-
-size_t tc_mesh_get_vertex_count(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get_loaded(h);
-    return m ? m->vertex_count : 0;
-}
-
-const uint32_t* tc_mesh_get_indices(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get_loaded(h);
-    return m ? (const uint32_t*)m->indices : NULL;
-}
-
-size_t tc_mesh_get_index_count(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get_loaded(h);
-    return m ? m->index_count : 0;
-}
-
-tc_vertex_layout tc_mesh_get_layout(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get_loaded(h);
-    if (m)
-        return m->layout;
-    tc_vertex_layout empty;
-    memset(&empty, 0, sizeof(empty));
-    return empty;
-}
-
-uint8_t tc_mesh_get_draw_mode(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get_loaded(h);
-    return m ? m->draw_mode : 0;
-}
-
-// ============================================================================
-// Legacy pointer-based API
-// ============================================================================
-
-tc_mesh* tc_mesh_add(const char* uuid) {
-    tc_mesh_handle h = tc_mesh_create(uuid);
-    return tc_mesh_get(h);
-}
-
-bool tc_mesh_remove(const char* uuid) {
-    tc_mesh_handle h = tc_mesh_find(uuid);
-    if (tc_mesh_handle_is_invalid(h))
-        return false;
-    return tc_mesh_destroy(h);
-}
-
-// ============================================================================
-// Mesh data helpers
-// ============================================================================
 
 void tc_mesh_data_builder_discard(tc_mesh_data_builder* builder) {
     if (!builder)
@@ -682,8 +434,16 @@ bool tc_mesh_data_builder_allocate(tc_mesh_data_builder* builder,
     return true;
 }
 
-bool tc_mesh_data_builder_commit(tc_mesh* mesh, tc_mesh_data_builder* builder, const char* name) {
-    if (!mesh || !builder) {
+bool tc_mesh_data_builder_commit(tc_mesh_handle h,
+                                 uint32_t expected_version,
+                                 tc_mesh_data_builder* builder,
+                                 const char* name) {
+    tc_resource_record_info info;
+    if (expected_version == UINT32_MAX) {
+        tc_log_error("tc_mesh_data_builder_commit: version exhausted for (%u,%u)", h.index, h.generation);
+        return false;
+    }
+    if (!store || !builder || !tc_resource_store_info(store, h, &info)) {
         tc_log(TC_LOG_ERROR, "tc_mesh_data_builder_commit: mesh and builder are required");
         return false;
     }
@@ -721,7 +481,7 @@ bool tc_mesh_data_builder_commit(tc_mesh* mesh, tc_mesh_data_builder* builder, c
         return false;
     }
 
-    const char* effective_name = name ? name : (mesh->header.name ? mesh->header.name : mesh->header.uuid);
+    const char* effective_name = name ? name : (info.name ? info.name : info.uuid);
     for (size_t i = 0; i < builder->submesh_count; ++i) {
         if (!tc_mesh_validate_submesh_range_for_count(
                 builder->index_count, effective_name, &builder->submeshes[i], i, "tc_mesh_data_builder_commit")) {
@@ -737,10 +497,30 @@ bool tc_mesh_data_builder_commit(tc_mesh* mesh, tc_mesh_data_builder* builder, c
             snprintf(builder->submeshes[i].name, sizeof(builder->submeshes[i].name), "%s", effective_name);
     }
 
-    void* old_vertices = mesh->vertices;
-    uint32_t* old_indices = mesh->indices;
-    tc_submesh* old_submeshes = mesh->submeshes;
-
+    if (builder->layout.attrib_count > TC_VERTEX_ATTRIBS_MAX) {
+        tc_log_error("tc_mesh_data_builder_commit: too many vertex attributes");
+        return false;
+    }
+    for (size_t i = 0; i < builder->layout.attrib_count; ++i)
+        builder->layout.attribs[i].name[TC_ATTRIB_NAME_MAX - 1] = '\0';
+    const char* label = name ? name : info.name;
+    size_t length = label ? strlen(label) + 1 : 0;
+    mesh_version* version = calloc(1, sizeof(*version) + length);
+    if (!version || !mesh_mutex_init(&version->cache.mutex)) {
+        free(version);
+        tc_log_error("tc_mesh_data_builder_commit: version allocation failed");
+        return false;
+    }
+    tc_mesh* mesh = &version->data;
+    mesh->handle = h;
+    mesh->_cache = &version->cache;
+    mesh->header.version = expected_version + 1;
+    mesh->header.is_loaded = 1;
+    memcpy(mesh->header.uuid, info.uuid, sizeof(info.uuid));
+    if (label) {
+        memcpy(version->name, label, length);
+        mesh->header.name = version->name;
+    }
     mesh->vertices = builder->vertices;
     mesh->vertex_count = builder->vertex_count;
     mesh->indices = builder->indices;
@@ -748,171 +528,13 @@ bool tc_mesh_data_builder_commit(tc_mesh* mesh, tc_mesh_data_builder* builder, c
     mesh->submeshes = builder->submeshes;
     mesh->submesh_count = builder->submesh_count;
     mesh->layout = builder->layout;
-    if (name)
-        mesh->header.name = tc_intern_string(name);
-    mesh->header.version++;
-    mesh->header.is_loaded = 1;
-
+    mesh->draw_mode = builder->draw_mode;
+    if (!tc_resource_store_publish_named(store, h, expected_version, version, name, &mesh->_snapshot)) {
+        mesh_mutex_destroy(&version->cache.mutex);
+        free(version);
+        return false;
+    }
     memset(builder, 0, sizeof(*builder));
-    free(old_vertices);
-    free(old_indices);
-    free(old_submeshes);
-    return true;
-}
-
-bool tc_mesh_set_vertices(tc_mesh* mesh, const void* data, size_t vertex_count, const tc_vertex_layout* layout) {
-    if (!mesh || !layout) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_set_vertices: mesh and layout are required");
-        return false;
-    }
-
-    size_t data_size = 0;
-    if (!tc_mesh_checked_size_mul(vertex_count, layout->stride, &data_size, "tc_mesh_set_vertices"))
-        return false;
-
-    void* new_vertices = NULL;
-    if (data_size > 0) {
-        new_vertices = malloc(data_size);
-        if (!new_vertices)
-            return false;
-        if (data) {
-            memcpy(new_vertices, data, data_size);
-        } else {
-            memset(new_vertices, 0, data_size);
-        }
-    }
-
-    if (mesh->vertices)
-        free(mesh->vertices);
-
-    mesh->vertices = new_vertices;
-    mesh->vertex_count = vertex_count;
-    mesh->layout = *layout;
-    mesh->header.version++;
-
-    return true;
-}
-
-bool tc_mesh_set_indices(tc_mesh* mesh, const uint32_t* data, size_t index_count) {
-    if (!mesh) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_set_indices: mesh is required");
-        return false;
-    }
-    if (index_count > UINT32_MAX) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_set_indices: index_count=%zu exceeds uint32 submesh range", index_count);
-        return false;
-    }
-
-    size_t data_size = 0;
-    if (!tc_mesh_checked_size_mul(index_count, sizeof(uint32_t), &data_size, "tc_mesh_set_indices"))
-        return false;
-
-    uint32_t* new_indices = NULL;
-    if (data_size > 0) {
-        new_indices = (uint32_t*)malloc(data_size);
-        if (!new_indices)
-            return false;
-        if (data) {
-            memcpy(new_indices, data, data_size);
-        } else {
-            memset(new_indices, 0, data_size);
-        }
-    }
-
-    if (mesh->indices)
-        free(mesh->indices);
-
-    mesh->indices = new_indices;
-    mesh->index_count = index_count;
-    tc_mesh_ensure_default_submesh(mesh);
-    mesh->header.version++;
-
-    return true;
-}
-
-bool tc_mesh_set_submeshes(tc_mesh* mesh, const tc_submesh* submeshes, size_t submesh_count) {
-    if (!mesh)
-        return false;
-
-    if (submesh_count == 0) {
-        return tc_mesh_ensure_default_submesh(mesh);
-    }
-    if (!submeshes) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_set_submeshes: submeshes is NULL with count=%zu", submesh_count);
-        return false;
-    }
-    if (mesh->index_count > UINT32_MAX) {
-        tc_log(TC_LOG_ERROR,
-               "tc_mesh_set_submeshes: mesh '%s' index_count=%zu exceeds uint32 submesh range",
-               mesh->header.name ? mesh->header.name : mesh->header.uuid,
-               mesh->index_count);
-        return false;
-    }
-
-    for (size_t i = 0; i < submesh_count; ++i) {
-        if (!tc_mesh_validate_submesh_range(mesh, &submeshes[i], i)) {
-            return false;
-        }
-    }
-
-    size_t data_size = 0;
-    if (!tc_mesh_checked_size_mul(submesh_count, sizeof(tc_submesh), &data_size, "tc_mesh_set_submeshes"))
-        return false;
-    tc_submesh* new_submeshes = (tc_submesh*)malloc(data_size);
-    if (!new_submeshes) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_set_submeshes: allocation failed");
-        return false;
-    }
-    memcpy(new_submeshes, submeshes, data_size);
-    for (size_t i = 0; i < submesh_count; ++i) {
-        new_submeshes[i].name[TC_SUBMESH_NAME_MAX - 1] = '\0';
-        if (new_submeshes[i].draw_mode != TC_DRAW_LINES) {
-            new_submeshes[i].draw_mode = TC_DRAW_TRIANGLES;
-        }
-    }
-
-    if (mesh->submeshes)
-        free(mesh->submeshes);
-    mesh->submeshes = new_submeshes;
-    mesh->submesh_count = submesh_count;
-    mesh->header.version++;
-    return true;
-}
-
-bool tc_mesh_ensure_default_submesh(tc_mesh* mesh) {
-    if (!mesh)
-        return false;
-    if (mesh->index_count == 0) {
-        if (mesh->submeshes) {
-            free(mesh->submeshes);
-            mesh->submeshes = NULL;
-            mesh->header.version++;
-        }
-        mesh->submesh_count = 0;
-        return true;
-    }
-    if (mesh->index_count > UINT32_MAX) {
-        tc_log(TC_LOG_ERROR,
-               "tc_mesh_ensure_default_submesh: mesh '%s' index_count=%zu exceeds uint32 submesh range",
-               mesh->header.name ? mesh->header.name : mesh->header.uuid,
-               mesh->index_count);
-        return false;
-    }
-
-    tc_submesh submesh;
-    tc_mesh_make_default_submesh(mesh, &submesh);
-    tc_submesh* new_submeshes = (tc_submesh*)malloc(sizeof(tc_submesh));
-    if (!new_submeshes) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_ensure_default_submesh: allocation failed");
-        return false;
-    }
-    *new_submeshes = submesh;
-
-    if (mesh->submeshes)
-        free(mesh->submeshes);
-    mesh->submeshes = new_submeshes;
-    mesh->submesh_count = 1;
-    mesh->header.version++;
     return true;
 }
 
@@ -928,14 +550,15 @@ const tc_submesh* tc_mesh_get_submesh(const tc_mesh* mesh, size_t index) {
     return &mesh->submeshes[index];
 }
 
-bool tc_mesh_set_data(tc_mesh* mesh,
+bool tc_mesh_set_data(tc_mesh_handle h,
                       const void* vertices,
                       size_t vertex_count,
                       const tc_vertex_layout* layout,
                       const uint32_t* indices,
                       size_t index_count,
                       const char* name) {
-    if (!mesh || !layout) {
+    const uint32_t expected = tc_mesh_version(h);
+    if (!layout) {
         tc_log(TC_LOG_ERROR, "tc_mesh_set_data: mesh and layout are required");
         return false;
     }
@@ -943,20 +566,11 @@ bool tc_mesh_set_data(tc_mesh* mesh,
     tc_mesh_data_builder builder;
     if (!tc_mesh_data_builder_allocate(&builder, vertex_count, layout, index_count, 0))
         return false;
-    if (builder.submesh_count > 0)
-        builder.submeshes[0].draw_mode = mesh->draw_mode;
-    size_t vertex_size = 0;
-    size_t index_size = 0;
-    if (!tc_mesh_checked_size_mul(vertex_count, layout->stride, &vertex_size, "tc_mesh_set_data(vertices)") ||
-        !tc_mesh_checked_size_mul(index_count, sizeof(uint32_t), &index_size, "tc_mesh_set_data(indices)")) {
-        tc_mesh_data_builder_discard(&builder);
-        return false;
-    }
-    if (vertices && vertex_size > 0)
-        memcpy(builder.vertices, vertices, vertex_size);
-    if (indices && index_size > 0)
-        memcpy(builder.indices, indices, index_size);
-    if (!tc_mesh_data_builder_commit(mesh, &builder, name)) {
+    if (vertices && builder.vertex_capacity_bytes)
+        memcpy(builder.vertices, vertices, builder.vertex_capacity_bytes);
+    if (indices && index_count)
+        memcpy(builder.indices, indices, index_count * sizeof(*indices));
+    if (!tc_mesh_data_builder_commit(h, expected, &builder, name)) {
         tc_mesh_data_builder_discard(&builder);
         return false;
     }
@@ -964,85 +578,48 @@ bool tc_mesh_set_data(tc_mesh* mesh,
 }
 
 // ============================================================================
-// Iteration
-// ============================================================================
 
-typedef struct {
-    tc_mesh_iter_fn callback;
-    void* user_data;
-} mesh_iter_ctx;
-
-static bool mesh_iter_adapter(uint32_t index, void* item, void* ctx_ptr) {
-    mesh_iter_ctx* ctx = (mesh_iter_ctx*)ctx_ptr;
-    tc_mesh* mesh = (tc_mesh*)item;
-
-    tc_mesh_handle h;
-    h.index = index;
-    h.generation = g_mesh_pool.generations[index];
-
-    return ctx->callback(h, mesh, ctx->user_data);
+static bool copy_geometry(tc_mesh_handle h,
+                          uint32_t expected,
+                          const tc_mesh* source,
+                          const tc_submesh* sections,
+                          size_t count,
+                          uint8_t mode) {
+    tc_mesh_data_builder builder;
+    if (!source || (count && !sections) || (source->vertex_count && !source->vertices) ||
+        (source->index_count && !source->indices) ||
+        !tc_mesh_data_builder_allocate(&builder, source->vertex_count, &source->layout, source->index_count, count))
+        return false;
+    if (source->vertex_count)
+        memcpy(builder.vertices, source->vertices, tc_mesh_vertices_size(source));
+    if (source->index_count)
+        memcpy(builder.indices, source->indices, tc_mesh_indices_size(source));
+    if (count)
+        memcpy(builder.submeshes, sections, count * sizeof(*sections));
+    builder.draw_mode = mode;
+    if (builder.submesh_count == 1 && (!count || mode != source->draw_mode))
+        builder.submeshes[0].draw_mode = mode;
+    if (tc_mesh_data_builder_commit(h, expected, &builder, NULL))
+        return true;
+    tc_mesh_data_builder_discard(&builder);
+    return false;
 }
 
-void tc_mesh_foreach(tc_mesh_iter_fn callback, void* user_data) {
-    if (!g_initialized || !callback)
-        return;
-    mesh_iter_ctx ctx = {callback, user_data};
-    tc_pool_foreach(&g_mesh_pool, mesh_iter_adapter, &ctx);
+bool tc_mesh_replace_content(tc_mesh_handle h, uint32_t expected, const tc_mesh* source) {
+    return source && copy_geometry(h, expected, source, source->submeshes, source->submesh_count, source->draw_mode);
 }
 
-// ============================================================================
-// Info collection
-// ============================================================================
-
-typedef struct {
-    tc_mesh_info* infos;
-    size_t count;
-} info_collector;
-
-static bool collect_mesh_info(tc_mesh_handle h, tc_mesh* mesh, void* user_data) {
-    info_collector* collector = (info_collector*)user_data;
-
-    tc_mesh_info* info = &collector->infos[collector->count++];
-    info->handle = h;
-    strncpy(info->uuid, mesh->header.uuid, sizeof(info->uuid) - 1);
-    info->uuid[sizeof(info->uuid) - 1] = '\0';
-    info->name = mesh->header.name;
-    info->ref_count = mesh->header.ref_count;
-    info->version = mesh->header.version;
-    info->vertex_count = mesh->vertex_count;
-    info->index_count = mesh->index_count;
-    info->stride = mesh->layout.stride;
-    info->memory_bytes = mesh->vertex_count * mesh->layout.stride + mesh->index_count * sizeof(uint32_t) +
-                         mesh->submesh_count * sizeof(tc_submesh);
-    info->is_loaded = mesh->header.is_loaded;
-
-    return true;
+bool tc_mesh_set_submeshes(tc_mesh_handle h, const tc_submesh* sections, size_t count) {
+    const tc_mesh* mesh = tc_mesh_read(h);
+    bool ok = mesh && copy_geometry(h, mesh->header.version, mesh, sections, count, mesh->draw_mode);
+    tc_mesh_read_release(mesh);
+    return ok;
 }
 
-tc_mesh_info* tc_mesh_get_all_info(size_t* count) {
-    if (!count)
-        return NULL;
-    *count = 0;
-
-    if (!g_initialized) {
-        tc_log(TC_LOG_INFO, "[tc_mesh_get_all_info] NOT INITIALIZED!");
-        return NULL;
-    }
-
-    tc_log(TC_LOG_INFO, "[tc_mesh_get_all_info] pool_count=%zu", tc_pool_count(&g_mesh_pool));
-    const size_t mesh_count = tc_pool_count(&g_mesh_pool);
-    if (mesh_count == 0)
-        return NULL;
-
-    tc_mesh_info* infos = (tc_mesh_info*)malloc(mesh_count * sizeof(tc_mesh_info));
-    if (!infos) {
-        tc_log(TC_LOG_ERROR, "tc_mesh_get_all_info: allocation failed");
-        return NULL;
-    }
-
-    info_collector collector = {infos, 0};
-    tc_mesh_foreach(collect_mesh_info, &collector);
-
-    *count = collector.count;
-    return infos;
+bool tc_mesh_set_draw_mode(tc_mesh_handle h, tc_draw_mode mode) {
+    const tc_mesh* mesh = tc_mesh_read_loaded(h);
+    bool ok = mesh && (mesh->draw_mode == mode ||
+                       copy_geometry(h, mesh->header.version, mesh, mesh->submeshes, mesh->submesh_count, mode));
+    tc_mesh_read_release(mesh);
+    return ok;
 }

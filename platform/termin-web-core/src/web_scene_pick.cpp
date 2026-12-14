@@ -11,7 +11,7 @@
 #include <termin/geom/ray3.hpp>
 #include <termin/render/camera_capability.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
-#include <tgfx/resources/tc_mesh_registry.h>
+#include <termin/render/render_item_collection.hpp>
 
 namespace termin::web {
     namespace {
@@ -37,9 +37,12 @@ namespace termin::web {
         bool intersect_section(const tc_render_item& item, const Ray3& world_segment, double& nearest) {
             if (item.kind != TC_RENDER_ITEM_KIND_MESH || !(item.flags & TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS))
                 return false;
-            tc_mesh* mesh = tc_mesh_get_loaded(item.payload.mesh.mesh_handle);
+            const auto read = read_render_item_mesh(item.payload.mesh);
+            const tc_mesh* mesh = read.get();
+            if (!mesh)
+                return false;
             const size_t section = item.payload.mesh.submesh_index;
-            const tc_submesh* submesh = mesh ? tc_mesh_get_submesh(mesh, section) : nullptr;
+            const tc_submesh* submesh = tc_mesh_get_submesh(mesh, section);
             // Bounds are computed only after validating first_index/index_count,
             // signed base vertex offsets, CPU storage, and all vertex positions.
             tc_aabb bounds;

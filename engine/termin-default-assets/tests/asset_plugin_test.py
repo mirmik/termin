@@ -222,7 +222,7 @@ def test_glb_child_resources_lazy_load_through_canonical_uuid_bridge() -> None:
         tc_animation_is_loaded,
     )
     from termin.skeleton._skeleton_native import tc_skeleton_is_loaded
-    from termin.mesh import tc_mesh_ensure_loaded, tc_mesh_is_loaded
+    from termin.mesh import Mesh3, tc_mesh_ensure_loaded, tc_mesh_is_loaded
 
     rm = DefaultResourceManager()
     set_resource_manager_factory(lambda: rm)
@@ -261,6 +261,12 @@ def test_glb_child_resources_lazy_load_through_canonical_uuid_bridge() -> None:
         assert animation is not None
 
         def load_parent() -> bool:
+            # A successful parent load publishes geometry into the declared child.
+            triangle = Mesh3(
+                vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32),
+                triangles=np.array([[0, 1, 2]], dtype=np.uint32),
+            )
+            assert mesh.set_from_mesh3(triangle)
             glb_asset._loaded = True
             mesh_asset.set_runtime_data(mesh, loaded=True)
             skeleton_asset.set_runtime_data(skeleton, loaded=True)
@@ -269,7 +275,10 @@ def test_glb_child_resources_lazy_load_through_canonical_uuid_bridge() -> None:
 
         glb_asset._load = load_parent
 
+        assert not tc_mesh_is_loaded(mesh)
         assert tc_mesh_ensure_loaded(mesh)
+        assert mesh.version == 1
+        assert mesh.triangle_count == 1
         assert skeleton.ensure_loaded()
         assert tc_animation_ensure_loaded(animation)
         assert tc_mesh_is_loaded(mesh)

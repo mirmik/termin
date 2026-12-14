@@ -25,10 +25,7 @@ static const uint32_t SKYBOX_INDICES[12 * 3] = {
 static void release_mesh_handle(tc_mesh_handle* handle) {
     if (!handle || tc_mesh_handle_is_invalid(*handle))
         return;
-    tc_mesh* mesh = tc_mesh_get(*handle);
-    if (mesh) {
-        tc_mesh_release(mesh);
-    }
+    tc_mesh_release(*handle);
     *handle = tc_mesh_handle_invalid();
 }
 
@@ -45,16 +42,15 @@ static void release_material_handle(tc_material_handle* handle) {
 // Create skybox cube mesh
 static tc_mesh_handle create_skybox_cube_mesh(void) {
     tc_mesh_handle h = tc_mesh_declare("__builtin_skybox_cube", NULL);
-    tc_mesh* mesh = tc_mesh_get(h);
-    if (!mesh) {
-        return tc_mesh_handle_invalid();
-    }
-    if (!mesh->header.is_loaded) {
+    if (tc_mesh_handle_is_invalid(h))
+        return h;
+    if (!tc_mesh_is_loaded(h)) {
         const tc_vertex_layout layout = tc_vertex_layout_pos();
-        if (!tc_mesh_set_data(mesh, SKYBOX_VERTICES, 8, &layout, SKYBOX_INDICES, 36, NULL))
+        if (!tc_mesh_set_data(h, SKYBOX_VERTICES, 8, &layout, SKYBOX_INDICES, 36, NULL) && !tc_mesh_is_loaded(h)) {
+            tc_mesh_release(h);
             return tc_mesh_handle_invalid();
+        }
     }
-    tc_mesh_add_ref(mesh);
     return h;
 }
 
@@ -95,14 +91,10 @@ void tc_scene_skybox_free(tc_scene_skybox* skybox) {
     release_material_handle(&skybox->material);
 }
 
-tc_mesh* tc_scene_skybox_ensure_mesh(tc_scene_skybox* skybox) {
+tc_mesh_handle tc_scene_skybox_ensure_mesh(tc_scene_skybox* skybox) {
     if (!skybox)
-        return NULL;
-    if (!tc_mesh_handle_is_invalid(skybox->mesh)) {
-        return tc_mesh_get_loaded(skybox->mesh);
-    }
-
-    // Create skybox mesh lazily
-    skybox->mesh = create_skybox_cube_mesh();
-    return tc_mesh_get(skybox->mesh);
+        return tc_mesh_handle_invalid();
+    if (tc_mesh_handle_is_invalid(skybox->mesh))
+        skybox->mesh = create_skybox_cube_mesh();
+    return tc_mesh_ensure_loaded(skybox->mesh) ? skybox->mesh : tc_mesh_handle_invalid();
 }

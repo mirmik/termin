@@ -16,11 +16,11 @@ def entity_triangles(
     component = entity.get_component(MeshComponent)
     if component is None:
         return None
-    mesh = component.mesh
-    if not mesh.is_valid:
+    # Resolve lazy geometry once, so indices and positions share a version.
+    mesh = component.mesh.mesh
+    if mesh is None:
         return None
 
-    # Reading positions also resolves a mesh declared for lazy loading.
     positions = mesh.vertices
     indices = mesh.triangles
     if positions is None or not len(positions) or indices is None or not len(indices):

@@ -1,10 +1,13 @@
 #include "guard_main.h"
 
-#include "tgfx/resources/tc_mesh.h"
+#include "tgfx/tgfx_mesh_handle.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_bridge.hpp"
+#include "tgfx2/tc_mesh_buffer_cache.hpp"
 
 #include <memory>
+#include <thread>
+#include <vector>
 
 namespace {
 
@@ -13,6 +16,8 @@ namespace {
         int create_buffer_count = 0;
         int upload_buffer_count = 0;
         int ensure_mesh_count = 0;
+        int fail_buffer_number = 0;
+        std::vector<tgfx::BufferHandle> destroyed;
 
         tgfx::BackendType backend_type() const override {
             return tgfx::BackendType::Null;
@@ -24,6 +29,8 @@ namespace {
 
         tgfx::BufferHandle create_buffer(const tgfx::BufferDesc&) override {
             ++create_buffer_count;
+            if (create_buffer_count == fail_buffer_number)
+                return {};
             return tgfx::BufferHandle{100u + static_cast<uint32_t>(create_buffer_count)};
         }
         tgfx::TextureHandle create_texture(const tgfx::TextureDesc&) override {
@@ -42,7 +49,9 @@ namespace {
             return {};
         }
 
-        void destroy(tgfx::BufferHandle) override {}
+        void destroy(tgfx::BufferHandle buffer) override {
+            destroyed.push_back(buffer);
+        }
         void destroy(tgfx::TextureHandle) override {}
         void destroy(tgfx::SamplerHandle) override {}
         void destroy(tgfx::ShaderHandle) override {}
@@ -71,7 +80,7 @@ namespace {
         void submit(tgfx::ICommandList&) override {}
         void present() override {}
 
-        std::pair<tgfx::BufferHandle, tgfx::BufferHandle> ensure_tc_mesh(tc_mesh*) override {
+        std::pair<tgfx::BufferHandle, tgfx::BufferHandle> ensure_tc_mesh(const tc_mesh*) override {
             ++ensure_mesh_count;
             return {tgfx::BufferHandle{1}, tgfx::BufferHandle{2}};
         }
@@ -184,4 +193,89 @@ TEST_CASE("wrap mesh keeps canonical layout without per-draw augmentation") {
     CHECK(tgfx::vertex_layout_has_semantic(binding.layout_desc, "normal"));
     CHECK(tgfx::vertex_layout_has_semantic(binding.layout_desc, "uv"));
     CHECK_FALSE(tgfx::vertex_layout_has_semantic(binding.layout_desc, "tangent"));
+}
+
+TEST_CASE("mesh cache retains distinct generations and retires only the released version") {
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = termin::TcMesh::adopt(tc_mesh_create("gpu-cache-reuse"));
+    const tc_vertex_layout layout = tc_vertex_layout_pos();
+    float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const uint32_t indices[] = {0, 1, 2};
+    auto publish = [&] {
+        return tc_mesh_set_data(owner.handle, vertices, 3, &layout, indices, 3, nullptr);
+    };
+    REQUIRE(publish());
+    auto first = owner.read();
+    REQUIRE(first);
+    const auto first_buffers = cache.ensure(device, first.get());
+    REQUIRE(first_buffers.first && first_buffers.second);
+    vertices[0] = 2;
+    REQUIRE(publish());
+    auto second = owner.read();
+    REQUIRE(second);
+    const auto second_buffers = cache.ensure(device, second.get());
+    REQUIRE(second_buffers.first != first_buffers.first);
+    CHECK(cache.ensure(device, first.get()) == first_buffers);
+
+    owner = {};
+    owner = termin::TcMesh::adopt(tc_mesh_create("gpu-cache-reuse"));
+    REQUIRE_EQ(owner.handle.index, first->handle.index);
+    REQUIRE(owner.handle.generation != first->handle.generation);
+    vertices[0] = 3;
+    REQUIRE(publish());
+    auto replacement = owner.read();
+    REQUIRE(replacement);
+    REQUIRE_EQ(replacement->header.version, first->header.version);
+    const auto replacement_buffers = cache.ensure(device, replacement.get());
+    REQUIRE(replacement_buffers.first != first_buffers.first);
+    CHECK(cache.ensure(device, first.get()) == first_buffers);
+    CHECK(cache.ensure(device, second.get()) == second_buffers);
+    CHECK_EQ(device.upload_buffer_count, 6);
+    CHECK(device.destroyed.empty());
+
+    std::thread release([held = std::move(first)]() mutable { held = {}; });
+    release.join();
+    CHECK(device.destroyed.empty());
+    cache.collect(device);
+    REQUIRE_EQ(device.destroyed.size(), 2u);
+    CHECK(device.destroyed[0] == first_buffers.first);
+    CHECK(device.destroyed[1] == first_buffers.second);
+    CHECK(cache.ensure(device, replacement.get()) == replacement_buffers);
+    CHECK(cache.ensure(device, second.get()) == second_buffers);
+
+    second = {};
+    cache.collect(device);
+    REQUIRE_EQ(device.destroyed.size(), 4u);
+    CHECK(device.destroyed[2] == second_buffers.first);
+    CHECK(device.destroyed[3] == second_buffers.second);
+    cache.clear(device);
+    REQUIRE_EQ(device.destroyed.size(), 6u);
+    CHECK(device.destroyed[4] == replacement_buffers.first);
+    CHECK(device.destroyed[5] == replacement_buffers.second);
+    owner = {};
+    replacement = {};
+    cache.collect(device);
+    CHECK_EQ(device.destroyed.size(), 6u);
+}
+
+TEST_CASE("mesh cache retries a failed index upload without leaking the vertex buffer") {
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = termin::TcMesh::adopt(tc_mesh_create("gpu-cache-retry"));
+    const tc_vertex_layout layout = tc_vertex_layout_pos();
+    const float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+    const uint32_t indices[] = {0, 1, 2};
+    REQUIRE(tc_mesh_set_data(owner.handle, vertices, 3, &layout, indices, 3, nullptr));
+    auto held = owner.read();
+    REQUIRE(held);
+    device.fail_buffer_number = 2;
+    CHECK_FALSE(cache.ensure(device, held.get()).first);
+    REQUIRE_EQ(device.destroyed.size(), 1u);
+    CHECK_EQ(device.destroyed[0].id, 101u);
+    const auto buffers = cache.ensure(device, held.get());
+    REQUIRE(buffers.first && buffers.second);
+    CHECK(cache.ensure(device, held.get()) == buffers);
+    cache.clear(device);
+    CHECK_EQ(device.destroyed.size(), 3u);
 }

@@ -5,15 +5,16 @@
 
 #include <tcbase/tc_log.h>
 #include <tcbase/tc_value.h>
+#include <termin/geom/ray3.hpp>
 #include <tgfx/resources/tc_mesh.h>
 #include <tgfx/resources/tc_mesh_registry.h>
-#include <termin/geom/ray3.hpp>
 
 #include <array>
 #include <cstring>
 #include <optional>
 #include <string>
 #include <tgfx/tgfx_api.h>
+#include <utility>
 #include <vector>
 
 namespace termin {
@@ -56,6 +57,51 @@ namespace termin {
         int32_t side = 0;
     };
 
+    // A copy pins the same version. Never extract a pointer from a temporary.
+    class TcMeshRead {
+        const tc_mesh* data_ = nullptr;
+        explicit TcMeshRead(const tc_mesh* data)
+            : data_(data) {}
+
+    public:
+        TcMeshRead() = default;
+        static TcMeshRead read(tc_mesh_handle h) {
+            return TcMeshRead(tc_mesh_read(h));
+        }
+        static TcMeshRead read_loaded(tc_mesh_handle h) {
+            return TcMeshRead(tc_mesh_read_loaded(h));
+        }
+        static TcMeshRead retain(const tc_mesh* data) {
+            return TcMeshRead(tc_mesh_read_retain(data));
+        }
+        TcMeshRead(const TcMeshRead& other)
+            : data_(tc_mesh_read_retain(other.data_)) {}
+        TcMeshRead(TcMeshRead&& other) noexcept
+            : data_(std::exchange(other.data_, nullptr)) {}
+        TcMeshRead& operator=(TcMeshRead other) noexcept {
+            std::swap(data_, other.data_);
+            return *this;
+        }
+        ~TcMeshRead() {
+            tc_mesh_read_release(data_);
+        }
+        explicit operator bool() const {
+            return data_ != nullptr;
+        }
+        const tc_mesh* get() const& {
+            return data_;
+        }
+        const tc_mesh* get() const&& = delete;
+        const tc_mesh* operator->() const& {
+            return data_;
+        }
+        const tc_mesh* operator->() const&& = delete;
+        const tc_mesh& operator*() const& {
+            return *data_;
+        }
+        const tc_mesh& operator*() const&& = delete;
+    };
+
     // TcMesh - GPU-ready mesh wrapper
     // Stores handle (index + generation) instead of raw pointer
     class TGFX_API TcMesh {
@@ -64,156 +110,80 @@ namespace termin {
 
         TcMesh() = default;
 
-        explicit TcMesh(tc_mesh_handle h)
-            : handle(h) {
-            if (tc_mesh* m = tc_mesh_get(handle)) {
-                tc_mesh_add_ref(m);
-            }
+        // Construct from a weak handle. adopt consumes a strong result of
+        // create/declare/get_or_create without an extra increment.
+        explicit TcMesh(tc_mesh_handle h) {
+            if (tc_mesh_acquire(h))
+                handle = h;
         }
 
-        // Construct from raw pointer (finds handle for it)
-        explicit TcMesh(tc_mesh* m) {
-            if (m) {
-                handle = tc_mesh_handle_for(m);
-                if (!tc_mesh_handle_is_invalid(handle))
-                    tc_mesh_add_ref(m);
-            }
+        static TcMesh adopt(tc_mesh_handle owned) {
+            TcMesh result;
+            result.handle = owned;
+            return result;
         }
 
         TcMesh(const TcMesh& other)
-            : handle(other.handle) {
-            if (tc_mesh* m = tc_mesh_get(handle)) {
-                tc_mesh_add_ref(m);
-            }
-        }
-
+            : TcMesh(other.handle) {}
         TcMesh(TcMesh&& other) noexcept
-            : handle(other.handle) {
-            other.handle = tc_mesh_handle_invalid();
-        }
-
-        TcMesh& operator=(const TcMesh& other) {
-            if (this != &other) {
-                if (tc_mesh* m = tc_mesh_get(handle)) {
-                    tc_mesh_release(m);
-                }
-                handle = other.handle;
-                if (tc_mesh* m = tc_mesh_get(handle)) {
-                    tc_mesh_add_ref(m);
-                }
-            }
+            : handle(std::exchange(other.handle, tc_mesh_handle_invalid())) {}
+        TcMesh& operator=(TcMesh other) noexcept {
+            std::swap(handle, other.handle);
             return *this;
         }
-
-        TcMesh& operator=(TcMesh&& other) noexcept {
-            if (this != &other) {
-                if (tc_mesh* m = tc_mesh_get(handle)) {
-                    tc_mesh_release(m);
-                }
-                handle = other.handle;
-                other.handle = tc_mesh_handle_invalid();
-            }
-            return *this;
-        }
-
         ~TcMesh() {
-            if (tc_mesh* m = tc_mesh_get(handle)) {
-                tc_mesh_release(m);
-            }
-            handle = tc_mesh_handle_invalid();
+            if (!tc_mesh_handle_is_invalid(handle))
+                tc_mesh_release(handle);
         }
 
-        // Get raw pointer (may return nullptr if handle is stale)
-        tc_mesh* get() const {
-            return tc_mesh_get(handle);
+        [[nodiscard]] TcMeshRead read() const {
+            return TcMeshRead::read(handle);
         }
-
-        tc_mesh* get_loaded() const {
-            return tc_mesh_get_loaded(handle);
+        [[nodiscard]] TcMeshRead read_loaded() const {
+            return TcMeshRead::read_loaded(handle);
         }
-
-        // For backwards compatibility
-        tc_mesh* mesh_ptr() const {
-            return get();
-        }
-
-        // Query (safe - returns defaults if handle is stale)
         bool is_valid() const {
             return tc_mesh_is_valid(handle);
         }
-
-        const char* uuid() const {
-            tc_mesh* m = get();
-            return m ? m->header.uuid : "";
+        std::string uuid() const {
+            tc_mesh_info info{};
+            return tc_mesh_get_info(handle, &info) ? info.uuid : "";
         }
-
         const char* name() const {
-            tc_mesh* m = get();
-            return (m && m->header.name) ? m->header.name : "";
+            tc_mesh_info info{};
+            return tc_mesh_get_info(handle, &info) && info.name ? info.name : "";
         }
-
         uint32_t version() const {
-            tc_mesh* m = get();
-            return m ? m->header.version : 0;
+            return tc_mesh_version(handle);
         }
-
         size_t vertex_count() const {
-            return tc_mesh_get_vertex_count(handle);
+            auto m = read_loaded();
+            return m ? m->vertex_count : 0;
         }
-
         size_t index_count() const {
-            return tc_mesh_get_index_count(handle);
+            auto m = read_loaded();
+            return m ? m->index_count : 0;
         }
-
         size_t triangle_count() const {
             return index_count() / 3;
         }
-
         uint16_t stride() const {
-            tc_mesh* m = get_loaded();
+            auto m = read_loaded();
             return m ? m->layout.stride : 0;
         }
-
-        const tc_vertex_layout* layout() const {
-            tc_mesh* m = get_loaded();
-            return m ? &m->layout : nullptr;
-        }
-
         tc_draw_mode draw_mode() const {
-            tc_mesh* m = get_loaded();
+            auto m = read_loaded();
             return m ? static_cast<tc_draw_mode>(m->draw_mode) : TC_DRAW_TRIANGLES;
         }
-
         size_t submesh_count() const {
-            tc_mesh* m = get_loaded();
-            return m ? tc_mesh_get_submesh_count(m) : 0;
+            auto m = read_loaded();
+            return m ? m->submesh_count : 0;
         }
-
-        const tc_submesh* submesh(size_t index) const {
-            tc_mesh* m = get_loaded();
-            return m ? tc_mesh_get_submesh(m, index) : nullptr;
-        }
-
         bool set_submeshes(const std::vector<tc_submesh>& submeshes) {
-            tc_mesh* m = get();
-            if (!m)
-                return false;
-            return tc_mesh_set_submeshes(m, submeshes.data(), submeshes.size());
+            return tc_mesh_set_submeshes(handle, submeshes.data(), submeshes.size());
         }
-
-        void set_draw_mode(tc_draw_mode mode) {
-            if (tc_mesh* m = get_loaded()) {
-                m->draw_mode = static_cast<uint8_t>(mode);
-                if (m->submesh_count == 1) {
-                    m->submeshes[0].draw_mode = static_cast<uint8_t>(mode);
-                }
-            }
-        }
-
-        void bump_version() {
-            if (tc_mesh* m = get()) {
-                m->header.version++;
-            }
+        bool set_draw_mode(tc_draw_mode mode) {
+            return tc_mesh_set_draw_mode(handle, mode);
         }
 
         // Trigger lazy load if mesh is declared but not loaded
@@ -227,7 +197,7 @@ namespace termin {
                 tc_value_dict_set(&d, "type", tc_value_string("none"));
                 return d;
             }
-            tc_value_dict_set(&d, "uuid", tc_value_string(uuid()));
+            tc_value_dict_set(&d, "uuid", tc_value_string(uuid().c_str()));
             tc_value_dict_set(&d, "name", tc_value_string(name()));
             tc_value_dict_set(&d, "type", tc_value_string("uuid"));
             tc_value_dict_set(&d, "kind", tc_value_string("tc_mesh"));
@@ -244,10 +214,9 @@ namespace termin {
                     mesh_name = name_val->data.s;
                 const tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
                 if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s && uuid_val->data.s[0]) {
-                    tc_mesh_handle h = tc_mesh_find(uuid_val->data.s);
-                    if (tc_mesh_handle_is_invalid(h))
-                        h = tc_mesh_declare(uuid_val->data.s, mesh_name);
-                    *this = TcMesh(h);
+                    TcMesh existing(tc_mesh_find(uuid_val->data.s));
+                    *this =
+                        existing.is_valid() ? std::move(existing) : adopt(tc_mesh_declare(uuid_val->data.s, mesh_name));
                     return;
                 }
             }
@@ -300,10 +269,8 @@ namespace termin {
                                   std::optional<Vec3> metric = std::nullopt) const;
 
         /** Finds the nearest surface first when no starting triangle is available. */
-        [[nodiscard]] std::optional<TcMeshSurfaceEdgeHit>
-        find_nearest_surface_edge(const Vec3& point,
-                                  std::optional<Vec3> up = std::nullopt,
-                                  std::optional<Vec3> metric = std::nullopt) const;
+        [[nodiscard]] std::optional<TcMeshSurfaceEdgeHit> find_nearest_surface_edge(
+            const Vec3& point, std::optional<Vec3> up = std::nullopt, std::optional<Vec3> metric = std::nullopt) const;
 
         // Create TcMesh from Mesh3 (CPU mesh)
         static TcMesh from_mesh3(const Mesh3& mesh,
@@ -325,11 +292,7 @@ namespace termin {
 
         // Get or create by UUID
         static TcMesh get_or_create(const std::string& uuid) {
-            tc_mesh_handle h = tc_mesh_get_or_create(uuid.c_str());
-            if (tc_mesh_handle_is_invalid(h)) {
-                return TcMesh();
-            }
-            return TcMesh(h);
+            return adopt(tc_mesh_get_or_create(uuid.c_str()));
         }
     };
 

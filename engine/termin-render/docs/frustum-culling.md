@@ -24,12 +24,12 @@ world_bounds and bounds_state after static batching. Missing, unsupported and
 invalid bounds keep the item visible. Geometry errors are logged without
 repeating the same mesh version every frame.
 
-termin-mesh caches indexed submesh-local AABBs by header.version. Geometry
-setters, builder commit and default-submesh creation invalidate this cache.
-Direct writes to CPU buffers require tc_mesh_bump_version, as GPU updates already
-do. Queries support float32x3 position attributes with arbitrary valid offsets
-and strides, including signed submesh vertex_offset. Standalone mesh owners must
-call tc_mesh_clear_bounds_cache before manually freeing queried meshes.
+Each immutable geometry version owns its lazy bounds and skinning cache.
+Concurrent first queries synchronize on that version. A snapshot holds the
+same geometry through batching, culling and drawing. The builder prepares
+default sections before publication. Queries support float32x3 position
+attributes with arbitrary valid offsets and strides, including signed
+submesh vertex_offset. Standalone CPU meshes are scanned without caching.
 
 World bounds use the item's actual affine model matrix, including mesh offset,
 parent transforms, reflection, nonuniform scale and shear. Batches use the

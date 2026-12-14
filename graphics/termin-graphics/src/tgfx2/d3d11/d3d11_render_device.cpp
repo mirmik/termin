@@ -28,8 +28,6 @@
 #include <tcbase/tc_log.hpp>
 
 extern "C" {
-#include "tgfx/resources/tc_mesh.h"
-#include "tgfx/resources/tc_mesh_registry.h"
 #include "tgfx/resources/tc_shader.h"
 #include "tgfx/resources/tc_shader_registry.h"
 #include "tgfx/resources/tc_texture.h"
@@ -44,10 +42,6 @@ namespace {
 
     void d3d11_invalidate_tc_texture_trampoline(uint32_t pool_index, void* user) {
         static_cast<tgfx::D3D11RenderDevice*>(user)->invalidate_tc_texture_cache(pool_index);
-    }
-
-    void d3d11_invalidate_tc_mesh_trampoline(uint32_t pool_index, void* user) {
-        static_cast<tgfx::D3D11RenderDevice*>(user)->invalidate_tc_mesh_cache(pool_index);
     }
 
 } // namespace
@@ -233,11 +227,9 @@ namespace tgfx {
         query_capabilities();
         tc_shader_registry_add_destroy_hook(&d3d11_invalidate_tc_shader_trampoline, this);
         tc_texture_registry_add_destroy_hook(&d3d11_invalidate_tc_texture_trampoline, this);
-        tc_mesh_registry_add_destroy_hook(&d3d11_invalidate_tc_mesh_trampoline, this);
     }
 
     D3D11RenderDevice::~D3D11RenderDevice() {
-        tc_mesh_registry_remove_destroy_hook(&d3d11_invalidate_tc_mesh_trampoline, this);
         tc_texture_registry_remove_destroy_hook(&d3d11_invalidate_tc_texture_trampoline, this);
         tc_shader_registry_remove_destroy_hook(&d3d11_invalidate_tc_shader_trampoline, this);
 
@@ -249,13 +241,7 @@ namespace tgfx {
             pixel_readback_depth_target_ = {};
         }
 
-        for (auto& pair : tc_mesh_cache_) {
-            if (pair.second.vbo)
-                destroy(pair.second.vbo);
-            if (pair.second.ebo)
-                destroy(pair.second.ebo);
-        }
-        tc_mesh_cache_.clear();
+        tc_mesh_cache_.clear(*this);
         for (auto& pair : tc_texture_cache_) {
             if (pair.second.handle)
                 destroy(pair.second.handle);
@@ -1235,6 +1221,7 @@ float4 main(VSOut input) : SV_Target {
     }
 
     void D3D11RenderDevice::submit(ICommandList& /*cmd*/) {
+        tc_mesh_cache_.collect(*this);
         context_->Flush();
         drain_info_queue("submit");
     }

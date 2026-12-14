@@ -271,7 +271,7 @@ namespace termin {
             tc_component* component = render_scene_item_component(representative);
             Entity ent(component ? component->owner : TC_ENTITY_HANDLE_INVALID);
             if (!component || !ent.valid() || !entity_filter(ent) ||
-                !tc_phase_mask_contains(tc_component_phase_mask(component), collect_phase) ||
+                !tc_phase_mask_contains(tc_render_item_component_phase_mask(&representative, component), collect_phase) ||
                 !render_item_encoder_supports_phase(representative.kind, collect_phase)) {
                 group_begin = group_end;
                 continue;
@@ -312,7 +312,6 @@ namespace termin {
                 dc.entity = ent;
                 dc.component = component;
                 dc.final_shader = TcShader(planned_shader.at(0).final_shader);
-                dc.item = item;
                 dc.item_index = selected_index;
                 dc.geometry_id = item.geometry_id;
                 dc.pick_id = get_pick_id(ent);

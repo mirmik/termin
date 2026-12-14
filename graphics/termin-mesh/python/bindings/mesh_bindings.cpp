@@ -2,7 +2,7 @@
 #include <cstdio>
 #include <cstring>
 #include <nanobind/nanobind.h>
-#include <tcbase/tc_resource_payload.hpp>
+#include <memory>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
@@ -24,19 +24,21 @@ using namespace termin;
 
 namespace {
 
-    // A loader can grow the mesh pool while Python holds this view.
+    // A view owns only the geometry version. It can outlive its record.
     struct MeshDataView {
-        TcMesh reference;
+        TcMeshRead held;
 
-        const tc_mesh& read() const {
-            const tc_mesh* mesh = reference.get();
-            if (!mesh) {
-                tc_log_error("[TcMeshData] mesh is no longer available");
-                throw nb::value_error("mesh is no longer available");
-            }
-            return *mesh;
-        }
+        const tc_mesh& read() const { return *held; }
     };
+
+    using MeshInfoList = std::unique_ptr<tc_mesh_info[], decltype(&tc_mesh_free_all_info)>;
+
+    void check_vertex_storage(size_t bytes, size_t count, const tc_vertex_layout& layout) {
+        if (count && (!layout.stride || count > bytes / layout.stride)) {
+            tc_log_error("[TcMesh] Insufficient vertex data for %zu vertices with stride %u", count, layout.stride);
+            throw nb::value_error("vertex buffer is shorter than vertex_count times stride");
+        }
+    }
 
     // Helper: create 2D numpy array of floats
     template <typename T> nb::object make_array_2d(const T* data, size_t rows, size_t cols) {
@@ -57,6 +59,22 @@ namespace {
         }
         nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<T*>(p); });
         return nb::cast(nb::ndarray<nb::numpy, T>(buf, {size}, owner));
+    }
+
+    nb::object mesh_float3(const tc_mesh* data, const char* attribute) {
+        if (!data || !data->vertices || !data->vertex_count)
+            return nb::none();
+        const auto* attr = tc_vertex_layout_find(&data->layout, attribute);
+        const size_t stride = data->layout.stride;
+        if (!attr || attr->type != TC_ATTRIB_FLOAT32 || attr->size != 3 ||
+            attr->offset + 3 * sizeof(float) > stride)
+            return nb::none();
+        const auto* src = static_cast<const uint8_t*>(data->vertices) + attr->offset;
+        auto* buf = new float[data->vertex_count * 3];
+        for (size_t i = 0; i < data->vertex_count; ++i)
+            std::memcpy(buf + 3 * i, src + i * stride, 3 * sizeof(float));
+        nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<float*>(p); });
+        return nb::cast(nb::ndarray<nb::numpy, float>(buf, {data->vertex_count, 3}, owner));
     }
 
 } // anonymous namespace
@@ -329,11 +347,25 @@ namespace tmesh_bindings {
             .def_static("skinned", []() { return tc_vertex_layout_skinned(); });
 
         nb::class_<MeshDataView>(m, "TcMeshData")
+            .def_prop_ro("vertices", [](const MeshDataView& view) { return mesh_float3(&view.read(), "position"); })
+            .def_prop_ro("triangles", [](const MeshDataView& view) -> nb::object {
+                const auto& mesh = view.read();
+                if (!mesh.indices || !mesh.index_count)
+                    return nb::none();
+                return make_array_2d(mesh.indices, mesh.index_count / 3, 3);
+            })
             .def_prop_ro("vertex_count", [](const MeshDataView& view) { return view.read().vertex_count; })
             .def_prop_ro("index_count", [](const MeshDataView& view) { return view.read().index_count; })
             .def_prop_ro("submesh_count", [](const MeshDataView& view) { return view.read().submesh_count; })
             .def_prop_ro("version", [](const MeshDataView& view) { return view.read().header.version; })
-            .def_prop_ro("ref_count", [](const MeshDataView& view) { return view.read().header.ref_count; })
+            .def_prop_ro("version_key", [](const MeshDataView& view) {
+                const auto& mesh = view.read();
+                return nb::make_tuple(mesh.handle.index, mesh.handle.generation, mesh.header.version);
+            })
+            .def_prop_ro("ref_count", [](const MeshDataView& view) {
+                tc_mesh_info info{};
+                return tc_mesh_get_info(view.read().handle, &info) ? info.ref_count : 0u;
+            })
             .def_prop_ro("uuid", [](const MeshDataView& view) { return std::string(view.read().header.uuid); })
             .def_prop_ro("name", [](const MeshDataView& view) {
                 const char* name = view.read().header.name;
@@ -341,6 +373,15 @@ namespace tmesh_bindings {
             })
             .def_prop_ro("stride", [](const MeshDataView& view) { return view.read().layout.stride; })
             .def_prop_ro("layout", [](const MeshDataView& view) { return view.read().layout; })
+            .def_prop_ro("draw_mode", [](const MeshDataView& view) {
+                return static_cast<tc_draw_mode>(view.read().draw_mode);
+            })
+            .def_prop_ro("submeshes", [](const MeshDataView& view) {
+                const auto& data = view.read();
+                if (!data.submesh_count)
+                    return std::vector<tc_submesh>{};
+                return std::vector<tc_submesh>(data.submeshes, data.submeshes + data.submesh_count);
+            })
             .def("get_vertices_buffer",
                  [](const MeshDataView& view) -> nb::object {
                      const tc_mesh& m = view.read();
@@ -360,7 +401,7 @@ namespace tmesh_bindings {
                 const tc_submesh* submesh = tc_mesh_get_submesh(&view.read(), index);
                 if (!submesh)
                     return nb::none();
-                return nb::cast(*submesh);
+                return nb::cast(*submesh, nb::rv_policy::copy);
             });
 
         nb::class_<TcMeshRayHit>(m, "TcMeshRayHit")
@@ -393,17 +434,21 @@ namespace tmesh_bindings {
             .def_prop_ro("submesh_count", &TcMesh::submesh_count)
             .def_prop_ro("triangle_count", &TcMesh::triangle_count)
             .def_prop_ro("stride", &TcMesh::stride)
-            .def_prop_rw("draw_mode", &TcMesh::draw_mode, &TcMesh::set_draw_mode)
+            .def_prop_rw("draw_mode", &TcMesh::draw_mode, [](TcMesh& h, tc_draw_mode mode) {
+                if (!h.set_draw_mode(mode))
+                    throw nb::value_error("could not publish mesh draw mode");
+            })
             .def_prop_ro("mesh",
                          [](const TcMesh& h) -> nb::object {
-                             if (!h.get_loaded())
+                             auto held = h.read_loaded();
+                             if (!held)
                                  return nb::none();
-                             return nb::cast(MeshDataView{h});
+                             return nb::cast(MeshDataView{std::move(held)});
                          })
             .def_prop_ro("submeshes",
                          [](const TcMesh& h) {
                              std::vector<tc_submesh> result;
-                             tc_mesh* m = h.get_loaded();
+                             auto m = h.read_loaded();
                              if (!m)
                                  return result;
                              result.reserve(m->submesh_count);
@@ -415,37 +460,20 @@ namespace tmesh_bindings {
             .def(
                 "submesh_at",
                 [](const TcMesh& h, size_t index) -> nb::object {
-                    const tc_submesh* submesh = h.submesh(index);
+                    auto held = h.read_loaded();
+                    const tc_submesh* submesh = tc_mesh_get_submesh(held.get(), index);
                     if (!submesh)
                         return nb::none();
-                    return nb::cast(*submesh);
+                    return nb::cast(*submesh, nb::rv_policy::copy);
                 },
                 nb::arg("index"))
-            .def_prop_ro("vertices",
-                         [](const TcMesh& h) -> nb::object {
-                             tc_mesh* m = h.get_loaded();
-                             if (!m || !m->vertices || m->vertex_count == 0)
-                                 return nb::none();
-                             const tc_vertex_attrib* pos = tc_vertex_layout_find(&m->layout, "position");
-                             if (!pos || pos->size != 3)
-                                 return nb::none();
-                             size_t n = m->vertex_count;
-                             size_t stride = m->layout.stride;
-                             float* buf = new float[n * 3];
-                             const uint8_t* src = static_cast<const uint8_t*>(m->vertices);
-                             for (size_t i = 0; i < n; ++i) {
-                                 const float* p = reinterpret_cast<const float*>(src + i * stride + pos->offset);
-                                 buf[i * 3] = p[0];
-                                 buf[i * 3 + 1] = p[1];
-                                 buf[i * 3 + 2] = p[2];
-                             }
-                             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<float*>(p); });
-                             size_t shape[2] = {n, 3};
-                             return nb::cast(nb::ndarray<nb::numpy, float>(buf, 2, shape, owner));
-                         })
+            .def_prop_ro("vertices", [](const TcMesh& h) {
+                auto m = h.read_loaded();
+                return mesh_float3(m.get(), "position");
+            })
             .def_prop_ro("triangles",
                          [](const TcMesh& h) -> nb::object {
-                             tc_mesh* m = h.get_loaded();
+                             auto m = h.read_loaded();
                              if (!m || !m->indices || m->index_count == 0)
                                  return nb::none();
                              size_t n = m->index_count / 3;
@@ -457,29 +485,10 @@ namespace tmesh_bindings {
                              size_t shape[2] = {n, 3};
                              return nb::cast(nb::ndarray<nb::numpy, uint32_t>(buf, 2, shape, owner));
                          })
-            .def_prop_ro("vertex_normals",
-                         [](const TcMesh& h) -> nb::object {
-                             tc_mesh* m = h.get_loaded();
-                             if (!m || !m->vertices || m->vertex_count == 0)
-                                 return nb::none();
-                             const tc_vertex_attrib* norm = tc_vertex_layout_find(&m->layout, "normal");
-                             if (!norm || norm->size != 3)
-                                 return nb::none();
-                             size_t n = m->vertex_count;
-                             size_t stride = m->layout.stride;
-                             float* buf = new float[n * 3];
-                             const uint8_t* src = static_cast<const uint8_t*>(m->vertices);
-                             for (size_t i = 0; i < n; ++i) {
-                                 const float* p = reinterpret_cast<const float*>(src + i * stride + norm->offset);
-                                 buf[i * 3] = p[0];
-                                 buf[i * 3 + 1] = p[1];
-                                 buf[i * 3 + 2] = p[2];
-                             }
-                             nb::capsule owner(buf, [](void* p) noexcept { delete[] static_cast<float*>(p); });
-                             size_t shape[2] = {n, 3};
-                             return nb::cast(nb::ndarray<nb::numpy, float>(buf, 2, shape, owner));
-                         })
-            .def("bump_version", &TcMesh::bump_version)
+            .def_prop_ro("vertex_normals", [](const TcMesh& h) {
+                auto m = h.read_loaded();
+                return mesh_float3(m.get(), "normal");
+            })
             .def(
                 "set_from_mesh3", [](TcMesh& h, const Mesh3& mesh) { return h.set_from_mesh3(mesh); }, nb::arg("mesh"))
             .def(
@@ -530,7 +539,7 @@ namespace tmesh_bindings {
                 "mesh-local coordinates.")
             .def("get_vertices_buffer",
                  [](const TcMesh& h) -> nb::object {
-                     tc_mesh* m = h.get_loaded();
+                     auto m = h.read_loaded();
                      if (!m || !m->vertices || m->vertex_count == 0)
                          return nb::none();
                      size_t total_floats = (m->vertex_count * m->layout.stride) / sizeof(float);
@@ -538,7 +547,7 @@ namespace tmesh_bindings {
                  })
             .def("get_indices_buffer",
                  [](const TcMesh& h) -> nb::object {
-                     tc_mesh* m = h.get_loaded();
+                     auto m = h.read_loaded();
                      if (!m || !m->indices || m->index_count == 0)
                          return nb::none();
                      return make_array_1d(m->indices, m->index_count);
@@ -560,6 +569,7 @@ namespace tmesh_bindings {
                    std::string name,
                    std::string uuid_hint,
                    tc_draw_mode draw_mode) {
+                    check_vertex_storage(vertices.nbytes(), vertex_count, layout);
                     TcMeshCreateInfo create_info;
                     create_info.data = TcMeshInterleavedDataView{
                         vertices.data(), vertex_count, indices.data(), indices.size(), &layout};
@@ -585,6 +595,7 @@ namespace tmesh_bindings {
                    std::string name,
                    std::string uuid_hint,
                    tc_draw_mode draw_mode) {
+                    check_vertex_storage(vertices.nbytes(), vertex_count, layout);
                     TcMeshCreateInfo create_info;
                     create_info.data = TcMeshInterleavedDataView{
                         vertices.data(), vertex_count, indices.data(), indices.size(), &layout};
@@ -603,9 +614,14 @@ namespace tmesh_bindings {
                 nb::arg("name") = "",
                 nb::arg("uuid") = "",
                 nb::arg("draw_mode") = TC_DRAW_TRIANGLES)
+            .def("_same_record", [](const TcMesh& self, const TcMesh& other) {
+                return tc_mesh_handle_eq(self.handle, other.handle) && self.is_valid();
+            })
             .def("_unpublish", [](const TcMesh& self) { return tc_mesh_unpublish(self.handle); })
-            .def("_exchange_payload", [](const TcMesh& self, const TcMesh& prepared) {
-                tc::exchange_resource_payload(tc_mesh_get(self.handle), tc_mesh_get(prepared.handle));
+            .def("_replace_content", [](const TcMesh& self, const TcMesh& prepared, uint32_t expected) {
+                auto source = prepared.read();
+                if (!source || !tc_mesh_replace_content(self.handle, expected, source.get()))
+                    throw nb::value_error("could not publish prepared mesh geometry");
             })
             .def_static("from_uuid", &TcMesh::from_uuid, nb::arg("uuid"))
             .def_static("get_or_create", &TcMesh::get_or_create, nb::arg("uuid"))
@@ -621,23 +637,20 @@ namespace tmesh_bindings {
             .def_static("list_all_names",
                         []() {
                             std::vector<std::string> names;
-                            tc_mesh_foreach(
-                                [](tc_mesh_handle, tc_mesh* mesh, void* user_data) -> bool {
-                                    auto* vec = static_cast<std::vector<std::string>*>(user_data);
-                                    if (mesh && mesh->header.name) {
-                                        vec->push_back(mesh->header.name);
-                                    }
-                                    return true;
-                                },
-                                &names);
+                            size_t count = 0;
+                            MeshInfoList infos(tc_mesh_get_all_info(&count), &tc_mesh_free_all_info);
+                            for (size_t i = 0; i < count; ++i) {
+                                if (infos[i].name)
+                                    names.emplace_back(infos[i].name);
+                            }
                             return names;
                         })
             .def("__repr__", [](const TcMesh& h) {
-                tc_mesh* m = h.get();
-                if (!m)
+                tc_mesh_info info{};
+                if (!tc_mesh_get_info(h.handle, &info))
                     return std::string("<TcMesh invalid>");
-                return "<TcMesh vertices=" + std::to_string(m->vertex_count) +
-                       " triangles=" + std::to_string(m->index_count / 3) + " uuid=" + std::string(m->header.uuid) +
+                return "<TcMesh vertices=" + std::to_string(info.vertex_count) +
+                       " triangles=" + std::to_string(info.index_count / 3) + " uuid=" + std::string(info.uuid) +
                        ">";
             });
 
@@ -663,10 +676,10 @@ namespace tmesh_bindings {
         m.def(
             "tc_mesh_get",
             [](const std::string& uuid) -> std::optional<TcMesh> {
-                tc_mesh_handle h = tc_mesh_find(uuid.c_str());
-                if (tc_mesh_handle_is_invalid(h))
+                TcMesh mesh = TcMesh::from_uuid(uuid);
+                if (!mesh.is_valid())
                     return std::nullopt;
-                return TcMesh(h);
+                return mesh;
             },
             nb::arg("uuid"),
             "Get existing mesh by UUID (returns None if not found)");
@@ -674,8 +687,7 @@ namespace tmesh_bindings {
         m.def(
             "tc_mesh_get_or_create",
             [](const std::string& uuid) {
-                tc_mesh_handle h = tc_mesh_get_or_create(uuid.c_str());
-                return TcMesh(h);
+                return TcMesh::get_or_create(uuid);
             },
             nb::arg("uuid"),
             "Get existing mesh or create new one");
@@ -688,10 +700,8 @@ namespace tmesh_bindings {
                const tc_vertex_layout& layout,
                nb::ndarray<uint32_t, nb::c_contig, nb::device::cpu> indices,
                const std::string& name) {
-                tc_mesh* m = handle.get();
-                if (!m)
-                    return false;
-                return tc_mesh_set_data(m,
+                check_vertex_storage(vertices.nbytes(), vertex_count, layout);
+                return tc_mesh_set_data(handle.handle,
                                         vertices.data(),
                                         vertex_count,
                                         &layout,
@@ -710,10 +720,7 @@ namespace tmesh_bindings {
         m.def(
             "tc_mesh_set_submeshes",
             [](TcMesh& handle, const std::vector<tc_submesh>& submeshes) {
-                tc_mesh* m = handle.get();
-                if (!m)
-                    return false;
-                return tc_mesh_set_submeshes(m, submeshes.data(), submeshes.size());
+                return handle.set_submeshes(submeshes);
             },
             nb::arg("handle"),
             nb::arg("submeshes"),
@@ -732,7 +739,7 @@ namespace tmesh_bindings {
             []() {
                 nb::list result;
                 size_t count = 0;
-                tc_mesh_info* infos = tc_mesh_get_all_info(&count);
+                MeshInfoList infos(tc_mesh_get_all_info(&count), &tc_mesh_free_all_info);
                 if (infos) {
                     for (size_t i = 0; i < count; ++i) {
                         nb::dict d;
@@ -745,13 +752,10 @@ namespace tmesh_bindings {
                         d["stride"] = infos[i].stride;
                         d["memory_bytes"] = infos[i].memory_bytes;
                         d["is_loaded"] = (bool)infos[i].is_loaded;
-                        tc_mesh* mesh = tc_mesh_get(infos[i].handle);
-                        if (mesh) {
-                            d["pool_index"] = mesh->header.pool_index;
-                        }
+                        d["pool_index"] = infos[i].handle.index;
+                        d["generation"] = infos[i].handle.generation;
                         result.append(d);
                     }
-                    free(infos);
                 }
                 return result;
             },
@@ -761,8 +765,7 @@ namespace tmesh_bindings {
         m.def(
             "tc_mesh_declare",
             [](const std::string& uuid, const std::string& name) {
-                tc_mesh_handle h = tc_mesh_declare(uuid.c_str(), name.empty() ? nullptr : name.c_str());
-                return TcMesh(h);
+                return TcMesh::adopt(tc_mesh_declare(uuid.c_str(), name.empty() ? nullptr : name.c_str()));
             },
             nb::arg("uuid"),
             nb::arg("name") = "",

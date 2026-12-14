@@ -42,7 +42,21 @@ Import is deliberately two-phase:
 2. Call `build_mesh(mesh_index, uuid, ...)` for each selected mesh. The native
    backend allocates a `tc_mesh_data_builder`, unpacks accessors directly into
    its final interleaved storage, and atomically commits the complete payload
-   to that UUID.
+   to that UUID. The returned `TcMesh` owns the record. A Python
+   `mesh.mesh` view retains the particular version read at that point.
+
+For reimport, `NativeGLBDocument.prepare_mesh(..., existing=mesh)` keeps the
+destination handle and records its version before decoding. The adapter
+prepares every child before calling `publish()` on each candidate. Publishing
+moves the builder buffers directly into a fresh version. A failed preparation
+drops its private buffers. An unpublished target or a newer intervening version
+causes the individual publication to fail. The store does not guarantee an
+atomic operation across several children.
+
+In C, `termin_glb_document_build_mesh` accepts a caller-owned strong
+`tc_mesh_handle`. For deferred publication, capture `tc_mesh_version(target)`
+before `termin_glb_document_prepare_mesh`, then pass that version to
+`tc_mesh_data_builder_commit`. Discard the builder if the commit fails.
 
 The static path supports triangle primitives, `POSITION`, `NORMAL`,
 `TEXCOORD_0`, and `TANGENT`, sparse and normalized accessors, accessor stride,

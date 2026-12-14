@@ -1,6 +1,9 @@
+import gc
 import math
 import uuid
 from array import array
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
 
 import numpy as np
 import termin.mesh
@@ -306,6 +309,101 @@ def test_mesh_data_view_survives_temporary_handle_and_pool_growth():
     assert view.vertex_count == 3
     np.testing.assert_array_equal(view.get_indices_buffer(), [0, 1, 2])
     assert all(mesh.is_valid for mesh in extra)
+
+
+def _mesh_records(key):
+    return [info for info in termin.mesh.tc_mesh_get_all_info() if info["uuid"] == key]
+
+
+def test_python_mesh_record_owners_and_detached_geometry():
+    key = str(uuid.uuid4())
+    owner = termin.mesh.tc_mesh_declare(key, "record")
+    assert _mesh_records(key)[0]["ref_count"] == 1
+    second = termin.mesh.tc_mesh_declare(key)
+    third = termin.mesh.tc_mesh_get_or_create(key)
+    fourth = termin.mesh.TcMesh.from_uuid(key)
+    assert _mesh_records(key)[0]["ref_count"] == 4
+    del second, third, fourth
+    gc.collect()
+    assert _mesh_records(key)[0]["ref_count"] == 1
+
+    layout = termin.mesh.TcVertexLayout.pos_normal_uv()
+    vertices = np.zeros((3, 8), dtype=np.float32)
+    vertices[1, 0] = vertices[2, 1] = 1
+    indices = np.array([0, 1, 2], dtype=np.uint32)
+    assert termin.mesh.tc_mesh_set_data(owner, vertices, 3, layout, indices)
+    held = owner.mesh
+    assert held.ref_count == 1
+    old_key = held.version_key
+    old_section = held.submesh_at(0)
+    old_section.index_count = 1
+    assert held.submesh_at(0).index_count == 3
+    vertices[1, 0] = 5
+    assert termin.mesh.tc_mesh_set_data(owner, vertices, 3, layout, indices)
+    assert owner.mesh.version == held.version + 1
+    assert owner.mesh.vertices[1, 0] == 5
+    assert held.vertices[1, 0] == 1
+    assert owner._unpublish()
+    assert termin.mesh.tc_mesh_get(key) is None
+    del owner
+    gc.collect()
+    assert _mesh_records(key) == []
+    assert held.ref_count == 0
+    replacement = termin.mesh.TcMesh.get_or_create(key)
+    assert termin.mesh.tc_mesh_set_data(replacement, vertices, 3, layout, indices)
+    assert replacement.mesh.version_key != old_key
+    assert held.vertices[1, 0] == 1
+    np.testing.assert_array_equal(held.triangles, [[0, 1, 2]])
+    del held
+    gc.collect()
+    assert _mesh_records(key)[0]["ref_count"] == 1
+    del replacement
+    gc.collect()
+    assert _mesh_records(key) == []
+
+
+def test_python_readers_keep_geometry_after_the_last_wrapper_is_released():
+    key = str(uuid.uuid4())
+    owner = termin.mesh.tc_mesh_declare(key, "parallel")
+    layout = termin.mesh.TcVertexLayout.pos_normal_uv()
+    vertices = np.zeros((3, 8), dtype=np.float32)
+    vertices[1, 0] = vertices[2, 1] = 1
+    indices = np.array([0, 1, 2], dtype=np.uint32)
+    assert termin.mesh.tc_mesh_set_data(owner, vertices, 3, layout, indices)
+    phase = Barrier(3, timeout=10)
+
+    def read():
+        view = termin.mesh.TcMesh.from_uuid(key).mesh
+        phase.wait()
+        phase.wait()
+        assert view.version == 1
+        assert view.vertices[1, 0] == 1
+        assert view.triangles[0, 2] == 2
+        return view
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        readers = [pool.submit(read) for _ in range(2)]
+        phase.wait()
+        vertices[1, 0] = 5
+        assert termin.mesh.tc_mesh_set_data(owner, vertices, 3, layout, indices)
+        assert owner.mesh.vertices[1, 0] == 5
+        assert owner._unpublish()
+        del owner
+        gc.collect()
+        assert _mesh_records(key) == []
+        phase.wait()
+        for reader in readers:
+            assert reader.result().ref_count == 0
+
+
+def test_rejected_short_vertex_buffer_preserves_geometry():
+    owner = _triangle_tc_mesh()
+    before = owner.mesh
+    with pytest.raises(ValueError, match="shorter"):
+        termin.mesh.tc_mesh_set_data(
+            owner, np.zeros(2, dtype=np.float32), 3, before.layout, before.get_indices_buffer()
+        )
+    assert owner.mesh.version_key == before.version_key
 
 
 def _raw_ray(origin: Vec3, direction: Vec3) -> Ray3:

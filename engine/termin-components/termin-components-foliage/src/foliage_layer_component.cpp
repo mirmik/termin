@@ -22,6 +22,7 @@
 #include <termin/render/render_item_submission.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/tgfx2_bridge.hpp>
+#include <termin/render/render_item_collection.hpp>
 #include <tgfx/resources/tc_mesh.h>
 #include <tgfx/resources/tc_shader.h>
 #include <tgfx/tgfx_shader_handle.hpp>
@@ -237,7 +238,7 @@ namespace termin {
                 out_detail = "foliage item has no stable prototype mesh handle";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
-            const tc_mesh* prototype_mesh = tc_mesh_get_loaded(prototype_mesh_handle);
+            const auto prototype_mesh = read_render_item_mesh(request.item->payload.foliage_batch);
             if (!prototype_mesh) {
                 out_detail = "foliage prototype mesh handle is stale or invalid";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
@@ -407,12 +408,12 @@ namespace termin {
     std::optional<std::array<float, 6>> FoliageLayerComponent::compute_world_bounds() const {
         TcFoliageData foliage = TcFoliageData::from_uuid(foliage_uuid);
         if (!foliage.ensure_loaded() || foliage.instance_count() == 0) return std::nullopt;
-        tc_mesh* mesh = prototype_mesh.get_loaded();
+        const auto mesh = prototype_mesh.read_loaded();
         if (!mesh) return std::nullopt;
         float radius = 0.0f;
         for (size_t i = 0; i < mesh->vertex_count; ++i) {
             tc_vec3f p{};
-            if (!tc_mesh_get_position3f(mesh, static_cast<uint32_t>(i), &p)) {
+            if (!tc_mesh_get_position3f(mesh.get(), static_cast<uint32_t>(i), &p)) {
                 tc::Log::error("[FoliageLayerComponent] cannot compute bounds: invalid prototype position");
                 return std::nullopt;
             }
@@ -439,7 +440,11 @@ namespace termin {
         if (!enabled || foliage_uuid.empty() || !prototype_mesh.is_valid() || !material.is_valid()) {
             return TC_PHASE_NONE;
         }
+        const auto mesh = prototype_mesh.read_loaded();
+        return phase_mask_for_geometry(mesh.get());
+    }
 
+    tc_phase_mask FoliageLayerComponent::phase_mask_for_geometry(const tc_mesh* mesh) const {
         tc_phase_mask mask = TC_PHASE_NONE;
         tc_material* mat = material.get();
         if (mat) {
@@ -447,7 +452,6 @@ namespace termin {
                 mask |= mat->phases[i].phase;
             }
         }
-        tc_mesh* mesh = prototype_mesh.get_loaded();
         if (mesh && tc_vertex_layout_find(&mesh->layout, "position")) {
             mask |= TC_PHASE_DEPTH | TC_PHASE_ID;
             if (tc_vertex_layout_find(&mesh->layout, "normal")) {
@@ -468,7 +472,7 @@ namespace termin {
             return true;
         }
 
-        tc_mesh* mesh = prototype_mesh.get_loaded();
+        const auto mesh = prototype_mesh.read_loaded();
         if (!mesh) {
             tc::Log::error("[FoliageLayerComponent] cannot emit foliage RenderItem: prototype mesh is missing");
             return false;
@@ -476,13 +480,6 @@ namespace termin {
         if (mesh->index_count == 0) {
             return true;
         }
-        tc_mesh_handle mesh_handle = tc_mesh_find(mesh->header.uuid);
-        if (tc_mesh_handle_is_invalid(mesh_handle)) {
-            tc::Log::error(
-                "[FoliageLayerComponent] cannot emit foliage RenderItem: prototype mesh has no stable registry handle");
-            return false;
-        }
-
         tc_material* mat = material.get();
         if (!mat) {
             tc::Log::error("[FoliageLayerComponent] cannot emit foliage RenderItem: material is missing");
@@ -505,7 +502,7 @@ namespace termin {
         for (size_t i = 0; i < item_count; ++i) {
             tc_material_phase* phase = emit_without_material_phase ? nullptr : phases[i];
 
-            if (!visit(mesh_handle, phase)) {
+            if (!visit(*mesh, phase)) {
                 return false;
             }
         }
@@ -517,7 +514,7 @@ namespace termin {
             tc::Log::error("[FoliageLayerComponent] cannot emit materials: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](tc_mesh_handle, tc_material_phase*) {
+        return visit_material_phases(context, [&](const tc_mesh&, tc_material_phase*) {
             return sink.emit(material.handle, sink.user_data);
         });
     }
@@ -528,11 +525,14 @@ namespace termin {
             tc::Log::error("[FoliageLayerComponent] cannot emit render items: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](tc_mesh_handle mesh_handle, tc_material_phase* phase) {
+        std::optional<tc_phase_mask> component_phases;
+        return visit_material_phases(context, [&](const tc_mesh& mesh, tc_material_phase* phase) {
+            if (!component_phases)
+                component_phases = phase_mask_for_geometry(&mesh);
             tc_material* mat = material.get();
             tc_render_item item{};
             item.kind = TC_RENDER_ITEM_KIND_FOLIAGE_BATCH;
-            item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
+            item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX | TC_RENDER_ITEM_FLAG_HAS_COMPONENT_PHASES;
             item.geometry_id = FOLIAGE_GEOMETRY_ID;
             item.material_phase = phase;
             item.material = material.handle;
@@ -545,7 +545,9 @@ namespace termin {
             Mat44f model = get_model_matrix(entity());
             std::memcpy(item.model_matrix, model.data, sizeof(float) * 16);
 
-            item.payload.foliage_batch.prototype_mesh_handle = mesh_handle;
+            item.payload.foliage_batch.prototype_mesh_handle = mesh.handle;
+            item.payload.foliage_batch.geometry = &mesh;
+            item.payload.foliage_batch.component_phases = *component_phases;
             item.payload.foliage_batch.foliage_uuid = foliage_uuid.c_str();
 
             return sink.emit(&item, sink.user_data);
@@ -605,7 +607,7 @@ namespace termin {
             return false;
         }
 
-        tc_mesh* mesh = tc_mesh_get_loaded(mesh_handle);
+        const auto mesh = read_render_item_mesh(item.payload.foliage_batch);
         if (!mesh || !mesh->indices || mesh->index_count == 0) {
             tc::Log::error("[FoliageLayerComponent] prototype mesh must be indexed for instanced foliage draw");
             return false;
@@ -615,7 +617,7 @@ namespace termin {
             return false;
         }
 
-        termin::Tgfx2MeshBinding mesh_binding = termin::wrap_mesh_as_tgfx2(ctx2.device(), mesh);
+        termin::Tgfx2MeshBinding mesh_binding = termin::wrap_mesh_as_tgfx2(ctx2.device(), mesh.get());
         MeshBindingReleaseGuard mesh_binding_guard{ctx2.device(), mesh_binding};
         if (mesh_binding.index_count == 0) {
             tc::Log::error("[FoliageLayerComponent] failed to upload prototype mesh for instanced draw");

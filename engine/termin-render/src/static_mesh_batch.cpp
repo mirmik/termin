@@ -132,6 +132,7 @@ namespace termin {
         bool same_geometry(const tc_render_item& a, const tc_render_item& b) {
             return a.kind == b.kind && a.geometry_id == b.geometry_id &&
                    a.source.adapter_data == b.source.adapter_data &&
+                   a.payload.mesh.geometry == b.payload.mesh.geometry &&
                    tc_mesh_handle_eq(a.payload.mesh.mesh_handle, b.payload.mesh.mesh_handle);
         }
         double determinant(const float* m) {
@@ -155,7 +156,7 @@ namespace termin {
             if (!entity.valid())
                 return false;
             auto* material = tc_material_get_loaded(item.material);
-            auto* mesh = tc_mesh_get_loaded(item.payload.mesh.mesh_handle);
+            const auto* mesh = item.payload.mesh.geometry;
             if (!mesh || !material || !mesh->vertices || !mesh->indices ||
                 item.payload.mesh.submesh_index >= mesh->submesh_count)
                 return false;
@@ -207,7 +208,7 @@ namespace termin {
             key.flags = entity.flags();
             key.pickable = entity.pickable();
             key.priority = entity.priority();
-            key.component_phases = tc_component_phase_mask(component);
+            key.component_phases = tc_render_item_component_phase_mask(&item, component);
             for (size_t i = begin; i < end; ++i) {
                 const auto& phase_item = items[i];
                 if (!tc_material_handle_eq(phase_item.material, item.material) ||
@@ -289,7 +290,7 @@ namespace termin {
             for (size_t member_index = 0; member_index < group.member_count; ++member_index) {
                 const auto& member = group.members[member_index];
                 const auto& item = items[member.begin];
-                const auto* mesh = tc_mesh_get(member.signature.mesh);
+                const auto* mesh = item.payload.mesh.geometry;
                 const auto& sub = mesh->submeshes[item.payload.mesh.submesh_index];
                 std::vector<uint32_t> remap(mesh->vertex_count, UINT32_MAX);
                 const auto* m = item.model_matrix;
@@ -396,6 +397,13 @@ namespace termin {
         }
         auto& groups = impl_->work_groups;
         size_t group_count = 0;
+        // Direct callers can supply handle-only items. Resolve them before
+        // grouping so validation, signatures and rebuild see the same version.
+        for (auto& item : collection.items) {
+            if (item.kind == TC_RENDER_ITEM_KIND_MESH && !item.payload.mesh.geometry &&
+                (item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE))
+                collection.retain_mesh(item.payload.mesh);
+        }
         const auto& items = collection.items;
         stats.cached_groups = found->groups.size();
         impl_->work_index.reset(items.size());
@@ -506,6 +514,9 @@ namespace termin {
                     item.flags =
                         (item.flags & ~TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE) | TC_RENDER_ITEM_FLAG_BATCHED_GEOMETRY;
                     item.payload.mesh.mesh_handle = mesh->handle;
+                    item.payload.mesh.geometry = nullptr;
+                    if (!collection.retain_mesh(item.payload.mesh))
+                        return false;
                     item.payload.mesh.submesh_index = 0;
                     // Output follows the first-seen work groups, never hash bucket order.
                     item.geometry_id = -1 - static_cast<int>(stats.output_batches);

@@ -1,6 +1,8 @@
 #include <termin/glb/native_backend.h>
 
-#include <tgfx/resources/tc_mesh_registry.h>
+#include <tgfx/tgfx_mesh_handle.hpp>
+#include <nanobind/stl/unique_ptr.h>
+#include <memory>
 
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
@@ -37,6 +39,48 @@ namespace {
         }
         return result;
     }
+
+    // Hold the original target generation and version from before decoding.
+    // Failed model imports destroy these unpublished buffers without touching
+    // the live mesh. A successful commit transfers all buffers exactly once.
+    class PreparedMesh {
+    public:
+        PreparedMesh(termin_glb_document* document, size_t index, termin::TcMesh target,
+                     const std::string& name, bool convert)
+            : target_(std::move(target)), expected_(target_.version()), name_(name) {
+            if (!target_.is_valid())
+                throw std::runtime_error("native GLB mesh target is no longer available");
+            termin_glb_error error{};
+            if (!termin_glb_document_prepare_mesh(document, index, &builder_, convert, &error))
+                throw native_error(error);
+        }
+
+        PreparedMesh(const PreparedMesh&) = delete;
+        PreparedMesh& operator=(const PreparedMesh&) = delete;
+        ~PreparedMesh() { tc_mesh_data_builder_discard(&builder_); }
+
+        nb::dict diagnostics() const {
+            const size_t vertex_bytes = builder_.vertex_count * builder_.layout.stride;
+            const size_t index_bytes = builder_.index_count * sizeof(uint32_t);
+            uint64_t hash = fnv1a(builder_.vertices, vertex_bytes);
+            nb::dict result;
+            result["payload_bytes"] = vertex_bytes + index_bytes;
+            result["payload_hash"] = fnv1a(builder_.indices, index_bytes, hash);
+            return result;
+        }
+
+        termin::TcMesh publish() {
+            if (!tc_mesh_data_builder_commit(target_.handle, expected_, &builder_, name_.c_str()))
+                throw std::runtime_error("could not publish prepared GLB mesh '" + name_ + "'");
+            return std::move(target_);
+        }
+
+    private:
+        termin::TcMesh target_;
+        uint32_t expected_;
+        std::string name_;
+        tc_mesh_data_builder builder_{};
+    };
 
     class NativeDocument {
     public:
@@ -347,35 +391,13 @@ namespace {
             return result;
         }
 
-        nb::object build_static_mesh(size_t mesh_index,
-                                     const std::string& mesh_uuid,
-                                     const std::string& mesh_name,
-                                     bool convert_to_z_up,
-                                     bool compute_diagnostics) {
-            termin_glb_error error = {};
-            if (!termin_glb_document_build_mesh(document_,
-                                                mesh_index,
-                                                mesh_uuid.c_str(),
-                                                mesh_name.empty() ? nullptr : mesh_name.c_str(),
-                                                convert_to_z_up,
-                                                &error)) {
-                throw native_error(error);
-            }
-            if (!compute_diagnostics)
-                return nb::none();
-
-            const tc_mesh_handle handle = tc_mesh_find(mesh_uuid.c_str());
-            const tc_mesh* mesh = tc_mesh_get(handle);
-            if (!mesh)
-                throw std::runtime_error("native GLB build did not publish the requested tc_mesh UUID");
-            const size_t vertex_bytes = tc_mesh_vertices_size(mesh);
-            const size_t index_bytes = tc_mesh_indices_size(mesh);
-            uint64_t payload_hash = fnv1a(mesh->vertices, vertex_bytes);
-            payload_hash = fnv1a(mesh->indices, index_bytes, payload_hash);
-            nb::dict diagnostics;
-            diagnostics["payload_bytes"] = vertex_bytes + index_bytes;
-            diagnostics["payload_hash"] = payload_hash;
-            return diagnostics;
+        std::unique_ptr<PreparedMesh> prepare_mesh(size_t index, const std::string& uuid,
+                                                     const std::string& name, bool convert,
+                                                     const termin::TcMesh* existing) {
+            auto target = existing ? *existing : termin::TcMesh::get_or_create(uuid);
+            if (existing && target.uuid() != uuid)
+                throw std::runtime_error("GLB mesh identity changed before preparation");
+            return std::make_unique<PreparedMesh>(document_, index, std::move(target), name, convert);
         }
 
     private:
@@ -404,6 +426,11 @@ NB_MODULE(_glb_native, module) {
         return info;
     });
 
+    nb::module_::import_("termin.mesh");
+    nb::class_<PreparedMesh>(module, "PreparedMesh")
+        .def("diagnostics", &PreparedMesh::diagnostics)
+        .def("publish", &PreparedMesh::publish);
+
     nb::class_<NativeDocument>(module, "NativeDocument")
         .def(nb::init<const std::string&>(), nb::arg("path"))
         .def_prop_ro("mesh_count", &NativeDocument::mesh_count)
@@ -421,18 +448,11 @@ NB_MODULE(_glb_native, module) {
         .def_prop_ro("materials", &NativeDocument::materials)
         .def("material_info", &NativeDocument::material_info, nb::arg("material_index"))
         .def("rig_data", &NativeDocument::rig_data)
-        .def("build_mesh",
-             &NativeDocument::build_static_mesh,
+        .def("prepare_mesh",
+             &NativeDocument::prepare_mesh,
              nb::arg("mesh_index"),
              nb::arg("mesh_uuid"),
-             nb::arg("mesh_name") = "",
-             nb::arg("convert_to_z_up") = true,
-             nb::arg("compute_diagnostics") = false)
-        .def("build_static_mesh",
-             &NativeDocument::build_static_mesh,
-             nb::arg("mesh_index"),
-             nb::arg("mesh_uuid"),
-             nb::arg("mesh_name") = "",
-             nb::arg("convert_to_z_up") = true,
-             nb::arg("compute_diagnostics") = false);
+             nb::arg("mesh_name"),
+             nb::arg("convert_to_z_up"),
+             nb::arg("existing").none() = nb::none());
 }

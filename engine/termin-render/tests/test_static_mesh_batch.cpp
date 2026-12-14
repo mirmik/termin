@@ -146,7 +146,7 @@ namespace {
         assert(original.item(0)->source.object_id != 0 && original.item(0)->source.namespace_id != 0);
         assert(cache.stats().rebuilt_batches == 1 && cache.stats().merged_geometry == 2);
         const auto original_mesh = original.item(0)->payload.mesh.mesh_handle;
-        assert(tc_mesh_get(original_mesh)->index_count == 6);
+        assert(termin::TcMesh(original_mesh).index_count() == 6);
         auto warm = publish();
         assert(cache.stats().reused_batches == 1 && cache.stats().rebuilt_batches == 0);
         assert(tc_mesh_handle_eq(warm.item(0)->payload.mesh.mesh_handle, original_mesh));
@@ -171,7 +171,7 @@ namespace {
         assert(added.counters().producers == 3 && added.item_count() == 1);
         assert(cache.stats().merged_geometry == 3 && cache.stats().rebuilt_batches == 1);
         const auto added_mesh = added.item(0)->payload.mesh.mesh_handle;
-        assert(tc_mesh_get(added_mesh)->index_count == 9);
+        assert(termin::TcMesh(added_mesh).index_count() == 9);
         publish();
         assert(cache.stats().reused_batches == 1 && cache.stats().signature_copies == 0);
         tc_entity_pool_remove_component(pool, third_id, &third);
@@ -214,8 +214,8 @@ namespace {
         assert(cache.stats().merged_geometry == 3 && cache.stats().rebuilt_batches == 1);
         cache.clear_scene(scene);
         // Previously published snapshots retain both old memberships' meshes.
-        assert(tc_mesh_is_valid(original_mesh) && tc_mesh_get(original_mesh)->index_count == 6);
-        assert(tc_mesh_is_valid(added_mesh) && tc_mesh_get(added_mesh)->index_count == 9);
+        assert(tc_mesh_is_valid(original_mesh) && termin::TcMesh(original_mesh).index_count() == 6);
+        assert(tc_mesh_is_valid(added_mesh) && termin::TcMesh(added_mesh).index_count() == 9);
         assert(original.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_VALID);
         assert(added.item(0)->bounds_state == TC_RENDER_ITEM_BOUNDS_VALID);
 
@@ -282,7 +282,7 @@ int main() {
         assert(first_bounds.min_point.x == -1 && first_bounds.max_point.x == 4);
         assert(first_bounds.min_point.y == 0 && first_bounds.max_point.y == 1);
         const auto merged = first_snapshot.items[0].payload.mesh.mesh_handle;
-        auto* geometry = tc_mesh_get(merged);
+        auto geometry = termin::TcMeshRead::read(merged);
         assert(geometry && geometry->vertex_count == 6 && geometry->index_count == 6);
         assert(geometry->indices[1] == 2 && geometry->indices[2] == 1);
         const auto* pick = tc_vertex_layout_find(&geometry->layout, "pick_id");
@@ -310,8 +310,10 @@ int main() {
         assert(moved.items[0].world_bounds.min_point.x == -1 && moved.items[0].world_bounds.max_point.x == 5);
         assert(tc_mesh_is_valid(merged)); // Previous immutable snapshot still owns it.
         const float changed_x = 2;
-        std::memcpy(static_cast<uint8_t*>(source.get()->vertices) + layout.stride, &changed_x, sizeof(changed_x));
-        tc_mesh_bump_version(source.get());
+        float changed[sizeof(vertices) / sizeof(float)];
+        std::memcpy(changed, vertices, sizeof(vertices));
+        changed[layout.stride / sizeof(float)] = changed_x;
+        assert(tc_mesh_set_data(source.handle, changed, 3, &layout, indices, 3, nullptr));
         auto revised = collect();
         assert(cache.stats().rebuilt_batches == 1);
         assert(revised.items[0].world_bounds.min_point.x == -3 && revised.items[0].world_bounds.max_point.x == 6);
@@ -467,9 +469,11 @@ int main() {
         assert(retry_cache.apply(retry_initial, scene, UINT64_MAX, UINT64_MAX));
         const auto preserved_left = retry_initial.items[0].payload.mesh.mesh_handle;
         const auto preserved_right = retry_initial.items[1].payload.mesh.mesh_handle;
+        info.uuid_hint = "invalid-batch-source";
         auto bad_source = termin::TcMesh::from_interleaved(info);
         assert(bad_source.is_valid());
-        bad_source.get()->indices[0] = UINT32_MAX;
+        const uint32_t bad_indices[] = {UINT32_MAX, 1, 2};
+        assert(tc_mesh_set_data(bad_source.handle, vertices, 3, &layout, bad_indices, 3, nullptr));
         auto invalid_right = right_b;
         invalid_right.payload.mesh.mesh_handle = bad_source.handle;
         termin::RenderItemCollection failed;

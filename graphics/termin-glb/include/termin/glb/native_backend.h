@@ -3,6 +3,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <tgfx/resources/tc_mesh_registry.h>
 
 #if defined(_WIN32)
 #if defined(TERMIN_GLB_EXPORTS)
@@ -239,16 +240,24 @@ TERMIN_GLB_API bool termin_glb_document_animation_channel_info(
     size_t channel_index,
     termin_glb_animation_channel_info* info,
     termin_glb_error* error);
+// Fill a fresh builder without changing a published mesh. On success the
+// caller owns its buffers and must commit or discard them.
+TERMIN_GLB_API bool termin_glb_document_prepare_mesh(termin_glb_document* document,
+                                                     size_t mesh_index,
+                                                     tc_mesh_data_builder* out,
+                                                     bool convert_to_z_up,
+                                                     termin_glb_error* error);
+// Build and commit to the caller's strong target, which remains caller-owned.
 TERMIN_GLB_API bool termin_glb_document_build_mesh(termin_glb_document* document,
                                                    size_t mesh_index,
-                                                   const char* mesh_uuid,
+                                                   tc_mesh_handle target,
                                                    const char* mesh_name,
                                                    bool convert_to_z_up,
                                                    termin_glb_error* error);
 /* Compatibility name from the initial static-only migration stage. */
 TERMIN_GLB_API bool termin_glb_document_build_static_mesh(termin_glb_document* document,
                                                           size_t mesh_index,
-                                                          const char* mesh_uuid,
+                                                          tc_mesh_handle target,
                                                           const char* mesh_name,
                                                           bool convert_to_z_up,
                                                           termin_glb_error* error);

@@ -3,6 +3,7 @@
 
 #include <tcbase/tc_pool.h>
 #include <tcbase/tc_resource_map.h>
+#include <tcbase/tc_uuid.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -18,6 +19,42 @@ TCBASE_API tc_resource_store* tc_resource_store_create(tc_pool_generation_epoch*
 // Serialize teardown against all calls. Fails without destroying the store
 // while any record, detached version or running disposer still exists.
 TCBASE_API bool tc_resource_store_destroy(tc_resource_store* store);
+
+// Process shutdown only, externally serialized. Invalidate all records even
+// when language wrappers outlive the registry epoch. Detached snapshots keep
+// the closed store alive until their last release.
+TCBASE_API void tc_resource_store_close(tc_resource_store* store);
+
+typedef struct tc_resource_record_info {
+    tc_handle handle;
+    char uuid[TC_UUID_SIZE];
+    const char* name; // interned, valid until process string cleanup
+    uint64_t version;
+    uint32_t owners;
+    bool published;
+    bool loading;
+} tc_resource_record_info;
+
+TCBASE_API bool tc_resource_store_info(tc_resource_store* store, tc_handle h, tc_resource_record_info* out);
+// Obtain metadata and an optional retained current version atomically.
+// True with *snapshot == NULL denotes a live, empty declaration.
+TCBASE_API bool tc_resource_store_read_info(tc_resource_store* store,
+                                            tc_handle h,
+                                            tc_resource_record_info* out,
+                                            const tc_resource_snapshot** snapshot);
+TCBASE_API size_t tc_resource_store_count(tc_resource_store* store);
+TCBASE_API tc_handle* tc_resource_store_handles(tc_resource_store* store, size_t* count);
+TCBASE_API void tc_resource_store_free_handles(tc_handle* handles);
+TCBASE_API tc_handle tc_resource_store_find_name(tc_resource_store* store, const char* name);
+TCBASE_API bool tc_resource_store_alias(tc_resource_store* store, tc_handle h, const char* uuid);
+TCBASE_API tc_handle tc_resource_store_declare_named(tc_resource_store* store,
+                                                     const char* uuid,
+                                                     const char* name,
+                                                     bool exclusive);
+// Claim the synchronous first load only for a published, empty, idle record.
+// Finish clears the claim and checks identity, publication and resident data.
+TCBASE_API bool tc_resource_store_begin_load(tc_resource_store* store, tc_handle h, char uuid[TC_UUID_SIZE]);
+TCBASE_API bool tc_resource_store_end_load(tc_resource_store* store, tc_handle h);
 
 // Declare returns one strong reference even when the UUID already exists.
 // Find is a weak lookup. Acquire validates and retains in one operation.
@@ -35,6 +72,15 @@ TCBASE_API bool tc_resource_store_unpublish(tc_resource_store* store, tc_handle 
 // store. On failure it remains with the caller. Never pass a borrowed payload.
 TCBASE_API bool
 tc_resource_store_publish(tc_resource_store* store, tc_handle handle, uint64_t expected_version, void* payload);
+// Optional name update and non-owning backlink inside the candidate payload.
+// Both are set before readers can observe the new version.
+TCBASE_API bool tc_resource_store_publish_named(tc_resource_store* store,
+                                                tc_handle h,
+                                                uint64_t expected_version,
+                                                void* payload,
+                                                const char* name,
+                                                const tc_resource_snapshot** backlink);
+TCBASE_API bool tc_resource_snapshot_retain(const tc_resource_snapshot* snapshot);
 // No loading or waiting for a provider. NULL if the handle is stale or no
 // data has been published. Each successful read must be released once.
 TCBASE_API const tc_resource_snapshot* tc_resource_store_read(tc_resource_store* store, tc_handle handle);

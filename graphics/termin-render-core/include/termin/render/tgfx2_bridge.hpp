@@ -55,7 +55,7 @@ namespace termin {
     // Compatibility wrappers. The implementation lives in termin-graphics
     // (tgfx2/tc_mesh_bridge.hpp); render passes keep including this header while
     // the call sites are migrated.
-    RENDER_CORE_API Tgfx2MeshBinding wrap_mesh_as_tgfx2(tgfx::IRenderDevice& device, tc_mesh* mesh);
+    RENDER_CORE_API Tgfx2MeshBinding wrap_mesh_as_tgfx2(tgfx::IRenderDevice& device, const tc_mesh* mesh);
 
     // Complement to wrap_mesh_as_tgfx2. Device-owned mesh-cache handles must
     // not be destroyed here; only per-call augmented buffers are released.
@@ -63,31 +63,31 @@ namespace termin {
     RENDER_CORE_API void release_mesh_binding(tgfx::IRenderDevice& device, const Tgfx2MeshBinding& binding);
 
     RENDER_CORE_API bool
-    draw_tc_mesh(tgfx::RenderContext2& ctx, tc_mesh* mesh, const tgfx::VertexBufferLayout* layout_override = nullptr);
+    draw_tc_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, const tgfx::VertexBufferLayout* layout_override = nullptr);
 
     RENDER_CORE_API bool draw_tc_submesh(tgfx::RenderContext2& ctx,
-                                         tc_mesh* mesh,
+                                         const tc_mesh* mesh,
                                          size_t submesh_index,
                                          const tgfx::VertexBufferLayout* layout_override = nullptr);
 
     RENDER_CORE_API bool draw_tc_mesh(tgfx::RenderContext2& ctx,
-                                      tc_mesh* mesh,
+                                      const tc_mesh* mesh,
                                       std::initializer_list<uint32_t> used_locations,
                                       bool use_shader_input_locations = false);
 
     RENDER_CORE_API bool draw_tc_submesh(tgfx::RenderContext2& ctx,
-                                         tc_mesh* mesh,
+                                         const tc_mesh* mesh,
                                          size_t submesh_index,
                                          std::initializer_list<uint32_t> used_locations,
                                          bool use_shader_input_locations = false);
 
     RENDER_CORE_API bool draw_tc_mesh(tgfx::RenderContext2& ctx,
-                                      tc_mesh* mesh,
+                                      const tc_mesh* mesh,
                                       std::initializer_list<std::string_view> used_semantics,
                                       bool use_shader_input_locations = false);
 
     RENDER_CORE_API bool draw_tc_submesh(tgfx::RenderContext2& ctx,
-                                         tc_mesh* mesh,
+                                         const tc_mesh* mesh,
                                          size_t submesh_index,
                                          std::initializer_list<std::string_view> used_semantics,
                                          bool use_shader_input_locations = false);

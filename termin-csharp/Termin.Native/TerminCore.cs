@@ -396,57 +396,33 @@ public static class TerminCore
     [DllImport(MESH_DLL, EntryPoint = "tc_mesh_shutdown")]
     public static extern void MeshShutdown();
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_create", CharSet = CharSet.Ansi)]
-    public static extern TcMeshHandle MeshCreate(string? uuid);
+    /// <summary>Returns a strong reference. Release it once with MeshRelease.</summary>
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_create")]
+    public static extern TcMeshHandle MeshCreate([MarshalAs(UnmanagedType.LPUTF8Str)] string? uuid);
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get")]
-    public static extern IntPtr MeshGet(TcMeshHandle handle);
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_release")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MeshRelease(TcMeshHandle handle);
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_set_data", CharSet = CharSet.Ansi)]
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_acquire")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MeshAcquire(TcMeshHandle handle);
+
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_set_data")]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool MeshSetData(
-        IntPtr mesh,
+        TcMeshHandle mesh,
         IntPtr vertices,
         nuint vertexCount,
         ref TcVertexLayout layout,
         IntPtr indices,
         nuint indexCount,
-        string? name
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? name
     );
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_upload_gpu")]
-    public static extern uint MeshUploadGpu(IntPtr mesh);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_draw_gpu")]
-    public static extern void MeshDrawGpu(IntPtr mesh);
-
-    // ========================================================================
-    // Mesh data export
-    // ========================================================================
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_uuid_str", CharSet = CharSet.Ansi)]
-    public static extern IntPtr MeshGetUuidStr(TcMeshHandle handle);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_name_str", CharSet = CharSet.Ansi)]
-    public static extern IntPtr MeshGetNameStr(TcMeshHandle handle);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_vertices")]
-    public static extern IntPtr MeshGetVertices(TcMeshHandle handle);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_vertex_count")]
-    public static extern nuint MeshGetVertexCount(TcMeshHandle handle);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_indices")]
-    public static extern IntPtr MeshGetIndices(TcMeshHandle handle);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_index_count")]
-    public static extern nuint MeshGetIndexCount(TcMeshHandle handle);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_layout")]
-    public static extern TcVertexLayout MeshGetLayout(TcMeshHandle handle);
-
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_draw_mode")]
-    public static extern byte MeshGetDrawMode(TcMeshHandle handle);
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_info")]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MeshGetInfo(TcMeshHandle handle, out TcMeshInfo info);
 
     [DllImport(MESH_DLL, EntryPoint = "tc_mesh_compute_uuid", CharSet = CharSet.Ansi)]
     public static extern void MeshComputeUuid(
@@ -455,23 +431,21 @@ public static class TerminCore
         [MarshalAs(UnmanagedType.LPStr)] System.Text.StringBuilder uuidOut
     );
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_find", CharSet = CharSet.Ansi)]
-    public static extern TcMeshHandle MeshFind(string uuid);
+    /// <summary>Weak lookup. MeshAcquire obtains an independent strong reference.</summary>
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_find")]
+    public static extern TcMeshHandle MeshFind([MarshalAs(UnmanagedType.LPUTF8Str)] string uuid);
 
-    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_find_by_name", CharSet = CharSet.Ansi)]
-    public static extern TcMeshHandle MeshFindByName(string name);
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_find_by_name")]
+    public static extern TcMeshHandle MeshFindByName([MarshalAs(UnmanagedType.LPUTF8Str)] string name);
 
     [DllImport(MESH_DLL, EntryPoint = "tc_mesh_count")]
     public static extern nuint MeshCount();
 
     [DllImport(MESH_DLL, EntryPoint = "tc_mesh_get_all_info")]
-    public static extern IntPtr MeshGetAllInfo(out nuint count);
+    private static extern IntPtr MeshGetAllInfo(out nuint count);
 
-    /// <summary>
-    /// Frees memory allocated by the C library (e.g. tc_mesh_get_all_info result).
-    /// </summary>
-    [DllImport("msvcrt", EntryPoint = "free", CallingConvention = CallingConvention.Cdecl)]
-    public static extern void CrtFree(IntPtr ptr);
+    [DllImport(MESH_DLL, EntryPoint = "tc_mesh_free_all_info")]
+    private static extern void MeshFreeAllInfo(IntPtr ptr);
 
     /// <summary>
     /// Gets all mesh infos as a managed array. Caller does not need to free.
@@ -479,18 +453,17 @@ public static class TerminCore
     public static unsafe TcMeshInfo[] GetAllMeshInfos()
     {
         var ptr = MeshGetAllInfo(out var count);
-        if (ptr == IntPtr.Zero || count == 0)
+        if (ptr == IntPtr.Zero)
             return Array.Empty<TcMeshInfo>();
 
-        int structSize = Marshal.SizeOf<TcMeshInfo>();
-        var result = new TcMeshInfo[(int)count];
-        for (int i = 0; i < (int)count; i++)
+        try
         {
-            result[i] = Marshal.PtrToStructure<TcMeshInfo>(ptr + i * structSize);
+            return new ReadOnlySpan<TcMeshInfo>((void*)ptr, checked((int)count)).ToArray();
         }
-
-        CrtFree(ptr);
-        return result;
+        finally
+        {
+            MeshFreeAllInfo(ptr);
+        }
     }
 
     // ========================================================================

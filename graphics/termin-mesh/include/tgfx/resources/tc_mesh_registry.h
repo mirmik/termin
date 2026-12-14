@@ -18,6 +18,10 @@ TGFX_API void tc_mesh_shutdown(void);
 // Mesh operations (handle-based API)
 // ============================================================================
 
+// create (exclusive), declare and get_or_create return one strong reference.
+// find and find_by_name are weak. Release consumes one owner on success.
+TGFX_API bool tc_mesh_acquire(tc_mesh_handle h);
+TGFX_API bool tc_mesh_release(tc_mesh_handle h);
 TGFX_API tc_mesh_handle tc_mesh_create(const char* uuid);
 TGFX_API tc_mesh_handle tc_mesh_find(const char* uuid);
 // Historical UUIDs resolve until the mesh is unpublished or destroyed.
@@ -28,11 +32,13 @@ TGFX_API tc_mesh_handle tc_mesh_get_or_create(const char* uuid);
 TGFX_API tc_mesh_handle tc_mesh_declare(const char* uuid, const char* name);
 TGFX_API bool tc_mesh_is_loaded(tc_mesh_handle h);
 TGFX_API bool tc_mesh_ensure_loaded(tc_mesh_handle h);
-// For geometry consumers. Loading may move the pool, so use the returned pointer.
-TGFX_API tc_mesh* tc_mesh_get_loaded(tc_mesh_handle h);
-// Registry slot, including unloaded declarations (metadata and loader writes).
-TGFX_API tc_mesh* tc_mesh_get(tc_mesh_handle h);
-TGFX_API tc_mesh_handle tc_mesh_handle_for(const tc_mesh* mesh);
+// Both reads return an independently retained version, or NULL. Only
+// read_loaded invokes the synchronous provider. Pair each with read_release.
+TGFX_API const tc_mesh* tc_mesh_read(tc_mesh_handle h);
+TGFX_API const tc_mesh* tc_mesh_read_loaded(tc_mesh_handle h);
+TGFX_API const tc_mesh* tc_mesh_read_retain(const tc_mesh* mesh);
+TGFX_API void tc_mesh_read_release(const tc_mesh* mesh);
+TGFX_API uint32_t tc_mesh_version(tc_mesh_handle h);
 // Remove lookup entries while existing owners retain their pool slot.
 TGFX_API bool tc_mesh_unpublish(tc_mesh_handle h);
 
@@ -40,23 +46,10 @@ TGFX_API bool tc_mesh_unpublish(tc_mesh_handle h);
 // the loader returns. A destroyed/replaced handle fails without publishing a hit.
 TGFX_API bool tc_mesh_raycast_handle(tc_mesh_handle h, const tc_mesh_ray* ray, tc_mesh_hit* out_hit);
 TGFX_API bool tc_mesh_find_surface_edge_query_handle(tc_mesh_handle h,
-                                                    const tc_mesh_surface_edge_query* query,
-                                                    tc_mesh_surface_edge_hit* out_hit);
-TGFX_API bool tc_mesh_find_nearest_surface_edge_metric_handle(tc_mesh_handle h,
-                                                             tc_vec3f point,
-                                                             tc_vec3f up,
-                                                             tc_vec3f metric,
-                                                             tc_mesh_surface_edge_hit* out_hit);
-
-static inline const char* tc_mesh_uuid(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
-    return m ? m->header.uuid : NULL;
-}
-
-static inline const char* tc_mesh_name(tc_mesh_handle h) {
-    tc_mesh* m = tc_mesh_get(h);
-    return m ? m->header.name : NULL;
-}
+                                                     const tc_mesh_surface_edge_query* query,
+                                                     tc_mesh_surface_edge_hit* out_hit);
+TGFX_API bool tc_mesh_find_nearest_surface_edge_metric_handle(
+    tc_mesh_handle h, tc_vec3f point, tc_vec3f up, tc_vec3f metric, tc_mesh_surface_edge_hit* out_hit);
 
 TGFX_API bool tc_mesh_is_valid(tc_mesh_handle h);
 TGFX_API bool tc_mesh_destroy(tc_mesh_handle h);
@@ -82,32 +75,20 @@ typedef struct tc_mesh_info {
 } tc_mesh_info;
 
 TGFX_API tc_mesh_info* tc_mesh_get_all_info(size_t* count);
+TGFX_API void tc_mesh_free_all_info(tc_mesh_info* infos);
 
 // ============================================================================
-// Iteration
-// ============================================================================
+// Metadata is copied. name is interned until process cleanup.
+TGFX_API bool tc_mesh_get_info(tc_mesh_handle h, tc_mesh_info* out);
 
-typedef bool (*tc_mesh_iter_fn)(tc_mesh_handle h, tc_mesh* mesh, void* user_data);
-TGFX_API void tc_mesh_foreach(tc_mesh_iter_fn callback, void* user_data);
-
-// ============================================================================
-// Destroy hooks
-// ============================================================================
-//
-// Fired inside `tc_mesh_destroy()` before the mesh's CPU data and pool
-// slot are released. The hook receives the tc_mesh's `header.pool_index`
-// so GPU-side caches (VulkanRenderDevice's per-device tc_mesh cache, etc.)
-// can drop their entries and destroy the underlying VBO / EBO before the
-// index is recycled.
-//
-// Up to TC_MAX_MESH_DESTROY_HOOKS subscribers are supported; exceeding this
-// logs an error and silently drops the registration.
-
+// A hook observes final disposal of one published version, possibly on any
+// executor after slot reuse. Only enqueue retirement here. Removal waits
+// for running callbacks. Do not edit subscriptions from within a callback.
 #define TC_MAX_MESH_DESTROY_HOOKS 16
 
-typedef void (*tc_mesh_destroy_hook_fn)(uint32_t pool_index, void* user_data);
+typedef void (*tc_mesh_destroy_hook_fn)(tc_mesh_handle handle, uint32_t version, void* user_data);
 
-TGFX_API void tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data);
+TGFX_API bool tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data);
 TGFX_API void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data);
 
 // ============================================================================
@@ -126,6 +107,7 @@ typedef struct tc_mesh_data_builder {
     tc_submesh* submeshes;
     size_t submesh_count;
     tc_vertex_layout layout;
+    uint8_t draw_mode;
     // Allocation bounds owned by termin-mesh. Callers must not modify them.
     size_t vertex_capacity_bytes;
     size_t index_capacity;
@@ -138,47 +120,24 @@ TGFX_API bool tc_mesh_data_builder_allocate(tc_mesh_data_builder* builder,
                                             size_t index_count,
                                             size_t submesh_count);
 TGFX_API void tc_mesh_data_builder_discard(tc_mesh_data_builder* builder);
-TGFX_API bool tc_mesh_data_builder_commit(tc_mesh* mesh, tc_mesh_data_builder* builder, const char* name);
-
-TGFX_API bool
-tc_mesh_set_vertices(tc_mesh* mesh, const void* data, size_t vertex_count, const tc_vertex_layout* layout);
-TGFX_API bool tc_mesh_set_indices(tc_mesh* mesh, const uint32_t* data, size_t index_count);
-TGFX_API bool tc_mesh_set_data(tc_mesh* mesh,
+// Capture expected_version before building. Success consumes buffers,
+// failure leaves them in the builder for discard.
+TGFX_API bool tc_mesh_data_builder_commit(tc_mesh_handle h,
+                                          uint32_t expected_version,
+                                          tc_mesh_data_builder* builder,
+                                          const char* name);
+TGFX_API bool tc_mesh_set_data(tc_mesh_handle h,
                                const void* vertices,
                                size_t vertex_count,
                                const tc_vertex_layout* layout,
                                const uint32_t* indices,
                                size_t index_count,
                                const char* name);
-TGFX_API bool tc_mesh_set_submeshes(tc_mesh* mesh, const tc_submesh* submeshes, size_t submesh_count);
-TGFX_API bool tc_mesh_ensure_default_submesh(tc_mesh* mesh);
+TGFX_API bool tc_mesh_set_submeshes(tc_mesh_handle h, const tc_submesh* submeshes, size_t submesh_count);
+TGFX_API bool tc_mesh_set_draw_mode(tc_mesh_handle h, tc_draw_mode mode);
+TGFX_API bool tc_mesh_replace_content(tc_mesh_handle h, uint32_t expected_version, const tc_mesh* source);
 TGFX_API size_t tc_mesh_get_submesh_count(const tc_mesh* mesh);
 TGFX_API const tc_submesh* tc_mesh_get_submesh(const tc_mesh* mesh, size_t index);
-
-static inline void tc_mesh_bump_version(tc_mesh* mesh) {
-    if (mesh)
-        mesh->header.version++;
-}
-
-// ============================================================================
-// Mesh data export (for serialization to binary)
-// ============================================================================
-
-TGFX_API const char* tc_mesh_get_uuid_str(tc_mesh_handle h);
-TGFX_API const char* tc_mesh_get_name_str(tc_mesh_handle h);
-TGFX_API const void* tc_mesh_get_vertices(tc_mesh_handle h);
-TGFX_API size_t tc_mesh_get_vertex_count(tc_mesh_handle h);
-TGFX_API const uint32_t* tc_mesh_get_indices(tc_mesh_handle h);
-TGFX_API size_t tc_mesh_get_index_count(tc_mesh_handle h);
-TGFX_API tc_vertex_layout tc_mesh_get_layout(tc_mesh_handle h);
-TGFX_API uint8_t tc_mesh_get_draw_mode(tc_mesh_handle h);
-
-// ============================================================================
-// Name-based API (deprecated - use handle-based API)
-// ============================================================================
-
-TGFX_API tc_mesh* tc_mesh_add(const char* uuid);
-TGFX_API bool tc_mesh_remove(const char* uuid);
 
 #ifdef __cplusplus
 }

@@ -77,7 +77,6 @@ namespace termin {
         int priority = 0;
         int geometry_id = 0;
         size_t item_index = SIZE_MAX;
-        tc_render_item item{};
         tc_material_handle material = tc_material_handle_invalid();
         size_t phase_index = SIZE_MAX;
         TcMaterial material_owner;
