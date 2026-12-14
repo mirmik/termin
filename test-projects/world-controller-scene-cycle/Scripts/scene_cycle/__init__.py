@@ -170,6 +170,9 @@ class PortalWalker(InputComponent):
         self._pressed_keys.clear()
         self._controller().note_inactive(self.room_name, self.distance_travelled)
 
+    def on_focus_lost(self, event) -> None:
+        self._pressed_keys.clear()
+
     def on_key(self, event) -> None:
         movement_keys = {
             Key.A.value,

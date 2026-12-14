@@ -33,12 +33,26 @@ static void py_input_on_key(tc_component* c, tc_key_event* event) {
     }
 }
 
+static void py_input_on_text(tc_component* c, tc_text_event* event) {
+    if (g_py_input_callbacks.on_text && c->body) {
+        g_py_input_callbacks.on_text(c->body, event);
+    }
+}
+
+static void py_input_on_focus_lost(tc_component* c, tc_input_focus_event* event) {
+    if (g_py_input_callbacks.on_focus_lost && c->body) {
+        g_py_input_callbacks.on_focus_lost(c->body, event);
+    }
+}
+
 static const tc_input_vtable g_python_input_vtable = {
     .on_pointer = py_input_on_pointer,
     .on_mouse_button = py_input_on_mouse_button,
     .on_mouse_move = py_input_on_mouse_move,
     .on_scroll = py_input_on_scroll,
     .on_key = py_input_on_key,
+    .on_text = py_input_on_text,
+    .on_focus_lost = py_input_on_focus_lost,
 };
 
 void tc_component_set_python_input_callbacks(const tc_python_input_callbacks* callbacks) {

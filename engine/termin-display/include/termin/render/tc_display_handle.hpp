@@ -115,6 +115,12 @@ namespace termin {
         bool dispatch_text(uint32_t codepoint) {
             return tc_display_dispatch_text(handle_, codepoint);
         }
+        bool dispatch_text_utf8(const std::string& text) {
+            return tc_display_dispatch_text_utf8(handle_, text.c_str());
+        }
+        bool dispatch_focus_lost() {
+            return tc_display_dispatch_focus_lost(handle_);
+        }
 
         std::pair<int, int> get_size() const {
             int width = 0;

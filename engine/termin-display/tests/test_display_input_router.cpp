@@ -294,6 +294,10 @@ int main() {
         tc_display_dispatch_pointer(display, 42, TC_POINTER_DEVICE_TOUCH, TC_POINTER_CANCEL, 75.0, 50.0, 0.0f);
     assert(reused_touch_cancel);
     assert(right_input.pointer_events == 2);
+    if (left_input.focus_lost != 1 || right_input.focus_lost != 0) {
+        std::fprintf(stderr, "changing keyboard focus did not notify the previous viewport exactly once\n");
+        return 1;
+    }
 
 #ifdef TERMIN_DISPLAY_HAS_SDL
     termin::WindowEvent pointer_event;
@@ -336,7 +340,7 @@ int main() {
     termin::WindowEvent focus_event;
     focus_event.type = termin::WindowEventType::FocusLost;
     termin::dispatch_window_input_event(display, focus_event);
-    if (left_input.focus_lost != 1 || right_input.focus_lost != 1) {
+    if (left_input.focus_lost != 2 || right_input.focus_lost != 1) {
         std::fprintf(stderr, "window focus loss was not broadcast to viewport inputs\n");
         return 1;
     }
