@@ -22,7 +22,7 @@ namespace {
         tc_texture_handle handle;
         TextureLoadAction action = TextureLoadAction::Grow;
         bool success = true;
-        bool relocated = false;
+        bool stable_after_growth = false;
         bool uuid_survived = false;
         tc_texture_handle replacement = tc_texture_handle_invalid();
         int calls = 0;
@@ -32,14 +32,14 @@ namespace {
         auto& probe = *static_cast<TextureLoadProbe*>(user_data);
         ++probe.calls;
         const std::string expected_uuid(uuid);
-        const auto old_address = reinterpret_cast<uintptr_t>(tc_texture_get(probe.handle));
+        const auto* original = tc_texture_get(probe.handle);
+        const auto previous_count = tc_texture_count();
         switch (probe.action) {
         case TextureLoadAction::Grow:
-            // Each test starts with one entry in a 64-slot registry. The 64th
-            // allocation grows it while the original allocation still exists.
+            // Force registry growth while the original record remains live.
             for (int i = 0; i < 64; ++i)
                 tc_texture_create(nullptr);
-            probe.relocated = reinterpret_cast<uintptr_t>(tc_texture_get(probe.handle)) != old_address;
+            probe.stable_after_growth = tc_texture_count() == previous_count + 64 && tc_texture_get(probe.handle) == original;
             break;
         case TextureLoadAction::Destroy:
             tc_texture_destroy(probe.handle);
@@ -57,7 +57,7 @@ namespace {
             probe.replacement = tc_texture_declare(expected_uuid.c_str(), "replacement");
             break;
         }
-        // Access the callback argument after relocation/destruction: it must be
+        // Access the callback argument after growth/destruction: it must be
         // a stable copy, not the UUID embedded in the old pool allocation.
         probe.uuid_survived = expected_uuid == uuid;
         return probe.success;
@@ -91,7 +91,7 @@ namespace {
 
 } // namespace
 
-TEST_CASE("tc_texture lazy loading reacquires storage after registry relocation") {
+TEST_CASE("tc_texture lazy loading keeps records stable across registry growth") {
     for (const bool success : {false, true}) {
         TextureLoadProbe probe{};
         TextureLoaderScope scope(probe);
@@ -99,7 +99,7 @@ TEST_CASE("tc_texture lazy loading reacquires storage after registry relocation"
         probe.success = success;
         REQUIRE(tc_texture_is_valid(probe.handle));
         CHECK_EQ(tc_texture_ensure_loaded(probe.handle), success);
-        CHECK(probe.relocated);
+        CHECK(probe.stable_after_growth);
         CHECK(probe.uuid_survived);
         CHECK_EQ(probe.calls, 1);
         CHECK_EQ(tc_texture_is_loaded(probe.handle), success);

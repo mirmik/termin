@@ -19,18 +19,6 @@ extern "C" {
 #include "tgfx/resources/tc_texture_registry.h"
 }
 
-namespace {
-
-    void webgpu_invalidate_tc_shader(uint32_t pool_index, void* user) {
-        static_cast<tgfx::WebGpuRenderDevice*>(user)->invalidate_tc_shader_cache(pool_index);
-    }
-
-    void webgpu_invalidate_tc_texture(uint32_t pool_index, void* user) {
-        static_cast<tgfx::WebGpuRenderDevice*>(user)->invalidate_tc_texture_cache(pool_index);
-    }
-
-} // namespace
-
 namespace tgfx {
     namespace {
 
@@ -663,13 +651,9 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         caps_.max_shadow_maps = 1;
         configure_surface(width, height);
         default_sampler_ = create_sampler({});
-        tc_shader_registry_add_destroy_hook(&webgpu_invalidate_tc_shader, this);
-        tc_texture_registry_add_destroy_hook(&webgpu_invalidate_tc_texture, this);
     }
 
     WebGpuRenderDevice::~WebGpuRenderDevice() {
-        tc_texture_registry_remove_destroy_hook(&webgpu_invalidate_tc_texture, this);
-        tc_shader_registry_remove_destroy_hook(&webgpu_invalidate_tc_shader, this);
         release_texture_op_state();
         tc_mesh_cache_.clear(*this);
         for (auto& [_, entry] : tc_texture_cache_) {
@@ -1518,6 +1502,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
         if (!command)
             fail("command list was not ended before submit");
         queue_.Submit(1, &command);
+        tc_retirements_.collect(*this);
         tc_mesh_cache_.collect(*this);
     }
 

@@ -31,10 +31,16 @@ class _Phase:
 class _Material:
     def __init__(self, phase):
         self.phases = [_Phase(phase)]
-        self.phase_count = 1
 
-    def get_phase(self, index):
-        return self.phases[index]
+    def read_phases(self, phase=0):
+        return [p for p in self.phases if phase == 0 or p.phase == phase]
+
+    def set_params(self, params, phase=0):
+        selected = self.read_phases(phase)
+        for p in selected:
+            for name, value in params.items():
+                p.set_param(name, value)
+        return selected
 
 
 class _Mesh:

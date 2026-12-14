@@ -68,20 +68,30 @@ def _phase_descriptor(phase) -> dict:
     }
 
 
-def update_material_shader(material, program, shader_name: str, shader_uuid: str) -> None:
+def update_material_shader(
+    material, program, shader_name: str, shader_uuid: str, *, expected_version: int | None = None,
+) -> None:
     """Rebuild a material from a canonical shader program."""
     from termin.default_assets.render.material_asset import (
         _apply_canonical_property_defaults,
         _apply_canonical_texture_defaults,
         _canonical_render_state,
+        _canonical_texture_properties,
         _validate_canonical_texture_defaults,
     )
+    from termin.materials._materials_native import _MaterialDraft
     from termin_assets import get_resource_manager
 
-    if not program.phases:
+    current = material.read()
+    if current is None:
+        raise RuntimeError("Cannot update a material without loaded content")
+    if expected_version is not None and current.version != expected_version:
+        raise RuntimeError("Material changed before shader update")
+    canonical_phases = program.phases
+    if not canonical_phases:
         raise ValueError("Program has no phases")
 
-    old_uniforms = dict(material.uniforms)
+    old_uniforms = current.uniforms
     builtin_defaults = {
         "__white_1x1__",
         "__white_srgb_1x1__",
@@ -89,15 +99,13 @@ def update_material_shader(material, program, shader_name: str, shader_uuid: str
     }
     old_textures = {
         name: texture
-        for name, texture in material.textures.items()
+        for name, texture in current.textures.items()
         if texture is not None
         and texture.is_valid
         and texture.name not in builtin_defaults
     }
-    _validate_canonical_texture_defaults(program.properties)
-    material.clear_phases()
-    material.shader_name = shader_name or program.name
-    material.set_shader_program_dependency(program.uuid, program.version)
+    properties = program.properties
+    _validate_canonical_texture_defaults(properties)
 
     rm = get_resource_manager()
     if rm is None:
@@ -108,26 +116,26 @@ def update_material_shader(material, program, shader_name: str, shader_uuid: str
         log.error(f"[update_material_shader] Invalid shader program: {shader_uuid}")
         raise RuntimeError(f"Invalid shader program: {shader_uuid}")
 
-    available_marks = [item["phase_mark"] for item in program.phases]
-    for canonical_phase in program.phases:
-        phase = material.add_phase(
-            canonical_phase["shader"],
-            canonical_phase["phase_mark"],
-            canonical_phase["priority"],
+    slots = _canonical_texture_properties(properties)
+    draft = _MaterialDraft(
+        material, current.version, current.name, current.source_path,
+        shader_name or program.name, program.uuid, program.version,
+    )
+    available_marks = [item["phase_mark"] for item in canonical_phases]
+    for phase in canonical_phases:
+        draft.add_phase(
+            phase["shader"], phase["phase_mark"], phase["priority"],
+            _canonical_render_state(phase["state"]), available_marks,
         )
-        if phase is None:
-            log.error("[update_material_shader] Failed to add phase")
-            continue
-        phase.state = _canonical_render_state(canonical_phase["state"])
-        phase.set_available_marks(available_marks)
-        _apply_canonical_property_defaults(phase, program.properties, old_uniforms)
-        _apply_canonical_texture_defaults(phase, program.properties)
+        _apply_canonical_property_defaults(draft, properties, old_uniforms)
+        _apply_canonical_texture_defaults(draft, properties)
         for key, texture in old_textures.items():
-            if key in phase.textures and texture is not None and texture.is_valid:
-                if not phase.set_texture(key, texture):
-                    raise ValueError(
-                        f"failed to restore texture '{key}' after shader update"
-                    )
+            if key in slots and not draft.set_texture(key, texture):
+                raise ValueError(f"failed to restore texture '{key}' after shader update")
+    for key, ref in current.texture_sources.items():
+        if key in slots:
+            draft.set_texture_source(key, ref["kind"], ref["target"], ref["channel"])
+    draft.commit()
 
 
 class ShaderAsset(DataAsset["TcShaderProgram"]):

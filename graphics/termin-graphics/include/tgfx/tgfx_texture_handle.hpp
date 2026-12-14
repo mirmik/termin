@@ -12,6 +12,7 @@ extern "C" {
 #include <cstdint>
 #include <cstring>
 #include <string>
+#include <utility>
 #include <tgfx/tgfx_api.h>
 #include <tuple>
 #include <vector>
@@ -43,62 +44,30 @@ namespace termin {
 
         TcTexture() = default;
 
-        explicit TcTexture(tc_texture_handle h)
-            : handle(h) {
-            if (tc_texture* t = tc_texture_get(handle)) {
-                tc_texture_add_ref(t);
-            }
+        explicit TcTexture(tc_texture_handle h) {
+            if (tc_texture_acquire(h))
+                handle = h;
         }
 
-        // Construct from raw pointer (finds handle for it)
-        explicit TcTexture(tc_texture* t) {
-            if (t) {
-                handle = tc_texture_find(t->header.uuid);
-                tc_texture_add_ref(t);
-            }
-        }
+        // The caller must own the input while its identity is read.
+        explicit TcTexture(tc_texture* data)
+            : TcTexture(data ? tc_texture_handle{data->header.pool_index, data->pool_generation}
+                            : tc_texture_handle_invalid()) {}
 
         TcTexture(const TcTexture& other)
-            : handle(other.handle) {
-            if (tc_texture* t = tc_texture_get(handle)) {
-                tc_texture_add_ref(t);
-            }
-        }
+            : TcTexture(other.handle) {}
 
         TcTexture(TcTexture&& other) noexcept
-            : handle(other.handle) {
-            other.handle = tc_texture_handle_invalid();
-        }
+            : handle(std::exchange(other.handle, tc_texture_handle_invalid())) {}
 
-        TcTexture& operator=(const TcTexture& other) {
-            if (this != &other) {
-                if (tc_texture* t = tc_texture_get(handle)) {
-                    tc_texture_release(t);
-                }
-                handle = other.handle;
-                if (tc_texture* t = tc_texture_get(handle)) {
-                    tc_texture_add_ref(t);
-                }
-            }
-            return *this;
-        }
-
-        TcTexture& operator=(TcTexture&& other) noexcept {
-            if (this != &other) {
-                if (tc_texture* t = tc_texture_get(handle)) {
-                    tc_texture_release(t);
-                }
-                handle = other.handle;
-                other.handle = tc_texture_handle_invalid();
-            }
+        TcTexture& operator=(TcTexture other) noexcept {
+            std::swap(handle, other.handle);
             return *this;
         }
 
         ~TcTexture() {
-            if (tc_texture* t = tc_texture_get(handle)) {
-                tc_texture_release(t);
-            }
-            handle = tc_texture_handle_invalid();
+            if (!tc_texture_handle_is_invalid(handle))
+                tc_texture_release_handle(handle);
         }
 
         // Get raw pointer (may return nullptr if handle is stale)
@@ -142,9 +111,9 @@ namespace termin {
         }
 
         tgfx::TextureEncoding encoding() const {
-            tc_texture* t = get();
-            return t ? tgfx::from_tc_texture_encoding(static_cast<tc_texture_encoding>(t->encoding))
-                     : tgfx::TextureEncoding::Linear;
+            tc_texture_encoding value;
+            return tc_texture_get_encoding(handle, &value) ? tgfx::from_tc_texture_encoding(value)
+                                                           : tgfx::TextureEncoding::Linear;
         }
 
         const void* data() const {

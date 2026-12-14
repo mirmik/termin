@@ -33,7 +33,9 @@ namespace termin {
 
         void bind_mesh_component();
         TcMeshRead current_mesh_read() const;
-        tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh) const;
+        tc_material_handle active_material_handle() const;
+        tc_material_handle material_handle_for_slot(size_t slot) const;
+        tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh, const tc_material* selected) const;
         tc_mesh_handle current_mesh_handle() const;
         void ensure_override_material_ready();
         void apply_pending_override_data();
@@ -62,7 +64,6 @@ namespace termin {
         }
 
         TcMaterial get_material() const;
-        tc_material* get_material_ptr() const;
         TcMaterial get_base_material() const {
             return material;
         }
@@ -76,7 +77,6 @@ namespace termin {
             return materials.size();
         }
         TcMaterial get_material_for_slot(size_t slot) const;
-        tc_material* get_material_ptr_for_slot(size_t slot) const;
         TcMaterial get_material_for_submesh(size_t submesh_index) const;
         void set_material_slot(size_t slot, const TcMaterial& mat);
         void set_material(const TcMaterial& mat);
@@ -97,7 +97,6 @@ namespace termin {
         Mat44f get_model_matrix(const Entity& entity) const override;
         bool collect_materials(const tc_render_item_collect_context& context, tc_material_sink& sink) override;
         bool collect_render_items(const tc_render_item_collect_context& context, tc_render_item_sink& sink) override;
-        std::vector<tc_material_phase*> get_phases_for_mark(const std::string& phase_mark);
         tc_value get_override_data() const;
         void set_override_data(const tc_value* val);
         void try_create_override_material();

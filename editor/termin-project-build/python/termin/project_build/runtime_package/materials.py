@@ -240,6 +240,9 @@ def material_to_spec(
 ) -> dict[str, Any]:
     import termin.graphics  # noqa: F401  # Registers TcShader before TcMaterialPhase.shader casts it.
 
+    material = material.read()
+    if material is None:
+        raise ValueError("Material has no loaded version")
     phases: list[dict[str, Any]] = []
     for phase in material.phases:
         shader = phase.shader

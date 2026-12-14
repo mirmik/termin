@@ -1,6 +1,9 @@
-from termin.materials import TcMaterial
+from uuid import uuid4
+
 import pytest
+
 from termin.graphics import ShaderLanguage
+from termin.materials import TcMaterial, tc_material_get_all_info
 
 
 VERTEX = """
@@ -115,3 +118,56 @@ def test_replace_content_preserves_identity_and_shader_lifetime() -> None:
     assert destination.replace_content(destination)
     assert not destination.replace_content(TcMaterial())
     assert destination.phase_count == 1
+
+
+def test_declare_and_wrap_do_not_leak_strong_owners() -> None:
+    uuid = str(uuid4())
+    def owners():
+        return [v["ref_count"] for v in tc_material_get_all_info() if v["uuid"] == uuid]
+
+    declared = TcMaterial.declare(uuid, "Strong declaration")
+    assert declared.is_valid and not declared.is_loaded
+    assert owners() == [1]
+    duplicate = TcMaterial.declare(uuid)
+    loaded = TcMaterial.get_or_create(uuid, "Strong declaration")
+    assert declared.is_loaded and loaded._same_record(duplicate)
+    assert owners() == [3]
+    retained = loaded.read()
+    assert owners() == [3]
+    copy = loaded.copy("")
+    copy_uuid = copy.uuid
+    del copy
+    assert not TcMaterial.from_uuid(copy_uuid).is_valid
+    del declared, duplicate, loaded
+    assert not TcMaterial.from_uuid(uuid).is_valid
+    assert owners() == []
+    assert retained.uuid == uuid
+
+
+def test_replace_rejects_stale_version_and_reissued_uuid() -> None:
+    uuid = str(uuid4())
+    original = TcMaterial.create("Original", uuid)
+    expected = original.version
+    staged = TcMaterial.create("Staged", "")
+    original.name = "Concurrent update"
+    assert not original.replace_content(staged, expected_version=expected)
+    current = original.read()
+    assert current.name == "Concurrent update"
+    assert original._unpublish()
+    assert not TcMaterial.from_uuid(uuid).is_valid
+    successor = TcMaterial.create("Successor", uuid)
+    assert successor.is_valid and not successor._same_record(original)
+    assert not original.replace_content(staged, expected_version=current.version)
+    assert successor.name == "Successor"
+    assert current.name == "Concurrent update"
+
+
+def test_stale_shader_metadata_update_preserves_changed_material() -> None:
+    material = TcMaterial.create("Live", "")
+    expected = material.version
+    material.set_shader_program_dependency("current-program", 7, expected_version=expected)
+    with pytest.raises(RuntimeError, match="changed before shader dependency update"):
+        material.set_shader_program_dependency("stale-program", 8, expected_version=expected)
+    assert material.shader_program_uuid == "current-program"
+    assert material.shader_program_version == 7
+    assert material.version == expected + 1

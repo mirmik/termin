@@ -20,7 +20,6 @@ from termin.inspect import InspectField
 
 if TYPE_CHECKING:
     from termin.navmesh.types import NavMesh
-    from termin.materials import TcMaterialPhase
 
 
 class NavMeshMaterialComponent(DrawableComponent, RenderLifecycleComponent):
@@ -92,10 +91,8 @@ class NavMeshMaterialComponent(DrawableComponent, RenderLifecycleComponent):
         if mat is None:
             return 0
         mask = 0
-        for i in range(mat.phase_count):
-            phase = mat.get_phase(i)
-            if phase is not None:
-                mask |= phase.phase
+        for phase in mat.read_phases():
+            mask |= phase.phase
         return mask
 
     def _check_hot_reload(self) -> None:
@@ -112,12 +109,7 @@ class NavMeshMaterialComponent(DrawableComponent, RenderLifecycleComponent):
     def _selected_phases(self, context: RenderItemCollectContext):
         if self._mesh is None or not self._mesh.is_valid or self._material is None:
             return []
-        phases: list["TcMaterialPhase"] = []
-        for i in range(self._material.phase_count):
-            phase = self._material.get_phase(i)
-            if phase is not None and (context.phase == 0 or phase.phase == context.phase):
-                phases.append(phase)
-        return phases
+        return self._material.read_phases(context.phase)
 
     def collect_materials(self, context: RenderItemCollectContext) -> list[TcMaterial]:
         return [self._material] if self._selected_phases(context) else []

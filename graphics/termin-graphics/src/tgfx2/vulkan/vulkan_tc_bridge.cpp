@@ -78,6 +78,7 @@ namespace tgfx {
             return {};
         }
 
+        tc_retirements_.observe(*this, *tex);
         const uint32_t pool_index = tex->header.pool_index;
         const uint32_t version = tex->header.version;
 
@@ -202,6 +203,7 @@ namespace tgfx {
         const bool has_vs = shader->vertex_source && shader->vertex_source[0] != '\0';
         const bool artifacts_required = tc_shader_requires_artifacts(shader);
         const auto shader_language = static_cast<tc_shader_language>(shader->language);
+        tc_retirements_.observe(*this, *shader);
         const uint32_t pool_index = shader->pool_index;
         const uint32_t version = shader->version;
         const auto& resolver = shader_artifact_resolver();

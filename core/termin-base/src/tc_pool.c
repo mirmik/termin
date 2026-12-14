@@ -1,5 +1,5 @@
 // tc_pool.c - Generic object pool implementation
-#include "tc_pool_internal.h"
+#include <tcbase/tc_pool.h>
 #include <stdint.h>
 #include <string.h>
 #include <tcbase/tc_log.h>

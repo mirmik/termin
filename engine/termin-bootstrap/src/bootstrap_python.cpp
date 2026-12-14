@@ -189,12 +189,10 @@ namespace termin::bootstrap {
                                                  tc_component* component,
                                                  const tc_render_item_collect_context* context,
                                                  tc_render_item_sink* sink) {
-            PyGILState_STATE gstate = PyGILState_Ensure();
-            bool result = false;
+            nb::gil_scoped_acquire gil;
             try {
                 if (!component || !context || !sink || !sink->emit) {
                     tc::Log::error("Drawable::collect_render_items: invalid callback arguments");
-                    PyGILState_Release(gstate);
                     return false;
                 }
 
@@ -211,11 +209,8 @@ namespace termin::bootstrap {
                 nb::handle self((PyObject*)py_self);
                 nb::object py_context = py_drawable_collect_context(*context);
                 nb::object py_items = self.attr("collect_render_items")(py_context);
-                if (py_items.is_none()) {
-                    result = true;
-                    PyGILState_Release(gstate);
-                    return result;
-                }
+                if (py_items.is_none())
+                    return true;
 
                 for (auto py_item : py_items) {
                     PythonRenderItem& render_item = nb::cast<PythonRenderItem&>(py_item);
@@ -224,19 +219,15 @@ namespace termin::bootstrap {
                         item.flags |= TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
                         std::copy(model.data, model.data + 16, item.model_matrix);
                     }
-                    if (!sink->emit(&item, sink->user_data)) {
-                        result = false;
-                        PyGILState_Release(gstate);
-                        return result;
-                    }
+                    if (!sink->emit(&item, sink->user_data))
+                        return false;
                 }
-                result = true;
+                return true;
             } catch (const std::exception& e) {
                 tc::Log::error(e, "Drawable::collect_render_items");
                 PyErr_Print();
+                return false;
             }
-            PyGILState_Release(gstate);
-            return result;
         }
 
         void py_input_cb_on_mouse_button(void* py_self, tc_mouse_button_event* event) {
@@ -400,15 +391,6 @@ namespace termin::bootstrap {
             try {
                 void* ptr = static_cast<void*>(nb::cast<Component*>(obj));
                 return nb::int_(reinterpret_cast<uintptr_t>(ptr));
-            } catch (const nb::cast_error&) {
-                return nb::none();
-            }
-        }));
-
-        register_fn(nb::cpp_function([](nb::object obj) -> nb::object {
-            try {
-                TcMaterial mat = nb::cast<TcMaterial>(obj);
-                return nb::int_(reinterpret_cast<uintptr_t>(mat.get()));
             } catch (const nb::cast_error&) {
                 return nb::none();
             }

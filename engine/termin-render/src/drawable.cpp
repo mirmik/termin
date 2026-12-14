@@ -207,11 +207,11 @@ namespace termin {
                 return false;
             }
 
-            if (!validate_render_item(*item, *data->context, data->component)) {
-                return true;
-            }
-
             tc_render_item copy = *item;
+            if (!data->collection->retain_material(copy) ||
+                !validate_render_item(copy, *data->context, data->component))
+                return true;
+
             if (copy.kind == TC_RENDER_ITEM_KIND_MESH && !data->collection->retain_mesh(copy.payload.mesh))
                 return true;
             if (copy.kind == TC_RENDER_ITEM_KIND_FOLIAGE_BATCH &&

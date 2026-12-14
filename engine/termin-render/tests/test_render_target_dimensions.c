@@ -79,6 +79,37 @@ GUARD_C_TEST(test_render_target_color_encoding_owns_texture_contract) {
     return 0;
 }
 
+GUARD_C_TEST(test_render_target_attachments_retire_after_the_last_material_owner) {
+    const size_t initial_count = tc_texture_count();
+    tc_render_target_handle target = tc_render_target_new("pinned-attachments");
+    GUARD_C_REQUIRE(tc_render_target_alive(target));
+    tc_render_target_ensure_textures(target);
+    const tc_texture_handle color = tc_render_target_get_color_texture(target);
+    const tc_texture_handle depth = tc_render_target_get_depth_texture(target);
+    GUARD_C_REQUIRE(tc_texture_acquire(color));
+    GUARD_C_REQUIRE(tc_texture_acquire(depth));
+    tc_render_target_set_kind(target, TC_RENDER_TARGET_XR_STEREO);
+    GUARD_C_CHECK(tc_texture_is_valid(color));
+    GUARD_C_CHECK(tc_texture_is_valid(depth));
+    GUARD_C_CHECK(tc_texture_release_handle(color));
+    GUARD_C_CHECK(tc_texture_release_handle(depth));
+    GUARD_C_CHECK(!tc_texture_is_valid(color));
+    GUARD_C_CHECK(!tc_texture_is_valid(depth));
+
+    tc_render_target_set_kind(target, TC_RENDER_TARGET_TEXTURE_2D);
+    tc_render_target_ensure_textures(target);
+    const tc_texture_handle replacement = tc_render_target_get_color_texture(target);
+    const tc_texture_handle unowned = tc_render_target_get_depth_texture(target);
+    GUARD_C_REQUIRE(tc_texture_acquire(replacement));
+    tc_render_target_free(target);
+    GUARD_C_CHECK(!tc_texture_is_valid(unowned));
+    GUARD_C_CHECK(tc_texture_is_valid(replacement));
+    GUARD_C_CHECK(tc_texture_release_handle(replacement));
+    GUARD_C_CHECK(!tc_texture_is_valid(replacement));
+    GUARD_C_CHECK_EQ_UINT(initial_count, tc_texture_count());
+    return 0;
+}
+
 GUARD_C_TEST(test_render_target_pool_grows_and_rejects_stale_handle) {
     tc_render_target_handle targets[9];
     for (size_t i = 0; i < 9; ++i) {
@@ -271,6 +302,8 @@ GUARD_C_TEST(test_render_target_resolves_xr_origin_and_rejects_stale_scene) {
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_render_target_rejects_invalid_dimensions_without_mutation);
+    GUARD_C_RUN(test_render_target_color_encoding_owns_texture_contract);
+    GUARD_C_RUN(test_render_target_attachments_retire_after_the_last_material_owner);
     GUARD_C_RUN(test_render_target_pool_grows_and_rejects_stale_handle);
     GUARD_C_RUN(test_render_target_pool_rejects_stale_handle_after_rebootstrap);
     GUARD_C_RUN(test_render_target_resolves_camera_replacement_from_entity_handle);

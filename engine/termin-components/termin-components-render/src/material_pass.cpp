@@ -6,6 +6,9 @@
 // built-in fullscreen quad with an explicit FSQ VS. No legacy GraphicsBackend
 // draw calls.
 
+#include "material_pass_parameters.hpp"
+#include <cstring>
+#include <string_view>
 #include <tcbase/tc_log.hpp>
 
 #include <termin/render/material_pass.hpp>
@@ -48,7 +51,7 @@ namespace termin {
         }
     }
 
-    static bool shader_has_material_field(const tc_shader* shader, const std::string& field_name) {
+    static bool shader_has_material_field(const tc_shader* shader, std::string_view field_name) {
         if (!shader || field_name.empty()) {
             return false;
         }
@@ -195,13 +198,13 @@ namespace termin {
         if (w <= 0 || h <= 0)
             return;
 
-        tc_material* mat = material.get();
+        const auto mat = material.read_loaded();
         if (!mat || mat->phase_count == 0) {
             tc::Log::error("[MaterialPass] '%s': material not set or has no phases", get_pass_name().c_str());
             return;
         }
 
-        tc_material_phase* phase = &mat->phases[0];
+        const auto* phase = mat.default_phase();
 
         ctx2->begin_pass(color_tex2,
                          /*depth=*/{},
@@ -232,7 +235,34 @@ namespace termin {
         material_resources.per_frame = &per_frame;
         material_resources.per_frame_size = static_cast<uint32_t>(sizeof(per_frame));
         material_resources.material_texture_sources = ctx.material_texture_sources;
-        prepare_material_pipeline_resources(*ctx2, device, shader_binding.shader, phase, material_resources);
+        // Compute graph-dependent uniforms before packing this draw's UBO.
+        // Graph textures themselves are bound last to override authored slots.
+        detail::MaterialPassParameters parameters(*phase);
+        auto update_texel_size = [&](const std::string& res_name, const std::string& uniform_name) {
+            if (res_name.empty() || uniform_name.empty())
+                return;
+            constexpr char suffix[] = "_texel_size";
+            char field[TC_UNIFORM_NAME_MAX];
+            if (uniform_name.size() > sizeof(field) - sizeof(suffix))
+                return;
+            std::memcpy(field, uniform_name.data(), uniform_name.size());
+            std::memcpy(field + uniform_name.size(), suffix, sizeof(suffix));
+            if (!shader_has_material_field(shader_binding.shader, field))
+                return;
+            const auto* binding = tc_shader_find_resource_binding(shader_binding.shader, uniform_name.c_str());
+            const auto input = ctx.tex2_reads.find(res_name);
+            if (!binding || binding->kind != TC_SHADER_RESOURCE_TEXTURE ||
+                input == ctx.tex2_reads.end() || !input->second)
+                return;
+            const auto desc = device.texture_desc(input->second);
+            if (!parameters.set_texel_size(field, desc.width, desc.height))
+                tc::Log::error("[MaterialPass] '%s': failed to override '%s'", get_pass_name().c_str(), field);
+        };
+        for (const auto& [res_name, uniform_name] : extra_resources)
+            update_texel_size(res_name, uniform_name);
+        for (const auto& [uniform_name, res_name] : texture_resources)
+            update_texel_size(res_name, uniform_name);
+        prepare_material_pipeline_resources(*ctx2, device, shader_binding.shader, &parameters.phase(), material_resources);
 
         auto bind_graph_texture = [&](const std::string& res_name, const std::string& uniform_name) {
             if (res_name.empty() || uniform_name.empty()) {
@@ -257,25 +287,7 @@ namespace termin {
                 return;
             }
 
-            const std::string texel_size_uniform = uniform_name + "_texel_size";
-            if (shader_has_material_field(shader_binding.shader, texel_size_uniform)) {
-                tgfx::TextureDesc desc = device.texture_desc(res_it->second);
-                if (desc.width > 0 && desc.height > 0) {
-                    const float texel_size[2] = {
-                        1.0f / static_cast<float>(desc.width),
-                        1.0f / static_cast<float>(desc.height),
-                    };
-                    if (!tc_material_phase_set_uniform(
-                            phase, texel_size_uniform.c_str(), TC_UNIFORM_VEC2, texel_size)) {
-                        tc::Log::error("[MaterialPass] '%s': failed to update texture texel-size "
-                                       "material property '%s'",
-                                       get_pass_name().c_str(),
-                                       texel_size_uniform.c_str());
-                    }
-                }
-            }
-
-            ctx2->bind_texture(uniform_name, res_it->second);
+            ctx2->bind_texture(rb, res_it->second);
         };
 
         // extra_resources: pull tgfx2 color textures directly from ctx.tex2_reads.

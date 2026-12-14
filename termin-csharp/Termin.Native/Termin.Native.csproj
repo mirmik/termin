@@ -33,6 +33,7 @@
     <Compile Remove="Entity.cs" />
     <Compile Remove="EntityPool.cs" />
     <Compile Remove="InspectFieldAttribute.cs" />
+    <Compile Remove="MaterialEdit.cs" />
     <Compile Remove="Scene.cs" />
     <Compile Remove="SwigHelper.cs" />
     <Compile Remove="SwigHelpers.cs" />

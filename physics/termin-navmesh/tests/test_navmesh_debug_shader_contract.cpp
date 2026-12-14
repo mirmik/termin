@@ -80,7 +80,8 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     termin::TcMaterial material;
     material = termin::get_or_create_navmesh_debug_material(material);
     REQUIRE(material.is_valid());
-    tc_material_phase* phase = material.find_phase(termin::NAVMESH_DEBUG_PHASE);
+    const auto held = material.read_loaded();
+    const tc_material_phase* phase = held.find_phase(termin::NAVMESH_DEBUG_PHASE);
     REQUIRE(phase != nullptr);
 
     tc_shader* shader = tc_shader_get(phase->shader);

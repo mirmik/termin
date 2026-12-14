@@ -47,10 +47,14 @@ TCBASE_API tc_handle* tc_resource_store_handles(tc_resource_store* store, size_t
 TCBASE_API void tc_resource_store_free_handles(tc_handle* handles);
 TCBASE_API tc_handle tc_resource_store_find_name(tc_resource_store* store, const char* name);
 TCBASE_API bool tc_resource_store_alias(tc_resource_store* store, tc_handle h, const char* uuid);
+// Redeclaring the canonical UUID may update its catalog label independently
+// of the name stored inside a publication. Aliases cannot rename the record.
 TCBASE_API tc_handle tc_resource_store_declare_named(tc_resource_store* store,
                                                      const char* uuid,
                                                      const char* name,
                                                      bool exclusive);
+// Update catalog metadata only while this exact declaration is still empty.
+TCBASE_API bool tc_resource_store_name_declaration(tc_resource_store* store, tc_handle h, const char* name);
 // Claim the synchronous first load only for a published, empty, idle record.
 // Finish clears the claim and checks identity, publication and resident data.
 TCBASE_API bool tc_resource_store_begin_load(tc_resource_store* store, tc_handle h, char uuid[TC_UUID_SIZE]);
@@ -80,6 +84,15 @@ TCBASE_API bool tc_resource_store_publish_named(tc_resource_store* store,
                                                 void* payload,
                                                 const char* name,
                                                 const tc_resource_snapshot** backlink);
+// With a non-null retained output the caller owns a read of this exact
+// publication, even if a subsequent writer has already retired it on return.
+TCBASE_API bool tc_resource_store_publish_and_read(tc_resource_store* store,
+                                                  tc_handle h,
+                                                  uint64_t expected_version,
+                                                  void* payload,
+                                                  const char* name,
+                                                  const tc_resource_snapshot** backlink,
+                                                  const tc_resource_snapshot** retained);
 TCBASE_API bool tc_resource_snapshot_retain(const tc_resource_snapshot* snapshot);
 // No loading or waiting for a provider. NULL if the handle is stale or no
 // data has been published. Each successful read must be released once.

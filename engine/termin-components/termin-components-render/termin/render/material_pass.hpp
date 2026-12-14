@@ -1,8 +1,7 @@
 // material_pass.hpp - Post-processing pass using a Material.
 //
-// Uses TcMaterial for rendering. Per-frame uniform updates come via
-// TcMaterial::set_uniform_* on the referenced material (Unity-style
-// Material.SetFloat / SetMatrix / ...); the pass itself is agnostic.
+// Read one material version per execution. Graph inputs and derived texel
+// sizes override it locally for the current fullscreen draw.
 
 #pragma once
 

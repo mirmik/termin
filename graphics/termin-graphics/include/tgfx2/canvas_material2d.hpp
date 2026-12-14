@@ -4,7 +4,7 @@
 #include <string>
 #include <vector>
 
-#include "tgfx/tgfx_shader_handle.hpp"
+#include "tgfx/tgfx_material_handle.hpp"
 #include "tgfx2/handles.hpp"
 
 namespace tgfx {
@@ -29,6 +29,7 @@ namespace tgfx {
     struct PreparedCanvasMaterial2D {
         const IRenderDevice* device = nullptr;
         termin::TcShader shader;
+        termin::TcMaterialRead material;
         uint32_t shader_version = 0;
         ShaderHandle vertex;
         ShaderHandle fragment;

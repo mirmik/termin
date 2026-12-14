@@ -1,4 +1,4 @@
-// tc_material_registry.h - Global material storage with pool + hash table
+// tc_material_registry.h - Material records and independently retained versions
 #pragma once
 
 #include "tgfx/resources/tc_material.h"
@@ -24,31 +24,29 @@ TGFX_API tc_material_handle tc_material_find_by_name(const char* name);
 TGFX_API tc_material_handle tc_material_get_or_create(const char* uuid, const char* name);
 // A declaration retains catalog identity without shaders, textures or phases.
 TGFX_API tc_material_handle tc_material_declare(const char* uuid, const char* name);
-TGFX_API tc_material* tc_material_get_loaded(tc_material_handle h);
-TGFX_API tc_material* tc_material_get(tc_material_handle h);
+// Creation, copy and declaration transfer one owner. Lookup is weak.
+TGFX_API bool tc_material_acquire(tc_material_handle h);
+TGFX_API bool tc_material_release(tc_material_handle h);
+TGFX_API bool tc_material_unpublish(tc_material_handle h);
+TGFX_API bool tc_material_is_loaded(tc_material_handle h);
+TGFX_API bool tc_material_ensure_loaded(tc_material_handle h);
+TGFX_API uint32_t tc_material_version(tc_material_handle h);
+// Each read retains an immutable version. Only read_loaded invokes a loader.
+TGFX_API const tc_material* tc_material_read(tc_material_handle h);
+TGFX_API const tc_material* tc_material_read_loaded(tc_material_handle h);
+TGFX_API const tc_material* tc_material_read_retain(const tc_material* version);
+TGFX_API void tc_material_read_release(const tc_material* version);
 
-// A registered phase is addressed by owner generation and slot across reloads.
-// Only callers supplying an unregistered phase own the lifetime of the pointer.
-static inline tc_material_phase* tc_material_resolve_phase(tc_material_handle owner,
-                                                          size_t index,
-                                                          tc_material_phase* unregistered) {
-    // C producers may zero-initialize an item and supply only a phase pointer.
-    // The material registry starts its generations at one.
-    if (!owner.generation || tc_material_handle_is_invalid(owner) || index == SIZE_MAX)
-        return unregistered;
-    tc_material* material = tc_material_get_loaded(owner);
-    return material && index < material->phase_count ? &material->phases[index] : NULL;
-}
-
-static inline const char* tc_material_uuid(tc_material_handle h) {
-    tc_material* m = tc_material_get(h);
-    return m ? m->header.uuid : NULL;
-}
-
-static inline const char* tc_material_name(tc_material_handle h) {
-    tc_material* m = tc_material_get(h);
-    return m ? m->header.name : NULL;
-}
+// Begin copies the current publication. For a first load use edit_empty(h, 0).
+// Commit compares against the captured version and consumes the edit on success
+// only. Keep the target and any directly assigned dependencies alive until then.
+TGFX_API tc_material* tc_material_edit_begin(tc_material_handle h);
+// Start a complete replacement without copying the old phases.
+TGFX_API tc_material* tc_material_edit_empty(tc_material_handle h, uint32_t expected_version);
+TGFX_API bool tc_material_edit_commit(tc_material* edit);
+// On success also returns one read of the new version. Release with read_release.
+TGFX_API const tc_material* tc_material_edit_commit_read(tc_material* edit);
+TGFX_API void tc_material_edit_discard(tc_material* edit);
 
 TGFX_API bool tc_material_is_valid(tc_material_handle h);
 TGFX_API bool tc_material_destroy(tc_material_handle h);
@@ -56,6 +54,7 @@ TGFX_API bool tc_material_contains(const char* uuid);
 TGFX_API size_t tc_material_count(void);
 TGFX_API const char* tc_material_get_uuid_str(tc_material_handle h);
 TGFX_API const char* tc_material_get_name_str(tc_material_handle h);
+TGFX_API bool tc_material_set_name(tc_material_handle h, const char* name);
 
 // ============================================================================
 // Phase operations
@@ -66,14 +65,14 @@ tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* pha
 
 TGFX_API bool tc_material_remove_phase(tc_material* mat, size_t index);
 
-TGFX_API size_t tc_material_get_phases_for_mark(tc_material* mat,
+TGFX_API size_t tc_material_get_phases_for_mark(const tc_material* mat,
                                                 const char* mark,
-                                                tc_material_phase** out_phases,
+                                                const tc_material_phase** out_phases,
                                                 size_t max_count);
 
-TGFX_API size_t tc_material_get_phases_for_phase(tc_material* mat,
+TGFX_API size_t tc_material_get_phases_for_phase(const tc_material* mat,
                                                  tc_phase_mask phase,
-                                                 tc_material_phase** out_phases,
+                                                 const tc_material_phase** out_phases,
                                                  size_t max_count);
 
 TGFX_API bool
@@ -95,29 +94,26 @@ typedef struct tc_material_info {
     uint8_t _pad[7];
 } tc_material_info;
 
+TGFX_API bool tc_material_get_info(tc_material_handle h, tc_material_info* out);
+TGFX_API void tc_material_free_all_info(tc_material_info* infos);
 TGFX_API tc_material_info* tc_material_get_all_info(size_t* count);
 
 // ============================================================================
 // Iteration
 // ============================================================================
 
-typedef bool (*tc_material_iter_fn)(tc_material_handle h, tc_material* mat, void* user_data);
+typedef bool (*tc_material_iter_fn)(tc_material_handle h, const tc_material* mat, void* user_data);
 TGFX_API void tc_material_foreach(tc_material_iter_fn callback, void* user_data);
 
 // ============================================================================
 // Utility
 // ============================================================================
 
-static inline void tc_material_bump_version(tc_material* mat) {
-    if (mat)
-        mat->header.version++;
-}
-
 TGFX_API tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid);
 
 // Replace authored content while preserving destination identity and ownership.
-// Source remains unchanged. Callers must serialize replacement with rendering.
-TGFX_API bool tc_material_replace_content(tc_material_handle dst, tc_material_handle src);
+// Capture expected_version before building the temporary source.
+TGFX_API bool tc_material_replace_content(tc_material_handle dst, uint32_t expected_version, tc_material_handle src);
 
 #ifdef __cplusplus
 }

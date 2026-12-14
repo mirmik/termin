@@ -454,6 +454,7 @@ def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None
     assert "u_removed" in saved_phase.uniforms
     assert "u_removed" in live_material.uniforms
     original_version = live_material.version
+    retained = live_material.read()
 
     payload["uniforms"] = {"u_color": [0.826, 0.8, 0.7, 1.0]}
     payload.pop("texture_refs")
@@ -467,7 +468,9 @@ def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None
         assert "u_removed" not in saved_phase.uniforms
         assert "u_removed" not in live_material.uniforms
         assert "u_albedo_texture" not in live_material.texture_sources
-        assert live_material.version > original_version
+        assert live_material.version == original_version + 1
+        assert retained.get_phase(0).uniforms["u_removed"] == 3.0
+        assert retained.texture_sources["u_albedo_texture"]["target"] == "OldTarget"
         original_version = live_material.version
 
     # A parse failure must preserve the last successfully published content.
@@ -479,3 +482,89 @@ def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None
     assert tuple(live_material.uniforms["u_color"]) == pytest.approx([0.826, 0.8, 0.7, 1.0])
     assert saved_phase == live_material.get_phase(0)
     assert tuple(saved_phase.uniforms["u_color"]) == pytest.approx([0.826, 0.8, 0.7, 1.0])
+
+
+def test_material_reload_keeps_a_concurrent_edit_during_dependency_resolution() -> None:
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    _register_stdlib_shader(rm, "CookTorrancePBR")
+    payload = {"uuid": str(uuid4()), "shader": "CookTorrancePBR"}
+    material, _ = _parse_material_content(json.dumps(payload), name="Original")
+    live = material.default_phase()
+    expected = material.version
+    shader = rm.get_shader("CookTorrancePBR")
+
+    def get_shader_with_interleaved_edit(_name):
+        live.set_param("u_concurrent", 42)
+        return shader
+
+    with patch.object(rm, "get_shader", side_effect=get_shader_with_interleaved_edit):
+        with pytest.raises(RuntimeError, match="prepare material edit"):
+            _parse_material_content(json.dumps(payload), name="Stale")
+    assert material.version == expected + 1
+    assert material.name == "Original"
+    assert material.uniforms["u_concurrent"] == 42
+
+
+def test_material_reload_rejects_missing_dependencies_and_incomplete_phases() -> None:
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    _register_stdlib_shader(rm, "CookTorrancePBR")
+    payload = {"uuid": str(uuid4()), "shader": "CookTorrancePBR"}
+    material, _ = _parse_material_content(json.dumps(payload), name="Original")
+    held = material.read()
+    for invalid in (
+        {"shader": "NoSuchShader"},
+        {"textures": {"u_albedo_texture": "no-such-texture"}},
+        {"phase_marks": ["not-registered"]},
+    ):
+        with pytest.raises(RuntimeError):
+            _parse_material_content(json.dumps(payload | invalid), name="Broken")
+        assert material.read().version_key == held.version_key
+        assert material.name == "Original"
+        assert material.default_phase().shader.uuid == held.get_phase(0).shader.uuid
+
+
+def test_legacy_material_without_uuid_uses_one_identity_during_reload(tmp_path) -> None:
+    from termin.default_assets.render.material_asset import MaterialAsset
+
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    _register_stdlib_shader(rm, "CookTorrancePBR")
+    path = tmp_path / "legacy.material"
+    path.write_text('{"shader": "CookTorrancePBR"}', encoding="utf-8")
+    asset = MaterialAsset.from_file(path)
+    owner = asset.material
+    assert asset.uuid == owner.uuid
+    rm.register_material_asset("Legacy", asset)
+    assert asset.reload()
+    assert owner._same_record(asset.material)
+    assert json.loads(path.read_text(encoding="utf-8"))["uuid"] == owner.uuid
+    rm.clear_runtime_state()
+
+
+def test_retired_catalog_entry_cannot_reload_into_a_reissued_uuid(tmp_path) -> None:
+    from termin.default_assets.render.material_plugin import MaterialImportPlugin
+    from termin.materials import TcMaterial
+
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    _register_stdlib_shader(rm, "CookTorrancePBR")
+    uuid = str(uuid4())
+    path = tmp_path / "retired.material"
+    content = json.dumps({"uuid": uuid, "shader": "CookTorrancePBR"})
+    path.write_text(content, encoding="utf-8")
+    rm.register_file(MaterialImportPlugin().preload(str(path)))
+    old = rm.get_material_by_uuid(uuid)
+    assert not old.is_loaded
+    removed = rm.unregister_runtime_asset_by_uuid("material", uuid)
+    assert removed is not None
+    replacement = TcMaterial.create("New", uuid)
+    before = replacement.read()
+    assert removed.material is None
+    assert not removed.reload()
+    assert not removed.load_from_content(content)
+    assert replacement.read().version_key == before.version_key
+    assert replacement.name == "New"
+    assert not old.is_loaded
+    rm.clear_runtime_state()

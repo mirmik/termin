@@ -75,15 +75,14 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             return layout;
         }
 
-        tc_material_phase* bake_phase(const TcMaterial& material) {
-            tc_material* raw = material.get();
+        const tc_material_phase* bake_phase(const tc_material* raw) {
             if (!raw) {
                 throw std::invalid_argument("SurfaceBakePass requires a loaded material");
             }
             if (raw->texture_source_count != 0) {
                 throw std::invalid_argument("SurfaceBakePass cannot bake dynamic material texture sources");
             }
-            tc_material_phase* phases[TC_MATERIAL_MAX_PHASES]{};
+            const tc_material_phase* phases[TC_MATERIAL_MAX_PHASES]{};
             if (tc_material_get_phases_for_phase(raw, TC_PHASE_OPAQUE, phases, TC_MATERIAL_MAX_PHASES) != 1) {
                 throw std::invalid_argument("SurfaceBakePass requires exactly one opaque phase");
             }
@@ -188,7 +187,7 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             return shader;
         }
 
-        void render(tc_material_phase* phase, const TcShader& shader, uint32_t columns, uint32_t rows) {
+        void render(const tc_material_phase* phase, const TcShader& shader, uint32_t columns, uint32_t rows) {
             tgfx::RenderContextFrameScope frame;
             frame.begin(context);
             if (!context.begin_pass(pass)) {
@@ -278,7 +277,8 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
         if (output.size() % tile_size != 0 || output.size() / tile_size != count) {
             throw std::invalid_argument("SurfaceBakePass output must have shape [N,R,R,12]");
         }
-        tc_material_phase* phase = bake_phase(material);
+        const auto held = material.read_loaded();
+        const tc_material_phase* phase = bake_phase(held.get());
         const TcShader shader = impl_->shader_for(TcShader(phase->shader));
         // Bound both GPU attachments and expanded vertex data even for R=1.
         const uint32_t max_axis = std::min(2048u, impl_->device->capabilities().max_texture_dimension_2d) / resolution;

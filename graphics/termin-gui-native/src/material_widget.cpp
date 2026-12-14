@@ -39,7 +39,8 @@ namespace termin::gui_native {
         if (tc_material_handle_is_invalid(material_.handle) || bounds().width <= 0.0f || bounds().height <= 0.0f)
             return;
 
-        const tc_material_phase* phase = material_.default_phase();
+        auto version = material_.read_loaded();
+        const tc_material_phase* phase = version.default_phase();
         tc_shader* shader = phase ? tc_shader_get(phase->shader) : nullptr;
         if (!shader) {
             tc_log_error("[MaterialWidget] material '%s' has no usable first phase", material_.uuid());
@@ -98,6 +99,7 @@ namespace termin::gui_native {
         ready.device = &device;
         ready.shader = TcShader(phase->shader);
         ready.shader_version = shader->version;
+        ready.material = std::move(version);
         prepared_ = std::make_shared<const tgfx::PreparedCanvasMaterial2D>(std::move(ready));
     }
 

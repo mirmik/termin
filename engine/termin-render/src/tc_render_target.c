@@ -125,11 +125,11 @@ static void rt_slot_release_owned(RenderTargetSlot* slot) {
         slot->pipeline_params = NULL;
     }
     if (!tc_texture_handle_is_invalid(slot->color_texture)) {
-        tc_texture_destroy(slot->color_texture);
+        tc_texture_release_handle(slot->color_texture);
         slot->color_texture = tc_texture_handle_invalid();
     }
     if (!tc_texture_handle_is_invalid(slot->depth_texture)) {
-        tc_texture_destroy(slot->depth_texture);
+        tc_texture_release_handle(slot->depth_texture);
         slot->depth_texture = tc_texture_handle_invalid();
     }
 }
@@ -392,11 +392,11 @@ void tc_render_target_set_kind(tc_render_target_handle h, tc_render_target_kind 
     RT_SLOTS[h.index].kind = kind;
     if (kind == TC_RENDER_TARGET_XR_STEREO) {
         if (!tc_texture_handle_is_invalid(RT_SLOTS[h.index].color_texture)) {
-            tc_texture_destroy(RT_SLOTS[h.index].color_texture);
+            tc_texture_release_handle(RT_SLOTS[h.index].color_texture);
             RT_SLOTS[h.index].color_texture = tc_texture_handle_invalid();
         }
         if (!tc_texture_handle_is_invalid(RT_SLOTS[h.index].depth_texture)) {
-            tc_texture_destroy(RT_SLOTS[h.index].depth_texture);
+            tc_texture_release_handle(RT_SLOTS[h.index].depth_texture);
             RT_SLOTS[h.index].depth_texture = tc_texture_handle_invalid();
         }
     }
@@ -685,11 +685,10 @@ void tc_render_target_ensure_textures(tc_render_target_handle h) {
     const tc_texture_encoding color_encoding = RT_SLOTS[idx].color_encoding;
     const tc_texture_format depth_format = RT_SLOTS[idx].depth_format;
 
-    // Owned through tc_texture_destroy on pool_free — no add_ref dance,
-    // the render target is the single owner. External code that wants
-    // longer-than-RT lifetime of these handles must take its own ref.
+    // The target owns the initial attachment reference. Published materials
+    // can keep an attachment alive after target destruction or a switch to XR.
     if (tc_texture_handle_is_invalid(RT_SLOTS[idx].color_texture)) {
-        tc_texture_handle ch = tc_texture_create(NULL);
+        tc_texture_handle ch = tc_texture_create_transient();
         tc_texture* tex = tc_texture_get(ch);
         if (tex) {
             tc_texture_set_storage_kind(tex, TC_TEXTURE_STORAGE_GPU_FIRST);
@@ -716,7 +715,7 @@ void tc_render_target_ensure_textures(tc_render_target_handle h) {
     }
 
     if (tc_texture_handle_is_invalid(RT_SLOTS[idx].depth_texture)) {
-        tc_texture_handle dh = tc_texture_create(NULL);
+        tc_texture_handle dh = tc_texture_create_transient();
         tc_texture* tex = tc_texture_get(dh);
         if (tex) {
             tc_texture_set_storage_kind(tex, TC_TEXTURE_STORAGE_GPU_FIRST);

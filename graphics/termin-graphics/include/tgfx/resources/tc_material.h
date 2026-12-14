@@ -172,6 +172,8 @@ typedef struct tc_material_texture_source {
 typedef struct tc_material_phase {
     // Canonical owner identity. Maintained by the material registry whenever
     // phases are inserted, removed, or copied; enables O(1) phase routing.
+    // Borrowed from the owning publication. NULL for stand-alone phases and edits.
+    const struct tc_material* owner_version;
     tc_material_handle owner_material;
     size_t owner_phase_index;
     tc_shader_handle shader;
@@ -206,19 +208,22 @@ typedef struct tc_material_phase {
 #define TC_MATERIAL_NAME_MAX 128
 
 typedef struct tc_material {
-    tc_resource_header header;
+    struct {
+        char uuid[TC_UUID_SIZE];
+        const char* name;
+        uint32_t version;
+        bool is_loaded;
+    } header;
+    const struct tc_resource_snapshot* _snapshot;
+    struct tc_material_storage* _edit; // non-NULL only during private construction
     tc_material_handle self_handle;
-
-    // Phases (different render passes: opaque, shadow, transparent, etc.)
-    tc_material_phase phases[TC_MATERIAL_MAX_PHASES];
-    size_t phase_count;
 
     // Metadata
     char shader_name[TC_MATERIAL_NAME_MAX];
     char shader_program_uuid[TC_UUID_SIZE];
     uint32_t shader_program_version;
     char active_phase_mark[TC_PHASE_MARK_MAX]; // force specific phase mark
-    const char* source_path;                   // interned path to .material file (or NULL)
+    const char* source_path;                   // owned by the publication (or NULL)
 
     // Texture handles for inspector (asset references, separate from phase textures)
     tc_material_texture texture_handles[TC_MATERIAL_MAX_TEXTURES];
@@ -228,6 +233,8 @@ typedef struct tc_material {
     // They override the phase's ordinary/default texture during rendering.
     tc_material_texture_source texture_sources[TC_MATERIAL_MAX_TEXTURES];
     size_t texture_source_count;
+    size_t phase_count;
+    tc_material_phase phases[TC_MATERIAL_MAX_PHASES];
 } tc_material;
 
 // ============================================================================
@@ -235,7 +242,7 @@ typedef struct tc_material {
 // ============================================================================
 
 // Find uniform by name in phase, returns NULL if not found
-static inline tc_uniform_value* tc_material_phase_find_uniform(tc_material_phase* phase, const char* name) {
+static inline const tc_uniform_value* tc_material_phase_find_uniform(const tc_material_phase* phase, const char* name) {
     for (size_t i = 0; i < phase->uniform_count; i++) {
         if (strcmp(phase->uniforms[i].name, name) == 0) {
             return &phase->uniforms[i];
@@ -245,7 +252,7 @@ static inline tc_uniform_value* tc_material_phase_find_uniform(tc_material_phase
 }
 
 // Find texture by name in phase, returns NULL if not found
-static inline tc_material_texture* tc_material_phase_find_texture(tc_material_phase* phase, const char* name) {
+static inline const tc_material_texture* tc_material_phase_find_texture(const tc_material_phase* phase, const char* name) {
     for (size_t i = 0; i < phase->texture_count; i++) {
         if (strcmp(phase->textures[i].name, name) == 0) {
             return &phase->textures[i];
@@ -292,15 +299,15 @@ TGFX_API void tc_material_phase_make_transparent(tc_material_phase* phase);
 // ============================================================================
 
 // Get default (first) phase
-static inline tc_material_phase* tc_material_default_phase(tc_material* mat) {
+static inline const tc_material_phase* tc_material_default_phase(const tc_material* mat) {
     return mat->phase_count > 0 ? &mat->phases[0] : NULL;
 }
 
 // Find phase by mark
-TGFX_API tc_material_phase* tc_material_find_phase(tc_material* mat, const char* mark);
+TGFX_API const tc_material_phase* tc_material_find_phase(const tc_material* mat, const char* mark);
 
 // Set uniform on all phases
-TGFX_API void tc_material_set_uniform(tc_material* mat, const char* name, tc_uniform_type type, const void* value);
+TGFX_API bool tc_material_set_uniform(tc_material* mat, const char* name, tc_uniform_type type, const void* value);
 TGFX_API bool tc_material_set_srgb_color(tc_material* mat, const char* name, tc_srgb_color value);
 TGFX_API bool tc_material_set_linear_color(tc_material* mat, const char* name, tc_linear_color value);
 TGFX_API bool tc_material_get_srgb_color(const tc_material* mat, const char* name, tc_srgb_color* out_value);
@@ -317,13 +324,6 @@ TGFX_API bool tc_material_set_texture_source(
 TGFX_API bool tc_material_clear_texture_source(tc_material* mat, const char* uniform_name);
 TGFX_API const tc_material_texture_source* tc_material_find_texture_source(const tc_material* mat,
                                                                            const char* uniform_name);
-
-// ============================================================================
-// Reference counting
-// ============================================================================
-
-TGFX_API void tc_material_add_ref(tc_material* mat);
-TGFX_API bool tc_material_release(tc_material* mat);
 
 #ifdef __cplusplus
 }

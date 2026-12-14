@@ -170,6 +170,5 @@ class VoxelVisualizer:
         if not isinstance(color, SrgbColor):
             raise TypeError("VoxelVisualizer.set_color expects SrgbColor")
         self._material.color = color
-        self._material.bump_version()
         if self._renderer is not None and self._parent.valid() and self._parent.scene is not None:
             self._parent.scene.request_render()

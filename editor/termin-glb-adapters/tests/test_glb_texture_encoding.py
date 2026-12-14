@@ -199,15 +199,12 @@ class _RecordingMaterial:
     def __init__(self):
         self.assigned = {}
 
-    def set_uniform_srgb_color(self, name, value):
-        self.assigned[name] = value
+    version = 1
 
-    def set_uniform_float(self, name, value):
-        pass
-
-    def set_texture(self, name, texture):
-        self.assigned[name] = texture
-        return 1
+    def set_params(self, params, *, textures, expected_version):
+        assert expected_version == self.version
+        self.assigned.update(params)
+        self.assigned.update(textures)
 
 
 def test_material_slots_select_their_declared_lookup_encoding() -> None:
@@ -332,7 +329,10 @@ def test_collision_lookup_binds_native_encodings_to_real_pbr_material() -> None:
 
     try:
         lookup = _build_texture_lookup(rm, scene)
+        previous = material.read()
         _configure_import_material(material, scene.materials[0], lookup)
+        assert material.version == previous.version + 1
+        assert previous.textures["u_albedo_texture"].uuid != material.textures["u_albedo_texture"].uuid
 
         albedo = material.textures["u_albedo_texture"]
         normal = material.textures["u_normal_texture"]

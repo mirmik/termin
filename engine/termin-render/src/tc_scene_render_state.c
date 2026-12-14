@@ -17,10 +17,7 @@
 static void release_skybox_material(tc_scene_skybox* skybox) {
     if (!skybox || tc_material_handle_is_invalid(skybox->material))
         return;
-    tc_material* material = tc_material_get(skybox->material);
-    if (material) {
-        tc_material_release(material);
-    }
+    tc_material_release(skybox->material);
     skybox->material = tc_material_handle_invalid();
 }
 
@@ -653,41 +650,23 @@ tc_mesh_handle tc_scene_get_skybox_mesh(tc_scene_handle h) {
     return tc_scene_skybox_ensure_mesh(&state->skybox);
 }
 
-void tc_scene_set_skybox_material(tc_scene_handle h, tc_material* material) {
-    if (!tc_scene_alive(h))
-        return;
-    if (!tc_scene_render_state_ensure(h))
+void tc_scene_set_skybox_material(tc_scene_handle h, tc_material_handle material) {
+    if (!tc_scene_alive(h) || !tc_scene_render_state_ensure(h))
         return;
     tc_scene_render_state* state = tc_scene_render_state_get(h);
-    if (!state)
+    if (!state || tc_material_handle_eq(state->skybox.material, material))
         return;
-    tc_scene_skybox* skybox = &state->skybox;
-    tc_material_handle material_handle = tc_material_handle_invalid();
-    if (material) {
-        material_handle = tc_material_find(material->header.uuid);
-        if (tc_material_handle_is_invalid(material_handle)) {
-            material_handle = tc_material_find_by_name(material->header.name);
-        }
-        if (tc_material_handle_is_invalid(material_handle)) {
-            return;
-        }
-        if (tc_material_handle_eq(skybox->material, material_handle)) {
-            return;
-        }
+    if (!tc_material_handle_is_invalid(material) && !tc_material_acquire(material)) {
+        tc_log_error("tc_scene_set_skybox_material: stale handle (%u,%u)", material.index, material.generation);
+        return;
     }
-    release_skybox_material(skybox);
-    skybox->material = tc_material_handle_invalid();
-    if (material) {
-        skybox->material = material_handle;
-        tc_material_add_ref(material);
-    }
+    release_skybox_material(&state->skybox);
+    state->skybox.material = material;
 }
 
-tc_material* tc_scene_get_skybox_material(tc_scene_handle h) {
-    if (!tc_scene_alive(h))
-        return NULL;
-    tc_scene_render_state* state = tc_scene_render_state_get(h);
-    return state ? tc_material_get(state->skybox.material) : NULL;
+tc_material_handle tc_scene_get_skybox_material(tc_scene_handle h) {
+    tc_scene_render_state* state = tc_scene_alive(h) ? tc_scene_render_state_get(h) : NULL;
+    return state ? state->skybox.material : tc_material_handle_invalid();
 }
 
 tc_scene_lighting* tc_scene_get_lighting(tc_scene_handle h) {

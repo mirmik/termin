@@ -117,6 +117,8 @@ target_include_directories(termin_graphics PUBLIC
     $<INSTALL_INTERFACE:include>
 )
 
+find_package(Threads REQUIRED)
+target_link_libraries(termin_graphics PRIVATE Threads::Threads)
 target_link_libraries(termin_graphics PUBLIC
     tcbase::termin_base
     tmesh::termin_mesh
@@ -176,6 +178,7 @@ set(TGFX2_SOURCES
     src/tgfx2_interop.cpp
     src/tgfx2/tc_mesh_bridge.cpp
     src/tgfx2/tc_mesh_buffer_cache.cpp
+    src/tgfx2/tc_dependency_retirements.cpp
     src/tgfx2/tc_sampler_bridge.cpp
     src/tgfx2/tc_shader_bridge.cpp
     src/tgfx2/tc_texture_upload.cpp
@@ -654,6 +657,7 @@ if(TERMIN_BUILD_TESTS)
     add_executable(tgfx_tests
         tests/main.cpp
         tests/tests_tc_texture.cpp
+        tests/tests_material_dependencies.cpp
         tests/tests_vertex_layout.cpp
         tests/tests_log.cpp
         tests/tests_phase.cpp
@@ -665,10 +669,16 @@ if(TERMIN_BUILD_TESTS)
         ${CMAKE_CURRENT_SOURCE_DIR}/tests
         ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
     )
-    target_link_libraries(tgfx_tests PRIVATE termin_graphics)
+    target_link_libraries(tgfx_tests PRIVATE termin_graphics Threads::Threads)
     termin_set_rpath_test(tgfx_tests)
 
     add_test(NAME tgfx_tests COMMAND tgfx_tests)
+
+    add_executable(termin_material_versions_test tests/test_material_versions.cpp)
+    target_include_directories(termin_material_versions_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)
+    target_link_libraries(termin_material_versions_test PRIVATE termin_graphics Threads::Threads)
+    termin_set_rpath_test(termin_material_versions_test)
+    add_test(NAME termin_material_versions_test COMMAND termin_material_versions_test)
 
     add_executable(tgfx_mesh_test tests/test_mesh.c)
     target_link_libraries(tgfx_mesh_test PRIVATE termin_graphics)
@@ -824,7 +834,6 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
     )
     target_compile_definitions(tgfx2_device_factory_test PRIVATE
         TGFX2_TEST_FONT_PATH="${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/recastnavigation/RecastDemo/Bin/DroidSans.ttf")
-    find_package(Threads REQUIRED)
     target_link_libraries(tgfx2_device_factory_test PRIVATE termin_graphics2 Threads::Threads)
     if(TGFX2_ENABLE_OPENGL)
         target_sources(tgfx2_device_factory_test PRIVATE

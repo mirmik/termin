@@ -1,6 +1,9 @@
 #include "guard_main.h"
 
+#include "tgfx/resources/tc_shader_registry.h"
+#include "tgfx/resources/tc_texture_registry.h"
 #include "tgfx/tgfx_mesh_handle.hpp"
+#include "tgfx2/tc_dependency_retirements.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_bridge.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
@@ -18,6 +21,15 @@ namespace {
         int ensure_mesh_count = 0;
         int fail_buffer_number = 0;
         std::vector<tgfx::BufferHandle> destroyed;
+        std::vector<uint32_t> retired_shaders;
+        std::vector<uint32_t> retired_textures;
+
+        void invalidate_tc_shader_cache(uint32_t index) override {
+            retired_shaders.push_back(index);
+        }
+        void invalidate_tc_texture_cache(uint32_t index) override {
+            retired_textures.push_back(index);
+        }
 
         tgfx::BackendType backend_type() const override {
             return tgfx::BackendType::Null;
@@ -278,4 +290,54 @@ TEST_CASE("mesh cache retries a failed index upload without leaking the vertex b
     CHECK(cache.ensure(device, held.get()) == buffers);
     cache.clear(device);
     CHECK_EQ(device.destroyed.size(), 3u);
+}
+
+TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused slot twice") {
+    FakeRenderDevice device;
+    tgfx::TcDependencyRetirements retirements;
+    auto shader = tc_shader_create(nullptr);
+    auto texture = tc_texture_create(nullptr);
+    REQUIRE(tc_shader_acquire(shader));
+    REQUIRE(tc_texture_is_valid(texture));
+    retirements.observe(device, *tc_shader_get(shader));
+    retirements.observe(device, *tc_texture_get(texture));
+
+    bool released = false;
+    auto release = [&]() {
+        released = tc_shader_release_handle(shader) && tc_texture_destroy(texture);
+    };
+    std::thread(release).join();
+    REQUIRE(released);
+    CHECK(device.retired_shaders.empty());
+    CHECK(device.retired_textures.empty());
+
+    const auto old_shader = shader;
+    const auto old_texture = texture;
+    shader = tc_shader_create(nullptr);
+    texture = tc_texture_create(nullptr);
+    REQUIRE(tc_shader_acquire(shader));
+    REQUIRE(tc_texture_is_valid(texture));
+    REQUIRE_EQ(shader.index, old_shader.index);
+    REQUIRE_EQ(texture.index, old_texture.index);
+    REQUIRE(shader.generation != old_shader.generation);
+    REQUIRE(texture.generation != old_texture.generation);
+
+    retirements.observe(device, *tc_shader_get(shader));
+    retirements.observe(device, *tc_texture_get(texture));
+    REQUIRE_EQ(device.retired_shaders.size(), 1u);
+    REQUIRE_EQ(device.retired_textures.size(), 1u);
+    CHECK_EQ(device.retired_shaders.front(), shader.index);
+    CHECK_EQ(device.retired_textures.front(), texture.index);
+    retirements.collect(device);
+    CHECK_EQ(device.retired_shaders.size(), 1u);
+    CHECK_EQ(device.retired_textures.size(), 1u);
+
+    std::thread(release).join();
+    REQUIRE(released);
+    CHECK_EQ(device.retired_shaders.size(), 1u);
+    CHECK_EQ(device.retired_textures.size(), 1u);
+    retirements.collect(device);
+    retirements.collect(device);
+    CHECK_EQ(device.retired_shaders.size(), 2u);
+    CHECK_EQ(device.retired_textures.size(), 2u);
 }

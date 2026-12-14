@@ -100,11 +100,14 @@ namespace {
             termin::TcMaterial::create("FoliageAuxiliaryPassPixelMaterial", "foliage-auxiliary-pass-pixel-material");
         if (!material.is_valid())
             return {};
-        tc_material_phase* phase = material.add_phase(tc_shader_handle_invalid(), "opaque", 0);
+        auto draft = material.edit();
+        tc_material_phase* phase = draft.add_phase(tc_shader_handle_invalid(), "opaque", 0);
         if (!phase)
             return {};
         phase->state = tc_render_state_opaque();
         phase->state.cull = 0;
+        if (!draft.commit())
+            return {};
         return material;
     }
 

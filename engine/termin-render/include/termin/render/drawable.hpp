@@ -72,18 +72,14 @@ namespace termin {
     struct PhaseDrawCall {
         Entity entity;
         tc_component* component = nullptr;
-        tc_material_phase* phase = nullptr;
         TcShader final_shader;
         int priority = 0;
         int geometry_id = 0;
         size_t item_index = SIZE_MAX;
-        tc_material_handle material = tc_material_handle_invalid();
+        // Python-authored draw calls refer to a live slot. Frame passes use
+        // item_index instead and borrow the phase from the frame snapshot.
         size_t phase_index = SIZE_MAX;
         TcMaterial material_owner;
-
-        tc_material_phase* resolve_phase() const {
-            return tc_material_resolve_phase(material, phase_index, phase);
-        }
     };
 
 } // namespace termin

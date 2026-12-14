@@ -991,3 +991,22 @@ def test_final_color_shader_remains_executable_without_surface_metadata():
     assert shader.is_executable is True
     assert shader.program_role.name == "EXECUTABLE"
     assert shader.surface_producer is None
+
+
+def test_parsed_material_failure_keeps_an_existing_declaration_unloaded():
+    from uuid import uuid4
+
+    from termin.materials import TcMaterial
+
+    _register_surface_contracts()
+    program = parse_shader_text(_surface_shader())
+    uuid = str(uuid4())
+    declared = TcMaterial.declare(uuid, "Lazy")
+    with pytest.raises(ValueError, match="expects SrgbColor"):
+        create_material_from_parsed(program, shader_uuid=uuid, color=(1.0, 0.0, 0.0, 1.0))
+    assert not declared.is_loaded
+    assert declared.name == "Lazy"
+    material = create_material_from_parsed(program, shader_uuid=uuid)
+    assert declared._same_record(material)
+    assert material.version == 1
+    assert material.phase_count == 1

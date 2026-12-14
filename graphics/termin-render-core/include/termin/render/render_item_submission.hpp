@@ -53,7 +53,7 @@ namespace termin {
         tgfx::IRenderDevice* device = nullptr;
         MaterialMeshVertexInput mesh_vertex_input = MaterialMeshVertexInput::FullMaterial;
         const RenderContext* draw_context = nullptr;
-        tc_material_phase* material_phase = nullptr;
+        const tc_material_phase* material_phase = nullptr;
         tc_phase_mask phase = TC_PHASE_NONE;
         const char* debug_pass_name = nullptr;
         const char* debug_entity_name = nullptr;
@@ -181,7 +181,7 @@ namespace termin {
         const tc_render_item* item = nullptr;
         size_t item_index = SIZE_MAX;
         size_t source_draw_index = SIZE_MAX;
-        tc_material_phase* material_phase = nullptr;
+        const tc_material_phase* material_phase = nullptr;
         tc_shader_handle candidate_shader = tc_shader_handle_invalid();
         const RenderItemTaskPlanningContract* contract = nullptr;
     };

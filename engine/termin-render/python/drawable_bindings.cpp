@@ -16,7 +16,7 @@ namespace nb = nanobind;
 namespace termin {
 
     PythonRenderItem
-    PythonRenderItem::mesh(const TcMesh& mesh, tc_material_phase* phase, int geometry_id, size_t submesh_index) {
+    PythonRenderItem::mesh(const TcMesh& mesh, const tc_material_phase* phase, int geometry_id, size_t submesh_index) {
         PythonRenderItem result{};
         result.item.kind = TC_RENDER_ITEM_KIND_MESH;
         result.item.flags = TC_RENDER_ITEM_FLAG_NONE;
@@ -26,7 +26,10 @@ namespace termin {
         result.item.material_phase_index = SIZE_MAX;
         if (phase) {
             result.item.flags |= TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
-            tc_material_find_phase_ref(phase, &result.item.material, &result.item.material_phase_index);
+            result.material_version = TcMaterialRead::retain(phase->owner_version);
+            if (!result.material_version ||
+                !tc_material_find_phase_ref(phase, &result.item.material, &result.item.material_phase_index))
+                throw std::runtime_error("RenderItem.mesh requires a phase from a material version");
             result.material_owner = TcMaterial(result.item.material);
         }
         result.mesh_owner = mesh;
@@ -48,11 +51,18 @@ namespace termin {
             .def_rw("entity", &PhaseDrawCall::entity)
             .def_prop_rw(
                 "phase",
-                [](PhaseDrawCall& self) { return TcMaterialPhaseRef::from_phase(self.resolve_phase()); },
+                [](PhaseDrawCall& self) -> std::optional<TcMaterialPhaseRef> {
+                    if (!self.material_owner.is_valid())
+                        return std::nullopt;
+                    auto held = self.material_owner.read_loaded();
+                    if (!held.get_phase(self.phase_index))
+                        return std::nullopt;
+                    return TcMaterialPhaseRef{self.material_owner, self.phase_index};
+                },
                 [](PhaseDrawCall& self, const std::optional<TcMaterialPhaseRef>& phase) {
-                    self.phase = nullptr;
+                    if (phase && phase->snapshot)
+                        throw std::runtime_error("PhaseDrawCall requires a live material phase");
                     self.material_owner = phase ? phase->material : TcMaterial();
-                    self.material = self.material_owner.handle;
                     self.phase_index = phase ? phase->index : SIZE_MAX;
                 })
             .def_rw("priority", &PhaseDrawCall::priority)
@@ -63,12 +73,19 @@ namespace termin {
             .def_static(
                 "mesh",
                 [](const TcMesh& mesh, const std::optional<TcMaterialPhaseRef>& phase, int geometry_id, size_t submesh_index) {
-                    return PythonRenderItem::mesh(mesh, phase ? &phase->value() : nullptr, geometry_id, submesh_index);
+                    auto version = phase ? phase->read() : TcMaterialRead{};
+                    return PythonRenderItem::mesh(
+                        mesh, phase ? version.get_phase(phase->index) : nullptr, geometry_id, submesh_index);
                 },
                 nb::arg("mesh"),
                 nb::arg("phase") = nb::none(),
                 nb::arg("geometry_id") = 0,
                 nb::arg("submesh_index") = 0)
+            .def_prop_ro("phase", [](const PythonRenderItem& self) -> std::optional<TcMaterialPhaseRef> {
+                if (!self.material_version)
+                    return std::nullopt;
+                return TcMaterialPhaseRef{{}, self.item.material_phase_index, self.material_version};
+            })
             .def_prop_ro("kind", [](const PythonRenderItem& self) { return self.item.kind; })
             .def_prop_ro("geometry_id", [](const PythonRenderItem& self) { return self.item.geometry_id; });
     }

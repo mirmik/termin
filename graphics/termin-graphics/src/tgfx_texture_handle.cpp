@@ -2,6 +2,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <tcbase/tc_log.hpp>
+#include <tcbase/tc_string.h>
 #include <tgfx/tgfx_texture_handle.hpp>
 
 namespace termin {
@@ -65,7 +66,8 @@ namespace termin {
         // Check if texture already exists
         tc_texture_handle h = tc_texture_find(final_uuid);
         if (!tc_texture_handle_is_invalid(h)) {
-            tc_texture* tex = tc_texture_get(h);
+            TcTexture result(h);
+            tc_texture* tex = result.get();
             if (tex) {
                 if (!tc_texture_set_data(tex,
                                          &pixels,
@@ -80,7 +82,7 @@ namespace termin {
                     return TcTexture();
                 }
             }
-            return TcTexture(h);
+            return result;
         }
 
         // Create new texture
@@ -169,10 +171,7 @@ namespace termin {
         tc_texture_set_mipmap(tex, false);
         tex->header.version = 1;
 
-        if (tex->header.name) {
-            free((void*)tex->header.name);
-        }
-        tex->header.name = strdup("__dummy_shadow_1x1__");
+        tex->header.name = tc_intern_string(SHADOW_UUID);
 
         return TcTexture(h);
     }

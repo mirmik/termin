@@ -149,13 +149,19 @@ class DefaultAssetResourceMixin:
         uuid: str | None = None,
     ) -> None:
         """Register MaterialAsset."""
+        from termin.materials import TcMaterial
+
         material = asset.cached_data
-        if material is not None and material.uuid != asset.uuid:
-            log.error(
-                f"[DefaultResourceManager] Material asset UUID '{asset.uuid}' "
-                f"does not match TcMaterial UUID '{material.uuid}'"
-            )
-            raise ValueError("Material asset and native handle UUIDs must match")
+        if material is not None:
+            if material.uuid != asset.uuid or (uuid is not None and uuid != material.uuid):
+                log.error(
+                    f"[DefaultResourceManager] Material UUID '{uuid or asset.uuid}' "
+                    f"does not match TcMaterial UUID '{material.uuid}'"
+                )
+                raise ValueError("Material asset and native handle UUIDs must match")
+            if not TcMaterial.from_uuid(material.uuid)._same_record(material):
+                log.error(f"[DefaultResourceManager] Unpublished material '{material.uuid}'")
+                raise ValueError("Cannot register an unpublished material")
         self._material_registry.register(name, asset, source_path=source_path, uuid=uuid)
 
     def register_material(

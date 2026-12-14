@@ -36,14 +36,6 @@ extern "C" {
 #include "tgfx/resources/tc_texture_registry.h"
 }
 
-static void opengl_invalidate_tc_texture_trampoline(uint32_t pool_index, void* user) {
-    static_cast<tgfx::OpenGLRenderDevice*>(user)->invalidate_tc_texture_cache(pool_index);
-}
-
-static void opengl_invalidate_tc_shader_trampoline(uint32_t pool_index, void* user) {
-    static_cast<tgfx::OpenGLRenderDevice*>(user)->invalidate_tc_shader_cache(pool_index);
-}
-
 namespace tgfx {
 
     namespace {
@@ -165,9 +157,6 @@ namespace tgfx {
         query_capabilities();
         enforce_clip_space_contract();
         ensure_ring_ubo();
-
-        tc_texture_registry_add_destroy_hook(&opengl_invalidate_tc_texture_trampoline, this);
-        tc_shader_registry_add_destroy_hook(&opengl_invalidate_tc_shader_trampoline, this);
     }
 
     void OpenGLRenderDevice::enforce_clip_space_contract() {
@@ -193,9 +182,6 @@ namespace tgfx {
     }
 
     OpenGLRenderDevice::~OpenGLRenderDevice() {
-        tc_shader_registry_remove_destroy_hook(&opengl_invalidate_tc_shader_trampoline, this);
-        tc_texture_registry_remove_destroy_hook(&opengl_invalidate_tc_texture_trampoline, this);
-
         destroy_pixel_readback_resources();
 
         for (auto& pair : tc_shader_cache_) {
@@ -485,6 +471,7 @@ namespace tgfx {
             return {};
         }
 
+        tc_retirements_.observe(*this, *tex);
         const uint32_t pool_index = tex->header.pool_index;
         const uint32_t version = tex->header.version;
         auto it = tc_texture_cache_.find(pool_index);
@@ -609,6 +596,7 @@ namespace tgfx {
         const bool has_vs = shader->vertex_source && shader->vertex_source[0] != '\0';
         const bool artifacts_required = tc_shader_requires_artifacts(shader);
         const auto shader_language = static_cast<tc_shader_language>(shader->language);
+        tc_retirements_.observe(*this, *shader);
         const uint32_t pool_index = shader->pool_index;
         const uint32_t version = shader->version;
         const auto& resolver = shader_artifact_resolver();
@@ -1408,6 +1396,7 @@ namespace tgfx {
     }
 
     void OpenGLRenderDevice::submit(ICommandList& /*cmd*/) {
+        tc_retirements_.collect(*this);
         tc_mesh_cache_.collect(*this);
         // Immediate mode: commands already executed. Flush for safety.
         glFlush();

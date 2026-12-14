@@ -13,10 +13,6 @@ namespace termin {
 
     namespace {
 
-        tc_material_phase* resolve_render_item_material_phase(const tc_render_item& item) {
-            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
-        }
-
         RenderItemTaskPlanningContract geometry_task_planning_contract(
             tc_phase_mask phase, const MaterialPipelinePassContract& shader_contract, const char* debug_pass_name) {
             RenderItemTaskPlanningContract contract{};
@@ -37,7 +33,7 @@ namespace termin {
         }
 
         bool plan_geometry_item_shader(const tc_render_item& item,
-                                       tc_material_phase* phase,
+                                       const tc_material_phase* phase,
                                        tc_shader_handle candidate_shader,
                                        tc_phase_mask requested_phase,
                                        const MaterialPipelinePassContract& shader_contract,
@@ -177,7 +173,7 @@ namespace termin {
 
                 tc_shader_handle original_shader = ctx->base_shader;
                 if (ctx->pass->uses_material_phase_shader_override()) {
-                    tc_material_phase* phase = resolve_render_item_material_phase(item);
+                    const tc_material_phase* phase = item.material_phase;
                     if (phase && !tc_shader_handle_is_invalid(phase->shader)) {
                         original_shader = phase->shader;
                     }
@@ -186,7 +182,7 @@ namespace termin {
                 RenderTaskList tasks;
                 if (!plan_geometry_item_shader(item,
                                                ctx->pass->uses_material_phase_shader_override()
-                                                   ? resolve_render_item_material_phase(item)
+                                                   ? item.material_phase
                                                    : nullptr,
                                                original_shader,
                                                ctx->phase,
@@ -289,12 +285,12 @@ namespace termin {
                 group_begin = group_end;
                 continue;
             }
-            tc_material_phase* selected_phase = nullptr;
+            const tc_material_phase* selected_phase = nullptr;
             const bool use_batch_shader = batch_shader && (item.flags & TC_RENDER_ITEM_FLAG_BATCHED_GEOMETRY);
             tc_shader_handle original_shader = use_batch_shader ? batch_shader->base_shader : base_shader;
             MaterialShaderVariantBatch& selected_variants = use_batch_shader ? *batch_shader_variants : shader_variants;
             if (uses_material_phase_shader_override() && render_item_matches_phase(item, collect_phase)) {
-                selected_phase = resolve_render_item_material_phase(item);
+                selected_phase = item.material_phase;
                 if (selected_phase && !tc_shader_handle_is_invalid(selected_phase->shader)) {
                     original_shader = selected_phase->shader;
                 }
@@ -315,11 +311,7 @@ namespace termin {
                 dc.item_index = selected_index;
                 dc.geometry_id = item.geometry_id;
                 dc.pick_id = get_pick_id(ent);
-                if (selected_phase) {
-                    dc.material_phase = selected_phase;
-                    dc.material = item.material;
-                    dc.phase_index = item.material_phase_index;
-                }
+                dc.use_material_phase = selected_phase != nullptr;
                 cached_draw_calls_.push_back(std::move(dc));
             }
             group_begin = group_end;

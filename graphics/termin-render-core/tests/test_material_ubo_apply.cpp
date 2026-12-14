@@ -11,6 +11,7 @@ GUARD_TEST_MAIN();
 #include <vector>
 
 #include <tcbase/tc_log.h>
+#include <tgfx/tgfx_material_handle.hpp>
 #include <termin/render/material_ubo_apply.hpp>
 #include <tgfx2/frame_data_cache.hpp>
 #include <tgfx2/pipeline_cache.hpp>
@@ -137,15 +138,16 @@ namespace {
 
     struct MaterialTextureLoader {
         tc_texture_handle handle = tc_texture_handle_invalid();
-        bool relocated = false;
+        bool grew_with_stable_record = false;
 
         static bool load(const char*, void* user) {
             auto& loader = *static_cast<MaterialTextureLoader*>(user);
-            const auto old = reinterpret_cast<uintptr_t>(tc_texture_get(loader.handle));
+            const auto* old = tc_texture_get(loader.handle);
+            const auto before = tc_texture_count();
             for (int i = 0; i < 64; ++i)
                 tc_texture_create(nullptr);
             tc_texture* texture = tc_texture_get(loader.handle);
-            loader.relocated = old != reinterpret_cast<uintptr_t>(texture);
+            loader.grew_with_stable_record = old == texture && tc_texture_count() == before + 64;
             auto sampler = tc_sampler_desc_default();
             sampler.address_u = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
             sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
@@ -156,6 +158,48 @@ namespace {
             return tc_texture_set_data(texture, &pixels, nullptr, nullptr);
         }
     };
+}
+
+TEST_CASE("symbolic texture sources are resolved from the held phase even after record destruction") {
+    tc_material_init();
+    {
+        auto owner = termin::TcMaterial::create("source");
+        auto edit = owner.edit();
+        auto* phase = edit.add_phase(tc_shader_handle_invalid(), "opaque", 0);
+        REQUIRE(phase);
+        REQUIRE(tc_material_phase_declare_texture_slot(phase, "u_history"));
+        REQUIRE(tc_material_set_texture_source(edit.get(), "u_history", "target", "Previous", "color"));
+        REQUIRE(edit.commit());
+        auto previous = owner.read();
+        REQUIRE(previous.default_phase());
+        REQUIRE(owner.set_texture_source("u_history", "target", "Next", "color"));
+        auto next = owner.read();
+        REQUIRE(next.default_phase());
+        owner = {};
+        REQUIRE(tc_material_count() == 0);
+
+        MaterialTextureDevice device;
+        tc_shader_resource_binding resource{};
+        std::snprintf(resource.name, sizeof(resource.name), "%s", "u_history");
+        resource.kind = TC_SHADER_RESOURCE_TEXTURE;
+        resource.scope = TC_SHADER_RESOURCE_SCOPE_MATERIAL;
+        resource.stage_mask = TC_SHADER_STAGE_FRAGMENT;
+        tc_shader shader{};
+        shader.has_resource_layout = 1;
+        shader.resource_bindings = &resource;
+        shader.resource_binding_count = 1;
+        const termin::ResolvedMaterialTextureSources sources{
+            {"target", "Previous", "color", tgfx::TextureHandle{111}},
+            {"target", "Next", "color", tgfx::TextureHandle{222}},
+        };
+        auto old_bindings = termin::resolve_material_phase_textures(*previous.default_phase(), shader, device, &sources);
+        auto new_bindings = termin::resolve_material_phase_textures(*next.default_phase(), shader, device, &sources);
+        REQUIRE(old_bindings.size() == 1u);
+        REQUIRE(new_bindings.size() == 1u);
+        CHECK(old_bindings[0].texture.id == 111u);
+        CHECK(new_bindings[0].texture.id == 222u);
+    }
+    tc_material_shutdown();
 }
 
 TEST_CASE("material binding passes the CPU sampler and reuses the image after sampler edits") {
@@ -246,14 +290,14 @@ TEST_CASE("material binding passes the CPU sampler and reuses the image after sa
     context.end_frame();
 }
 
-TEST_CASE("texture binding reacquires sampler state after lazy registry relocation") {
+TEST_CASE("texture binding reacquires sampler state after lazy registry growth") {
     MaterialTextureRegistry registry;
     MaterialTextureLoader loader;
     loader.handle = tc_texture_declare("material-lazy-sampler", "lazy sampler");
     tc_resource_set_loader(MaterialTextureLoader::load, &loader);
     MaterialTextureDevice device;
     const auto binding = termin::resolve_tc_texture_binding(device, loader.handle);
-    REQUIRE(loader.relocated);
+    REQUIRE(loader.grew_with_stable_record);
     CHECK(static_cast<bool>(binding.texture));
     CHECK(static_cast<bool>(binding.sampler));
     REQUIRE(device.samplers.size() == 1u);

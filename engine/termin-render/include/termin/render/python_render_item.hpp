@@ -11,12 +11,13 @@ namespace termin {
     struct PythonRenderItem {
         tc_render_item item{};
         TcMaterial material_owner;
+        TcMaterialRead material_version;
         TcMesh mesh_owner;
 
         PythonRenderItem() = default;
 
         static PythonRenderItem
-        mesh(const TcMesh& mesh, tc_material_phase* phase, int geometry_id = 0, size_t submesh_index = 0);
+        mesh(const TcMesh& mesh, const tc_material_phase* phase, int geometry_id = 0, size_t submesh_index = 0);
     };
 
 } // namespace termin

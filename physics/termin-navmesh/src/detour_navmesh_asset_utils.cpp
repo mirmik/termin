@@ -73,16 +73,16 @@ namespace termin {
         return contract;
     }
 
-    tc_material_phase* add_builtin_slang_debug_phase(TcMaterial& material,
-                                                     const char* shader_uuid,
-                                                     const char* shader_name,
-                                                     const char* phase_mark,
-                                                     int priority,
-                                                     const tc_render_state& state,
-                                                     const tc_shader_contract_desc& shader_contract) {
+    bool add_builtin_slang_debug_phase(TcMaterial& material,
+                                       const char* shader_uuid,
+                                       const char* shader_name,
+                                       const char* phase_mark,
+                                       int priority,
+                                       const tc_render_state& state,
+                                       const tc_shader_contract_desc& shader_contract) {
         if (!material.is_valid()) {
             tc_log_error("[NavMesh] cannot add debug shader '%s': material is invalid", shader_name);
-            return nullptr;
+            return false;
         }
 
         const std::string vertex_source = tgfx::load_builtin_shader_stage_source_from_catalog(shader_uuid, "vertex");
@@ -90,7 +90,7 @@ namespace termin {
             tgfx::load_builtin_shader_stage_source_from_catalog(shader_uuid, "fragment");
         if (vertex_source.empty() || fragment_source.empty()) {
             tc_log_error("[NavMesh] Failed to load debug shader '%s'", shader_uuid);
-            return nullptr;
+            return false;
         }
 
         TcMaterialPhaseFromSourcesInfo phase_info;
@@ -106,14 +106,13 @@ namespace termin {
         phase_info.priority = priority;
         phase_info.state = state;
 
-        tc_material_phase* phase = material.add_phase_from_sources(phase_info);
-
-        if (!phase) {
+        auto edit = material.edit();
+        if (!edit || !edit.add_phase_from_sources(phase_info) || !edit.commit()) {
             tc_log_error("[NavMesh] Failed to add phase to debug material for shader '%s'", shader_name);
-            return nullptr;
+            return false;
         }
 
-        return phase;
+        return true;
     }
 
     std::string json_escape(const std::string& value) {
@@ -331,16 +330,17 @@ namespace termin {
         state.cull = 0;
         state.blend = 0;
 
-        tc_material_phase* phase = add_builtin_slang_debug_phase(material,
-                                                                 NAVMESH_DEBUG_SHADER_UUID,
-                                                                 "navmesh_debug_shader",
-                                                                 NAVMESH_DEBUG_PHASE,
-                                                                 0,
-                                                                 state,
-                                                                 navmesh_vertex_color_debug_shader_contract());
+        const bool added = add_builtin_slang_debug_phase(material,
+                                                         NAVMESH_DEBUG_SHADER_UUID,
+                                                         "navmesh_debug_shader",
+                                                         NAVMESH_DEBUG_PHASE,
+                                                         0,
+                                                         state,
+                                                         navmesh_vertex_color_debug_shader_contract());
 
-        if (!phase) {
+        if (!added) {
             tc_log_error("[NavMesh] Failed to add phase to debug material");
+            material = {};
         }
 
         return material;

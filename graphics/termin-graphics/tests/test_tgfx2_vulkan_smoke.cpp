@@ -1117,16 +1117,17 @@ struct TextureBridgeLoadProbe {
     tc_texture_handle handle;
     bool success;
     bool replace;
-    bool relocated = false;
+    bool stable_after_growth = false;
 };
 
 static bool load_bridge_texture(const char* uuid, void* user_data) {
     auto& probe = *static_cast<TextureBridgeLoadProbe*>(user_data);
     const std::string stable_uuid(uuid);
-    const auto old_address = reinterpret_cast<uintptr_t>(tc_texture_get(probe.handle));
+    const auto* original = tc_texture_get(probe.handle);
+    const auto previous_count = tc_texture_count();
     for (int i = 0; i < 64; ++i)
         tc_texture_create(nullptr);
-    probe.relocated = reinterpret_cast<uintptr_t>(tc_texture_get(probe.handle)) != old_address;
+    probe.stable_after_growth = tc_texture_count() == previous_count + 64 && tc_texture_get(probe.handle) == original;
     if (probe.replace) {
         tc_texture_destroy(probe.handle);
         probe.handle = tc_texture_declare(stable_uuid.c_str(), "replacement");
@@ -1146,7 +1147,7 @@ static bool verify_texture_bridge_loading(tgfx::IRenderDevice& device) {
             tc_resource_set_loader(load_bridge_texture, &probe);
             const auto gpu = device.ensure_tc_texture(tc_texture_get(probe.handle));
             tc_resource_clear_loader();
-            bool valid = probe.relocated && static_cast<bool>(gpu) == (success && !replace);
+            bool valid = probe.stable_after_growth && static_cast<bool>(gpu) == (success && !replace);
             if (gpu) {
                 const auto desc = device.texture_desc(gpu);
                 valid = valid && desc.width == 1 && desc.height == 1;

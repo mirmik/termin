@@ -66,6 +66,24 @@ def uses_material_names(graph_data: dict | None, material_names: Iterable[str]) 
     return bool(material_pass_materials(graph_data) & names)
 
 
+def _loaded_shader_materials(resource_manager, shader_name: str, shader_uuid: str):
+    # Display names can be ambiguous. A missing shader may initially leave
+    # only a name on an empty material, recoverable when the shader appears.
+    for asset in tuple(resource_manager.iter_runtime_assets("material")):
+        if not asset.is_loaded:
+            continue
+        material = asset.cached_data
+        current = material.read() if material is not None else None
+        if current is None:
+            continue
+        if current.shader_program_uuid:
+            if current.shader_program_uuid != shader_uuid:
+                continue
+        elif current.shader_name != shader_name:
+            continue
+        yield asset, material, current
+
+
 def refresh_loaded_materials_for_shader(
     resource_manager,
     shader_name: str,
@@ -79,21 +97,12 @@ def refresh_loaded_materials_for_shader(
     from termin.default_assets.render.shader_asset import update_material_shader
 
     updated: set[str] = set()
-    for material_name in resource_manager.list_material_names():
-        material_asset = resource_manager.get_material_asset(material_name)
-        if material_asset is None:
-            continue
-        if not material_asset.is_loaded:
-            continue
-
-        material = material_asset.material
-        if material is None:
-            continue
-        if material.shader_name != shader_name:
-            continue
-
+    for material_asset, material, current in _loaded_shader_materials(resource_manager, shader_name, shader_uuid):
+        material_name = material_asset.name
         try:
-            update_material_shader(material, program, shader_name, shader_uuid)
+            update_material_shader(
+                material, program, shader_name, shader_uuid, expected_version=current.version
+            )
             material_asset._bump_version()
             updated.add(material_name)
         except Exception:
@@ -112,14 +121,14 @@ def refresh_loaded_materials_for_shader(
 
 def sync_loaded_material_shader_version(resource_manager, shader_name: str, program) -> None:
     """Advance dependency versions when phase sources changed without schema changes."""
-    for material_name in resource_manager.list_material_names():
-        material_asset = resource_manager.get_material_asset(material_name)
-        if material_asset is None or not material_asset.is_loaded:
-            continue
-        material = material_asset.material
-        if material is None or material.shader_name != shader_name:
-            continue
-        material.set_shader_program_dependency(program.uuid, program.version)
+    for asset, material, current in _loaded_shader_materials(resource_manager, shader_name, program.uuid):
+        try:
+            material.set_shader_program_dependency(program.uuid, program.version, expected_version=current.version)
+        except RuntimeError:
+            log.error(
+                f"[ShaderAssetPlugin] Failed to update shader dependency of '{asset.name}'",
+                exc_info=True,
+            )
 
 
 def reload_pipelines_for_material_dependencies(resource_manager, material_names: set[str]) -> None:

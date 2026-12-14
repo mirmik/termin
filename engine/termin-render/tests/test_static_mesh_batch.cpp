@@ -61,7 +61,7 @@ namespace {
         item.payload.mesh.mesh_handle = mesh;
         item.material = material;
         item.material_phase_index = 0;
-        item.material_phase = &tc_material_get(material)->phases[0];
+        // A handle-only producer selects the version during collection.
         item.model_matrix[0] = item.model_matrix[5] = item.model_matrix[10] = item.model_matrix[15] = 1;
         item.model_matrix[12] = x;
         return item;
@@ -246,9 +246,10 @@ int main() {
     tc_entity_pool_add_component(pool, first_id, &first);
     tc_entity_pool_add_component(pool, second_id, &second);
     auto material = tc_material_create("static-batch-material", "static-batch-material");
-    auto* mat = tc_material_get(material);
+    auto* mat = tc_material_edit_begin(material);
     tc_material_add_phase(mat, tc_shader_handle_invalid(), "opaque", 0);
     mat->phases[0].state = tc_render_state_opaque();
+    assert(tc_material_edit_commit(mat));
     assert(tc_drawable_capability_attach(&first, &drawable, &material));
     assert(tc_drawable_capability_attach(&second, &drawable, &material));
     auto layout = tc_vertex_layout_pos_normal_uv_tangent();
@@ -354,10 +355,21 @@ int main() {
         auto split_chunk = collect();
         assert(split_chunk.items.size() == 2);
         b.model_matrix[12] = 4;
+        mat = tc_material_edit_begin(material);
         mat->phases[0].state.blend = 1;
+        assert(tc_material_edit_commit(mat));
         auto transparent = collect();
+        assert(!first_snapshot.items[0].material_phase->state.blend);
+        assert(transparent.items[0].material_phase->state.blend);
+        termin::RenderItemCollection mixed;
+        mixed.items = {a, b};
+        mixed.items[0].material_phase = first_snapshot.items[0].material_phase;
         assert(transparent.items.size() == 2 && cache.stats().unsupported_geometry == 2);
+        mat = tc_material_edit_begin(material);
         mat->phases[0].state.blend = 0;
+        assert(tc_material_edit_commit(mat));
+        assert(cache.apply(mixed, scene, UINT64_MAX, UINT64_MAX));
+        assert(mixed.items.size() == 2 && mixed.material_versions().size() == 2);
         auto restored = collect();
         assert(restored.items.size() == 1);
         b.flags |= TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES;
@@ -430,14 +442,22 @@ int main() {
         indexed_collect(UINT64_MAX, UINT64_MAX, 0);
         assert(indexed_cache.stats().reused_batches == group_count);
 
-        // Existing signatures are recomputed: runtime material/shader revisions
-        // and member reorder invalidate meshes even when semantic keys are unchanged.
-        ++mat->header.version;
-        indexed_collect(UINT64_MAX, UINT64_MAX, 0);
-        assert(indexed_cache.stats().rebuilt_batches == group_count);
+        // Uniform updates change the frame's data, but do not invalidate
+        // merged vertex buffers. Shader/mesh changes still do.
+        mat = tc_material_edit_begin(material);
+        float opacity = 0.9f;
+        assert(tc_material_set_uniform(mat, "opacity", TC_UNIFORM_FLOAT, &opacity));
+        assert(tc_material_edit_commit(mat));
+        auto updated = indexed_collect(UINT64_MAX, UINT64_MAX, 0);
+        assert(indexed_cache.stats().reused_batches == group_count);
+        assert(updated.material_versions().size() == 1);
+        assert(tc_material_phase_find_uniform(updated.items[0].material_phase,"opacity"));
+        assert(!tc_material_phase_find_uniform(many.items[0].material_phase,"opacity"));
         const auto shader_handle = tc_shader_create("static-batch-revision-shader");
         assert(tc_shader_is_valid(shader_handle));
+        mat = tc_material_edit_begin(material);
         mat->phases[0].shader = shader_handle;
+        assert(tc_material_edit_commit(mat));
         indexed_collect(UINT64_MAX, UINT64_MAX, 0);
         assert(indexed_cache.stats().rebuilt_batches == group_count);
         ++tc_shader_get(shader_handle)->version;
@@ -497,6 +517,7 @@ int main() {
     tc_entity_pool_remove_component(pool, first_id, &first);
     tc_entity_pool_remove_component(pool, second_id, &second);
     tc_scene_free(scene);
+    assert(tc_material_release(material));
     tc_material_shutdown();
     tc_mesh_shutdown();
     tc_shader_shutdown();

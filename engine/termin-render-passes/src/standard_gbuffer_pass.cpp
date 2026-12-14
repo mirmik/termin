@@ -84,10 +84,6 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             bool lightmapped = false;
         };
 
-        tc_material_phase* resolve_material_phase(const tc_render_item& item) {
-            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
-        }
-
         RenderItemTaskPlanningContract gbuffer_task_contract(tc_phase_mask phase,
                                                              const MaterialPipelinePassContract& shader_contract,
                                                              const char* pass_name) {
@@ -156,7 +152,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             const RenderItemTaskPlanningContract task_contract =
                 gbuffer_task_contract(data->phase, data->pass_contract, "StandardGBufferPass/ShaderUsage");
             for (const tc_render_item& item : items.items) {
-                tc_material_phase* phase = resolve_material_phase(item);
+                const tc_material_phase* phase = item.material_phase;
                 if (!phase || !standard_gbuffer_routes_shader(data->pass_contract, phase->shader)) {
                     continue;
                 }
@@ -384,7 +380,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
                 tc::Log::error("[StandardGBufferPass] snapshot returned no item for index %zu", item_index);
                 continue;
             }
-            tc_material_phase* phase = resolve_material_phase(*item);
+            const tc_material_phase* phase = item->material_phase;
             if (!phase) {
                 continue;
             }

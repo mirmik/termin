@@ -12,6 +12,7 @@ extern "C" {
 #include <cstring>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include <tcbase/tc_log.h>
@@ -33,332 +34,350 @@ namespace termin {
         tc_render_state state = tc_render_state_opaque();
     };
 
+    class TcMaterialRead {
+        friend class TcMaterialEdit;
+        const tc_material* data_ = nullptr;
+        explicit TcMaterialRead(const tc_material* data)
+            : data_(data) {}
+
+    public:
+        TcMaterialRead() = default;
+        static TcMaterialRead read(tc_material_handle h) {
+            return TcMaterialRead(tc_material_read(h));
+        }
+        static TcMaterialRead read_loaded(tc_material_handle h) {
+            return TcMaterialRead(tc_material_read_loaded(h));
+        }
+        static TcMaterialRead retain(const tc_material* data) {
+            return TcMaterialRead(tc_material_read_retain(data));
+        }
+        TcMaterialRead(const TcMaterialRead& other)
+            : data_(tc_material_read_retain(other.data_)) {}
+        TcMaterialRead(TcMaterialRead&& other) noexcept
+            : data_(std::exchange(other.data_, nullptr)) {}
+        TcMaterialRead& operator=(TcMaterialRead other) noexcept {
+            std::swap(data_, other.data_);
+            return *this;
+        }
+        ~TcMaterialRead() {
+            if (data_)
+                tc_material_read_release(data_);
+        }
+        explicit operator bool() const {
+            return data_ != nullptr;
+        }
+        const tc_material* get() const& {
+            return data_;
+        }
+        const tc_material* get() const&& = delete;
+        const tc_material* operator->() const& {
+            return data_;
+        }
+        const tc_material* operator->() const&& = delete;
+        const tc_material& operator*() const& {
+            return *data_;
+        }
+        const tc_material& operator*() const&& = delete;
+        const tc_material_phase* get_phase(size_t i) const& {
+            return data_ && i < data_->phase_count ? &data_->phases[i] : nullptr;
+        }
+        const tc_material_phase* get_phase(size_t) const&& = delete;
+        const tc_material_phase* default_phase() const& {
+            return get_phase(0);
+        }
+        const tc_material_phase* default_phase() const&& = delete;
+        const tc_material_phase* find_phase(const char* mark) const& {
+            return tc_material_find_phase(data_, mark);
+        }
+        const tc_material_phase* find_phase(const char*) const&& = delete;
+    };
+
+    class TcMaterialEdit {
+        tc_material* data_ = nullptr;
+
+    public:
+        explicit TcMaterialEdit(tc_material_handle h)
+            : data_(tc_material_edit_begin(h)) {}
+        TcMaterialEdit(tc_material_handle h, uint32_t expected)
+            : data_(tc_material_edit_empty(h, expected)) {}
+        TcMaterialEdit(const TcMaterialEdit&) = delete;
+        TcMaterialEdit& operator=(const TcMaterialEdit&) = delete;
+        TcMaterialEdit(TcMaterialEdit&& other) noexcept
+            : data_(std::exchange(other.data_, nullptr)) {}
+        ~TcMaterialEdit() {
+            if (data_)
+                tc_material_edit_discard(data_);
+        }
+        explicit operator bool() const {
+            return data_ != nullptr;
+        }
+        tc_material* get() & {
+            return data_;
+        }
+        tc_material* operator->() & {
+            return data_;
+        }
+        tc_material& operator*() & {
+            return *data_;
+        }
+        tc_material_phase* get_phase(size_t i) & {
+            return data_ && i < data_->phase_count ? &data_->phases[i] : nullptr;
+        }
+        tc_material_phase* default_phase() & {
+            return get_phase(0);
+        }
+        tc_material_phase* find_phase(const char* mark) & {
+            const auto* phase = tc_material_find_phase(data_, mark);
+            return phase ? get_phase(phase->owner_phase_index) : nullptr;
+        }
+        tc_material_phase* add_phase(tc_shader_handle shader, const char* mark = "opaque", int priority = 0) & {
+            return tc_material_add_phase(data_, shader, mark, priority);
+        }
+        tc_material_phase* add_phase(const TcShader& shader, const char* mark = "opaque", int priority = 0) & {
+            return add_phase(shader.handle, mark, priority);
+        }
+        tc_material_phase* add_phase_from_sources(const TcMaterialPhaseFromSourcesInfo& info) & {
+            TcShader shader = TcShader::from_sources(info.shader);
+            if (!shader.is_valid())
+                return nullptr;
+            auto* phase = add_phase(shader, info.phase_mark.c_str(), info.priority);
+            if (phase)
+                phase->state = info.state;
+            return phase;
+        }
+        [[nodiscard]] bool commit() {
+            if (!data_ || !tc_material_edit_commit(data_))
+                return false;
+            data_ = nullptr;
+            return true;
+        }
+        [[nodiscard]] TcMaterialRead commit_read() {
+            TcMaterialRead held(tc_material_edit_commit_read(data_));
+            if (held)
+                data_ = nullptr;
+            return held;
+        }
+    };
+
     class TcMaterial {
     public:
         tc_material_handle handle = tc_material_handle_invalid();
 
-    public:
         TcMaterial() = default;
-
-        explicit TcMaterial(tc_material_handle h)
-            : handle(h) {
-            if (tc_material* m = tc_material_get(handle)) {
-                tc_material_add_ref(m);
-            }
+        explicit TcMaterial(tc_material_handle h) {
+            if (tc_material_acquire(h))
+                handle = h;
         }
-
-        explicit TcMaterial(tc_material* m) {
-            if (m) {
-                handle = tc_material_find(m->header.uuid);
-                tc_material_add_ref(m);
-            }
+        static TcMaterial adopt(tc_material_handle h) {
+            TcMaterial result;
+            result.handle = h;
+            return result;
         }
-
         TcMaterial(const TcMaterial& other)
-            : handle(other.handle) {
-            if (tc_material* m = tc_material_get(handle)) {
-                tc_material_add_ref(m);
-            }
-        }
-
+            : TcMaterial(other.handle) {}
         TcMaterial(TcMaterial&& other) noexcept
-            : handle(other.handle) {
-            other.handle = tc_material_handle_invalid();
-        }
-
-        TcMaterial& operator=(const TcMaterial& other) {
-            if (this != &other) {
-                if (tc_material* m = tc_material_get(handle)) {
-                    tc_material_release(m);
-                }
-                handle = other.handle;
-                if (tc_material* m = tc_material_get(handle)) {
-                    tc_material_add_ref(m);
-                }
-            }
+            : handle(std::exchange(other.handle, tc_material_handle_invalid())) {}
+        TcMaterial& operator=(TcMaterial other) noexcept {
+            std::swap(handle, other.handle);
             return *this;
         }
-
-        TcMaterial& operator=(TcMaterial&& other) noexcept {
-            if (this != &other) {
-                if (tc_material* m = tc_material_get(handle)) {
-                    tc_material_release(m);
-                }
-                handle = other.handle;
-                other.handle = tc_material_handle_invalid();
-            }
-            return *this;
-        }
-
         ~TcMaterial() {
-            if (tc_material* m = tc_material_get(handle)) {
-                tc_material_release(m);
-            }
-            handle = tc_material_handle_invalid();
+            if (!tc_material_handle_is_invalid(handle))
+                tc_material_release(handle);
+        }
+        [[nodiscard]] TcMaterialRead read() const {
+            return TcMaterialRead::read(handle);
+        }
+        [[nodiscard]] TcMaterialRead read_loaded() const {
+            return TcMaterialRead::read_loaded(handle);
+        }
+        [[nodiscard]] TcMaterialEdit edit() const {
+            return TcMaterialEdit(handle);
         }
 
-        tc_material* get() const {
-            return tc_material_get_loaded(handle);
+        [[nodiscard]] TcMaterialEdit edit_empty(uint32_t expected) const {
+            return TcMaterialEdit(handle, expected);
         }
-
+        bool ensure_loaded() const {
+            return tc_material_ensure_loaded(handle);
+        }
         bool is_valid() const {
             return tc_material_is_valid(handle);
         }
-
         bool is_loaded() const {
-            const tc_material* m = tc_material_get(handle);
-            return m && m->header.is_loaded;
+            return tc_material_is_loaded(handle);
         }
-
         const char* uuid() const {
-            tc_material* m = tc_material_get(handle);
-            return m ? m->header.uuid : "";
+            auto* value = tc_material_get_uuid_str(handle);
+            return value ? value : "";
         }
-
         const char* name() const {
-            tc_material* m = tc_material_get(handle);
-            return (m && m->header.name) ? m->header.name : "";
+            auto* value = tc_material_get_name_str(handle);
+            return value ? value : "";
+        }
+        uint32_t version() const {
+            return tc_material_version(handle);
+        }
+        bool replace_content(const TcMaterial& source, uint32_t expected) {
+            return tc_material_replace_content(handle, expected, source.handle);
         }
 
         void set_name(const char* new_name) {
-            tc_material* m = tc_material_get(handle);
-            if (m) {
-                m->header.name = tc_intern_string(new_name);
-            }
-        }
-
-        uint32_t version() const {
-            tc_material* m = tc_material_get(handle);
-            return m ? m->header.version : 0;
+            if (!tc_material_set_name(handle, new_name))
+                tc_log_error("TcMaterial: failed to set name");
         }
 
         void bump_version() {
-            if (tc_material* m = get()) {
-                m->header.version++;
-            }
+            auto draft = edit();
+            if (draft && !draft.commit())
+                tc_log_error("TcMaterial: failed to advance version");
         }
 
-        const char* shader_name() const {
-            tc_material* m = get();
+        std::string shader_name() const {
+            auto m = read_loaded();
             return m ? m->shader_name : "";
         }
 
         void set_shader_name(const char* shader) {
-            tc_material* m = get();
-            if (m) {
-                detail::copy_c_string_truncated(m->shader_name, shader);
+            auto draft = edit();
+            if (draft) {
+                detail::copy_c_string_truncated(draft->shader_name, shader);
+                if (!draft.commit())
+                    tc_log_error("TcMaterial: failed to update shader name");
             }
         }
 
-        const char* shader_program_uuid() const {
-            tc_material* m = get();
+        std::string shader_program_uuid() const {
+            auto m = read_loaded();
             return m ? m->shader_program_uuid : "";
         }
 
         uint32_t shader_program_version() const {
-            tc_material* m = get();
+            auto m = read_loaded();
             return m ? m->shader_program_version : 0;
         }
 
         void set_shader_program_dependency(const char* uuid, uint32_t version) {
-            tc_material* m = get();
-            if (!m)
+            auto draft = edit();
+            if (!draft)
                 return;
-            detail::copy_c_string_truncated(m->shader_program_uuid, uuid);
-            m->shader_program_version = version;
+            detail::copy_c_string_truncated(draft->shader_program_uuid, uuid);
+            draft->shader_program_version = version;
+            if (!draft.commit())
+                tc_log_error("TcMaterial: failed to set shader program");
         }
 
-        const char* source_path() const {
-            tc_material* m = tc_material_get(handle);
-            return (m && m->source_path) ? m->source_path : "";
+        std::string source_path() const {
+            auto m = read();
+            return m && m->source_path ? m->source_path : "";
         }
 
         void set_source_path(const char* path) {
-            tc_material* m = tc_material_get(handle);
-            if (m) {
-                m->source_path = (path && path[0]) ? tc_intern_string(path) : nullptr;
+            auto draft = edit();
+            if (draft) {
+                draft->source_path = path && *path ? path : nullptr;
+                if (!draft.commit())
+                    tc_log_error("TcMaterial: failed to set source path");
             }
         }
 
         size_t phase_count() const {
-            tc_material* m = get();
+            auto m = read_loaded();
             return m ? m->phase_count : 0;
         }
 
-        tc_material_phase* get_phase(size_t index) const {
-            tc_material* m = get();
-            if (m && index < m->phase_count) {
-                return &m->phases[index];
-            }
-            return nullptr;
-        }
-
-        tc_material_phase* default_phase() const {
-            return get_phase(0);
-        }
-
-        tc_material_phase* find_phase(const char* mark) const {
-            tc_material* m = get();
-            return m ? tc_material_find_phase(m, mark) : nullptr;
-        }
-
-        bool replace_content(const TcMaterial& source) {
-            return tc_material_replace_content(handle, source.handle);
-        }
-
         void clear_phases() {
-            tc_material* m = get();
-            while (m && m->phase_count)
-                tc_material_remove_phase(m, m->phase_count - 1);
-        }
-
-        tc_material_phase* add_phase(TcShader& shader, const char* mark = "opaque", int priority = 0) {
-            tc_material* m = get();
-            if (!m)
-                return nullptr;
-            return tc_material_add_phase(m, shader.handle, mark, priority);
-        }
-
-        tc_material_phase* add_phase(tc_shader_handle shader_handle, const char* mark = "opaque", int priority = 0) {
-            tc_material* m = get();
-            if (!m)
-                return nullptr;
-            return tc_material_add_phase(m, shader_handle, mark, priority);
-        }
-
-        tc_material_phase* add_phase_from_sources(const TcMaterialPhaseFromSourcesInfo& info) {
-            tc_material* m = get();
-            if (!m)
-                return nullptr;
-
-            TcShader shader = TcShader::from_sources(info.shader);
-            if (!shader.is_valid())
-                return nullptr;
-
-            tc_material_phase* phase = tc_material_add_phase(m, shader.handle, info.phase_mark.c_str(), info.priority);
-            if (phase) {
-                phase->state = info.state;
-            }
-            return phase;
+            auto draft = edit();
+            if (!draft)
+                return;
+            while (draft->phase_count)
+                tc_material_remove_phase(draft.get(), draft->phase_count - 1);
+            if (!draft.commit())
+                tc_log_error("TcMaterial: failed to clear phases");
         }
 
         bool set_uniform_srgb_color(const char* name, SrgbColor value) {
-            tc_material* m = get();
-            return m && tc_material_set_srgb_color(m, name, tc_srgb_color{value.r, value.g, value.b, value.a});
+            auto draft = edit();
+            return draft && tc_material_set_srgb_color(draft.get(), name, {value.r, value.g, value.b, value.a}) &&
+                   draft.commit();
         }
 
         bool set_uniform_linear_color(const char* name, LinearColor value) {
-            tc_material* m = get();
-            return m && tc_material_set_linear_color(m, name, tc_linear_color{value.r, value.g, value.b, value.a});
+            auto draft = edit();
+            return draft && tc_material_set_linear_color(draft.get(), name, {value.r, value.g, value.b, value.a}) &&
+                   draft.commit();
         }
 
         std::optional<SrgbColor> uniform_srgb_color(const char* name) const {
-            tc_material* m = get();
+            auto m = read_loaded();
             tc_srgb_color value{};
-            if (m && tc_material_get_srgb_color(m, name, &value)) {
+            if (m && tc_material_get_srgb_color(m.get(), name, &value))
                 return SrgbColor{value.r, value.g, value.b, value.a};
-            }
             return std::nullopt;
         }
-
         std::optional<LinearColor> uniform_linear_color(const char* name) const {
-            tc_material* m = get();
+            auto m = read_loaded();
             tc_linear_color value{};
-            if (m && tc_material_get_linear_color(m, name, &value)) {
+            if (m && tc_material_get_linear_color(m.get(), name, &value))
                 return LinearColor{value.r, value.g, value.b, value.a};
-            }
             return std::nullopt;
         }
 
-        void set_uniform_float(const char* name, float value) {
-            tc_material* m = get();
-            if (m) {
-                tc_material_set_uniform(m, name, TC_UNIFORM_FLOAT, &value);
-            }
+        bool set_uniform(const char* name, tc_uniform_type type, const void* value) {
+            auto draft = edit();
+            return draft && tc_material_set_uniform(draft.get(), name, type, value) && draft.commit();
         }
-
-        void set_uniform_int(const char* name, int value) {
-            tc_material* m = get();
-            if (m) {
-                tc_material_set_uniform(m, name, TC_UNIFORM_INT, &value);
-            }
+        bool set_uniform_float(const char* name, float value) {
+            return set_uniform(name, TC_UNIFORM_FLOAT, &value);
         }
-
-        void set_uniform_vec3(const char* name, const Vec3& v) {
-            tc_material* m = get();
-            if (m) {
-                const Vec3f value{static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z)};
-                tc_material_set_uniform(m, name, TC_UNIFORM_VEC3, &value.x);
-            }
+        bool set_uniform_int(const char* name, int value) {
+            return set_uniform(name, TC_UNIFORM_INT, &value);
         }
-
-        void set_uniform_vec4(const char* name, const Vec4& v) {
-            tc_material* m = get();
-            if (m) {
-                float arr[4] = {
-                    static_cast<float>(v.x), static_cast<float>(v.y), static_cast<float>(v.z), static_cast<float>(v.w)};
-                tc_material_set_uniform(m, name, TC_UNIFORM_VEC4, arr);
-            }
+        bool set_uniform_vec3(const char* name, const Vec3& v) {
+            const float value[] = {float(v.x), float(v.y), float(v.z)};
+            return set_uniform(name, TC_UNIFORM_VEC3, value);
         }
-
-        void set_uniform_mat4(const char* name, const Mat44f& mat) {
-            tc_material* m = get();
-            if (m) {
-                tc_material_set_uniform(m, name, TC_UNIFORM_MAT4, mat.data);
-            }
+        bool set_uniform_vec4(const char* name, const Vec4& v) {
+            const float value[] = {float(v.x), float(v.y), float(v.z), float(v.w)};
+            return set_uniform(name, TC_UNIFORM_VEC4, value);
         }
-
+        bool set_uniform_mat4(const char* name, const Mat44f& mat) {
+            return set_uniform(name, TC_UNIFORM_MAT4, mat.data);
+        }
         size_t set_texture(const char* name, TcTexture& tex) {
-            tc_material* m = get();
-            return m ? tc_material_set_texture(m, name, tex.handle) : 0;
+            return set_texture(name, tex.handle);
         }
-
         size_t set_texture(const char* name, tc_texture_handle tex_handle) {
-            tc_material* m = get();
-            return m ? tc_material_set_texture(m, name, tex_handle) : 0;
+            auto draft = edit();
+            size_t updated = tc_material_set_texture(draft.get(), name, tex_handle);
+            return updated && draft.commit() ? updated : 0;
         }
-
         bool
         set_texture_source(const char* uniform_name, const char* kind, const char* source_name, const char* channel) {
-            tc_material* m = get();
-            return m && tc_material_set_texture_source(m, uniform_name, kind, source_name, channel);
+            auto draft = edit();
+            return draft && tc_material_set_texture_source(draft.get(), uniform_name, kind, source_name, channel) &&
+                   draft.commit();
         }
-
         bool clear_texture_source(const char* uniform_name) {
-            tc_material* m = get();
-            return m && tc_material_clear_texture_source(m, uniform_name);
+            auto draft = edit();
+            return draft && tc_material_clear_texture_source(draft.get(), uniform_name) && draft.commit();
         }
-
-        const char* active_phase_mark() const {
-            tc_material* m = get();
+        std::string active_phase_mark() const {
+            auto m = read_loaded();
             return m ? m->active_phase_mark : "";
         }
-
         void set_active_phase_mark(const char* mark) {
-            tc_material* m = get();
-            if (m) {
-                detail::copy_c_string_truncated(m->active_phase_mark, mark);
+            auto draft = edit();
+            if (draft) {
+                detail::copy_c_string_truncated(draft->active_phase_mark, mark);
+                if (!draft.commit())
+                    tc_log_error("TcMaterial: failed to set active mark");
             }
-        }
-
-        std::vector<tc_material_phase*> get_phases_for_mark(const std::string& mark) const {
-            std::vector<tc_material_phase*> result;
-            tc_material* m = get();
-            if (!m)
-                return result;
-
-            tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
-            size_t count = tc_material_get_phases_for_mark(m, mark.c_str(), phases, TC_MATERIAL_MAX_PHASES);
-            result.reserve(count);
-            for (size_t i = 0; i < count; i++) {
-                result.push_back(phases[i]);
-            }
-            return result;
         }
 
         std::vector<std::string> get_phase_names() const {
             std::vector<std::string> names;
-            tc_material* m = get();
+            auto m = read_loaded();
             if (!m)
                 return names;
 
@@ -372,14 +391,14 @@ namespace termin {
         }
 
         TcShader get_phase_shader(size_t phase_index) const {
-            tc_material* m = get();
+            auto m = read_loaded();
             if (!m || phase_index >= m->phase_count)
                 return TcShader();
             return TcShader(m->phases[phase_index].shader);
         }
 
         tc_render_state get_phase_render_state(size_t phase_index) const {
-            tc_material* m = get();
+            auto m = read_loaded();
             if (!m || phase_index >= m->phase_count)
                 return tc_render_state_opaque();
             return m->phases[phase_index].state;
@@ -408,10 +427,9 @@ namespace termin {
                     mat_name = name_val->data.s;
                 const tc_value* uuid_val = tc_value_dict_get(const_cast<tc_value*>(data), "uuid");
                 if (uuid_val && uuid_val->type == TC_VALUE_STRING && uuid_val->data.s && uuid_val->data.s[0]) {
-                    tc_material_handle h = tc_material_find(uuid_val->data.s);
-                    if (tc_material_handle_is_invalid(h))
-                        h = tc_material_declare(uuid_val->data.s, mat_name);
-                    *this = TcMaterial(h);
+                    TcMaterial existing = from_uuid(uuid_val->data.s);
+                    *this = existing.is_valid() ? std::move(existing)
+                                                : adopt(tc_material_declare(uuid_val->data.s, mat_name));
                     return;
                 }
             }
@@ -446,7 +464,7 @@ namespace termin {
             if (tc_material_handle_is_invalid(h)) {
                 return TcMaterial();
             }
-            return TcMaterial(h);
+            return adopt(h);
         }
 
         static TcMaterial create(const std::string& name, const std::string& uuid_hint = "") {
@@ -459,7 +477,7 @@ namespace termin {
             if (tc_material_handle_is_invalid(h)) {
                 return TcMaterial();
             }
-            return TcMaterial(h);
+            return adopt(h);
         }
 
         static TcMaterial copy(const TcMaterial& src, const std::string& new_uuid = "") {
@@ -468,7 +486,7 @@ namespace termin {
             if (tc_material_handle_is_invalid(h)) {
                 return TcMaterial();
             }
-            return TcMaterial(h);
+            return adopt(h);
         }
     };
 

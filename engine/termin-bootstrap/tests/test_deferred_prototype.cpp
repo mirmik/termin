@@ -156,12 +156,14 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
     make_material(const char* name, const termin::TcShader& shader, bool transparent = false, int32_t priority = 0) {
         require(shader.is_valid(), "could not create fixture shader");
         auto material = termin::TcMaterial::create(name, name);
+        auto draft = material.edit();
         auto* phase =
-            material.is_valid() ? material.add_phase(shader.handle, transparent ? "transparent" : "opaque", priority)
+            draft ? draft.add_phase(shader.handle, transparent ? "transparent" : "opaque", priority)
                                 : nullptr;
         require(phase != nullptr, "could not create fixture material phase");
         phase->state = transparent ? tc_render_state_transparent() : tc_render_state_opaque();
         phase->state.cull = 0;
+        require(draft.commit(), "could not publish fixture material");
         return material;
     }
 

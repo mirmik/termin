@@ -181,7 +181,10 @@ typedef struct tc_render_item {
     uint32_t flags;
     tc_render_item_source source;
     int geometry_id;
-    tc_material_phase* material_phase;
+    // A producer borrows a phase until emit returns. The collection retains
+    // that exact publication, even after the record or phase index disappears.
+    // Stand-alone phases without an owner must outlive the collection.
+    const tc_material_phase* material_phase;
     tc_material_handle material;
     size_t material_phase_index;
     float model_matrix[16];

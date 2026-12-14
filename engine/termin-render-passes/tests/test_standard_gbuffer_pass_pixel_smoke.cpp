@@ -156,12 +156,15 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         if (!material.is_valid()) {
             return {};
         }
-        tc_material_phase* phase = material.add_phase(producer.handle, "opaque", 0);
+        auto draft = material.edit();
+        tc_material_phase* phase = draft.add_phase(producer.handle, "opaque", 0);
         if (!phase) {
             return {};
         }
         phase->state = tc_render_state_opaque();
         phase->state.cull = 0;
+        if (!draft.commit())
+            return {};
         return material;
     }
 

@@ -100,6 +100,13 @@ TCBASE_API tc_handle tc_pool_alloc(tc_pool* pool);
 // Free a slot by handle (returns true if freed, false if invalid handle)
 TCBASE_API bool tc_pool_free_slot(tc_pool* pool, tc_handle h);
 
+// For callers holding a registry lock. These variants never call the logger.
+// try_alloc writes a static diagnostic (or NULL) through the required error
+// argument. Report allocation failures and retirement of a successfully freed
+// UINT32_MAX generation after releasing the lock.
+TCBASE_API tc_handle tc_pool_try_alloc(tc_pool* pool, const char** error);
+TCBASE_API bool tc_pool_try_free_slot(tc_pool* pool, tc_handle h);
+
 // Check if handle is valid (correct generation, occupied)
 TCBASE_API bool tc_pool_is_valid(const tc_pool* pool, tc_handle h);
 

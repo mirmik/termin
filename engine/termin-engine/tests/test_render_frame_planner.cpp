@@ -107,18 +107,25 @@ namespace {
 
     tc_material_handle make_dependency_material(const char* uuid, const char* target) {
         tc_material_handle handle = tc_material_create(uuid, uuid);
-        tc_material* material = tc_material_get(handle);
-        if (!material)
-            return tc_material_handle_invalid();
-        material->phase_count = 1;
-        material->phases[0].owner_material = handle;
-        material->phases[0].owner_phase_index = 0;
-        if (!tc_material_phase_declare_texture_slot(&material->phases[0], "u_input") ||
-            !tc_material_set_texture_source(material, "u_input", "render_target", target, "color")) {
-            tc_material_destroy(handle);
+        auto* draft = tc_material_edit_begin(handle);
+        auto* phase = tc_material_add_phase(draft, tc_shader_handle_invalid(), "opaque", 0);
+        if (!phase || !tc_material_phase_declare_texture_slot(phase, "u_input") ||
+            !tc_material_set_texture_source(draft, "u_input", "render_target", target, "color") ||
+            !tc_material_edit_commit(draft)) {
+            tc_material_edit_discard(draft);
+            tc_material_release(handle);
             return tc_material_handle_invalid();
         }
         return handle;
+    }
+
+    bool change_target(tc_material_handle handle, const char* target) {
+        auto* draft = tc_material_edit_begin(handle);
+        if (tc_material_set_texture_source(draft, "u_input", "render_target", target, "color") &&
+            tc_material_edit_commit(draft))
+            return true;
+        tc_material_edit_discard(draft);
+        return false;
     }
 
     tc_phase_mask dependency_phase_mask(tc_component*) {
@@ -570,8 +577,7 @@ int main() {
     if (!tc_scene_handle_valid(scene))
         return 1;
     tc_material_handle g_dependency_material = make_dependency_material("planner-material-source", "FovTarget");
-    tc_material* dependency_material = tc_material_get(g_dependency_material);
-    if (!dependency_material)
+    if (!tc_material_is_valid(g_dependency_material))
         return 1;
     DependencyProducer dependency_producer;
     dependency_producer.materials[0] = g_dependency_material;
@@ -735,7 +741,7 @@ int main() {
 
     // Texture-source edits and material replacement must take effect on the
     // next plan, rather than retaining the dependency closure of a prior frame.
-    if (!tc_material_set_texture_source(dependency_material, "u_input", "render_target", "UnusedHiddenTarget", "color") ||
+    if (!change_target(g_dependency_material, "UnusedHiddenTarget") ||
         !execute_plan(planner, topology, recorder) || recorder.job_count != 2 ||
         find_target_job(recorder, producer) || !find_target_job(recorder, unused) ||
         target_job_index(recorder, unused) >= target_job_index(recorder, consumer)) {
@@ -743,7 +749,7 @@ int main() {
         return 1;
     }
     tc_material_handle alternate_material = make_dependency_material("planner-material-alternate", "UnattachedTarget");
-    if (!tc_material_get(alternate_material))
+    if (!tc_material_is_valid(alternate_material))
         return 1;
     dependency_producer.materials[0] = alternate_material;
     if (!execute_plan(planner, topology, recorder) || recorder.job_count != 2 ||
@@ -752,11 +758,14 @@ int main() {
         std::fprintf(stderr, "runtime material replacement left a stale material dependency\n");
         return 1;
     }
-    if (!tc_material_set_texture_source(dependency_material, "u_input", "render_target", "FovTarget", "color"))
+    if (!change_target(g_dependency_material, "FovTarget"))
         return 1;
     dependency_producer.materials[0] = g_dependency_material;
 
     dependency_producer.material_count = 0;
+    const tc_material* dependency_material = tc_material_read(g_dependency_material);
+    if (!dependency_material)
+        return 1;
     dependency_producer.owner_phase = &dependency_material->phases[0];
     if (!execute_plan(planner, topology, recorder) || recorder.job_count != 2 ||
         target_job_index(recorder, producer) >= target_job_index(recorder, consumer)) {
@@ -764,6 +773,7 @@ int main() {
         return 1;
     }
     dependency_producer.owner_phase = nullptr;
+    tc_material_read_release(dependency_material);
     dependency_producer.material_count = 1;
 
     // Scene filters exclude the producer before material enumeration, so an
@@ -825,14 +835,14 @@ int main() {
     }
 
     const size_t errors_before_missing_target = g_error_log_count;
-    if (!tc_material_set_texture_source(dependency_material, "u_input", "render_target", "MissingTarget", "color") ||
+    if (!change_target(g_dependency_material, "MissingTarget") ||
         execute_plan(planner, topology, recorder) || find_target_job(recorder, consumer) ||
         !contains_diagnostic(recorder, OffscreenRenderDiagnosticKind::MissingMaterialTarget) ||
         g_error_log_count == errors_before_missing_target) {
         std::fprintf(stderr, "missing material target was not logged and rejected\n");
         return 1;
     }
-    if (!tc_material_set_texture_source(dependency_material, "u_input", "render_target", "FovTarget", "color"))
+    if (!change_target(g_dependency_material, "FovTarget"))
         return 1;
     tc_render_target_set_enabled(producer, false);
     if (execute_plan(planner, topology, recorder) ||
@@ -870,7 +880,7 @@ int main() {
     // buffer across DFS would overwrite the second consumer edge here.
     tc_material_handle second_material = make_dependency_material("planner-material-second", "UnusedHiddenTarget");
     tc_material_handle nested_material = make_dependency_material("planner-material-nested", "UnattachedTarget");
-    if (!tc_material_get(second_material) || !tc_material_get(nested_material))
+    if (!tc_material_is_valid(second_material) || !tc_material_is_valid(nested_material))
         return 1;
     dependency_producer.materials[1] = second_material;
     dependency_producer.material_count = 2;
@@ -891,7 +901,7 @@ int main() {
         std::fprintf(stderr, "nested DFS lost an independent consumer material dependency\n");
         return 1;
     }
-    if (!tc_material_set_texture_source(tc_material_get(nested_material), "u_input", "render_target", "chronosquad", "color") ||
+    if (!change_target(nested_material, "chronosquad") ||
         execute_plan(planner, topology, recorder) ||
         !contains_diagnostic(recorder, OffscreenRenderDiagnosticKind::DependencyCycle) ||
         find_target_job(recorder, producer) || find_target_job(recorder, consumer)) {
@@ -900,9 +910,9 @@ int main() {
     }
     tc_component_detach_capability(&nested_component, tc_drawable_capability_id());
     tc_entity_pool_remove_component(scene_pool, nested_entity, &nested_component);
-    tc_material_destroy(nested_material);
-    tc_material_destroy(second_material);
-    tc_material_destroy(alternate_material);
+    tc_material_release(nested_material);
+    tc_material_release(second_material);
+    tc_material_release(alternate_material);
     dependency_producer.material_count = 1;
     set_params(consumer, consumer_params, 3);
     tc_component_detach_capability(&dependency_component, tc_drawable_capability_id());
@@ -1017,7 +1027,7 @@ int main() {
     destroy_pipeline(producer_pipeline);
     destroy_pipeline(consumer_pipeline);
     destroy_pipeline(cycle_pipeline);
-    tc_material_destroy(g_dependency_material);
+    tc_material_release(g_dependency_material);
     tc_log_set_callback(nullptr);
     tc_scene_free(scene);
     tc_material_shutdown();

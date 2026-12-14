@@ -454,9 +454,9 @@ namespace tgfx {
         // materializes resources into device-owned GPU objects. The mesh
         // caller keeps its immutable version pinned through command recording.
         // Cache keys include index, generation and geometry version.
-        // Texture loading may relocate the entire tc_texture registry. Incoming
-        // pointers are borrowed only until the call; reacquire registry pointers
-        // by their generation handles afterwards, including unrelated textures.
+        // Shader and texture pointers require a live owner. The caches observe
+        // their generation before lookup. Mutable payloads still require
+        // serialization against edits.
         //
         // Backends that cannot materialize canonical tc_* resources leave the
         // default empty implementation in place.
@@ -469,8 +469,8 @@ namespace tgfx {
         virtual bool ensure_tc_shader(tc_shader* /*shader*/, ShaderHandle* /*out_vs*/, ShaderHandle* /*out_fs*/) {
             return false;
         }
-        // Invoked by tc_texture_registry / tc_shader_registry destroy-hooks to
-        // drop a cached entry before the resource's pool slot is recycled.
+        // Device-side invalidation. Registry hooks enqueue a retirement,
+        // consumed before slot reuse or at submit.
         virtual void invalidate_tc_texture_cache(uint32_t /*pool_index*/) {}
         virtual void invalidate_tc_shader_cache(uint32_t /*pool_index*/) {}
     };

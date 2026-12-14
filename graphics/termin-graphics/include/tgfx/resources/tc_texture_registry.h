@@ -19,6 +19,9 @@ TGFX_API void tc_texture_shutdown(void);
 // ============================================================================
 
 TGFX_API tc_texture_handle tc_texture_create(const char* uuid);
+// Create an anonymous attachment with one strong owner. Its final release
+// destroys the record, including when a material outlives the render target.
+TGFX_API tc_texture_handle tc_texture_create_transient(void);
 TGFX_API tc_texture_handle tc_texture_find(const char* uuid);
 TGFX_API tc_texture_handle tc_texture_find_by_name(const char* name);
 TGFX_API tc_texture_handle tc_texture_get_or_create(const char* uuid);
@@ -32,11 +35,19 @@ TGFX_API tc_texture_handle tc_texture_get_white_1x1_srgb(void);
 TGFX_API tc_texture_handle tc_texture_get_normal_1x1(void);
 TGFX_API tc_texture_handle tc_texture_declare(const char* uuid, const char* name);
 TGFX_API bool tc_texture_is_loaded(tc_texture_handle h);
-// Loading can relocate registry storage. Reacquire pointers with get(h) after
+// Loading can replace the resource. Reacquire pointers with get(h) after
 // this call. Returns false if the original handle/UUID no longer exists.
 TGFX_API bool tc_texture_ensure_loaded(tc_texture_handle h);
+// Borrow the payload while a record owner is alive. Registry growth preserves
+// the address. Edits to the payload still require external serialization.
 TGFX_API tc_texture* tc_texture_get(tc_texture_handle h);
 TGFX_API bool tc_texture_is_valid(tc_texture_handle h);
+// Pin the record, not a particular revision of its pixels. Release returns
+// success. Ordinary unowned textures remain resident until explicitly destroyed.
+TGFX_API bool tc_texture_acquire(tc_texture_handle h);
+TGFX_API bool tc_texture_release_handle(tc_texture_handle h);
+TGFX_API bool tc_texture_get_encoding(tc_texture_handle h, tc_texture_encoding* out);
+// Explicit destruction fails while there are external owners.
 TGFX_API bool tc_texture_destroy(tc_texture_handle h);
 TGFX_API bool tc_texture_contains(const char* uuid);
 TGFX_API size_t tc_texture_count(void);
@@ -69,28 +80,24 @@ TGFX_API tc_texture_info* tc_texture_get_all_info(size_t* count);
 // ============================================================================
 
 typedef bool (*tc_texture_iter_fn)(tc_texture_handle h, tc_texture* tex, void* user_data);
+// Callers must exclude concurrent payload edits and destruction during iteration.
 TGFX_API void tc_texture_foreach(tc_texture_iter_fn callback, void* user_data);
 
 // ============================================================================
 // Destroy hooks
 // ============================================================================
 //
-// A destroy-hook is fired inside `tc_texture_destroy()` before the texture's
-// CPU data and pool slot are released. The hook receives the tc_texture's
-// `header.pool_index` — GPU-side caches indexed by pool_index (e.g.
-// VulkanRenderDevice::tc_texture_cache_) use this to drop their entries
-// and destroy the underlying GPU objects before the pool slot is recycled.
-//
-// Hooks must be cheap and non-blocking: destroy happens inside the user's
-// thread and must not leave the registry in an inconsistent state. Up to
-// TC_MAX_TEXTURE_DESTROY_HOOKS subscribers are supported; exceeding this
-// logs an error and silently drops the registration.
+// Retirement detaches the handle and UUID before notifying subscribers.
+// Hooks can run on any executor. The slot cannot be reused until they return.
+// Keep callbacks cheap and defer device work to the rendering executor.
 
 #define TC_MAX_TEXTURE_DESTROY_HOOKS 16
 
 typedef void (*tc_texture_destroy_hook_fn)(uint32_t pool_index, void* user_data);
 
-TGFX_API void tc_texture_registry_add_destroy_hook(tc_texture_destroy_hook_fn cb, void* user_data);
+// Do not edit subscriptions in a callback. Removal waits for all active
+// calls to this subscription. Registration fails if the table is full.
+TGFX_API bool tc_texture_registry_add_destroy_hook(tc_texture_destroy_hook_fn cb, void* user_data);
 TGFX_API void tc_texture_registry_remove_destroy_hook(tc_texture_destroy_hook_fn cb, void* user_data);
 
 // ============================================================================

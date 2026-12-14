@@ -98,8 +98,9 @@ TC_API void tc_scene_set_skybox_bottom_exponent(tc_scene_handle h, float exponen
 TC_API float tc_scene_get_skybox_bottom_exponent(tc_scene_handle h);
 TC_API void tc_scene_set_skybox_mesh(tc_scene_handle h, tc_mesh_handle mesh);
 TC_API tc_mesh_handle tc_scene_get_skybox_mesh(tc_scene_handle h);
-TC_API void tc_scene_set_skybox_material(tc_scene_handle h, struct tc_material* material);
-TC_API struct tc_material* tc_scene_get_skybox_material(tc_scene_handle h);
+TC_API void tc_scene_set_skybox_material(tc_scene_handle h, tc_material_handle material);
+// The scene owns the material. The getter returns a weak handle.
+TC_API tc_material_handle tc_scene_get_skybox_material(tc_scene_handle h);
 
 TC_API tc_scene_lighting* tc_scene_get_lighting(tc_scene_handle h);
 TC_API void tc_scene_set_ambient_srgb_color(tc_scene_handle h, tc_srgb_color color, float intensity);

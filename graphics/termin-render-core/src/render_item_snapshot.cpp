@@ -14,11 +14,80 @@ namespace termin {
 
     namespace {
 
-        tc_material_phase* resolve_phase(const tc_render_item& item) {
-            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
+        // At most half full. The full pointer distinguishes publications
+        // sharing an index, generation or version number.
+        size_t material_slot(const std::vector<const tc_material*>& slots, const tc_material* version) {
+            const size_t mask = slots.size() - 1;
+            size_t hash = version->self_handle.index;
+            hash = hash * 16777619u ^ version->self_handle.generation;
+            hash = hash * 16777619u ^ version->header.version;
+            size_t index = hash & mask;
+            while (slots[index] && slots[index] != version)
+                index = (index + 1) & mask;
+            return index;
         }
 
     } // namespace
+
+    bool RenderItemCollection::retain_material(tc_render_item& item) {
+        const bool has_slot = item.material.generation && !tc_material_handle_is_invalid(item.material) &&
+                              item.material_phase_index != SIZE_MAX;
+        auto* phase = item.material_phase;
+        TcMaterialRead read;
+        if (!phase) {
+            if (!has_slot)
+                return true; // Material-free path.
+            read = TcMaterialRead::read_loaded(item.material);
+            phase = read.get_phase(item.material_phase_index);
+            if (!phase) {
+                tc::Log::error("[RenderItem] unavailable material (%u,%u) phase %zu",
+                               item.material.index, item.material.generation, item.material_phase_index);
+                return false;
+            }
+        }
+
+        const tc_material* version = phase->owner_version;
+        if (!version) {
+            if (!has_slot && (!phase->owner_material.generation || tc_material_handle_is_invalid(phase->owner_material)))
+                return true; // External phase, lifetime guaranteed by the source.
+            tc::Log::error("[RenderItem] registered material phase has no published owner");
+            return false;
+        }
+        tc_material_handle handle;
+        size_t index;
+        if (!tc_material_find_phase_ref(phase, &handle, &index) ||
+            (has_slot && (!tc_material_handle_eq(item.material, handle) || item.material_phase_index != index))) {
+            tc::Log::error("[RenderItem] material identity or phase index disagrees with captured version");
+            return false;
+        }
+
+        // Common case: many phases or submeshes in a row use one material.
+        if (material_versions_.empty() || material_versions_.back().get() != version) {
+            if (material_slots_.empty())
+                material_slots_.resize(16);
+            size_t slot = material_slot(material_slots_, version);
+            if (!material_slots_[slot]) {
+                if (!read)
+                    read = TcMaterialRead::retain(version);
+                if (!read) {
+                    tc::Log::error("[RenderItem] cannot retain a material version");
+                    return false;
+                }
+                if (material_versions_.size() * 2 >= material_slots_.size()) {
+                    material_slots_.assign(material_slots_.size() * 2, nullptr);
+                    for (const auto& retained : material_versions_)
+                        material_slots_[material_slot(material_slots_, retained.get())] = retained.get();
+                    slot = material_slot(material_slots_, version);
+                }
+                material_versions_.push_back(std::move(read));
+                material_slots_[slot] = version;
+            }
+        }
+        item.material_phase = phase;
+        item.material = handle;
+        item.material_phase_index = index;
+        return true;
+    }
 
     RenderItemCollection& RenderItemSnapshot::begin_collection() {
         invalidate_keep_capacity();
@@ -48,7 +117,14 @@ namespace termin {
                     foliage.prototype_mesh_handle = tc_mesh_handle_invalid();
             }
             update_render_item_world_bounds(item);
-            tc_material_phase* phase = resolve_phase(item);
+            if (!storage_.retain_material(item)) {
+                item.material_phase = nullptr;
+                item.material = tc_material_handle_invalid();
+                item.material_phase_index = SIZE_MAX;
+                item.flags &= ~TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
+                continue;
+            }
+            const tc_material_phase* phase = item.material_phase;
             if (!phase || !tc_phase_is_single(phase->phase)) {
                 continue;
             }
@@ -99,7 +175,7 @@ namespace termin {
         if (requested_phase == TC_PHASE_NONE) {
             return true;
         }
-        tc_material_phase* phase = resolve_phase(item);
+        const tc_material_phase* phase = item.material_phase;
         return phase && phase->phase == requested_phase;
     }
 

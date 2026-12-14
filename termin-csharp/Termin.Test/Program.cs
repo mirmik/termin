@@ -194,20 +194,65 @@ try
     if (TerminCore.MeshAcquire(mesh))
         throw new InvalidOperationException("A stale mesh handle acquired a new reference.");
 
-    var material = TerminCore.MaterialCreate(null, "Generation test");
-    if (!TerminCore.MaterialIsValid(material))
-        throw new InvalidOperationException("A fresh material handle must be live.");
+    if (Marshal.SizeOf<TcMaterialInfo>() != (IntPtr.Size == 8 ? 112 : 100))
+        throw new InvalidOperationException($"TcMaterialInfo ABI size mismatch: {Marshal.SizeOf<TcMaterialInfo>()}");
+    const string materialUuid = "csharp-material-ownership";
+    const string materialName = "Проверка материала";
+    var declaration = TerminCore.MaterialDeclare(materialUuid, materialName);
+    try
+    {
+        if (!TerminCore.MaterialGetInfo(declaration, out var info) || info.RefCount != 1 ||
+            info.IsLoaded != 0 || info.Version != 0 || info.GetUuid() != materialUuid || info.GetName() != materialName)
+            throw new InvalidOperationException("A material declaration must own one unloaded record.");
+    }
+    finally
+    {
+        TerminCore.MaterialRelease(declaration);
+    }
+
+    var material = TerminCore.MaterialCreate(materialUuid, materialName);
     using (var preview = new Scene())
     {
         var first = preview.Entities.CreateEntity("First");
         var second = preview.Entities.CreateEntity("Second");
-        first.AddComponentByName("MeshRenderer").SetField("material", material);
-        second.AddComponentByName("MeshRenderer").SetField("material", material);
+        try
+        {
+            if (TerminCore.MaterialIsValid(declaration) || !TerminCore.MaterialGetInfo(material, out var info) ||
+                info.RefCount != 1 || info.IsLoaded == 0 || info.Version != 1 || info.PhaseCount != 0)
+                throw new InvalidOperationException("A fresh material must own an independent loaded record.");
+
+            var noShader = new TcShaderHandle { Index = uint.MaxValue };
+            using (var stale = new MaterialEdit(material))
+            using (var edit = new MaterialEdit(material))
+            {
+                if (!edit.AddPhase(noShader) ||
+                    !edit.SetLinearColor("u_color", new TcLinearColor(1.0f, 0.5f, 0.25f, 1.0f)) || !edit.Commit())
+                    throw new InvalidOperationException("Could not publish the managed material edit.");
+                if (stale.Commit())
+                    throw new InvalidOperationException("A stale material edit replaced the published content.");
+            }
+            using (var abandoned = new MaterialEdit(material))
+            {
+                if (!abandoned.AddPhase(noShader, "transparent", transparent: true))
+                    throw new InvalidOperationException("Could not prepare an unrelated private phase.");
+            }
+            if (!TerminCore.MaterialGetInfo(material, out info) || info.PhaseCount != 1 ||
+                info.Version != 2 || info.RefCount != 1 || info.GetName() != materialName)
+                throw new InvalidOperationException("Material discard changed the published content or ownership.");
+            first.AddComponentByName("MeshRenderer").SetField("material", material);
+            second.AddComponentByName("MeshRenderer").SetField("material", material);
+        }
+        finally
+        {
+            TerminCore.MaterialRelease(material);
+        }
+        if (!TerminCore.MaterialGetInfo(material, out var attached) || attached.RefCount != 2)
+            throw new InvalidOperationException("Each renderer must retain exactly one material reference.");
         first.Destroy();
-        if (!TerminCore.MaterialIsValid(material))
+        if (!TerminCore.MaterialGetInfo(material, out attached) || attached.RefCount != 1)
             throw new InvalidOperationException("The second renderer must keep the material alive.");
     }
-    if (TerminCore.MaterialIsValid(material))
+    if (TerminCore.MaterialIsValid(material) || TerminCore.MaterialAcquire(material))
         throw new InvalidOperationException("A raw material handle must not outlive the last renderer.");
 
     var world = scene.CollisionWorldPtr;

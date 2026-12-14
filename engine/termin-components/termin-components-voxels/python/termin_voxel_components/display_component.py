@@ -178,7 +178,7 @@ class VoxelDisplayComponent(DrawableComponent):
         """Битовая маска фаз рендеринга."""
         mat = self._get_or_create_material()
         mask = 0
-        for phase in mat.phases:
+        for phase in mat.read_phases():
             mask |= phase.phase
         return mask
 
@@ -195,7 +195,7 @@ class VoxelDisplayComponent(DrawableComponent):
         if self._voxel_mesh is None or not self._voxel_mesh.is_valid:
             return None
         material = self._get_or_create_material()
-        if not any(context.phase == 0 or phase.phase == context.phase for phase in material.phases):
+        if not material.read_phases(context.phase):
             return None
         return material
 
@@ -208,11 +208,7 @@ class VoxelDisplayComponent(DrawableComponent):
         mat = self._selected_material(context)
         if mat is None:
             return []
-        phases = [p for p in mat.phases if context.phase == 0 or p.phase == context.phase]
 
-        # Обновляем uniforms перед возвратом фаз
-        # (ColorPass вызовет phase.apply() который загрузит их в GPU)
-        # ВАЖНО: используем set_param, т.к. phase.uniforms возвращает копию dict
         color_below_arr = np.array(self._authored_color_to_linear(self.color_below), dtype=np.float32)
         color_above_arr = np.array(self._authored_color_to_linear(self.color_above), dtype=np.float32)
         slice_axis_arr = np.array(self.slice_axis, dtype=np.float32)
@@ -234,13 +230,13 @@ class VoxelDisplayComponent(DrawableComponent):
             dtype=np.float32,
         )
 
-        for phase in phases:
-            phase.set_param("u_color_below", color_below_arr)
-            phase.set_param("u_color_above", color_above_arr)
-            phase.set_param("u_slice_axis_fill_percent", slice_axis_fill)
-            phase.set_param("u_bounds_min", bounds_min)
-            phase.set_param("u_bounds_max", bounds_max)
-
+        phases = mat.set_params({
+            "u_color_below": color_below_arr,
+            "u_color_above": color_above_arr,
+            "u_slice_axis_fill_percent": slice_axis_fill,
+            "u_bounds_min": bounds_min,
+            "u_bounds_max": bounds_max,
+        }, phase=context.phase)
         phases.sort(key=lambda p: p.priority)
         return [RenderItem.mesh(mesh=self._voxel_mesh, phase=p) for p in phases]
 

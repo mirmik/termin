@@ -54,7 +54,13 @@ class DefaultAssetRegistryFactoryMixin:
         def data_to_asset(data):
             if not isinstance(data, TcMaterial) or not data.is_valid:
                 return None
-            return self._material_registry.get_asset_by_uuid(data.uuid)
+            asset = self._material_registry.get_asset_by_uuid(data.uuid)
+            if asset is None:
+                return None
+            current = asset.cached_data
+            if current is None:
+                current = TcMaterial.from_uuid(data.uuid)
+            return asset if current._same_record(data) else None
 
         def get_asset_class():
             from termin.default_assets.render.material_asset import MaterialAsset

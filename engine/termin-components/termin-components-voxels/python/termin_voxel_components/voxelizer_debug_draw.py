@@ -17,18 +17,19 @@ class VoxelizerDebugLayer:
     mesh: Callable[[Any], Any]
     material: Callable[[Any], Any]
     geometry_id: Callable[[Any], int]
-    configure_phases: Callable[[Any, list[Any]], None] | None = None
+    configure_phases: Callable[[Any, Any, int], list[Any]] | None = None
 
 
 def _apply_voxel_display_params(
-    phase,
+    material,
+    phase: int,
     color_below: np.ndarray,
     color_above: np.ndarray,
     slice_axis: np.ndarray,
     fill_percent: float,
     bounds_min: np.ndarray,
     bounds_max: np.ndarray,
-) -> None:
+) -> list[Any]:
     slice_axis_fill = np.array(
         [slice_axis[0], slice_axis[1], slice_axis[2], fill_percent],
         dtype=np.float32,
@@ -42,41 +43,43 @@ def _apply_voxel_display_params(
         dtype=np.float32,
     )
 
-    phase.set_param("u_color_below", color_below)
-    phase.set_param("u_color_above", color_above)
-    phase.set_param("u_slice_axis_fill_percent", slice_axis_fill)
-    phase.set_param("u_bounds_min", padded_bounds_min)
-    phase.set_param("u_bounds_max", padded_bounds_max)
+    return material.set_params({
+        "u_color_below": color_below,
+        "u_color_above": color_above,
+        "u_slice_axis_fill_percent": slice_axis_fill,
+        "u_bounds_min": padded_bounds_min,
+        "u_bounds_max": padded_bounds_max,
+    }, phase=phase)
 
 
-def _configure_vertex_color_voxel_phases(component, phases: list[Any]) -> None:
+def _configure_vertex_color_voxel_phases(component, material, phase: int) -> list[Any]:
     white_color = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
     z_axis = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    for phase in phases:
-        _apply_voxel_display_params(
-            phase,
-            white_color,
-            white_color,
-            z_axis,
-            1.0,
-            component._debug_bounds_min,
-            component._debug_bounds_max,
-        )
+    return _apply_voxel_display_params(
+        material,
+        phase,
+        white_color,
+        white_color,
+        z_axis,
+        1.0,
+        component._debug_bounds_min,
+        component._debug_bounds_max,
+    )
 
 
-def _configure_inner_contour_phases(component, phases: list[Any]) -> None:
+def _configure_inner_contour_phases(component, material, phase: int) -> list[Any]:
     color = np.array([1.0, 0.5, 0.0, 0.5], dtype=np.float32)
     z_axis = np.array([0.0, 0.0, 1.0], dtype=np.float32)
-    for phase in phases:
-        _apply_voxel_display_params(
-            phase,
-            color,
-            color,
-            z_axis,
-            1.0,
-            component._debug_bounds_min,
-            component._debug_bounds_max,
-        )
+    return _apply_voxel_display_params(
+        material,
+        phase,
+        color,
+        color,
+        z_axis,
+        1.0,
+        component._debug_bounds_min,
+        component._debug_bounds_max,
+    )
 
 
 VOXELIZER_DEBUG_LAYERS = (
@@ -128,7 +131,7 @@ class VoxelizerDebugDrawService:
         for layer in VOXELIZER_DEBUG_LAYERS:
             if layer.enabled(component):
                 mat = layer.material(component)
-                for phase in mat.phases:
+                for phase in mat.read_phases():
                     mask |= phase.phase
         return mask
 
@@ -140,7 +143,7 @@ class VoxelizerDebugDrawService:
             if mesh is None or not mesh.is_valid:
                 continue
             material = layer.material(component)
-            phases = [p for p in material.phases if phase == 0 or p.phase == phase]
+            phases = material.read_phases(phase)
             if phases:
                 yield layer, mesh, material, phases
 
@@ -153,9 +156,9 @@ class VoxelizerDebugDrawService:
         phase: int,
     ) -> list[RenderItem]:
         result: list[RenderItem] = []
-        for layer, mesh, _, phases in self._selected_layers(component, phase):
+        for layer, mesh, material, phases in self._selected_layers(component, phase):
             if layer.configure_phases is not None:
-                layer.configure_phases(component, phases)
+                phases = layer.configure_phases(component, material, phase)
 
             phases.sort(key=lambda p: p.priority)
             geometry_id = layer.geometry_id(component)

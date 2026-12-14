@@ -194,11 +194,8 @@ public readonly struct ComponentRef
     public void SetFieldMaterial(string path, TcMaterialHandle handle, Scene? scene = null)
     {
         if (_ptr == IntPtr.Zero) return;
-        var uuid = PtrToString(TerminCore.MaterialGetUuidStr(handle));
-        if (string.IsNullOrEmpty(uuid)) return;
-
-        var name = PtrToString(TerminCore.MaterialGetNameStr(handle));
-        SetFieldAssetRef(path, uuid, name);
+        if (TerminCore.MaterialGetInfo(handle, out var info))
+            SetFieldAssetRef(path, info.GetUuid(), info.GetName());
     }
 
     private void SetFieldAssetRef(string path, string uuid, string? name)
@@ -215,11 +212,6 @@ public readonly struct ComponentRef
         {
             TerminCore.ValueFree(ref value);
         }
-    }
-
-    private static string? PtrToString(IntPtr ptr)
-    {
-        return ptr == IntPtr.Zero ? null : Marshal.PtrToStringUTF8(ptr);
     }
 
     /// <summary>

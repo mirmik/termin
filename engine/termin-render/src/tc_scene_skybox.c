@@ -32,10 +32,7 @@ static void release_mesh_handle(tc_mesh_handle* handle) {
 static void release_material_handle(tc_material_handle* handle) {
     if (!handle || tc_material_handle_is_invalid(*handle))
         return;
-    tc_material* material = tc_material_get(*handle);
-    if (material) {
-        tc_material_release(material);
-    }
+    tc_material_release(*handle);
     *handle = tc_material_handle_invalid();
 }
 

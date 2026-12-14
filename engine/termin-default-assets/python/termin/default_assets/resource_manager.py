@@ -76,6 +76,8 @@ class DefaultResourceManagerBase(DefaultAssetRegistryFactoryMixin, AssetRuntimeM
     ):
         """Remove a runtime asset from its canonical registry."""
         asset = super().unregister_runtime_asset(type_id, name, uuid=uuid)
+        if type_id == "material" and asset is not None:
+            asset.unpublish()
         if type_id == "ui" and asset is not None and not asset.remove_native():
             from termin.base import log
 
@@ -152,6 +154,8 @@ class DefaultResourceManagerBase(DefaultAssetRegistryFactoryMixin, AssetRuntimeM
         # catalog's ownership now, leaving independent scene references alive.
         for mesh_asset in self._mesh_registry.iter_assets():
             mesh_asset.unload()
+        for material_asset in self._material_registry.iter_assets():
+            material_asset.unpublish()
 
         for registry in list(self._runtime_asset_registries.values()):
             registry.clear()

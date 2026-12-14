@@ -21,23 +21,20 @@ def create_unknown_material(
     if error_message:
         mat_name = f"{name}: {error_message[:50]}"
 
-    mat = TcMaterial.create(mat_name, "")
-    mat.shader_name = "UnknownShader"
-
     shader = TcShader.from_builtin_catalog(UNKNOWN_SHADER_UUID)
     if not shader.is_valid:
         log.error(
             "UnknownMaterial: failed to load built-in shader '%s'",
             UNKNOWN_SHADER_UUID,
         )
-        return mat
+        return TcMaterial(name=mat_name, shader_name="UnknownShader")
 
-    phase = mat.add_phase(shader, "opaque", 0)
-
-    if phase is not None:
-        phase.set_uniform_srgb_color("u_color", SrgbColor(1.0, 0.0, 1.0, 1.0))
-
-    return mat
+    return TcMaterial(
+        name=mat_name,
+        shader_name="UnknownShader",
+        shader=shader,
+        color=SrgbColor(1.0, 0.0, 1.0, 1.0),
+    )
 
 
 class UnknownMaterial(TcMaterial):

@@ -1,4 +1,4 @@
-#include "tc_pool_internal.h"
+#include <tcbase/tc_pool.h>
 #include <tcbase/tc_log.h>
 #include <tcbase/tc_registry_utils.h>
 #include <tcbase/tc_resource_store.h>
@@ -236,12 +236,37 @@ bool tc_resource_store_publish(tc_resource_store* store, tc_handle h, uint64_t e
     return tc_resource_store_publish_named(store, h, expected_version, payload, NULL, NULL);
 }
 
+bool tc_resource_store_name_declaration(tc_resource_store* store, tc_handle h, const char* name) {
+    const char* interned = name ? tc_intern_string(name) : NULL;
+    if (!interned)
+        return false;
+    lock(&store->mutex);
+    resource_record* record = tc_pool_get(&store->records, h);
+    const bool empty = record && !record->current && tc_handle_eq(find_locked(store, record->uuid), h);
+    if (empty)
+        record->name = interned;
+    unlock(&store->mutex);
+    return empty;
+}
+
 bool tc_resource_store_publish_named(tc_resource_store* store,
                                      tc_handle h,
                                      uint64_t expected_version,
                                      void* payload,
                                      const char* name,
                                      const tc_resource_snapshot** backlink) {
+    return tc_resource_store_publish_and_read(store, h, expected_version, payload, name, backlink, NULL);
+}
+
+bool tc_resource_store_publish_and_read(tc_resource_store* store,
+                                        tc_handle h,
+                                        uint64_t expected_version,
+                                        void* payload,
+                                        const char* name,
+                                        const tc_resource_snapshot** backlink,
+                                        const tc_resource_snapshot** retained) {
+    if (retained)
+        *retained = NULL;
     const char* interned = name ? tc_intern_string(name) : NULL;
     if (name && !interned)
         return false;
@@ -267,6 +292,10 @@ bool tc_resource_store_publish_named(tc_resource_store* store,
     tc_resource_snapshot* previous = record->current;
     if (backlink)
         *backlink = next;
+    if (retained) {
+        ++next->refs;
+        *retained = next;
+    }
     if (interned)
         record->name = interned;
     record->current = next;

@@ -125,6 +125,8 @@ typedef struct tc_texture {
     uint8_t storage_kind;    // tc_texture_storage_kind, default = CPU_FIRST
     uint32_t usage;          // tc_texture_usage_flags bitset, default = SAMPLED
     const char* source_path; // optional source file path (interned string)
+    // Zero for a stand-alone object. Registered payloads keep their slot generation.
+    uint32_t pool_generation;
 } tc_texture;
 
 // ============================================================================
@@ -208,7 +210,8 @@ TGFX_API bool tc_texture_sync_to_cpu(tc_texture* tex);
 // Increment reference count
 TGFX_API void tc_texture_add_ref(tc_texture* tex);
 
-// Decrement reference count. Returns true if texture was destroyed
+// Returns true when the count reaches zero. Only transient records retire
+// automatically. Callers must hold a live owner while passing a raw pointer.
 TGFX_API bool tc_texture_release(tc_texture* tex);
 
 // ============================================================================

@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstring>
 #include <mutex>
 #include <thread>
 
@@ -159,6 +160,32 @@ TEST_CASE("weak acquisition racing final release cannot resurrect or alias a rep
     }
     reader.join();
     CHECK(errors.load() == 0);
+    CHECK(tc_resource_store_destroy(store));
+}
+
+TEST_CASE("catalog naming never changes an existing publication or a reissued UUID") {
+    tc_pool_generation_epoch epoch{};
+    std::atomic<int> disposed{0};
+    auto* store = tc_resource_store_create(&epoch, dispose);
+    auto h = tc_resource_store_declare_named(store, "asset", "initial", false);
+    REQUIRE(tc_resource_store_name_declaration(store, h, "pending"));
+    CHECK(tc_handle_eq(tc_resource_store_find_name(store, "pending"), h));
+    REQUIRE(tc_resource_store_publish_named(store, h, 0, new Payload{1, disposed}, "published", nullptr));
+    auto duplicate = tc_resource_store_declare_named(store, "asset", "catalog", false);
+    CHECK(tc_handle_eq(h, duplicate));
+    CHECK(!tc_resource_store_name_declaration(store, h, "also obsolete"));
+    tc_resource_record_info info{};
+    REQUIRE(tc_resource_store_info(store, h, &info));
+    CHECK(std::strcmp(info.name, "catalog") == 0);
+    CHECK(info.version == 1);
+    CHECK(tc_resource_store_release(store, duplicate));
+    CHECK(tc_resource_store_release(store, h));
+    CHECK(disposed == 1);
+    auto next = tc_resource_store_declare_named(store, "asset", "next", false);
+    CHECK(!tc_resource_store_name_declaration(store, h, "stale"));
+    CHECK(tc_resource_store_unpublish(store, next));
+    CHECK(!tc_resource_store_name_declaration(store, next, "gone"));
+    CHECK(tc_resource_store_release(store, next));
     CHECK(tc_resource_store_destroy(store));
 }
 

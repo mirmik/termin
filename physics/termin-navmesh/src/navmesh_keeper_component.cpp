@@ -113,15 +113,15 @@ namespace termin {
         }
 
         const TcMaterial mat = _navmesh_debug_material;
-        tc_material* material = mat.get();
+        const auto material = mat.read_loaded();
         const auto mesh = _navmesh_debug_mesh.read();
         if (!material || !mesh || mesh->index_count == 0) {
             return true;
         }
 
-        tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
+        const tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
         const size_t count =
-            tc_material_get_phases_for_phase(material, TC_PHASE_EDITOR_DEBUG, phases, TC_MATERIAL_MAX_PHASES);
+            tc_material_get_phases_for_phase(material.get(), TC_PHASE_EDITOR_DEBUG, phases, TC_MATERIAL_MAX_PHASES);
         for (size_t i = 0; i < count; ++i) {
             if (!visit(*mesh, mat, phases[i])) {
                 return false;
@@ -135,7 +135,7 @@ namespace termin {
             tc_log_error("[NavMeshKeeperComponent] cannot emit materials: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](const tc_mesh&, const TcMaterial& mat, tc_material_phase*) {
+        return visit_material_phases(context, [&](const tc_mesh&, const TcMaterial& mat, const tc_material_phase*) {
             return sink.emit(mat.handle, sink.user_data);
         });
     }
@@ -154,7 +154,7 @@ namespace termin {
         }
         Mat44f model;
         bool has_model = false;
-        return visit_material_phases(context, [&](const tc_mesh& mesh, const TcMaterial& mat, tc_material_phase* phase) {
+        return visit_material_phases(context, [&](const tc_mesh& mesh, const TcMaterial& mat, const tc_material_phase* phase) {
             if (!has_model) {
                 model = get_model_matrix(entity());
                 has_model = true;
@@ -165,7 +165,7 @@ namespace termin {
             item.geometry_id = 0;
             item.material_phase = phase;
             item.material = mat.handle;
-            item.material_phase_index = static_cast<size_t>(phase - mat.get()->phases);
+            item.material_phase_index = phase->owner_phase_index;
             std::memcpy(item.model_matrix, model.data, sizeof(float) * 16);
             item.payload.mesh.mesh_handle = mesh.handle;
             item.payload.mesh.geometry = &mesh;

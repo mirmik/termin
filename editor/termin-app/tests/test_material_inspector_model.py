@@ -53,8 +53,22 @@ class _Material:
         self.texture_sources = {}
         self.texture_assignments = []
 
-    def set_texture(self, name, texture) -> int:
+    def read(self):
+        return self
+
+    @property
+    def phase_count(self):
+        return len(self.phases)
+
+    def set_params(self, params):
+        for phase in self.phases:
+            for name, value in params.items():
+                phase.set_param(name, value)
+
+    def set_texture(self, name, texture, *, render_target="", channel="color") -> int:
         self.texture_sources.pop(name, None)
+        if render_target:
+            self.set_texture_source(name, "render_target", render_target, channel)
         self.texture_assignments.append((name, texture))
         return len(self.phases)
 

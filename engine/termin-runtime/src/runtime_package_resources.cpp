@@ -229,7 +229,7 @@ namespace termin::runtime {
             // a multi-phase material only partially updated.
             for (size_t phase_index = 0; phase_index < material->phase_count; ++phase_index) {
                 tc_material_phase* phase = &material->phases[phase_index];
-                tc_uniform_value* existing = tc_material_phase_find_uniform(phase, name);
+                const tc_uniform_value* existing = tc_material_phase_find_uniform(phase, name);
                 if (existing && existing->type != static_cast<uint8_t>(type)) {
                     error = "material '" + material_uuid + "' uniform '" + name +
                             "' conflicts with an existing phase uniform kind";
@@ -254,7 +254,7 @@ namespace termin::runtime {
             return true;
         }
 
-        bool apply_material_uniforms(TcMaterial& material,
+        bool apply_material_uniforms(tc_material* material,
                                      const nos::trent* uniforms,
                                      const TcShaderProgram& program,
                                      const std::string& material_uuid,
@@ -268,7 +268,7 @@ namespace termin::runtime {
                 return false;
             }
 
-            tc_material* raw_material = material.get();
+            tc_material* raw_material = material;
 
             for (const auto& item : uniforms->as_dict()) {
                 const std::string& name = item.first;
@@ -378,14 +378,13 @@ namespace termin::runtime {
             return true;
         }
 
-        bool material_texture_slot_encoding(const TcMaterial& material,
+        bool material_texture_slot_encoding(const tc_material* raw,
                                             const std::string& name,
                                             tc_texture_encoding& encoding) {
-            tc_material* raw = material.get();
             if (!raw)
                 return false;
             for (size_t phase_index = 0; phase_index < raw->phase_count; ++phase_index) {
-                tc_material_texture* slot = tc_material_phase_find_texture(&raw->phases[phase_index], name.c_str());
+                const tc_material_texture* slot = tc_material_phase_find_texture(&raw->phases[phase_index], name.c_str());
                 if (slot && slot->has_expected_encoding) {
                     encoding = static_cast<tc_texture_encoding>(slot->expected_encoding);
                     return true;
@@ -394,8 +393,7 @@ namespace termin::runtime {
             return false;
         }
 
-        bool material_has_texture_slot(const TcMaterial& material, const std::string& name) {
-            tc_material* raw = material.get();
+        bool material_has_texture_slot(const tc_material* raw, const std::string& name) {
             if (!raw)
                 return false;
             for (size_t phase_index = 0; phase_index < raw->phase_count; ++phase_index) {
@@ -406,11 +404,11 @@ namespace termin::runtime {
             return false;
         }
 
-        bool configure_material_texture_slots(TcMaterial& material,
+        bool configure_material_texture_slots(tc_material* material,
                                               const TcShaderProgram& program,
                                               const std::string& material_uuid,
                                               std::string& error) {
-            tc_material* raw_material = material.get();
+            tc_material* raw_material = material;
             tc_shader_program* raw_program = program.get();
             if (!raw_material || !raw_program) {
                 error = "material '" + material_uuid + "' has stale material or shader program";
@@ -459,7 +457,7 @@ namespace termin::runtime {
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
                 }
-                if (material.set_texture(property.name, texture) == 0) {
+                if (tc_material_set_texture(material, property.name, texture.handle) == 0) {
                     error = "material '" + material_uuid + "' failed to bind default for texture slot '" +
                             property.name + "'";
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -469,7 +467,7 @@ namespace termin::runtime {
             return true;
         }
 
-        bool apply_material_textures(TcMaterial& material,
+        bool apply_material_textures(tc_material* material,
                                      const nos::trent* textures,
                                      const std::string& material_uuid,
                                      std::string& error) {
@@ -508,7 +506,7 @@ namespace termin::runtime {
                         tc_log_error("RuntimePackageLoader: %s", error.c_str());
                         return false;
                     }
-                    if (!material.set_texture_source(name.c_str(), "render_target", target.c_str(), channel.c_str())) {
+                    if (!tc_material_set_texture_source(material, name.c_str(), "render_target", target.c_str(), channel.c_str())) {
                         error = "material '" + material_uuid + "' failed to bind render_target '" + target +
                                 "' to texture slot '" + name + "'";
                         tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -522,7 +520,7 @@ namespace termin::runtime {
                     error = "material '" + material_uuid + "' failed to resolve texture slot '" + name + "'";
                     return false;
                 }
-                if (material.set_texture(name.c_str(), texture) == 0) {
+                if (tc_material_set_texture(material, name.c_str(), texture.handle) == 0) {
                     error = "material '" + material_uuid + "' failed to bind texture slot '" + name + "'";
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
@@ -1134,13 +1132,15 @@ namespace termin::runtime {
                 return false;
             }
 
-            TcMaterial material = TcMaterial::get_or_create(uuid, name);
-            if (!material.is_valid()) {
+            auto material = TcMaterial::adopt(tc_material_declare(uuid.c_str(), nullptr));
+            auto draft = material.edit_empty(material.version());
+            if (!draft) {
                 error = "failed to create material '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
 
+            draft->header.name = name.c_str();
             const std::string program_uuid = string_field(spec, "shader_program");
             TcShaderProgram program;
             if (!program_uuid.empty()) {
@@ -1150,10 +1150,10 @@ namespace termin::runtime {
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
                 }
-                material.set_shader_program_dependency(program_uuid.c_str(), program.version());
+                termin::detail::copy_c_string_truncated(draft->shader_program_uuid, program_uuid.c_str());
+                draft->shader_program_version = program.version();
             }
 
-            material.clear_phases();
             const nos::trent* phases = dict_get(spec, "phases");
             if (!phases || !phases->is_list()) {
                 error = "material '" + uuid + "' has no phases list";
@@ -1176,7 +1176,7 @@ namespace termin::runtime {
                 }
                 const std::string mark = string_field(phase_spec, "mark", "opaque");
                 const int priority = static_cast<int>(number_field(phase_spec, "priority", 0.0));
-                tc_material_phase* phase = material.add_phase(shader, mark.c_str(), priority);
+                tc_material_phase* phase = draft.add_phase(shader, mark.c_str(), priority);
                 if (!phase) {
                     error = "failed to add phase '" + mark + "' to material '" + uuid + "'";
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -1193,16 +1193,21 @@ namespace termin::runtime {
                 }
             }
 
-            if (program.is_valid() && !configure_material_texture_slots(material, program, uuid, error)) {
+            if (program.is_valid() && !configure_material_texture_slots(draft.get(), program, uuid, error)) {
                 return false;
             }
-            if (!apply_material_uniforms(material, dict_get(spec, "uniforms"), program, uuid, error)) {
+            if (!apply_material_uniforms(draft.get(), dict_get(spec, "uniforms"), program, uuid, error)) {
                 return false;
             }
-            if (!apply_material_textures(material, dict_get(spec, "textures"), uuid, error)) {
+            if (!apply_material_textures(draft.get(), dict_get(spec, "textures"), uuid, error)) {
                 return false;
             }
 
+            if (!draft.commit()) {
+                error = "failed to publish material '" + uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
             keepalive.materials.push_back(std::move(material));
             return true;
         }

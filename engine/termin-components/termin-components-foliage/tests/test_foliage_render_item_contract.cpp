@@ -231,12 +231,12 @@ TEST_CASE("FoliageLayerComponent emits foliage batch render items with owned ass
     termin::TcMesh mesh = make_test_mesh();
     REQUIRE(mesh.is_valid());
 
-    tc_material_handle material_handle =
-        tc_material_create("foliage-render-item-test-material", "foliage-render-item-test-material");
-    REQUIRE(tc_material_is_valid(material_handle));
-    tc_material* material = tc_material_get(material_handle);
-    REQUIRE(material != nullptr);
-    tc_material_phase* phase = tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 3);
+    auto material = termin::TcMaterial::create("foliage-render-item-test-material");
+    auto edit = material.edit();
+    REQUIRE(edit.add_phase(tc_shader_handle_invalid(), "opaque", 3));
+    REQUIRE(edit.commit());
+    const auto held = material.read();
+    const auto* phase = held.default_phase();
     REQUIRE(phase != nullptr);
 
     termin::TcSceneRef scene = termin::TcSceneRef::create("foliage-render-item-test-scene");
@@ -244,7 +244,7 @@ TEST_CASE("FoliageLayerComponent emits foliage batch render items with owned ass
     auto* layer = new termin::FoliageLayerComponent();
     layer->foliage_uuid = foliage.uuid();
     layer->prototype_mesh = mesh;
-    layer->material = termin::TcMaterial(material_handle);
+    layer->material = material;
     entity.add_component(layer);
 
     const auto still_bounds = layer->compute_world_bounds();
@@ -389,16 +389,18 @@ TEST_CASE("Foliage material enumeration excludes empty batches without preparing
         foliage.get()->loaded = true;
         REQUIRE(foliage.get()->add_instance(termin::FoliageInstance{}));
         termin::TcMesh mesh = make_test_mesh();
-        const tc_material_handle material = tc_material_create("enumerated-foliage-material", "enumerated-foliage-material");
-        REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "opaque", 0));
+        auto material = termin::TcMaterial::create("enumerated-foliage-material");
+        auto edit = material.edit();
+        REQUIRE(edit.add_phase(tc_shader_handle_invalid(), "opaque", 0));
+        REQUIRE(edit.commit());
         CountingFoliageLayer layer;
         layer.foliage_uuid = foliage.uuid();
         layer.prototype_mesh = mesh;
-        layer.material = termin::TcMaterial(material);
+        layer.material = material;
         tc_render_item_collect_context context{};
         auto materials = enumerate_materials(layer, context);
         REQUIRE_EQ(materials.size(), 1u);
-        CHECK(tc_material_handle_eq(materials[0], material));
+        CHECK(tc_material_handle_eq(materials[0], material.handle));
         CHECK_EQ(layer.model_queries, 0u);
         check_materials_match_render_items(layer, context);
         CHECK_EQ(layer.model_queries, 1u);

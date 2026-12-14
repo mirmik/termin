@@ -452,7 +452,7 @@ namespace termin {
             }
         }
 
-        const tc_material* material = tc_material_get(phase.owner_material);
+        const tc_material* material = phase.owner_version;
         if (material) {
             for (size_t i = 0; i < material->texture_source_count; ++i) {
                 const tc_material_texture_source& source = material->texture_sources[i];
@@ -495,7 +495,7 @@ namespace termin {
         return result;
     }
 
-    bool apply_material_phase_ubo(tc_material_phase* phase,
+    bool apply_material_phase_ubo(const tc_material_phase* phase,
                                   const tc_shader* shader,
                                   tgfx::IRenderDevice& device,
                                   tgfx::RenderContext2& ctx,

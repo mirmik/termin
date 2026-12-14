@@ -61,8 +61,9 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         info.surface_producer = &producer;
         auto shader = termin::TcShader::from_sources(info);
         auto material = termin::TcMaterial::create("SurfaceBakeSmoke", "termin-surface-bake-pixel-smoke-material");
-        if (!shader.is_valid() || !material.is_valid() || !material.add_phase(shader.handle, "shadow", 0) ||
-            !material.add_phase(shader.handle, "opaque", 0)) {
+        auto draft = material.edit();
+        if (!shader.is_valid() || !draft || !draft.add_phase(shader.handle, "shadow", 0) ||
+            !draft.add_phase(shader.handle, "opaque", 0) || !draft.commit()) {
             throw std::runtime_error("Cannot create bake smoke material");
         }
         return material;

@@ -324,23 +324,23 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
         mask = 0
         if self.show_region_voxels:
             mat = self._get_or_create_debug_material()
-            for phase in mat.phases:
+            for phase in mat.read_phases():
                 mask |= phase.phase
         if self.show_simplified_contours:
             mat = self._get_or_create_line_material()
-            for phase in mat.phases:
+            for phase in mat.read_phases():
                 mask |= phase.phase
         if self.show_triangulated:
             mat = self._get_or_create_line_material()
-            for phase in mat.phases:
+            for phase in mat.read_phases():
                 mask |= phase.phase
         if self.show_distance_field:
             mat = self._get_or_create_debug_material()
-            for phase in mat.phases:
+            for phase in mat.read_phases():
                 mask |= phase.phase
         if self.show_watershed_regions:
             mat = self._get_or_create_debug_material()
-            for phase in mat.phases:
+            for phase in mat.read_phases():
                 mask |= phase.phase
         return mask
 
@@ -368,7 +368,7 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
             if not enabled or mesh is None or not mesh.is_valid:
                 continue
             material = get_material()
-            phases = [p for p in material.phases if context.phase == 0 or p.phase == context.phase]
+            phases = material.read_phases(context.phase)
             if phases:
                 yield mesh, material, phases, geometry_id, voxel_params
 
@@ -378,19 +378,20 @@ class NavMeshBuilderComponent(DrawableComponent, RenderLifecycleComponent):
     def collect_render_items(self, context: RenderItemCollectContext) -> list[RenderItem]:
         """Return RenderItems for prepared debug geometry."""
         result: list[RenderItem] = []
-        for mesh, _, phases, geometry_id, voxel_params in self._selected_layers(context):
+        for mesh, material, phases, geometry_id, voxel_params in self._selected_layers(context):
             if voxel_params:
                 white_color = np.array([1.0, 1.0, 1.0, 1.0], dtype=np.float32)
-                for phase in phases:
-                    phase.set_param("u_color_below", white_color)
-                    phase.set_param("u_color_above", white_color)
-                    phase.set_param("u_color_surface", white_color)
-                    phase.set_param("u_slice_axis", np.array([0.0, 0.0, 1.0], dtype=np.float32))
-                    phase.set_param("u_fill_percent", 1.0)
-                    phase.set_param("u_bounds_min", self._debug_bounds_min)
-                    phase.set_param("u_bounds_max", self._debug_bounds_max)
-                    phase.set_param("u_ambient_color", np.array([1.0, 1.0, 1.0], dtype=np.float32))
-                    phase.set_param("u_ambient_intensity", 0.5)
+                phases = material.set_params({
+                    "u_color_below": white_color,
+                    "u_color_above": white_color,
+                    "u_color_surface": white_color,
+                    "u_slice_axis": np.array([0.0, 0.0, 1.0], dtype=np.float32),
+                    "u_fill_percent": 1.0,
+                    "u_bounds_min": self._debug_bounds_min,
+                    "u_bounds_max": self._debug_bounds_max,
+                    "u_ambient_color": np.array([1.0, 1.0, 1.0], dtype=np.float32),
+                    "u_ambient_intensity": 0.5,
+                }, phase=context.phase)
             phases.sort(key=lambda p: p.priority)
             result.extend(
                 RenderItem.mesh(mesh=mesh, phase=phase, geometry_id=geometry_id)

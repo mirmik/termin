@@ -116,7 +116,7 @@ namespace termin {
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] cannot emit materials: sink callback is null");
                 return false;
             }
-            return visit_material_phases(collection_mode(context), [&](const tc_mesh&, tc_material_phase*) {
+            return visit_material_phases(collection_mode(context), [&](const tc_mesh&, const tc_material_phase*) {
                 return sink.emit(_debug_material.handle, sink.user_data);
             });
         }
@@ -130,7 +130,7 @@ namespace termin {
             if (mode == CollectionMode::None || !ensure_debug_resources()) {
                 return true;
             }
-            return visit_material_phases(mode, [&](const tc_mesh& mesh, tc_material_phase* phase) {
+            return visit_material_phases(mode, [&](const tc_mesh& mesh, const tc_material_phase* phase) {
                 tc_render_item item{};
                 item.kind = TC_RENDER_ITEM_KIND_MESH;
                 item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
@@ -140,8 +140,7 @@ namespace termin {
                 item.material_phase_index = SIZE_MAX;
                 if (phase) {
                     item.flags |= TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
-                    tc_material* owner = _debug_material.get();
-                    item.material_phase_index = owner ? static_cast<size_t>(phase - owner->phases) : SIZE_MAX;
+                    item.material_phase_index = phase->owner_phase_index;
                 }
                 Mat44f model = get_model_matrix(entity());
                 std::memcpy(item.model_matrix, model.data, sizeof(float) * 16);
@@ -159,16 +158,16 @@ namespace termin {
                 return true;
             }
             const auto mesh = _debug_mesh.read();
-            tc_material* material = _debug_material.get();
+            const auto material = _debug_material.read_loaded();
             if (!mesh || mesh->index_count == 0 || !material) {
                 return true;
             }
             if (mode == CollectionMode::Picking) {
                 return visit(*mesh, nullptr);
             }
-            tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
+            const tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
             const size_t count = tc_material_get_phases_for_phase(
-                material, TC_PHASE_EDITOR_DEBUG_TRANSPARENT, phases, TC_MATERIAL_MAX_PHASES);
+                material.get(), TC_PHASE_EDITOR_DEBUG_TRANSPARENT, phases, TC_MATERIAL_MAX_PHASES);
             for (size_t i = 0; i < count; ++i) {
                 if (!visit(*mesh, phases[i])) {
                     return false;
@@ -310,7 +309,8 @@ namespace termin {
 
         bool ensure_debug_material() const {
             if (_debug_material.is_valid()) {
-                return _debug_material.find_phase(OFF_MESH_LINK_DEBUG_PHASE) != nullptr;
+                const auto read = _debug_material.read();
+                return read.find_phase(OFF_MESH_LINK_DEBUG_PHASE) != nullptr;
             }
 
             _debug_material = TcMaterial::create("termin_off_mesh_link_debug_material");
@@ -318,25 +318,23 @@ namespace termin {
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] failed to create debug material");
                 return false;
             }
-            if (_debug_material.find_phase(OFF_MESH_LINK_DEBUG_PHASE)) {
-                return true;
-            }
 
             tc_render_state state = tc_render_state_transparent();
             state.depth_test = 1;
             state.depth_write = 0;
             state.cull = 0;
 
-            tc_material_phase* phase = add_builtin_slang_debug_phase(_debug_material,
-                                                                     OFF_MESH_LINK_DEBUG_SHADER_UUID,
-                                                                     "termin_off_mesh_link_debug_shader",
-                                                                     OFF_MESH_LINK_DEBUG_PHASE,
-                                                                     30,
-                                                                     state,
-                                                                     position_only_debug_shader_contract());
+            const bool added = add_builtin_slang_debug_phase(_debug_material,
+                                                             OFF_MESH_LINK_DEBUG_SHADER_UUID,
+                                                             "termin_off_mesh_link_debug_shader",
+                                                             OFF_MESH_LINK_DEBUG_PHASE,
+                                                             30,
+                                                             state,
+                                                             position_only_debug_shader_contract());
 
-            if (!phase) {
+            if (!added) {
                 tc_log(TC_LOG_ERROR, "[OffMeshLinkComponent] failed to add debug material phase");
+                _debug_material = {};
                 return false;
             }
             return true;

@@ -12,6 +12,7 @@ extern "C" {
 #include <cstring>
 #include <optional>
 #include <string>
+#include <utility>
 
 namespace termin {
 
@@ -65,62 +66,30 @@ namespace termin {
 
         TcShader() = default;
 
-        explicit TcShader(tc_shader_handle h)
-            : handle(h) {
-            if (tc_shader* s = tc_shader_get(handle)) {
-                tc_shader_add_ref(s);
-            }
+        explicit TcShader(tc_shader_handle h) {
+            if (tc_shader_acquire(h))
+                handle = h;
         }
 
-        // Construct from raw pointer (finds handle for it)
-        explicit TcShader(tc_shader* s) {
-            if (s) {
-                handle = tc_shader_find(s->uuid);
-                tc_shader_add_ref(s);
-            }
-        }
+        // The caller must own the input while its identity is read.
+        explicit TcShader(tc_shader* data)
+            : TcShader(data ? tc_shader_handle{data->pool_index, data->pool_generation}
+                            : tc_shader_handle_invalid()) {}
 
         TcShader(const TcShader& other)
-            : handle(other.handle) {
-            if (tc_shader* s = tc_shader_get(handle)) {
-                tc_shader_add_ref(s);
-            }
-        }
+            : TcShader(other.handle) {}
 
         TcShader(TcShader&& other) noexcept
-            : handle(other.handle) {
-            other.handle = tc_shader_handle_invalid();
-        }
+            : handle(std::exchange(other.handle, tc_shader_handle_invalid())) {}
 
-        TcShader& operator=(const TcShader& other) {
-            if (this != &other) {
-                if (tc_shader* s = tc_shader_get(handle)) {
-                    tc_shader_release(s);
-                }
-                handle = other.handle;
-                if (tc_shader* s = tc_shader_get(handle)) {
-                    tc_shader_add_ref(s);
-                }
-            }
-            return *this;
-        }
-
-        TcShader& operator=(TcShader&& other) noexcept {
-            if (this != &other) {
-                if (tc_shader* s = tc_shader_get(handle)) {
-                    tc_shader_release(s);
-                }
-                handle = other.handle;
-                other.handle = tc_shader_handle_invalid();
-            }
+        TcShader& operator=(TcShader other) noexcept {
+            std::swap(handle, other.handle);
             return *this;
         }
 
         ~TcShader() {
-            if (tc_shader* s = tc_shader_get(handle)) {
-                tc_shader_release(s);
-            }
-            handle = tc_shader_handle_invalid();
+            if (!tc_shader_handle_is_invalid(handle))
+                tc_shader_release_handle(handle);
         }
 
         // Get raw pointer (may return nullptr if handle is stale)
@@ -332,8 +301,9 @@ namespace termin {
             if (tc_shader_handle_is_invalid(h)) {
                 return TcShader();
             }
+            TcShader result(h);
             if (create_info.declared_contract) {
-                tc_shader* shader = tc_shader_get(h);
+                tc_shader* shader = result.get();
                 if (!shader || !tc_shader_set_contract(shader, create_info.declared_contract)) {
                     tc_log_error("TcShader::from_sources failed to attach declared contract to shader '%s'",
                                  create_info.sources.name.empty()
@@ -342,7 +312,7 @@ namespace termin {
                     return TcShader();
                 }
             }
-            return TcShader(h);
+            return result;
         }
 
         // Get by UUID from registry

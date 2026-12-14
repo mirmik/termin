@@ -273,11 +273,8 @@ internal sealed partial class PositionerScene : IDisposable
     private void BuildPositioner(EntityPool entities)
     {
         var shader = TerminCore.Tgfx2RegisterBuiltinShader("termin-runtime-default-color");
-        var material = TerminCore.MaterialCreate(null, "Positioner vertex colors");
-        var materialPtr = TerminCore.MaterialGet(material);
-        if (shader.Index == uint.MaxValue || materialPtr == IntPtr.Zero ||
-            TerminCore.MaterialAddPhase(materialPtr, shader, "opaque", 0) == IntPtr.Zero)
-            throw new InvalidOperationException("Termin could not create the positioner material.");
+        if (shader.Index == uint.MaxValue)
+            throw new InvalidOperationException("Termin could not register the positioner shader.");
 
         var owners = new System.Collections.Generic.List<TcMeshHandle>(3);
         TcMeshHandle CreateOwned(string name, Vector3 color)
@@ -286,8 +283,16 @@ internal sealed partial class PositionerScene : IDisposable
             owners.Add(handle);
             return handle;
         }
+        var material = TerminCore.MaterialCreate(null, "Positioner vertex colors");
+        if (material.Index == uint.MaxValue)
+            throw new InvalidOperationException("Termin could not create the positioner material.");
         try
         {
+            using (var edit = new MaterialEdit(material))
+            {
+                if (!edit.AddPhase(shader) || !edit.Commit())
+                    throw new InvalidOperationException("Termin could not publish the positioner material.");
+            }
             var steel = CreateOwned("Steel", new Vector3(0.17f, 0.20f, 0.22f));
             var amber = CreateOwned("Amber", new Vector3(0.92f, 0.33f, 0.025f));
             var blue = CreateOwned("Blue", new Vector3(0.025f, 0.44f, 0.85f));
@@ -315,6 +320,7 @@ internal sealed partial class PositionerScene : IDisposable
         }
         finally
         {
+            TerminCore.MaterialRelease(material);
             foreach (var owner in owners)
                 TerminCore.MeshRelease(owner);
         }

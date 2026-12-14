@@ -136,7 +136,7 @@ class MaterialInspectorController:
         return self.refresh()
 
     def refresh(self) -> MaterialInspectorSnapshot:
-        material = self._material
+        material = self._material.read() if self._material is not None else None
         if material is None:
             self._snapshot = MaterialInspectorSnapshot(False)
             return self._snapshot
@@ -148,14 +148,20 @@ class MaterialInspectorController:
         if program is None or not program.phases:
             message = "Shader metadata unavailable."
         else:
-            properties = tuple(self._property_snapshot(prop) for prop in program.properties)
+            uniforms = material.uniforms
+            textures = material.textures
+            sources = material.texture_sources
+            properties = tuple(
+                self._property_snapshot(prop, uniforms, textures, sources)
+                for prop in program.properties
+            )
         self._snapshot = MaterialInspectorSnapshot(
             True,
             name=str(material.name or ""),
             uuid=str(material.uuid or ""),
             shader_name=str(material.shader_name or ""),
             shader_choices=shader_choices,
-            phase_count=len(material.phases or ()),
+            phase_count=material.phase_count,
             properties=properties,
             message=message,
         )
@@ -198,7 +204,9 @@ class MaterialInspectorController:
         elif kind == "Float":
             converted = float(value)
         elif kind == "Vec2":
-            converted = list(material_vector(value, 2))
+            from termin.geombase import Vec2
+
+            converted = Vec2(*material_vector(value, 2))
         elif kind in ("Vec3", "Vec4"):
             from termin.geombase import Vec3, Vec4
 
@@ -214,8 +222,7 @@ class MaterialInspectorController:
             _logger.error("Material property '%s' has unsupported scalar kind '%s'", name, kind)
             raise ValueError(f"unsupported material property kind '{kind}'")
         material = self._require_material()
-        for phase in material.phases:
-            phase.set_param(name, converted)
+        material.set_params({name: converted})
         self._commit_change()
         return self.refresh()
 
@@ -254,22 +261,22 @@ class MaterialInspectorController:
                 source_identifier,
             )
             raise ValueError(f"invalid texture for material property '{name}'")
-        applied = material.set_texture(name, texture)
+        if tag in ("rt_color", "rt_depth"):
+            applied = material.set_texture(
+                name,
+                texture,
+                render_target=source_identifier,
+                channel="depth" if tag == "rt_depth" else "color",
+            )
+        else:
+            applied = material.set_texture(name, texture)
         if applied <= 0:
             _logger.error("Material texture property '%s' was not applied to any phase", name)
             raise ValueError(f"texture property '{name}' was not applied")
-        if tag in ("rt_color", "rt_depth"):
-            material.set_texture_source(
-                name,
-                "render_target",
-                source_identifier,
-                "depth" if tag == "rt_depth" else "color",
-            )
         self._commit_change()
         return self.refresh()
 
-    def _property_snapshot(self, prop) -> MaterialPropertySnapshot:
-        material = self._require_material()
+    def _property_snapshot(self, prop, uniforms, textures, sources) -> MaterialPropertySnapshot:
         name = str(prop["name"])
         kind = str(prop["property_type"])
         label = str(prop["label"] or name)
@@ -277,10 +284,10 @@ class MaterialInspectorController:
             default = prop.get("default")
             default_kind = default if default in ("white", "normal") else "white"
             expected_encoding = str(prop.get("expected_encoding") or "")
-            texture = self._texture_value(name, default_kind, expected_encoding)
+            texture = self._texture_value(name, default_kind, expected_encoding, textures, sources)
             return MaterialPropertySnapshot(name, label, kind, None, texture=texture)
-        has_uniform = name in material.uniforms
-        value = material.uniforms[name] if has_uniform else prop.get("default")
+        has_uniform = name in uniforms
+        value = uniforms[name] if has_uniform else prop.get("default")
         if kind in ("Vec2", "Vec3", "Vec4"):
             if kind == "Vec4":
                 from termin.geombase import Vec4
@@ -308,9 +315,10 @@ class MaterialInspectorController:
         name: str,
         default_kind: str,
         expected_encoding: str,
+        textures,
+        sources,
     ) -> MaterialTextureValue:
-        material = self._require_material()
-        reference = material.texture_sources.get(name)
+        reference = sources.get(name)
         if reference is not None:
             return MaterialTextureValue(
                 f"rt_{reference['channel']}",
@@ -318,7 +326,7 @@ class MaterialInspectorController:
                 default_kind,
                 expected_encoding,
             )
-        texture = material.textures.get(name)
+        texture = textures.get(name)
         if texture is None or not texture.is_valid:
             return MaterialTextureValue(
                 "default", "", default_kind, expected_encoding

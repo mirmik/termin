@@ -21,8 +21,10 @@ namespace termin {
     struct RENDER_CORE_API RenderTask {
         size_t source_draw_index = SIZE_MAX;
         size_t item_index = SIZE_MAX;
+        // Tasks borrow both pointers from the same immutable collection.
+        // Keep it alive through submission, including any sorting or batching.
         const tc_render_item* item = nullptr;
-        tc_material_phase* material_phase = nullptr;
+        const tc_material_phase* material_phase = nullptr;
         tc_shader_handle final_shader = tc_shader_handle_invalid();
         std::array<tc_shader_handle, RenderItemTaskShaderPlan::MAX_SHADER_USAGES> shader_usages{};
         std::array<TcShader, RenderItemTaskShaderPlan::MAX_SHADER_USAGES> owned_shader_usages{};

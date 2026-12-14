@@ -34,9 +34,7 @@ static void release_phases(tc_shader_program_phase* phases, uint32_t count) {
     if (!phases)
         return;
     for (uint32_t i = 0; i < count; ++i) {
-        tc_shader* shader = tc_shader_get(phases[i].shader);
-        if (shader)
-            tc_shader_release(shader);
+        tc_shader_release_handle(phases[i].shader);
     }
     free(phases);
 }
@@ -380,13 +378,11 @@ static bool build_phases(const tc_shader_program* program,
         char shader_uuid[TC_UUID_SIZE];
         tc_shader_program_make_phase_uuid(shader_uuid, sizeof(shader_uuid), program->header.uuid, output->phase_mark);
         output->shader = tc_shader_get_or_create(shader_uuid);
-        tc_shader* shader = tc_shader_get(output->shader);
-        if (!shader) {
+        if (!tc_shader_acquire(output->shader)) {
             tc_log_error("tc_shader_program_set_payload: failed to declare shader for phase '%s'", output->phase_mark);
             release_phases(phases, i);
             return false;
         }
-        tc_shader_add_ref(shader);
         output->priority = input->priority;
         output->state = input->state;
     }

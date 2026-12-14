@@ -495,48 +495,48 @@ namespace termin {
         loaded_font_path_.clear();
     }
 
-    tc_material_phase* WorldTextComponent::sync_material_phase() const {
+    TcMaterialRead WorldTextComponent::sync_material_phase() const {
         const std::string mark = sanitize_phase_mark(phase_mark);
-        if (!material_.is_valid()) {
-            material_ = TcMaterial::create("WorldTextMaterial", "");
-            if (!material_.is_valid()) {
-                tc::Log::error("[WorldTextComponent] failed to create internal material");
-                return nullptr;
-            }
-            material_.set_shader_name("Text3DEngineVSFS");
-
-            tc_shader_handle shader_handle = tgfx::register_builtin_shader_from_catalog(TEXT3D_SHADER_UUID);
-            if (tc_shader_handle_is_invalid(shader_handle)) {
-                tc::Log::error("[WorldTextComponent] failed to register text3d shader");
-                material_ = TcMaterial();
-                return nullptr;
-            }
-
-            tc_material_phase* created = material_.add_phase(shader_handle, mark.c_str(), priority);
-            if (!created) {
-                tc::Log::error("[WorldTextComponent] failed to create internal material phase");
-                material_ = TcMaterial();
-                return nullptr;
-            }
-        }
-
-        tc_material* raw = material_.get();
-        if (!raw || raw->phase_count == 0) {
-            return nullptr;
-        }
-
-        tc_material_phase* phase = &raw->phases[0];
         const tc_phase_mask resolved_phase = tc_phase_find(mark.c_str());
         if (resolved_phase == TC_PHASE_NONE) {
             tc::Log::error("[WorldTextComponent] phase '%s' is not present in the project registry", mark.c_str());
-            return nullptr;
+            return {};
+        }
+        const tc_render_state state = make_text_render_state(*this);
+        auto current = material_.read();
+        if (const auto* phase = current.default_phase()) {
+            if (phase->phase == resolved_phase && phase->priority == priority && phase->phase_mark == mark &&
+                std::memcmp(&phase->state, &state, sizeof(state)) == 0)
+                return current;
+        }
+        if (!material_.is_valid()) {
+            material_ = TcMaterial::create("WorldTextMaterial");
+            if (!material_.is_valid()) {
+                tc::Log::error("[WorldTextComponent] failed to create internal material");
+                return {};
+            }
+        }
+        auto edit = material_.edit();
+        if (!edit)
+            return {};
+        auto* phase = edit.default_phase();
+        if (!phase) {
+            const auto shader = tgfx::register_builtin_shader_from_catalog(TEXT3D_SHADER_UUID);
+            if (tc_shader_handle_is_invalid(shader) || !(phase = edit.add_phase(shader, mark.c_str(), priority))) {
+                tc::Log::error("[WorldTextComponent] failed to initialize text3d shader and phase");
+                return {};
+            }
+            detail::copy_c_string_truncated(edit->shader_name, "Text3DEngineVSFS");
         }
         phase->phase = resolved_phase;
-        std::strncpy(phase->phase_mark, mark.c_str(), TC_PHASE_MARK_MAX - 1);
-        phase->phase_mark[TC_PHASE_MARK_MAX - 1] = '\0';
+        detail::copy_c_string_truncated(phase->phase_mark, mark.c_str());
         phase->priority = priority;
-        phase->state = make_text_render_state(*this);
-        return phase;
+        phase->state = state;
+        if (!edit.commit()) {
+            tc::Log::error("[WorldTextComponent] failed to publish text material");
+            return {};
+        }
+        return material_.read();
     }
 
     tgfx::FontAtlas* WorldTextComponent::ensure_font(const char* captured_font_path) const {
@@ -573,15 +573,15 @@ namespace termin {
         return tc_phase_find(sanitize_phase_mark(phase_mark).c_str()) | TC_PHASE_ID;
     }
 
-    tc_material_phase* WorldTextComponent::select_material_phase(
+    TcMaterialRead WorldTextComponent::select_material_phase(
         const tc_render_item_collect_context& context) const {
         if (text.empty()) {
-            return nullptr;
+            return {};
         }
         const bool is_id_pass = context.phase == TC_PHASE_ID;
         const std::string mark = sanitize_phase_mark(phase_mark);
         if (context.phase != TC_PHASE_NONE && !is_id_pass && context.phase != tc_phase_find(mark.c_str())) {
-            return nullptr;
+            return {};
         }
         return sync_material_phase();
     }
@@ -591,10 +591,11 @@ namespace termin {
             tc::Log::error("[WorldTextComponent] cannot emit materials: sink callback is null");
             return false;
         }
-        if (!select_material_phase(context)) {
+        const auto material = select_material_phase(context);
+        if (!material) {
             return true;
         }
-        return sink.emit(material_.handle, sink.user_data);
+        return sink.emit(material->self_handle, sink.user_data);
     }
 
     bool WorldTextComponent::collect_render_items(const tc_render_item_collect_context& context,
@@ -603,22 +604,20 @@ namespace termin {
             tc::Log::error("[WorldTextComponent] cannot emit render items: sink callback is null");
             return false;
         }
-        tc_material_phase* phase = select_material_phase(context);
+        const auto material = select_material_phase(context);
+        const auto* phase = material.default_phase();
         if (!phase) {
             return true;
         }
-        const float numeric_color[4] = {color.r, color.g, color.b, color.a};
-        tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, numeric_color);
+        // Color is already captured per item in the text payload.
 
         tc_render_item item{};
         item.kind = TC_RENDER_ITEM_KIND_TEXT_BATCH;
         item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX | TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
         item.geometry_id = 0;
         item.material_phase = phase;
-        TcMaterial material = material_;
-        tc_material* raw_material = material.get();
-        item.material = material.handle;
-        item.material_phase_index = raw_material ? static_cast<size_t>(phase - raw_material->phases) : SIZE_MAX;
+        item.material = phase->owner_material;
+        item.material_phase_index = phase->owner_phase_index;
 
         Mat44f model = get_model_matrix(entity());
         std::memcpy(item.model_matrix, model.data, sizeof(float) * 16);

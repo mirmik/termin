@@ -243,42 +243,35 @@ namespace termin {
     }
 
     TcMaterial MeshRenderer::get_material() const {
-        if (_override_material) {
-            const_cast<MeshRenderer*>(this)->ensure_override_material_ready();
-        }
-        if (_override_material && _overridden_material.is_valid()) {
-            return _overridden_material;
-        }
-        return material;
+        return TcMaterial(active_material_handle());
     }
 
-    tc_material* MeshRenderer::get_material_ptr() const {
+    tc_material_handle MeshRenderer::active_material_handle() const {
         if (_override_material) {
             const_cast<MeshRenderer*>(this)->ensure_override_material_ready();
         }
         if (_override_material && _overridden_material.is_valid()) {
-            return _overridden_material.get();
+            return _overridden_material.handle;
         }
-        return material.get();
+        return material.handle;
     }
 
     TcMaterial MeshRenderer::get_material_for_slot(size_t slot) const {
+        return TcMaterial(material_handle_for_slot(slot));
+    }
+
+    tc_material_handle MeshRenderer::material_handle_for_slot(size_t slot) const {
         if (slot < materials.size() && materials[slot].is_valid()) {
-            return materials[slot];
+            return materials[slot].handle;
         }
         if (slot == 0) {
-            return get_material();
+            return active_material_handle();
         }
 
         tc::Log::warn("[MeshRenderer] Missing material slot %zu for renderer on entity '%s'; using renderer material",
                       slot,
                       entity().valid() && entity().name() ? entity().name() : "<no-entity>");
-        return get_material();
-    }
-
-    tc_material* MeshRenderer::get_material_ptr_for_slot(size_t slot) const {
-        TcMaterial slot_material = get_material_for_slot(slot);
-        return slot_material.get();
+        return active_material_handle();
     }
 
     TcMaterial MeshRenderer::get_material_for_submesh(size_t submesh_index) const {
@@ -433,7 +426,7 @@ namespace termin {
         if (_pending_override_data.type == TC_VALUE_NIL || !_overridden_material.is_valid())
             return;
 
-        tc_material* mat = _overridden_material.get();
+        auto mat = _overridden_material.edit();
         if (!mat)
             return;
 
@@ -593,30 +586,35 @@ namespace termin {
             }
         }
 
+        if (!mat.commit()) {
+            tc::Log::error("[MeshRenderer] failed to publish material overrides");
+            return;
+        }
         tc_value_free(&_pending_override_data);
         _pending_override_data = tc_value_nil();
     }
 
     tc_phase_mask MeshRenderer::get_phase_mask() const {
-        const auto mesh = visible_in_camera ? current_mesh_read() : TcMeshRead{};
-        return phase_mask_for_geometry(mesh.get());
+        if (!visible_in_camera)
+            return cast_shadow ? TC_PHASE_SHADOW : TC_PHASE_NONE;
+        const auto mesh = current_mesh_read();
+        const auto base = TcMaterialRead::read_loaded(active_material_handle());
+        tc_phase_mask mask = phase_mask_for_geometry(mesh.get(), base.get());
+        for (const auto& slot : materials) {
+            const auto selected = slot.read_loaded();
+            if (selected)
+                mask |= phase_mask_for_geometry(nullptr, selected.get());
+        }
+        return mask;
     }
 
-    tc_phase_mask MeshRenderer::phase_mask_for_geometry(const tc_mesh* mesh) const {
-        if (!visible_in_camera) {
+    tc_phase_mask MeshRenderer::phase_mask_for_geometry(const tc_mesh* mesh, const tc_material* selected) const {
+        if (!visible_in_camera)
             return cast_shadow ? TC_PHASE_SHADOW : TC_PHASE_NONE;
-        }
         tc_phase_mask mask = TC_PHASE_NONE;
-        auto add_material = [&mask](const tc_material* material) {
-            if (!material)
-                return;
-            for (size_t i = 0; i < material->phase_count; ++i) {
-                mask |= material->phases[i].phase;
-            }
-        };
-        add_material(get_material_ptr());
-        for (size_t slot = 0; slot < materials.size(); ++slot) {
-            add_material(get_material_ptr_for_slot(slot));
+        if (selected) {
+            for (size_t i = 0; i < selected->phase_count; ++i)
+                mask |= selected->phases[i].phase;
         }
         if (mesh) {
             mask |= TC_PHASE_DEPTH | TC_PHASE_ID;
@@ -681,6 +679,29 @@ namespace termin {
         auto mesh = current_mesh_read();
         if (!mesh)
             return true;
+        // Repeated slots, including distinct slots sharing one material, must
+        // use the same publication even if a sink reloads it between emissions.
+        // The usual single-material case needs no allocation.
+        TcMaterialRead primary;
+        std::vector<TcMaterialRead> others;
+        auto select_material = [&](size_t slot) -> const tc_material* {
+            const auto selected = material_handle_for_slot(slot);
+            if (primary && tc_material_handle_eq(primary->self_handle, selected))
+                return primary.get();
+            for (const auto& read : others) {
+                if (tc_material_handle_eq(read->self_handle, selected))
+                    return read.get();
+            }
+            auto read = TcMaterialRead::read_loaded(selected);
+            if (!read)
+                return nullptr;
+            if (!primary) {
+                primary = std::move(read);
+                return primary.get();
+            }
+            others.push_back(std::move(read));
+            return others.back().get();
+        };
         const size_t submesh_count = mesh->submesh_count;
         for (size_t submesh_index = 0; submesh_index < submesh_count; ++submesh_index) {
             if (submesh_index > static_cast<size_t>(std::numeric_limits<int>::max())) {
@@ -699,12 +720,11 @@ namespace termin {
             if (submesh->index_count == 0) {
                 continue;
             }
-            const TcMaterial material_ref = get_material_for_slot(submesh->material_slot);
-            tc_material* mat = material_ref.get();
+            const auto* mat = select_material(submesh->material_slot);
             if (!mat) {
                 continue;
             }
-            tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
+            const tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
             const size_t count = context.phase == TC_PHASE_NONE
                 ? std::min(mat->phase_count, static_cast<size_t>(TC_MATERIAL_MAX_PHASES))
                 : tc_material_get_phases_for_phase(mat, context.phase, phases, TC_MATERIAL_MAX_PHASES);
@@ -717,7 +737,7 @@ namespace termin {
             // The shadow pass only consumes explicit shadow phases from that snapshot.
             if (count == 0 && allows_phase(context.phase) &&
                 (context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) != 0u) {
-                if (!visit(*mesh, submesh_index, material_ref, nullptr)) {
+                if (!visit(*mesh, submesh_index, *mat, nullptr)) {
                     return false;
                 }
             }
@@ -725,7 +745,7 @@ namespace termin {
                 if (!allows_phase(phases[i]->phase)) {
                     continue;
                 }
-                if (!visit(*mesh, submesh_index, material_ref, phases[i])) {
+                if (!visit(*mesh, submesh_index, *mat, phases[i])) {
                     return false;
                 }
             }
@@ -738,8 +758,8 @@ namespace termin {
             tc::Log::error("[MeshRenderer] cannot emit materials: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](const tc_mesh&, size_t, const TcMaterial& selected, tc_material_phase*) {
-            return sink.emit(selected.handle, sink.user_data);
+        return visit_material_phases(context, [&](const tc_mesh&, size_t, const tc_material& selected, const tc_material_phase*) {
+            return sink.emit(selected.self_handle, sink.user_data);
         });
     }
 
@@ -751,12 +771,10 @@ namespace termin {
         // Model and deformation payload preparation belongs exclusively to the full collector.
         Mat44f model;
         bool has_model = false;
-        tc_phase_mask component_phases = TC_PHASE_NONE;
         return visit_material_phases(context, [&](const tc_mesh& mesh, size_t submesh_index,
-                                                  const TcMaterial& selected,
-                                                  tc_material_phase* phase) {
+                                                  const tc_material& selected,
+                                                  const tc_material_phase* phase) {
             if (!has_model) {
-                component_phases = phase_mask_for_geometry(&mesh);
                 model = get_model_matrix(entity());
                 prepare_mesh_render_items();
                 has_model = true;
@@ -766,38 +784,20 @@ namespace termin {
             item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX | TC_RENDER_ITEM_FLAG_HAS_COMPONENT_PHASES;
             item.geometry_id = static_cast<int>(submesh_index);
             item.material_phase = phase;
-            item.material = selected.handle;
+            item.material = selected.self_handle;
             item.material_phase_index = SIZE_MAX;
             if (phase) {
                 item.flags |= TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
-                item.material_phase_index = static_cast<size_t>(phase - selected.get()->phases);
+                item.material_phase_index = phase->owner_phase_index;
             }
             std::copy(model.data, model.data + 16, item.model_matrix);
             item.payload.mesh.mesh_handle = mesh.handle;
             item.payload.mesh.geometry = &mesh;
-            item.payload.mesh.component_phases = component_phases;
+            item.payload.mesh.component_phases = phase_mask_for_geometry(&mesh, &selected);
             item.payload.mesh.submesh_index = submesh_index;
             populate_mesh_render_item(item);
             return sink.emit(&item, sink.user_data);
         });
-    }
-
-    std::vector<tc_material_phase*> MeshRenderer::get_phases_for_mark(const std::string& phase_mark) {
-        std::vector<tc_material_phase*> result;
-        if (!allows_phase(tc_phase_find(phase_mark.c_str()))) {
-            return result;
-        }
-        tc_material* mat = get_material_ptr();
-        if (!mat)
-            return result;
-
-        tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
-        size_t count = tc_material_get_phases_for_mark(mat, phase_mark.c_str(), phases, TC_MATERIAL_MAX_PHASES);
-        result.reserve(count);
-        for (size_t i = 0; i < count; i++) {
-            result.push_back(phases[i]);
-        }
-        return result;
     }
 
     void MeshRenderer::on_added() {
@@ -831,7 +831,7 @@ namespace termin {
             return tc_value_copy(&_pending_override_data);
         const TcMaterial& source = _overridden_material.is_valid() ? _overridden_material : material;
         if (_override_material && source.is_loaded()) {
-            tc_material* mat = source.get();
+            const auto mat = source.read();
             if (mat) {
                 tc_value result = tc_value_dict_new();
 

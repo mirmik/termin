@@ -261,10 +261,6 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             return bits ^ mask;
         }
 
-        tc_material_phase* resolve_render_item_material_phase(const tc_render_item& item) {
-            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
-        }
-
         struct ColorDrawData {
             float u_model[16];
         };
@@ -297,7 +293,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         }
 
         bool plan_color_item_shader(const tc_render_item& item,
-                                    tc_material_phase* phase,
+                                    const tc_material_phase* phase,
                                     const MaterialPipelinePassContract& shader_contract,
                                     const char* debug_pass_name,
                                     RenderTaskList& tasks) {
@@ -442,7 +438,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             }
 
             for (const tc_render_item& item : items.items) {
-                tc_material_phase* phase = resolve_render_item_material_phase(item);
+                const tc_material_phase* phase = item.material_phase;
                 if (!phase || !color_routes_shader(data->pass_contract, phase->shader)) {
                     continue;
                 }
@@ -494,7 +490,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         cached_draw_calls_.reserve(routed_items.size());
         for (size_t item_index : routed_items) {
             const tc_render_item& item = items[item_index];
-            tc_material_phase* phase = resolve_render_item_material_phase(item);
+            const tc_material_phase* phase = item.material_phase;
             if (!phase || !color_routes_shader(render_context.pass_contract, phase->shader)) {
                 continue;
             }
@@ -519,12 +515,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             PhaseDrawCall dc;
             dc.entity = ent;
             dc.component = tc;
-            dc.phase = phase;
             dc.priority = phase->priority;
             dc.geometry_id = item.geometry_id;
             dc.item_index = item_index;
-            dc.material = item.material;
-            dc.phase_index = item.material_phase_index;
             cached_draw_calls_.push_back(dc);
         }
     }
@@ -759,19 +752,14 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             lightmap_.destroy();
         bool forward_surface = false;
         for (PhaseDrawCall& dc : cached_draw_calls_) {
-            tc_material_phase* phase = dc.resolve_phase();
             const tc_render_item* item = scene_items->item(dc.item_index);
-            if (!phase || !item) {
-                if (!item) {
-                    tc::Log::error("[ColorPass/tgfx2] skip planning: pass='%s' phase='%s' has invalid item index %zu",
-                                   debug_pass_name_c,
-                                   phase_mark.c_str(),
-                                   dc.item_index);
-                }
+            if (!item) {
+                tc::Log::error("[ColorPass/tgfx2] skip planning: pass='%s' phase='%s' has invalid item index %zu",
+                               debug_pass_name_c, phase_mark.c_str(), dc.item_index);
                 ++source_draw_index;
                 continue;
             }
-            phase = resolve_render_item_material_phase(*item);
+            const tc_material_phase* phase = item->material_phase;
             if (!phase) {
                 ++source_draw_index;
                 continue;

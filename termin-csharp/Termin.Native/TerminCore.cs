@@ -528,38 +528,34 @@ public static class TerminCore
     [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_shutdown")]
     public static extern void MaterialShutdown();
 
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_create", CharSet = CharSet.Ansi)]
-    public static extern TcMaterialHandle MaterialCreate(string? uuid, string name);
+    /// <summary>Creates a loaded material. Release the returned owner with MaterialRelease.</summary>
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_create", CallingConvention = CallingConvention.Cdecl)]
+    public static extern TcMaterialHandle MaterialCreate(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? uuid,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string name);
+
+    /// <summary>Retains the identity without loading it. Pair each success with MaterialRelease.</summary>
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_declare", CallingConvention = CallingConvention.Cdecl)]
+    public static extern TcMaterialHandle MaterialDeclare(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string uuid,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string? name);
+
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_acquire", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MaterialAcquire(TcMaterialHandle handle);
+
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_release", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MaterialRelease(TcMaterialHandle handle);
 
     /// <summary>Checks the material registry and generation without dereferencing a stale handle.</summary>
     [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_is_valid", CallingConvention = CallingConvention.Cdecl)]
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool MaterialIsValid(TcMaterialHandle handle);
 
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_get")]
-    public static extern IntPtr MaterialGet(TcMaterialHandle handle);
-
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_get_uuid_str", CharSet = CharSet.Ansi)]
-    public static extern IntPtr MaterialGetUuidStr(TcMaterialHandle handle);
-
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_get_name_str", CharSet = CharSet.Ansi)]
-    public static extern IntPtr MaterialGetNameStr(TcMaterialHandle handle);
-
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_add_phase", CharSet = CharSet.Ansi)]
-    public static extern IntPtr MaterialAddPhase(IntPtr material, TcShaderHandle shader, string phaseMark, int priority);
-
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_set_linear_color", CallingConvention = CallingConvention.Cdecl)]
-    [return: MarshalAs(UnmanagedType.I1)]
-    public static extern bool MaterialSetLinearColor(IntPtr material, [MarshalAs(UnmanagedType.LPUTF8Str)] string name, TcLinearColor value);
-
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_phase_make_transparent")]
-    public static extern void MaterialPhaseMakeTransparent(IntPtr phase);
-
-    // Stage 8.2: tc_material_phase_apply_gpu removed — legacy glUniform
-    // dispatch path. Materials now go through the std140 UBO path
-    // (apply_material_phase_ubo_gl C-API callback) at pass execution
-    // time. If C# callers ever need this, add a tgfx2-native entry
-    // point that opens a ctx2 pass; don't revive the old one.
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_material_get_info", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool MaterialGetInfo(TcMaterialHandle handle, out TcMaterialInfo info);
 
     // ========================================================================
     // Component Registry

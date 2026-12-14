@@ -128,10 +128,6 @@ namespace termin {
             return contract;
         }
 
-        tc_material_phase* resolve_render_item_material_phase(const tc_render_item& item) {
-            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
-        }
-
         void fill_depth_draw_model(DepthDrawStd140& draw, const tc_render_item& item) {
             if (item.flags & TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX) {
                 std::memcpy(draw.u_model, item.model_matrix, sizeof(float) * 16);
@@ -158,7 +154,7 @@ namespace termin {
         }
 
         bool plan_depth_only_item_shader(const tc_render_item& item,
-                                         tc_material_phase* phase,
+                                         const tc_material_phase* phase,
                                          tc_shader_handle candidate_shader,
                                          tc_phase_mask requested_phase,
                                          const MaterialPipelinePassContract& shader_contract,
@@ -325,9 +321,9 @@ namespace termin {
                 entity_names.push_back(name);
             }
 
-            tc_material_phase* material_phase = tc_shader_handle_eq(dc.final_shader.handle, depth_shader_handle_)
+            const tc_material_phase* material_phase = tc_shader_handle_eq(dc.final_shader.handle, depth_shader_handle_)
                                                     ? nullptr
-                                                    : dc.resolve_material_phase();
+                                                    : (dc.use_material_phase ? item.material_phase : nullptr);
 
             // All depth shader variants share the same pass-owned draw-scope model
             // matrix + PerFrame UBO. The mesh submit path binds payload-specific
@@ -529,8 +525,8 @@ namespace termin {
                 group_begin = group_end;
                 continue;
             }
-            tc_material_phase* selected_phase =
-                render_item_matches_phase(item, requested_phase) ? resolve_render_item_material_phase(item) : nullptr;
+            const tc_material_phase* selected_phase =
+                render_item_matches_phase(item, requested_phase) ? item.material_phase : nullptr;
             tc_shader_handle original_shader = depth_shader_handle_;
             if (selected_phase && !tc_shader_handle_is_invalid(selected_phase->shader)) {
                 original_shader = selected_phase->shader;
@@ -550,11 +546,7 @@ namespace termin {
                 dc.item_index = selected_index;
                 dc.final_shader = TcShader(planned_shader.at(0).final_shader);
                 dc.geometry_id = item.geometry_id;
-                if (selected_phase) {
-                    dc.material_phase = selected_phase;
-                    dc.material = item.material;
-                    dc.phase_index = item.material_phase_index;
-                }
+                dc.use_material_phase = selected_phase != nullptr;
                 cached_draw_calls_.push_back(std::move(dc));
             }
             group_begin = group_end;
@@ -621,7 +613,7 @@ namespace termin {
                 }
 
                 tc_shader_handle original_shader = collect_ctx->pass->depth_shader_handle_;
-                tc_material_phase* phase = resolve_render_item_material_phase(item);
+                const tc_material_phase* phase = item.material_phase;
                 if (phase && !tc_shader_handle_is_invalid(phase->shader)) {
                     original_shader = phase->shader;
                 }
@@ -807,9 +799,9 @@ namespace termin {
                 entity_names.push_back(name);
             }
 
-            tc_material_phase* material_phase = tc_shader_handle_eq(dc.final_shader.handle, depth_shader_handle_)
+            const tc_material_phase* material_phase = tc_shader_handle_eq(dc.final_shader.handle, depth_shader_handle_)
                                                     ? nullptr
-                                                    : dc.resolve_material_phase();
+                                                    : (dc.use_material_phase ? item.material_phase : nullptr);
 
             DepthDrawStd140 draw{};
             fill_depth_draw_model(draw, item);

@@ -19,6 +19,16 @@ class _Material:
     def __init__(self, *phases: _Phase):
         self.phases = list(phases)
 
+    def read_phases(self, phase=0):
+        return [p for p in self.phases if phase == 0 or p.phase == phase]
+
+    def set_params(self, params, phase=0):
+        selected = self.read_phases(phase)
+        for p in selected:
+            for name, value in params.items():
+                p.set_param(name, value)
+        return selected
+
 
 class _Mesh:
     is_valid = True

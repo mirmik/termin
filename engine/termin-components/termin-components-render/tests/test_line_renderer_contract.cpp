@@ -1,8 +1,10 @@
 #include "guard_main.h"
+#include "../src/material_pass_parameters.hpp"
 
 GUARD_TEST_MAIN();
 
 #include <cstring>
+#include <initializer_list>
 #include <vector>
 
 #include <components/mesh_component.hpp>
@@ -31,6 +33,17 @@ extern "C" {
 }
 
 namespace {
+
+    termin::TcMaterial make_test_material(const char* uuid, std::initializer_list<const char*> marks, int priority = 0) {
+        auto owner = termin::TcMaterial::create(uuid, uuid);
+        REQUIRE(owner.is_valid());
+        auto edit = owner.edit();
+        REQUIRE(edit.get() != nullptr);
+        for (const char* mark : marks)
+            REQUIRE(edit.add_phase(tc_shader_handle_invalid(), mark, priority) != nullptr);
+        REQUIRE(edit.commit());
+        return owner;
+    }
 
     template <typename Producer>
     std::vector<tc_material_handle> enumerate_materials(Producer& producer,
@@ -446,12 +459,7 @@ TEST_CASE("MeshRenderer render items are permissive for pass phase labels") {
     tc_material_init();
     tc_mesh_init();
 
-    tc_material_handle material_handle =
-        tc_material_create("mesh-renderer-permissive-material", "mesh-renderer-permissive-material");
-    REQUIRE(tc_material_is_valid(material_handle));
-    tc_material* material = tc_material_get(material_handle);
-    REQUIRE(material != nullptr);
-    REQUIRE(tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 0) != nullptr);
+    auto material = make_test_material("mesh-renderer-permissive-material", {"opaque"});
 
     termin::TcMesh mesh = make_two_submesh_mesh();
     REQUIRE(mesh.is_valid());
@@ -464,8 +472,8 @@ TEST_CASE("MeshRenderer render items are permissive for pass phase labels") {
     entity.add_component(mesh_component);
 
     auto* renderer = new termin::MeshRenderer();
-    renderer->set_material(termin::TcMaterial(material_handle));
-    renderer->set_material_slot(1, termin::TcMaterial(material_handle));
+    renderer->set_material(material);
+    renderer->set_material_slot(1, material);
     entity.add_component(renderer);
 
     tc_render_item_collect_context collect_context{};
@@ -483,6 +491,7 @@ TEST_CASE("MeshRenderer render items are permissive for pass phase labels") {
     CHECK(collection.items[1].kind == TC_RENDER_ITEM_KIND_MESH);
     CHECK(collection.items[1].geometry_id == 1);
 
+    scene.destroy();
     tc_mesh_shutdown();
     tc_material_shutdown();
 }
@@ -491,18 +500,16 @@ TEST_CASE("MeshRenderer override data treats builtin textures as symbolic defaul
     tc_material_init();
     tc_texture_init();
 
-    tc_material_handle material_handle =
-        tc_material_create("mesh-renderer-symbolic-default-material", "mesh-renderer-symbolic-default-material");
-    REQUIRE(tc_material_is_valid(material_handle));
-    tc_material* material = tc_material_get(material_handle);
-    REQUIRE(material != nullptr);
-    tc_material_phase* phase = tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 0);
+    auto material = termin::TcMaterial::create("mesh-renderer-symbolic-default-material", "mesh-renderer-symbolic-default-material");
+    auto edit = material.edit();
+    auto* phase = edit.add_phase(tc_shader_handle_invalid(), "opaque");
     REQUIRE(phase != nullptr);
     REQUIRE(tc_material_phase_declare_texture(phase, "u_albedo", TC_TEXTURE_ENCODING_SRGB));
     REQUIRE(tc_material_phase_set_texture(phase, "u_albedo", tc_texture_get_white_1x1_srgb()));
+    REQUIRE(edit.commit());
 
     termin::MeshRenderer renderer;
-    renderer.set_material(termin::TcMaterial(material_handle));
+    renderer.set_material(material);
     renderer.set_override_material(true);
 
     tc_value serialized = renderer.get_override_data();
@@ -528,30 +535,29 @@ TEST_CASE("MeshRenderer override data treats builtin textures as symbolic defaul
 
     termin::TcMaterial overridden = renderer.get_overridden_material();
     REQUIRE(overridden.is_valid());
-    tc_material_texture* binding = tc_material_phase_find_texture(overridden.default_phase(), "u_albedo");
+    const auto read = overridden.read();
+    const auto* binding = tc_material_phase_find_texture(read.default_phase(), "u_albedo");
     REQUIRE(binding != nullptr);
     const tc_texture* texture = tc_texture_get(binding->texture);
     REQUIRE(texture != nullptr);
     CHECK_EQ(texture->encoding, TC_TEXTURE_ENCODING_SRGB);
 
-    tc_texture_shutdown();
     tc_material_shutdown();
+    tc_texture_shutdown();
 }
 
 TEST_CASE("MeshRenderer migrates legacy Color override arrays to schema-declared SrgbColor") {
     tc_material_init();
     {
-        tc_material_handle material_handle =
-            tc_material_create("mesh-renderer-legacy-color-material", "mesh-renderer-legacy-color-material");
-        REQUIRE(tc_material_is_valid(material_handle));
-        tc_material* material = tc_material_get(material_handle);
-        REQUIRE(material != nullptr);
-        tc_material_phase* phase = tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 0);
+        auto material = termin::TcMaterial::create("mesh-renderer-legacy-color-material", "mesh-renderer-legacy-color-material");
+        auto edit = material.edit();
+        auto* phase = edit.add_phase(tc_shader_handle_invalid(), "opaque");
         REQUIRE(phase != nullptr);
         REQUIRE(tc_material_phase_set_srgb_color(phase, "u_color", tc_srgb_color{1.0f, 1.0f, 1.0f, 1.0f}));
+        REQUIRE(edit.commit());
 
         termin::MeshRenderer renderer;
-        renderer.set_material(termin::TcMaterial(material_handle));
+        renderer.set_material(material);
         renderer.set_override_material(true);
 
         tc_value legacy = tc_value_dict_new();
@@ -571,7 +577,8 @@ TEST_CASE("MeshRenderer migrates legacy Color override arrays to schema-declared
         termin::TcMaterial overridden = renderer.get_overridden_material();
         REQUIRE(overridden.is_valid());
         tc_srgb_color restored{};
-        REQUIRE(tc_material_phase_get_srgb_color(overridden.default_phase(), "u_color", &restored));
+        const auto read = overridden.read();
+        REQUIRE(tc_material_phase_get_srgb_color(read.default_phase(), "u_color", &restored));
         CHECK_EQ(restored.r, 0.125f);
         CHECK_EQ(restored.g, 0.5f);
         CHECK_EQ(restored.b, 0.75f);
@@ -598,12 +605,9 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
     tc_material_init();
     tc_mesh_init();
 
-    tc_material_handle material_handle =
-        tc_material_create("mesh-renderer-render-item-material", "mesh-renderer-render-item-material");
-    REQUIRE(tc_material_is_valid(material_handle));
-    tc_material* material = tc_material_get(material_handle);
-    REQUIRE(material != nullptr);
-    tc_material_phase* phase = tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 11);
+    auto material = make_test_material("mesh-renderer-render-item-material", {"opaque"}, 11);
+    const auto held = material.read();
+    const auto* phase = held.default_phase();
     REQUIRE(phase != nullptr);
 
     auto mesh = termin::TcMesh::adopt(tc_mesh_declare("mesh-renderer-lazy-geometry", "Geometry"));
@@ -618,8 +622,8 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
 
     auto* renderer = new CountingMeshRenderer();
     renderer->static_batching = true;
-    renderer->set_material(termin::TcMaterial(material_handle));
-    renderer->set_material_slot(1, termin::TcMaterial(material_handle));
+    renderer->set_material(material);
+    renderer->set_material_slot(1, material);
     entity.add_component(renderer);
 
     tc_render_item_collect_context collect_context{};
@@ -689,6 +693,58 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
     tc_render_item uncaptured{};
     CHECK(tc_phase_mask_contains(tc_render_item_component_phase_mask(&uncaptured, component), TC_PHASE_NORMAL));
 
+    scene.destroy();
+    tc_mesh_shutdown();
+    tc_material_shutdown();
+}
+
+TEST_CASE("MeshRenderer keeps one material publication across a reload inside an emit callback") {
+    tc_material_init();
+    tc_mesh_init();
+    {
+        auto material = make_test_material("mesh-emit-reload", {"opaque"});
+        const auto mesh = make_two_submesh_mesh();
+        auto scene = termin::TcSceneRef::create("mesh-emit-reload");
+        auto entity = scene.create_entity("mesh");
+        auto* geometry = new termin::MeshComponent();
+        geometry->set_mesh(mesh);
+        entity.add_component(geometry);
+        auto* renderer = new termin::MeshRenderer();
+        renderer->set_material(material);
+        renderer->set_material_slot(1, material);
+        entity.add_component(renderer);
+
+        struct Reload {
+            termin::TcMaterial& owner;
+            uint32_t version;
+            unsigned visits = 0;
+        } reload{material, material.version()};
+        tc_render_item_collect_context context{};
+        context.phase = TC_PHASE_OPAQUE;
+        tc_render_item_sink sink{};
+        sink.user_data = &reload;
+        sink.emit = [](const tc_render_item* item, void* data) {
+            auto& state = *static_cast<Reload*>(data);
+            const auto* phase = item->material_phase;
+            if (!phase || !phase->owner_version || phase->owner_version->header.version != state.version ||
+                phase->phase != TC_PHASE_OPAQUE || item->material_phase_index != 0 ||
+                !tc_phase_mask_contains(item->payload.mesh.component_phases, TC_PHASE_OPAQUE)) {
+                return false;
+            }
+            if (++state.visits == 1) {
+                auto edit = state.owner.edit_empty(state.version);
+                return edit && edit.add_phase(tc_shader_handle_invalid(), "transparent") && edit.commit();
+            }
+            return true;
+        };
+        REQUIRE(renderer->collect_render_items(context, sink));
+        CHECK_EQ(reload.visits, 2u);
+        CHECK_EQ(material.version(), reload.version + 1);
+        CHECK(enumerate_materials(*renderer, context).empty());
+        context.phase = TC_PHASE_TRANSPARENT;
+        CHECK_EQ(enumerate_materials(*renderer, context).size(), 2u);
+        scene.destroy();
+    }
     tc_mesh_shutdown();
     tc_material_shutdown();
 }
@@ -699,9 +755,8 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
     tc_material_init();
     tc_mesh_init();
     {
-        const auto material = tc_material_create("lightmap-instance", "lightmap-instance");
-        REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "opaque", 0));
-        REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "shadow", 0));
+        const auto material_owner = make_test_material("lightmap-instance", {"opaque", "shadow"});
+        const auto material = material_owner.handle;
         auto source = termin::TcMesh::adopt(tc_mesh_create("lightmap-shared-geometry"));
         const float vertices[][8] = {
             {0, 0, 0, 0, 0, 1, 0, 0}, {1, 0, 0, 0, 0, 1, 1, 0},
@@ -908,11 +963,8 @@ TEST_CASE("MeshRenderer honors cast_shadow for render items and shader usage col
     tc_material_init();
     tc_mesh_init();
     {
-        const auto handle = tc_material_create("mesh-shadow-toggle", "mesh-shadow-toggle");
-        tc_material* material = tc_material_get(handle);
-        REQUIRE(material != nullptr);
-        REQUIRE(tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 0));
-        REQUIRE(tc_material_add_phase(material, tc_shader_handle_invalid(), "shadow", 0));
+        const auto owner = make_test_material("mesh-shadow-toggle", {"opaque", "shadow"});
+        const auto handle = owner.handle;
 
         termin::TcMesh mesh = make_two_submesh_mesh();
         REQUIRE(mesh.is_valid());
@@ -977,6 +1029,7 @@ TEST_CASE("MeshRenderer honors cast_shadow for render items and shader usage col
         entity.set_visible(false);
         REQUIRE(source.publish(snapshot, {}));
         CHECK_EQ(snapshot.item_count(), 0u);
+        scene.destroy();
     }
     tc_mesh_shutdown();
     tc_material_shutdown();
@@ -986,12 +1039,7 @@ TEST_CASE("MeshRenderer can emit material-phaseless mesh render items for pick p
     tc_material_init();
     tc_mesh_init();
 
-    tc_material_handle material_handle =
-        tc_material_create("mesh-renderer-render-item-opaque-only", "mesh-renderer-render-item-opaque-only");
-    REQUIRE(tc_material_is_valid(material_handle));
-    tc_material* material = tc_material_get(material_handle);
-    REQUIRE(material != nullptr);
-    REQUIRE(tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 0) != nullptr);
+    auto material = make_test_material("mesh-renderer-render-item-opaque-only", {"opaque"});
 
     termin::TcMesh mesh = make_two_submesh_mesh();
     REQUIRE(mesh.is_valid());
@@ -1004,8 +1052,8 @@ TEST_CASE("MeshRenderer can emit material-phaseless mesh render items for pick p
     entity.add_component(mesh_component);
 
     auto* renderer = new termin::MeshRenderer();
-    renderer->set_material(termin::TcMaterial(material_handle));
-    renderer->set_material_slot(1, termin::TcMaterial(material_handle));
+    renderer->set_material(material);
+    renderer->set_material_slot(1, material);
     entity.add_component(renderer);
 
     tc_render_item_collect_context collect_context{};
@@ -1032,9 +1080,12 @@ TEST_CASE("MeshRenderer can emit material-phaseless mesh render items for pick p
     check_materials_match_render_items(*renderer, collect_context);
     collect_context.phase = TC_PHASE_NONE;
     CHECK(enumerate_materials(*renderer, collect_context).empty());
-    REQUIRE(tc_material_remove_phase(material, 0));
+    auto edit = material.edit();
+    REQUIRE(tc_material_remove_phase(edit.get(), 0));
+    REQUIRE(edit.commit());
     CHECK(enumerate_materials(*renderer, collect_context).empty());
 
+    scene.destroy();
     tc_mesh_shutdown();
     tc_material_shutdown();
 }
@@ -1076,8 +1127,9 @@ TEST_CASE("LineRenderer emits canonical world tube as a line batch render item")
     CHECK(items[0].payload.line_batch.points[0].x == 0.0);
     CHECK(items[0].payload.line_batch.points[1].x == 1.0);
 
-    tc_shader_shutdown();
+    scene.destroy();
     tc_material_shutdown();
+    tc_shader_shutdown();
 }
 
 TEST_CASE("LineRenderer can emit material-phaseless line render items for pick passes") {
@@ -1101,13 +1153,8 @@ TEST_CASE("LineRenderer can emit material-phaseless line render items for pick p
 
     auto* renderer = new termin::LineRenderer();
     renderer->set_points({tc_vec3{0, 0, 0}, tc_vec3{1, 0, 0}});
-    tc_material_handle material_handle =
-        tc_material_create("line-renderer-render-item-pick-opaque-only", "line-renderer-render-item-pick-opaque-only");
-    REQUIRE(tc_material_is_valid(material_handle));
-    tc_material* material = tc_material_get(material_handle);
-    REQUIRE(material != nullptr);
-    REQUIRE(tc_material_add_phase(material, tc_shader_handle_invalid(), "opaque", 0) != nullptr);
-    renderer->set_material(termin::TcMaterial(material_handle));
+    auto material = make_test_material("line-renderer-render-item-pick-opaque-only", {"opaque"});
+    renderer->set_material(material);
     entity.add_component(renderer);
 
     tc_render_item_collect_context collect_context{};
@@ -1125,7 +1172,35 @@ TEST_CASE("LineRenderer can emit material-phaseless line render items for pick p
     CHECK((items[0].flags & TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE) == 0u);
     CHECK((items[0].flags & TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX) != 0u);
 
+    scene.destroy();
+    tc_material_shutdown();
     tc_shader_shutdown();
+}
+
+TEST_CASE("MaterialPass texel sizes are local to the current fullscreen draw") {
+    tc_material_init();
+    {
+        auto material = make_test_material("fullscreen-input-dimensions", {"opaque"});
+        const auto held = material.read();
+        const auto* phase = held.default_phase();
+        REQUIRE(phase != nullptr);
+        termin::detail::MaterialPassParameters first(*phase);
+        CHECK(&first.phase() == phase);
+        REQUIRE(first.set_texel_size("u_color_texel_size", 16, 8));
+        REQUIRE(first.set_texel_size("u_depth_texel_size", 32, 4));
+        termin::detail::MaterialPassParameters second(*phase);
+        REQUIRE(second.set_texel_size("u_color_texel_size", 64, 32));
+        const auto* color = tc_material_phase_find_uniform(&first.phase(), "u_color_texel_size");
+        REQUIRE(color != nullptr);
+        CHECK_EQ(color->data.v2[0], 1.0f / 16);
+        CHECK_EQ(color->data.v2[1], 1.0f / 8);
+        CHECK(tc_material_phase_find_uniform(&first.phase(), "u_depth_texel_size") != nullptr);
+        CHECK(tc_material_phase_find_uniform(&second.phase(), "u_depth_texel_size") == nullptr);
+        CHECK_EQ(second.phase().uniforms[0].data.v2[0], 1.0f / 64);
+        CHECK_EQ(phase->uniform_count, 0u);
+        CHECK_EQ(material.version(), held->header.version);
+        CHECK(first.phase().owner_version == held.get());
+    }
     tc_material_shutdown();
 }
 
@@ -1177,6 +1252,26 @@ TEST_CASE("WorldTextComponent emits text batch render items with owned text payl
     REQUIRE(termin::collect_drawable_render_items(text->tc_component_ptr(), id_collect_context, id_collection));
     REQUIRE(id_collection.items.size() == 1u);
     CHECK(id_collection.items[0].kind == TC_RENDER_ITEM_KIND_TEXT_BATCH);
+    CHECK(id_collection.items[0].material_phase == item.material_phase);
+
+    // Per-label color changes affect only the next item's payload. A routing
+    // change publishes one new version and leaves the collected phase intact.
+    text->set_color(termin::SrgbColor{0.0f, 1.0f, 0.0f, 0.5f});
+    termin::RenderItemCollection green;
+    REQUIRE(termin::collect_drawable_render_items(text->tc_component_ptr(), collect_context, green));
+    REQUIRE_EQ(green.items.size(), 1u);
+    CHECK(green.items[0].material_phase == item.material_phase);
+    CHECK_EQ(green.items[0].payload.text_batch.color.x, 0.0f);
+    CHECK_EQ(item.payload.text_batch.color.x, 1.0f);
+    text->set_priority(17);
+    termin::RenderItemCollection changed;
+    REQUIRE(termin::collect_drawable_render_items(text->tc_component_ptr(), collect_context, changed));
+    REQUIRE_EQ(changed.items.size(), 1u);
+    REQUIRE(changed.items[0].material_phase != nullptr);
+    CHECK_EQ(changed.items[0].material_phase->priority, 17);
+    CHECK_EQ(item.material_phase->priority, 0);
+    CHECK_EQ(changed.items[0].material_phase->owner_version->header.version,
+             item.material_phase->owner_version->header.version + 1);
 
     const char* collected_text = item.payload.text_batch.text;
     const char* collected_font_path = item.payload.text_batch.font_path;
@@ -1187,19 +1282,19 @@ TEST_CASE("WorldTextComponent emits text batch render items with owned text payl
     CHECK(std::strcmp(item.payload.text_batch.text, "hello") == 0);
     CHECK(std::strcmp(item.payload.text_batch.font_path, "font-a.ttf") == 0);
 
-    tc_shader_shutdown();
+    scene.destroy();
     tc_material_shutdown();
+    tc_shader_shutdown();
 }
 
 TEST_CASE("Skinned material enumeration excludes unused slots and never prepares deformation") {
     tc_material_init();
     tc_mesh_init();
     {
-        const tc_material_handle used = tc_material_create("enumerated-mesh-used", "enumerated-mesh-used");
-        const tc_material_handle unused = tc_material_create("enumerated-mesh-unused", "enumerated-mesh-unused");
-        REQUIRE(tc_material_add_phase(tc_material_get(used), tc_shader_handle_invalid(), "opaque", 0));
-        REQUIRE(tc_material_add_phase(tc_material_get(used), tc_shader_handle_invalid(), "transparent", 0));
-        REQUIRE(tc_material_add_phase(tc_material_get(unused), tc_shader_handle_invalid(), "opaque", 0));
+        const auto used_owner = make_test_material("enumerated-mesh-used", {"opaque", "transparent"});
+        const auto used = used_owner.handle;
+        const auto unused_owner = make_test_material("enumerated-mesh-unused", {"opaque"});
+        const auto unused = unused_owner.handle;
         termin::TcMesh mesh = make_two_submesh_mesh();
         REQUIRE(mesh.is_valid());
         const auto original = mesh.read();
@@ -1252,6 +1347,7 @@ TEST_CASE("Skinned material enumeration excludes unused slots and never prepares
         const size_t preparations = renderer->skin_preparations;
         check_materials_match_render_items(*renderer, context);
         CHECK_EQ(renderer->skin_preparations, preparations);
+        scene.destroy();
     }
     tc_mesh_shutdown();
     tc_material_shutdown();
@@ -1262,9 +1358,8 @@ TEST_CASE("Skinned collection prepares one fresh pose for all submeshes and phas
     tc_mesh_init();
     tc_skeleton_init();
     {
-        const tc_material_handle material = tc_material_create("skin-collection-material", "skin-collection-material");
-        REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "opaque", 0));
-        REQUIRE(tc_material_add_phase(tc_material_get(material), tc_shader_handle_invalid(), "transparent", 0));
+        const auto material_owner = make_test_material("skin-collection-material", {"opaque", "transparent"});
+        const auto material = material_owner.handle;
         termin::TcMesh mesh = make_two_submesh_mesh();
         REQUIRE(mesh.is_valid());
         termin::TcSkeleton skeleton = termin::TcSkeleton::create("skin-collection-skeleton", "skin-collection-skeleton");
@@ -1379,6 +1474,7 @@ TEST_CASE("Skinned collection prepares one fresh pose for all submeshes and phas
             CHECK(item.material_phase == nullptr);
             CHECK_EQ(item.payload.mesh.skinning_matrices[12], -3.0f);
         }
+        scene.destroy();
     }
     tc_skeleton_shutdown();
     tc_mesh_shutdown();
@@ -1436,6 +1532,7 @@ TEST_CASE("SkinnedMeshRenderer opts into approximate undeformed bounds while ret
         CHECK((undeformed.flags & TC_RENDER_ITEM_FLAG_CONSERVATIVE_MESH_BOUNDS) != 0u);
         CHECK((undeformed.flags & TC_RENDER_ITEM_FLAG_UNDEFORMED_SKINNED_MESH_BOUNDS) == 0u);
         CHECK((undeformed.flags & TC_RENDER_ITEM_FLAG_HAS_SKINNING_MATRICES) == 0u);
+        scene.destroy();
     }
     tc_skeleton_shutdown();
 }
@@ -1444,8 +1541,8 @@ TEST_CASE("Line material enumeration preserves fallback owners and phase eligibi
     tc_material_init();
     tc_shader_init();
     {
-        const tc_material_handle used = tc_material_create("enumerated-line-used", "enumerated-line-used");
-        REQUIRE(tc_material_add_phase(tc_material_get(used), tc_shader_handle_invalid(), "opaque", 0));
+        const auto used_owner = make_test_material("enumerated-line-used", {"opaque"});
+        const auto used = used_owner.handle;
         CountingLineRenderer renderer;
         renderer.set_material(termin::TcMaterial(used));
         renderer.set_segment({0.0, 0.0, 0.0}, {1.0, 0.0, 0.0});
@@ -1469,8 +1566,8 @@ TEST_CASE("Line material enumeration preserves fallback owners and phase eligibi
         CHECK(enumerate_materials(renderer, context).empty());
         check_materials_match_render_items(renderer, context);
     }
-    tc_shader_shutdown();
     tc_material_shutdown();
+    tc_shader_shutdown();
 }
 
 TEST_CASE("World text material enumeration follows text and phase eligibility without font or model payload") {
@@ -1495,6 +1592,6 @@ TEST_CASE("World text material enumeration follows text and phase eligibility wi
         text.text.clear();
         CHECK(enumerate_materials(text, context).empty());
     }
-    tc_shader_shutdown();
     tc_material_shutdown();
+    tc_shader_shutdown();
 }

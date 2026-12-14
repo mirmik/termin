@@ -197,9 +197,9 @@ namespace termin {
                 entity_names.push_back(name);
             }
 
-            tc_material_phase* material_phase = tc_shader_handle_eq(dc.final_shader.handle, normal_shader_handle_)
+            const tc_material_phase* material_phase = tc_shader_handle_eq(dc.final_shader.handle, normal_shader_handle_)
                                                     ? nullptr
-                                                    : dc.resolve_material_phase();
+                                                    : (dc.use_material_phase ? item.material_phase : nullptr);
 
             NormalDrawStd140 draw{};
             if (item.flags & TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX) {

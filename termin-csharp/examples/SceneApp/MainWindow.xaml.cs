@@ -12,7 +12,7 @@ public partial class MainWindow : Window
     private TcEntityId _selectedEntityId;
 
     // Renderers own the material. The last deletion or a new scene can retire it.
-    private TcMaterialHandle _defaultMaterial = new() { Index = uint.MaxValue };
+    private TcMaterialHandle _defaultMaterial = TcMaterialHandle.Invalid;
     private readonly bool _smokeMode =
         Array.Exists(Environment.GetCommandLineArgs(), arg => arg == "--smoke");
     private DispatcherTimer? _smokeTimeout;
@@ -142,23 +142,29 @@ public partial class MainWindow : Window
         StatusText.Text = "New scene created";
     }
 
-    private void CreateResources()
+    private void AssignDefaultMaterial(ComponentRef renderer)
     {
-        if (TerminCore.MaterialIsValid(_defaultMaterial)) return;
-
-        // This position-only shader reads u_color from the material for both primitives.
-        var shader = TerminCore.Tgfx2RegisterBuiltinShader("termin-engine-line-default");
-        if (shader.Index == uint.MaxValue)
-            throw new InvalidOperationException("SceneApp could not register its solid-color shader.");
-
-        var material = TerminCore.MaterialCreate(null, "DefaultMaterial");
-        var matPtr = TerminCore.MaterialGet(material);
-        if (matPtr == IntPtr.Zero || TerminCore.MaterialAddPhase(matPtr, shader, "opaque", 0) == IntPtr.Zero)
-            throw new InvalidOperationException("SceneApp could not create the opaque material.");
-        if (!TerminCore.MaterialSetLinearColor(matPtr, "u_color", new TcLinearColor(0.7f, 0.5f, 0.3f, 1.0f)))
-            throw new InvalidOperationException("SceneApp could not set the material color.");
-
-        _defaultMaterial = material;
+        var existing = TerminCore.MaterialAcquire(_defaultMaterial);
+        var material = existing ? _defaultMaterial : TerminCore.MaterialCreate(null, "DefaultMaterial");
+        if (material.Index == uint.MaxValue)
+            throw new InvalidOperationException("SceneApp could not create the default material.");
+        try
+        {
+            if (!existing)
+            {
+                var shader = TerminCore.Tgfx2RegisterBuiltinShader("termin-engine-line-default");
+                using var edit = new MaterialEdit(material);
+                if (shader.Index == uint.MaxValue || !edit.AddPhase(shader) ||
+                    !edit.SetLinearColor("u_color", new TcLinearColor(0.7f, 0.5f, 0.3f, 1.0f)) || !edit.Commit())
+                    throw new InvalidOperationException("SceneApp could not publish the solid-color material.");
+            }
+            renderer.SetField("material", material);
+            _defaultMaterial = material;
+        }
+        finally
+        {
+            TerminCore.MaterialRelease(material);
+        }
     }
 
     private void NewScene_Click(object sender, RoutedEventArgs e)
@@ -172,8 +178,6 @@ public partial class MainWindow : Window
     {
         if (_scene == null) return;
 
-        CreateResources();
-
         var entity = _scene.Entities.CreateEntity($"Cube_{_scene.Entities.Count}");
         entity.Position = position;
 
@@ -186,7 +190,7 @@ public partial class MainWindow : Window
             Console.WriteLine($"[SceneApp] PrimitiveUnitCube: {cubeMesh.Index}:{cubeMesh.Generation}");
 
             meshComponent.SetField("mesh", cubeMesh);
-            meshRenderer.SetField("material", _defaultMaterial);
+            AssignDefaultMaterial(meshRenderer);
             Console.WriteLine($"[SceneApp] MeshRenderer: mesh={cubeMesh.Index}:{cubeMesh.Generation}, mat={_defaultMaterial.Index}:{_defaultMaterial.Generation}");
         }
         else
@@ -202,8 +206,6 @@ public partial class MainWindow : Window
     {
         if (_scene == null) return;
 
-        CreateResources();
-
         var entity = _scene.Entities.CreateEntity($"Sphere_{_scene.Entities.Count}");
         entity.Position = GetRandomPosition();
 
@@ -215,7 +217,7 @@ public partial class MainWindow : Window
             var sphereMesh = TerminCore.PrimitiveUnitSphere();
             Console.WriteLine($"[SceneApp] PrimitiveUnitSphere: {sphereMesh.Index}:{sphereMesh.Generation}");
             meshComponent.SetField("mesh", sphereMesh);
-            meshRenderer.SetField("material", _defaultMaterial);
+            AssignDefaultMaterial(meshRenderer);
             Console.WriteLine($"[SceneApp] MeshRenderer created for {entity.Name}");
         }
         else

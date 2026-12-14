@@ -35,14 +35,7 @@ namespace termin {
     struct TERMIN_RENDER_PASSES_API ShadowDrawCall {
         Entity entity;
         tc_component* component = nullptr;
-        tc_material_phase* phase = nullptr;
         size_t item_index = SIZE_MAX;
-        tc_material_handle material = tc_material_handle_invalid();
-        size_t phase_index = SIZE_MAX;
-
-        tc_material_phase* resolve_phase() const {
-            return tc_material_resolve_phase(material, phase_index, phase);
-        }
     };
 
     // Result of shadow map rendering for one light (or cascade)

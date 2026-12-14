@@ -106,15 +106,9 @@ namespace termin {
             Entity entity;
             tc_component* component = nullptr;
             TcShader final_shader;
-            tc_material_phase* material_phase = nullptr;
-            tc_material_handle material = tc_material_handle_invalid();
-            size_t phase_index = SIZE_MAX;
+            bool use_material_phase = false;
             size_t item_index = 0;
             int geometry_id = 0;
-
-            tc_material_phase* resolve_material_phase() const {
-                return tc_material_resolve_phase(material, phase_index, material_phase);
-            }
         };
 
     public:

@@ -34,18 +34,6 @@ extern "C" {
 #include "tgfx/resources/tc_texture_registry.h"
 }
 
-namespace {
-
-    void d3d11_invalidate_tc_shader_trampoline(uint32_t pool_index, void* user) {
-        static_cast<tgfx::D3D11RenderDevice*>(user)->invalidate_tc_shader_cache(pool_index);
-    }
-
-    void d3d11_invalidate_tc_texture_trampoline(uint32_t pool_index, void* user) {
-        static_cast<tgfx::D3D11RenderDevice*>(user)->invalidate_tc_texture_cache(pool_index);
-    }
-
-} // namespace
-
 namespace tgfx {
     using d3d11_internal::D3D11InputSemantic;
     using d3d11_internal::D3D11SignatureParam;
@@ -225,14 +213,9 @@ namespace tgfx {
         create_device();
         create_default_sampler();
         query_capabilities();
-        tc_shader_registry_add_destroy_hook(&d3d11_invalidate_tc_shader_trampoline, this);
-        tc_texture_registry_add_destroy_hook(&d3d11_invalidate_tc_texture_trampoline, this);
     }
 
     D3D11RenderDevice::~D3D11RenderDevice() {
-        tc_texture_registry_remove_destroy_hook(&d3d11_invalidate_tc_texture_trampoline, this);
-        tc_shader_registry_remove_destroy_hook(&d3d11_invalidate_tc_shader_trampoline, this);
-
         reset_state();
         wait_idle();
 
@@ -1221,6 +1204,7 @@ float4 main(VSOut input) : SV_Target {
     }
 
     void D3D11RenderDevice::submit(ICommandList& /*cmd*/) {
+        tc_retirements_.collect(*this);
         tc_mesh_cache_.collect(*this);
         context_->Flush();
         drain_info_queue("submit");

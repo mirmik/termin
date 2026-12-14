@@ -84,6 +84,36 @@ def test_material_lookup_uses_unique_asset_name_and_canonical_uuid() -> None:
     assert manager.get_material_by_uuid(second.uuid).uuid == second.uuid
 
 
+def test_material_unregister_detaches_old_generation_and_releases_catalog_owner() -> None:
+    manager = DefaultResourceManager()
+    plugin = manager.asset_type_plugins.get_runtime("material")
+    uuid = "catalog-material-reissue"
+    material = TcMaterial.create("Original", uuid)
+    manager.register_material("Original", material)
+    asset = manager.get_material_asset_by_uuid(uuid)
+    context = AssetContext(resource_manager=manager, name="Original", uuid=uuid)
+    result = PreLoadResult(resource_type="material", path="Original.material", uuid=uuid)
+    plugin.unregister(context, result)
+    assert asset.cached_data is None
+    assert not TcMaterial.from_uuid(uuid).is_valid
+    assert material.read().name == "Original"
+
+    replacement = TcMaterial.create("Replacement", uuid)
+    manager.register_material("Replacement", replacement)
+    assert manager.find_material_uuid(material) is None
+    assert manager.find_material_name(material) is None
+    assert manager.find_material_uuid(replacement) == uuid
+    with pytest.raises(ValueError, match="unpublished material"):
+        manager.register_material("Stale", material)
+    saved = replacement.read()
+    assert TcMaterial.from_uuid(uuid).is_valid
+    manager.clear_runtime_state()
+    assert not TcMaterial.from_uuid(uuid).is_valid
+    assert replacement.read().name == "Replacement"
+    del replacement
+    assert saved.name == "Replacement"
+
+
 def test_shader_lookup_rejects_duplicate_names_but_keeps_uuid_identity() -> None:
     from termin.materials import parse_shader_text
 
@@ -157,7 +187,8 @@ def test_tc_resource_rename_and_unregister_need_no_parallel_state() -> None:
     assert manager.get_material("after").uuid == material.uuid
 
     removed = manager.unregister_runtime_asset_by_uuid("material", material.uuid)
-    assert removed is not None
+    assert removed is not None and removed.cached_data is None
+    assert not TcMaterial.from_uuid(material.uuid).is_valid
     assert manager.get_material_by_uuid(material.uuid).uuid != material.uuid
 
 

@@ -174,13 +174,13 @@ namespace termin {
     RENDER_CORE_API bool prepare_material_pipeline_resources(tgfx::RenderContext2& ctx,
                                                              tgfx::IRenderDevice& device,
                                                              const tc_shader* shader,
-                                                             tc_material_phase* phase,
+                                                             const tc_material_phase* phase,
                                                              const MaterialPipelineResourceView& resources);
 
     RENDER_CORE_API bool prepare_material_pipeline_resources(tgfx::RenderContext2& ctx,
                                                              tgfx::IRenderDevice& device,
                                                              const tc_shader* shader,
-                                                             tc_material_phase* phase,
+                                                             const tc_material_phase* phase,
                                                              const MaterialPipelineResourceContext& resources);
 
 } // namespace termin

@@ -277,7 +277,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
             return {};
         }
 
-        tc_material_phase* phase = material.add_phase(shader.handle, "opaque", 0);
+        auto draft = material.edit();
+        tc_material_phase* phase = draft.add_phase(shader.handle, "opaque", 0);
         if (!phase) {
             return {};
         }
@@ -288,7 +289,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         phase->state.depth_write = 0;
 
         const float color[4] = {0.12f, 0.72f, 0.24f, 1.0f};
-        tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color);
+        if (!tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color) || !draft.commit())
+            return {};
         return material;
     }
 
@@ -358,7 +360,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                              const std::array<float, 4>& color,
                              tc_entity_handle* static_receiver = nullptr) {
         auto material = termin::TcMaterial::create(name, name);
-        auto* phase = material.is_valid() ? material.add_phase(shader.handle, "opaque", 0) : nullptr;
+        auto draft = material.edit();
+        auto* phase = material.is_valid() ? draft.add_phase(shader.handle, "opaque", 0) : nullptr;
         auto entity = scene.create_entity(name);
         if (!phase || !entity.valid()) {
             return false;
@@ -367,7 +370,8 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         phase->state.cull = 0;
         phase->state.depth_test = 0;
         phase->state.depth_write = 0;
-        tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color.data());
+        if (!tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color.data()) || !draft.commit())
+            return false;
         const double position[] = {x, 0.0, 0.0};
         entity.set_local_position(position);
         auto* mesh_component = new termin::MeshComponent();
@@ -752,6 +756,14 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         source_request.debug_name = "ColorPassPixelSmoke";
         if (!item_source.publish(render_item_snapshot, source_request)) {
             std::fprintf(stderr, "Failed to publish ColorPass RenderItem snapshot\n");
+            return 1;
+        }
+        // Remove the only authored phase after publishing. Both execution
+        // paths below must still draw its original shader and uniform color.
+        auto replacement = termin::TcMaterial::create("EmptyReplacement");
+        if (!replacement.is_valid() || !material.replace_content(replacement, material.version()) ||
+            material.phase_count() != 0 || render_item_snapshot.storage().material_versions().size() != 1) {
+            std::fprintf(stderr, "Failed to replace the material after ColorPass collection\n");
             return 1;
         }
         termin::ExecuteContext exec_ctx;

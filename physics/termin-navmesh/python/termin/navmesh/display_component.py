@@ -213,13 +213,13 @@ class NavMeshDisplayComponent(DrawableComponent, RenderLifecycleComponent):
         """Битовая маска фаз рендеринга."""
         mat = self._get_or_create_material()
         mask = 0
-        for phase in mat.phases:
+        for phase in mat.read_phases():
             mask |= phase.phase
 
         # Добавляем фазы контуров если включены
         if self.show_contours:
             contour_mat = self._get_or_create_contour_material()
-            for phase in contour_mat.phases:
+            for phase in contour_mat.read_phases():
                 mask |= phase.phase
 
         return mask
@@ -249,7 +249,7 @@ class NavMeshDisplayComponent(DrawableComponent, RenderLifecycleComponent):
             if not enabled or mesh is None or not mesh.is_valid:
                 continue
             material = get_material()
-            phases = [p for p in material.phases if context.phase == 0 or p.phase == context.phase]
+            phases = material.read_phases(context.phase)
             if phases:
                 yield mesh, material, phases, geometry_id
 
@@ -259,10 +259,9 @@ class NavMeshDisplayComponent(DrawableComponent, RenderLifecycleComponent):
     def collect_render_items(self, context: RenderItemCollectContext) -> list[RenderItem]:
         """Возвращает RenderItems для подготовленной геометрии."""
         result: list[RenderItem] = []
-        for mesh, _, phases, geometry_id in self._selected_layers(context):
+        for mesh, material, phases, geometry_id in self._selected_layers(context):
             if geometry_id == self.GEOMETRY_MESH:
-                for phase in phases:
-                    phase.uniforms["u_color"] = self.color
+                phases = material.set_params({"u_color": self.color}, phase=context.phase)
             phases.sort(key=lambda p: p.priority)
             result.extend(
                 RenderItem.mesh(mesh=mesh, phase=phase, geometry_id=geometry_id)

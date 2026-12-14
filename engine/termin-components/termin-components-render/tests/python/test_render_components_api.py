@@ -720,6 +720,32 @@ def test_python_draw_call_and_render_item_own_their_phase():
     assert not TcMaterial.from_uuid(uuid).is_valid
 
 
+def test_python_render_item_pins_the_collected_phase_after_reload():
+    from termin.mesh import TcMesh
+    from termin.render import PhaseDrawCall, RenderItem
+
+    material = create_line_test_material()
+    uuid = material.uuid
+    live = material.get_phase(1)
+    live.set_param("u_frame", 1.0)
+    item = RenderItem.mesh(TcMesh(), live)
+    frame_phase = item.phase
+    assert frame_phase == material.read().get_phase(1)
+    live.set_param("u_frame", 2.0)
+    material.clear_phases()
+    assert item.phase.uniforms["u_frame"] == 1.0
+    with pytest.raises(RuntimeError, match="read-only"):
+        frame_phase.set_param("u_frame", 3.0)
+    with pytest.raises(RuntimeError, match="live material phase"):
+        PhaseDrawCall().phase = frame_phase
+
+    del item, material, live
+    assert not TcMaterial.from_uuid(uuid).is_valid
+    detached = RenderItem.mesh(TcMesh(), frame_phase)
+    assert detached.phase.phase_mark == "shadow"
+    assert detached.phase.uniforms["u_frame"] == 1.0
+
+
 def test_mesh_renderer_missing_slot_uses_effective_material_even_with_explicit_slot_zero():
     base = create_unique_test_material("MeshRendererBase")
     first = create_unique_test_material("MeshRendererFirst")

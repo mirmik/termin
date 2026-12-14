@@ -135,7 +135,8 @@ namespace {
             return {};
         }
 
-        tc_material_phase* phase = material.add_phase(tc_shader_handle_invalid(), "opaque", 0);
+        auto draft = material.edit();
+        tc_material_phase* phase = draft.add_phase(tc_shader_handle_invalid(), "opaque", 0);
         if (!phase) {
             return {};
         }
@@ -143,6 +144,8 @@ namespace {
         phase->state.cull = 0;
         phase->state.depth_test = 0;
         phase->state.depth_write = 0;
+        if (!draft.commit())
+            return {};
         return material;
     }
 
@@ -420,10 +423,13 @@ namespace {
         termin::MeshComponent::register_type();
         termin::MeshRenderer::register_type();
         auto material = termin::TcMaterial::create("BatchedPickMaterial", "batched-pick-material");
-        auto* phase = material.add_phase(tc_shader_handle_invalid(), "opaque", 0);
+        auto draft = material.edit();
+        auto* phase = draft.add_phase(tc_shader_handle_invalid(), "opaque", 0);
         if (!phase) return 1;
         phase->state = tc_render_state_opaque();
         phase->state.cull = 0;
+        if (!draft.commit())
+            return 1;
         auto scene = termin::TcSceneRef::create("batched-pick-scene");
         uint32_t ids[2]{};
         for (uint32_t member = 0; member < 2; ++member) {

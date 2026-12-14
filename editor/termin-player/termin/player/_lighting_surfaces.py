@@ -88,6 +88,9 @@ def material_signature(material, inputs: SurfaceInputs | None) -> bytes:
     """Use content on disk and cheap in-process stamps when watching live edits."""
     if material is None or not material.is_valid:
         raise ValueError("missing material for diffuse baking")
+    material = material.read()
+    if material is None:
+        raise ValueError("missing material data for diffuse baking")
     phases = [phase for phase in material.phases if phase.phase_mark == "opaque"]
     if len(phases) != 1 or material.texture_sources:
         raise ValueError(f"{material.name!r} needs exactly one opaque phase and static textures")

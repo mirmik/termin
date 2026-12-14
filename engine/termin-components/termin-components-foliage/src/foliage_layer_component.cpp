@@ -441,12 +441,12 @@ namespace termin {
             return TC_PHASE_NONE;
         }
         const auto mesh = prototype_mesh.read_loaded();
-        return phase_mask_for_geometry(mesh.get());
+        const auto held = material.read_loaded();
+        return phase_mask_for_geometry(mesh.get(), held.get());
     }
 
-    tc_phase_mask FoliageLayerComponent::phase_mask_for_geometry(const tc_mesh* mesh) const {
+    tc_phase_mask FoliageLayerComponent::phase_mask_for_geometry(const tc_mesh* mesh, const tc_material* mat) const {
         tc_phase_mask mask = TC_PHASE_NONE;
-        tc_material* mat = material.get();
         if (mat) {
             for (size_t i = 0; i < mat->phase_count; i++) {
                 mask |= mat->phases[i].phase;
@@ -480,13 +480,13 @@ namespace termin {
         if (mesh->index_count == 0) {
             return true;
         }
-        tc_material* mat = material.get();
+        const auto mat = material.read_loaded();
         if (!mat) {
             tc::Log::error("[FoliageLayerComponent] cannot emit foliage RenderItem: material is missing");
             return false;
         }
 
-        tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
+        const tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
         size_t count = 0;
         if (context.phase == TC_PHASE_NONE) {
             count = std::min(mat->phase_count, static_cast<size_t>(TC_MATERIAL_MAX_PHASES));
@@ -494,15 +494,15 @@ namespace termin {
                 phases[i] = &mat->phases[i];
             }
         } else {
-            count = tc_material_get_phases_for_phase(mat, context.phase, phases, TC_MATERIAL_MAX_PHASES);
+            count = tc_material_get_phases_for_phase(mat.get(), context.phase, phases, TC_MATERIAL_MAX_PHASES);
         }
         const bool emit_without_material_phase =
             count == 0 && ((context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) != 0u);
         const size_t item_count = emit_without_material_phase ? 1u : count;
         for (size_t i = 0; i < item_count; ++i) {
-            tc_material_phase* phase = emit_without_material_phase ? nullptr : phases[i];
+            const tc_material_phase* phase = emit_without_material_phase ? nullptr : phases[i];
 
-            if (!visit(*mesh, phase)) {
+            if (!visit(*mesh, *mat, phase)) {
                 return false;
             }
         }
@@ -514,8 +514,8 @@ namespace termin {
             tc::Log::error("[FoliageLayerComponent] cannot emit materials: sink callback is null");
             return false;
         }
-        return visit_material_phases(context, [&](const tc_mesh&, tc_material_phase*) {
-            return sink.emit(material.handle, sink.user_data);
+        return visit_material_phases(context, [&](const tc_mesh&, const tc_material& mat, const tc_material_phase*) {
+            return sink.emit(mat.self_handle, sink.user_data);
         });
     }
 
@@ -526,20 +526,19 @@ namespace termin {
             return false;
         }
         std::optional<tc_phase_mask> component_phases;
-        return visit_material_phases(context, [&](const tc_mesh& mesh, tc_material_phase* phase) {
+        return visit_material_phases(context, [&](const tc_mesh& mesh, const tc_material& mat, const tc_material_phase* phase) {
             if (!component_phases)
-                component_phases = phase_mask_for_geometry(&mesh);
-            tc_material* mat = material.get();
+                component_phases = phase_mask_for_geometry(&mesh, &mat);
             tc_render_item item{};
             item.kind = TC_RENDER_ITEM_KIND_FOLIAGE_BATCH;
             item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX | TC_RENDER_ITEM_FLAG_HAS_COMPONENT_PHASES;
             item.geometry_id = FOLIAGE_GEOMETRY_ID;
             item.material_phase = phase;
-            item.material = material.handle;
+            item.material = mat.self_handle;
             item.material_phase_index = SIZE_MAX;
             if (phase) {
                 item.flags |= TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
-                item.material_phase_index = static_cast<size_t>(phase - mat->phases);
+                item.material_phase_index = phase->owner_phase_index;
             }
 
             Mat44f model = get_model_matrix(entity());
@@ -581,7 +580,7 @@ namespace termin {
             tc::Log::error("[FoliageLayerComponent] cannot draw foliage: prototype mesh payload has no stable handle");
             return false;
         }
-        tc_material_phase* phase = request.material_phase ? request.material_phase : item.material_phase;
+        const tc_material_phase* phase = request.material_phase ? request.material_phase : item.material_phase;
         if (!phase) {
             tc::Log::error("[FoliageLayerComponent] cannot draw foliage: material phase is missing");
             return false;

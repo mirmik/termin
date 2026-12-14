@@ -58,7 +58,7 @@ namespace termin {
                                       const tc_render_item& item,
                                       const RenderItemDrawSubmitRequest& request);
     private:
-        tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh) const;
+        tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh, const tc_material* mat) const;
         template <typename Visit>
         bool visit_material_phases(const tc_render_item_collect_context& context, Visit&& visit);
     };

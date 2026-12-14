@@ -596,7 +596,8 @@ namespace termin {
             return result;
         }
 
-        tc_shader* shader = tc_shader_get(handle);
+        TcShader held(handle);
+        tc_shader* shader = held.get();
         if (!shader) {
             result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::ShaderCreationFailed,
                                                     "tc_shader_get failed after creating '" + shader_name + "'"));
@@ -633,7 +634,7 @@ namespace termin {
             return result;
         }
 
-        result.shader = TcShader(handle);
+        result.shader = std::move(held);
         return result;
     }
 

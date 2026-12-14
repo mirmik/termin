@@ -1,350 +1,569 @@
-// tc_material_registry.c - Material registry with pool + hash table
+// The registry owns identity only. All authored data is private until commit.
 #include "tgfx/resources/tc_material_registry.h"
 #include "tgfx/resources/tc_shader_registry.h"
 #include "tgfx/resources/tc_texture_registry.h"
+#include <stdatomic.h>
+#include <stddef.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tcbase/tc_log.h>
-#include <tcbase/tc_pool.h>
 #include <tcbase/tc_registry_utils.h>
-#include <tcbase/tc_resource_map.h>
+#include <tcbase/tc_resource_store.h>
 #include <tcbase/tc_string.h>
 
-// ============================================================================
-// Global state
-// ============================================================================
+static _Atomic(tc_resource_store*) store;
+static tc_pool_generation_epoch epoch;
+static uint64_t next_uuid = 1;
 
-static tc_pool g_material_pool;
-static tc_pool_generation_epoch g_material_generation_epoch;
-static tc_resource_map* g_material_uuid_to_index = NULL;
-static uint64_t g_material_next_uuid = 1;
-static bool g_material_initialized = false;
+#ifdef _WIN32
+#include <windows.h>
+static SRWLOCK bootstrap = SRWLOCK_INIT;
+static void enter_bootstrap(void) {
+    AcquireSRWLockExclusive(&bootstrap);
+}
+static void leave_bootstrap(void) {
+    ReleaseSRWLockExclusive(&bootstrap);
+}
+#else
+#include <pthread.h>
+static pthread_mutex_t bootstrap = PTHREAD_MUTEX_INITIALIZER;
+static void enter_bootstrap(void) {
+    pthread_mutex_lock(&bootstrap);
+}
+static void leave_bootstrap(void) {
+    pthread_mutex_unlock(&bootstrap);
+}
+#endif
 
-// Phase pointers are handed to Python and render collectors. Loading another
-// material may grow the pool, so the pool stores individually owned materials.
-typedef struct {
-    tc_material* material;
-    bool loading;
-} material_slot;
+// One strong reference per distinct dependency, including inspector-only
+// bindings. The legacy registries cannot yet pin shader code or texture pixels.
+typedef struct material_dependencies {
+    size_t shader_count;
+    size_t texture_count;
+    tc_shader_handle shaders[TC_MATERIAL_MAX_PHASES];
+    tc_texture_handle textures[(TC_MATERIAL_MAX_PHASES + 1) * TC_MATERIAL_MAX_TEXTURES];
+} material_dependencies;
 
-static tc_material* material_at(uint32_t index) {
-    material_slot* slot = (material_slot*)tc_pool_get_unchecked(&g_material_pool, index);
-    return slot->material;
+typedef struct tc_material_storage {
+    tc_material data;
+    char* strings;
+    material_dependencies dependencies;
+    tc_material_handle target;
+    uint32_t expected;
+    // Private edits borrow their initial dependencies from a retained
+    // publication. Shaders created as part of an edit need temporary owners.
+    const tc_material* base;
+    tc_shader_handle added[TC_MATERIAL_MAX_PHASES];
+} tc_material_storage;
+
+static void release_dependencies(material_dependencies* refs) {
+    while (refs->shader_count)
+        tc_shader_release_handle(refs->shaders[--refs->shader_count]);
+    while (refs->texture_count)
+        tc_texture_release_handle(refs->textures[--refs->texture_count]);
 }
 
-// ============================================================================
-// Lifecycle
-// ============================================================================
-
-void tc_material_init(void) {
-    TC_REGISTRY_INIT_GUARD(g_material_initialized, "tc_material");
-
-    if (!tc_pool_init_rebootstrap(&g_material_pool, sizeof(material_slot), 64, &g_material_generation_epoch)) {
-        tc_log(TC_LOG_ERROR, "tc_material_init: failed to init pool");
-        return;
-    }
-
-    g_material_uuid_to_index = tc_resource_map_new(NULL);
-    if (!g_material_uuid_to_index) {
-        tc_log(TC_LOG_ERROR, "tc_material_init: failed to create uuid map");
-        tc_pool_free(&g_material_pool);
-        return;
-    }
-
-    g_material_next_uuid = 1;
-    g_material_initialized = true;
-}
-
-void tc_material_shutdown(void) {
-    TC_REGISTRY_SHUTDOWN_GUARD(g_material_initialized, "tc_material");
-
-    // Release shader references for all materials before freeing the pool.
-    for (uint32_t i = 0; i < g_material_pool.capacity; i++) {
-        if (g_material_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_material* mat = material_at(i);
-            for (size_t j = 0; j < mat->phase_count; j++) {
-                tc_shader* s = tc_shader_get(mat->phases[j].shader);
-                if (s) {
-                    tc_shader_release(s);
-                }
-            }
-            free(mat);
-        }
-    }
-
-    tc_pool_free(&g_material_pool);
-    tc_resource_map_free(g_material_uuid_to_index);
-    g_material_uuid_to_index = NULL;
-    g_material_next_uuid = 1;
-    g_material_initialized = false;
-}
-
-// ============================================================================
-// Handle-based API
-// ============================================================================
-
-tc_material_handle tc_material_create(const char* uuid, const char* name) {
-    if (!g_material_initialized) {
-        tc_material_init();
-    }
-
-    if (!name || name[0] == '\0') {
-        tc_log(TC_LOG_ERROR, "tc_material_create: name is required");
-        return tc_material_handle_invalid();
-    }
-
-    char uuid_buf[TC_UUID_SIZE];
-    const char* final_uuid;
-
-    if (uuid && uuid[0] != '\0') {
-        tc_material_handle existing = tc_material_find(uuid);
-        if (!tc_material_handle_is_invalid(existing)) {
-            tc_material* mat = tc_material_get(existing);
-            if (!mat->header.is_loaded) {
-                mat->header.is_loaded = 1;
-                mat->header.name = tc_intern_string(name);
-                mat->header.version++;
-                return existing;
-            }
-            tc_log(TC_LOG_WARN, "tc_material_create: uuid '%s' already exists", uuid);
-            return tc_material_handle_invalid();
-        }
-        final_uuid = uuid;
-    } else {
-        tc_generate_prefixed_uuid(uuid_buf, sizeof(uuid_buf), "mat", &g_material_next_uuid);
-        final_uuid = uuid_buf;
-    }
-
-    tc_handle h = tc_pool_alloc(&g_material_pool);
-    if (tc_handle_is_invalid(h)) {
-        tc_log(TC_LOG_ERROR, "tc_material_create: pool alloc failed");
-        return tc_material_handle_invalid();
-    }
-
-    material_slot* slot = (material_slot*)tc_pool_get(&g_material_pool, h);
-    tc_material* mat = (tc_material*)calloc(1, sizeof(tc_material));
-    if (!mat) {
-        tc_log(TC_LOG_ERROR, "tc_material_create: material allocation failed");
-        tc_pool_free_slot(&g_material_pool, h);
-        return tc_material_handle_invalid();
-    }
-    slot->material = mat;
-    slot->loading = false;
-    tc_resource_header_set_uuid(&mat->header, final_uuid, "tc_material_create");
-    mat->header.name = tc_intern_string(name);
-    mat->header.version = 1;
-    mat->header.ref_count = 0;
-    mat->header.is_loaded = 1;
-    mat->self_handle = h;
-
-    if (!tc_resource_map_add(g_material_uuid_to_index, mat->header.uuid, tc_pack_index(h.index))) {
-        tc_log(TC_LOG_ERROR, "tc_material_create: failed to add to uuid map");
-        free(mat);
-        tc_pool_free_slot(&g_material_pool, h);
-        return tc_material_handle_invalid();
-    }
-
-    return h;
-}
-
-tc_material_handle tc_material_find(const char* uuid) {
-    if (!g_material_initialized || !uuid) {
-        return tc_material_handle_invalid();
-    }
-
-    void* ptr = tc_resource_map_get(g_material_uuid_to_index, uuid);
-    if (!tc_has_index(ptr)) {
-        return tc_material_handle_invalid();
-    }
-
-    uint32_t index = tc_unpack_index(ptr);
-    if (index >= g_material_pool.capacity) {
-        return tc_material_handle_invalid();
-    }
-
-    if (g_material_pool.states[index] != TC_SLOT_OCCUPIED) {
-        return tc_material_handle_invalid();
-    }
-
-    tc_material_handle h;
-    h.index = index;
-    h.generation = g_material_pool.generations[index];
-    return h;
-}
-
-tc_material_handle tc_material_find_by_name(const char* name) {
-    if (!g_material_initialized || !name) {
-        return tc_material_handle_invalid();
-    }
-
-    for (uint32_t i = 0; i < g_material_pool.capacity; i++) {
-        if (g_material_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_material* mat = material_at(i);
-            if (mat->header.name && strcmp(mat->header.name, name) == 0) {
-                tc_material_handle h;
-                h.index = i;
-                h.generation = g_material_pool.generations[i];
-                return h;
-            }
-        }
-    }
-
-    return tc_material_handle_invalid();
-}
-
-tc_material_handle tc_material_get_or_create(const char* uuid, const char* name) {
-    if (!uuid || uuid[0] == '\0') {
-        tc_log(TC_LOG_WARN, "tc_material_get_or_create: empty uuid");
-        return tc_material_handle_invalid();
-    }
-
-    tc_material_handle h = tc_material_find(uuid);
-    if (!tc_material_handle_is_invalid(h) && tc_material_get(h)->header.is_loaded) {
-        return h;
-    }
-
-    return tc_material_create(uuid, name);
-}
-
-tc_material* tc_material_get(tc_material_handle h) {
-    if (!g_material_initialized)
-        return NULL;
-    material_slot* slot = (material_slot*)tc_pool_get_checked(&g_material_pool, h, "tc_material");
-    return slot ? slot->material : NULL;
-}
-
-tc_material_handle tc_material_declare(const char* uuid, const char* name) {
-    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
-        tc_log(TC_LOG_ERROR, "tc_material_declare: invalid material UUID");
-        return tc_material_handle_invalid();
-    }
-    tc_material_handle h = tc_material_find(uuid);
-    if (!tc_material_handle_is_invalid(h)) {
-        if (name && *name)
-            tc_material_get(h)->header.name = tc_intern_string(name);
-        return h;
-    }
-    h = tc_material_create(uuid, name && *name ? name : uuid);
-    tc_material* mat = tc_material_get(h);
-    if (mat) {
-        mat->header.is_loaded = 0;
-        mat->header.version = 0;
-        if (!name || !*name)
-            mat->header.name = NULL;
-    }
-    return h;
-}
-
-tc_material* tc_material_get_loaded(tc_material_handle h) {
-    tc_material* mat = tc_material_get(h);
-    if (!mat || mat->header.is_loaded)
-        return mat;
-    material_slot* slot = (material_slot*)tc_pool_get(&g_material_pool, h);
-    if (slot->loading) {
-        tc_log(TC_LOG_ERROR, "tc_material_get_loaded: recursive load for '%s'", mat->header.uuid);
-        return NULL;
-    }
-    char uuid[TC_UUID_SIZE];
-    memcpy(uuid, mat->header.uuid, sizeof(uuid));
-    slot->loading = true;
-    const bool loaded = tc_resource_request_load(uuid);
-    mat = tc_material_get(h);
-    if (!mat || strcmp(mat->header.uuid, uuid) != 0) {
-        tc_log(TC_LOG_ERROR, "tc_material_get_loaded: material '%s' disappeared during loading", uuid);
-        return NULL;
-    }
-    slot = (material_slot*)tc_pool_get(&g_material_pool, h);
-    slot->loading = false;
-    if (!loaded || !mat->header.is_loaded) {
-        tc_log(TC_LOG_ERROR, "tc_material_get_loaded: no material content published for '%s'", uuid);
-        return NULL;
-    }
-    return mat;
-}
-
-bool tc_material_is_valid(tc_material_handle h) {
-    if (!g_material_initialized || tc_material_handle_is_invalid(h)) {
+static bool retain_texture(material_dependencies* refs, tc_texture_handle handle) {
+    if (tc_texture_handle_is_invalid(handle))
+        return true;
+    for (size_t i = 0; i < refs->texture_count; ++i)
+        if (tc_texture_handle_eq(refs->textures[i], handle))
+            return true;
+    if (!tc_texture_acquire(handle))
         return false;
-    }
-    return tc_pool_is_valid(&g_material_pool, h);
-}
-
-// Helper to release all shader references in a material
-static void material_release_shaders(tc_material* mat) {
-    if (!mat)
-        return;
-    for (size_t i = 0; i < mat->phase_count; i++) {
-        tc_shader* s = tc_shader_get(mat->phases[i].shader);
-        if (s) {
-            tc_shader_release(s);
-        }
-    }
-}
-
-bool tc_material_destroy(tc_material_handle h) {
-    if (!g_material_initialized)
-        return false;
-
-    tc_material* mat = tc_material_get(h);
-    if (!mat)
-        return false;
-
-    // Release all shader references before destroying
-    material_release_shaders(mat);
-
-    tc_resource_map_remove(g_material_uuid_to_index, mat->header.uuid);
-    free(mat);
-    tc_pool_free_slot(&g_material_pool, h);
-
+    refs->textures[refs->texture_count++] = handle;
     return true;
 }
 
-bool tc_material_contains(const char* uuid) {
-    return !tc_material_handle_is_invalid(tc_material_find(uuid));
-}
-
-size_t tc_material_count(void) {
-    if (!g_material_initialized)
-        return 0;
-    return tc_pool_count(&g_material_pool);
-}
-
-const char* tc_material_get_uuid_str(tc_material_handle h) {
-    tc_material* mat = tc_material_get(h);
-    return mat ? mat->header.uuid : NULL;
-}
-
-const char* tc_material_get_name_str(tc_material_handle h) {
-    tc_material* mat = tc_material_get(h);
-    return mat ? mat->header.name : NULL;
-}
-
-// ============================================================================
-// Reference counting
-// ============================================================================
-
-void tc_material_add_ref(tc_material* mat) {
-    if (mat) {
-        mat->header.ref_count++;
-    }
-}
-
-bool tc_material_release(tc_material* mat) {
-    if (!mat || mat->header.ref_count == 0)
-        return false;
-
-    mat->header.ref_count--;
-    if (mat->header.ref_count == 0) {
-        tc_material_handle h = tc_material_find(mat->header.uuid);
-        if (!tc_material_handle_is_invalid(h)) {
-            tc_material_destroy(h);
-        }
+static bool retain_shader(material_dependencies* refs, tc_shader_handle handle) {
+    if (tc_shader_handle_is_invalid(handle))
         return true;
+    for (size_t i = 0; i < refs->shader_count; ++i)
+        if (tc_shader_handle_eq(refs->shaders[i], handle))
+            return true;
+    if (!tc_shader_acquire(handle))
+        return false;
+    refs->shaders[refs->shader_count++] = handle;
+    return true;
+}
+
+static bool retain_dependencies(const tc_material* mat, material_dependencies* refs) {
+    if (mat->phase_count > TC_MATERIAL_MAX_PHASES || mat->texture_handle_count > TC_MATERIAL_MAX_TEXTURES ||
+        mat->texture_source_count > TC_MATERIAL_MAX_TEXTURES)
+        return false;
+    for (size_t i = 0; i < mat->phase_count; ++i) {
+        const tc_material_phase* phase = &mat->phases[i];
+        if (phase->texture_count > TC_MATERIAL_MAX_TEXTURES || phase->uniform_count > TC_MATERIAL_MAX_UNIFORMS ||
+            phase->available_mark_count > TC_MATERIAL_MAX_MARKS || !retain_shader(refs, phase->shader))
+            return false;
+        for (size_t j = 0; j < phase->texture_count; ++j)
+            if (!retain_texture(refs, phase->textures[j].texture))
+                return false;
     }
+    for (size_t i = 0; i < mat->texture_handle_count; ++i)
+        if (!retain_texture(refs, mat->texture_handles[i].texture))
+            return false;
+    return true;
+}
+
+static void dispose_material(void* payload) {
+    tc_material_storage* storage = payload;
+    release_dependencies(&storage->dependencies);
+    free(storage->strings);
+    free(storage);
+}
+
+void tc_material_init(void) {
+    if (store)
+        return;
+    enter_bootstrap();
+    if (!store)
+        store = tc_resource_store_create(&epoch, dispose_material);
+    leave_bootstrap();
+}
+
+void tc_material_shutdown(void) {
+    tc_resource_store* closing = atomic_exchange(&store, NULL);
+    tc_resource_store_close(closing);
+}
+
+tc_material_handle tc_material_find(const char* uuid) {
+    return store ? tc_resource_store_find(store, uuid) : TC_HANDLE_INVALID;
+}
+
+tc_material_handle tc_material_find_by_name(const char* name) {
+    return store ? tc_resource_store_find_name(store, name) : TC_HANDLE_INVALID;
+}
+
+tc_material_handle tc_material_declare(const char* uuid, const char* name) {
+    tc_material_init();
+    return store ? tc_resource_store_declare_named(store, uuid, name, false) : TC_HANDLE_INVALID;
+}
+
+bool tc_material_acquire(tc_material_handle h) {
+    return store && tc_resource_store_acquire(store, h);
+}
+
+bool tc_material_release(tc_material_handle h) {
+    return store && tc_resource_store_release(store, h);
+}
+
+bool tc_material_unpublish(tc_material_handle h) {
+    return store && tc_resource_store_unpublish(store, h);
+}
+
+bool tc_material_is_valid(tc_material_handle h) {
+    return store && tc_resource_store_info(store, h, NULL);
+}
+
+bool tc_material_destroy(tc_material_handle h) {
+    if (tc_material_is_valid(h))
+        tc_log_error("tc_material_destroy: (%u,%u) has live owners, use tc_material_release", h.index, h.generation);
     return false;
 }
 
-// ============================================================================
+bool tc_material_contains(const char* uuid) {
+    return !tc_handle_is_invalid(tc_material_find(uuid));
+}
+
+size_t tc_material_count(void) {
+    return store ? tc_resource_store_count(store) : 0;
+}
+
+const char* tc_material_get_uuid_str(tc_material_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) ? tc_intern_string(info.uuid) : NULL;
+}
+
+const char* tc_material_get_name_str(tc_material_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) ? info.name : NULL;
+}
+
+uint32_t tc_material_version(tc_material_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) ? (uint32_t)info.version : 0;
+}
+
+bool tc_material_is_loaded(tc_material_handle h) {
+    return tc_material_version(h) != 0;
+}
+
+const tc_material* tc_material_read(tc_material_handle h) {
+    return store ? tc_resource_snapshot_data(tc_resource_store_read(store, h)) : NULL;
+}
+
+const tc_material* tc_material_read_retain(const tc_material* version) {
+    return version && tc_resource_snapshot_retain(version->_snapshot) ? version : NULL;
+}
+
+void tc_material_read_release(const tc_material* version) {
+    if (version)
+        tc_resource_snapshot_release(version->_snapshot);
+}
+
+const tc_material* tc_material_read_loaded(tc_material_handle h) {
+    const tc_material* mat = tc_material_read(h);
+    if (mat || !store)
+        return mat;
+    char uuid[TC_UUID_SIZE];
+    if (!tc_resource_store_begin_load(store, h, uuid)) {
+        tc_resource_record_info info;
+        if (tc_resource_store_info(store, h, &info)) {
+            if (info.version)
+                return tc_material_read(h);
+            tc_log_error("tc_material_read_loaded: %s '%s'",
+                         info.loading ? "load already in progress for" : "unpublished material",
+                         info.uuid);
+        }
+        return NULL;
+    }
+    const bool success = tc_resource_request_load(uuid);
+    const bool ready = store && tc_resource_store_end_load(store, h);
+    if (!success || !ready) {
+        tc_log_error("tc_material_read_loaded: loader failed or lost identity for '%s'", uuid);
+        return NULL;
+    }
+    return tc_material_read(h);
+}
+
+bool tc_material_ensure_loaded(tc_material_handle h) {
+    const tc_material* mat = tc_material_read_loaded(h);
+    const bool ready = mat != NULL;
+    tc_material_read_release(mat);
+    return ready;
+}
+
+static void route_phases(tc_material* mat, const tc_material* publication) {
+    for (size_t i = 0; i < mat->phase_count; ++i) {
+        mat->phases[i].owner_version = publication;
+        mat->phases[i].owner_material = mat->self_handle;
+        mat->phases[i].owner_phase_index = i;
+    }
+}
+
+// Takes the caller's retained base, even on failure. Only copy active phases,
+// never the unused capacity of the fixed-size C representation.
+static tc_material* make_edit(const tc_resource_record_info* info, const tc_material* base) {
+    tc_material_storage* storage = malloc(sizeof(*storage));
+    if (!storage) {
+        tc_material_read_release(base);
+        tc_log_error("tc_material: failed to allocate edit for '%s'", info->uuid);
+        return NULL;
+    }
+    storage->strings = NULL;
+    storage->base = base;
+    storage->target = info->handle;
+    storage->expected = (uint32_t)info->version;
+    storage->dependencies.shader_count = storage->dependencies.texture_count = 0;
+    for (size_t i = 0; i < TC_MATERIAL_MAX_PHASES; ++i)
+        storage->added[i] = tc_shader_handle_invalid();
+    tc_material* mat = &storage->data;
+    if (base)
+        memcpy(mat, base, offsetof(tc_material, phases) + base->phase_count * sizeof(tc_material_phase));
+    else
+        memset(mat, 0, offsetof(tc_material, phases));
+    mat->_snapshot = NULL;
+    mat->_edit = storage;
+    mat->self_handle = info->handle;
+    mat->header.version = storage->expected;
+    memcpy(mat->header.uuid, info->uuid, sizeof(mat->header.uuid));
+    mat->header.name = info->name;
+    mat->header.is_loaded = true;
+    route_phases(mat, NULL);
+    return mat;
+}
+
+tc_material* tc_material_edit_begin(tc_material_handle h) {
+    tc_resource_record_info info;
+    const tc_resource_snapshot* held;
+    if (!store || !tc_resource_store_read_info(store, h, &info, &held))
+        return NULL;
+    if (!info.published || !held) {
+        tc_resource_snapshot_release(held);
+        tc_log_error("tc_material_edit_begin: no published data for '%s'", info.uuid);
+        return NULL;
+    }
+    return make_edit(&info, tc_resource_snapshot_data(held));
+}
+
+tc_material* tc_material_edit_empty(tc_material_handle h, uint32_t expected_version) {
+    tc_resource_record_info info;
+    if (!store || !tc_resource_store_info(store, h, &info) || !info.published || info.version != expected_version) {
+        tc_log_error("tc_material_edit_empty: stale target (%u,%u)", h.index, h.generation);
+        return NULL;
+    }
+    return make_edit(&info, NULL);
+}
+
+static void release_edit_inputs(const tc_material* base, const tc_shader_handle* added) {
+    tc_material_read_release(base);
+    for (size_t i = 0; i < TC_MATERIAL_MAX_PHASES; ++i)
+        if (!tc_shader_handle_is_invalid(added[i]))
+            tc_shader_release_handle(added[i]);
+}
+
+void tc_material_edit_discard(tc_material* edit) {
+    if (!edit)
+        return;
+    tc_material_storage* storage = edit->_edit;
+    if (!storage) {
+        tc_log_error("tc_material_edit_discard: expected private edit");
+        return;
+    }
+    release_edit_inputs(storage->base, storage->added);
+    free(storage);
+}
+
+static bool commit_edit(tc_material* edit, const tc_resource_snapshot** retained) {
+    tc_material_storage* storage = edit ? edit->_edit : NULL;
+    tc_resource_record_info info;
+    if (!storage || !store || storage->expected == UINT32_MAX ||
+        !tc_resource_store_info(store, storage->target, &info) || !info.published ||
+        info.version != storage->expected) {
+        tc_log_error("tc_material_edit_commit: stale or invalid edit");
+        return false;
+    }
+    if (!retain_dependencies(edit, &storage->dependencies)) {
+        release_dependencies(&storage->dependencies);
+        tc_log_error("tc_material_edit_commit: invalid payload or stale dependency of '%s'", info.uuid);
+        return false;
+    }
+
+    // Neither record metadata nor the process intern table is required to
+    // outlive detached publications.
+    const char* name = edit->header.name;
+    const char* path = edit->source_path;
+    const size_t name_bytes = name ? strlen(name) + 1 : 0;
+    const size_t path_bytes = path ? strlen(path) + 1 : 0;
+    if (name_bytes || path_bytes) {
+        storage->strings = malloc(name_bytes + path_bytes);
+        if (!storage->strings) {
+            release_dependencies(&storage->dependencies);
+            tc_log_error("tc_material_edit_commit: cannot copy metadata");
+            return false;
+        }
+        if (name)
+            edit->header.name = memcpy(storage->strings, name, name_bytes);
+        if (path)
+            edit->source_path = memcpy(storage->strings + name_bytes, path, path_bytes);
+    }
+
+    // The store may already have disposed this publication when publish returns.
+    const tc_material* base = storage->base;
+    tc_shader_handle added[TC_MATERIAL_MAX_PHASES];
+    memcpy(added, storage->added, sizeof(added));
+    storage->base = NULL;
+    edit->_edit = NULL;
+    edit->self_handle = storage->target;
+    edit->header.version = storage->expected + 1;
+    memcpy(edit->header.uuid, info.uuid, sizeof(edit->header.uuid));
+    route_phases(edit, edit);
+    if (!tc_resource_store_publish_and_read(
+            store, storage->target, storage->expected, storage, edit->header.name, &edit->_snapshot, retained)) {
+        free(storage->strings);
+        storage->strings = NULL;
+        edit->header.name = name;
+        edit->source_path = path;
+        edit->_edit = storage;
+        storage->base = base;
+        edit->header.version = storage->expected;
+        route_phases(edit, NULL);
+        release_dependencies(&storage->dependencies);
+        return false;
+    }
+    release_edit_inputs(base, added);
+    return true;
+}
+
+bool tc_material_edit_commit(tc_material* edit) {
+    return commit_edit(edit, NULL);
+}
+
+const tc_material* tc_material_edit_commit_read(tc_material* edit) {
+    const tc_resource_snapshot* held;
+    return commit_edit(edit, &held) ? tc_resource_snapshot_data(held) : NULL;
+}
+
+bool tc_material_set_name(tc_material_handle h, const char* name) {
+    if (!store || !name)
+        return false;
+    if (!tc_material_is_loaded(h))
+        return tc_resource_store_name_declaration(store, h, name);
+    tc_material* edit = tc_material_edit_begin(h);
+    if (!edit)
+        return false;
+    edit->header.name = name;
+    if (tc_material_edit_commit(edit))
+        return true;
+    tc_material_edit_discard(edit);
+    return false;
+}
+
+static tc_material_handle reserve_target(const char* uuid) {
+    tc_material_init();
+    if (!store)
+        return TC_HANDLE_INVALID;
+    if (uuid && *uuid)
+        return tc_material_declare(uuid, NULL);
+    char generated[TC_UUID_SIZE];
+    do {
+        enter_bootstrap();
+        tc_generate_prefixed_uuid(generated, sizeof(generated), "mat", &next_uuid);
+        leave_bootstrap();
+    } while (tc_material_contains(generated));
+    return tc_resource_store_declare_named(store, generated, NULL, true);
+}
+
+static tc_material_handle create_material(const char* uuid, const char* name, bool reuse) {
+    if (reuse && (!uuid || !*uuid)) {
+        tc_log_error("tc_material_get_or_create: UUID required");
+        return TC_HANDLE_INVALID;
+    }
+    tc_material_handle h = reserve_target(uuid);
+    if (tc_handle_is_invalid(h))
+        return h;
+    if (tc_material_is_loaded(h)) {
+        if (reuse)
+            return h;
+        tc_log_error("tc_material_create: UUID '%s' already loaded", uuid);
+    } else if (!name || !*name) {
+        tc_log_error("tc_material_create: name is required");
+    } else {
+        tc_material* edit = tc_material_edit_empty(h, 0);
+        if (edit) {
+            edit->header.name = name;
+            if (tc_material_edit_commit(edit))
+                return h;
+            tc_material_edit_discard(edit);
+        }
+        if (reuse && tc_material_is_loaded(h))
+            return h;
+    }
+    tc_material_release(h);
+    return TC_HANDLE_INVALID;
+}
+
+tc_material_handle tc_material_create(const char* uuid, const char* name) {
+    return create_material(uuid, name, false);
+}
+
+tc_material_handle tc_material_get_or_create(const char* uuid, const char* name) {
+    return create_material(uuid, name, true);
+}
+
+static bool publish_copy(tc_material_handle dst, uint32_t expected, const tc_material* source, const char* name) {
+    tc_resource_record_info info;
+    if (!store || !tc_resource_store_info(store, dst, &info) || !info.published || info.version != expected) {
+        tc_log_error("tc_material_replace_content: stale target (%u,%u)", dst.index, dst.generation);
+        return false;
+    }
+    const tc_material* held = tc_material_read_retain(source);
+    if (!held) {
+        tc_log_error("tc_material_replace_content: cannot retain source version");
+        return false;
+    }
+    tc_material* edit = make_edit(&info, held);
+    if (!edit)
+        return false;
+    edit->header.name = name;
+    if (tc_material_edit_commit(edit))
+        return true;
+    tc_material_edit_discard(edit);
+    return false;
+}
+
+bool tc_material_replace_content(tc_material_handle dst, uint32_t expected_version, tc_material_handle src) {
+    const tc_material* source = tc_material_read_loaded(src);
+    if (!source) {
+        tc_log_error("tc_material_replace_content: source is unavailable");
+        return false;
+    }
+    bool ok = publish_copy(dst, expected_version, source, source->header.name);
+    tc_material_read_release(source);
+    return ok;
+}
+
+tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid) {
+    const tc_material* source = tc_material_read_loaded(src);
+    if (!source || !source->header.name) {
+        tc_material_read_release(source);
+        tc_log_error("tc_material_copy: source must be loaded and named");
+        return TC_HANDLE_INVALID;
+    }
+    char name[256];
+    snprintf(name, sizeof(name), "%s_copy", source->header.name);
+    tc_material_handle h = reserve_target(new_uuid);
+    if (!tc_handle_is_invalid(h) && !publish_copy(h, 0, source, name)) {
+        tc_material_release(h);
+        h = TC_HANDLE_INVALID;
+    }
+    tc_material_read_release(source);
+    return h;
+}
+
+bool tc_material_get_info(tc_material_handle h, tc_material_info* out) {
+    tc_resource_record_info info;
+    const tc_resource_snapshot* held;
+    if (!out || !store || !tc_resource_store_read_info(store, h, &info, &held))
+        return false;
+    *out =
+        (tc_material_info){.handle = h, .name = info.name, .ref_count = info.owners, .version = (uint32_t)info.version};
+    memcpy(out->uuid, info.uuid, sizeof(out->uuid));
+    const tc_material* mat = tc_resource_snapshot_data(held);
+    if (mat) {
+        out->is_loaded = true;
+        out->phase_count = mat->phase_count;
+        out->texture_count = mat->texture_handle_count;
+        tc_resource_snapshot_release(held);
+    }
+    return true;
+}
+
+tc_material_info* tc_material_get_all_info(size_t* count) {
+    if (!count)
+        return NULL;
+    *count = 0;
+    if (!store)
+        return NULL;
+    size_t n;
+    tc_handle* handles = tc_resource_store_handles(store, &n);
+    if (!handles)
+        return NULL;
+    tc_material_info* infos = calloc(n, sizeof(*infos));
+    if (infos) {
+        for (size_t i = 0; i < n; ++i)
+            if (tc_material_get_info(handles[i], &infos[*count]))
+                ++*count;
+    } else {
+        tc_log_error("tc_material_get_all_info: allocation failed");
+    }
+    tc_resource_store_free_handles(handles);
+    return infos;
+}
+
+void tc_material_free_all_info(tc_material_info* infos) {
+    free(infos);
+}
+
+void tc_material_foreach(tc_material_iter_fn callback, void* user_data) {
+    if (!store || !callback)
+        return;
+    size_t n;
+    tc_handle* handles = tc_resource_store_handles(store, &n);
+    for (size_t i = 0; i < n; ++i) {
+        const tc_material* mat = tc_material_read(handles[i]);
+        if (!mat)
+            continue;
+        bool more = callback(handles[i], mat, user_data);
+        tc_material_read_release(mat);
+        if (!more)
+            break;
+    }
+    tc_resource_store_free_handles(handles);
+}
+
 // Phase operations
 // ============================================================================
 
@@ -361,10 +580,12 @@ tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* pha
         return NULL;
     }
 
-    // Add reference to shader (material owns it now)
-    tc_shader* s = tc_shader_get(shader);
-    if (s) {
-        tc_shader_add_ref(s);
+    if (mat->_edit && !tc_shader_handle_is_invalid(shader)) {
+        if (!tc_shader_acquire(shader)) {
+            tc_log_error("tc_material_add_phase: stale shader");
+            return NULL;
+        }
+        mat->_edit->added[mat->phase_count] = shader;
     }
 
     tc_material_phase* phase = &mat->phases[mat->phase_count];
@@ -380,7 +601,6 @@ tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* pha
     strncpy(phase->phase_mark, resolved_name, TC_PHASE_MARK_MAX - 1);
 
     mat->phase_count++;
-    mat->header.version++;
 
     return phase;
 }
@@ -390,11 +610,13 @@ bool tc_material_remove_phase(tc_material* mat, size_t index) {
         return false;
     }
 
-    // Release shader reference for removed phase before the slot gets
-    // overwritten by the shift.
-    tc_shader* s = tc_shader_get(mat->phases[index].shader);
-    if (s) {
-        tc_shader_release(s);
+    if (mat->_edit) {
+        tc_shader_handle* added = mat->_edit->added;
+        if (!tc_shader_handle_is_invalid(added[index]))
+            tc_shader_release_handle(added[index]);
+        for (size_t i = index; i + 1 < mat->phase_count; ++i)
+            added[i] = added[i + 1];
+        added[mat->phase_count - 1] = tc_shader_handle_invalid();
     }
 
     for (size_t i = index; i < mat->phase_count - 1; i++) {
@@ -404,19 +626,20 @@ bool tc_material_remove_phase(tc_material* mat, size_t index) {
     }
 
     mat->phase_count--;
-    mat->header.version++;
 
     return true;
 }
 
-size_t
-tc_material_get_phases_for_mark(tc_material* mat, const char* mark, tc_material_phase** out_phases, size_t max_count) {
+size_t tc_material_get_phases_for_mark(const tc_material* mat,
+                                       const char* mark,
+                                       const tc_material_phase** out_phases,
+                                       size_t max_count) {
     return tc_material_get_phases_for_phase(mat, tc_phase_find(mark), out_phases, max_count);
 }
 
-size_t tc_material_get_phases_for_phase(tc_material* mat,
+size_t tc_material_get_phases_for_phase(const tc_material* mat,
                                         tc_phase_mask phase,
-                                        tc_material_phase** out_phases,
+                                        const tc_material_phase** out_phases,
                                         size_t max_count) {
     if (!mat || !tc_phase_is_single(phase) || !out_phases || max_count == 0) {
         return 0;
@@ -433,7 +656,7 @@ size_t tc_material_get_phases_for_phase(tc_material* mat,
     for (size_t i = 0; i + 1 < count; i++) {
         for (size_t j = 0; j + 1 < count - i; j++) {
             if (out_phases[j]->priority > out_phases[j + 1]->priority) {
-                tc_material_phase* tmp = out_phases[j];
+                const tc_material_phase* tmp = out_phases[j];
                 out_phases[j] = out_phases[j + 1];
                 out_phases[j + 1] = tmp;
             }
@@ -452,13 +675,13 @@ bool tc_material_find_phase_ref(const tc_material_phase* phase,
     if (out_phase_index) {
         *out_phase_index = 0;
     }
-    if (!g_material_initialized || !phase || tc_material_handle_is_invalid(phase->owner_material)) {
+    if (!phase || !phase->owner_version || tc_material_handle_is_invalid(phase->owner_material)) {
         return false;
     }
 
-    tc_material* material = tc_material_get(phase->owner_material);
-    if (!material || phase->owner_phase_index >= material->phase_count ||
-        &material->phases[phase->owner_phase_index] != phase) {
+    const tc_material* material = phase->owner_version;
+    if (!tc_material_handle_eq(material->self_handle, phase->owner_material) ||
+        phase->owner_phase_index >= material->phase_count || &material->phases[phase->owner_phase_index] != phase) {
         return false;
     }
     if (out_material) {
@@ -485,7 +708,7 @@ bool tc_material_phase_set_uniform(tc_material_phase* phase,
         return false;
     }
 
-    tc_uniform_value* uniform = tc_material_phase_find_uniform(phase, name);
+    tc_uniform_value* uniform = (tc_uniform_value*)tc_material_phase_find_uniform(phase, name);
     if (uniform && uniform->type != (uint8_t)type) {
         tc_log(TC_LOG_ERROR,
                "tc_material_phase_set_uniform: type mismatch for '%s' (existing=%u, requested=%u)",
@@ -612,26 +835,26 @@ bool tc_material_phase_set_texture(tc_material_phase* phase, const char* name, t
         return false;
     }
 
-    tc_material_texture* tex = tc_material_phase_find_texture(phase, name);
+    tc_material_texture* tex = (tc_material_texture*)tc_material_phase_find_texture(phase, name);
     if (!tex) {
         if (phase->texture_count >= TC_MATERIAL_MAX_TEXTURES) {
             return false;
         }
         tex = &phase->textures[phase->texture_count++];
+        memset(tex, 0, sizeof(*tex));
         strncpy(tex->name, name, TC_UNIFORM_NAME_MAX - 1);
         tex->name[TC_UNIFORM_NAME_MAX - 1] = '\0';
     }
 
     if (tex->has_expected_encoding && !tc_texture_handle_is_invalid(texture)) {
-        const tc_texture* candidate = tc_texture_get(texture);
-        if (candidate && candidate->encoding != tex->expected_encoding) {
+        tc_texture_encoding encoding;
+        if (tc_texture_get_encoding(texture, &encoding) && encoding != tex->expected_encoding) {
             tc_log(TC_LOG_WARN,
                    "tc_material_phase_set_texture: slot '%s' expects %s but "
-                   "texture '%s' is %s; binding it unchanged",
+                   "texture is %s; binding it unchanged",
                    name,
                    tex->expected_encoding == TC_TEXTURE_ENCODING_SRGB ? "sRGB" : "Linear",
-                   candidate->header.name ? candidate->header.name : candidate->header.uuid,
-                   candidate->encoding == TC_TEXTURE_ENCODING_SRGB ? "sRGB" : "Linear");
+                   encoding == TC_TEXTURE_ENCODING_SRGB ? "sRGB" : "Linear");
         }
     }
 
@@ -656,22 +879,22 @@ bool tc_material_phase_declare_texture(tc_material_phase* phase,
 
     if (!tc_material_phase_declare_texture_slot(phase, name))
         return false;
-    tc_material_texture* slot = tc_material_phase_find_texture(phase, name);
+    tc_material_texture* slot = (tc_material_texture*)tc_material_phase_find_texture(phase, name);
     if (slot->has_expected_encoding && slot->expected_encoding != (uint8_t)expected_encoding) {
         tc_log(TC_LOG_ERROR, "tc_material_phase_declare_texture: conflicting encoding contract for slot '%s'", name);
         return false;
     }
 
     if (!tc_texture_handle_is_invalid(slot->texture)) {
-        tc_texture* texture = tc_texture_get(slot->texture);
-        if (!texture) {
+        tc_texture_encoding encoding;
+        if (!tc_texture_get_encoding(slot->texture, &encoding)) {
             tc_log(TC_LOG_ERROR,
                    "tc_material_phase_declare_texture: stale existing texture "
                    "for slot '%s'",
                    name);
             return false;
         }
-        if (texture->encoding != (uint8_t)expected_encoding) {
+        if (encoding != (uint8_t)expected_encoding) {
             tc_log(TC_LOG_WARN,
                    "tc_material_phase_declare_texture: existing texture for slot '%s' "
                    "does not match %s encoding; keeping the binding unchanged",
@@ -690,7 +913,7 @@ bool tc_material_phase_declare_texture_slot(tc_material_phase* phase, const char
         tc_log(TC_LOG_ERROR, "tc_material_phase_declare_texture_slot: phase and name are required");
         return false;
     }
-    tc_material_texture* slot = tc_material_phase_find_texture(phase, name);
+    tc_material_texture* slot = (tc_material_texture*)tc_material_phase_find_texture(phase, name);
     if (!slot) {
         if (phase->texture_count >= TC_MATERIAL_MAX_TEXTURES) {
             tc_log(
@@ -728,16 +951,10 @@ bool tc_material_phase_accepts_texture(const tc_material_phase* phase, const cha
         return true;
     }
 
-    const tc_texture* candidate = tc_texture_get(texture);
-    if (!candidate) {
-        tc_log(TC_LOG_ERROR, "tc_material_phase_set_texture: stale texture handle for slot '%s'", name);
+    tc_texture_encoding encoding;
+    if (!tc_texture_get_encoding(texture, &encoding)) {
+        tc_log_error("tc_material_phase_set_texture: stale texture handle for slot '%s'", name);
         return false;
-    }
-    if (candidate->encoding != slot->expected_encoding) {
-        // Encoding is a semantic diagnostic, not a safety boundary. The
-        // texture's own encoding still selects its native GPU format and
-        // sampling behavior, so an incompatible slot remains renderable.
-        return true;
     }
     return true;
 }
@@ -752,7 +969,7 @@ void tc_material_phase_make_transparent(tc_material_phase* phase) {
 // Material uniform/texture operations
 // ============================================================================
 
-tc_material_phase* tc_material_find_phase(tc_material* mat, const char* mark) {
+const tc_material_phase* tc_material_find_phase(const tc_material* mat, const char* mark) {
     if (!mat || !mark)
         return NULL;
 
@@ -764,14 +981,21 @@ tc_material_phase* tc_material_find_phase(tc_material* mat, const char* mark) {
     return NULL;
 }
 
-void tc_material_set_uniform(tc_material* mat, const char* name, tc_uniform_type type, const void* value) {
-    if (!mat)
-        return;
-
-    for (size_t i = 0; i < mat->phase_count; i++) {
-        tc_material_phase_set_uniform(&mat->phases[i], name, type, value);
+bool tc_material_set_uniform(tc_material* mat, const char* name, tc_uniform_type type, const void* value) {
+    if (!mat || !mat->phase_count || !name || !value)
+        return false;
+    for (size_t i = 0; i < mat->phase_count; ++i) {
+        const tc_material_phase* phase = &mat->phases[i];
+        const tc_uniform_value* uniform = tc_material_phase_find_uniform(phase, name);
+        if (uniform ? uniform->type != type : phase->uniform_count >= TC_MATERIAL_MAX_UNIFORMS) {
+            tc_log_error("tc_material_set_uniform: incompatible type or capacity for '%s'", name);
+            return false;
+        }
     }
-    // Note: uniforms are per-frame values, don't bump version
+    for (size_t i = 0; i < mat->phase_count; i++)
+        if (!tc_material_phase_set_uniform(&mat->phases[i], name, type, value))
+            return false;
+    return true;
 }
 
 bool tc_material_set_srgb_color(tc_material* mat, const char* name, tc_srgb_color value) {
@@ -782,7 +1006,7 @@ bool tc_material_set_srgb_color(tc_material* mat, const char* name, tc_srgb_colo
         return false;
     }
     for (size_t i = 0; i < mat->phase_count; i++) {
-        tc_uniform_value* uniform = tc_material_phase_find_uniform(&mat->phases[i], name);
+        const tc_uniform_value* uniform = tc_material_phase_find_uniform(&mat->phases[i], name);
         if (uniform && uniform->type != TC_UNIFORM_SRGB_COLOR) {
             tc_log(TC_LOG_ERROR, "tc_material_set_srgb_color: type mismatch for '%s'", name);
             return false;
@@ -809,7 +1033,7 @@ bool tc_material_set_linear_color(tc_material* mat, const char* name, tc_linear_
         return false;
     }
     for (size_t i = 0; i < mat->phase_count; i++) {
-        tc_uniform_value* uniform = tc_material_phase_find_uniform(&mat->phases[i], name);
+        const tc_uniform_value* uniform = tc_material_phase_find_uniform(&mat->phases[i], name);
         if (uniform && uniform->type != TC_UNIFORM_LINEAR_COLOR) {
             tc_log(TC_LOG_ERROR, "tc_material_set_linear_color: type mismatch for '%s'", name);
             return false;
@@ -907,7 +1131,6 @@ size_t tc_material_set_texture(tc_material* mat, const char* name, tc_texture_ha
     // An explicit ordinary texture assignment replaces a symbolic source.
     tc_material_clear_texture_source(mat, name);
 
-    mat->header.version++;
     return mat->phase_count;
 }
 
@@ -934,7 +1157,7 @@ bool tc_material_clear_texture_source(tc_material* mat, const char* uniform_name
         }
         --mat->texture_source_count;
         memset(&mat->texture_sources[mat->texture_source_count], 0, sizeof(mat->texture_sources[0]));
-        mat->header.version++;
+
         return true;
     }
     return false;
@@ -984,169 +1207,6 @@ bool tc_material_set_texture_source(
     strncpy(source->kind, kind, sizeof(source->kind) - 1);
     strncpy(source->source_name, source_name, sizeof(source->source_name) - 1);
     strncpy(source->channel, channel, sizeof(source->channel) - 1);
-    mat->header.version++;
+
     return true;
-}
-
-// ============================================================================
-// Info collection
-// ============================================================================
-
-tc_material_info* tc_material_get_all_info(size_t* count) {
-    if (!g_material_initialized || !count) {
-        if (count)
-            *count = 0;
-        return NULL;
-    }
-
-    size_t alive = tc_pool_count(&g_material_pool);
-    if (alive == 0) {
-        *count = 0;
-        return NULL;
-    }
-
-    tc_material_info* infos = (tc_material_info*)malloc(alive * sizeof(tc_material_info));
-    if (!infos) {
-        *count = 0;
-        return NULL;
-    }
-
-    size_t idx = 0;
-    for (uint32_t i = 0; i < g_material_pool.capacity && idx < alive; i++) {
-        if (g_material_pool.states[i] != TC_SLOT_OCCUPIED)
-            continue;
-
-        tc_material* mat = material_at(i);
-        if (!mat)
-            continue;
-
-        infos[idx].handle.index = i;
-        infos[idx].handle.generation = g_material_pool.generations[i];
-        strncpy(infos[idx].uuid, mat->header.uuid, sizeof(infos[idx].uuid));
-        infos[idx].name = mat->header.name;
-        infos[idx].ref_count = mat->header.ref_count;
-        infos[idx].version = mat->header.version;
-        infos[idx].phase_count = mat->phase_count;
-        infos[idx].texture_count = mat->texture_handle_count;
-        infos[idx].is_loaded = mat->header.is_loaded;
-        idx++;
-    }
-
-    *count = idx;
-    return infos;
-}
-
-// ============================================================================
-// Iteration
-// ============================================================================
-
-void tc_material_foreach(tc_material_iter_fn callback, void* user_data) {
-    if (!g_material_initialized || !callback)
-        return;
-
-    for (uint32_t i = 0; i < g_material_pool.capacity; i++) {
-        if (g_material_pool.states[i] != TC_SLOT_OCCUPIED)
-            continue;
-
-        tc_material* mat = material_at(i);
-        if (!mat)
-            continue;
-
-        tc_material_handle h;
-        h.index = i;
-        h.generation = g_material_pool.generations[i];
-
-        if (!callback(h, mat, user_data)) {
-            break;
-        }
-    }
-}
-
-// ============================================================================
-// Copy
-// ============================================================================
-
-bool tc_material_replace_content(tc_material_handle dst, tc_material_handle src) {
-    tc_material* src_mat = tc_material_get_loaded(src);
-    tc_material* dst_mat = tc_material_get(dst);
-    if (!dst_mat || !src_mat) {
-        tc_log(TC_LOG_ERROR, "tc_material_replace_content: invalid source or destination");
-        return false;
-    }
-    if (dst_mat == src_mat)
-        return true;
-
-    // Acquire incoming references before releasing old ones: both materials
-    // may reference the same shaders, and the source stays independently owned.
-    for (size_t i = 0; i < src_mat->phase_count; ++i) {
-        tc_shader* shader = tc_shader_get(src_mat->phases[i].shader);
-        if (shader)
-            tc_shader_add_ref(shader);
-    }
-    material_release_shaders(dst_mat);
-    const tc_resource_header identity = dst_mat->header;
-    *dst_mat = *src_mat;
-    dst_mat->header = identity;
-    dst_mat->header.name = src_mat->header.name;
-    dst_mat->header.is_loaded = src_mat->header.is_loaded;
-    dst_mat->header.version++;
-    dst_mat->self_handle = dst;
-    for (size_t i = 0; i < dst_mat->phase_count; ++i) {
-        dst_mat->phases[i].owner_material = dst;
-        dst_mat->phases[i].owner_phase_index = i;
-    }
-    return true;
-}
-
-tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid) {
-    tc_material* src_mat = tc_material_get_loaded(src);
-    if (!src_mat) {
-        return tc_material_handle_invalid();
-    }
-
-    if (!src_mat->header.name) {
-        tc_log(TC_LOG_ERROR, "[tc_material_copy] source material '%s' has no name", src_mat->header.uuid);
-        return tc_material_handle_invalid();
-    }
-
-    // Generate name for copy
-    char name_buf[256];
-    snprintf(name_buf, sizeof(name_buf), "%s_copy", src_mat->header.name);
-
-    tc_material_handle dst = tc_material_create(new_uuid, name_buf);
-    tc_material* dst_mat = tc_material_get(dst);
-    if (!dst_mat) {
-        return tc_material_handle_invalid();
-    }
-
-    // Copy phases and add shader references
-    dst_mat->phase_count = src_mat->phase_count;
-    for (size_t i = 0; i < src_mat->phase_count; i++) {
-        dst_mat->phases[i] = src_mat->phases[i];
-        dst_mat->phases[i].owner_material = dst;
-        dst_mat->phases[i].owner_phase_index = i;
-        // Add reference to shader for the copied phase
-        tc_shader* s = tc_shader_get(dst_mat->phases[i].shader);
-        if (s) {
-            tc_shader_add_ref(s);
-        }
-    }
-
-    // Copy texture handles
-    dst_mat->texture_handle_count = src_mat->texture_handle_count;
-    for (size_t i = 0; i < src_mat->texture_handle_count; i++) {
-        dst_mat->texture_handles[i] = src_mat->texture_handles[i];
-    }
-    dst_mat->texture_source_count = src_mat->texture_source_count;
-    for (size_t i = 0; i < src_mat->texture_source_count; ++i) {
-        dst_mat->texture_sources[i] = src_mat->texture_sources[i];
-    }
-
-    // Copy metadata
-    strncpy(dst_mat->shader_name, src_mat->shader_name, TC_MATERIAL_NAME_MAX - 1);
-    strncpy(dst_mat->shader_program_uuid, src_mat->shader_program_uuid, TC_UUID_SIZE - 1);
-    dst_mat->shader_program_version = src_mat->shader_program_version;
-    strncpy(dst_mat->active_phase_mark, src_mat->active_phase_mark, TC_PHASE_MARK_MAX - 1);
-
-    return dst;
 }

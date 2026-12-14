@@ -90,7 +90,7 @@ namespace termin {
             uint32_t generation = 0, component_id = 0;
             int geometry_id = 0;
             tc_mesh_handle mesh{};
-            uint32_t mesh_version = 0, material_version = 0, pick_id = 0;
+            uint32_t mesh_version = 0, pick_id = 0;
             std::array<float, 16> model{};
             std::vector<uint64_t> shaders;
         };
@@ -98,7 +98,7 @@ namespace termin {
             return a.namespace_id == b.namespace_id && a.object_id == b.object_id && a.generation == b.generation &&
                    a.component_id == b.component_id && a.geometry_id == b.geometry_id &&
                    tc_mesh_handle_eq(a.mesh, b.mesh) && a.mesh_version == b.mesh_version &&
-                   a.material_version == b.material_version && a.pick_id == b.pick_id && a.model == b.model &&
+                   a.pick_id == b.pick_id && a.model == b.model &&
                    a.shaders == b.shaders;
         }
         struct Member {
@@ -107,12 +107,16 @@ namespace termin {
         };
         struct WorkGroup {
             Key key;
+            // Members of one draw must share a version. The cached vertex/index
+            // data does not depend on material uniform values.
+            uint32_t material_version = 0;
             uint64_t hash = 0;
             std::vector<Member> members;
             size_t member_count = 0;
         };
         struct CachedGroup {
             Key key;
+            bool reused = false;
             uint64_t hash = 0;
             std::vector<Signature> members;
             std::shared_ptr<const TcMesh> mesh;
@@ -155,7 +159,7 @@ namespace termin {
             Entity entity(component->owner);
             if (!entity.valid())
                 return false;
-            auto* material = tc_material_get_loaded(item.material);
+            const auto* material = item.material_phase ? item.material_phase->owner_version : nullptr;
             const auto* mesh = item.payload.mesh.geometry;
             if (!mesh || !material || !mesh->vertices || !mesh->indices ||
                 item.payload.mesh.submesh_index >= mesh->submesh_count)
@@ -212,7 +216,9 @@ namespace termin {
             for (size_t i = begin; i < end; ++i) {
                 const auto& phase_item = items[i];
                 if (!tc_material_handle_eq(phase_item.material, item.material) ||
-                    phase_item.material_phase_index >= material->phase_count || (phase_item.flags & prohibited) ||
+                    phase_item.material_phase_index >= material->phase_count ||
+                    phase_item.material_phase != &material->phases[phase_item.material_phase_index] ||
+                    (phase_item.flags & prohibited) ||
                     std::memcmp(phase_item.model_matrix, m, sizeof(item.model_matrix)))
                     return false;
                 const auto& phase = material->phases[phase_item.material_phase_index];
@@ -234,7 +240,6 @@ namespace termin {
             sig.geometry_id = item.geometry_id;
             sig.mesh = item.payload.mesh.mesh_handle;
             sig.mesh_version = mesh->header.version;
-            sig.material_version = material->header.version;
             sig.pick_id = entity.pick_id();
             std::copy(m, m + 16, sig.model.begin());
             return true;
@@ -400,9 +405,12 @@ namespace termin {
         // Direct callers can supply handle-only items. Resolve them before
         // grouping so validation, signatures and rebuild see the same version.
         for (auto& item : collection.items) {
-            if (item.kind == TC_RENDER_ITEM_KIND_MESH && !item.payload.mesh.geometry &&
-                (item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE))
+            if (item.kind != TC_RENDER_ITEM_KIND_MESH || !(item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE))
+                continue;
+            if (!item.payload.mesh.geometry)
                 collection.retain_mesh(item.payload.mesh);
+            if (!collection.retain_material(item))
+                return false;
         }
         const auto& items = collection.items;
         stats.cached_groups = found->groups.size();
@@ -423,10 +431,11 @@ namespace termin {
                     signature.shaders.clear();
                     if (eligible(items, begin, end, key, signature)) {
                         ++stats.eligible_geometry;
+                        const uint32_t version = items[begin].material_phase->owner_version->header.version;
                         const uint64_t hash = key_hash(key);
                         size_t group_index = impl_->work_index.find(hash, [&](size_t index) {
                             ++stats.work_key_comparisons;
-                            return key_equal(groups[index].key, key);
+                            return groups[index].material_version == version && key_equal(groups[index].key, key);
                         });
                         if (group_index == detail::StaticBatchKeyIndex::missing) {
                             group_index = group_count++;
@@ -435,6 +444,7 @@ namespace termin {
                             auto& group = groups[group_index];
                             std::swap(group.key, key);
                             group.hash = hash;
+                            group.material_version = version;
                             group.member_count = 0;
                             impl_->work_index.insert(hash, group_index);
                         }
@@ -468,8 +478,10 @@ namespace termin {
         auto& resolved = impl_->resolved;
         resolved.clear();
         impl_->cache_index.reset(found->groups.size());
-        for (size_t i = 0; i < found->groups.size(); ++i)
+        for (size_t i = 0; i < found->groups.size(); ++i) {
+            found->groups[i].reused = false;
             impl_->cache_index.insert(found->groups[i].hash, i);
+        }
         {
             const tc::ProfilerScope scope("Static batch cache and output");
             for (size_t group_index = 0; group_index < group_count; ++group_index) {
@@ -478,19 +490,21 @@ namespace termin {
                     continue;
                 const size_t previous_index = impl_->cache_index.find(group.hash, [&](size_t index) {
                     ++stats.cache_key_comparisons;
-                    return key_equal(found->groups[index].key, group.key);
-                });
-                bool reusable = previous_index != detail::StaticBatchKeyIndex::missing;
-                if (reusable) {
-                    const auto& previous = found->groups[previous_index];
-                    reusable = previous.members.size() == group.member_count;
-                    for (size_t i = 0; reusable && i < group.member_count; ++i) {
+                    const auto& previous = found->groups[index];
+                    if (previous.reused || !key_equal(previous.key, group.key) ||
+                        previous.members.size() != group.member_count)
+                        return false;
+                    for (size_t i = 0; i < group.member_count; ++i) {
                         ++stats.signature_comparisons;
-                        reusable = signature_equal(previous.members[i], group.members[i].signature);
+                        if (!signature_equal(previous.members[i], group.members[i].signature))
+                            return false;
                     }
-                }
+                    return true;
+                });
+                const bool reusable = previous_index != detail::StaticBatchKeyIndex::missing;
                 std::shared_ptr<const TcMesh> mesh;
                 if (reusable) {
+                    found->groups[previous_index].reused = true;
                     mesh = found->groups[previous_index].mesh;
                     ++stats.reused_batches;
                 } else {

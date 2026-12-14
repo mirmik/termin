@@ -83,7 +83,6 @@ class VoxelGridComponent(DrawableComponent):
         self._color = color
         if self._material is not None:
             self._material.color = color
-            self._material.bump_version()
             self._request_render()
 
     @property
@@ -99,5 +98,5 @@ class VoxelGridComponent(DrawableComponent):
         return [
             RenderItem.mesh(mesh=self._mesh, phase=phase)
             for material in self.collect_materials(context)
-            for phase in material.phases
+            for phase in material.read_phases()
         ]

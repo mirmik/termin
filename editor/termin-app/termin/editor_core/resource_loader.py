@@ -168,9 +168,10 @@ class ResourceLoader:
             material.name = material_name
             self._resource_manager.register_material(material_name, material)
 
+            phases = material.read_phases()
             log.info(f"[ResourceLoader] Material '{material_name}' loaded: "
-                     f"{len(material.phases)} phases, "
-                     f"marks: {', '.join(p.phase_mark for p in material.phases)}")
+                     f"{len(phases)} phases, "
+                     f"marks: {', '.join(p.phase_mark for p in phases)}")
 
         except Exception as e:
             log.error(f"[ResourceLoader] Failed to load material from {file_path}: {e}")

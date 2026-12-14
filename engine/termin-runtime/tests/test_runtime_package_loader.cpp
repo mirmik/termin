@@ -470,17 +470,17 @@ void main() {
         write_binary(root / "textures" / "albedo.png", termin::image::encode_png_rgba8(rgba, 2, 1));
     }
 
-    tc_uniform_value* require_uniform(tc_material_phase* phase, const char* name, tc_uniform_type type) {
+    const tc_uniform_value* require_uniform(const tc_material_phase* phase, const char* name, tc_uniform_type type) {
         REQUIRE(phase != nullptr);
-        tc_uniform_value* value = tc_material_phase_find_uniform(phase, name);
+        const tc_uniform_value* value = tc_material_phase_find_uniform(phase, name);
         REQUIRE(value != nullptr);
         CHECK_EQ(value->type, static_cast<unsigned char>(type));
         return value;
     }
 
-    tc_material_texture* require_texture(tc_material_phase* phase, const char* name) {
+    const tc_material_texture* require_texture(const tc_material_phase* phase, const char* name) {
         REQUIRE(phase != nullptr);
-        tc_material_texture* texture = tc_material_phase_find_texture(phase, name);
+        const tc_material_texture* texture = tc_material_phase_find_texture(phase, name);
         REQUIRE(texture != nullptr);
         CHECK(tc_texture_is_valid(texture->texture));
         return texture;
@@ -693,7 +693,8 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     tc_shader* program_phase_shader = tc_shader_get(program.get()->phases[0].shader);
     REQUIRE(program_phase_shader != nullptr);
     CHECK_EQ(std::string(program_phase_shader->uuid), std::string(kShaderUuid));
-    tc_material_phase* phase = material.default_phase();
+    auto held_material = material.read_loaded();
+    const tc_material_phase* phase = held_material.default_phase();
     REQUIRE(phase != nullptr);
     CHECK_FALSE(phase->state.depth_write);
     CHECK(phase->state.blend);
@@ -729,34 +730,34 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     CHECK_EQ(std::string(reflected[1].property_type), "SrgbColor");
     CHECK_EQ(std::string(reflected[2].property_type), "LinearColor");
 
-    tc_uniform_value* vec4 = require_uniform(phase, "u_vec4", TC_UNIFORM_VEC4);
+    const tc_uniform_value* vec4 = require_uniform(phase, "u_vec4", TC_UNIFORM_VEC4);
     CHECK(std::fabs(vec4->data.v4[0] - 0.1f) < 0.0001f);
     CHECK(std::fabs(vec4->data.v4[3] - 0.4f) < 0.0001f);
 
-    tc_uniform_value* color = require_uniform(phase, "u_srgb_color", TC_UNIFORM_SRGB_COLOR);
+    const tc_uniform_value* color = require_uniform(phase, "u_srgb_color", TC_UNIFORM_SRGB_COLOR);
     CHECK(std::fabs(color->data.srgb_color.r - 0.25f) < 0.0001f);
     CHECK(std::fabs(color->data.srgb_color.g - 0.5f) < 0.0001f);
     CHECK(std::fabs(color->data.srgb_color.b - 0.75f) < 0.0001f);
     CHECK(std::fabs(color->data.srgb_color.a - 1.0f) < 0.0001f);
 
-    tc_uniform_value* linear = require_uniform(phase, "u_linear_color", TC_UNIFORM_LINEAR_COLOR);
+    const tc_uniform_value* linear = require_uniform(phase, "u_linear_color", TC_UNIFORM_LINEAR_COLOR);
     CHECK(std::fabs(linear->data.linear_color.r - 2.0f) < 0.0001f);
     CHECK(std::fabs(linear->data.linear_color.g - 1.5f) < 0.0001f);
     CHECK(std::fabs(linear->data.linear_color.a - 0.75f) < 0.0001f);
 
-    tc_uniform_value* roughness = require_uniform(phase, "u_roughness", TC_UNIFORM_FLOAT);
+    const tc_uniform_value* roughness = require_uniform(phase, "u_roughness", TC_UNIFORM_FLOAT);
     CHECK(std::fabs(roughness->data.f - 0.42f) < 0.0001f);
 
-    tc_uniform_value* emissive = require_uniform(phase, "u_emissive", TC_UNIFORM_VEC3);
+    const tc_uniform_value* emissive = require_uniform(phase, "u_emissive", TC_UNIFORM_VEC3);
     CHECK(std::fabs(emissive->data.v3[0] - 0.1f) < 0.0001f);
     CHECK(std::fabs(emissive->data.v3[1] - 0.2f) < 0.0001f);
     CHECK(std::fabs(emissive->data.v3[2] - 0.3f) < 0.0001f);
 
-    tc_uniform_value* enabled = require_uniform(phase, "u_enabled", TC_UNIFORM_BOOL);
+    const tc_uniform_value* enabled = require_uniform(phase, "u_enabled", TC_UNIFORM_BOOL);
     CHECK_EQ(enabled->data.i, 1);
 
-    tc_material_texture* albedo_slot = require_texture(phase, "u_albedo_texture");
-    tc_material_texture* normal_slot = require_texture(phase, "u_normal_texture");
+    const tc_material_texture* albedo_slot = require_texture(phase, "u_albedo_texture");
+    const tc_material_texture* normal_slot = require_texture(phase, "u_normal_texture");
     CHECK(albedo_slot->has_expected_encoding != 0);
     CHECK(normal_slot->has_expected_encoding != 0);
     CHECK_EQ(albedo_slot->expected_encoding, TC_TEXTURE_ENCODING_SRGB);
@@ -1079,7 +1080,8 @@ TEST_CASE("RuntimePackageLoader accepts shader texture property without encoding
 
     termin::TcMaterial material = termin::TcMaterial::from_uuid(kMaterialUuid);
     REQUIRE(material.is_valid());
-    tc_material_texture* slot = require_texture(material.default_phase(), "u_albedo_texture");
+    auto held_material = material.read_loaded();
+    const tc_material_texture* slot = require_texture(held_material.default_phase(), "u_albedo_texture");
     CHECK(slot->is_declared != 0);
     CHECK(slot->has_expected_encoding == 0);
     tc_texture* texture = tc_texture_get(slot->texture);
@@ -1234,9 +1236,11 @@ TEST_CASE("RuntimePackageLoader keeps material target references symbolic until 
     REQUIRE(result.ok);
     auto material = termin::TcMaterial::from_uuid(kMaterialUuid);
     REQUIRE(material.is_valid());
-    REQUIRE_EQ(material.get()->texture_source_count, 2u);
-    const auto* color = tc_material_find_texture_source(material.get(), "u_albedo_texture");
-    const auto* depth = tc_material_find_texture_source(material.get(), "u_normal_texture");
+    auto held_material = material.read_loaded();
+    REQUIRE(held_material);
+    REQUIRE_EQ(held_material->texture_source_count, 2u);
+    const auto* color = tc_material_find_texture_source(held_material.get(), "u_albedo_texture");
+    const auto* depth = tc_material_find_texture_source(held_material.get(), "u_normal_texture");
     REQUIRE(color != nullptr);
     REQUIRE(depth != nullptr);
     CHECK_EQ(std::string(color->kind), "render_target");
@@ -1288,7 +1292,8 @@ TEST_CASE("RuntimePackageLoader loads packaged textures before dependent materia
 
     termin::TcMaterial material = termin::TcMaterial::from_uuid(kMaterialUuid);
     REQUIRE(material.is_valid());
-    tc_material_texture* binding = require_texture(material.default_phase(), "u_albedo_texture");
+    auto held_material = material.read_loaded();
+    const tc_material_texture* binding = require_texture(held_material.default_phase(), "u_albedo_texture");
     tc_texture* bound_texture = tc_texture_get(binding->texture);
     REQUIRE(bound_texture != nullptr);
     CHECK_EQ(std::string(bound_texture->header.uuid), std::string(kTextureUuid));
@@ -1305,7 +1310,8 @@ TEST_CASE("RuntimePackageLoader binds material texture encoding mismatch") {
 
     termin::TcMaterial material = termin::TcMaterial::from_uuid(kMaterialUuid);
     REQUIRE(material.is_valid());
-    tc_material_texture* binding = require_texture(material.default_phase(), "u_albedo_texture");
+    auto held_material = material.read_loaded();
+    const tc_material_texture* binding = require_texture(held_material.default_phase(), "u_albedo_texture");
     tc_texture* bound_texture = tc_texture_get(binding->texture);
     REQUIRE(bound_texture != nullptr);
     CHECK_EQ(bound_texture->encoding, TC_TEXTURE_ENCODING_LINEAR);

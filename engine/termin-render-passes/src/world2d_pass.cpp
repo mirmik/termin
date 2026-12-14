@@ -253,8 +253,8 @@ namespace termin {
             for (size_t index = begin; index < end; ++index) {
                 append_quad_vertices(vertices, *submissions[order[index].submission_index]);
             }
-            // A previous batch may have loaded a texture and relocated the
-            // registry. Snapshot pointers cannot survive that callback.
+            // A previous batch may have triggered a loader that replaced or
+            // destroyed a texture. Check the original generation again.
             tc_texture* source = tc_texture_get(first.payload.world_quad.texture_handle);
             tgfx::TextureHandle texture = ctx.ctx2->device().ensure_tc_texture(source);
             const tgfx::SamplerHandle sampler = first.payload.world_quad.sampling == TC_WORLD_QUAD_SAMPLING_NEAREST

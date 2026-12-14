@@ -23,8 +23,16 @@ TGFX_API tc_shader_handle tc_shader_find(const char* uuid);
 TGFX_API tc_shader_handle tc_shader_find_by_hash(const char* source_hash);
 TGFX_API tc_shader_handle tc_shader_find_by_name(const char* name);
 TGFX_API tc_shader_handle tc_shader_get_or_create(const char* uuid);
+// Borrow the payload while a record owner is alive. Registry growth preserves
+// the address. Edits to the payload still require external serialization.
 TGFX_API tc_shader* tc_shader_get(tc_shader_handle h);
 TGFX_API bool tc_shader_is_valid(tc_shader_handle h);
+// Acquire validates the generation and retains the record in one operation.
+// Release returns success, including when other owners remain. These calls
+// do not snapshot the shader sources or synchronize edits to them.
+TGFX_API bool tc_shader_acquire(tc_shader_handle h);
+TGFX_API bool tc_shader_release_handle(tc_shader_handle h);
+// Explicit destruction fails while there are external owners.
 TGFX_API bool tc_shader_destroy(tc_shader_handle h);
 TGFX_API bool tc_shader_contains(const char* uuid);
 TGFX_API size_t tc_shader_count(void);
@@ -139,21 +147,24 @@ TGFX_API tc_shader_info* tc_shader_get_all_info(size_t* count);
 // ============================================================================
 
 typedef bool (*tc_shader_iter_fn)(tc_shader_handle h, tc_shader* shader, void* user_data);
+// Callers must exclude concurrent payload edits and destruction during iteration.
 TGFX_API void tc_shader_foreach(tc_shader_iter_fn callback, void* user_data);
 
 // ============================================================================
 // Destroy hooks
 // ============================================================================
 //
-// Fired inside `tc_shader_destroy()` before the shader data and pool slot are
-// released. Device-local tgfx2 shader caches use the pool_index to drop cached
-// modules before that index can be reused by a future shader.
+// Retirement detaches the handle and UUID before notifying subscribers.
+// Hooks can run on any executor. The slot cannot be reused until they return.
+// Keep callbacks cheap and defer device work to the rendering executor.
 
 #define TC_MAX_SHADER_DESTROY_HOOKS 16
 
 typedef void (*tc_shader_destroy_hook_fn)(uint32_t pool_index, void* user_data);
 
-TGFX_API void tc_shader_registry_add_destroy_hook(tc_shader_destroy_hook_fn cb, void* user_data);
+// Do not edit subscriptions in a callback. Removal waits for all active
+// calls to this subscription. Registration fails if the table is full.
+TGFX_API bool tc_shader_registry_add_destroy_hook(tc_shader_destroy_hook_fn cb, void* user_data);
 TGFX_API void tc_shader_registry_remove_destroy_hook(tc_shader_destroy_hook_fn cb, void* user_data);
 
 // ============================================================================

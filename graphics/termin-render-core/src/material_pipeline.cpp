@@ -703,7 +703,7 @@ namespace termin {
     bool prepare_material_pipeline_resources(tgfx::RenderContext2& ctx,
                                              tgfx::IRenderDevice& device,
                                              const tc_shader* shader,
-                                             tc_material_phase* phase,
+                                             const tc_material_phase* phase,
                                              const MaterialPipelineResourceView& resources) {
         const tc::ProfilerScope profile_scope("Prepare material resources");
         if (!shader) {
@@ -767,7 +767,7 @@ namespace termin {
     bool prepare_material_pipeline_resources(tgfx::RenderContext2& ctx,
                                              tgfx::IRenderDevice& device,
                                              const tc_shader* shader,
-                                             tc_material_phase* phase,
+                                             const tc_material_phase* phase,
                                              const MaterialPipelineResourceContext& resources) {
         if (!shader) {
             return false;

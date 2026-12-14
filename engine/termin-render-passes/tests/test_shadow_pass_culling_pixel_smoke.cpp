@@ -143,7 +143,8 @@ namespace {
         require(material.is_valid(), "Failed to create shadow material");
         // ShadowPass supplies its own static vertex transform and engine depth
         // shader. The material only declares participation in the shadow phase.
-        require(material.add_phase(tc_shader_handle_invalid(), "shadow", 0) != nullptr,
+        auto draft = material.edit();
+        require(draft.add_phase(tc_shader_handle_invalid(), "shadow", 0) && draft.commit(),
                 "Failed to declare shadow phase");
         MeshComponent::register_type();
         MeshRenderer::register_type();

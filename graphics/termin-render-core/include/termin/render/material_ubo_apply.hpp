@@ -55,7 +55,7 @@ namespace termin {
     // packs + binds the phase's uniforms. Textures from phase->textures[] are
     // bound by reflected resource name. Missing reflected resources are logged.
     // Returns true when any material resource was bound.
-    RENDER_CORE_API bool apply_material_phase_ubo(tc_material_phase* phase,
+    RENDER_CORE_API bool apply_material_phase_ubo(const tc_material_phase* phase,
                                                   const tc_shader* shader,
                                                   tgfx::IRenderDevice& device,
                                                   tgfx::RenderContext2& ctx,

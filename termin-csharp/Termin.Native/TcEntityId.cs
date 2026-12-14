@@ -40,13 +40,15 @@ public struct TcShaderHandle
 }
 
 /// <summary>
-/// Material handle matching tc_material_handle in C.
+/// Material handle matching tc_material_handle in C. Copying these bits never acquires an owner.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct TcMaterialHandle
 {
     public uint Index;
     public uint Generation;
+
+    public static readonly TcMaterialHandle Invalid = new() { Index = uint.MaxValue };
 }
 
 /// <summary>
@@ -209,6 +211,34 @@ public unsafe struct TcMeshInfo
     public nuint IndexCount;
     public nuint Stride;
     public nuint MemoryBytes;
+    public byte IsLoaded;
+    public fixed byte Pad[7];
+
+    public string GetUuid()
+    {
+        fixed (byte* p = Uuid)
+            return Marshal.PtrToStringUTF8((IntPtr)p) ?? string.Empty;
+    }
+
+    public string GetName()
+    {
+        return Name != IntPtr.Zero ? Marshal.PtrToStringUTF8(Name) ?? string.Empty : string.Empty;
+    }
+}
+
+/// <summary>
+/// Material metadata matching tc_material_info in C. Copy the interned name before runtime shutdown.
+/// </summary>
+[StructLayout(LayoutKind.Sequential)]
+public unsafe struct TcMaterialInfo
+{
+    public TcMaterialHandle Handle;
+    public fixed byte Uuid[64]; // TC_UUID_SIZE
+    private IntPtr Name;
+    public uint RefCount;
+    public uint Version;
+    public nuint PhaseCount;
+    public nuint TextureCount;
     public byte IsLoaded;
     public fixed byte Pad[7];
 

@@ -6,29 +6,45 @@
 
 namespace termin {
 
-    // A phase is a slot in its owning material. A material reload can replace
-    // or remove that slot, and a registry shutdown invalidates the handle.
+    // Ordinary Python phases follow their slot across reloads. A phase taken
+    // from a read-only snapshot holds only that version, even after shutdown.
     struct TcMaterialPhaseRef {
         TcMaterial material;
         size_t index;
+        TcMaterialRead snapshot{};
 
-        static std::optional<TcMaterialPhaseRef> from_phase(const tc_material_phase* phase) {
-            if (!phase)
-                return std::nullopt;
-            tc_material_handle handle;
-            size_t index;
-            if (!tc_material_find_phase_ref(phase, &handle, &index)) {
-                tc_log_error("[TcMaterialPhase] phase has no registered owner");
-                throw std::runtime_error("material phase has no registered owner");
-            }
-            return TcMaterialPhaseRef{TcMaterial(handle), index};
+        tc_material_handle handle() const {
+            return snapshot ? snapshot->self_handle : material.handle;
         }
 
-        tc_material_phase& value() const {
-            if (tc_material_phase* phase = material.get_phase(index))
-                return *phase;
+        uint32_t version() const {
+            return snapshot ? snapshot->header.version : 0;
+        }
+
+        [[noreturn]] void unavailable() const {
             tc_log_error("[TcMaterialPhase] phase %zu is no longer available", index);
             throw std::runtime_error("material phase is no longer available");
+        }
+
+        TcMaterialRead read() const {
+            auto held = snapshot ? snapshot : material.read_loaded();
+            if (!held.get_phase(index))
+                unavailable();
+            return held;
+        }
+
+        template <class Update> bool update(Update&& change) const {
+            if (snapshot)
+                throw std::runtime_error("material snapshot is read-only");
+            auto draft = material.edit();
+            auto* phase = draft.get_phase(index);
+            if (!phase)
+                unavailable();
+            if (!change(phase))
+                return false;
+            if (!draft.commit())
+                throw std::runtime_error("material phase changed before publication");
+            return true;
         }
     };
 

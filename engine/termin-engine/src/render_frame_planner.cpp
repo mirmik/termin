@@ -5,6 +5,7 @@
 #include "termin/render/render_pipeline.hpp"
 #include "termin/render/render_scene_item_collector.hpp"
 
+#include <tgfx/tgfx_material_handle.hpp>
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -328,7 +329,7 @@ namespace termin::rendering_manager_detail {
 
         static bool emit_material_edge(tc_material_handle handle, void* user_data) {
             auto& context = *static_cast<MaterialEdgeContext*>(user_data);
-            const tc_material* material = tc_material_get_loaded(handle);
+            auto material = TcMaterialRead::read_loaded(handle);
             if (!material) {
                 tc_log(TC_LOG_ERROR, "[RenderingManager] drawable enumerated a stale material handle");
                 context.valid = false;

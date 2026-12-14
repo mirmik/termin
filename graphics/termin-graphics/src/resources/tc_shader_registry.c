@@ -1,5 +1,6 @@
 // tc_shader_registry.c - Shader registry with pool + hash table and variant support
 #include "tgfx/resources/tc_shader_registry.h"
+#include "tc_dependency_registry_internal.h"
 #include "tc_shader_resource_layout_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -15,15 +16,8 @@
 // Global state
 // ============================================================================
 
-static tc_pool g_shader_pool;
-static tc_pool_generation_epoch g_shader_generation_epoch;
-static tc_resource_map* g_shader_uuid_to_index = NULL; // UUID -> uint32_t index
-static tc_resource_map* g_shader_hash_to_index = NULL; // source_hash -> uint32_t index
-static uint64_t g_shader_next_uuid = 1;
-static bool g_shader_initialized = false;
-static tc_shader_destroy_hook_fn g_destroy_hooks[TC_MAX_SHADER_DESTROY_HOOKS];
-static void* g_destroy_hook_user[TC_MAX_SHADER_DESTROY_HOOKS];
-static int g_destroy_hook_count = 0;
+static dependency_registry shaders = DEPENDENCY_REGISTRY_INIT;
+static tc_resource_map* g_shader_hash_to_index;
 
 static void tc_shader_surface_producer_free_contents(tc_shader_surface_producer* producer);
 
@@ -235,7 +229,7 @@ static void tc_shader_compute_extended_identity_hash(const tc_shader_source_desc
     snprintf(hash_out, TC_SHADER_HASH_LEN, "%016llx", (unsigned long long)hash);
 }
 
-static void shader_remove_hash_mapping(tc_shader* shader) {
+static void shader_remove_hash_mapping_locked(tc_shader* shader) {
     if (shader && shader->source_hash[0] != '\0') {
         void* mapped = tc_resource_map_get(g_shader_hash_to_index, shader->source_hash);
         if (tc_has_index(mapped) && tc_unpack_index(mapped) == shader->pool_index) {
@@ -244,11 +238,19 @@ static void shader_remove_hash_mapping(tc_shader* shader) {
     }
 }
 
+static void shader_remove_hash_mapping(tc_shader* shader) {
+    dependency_lock(&shaders);
+    shader_remove_hash_mapping_locked(shader);
+    dependency_unlock(&shaders);
+}
+
 static void shader_add_hash_mapping(tc_shader* shader) {
     if (!shader || shader->source_hash[0] == '\0') {
         return;
     }
+    dependency_lock(&shaders);
     tc_resource_map_add(g_shader_hash_to_index, shader->source_hash, tc_pack_index(shader->pool_index));
+    dependency_unlock(&shaders);
 }
 
 void tc_shader_update_hash(tc_shader* shader) {
@@ -290,263 +292,203 @@ void tc_shader_update_hash(tc_shader* shader) {
 // Lifecycle
 // ============================================================================
 
-void tc_shader_init(void) {
-    TC_REGISTRY_INIT_GUARD(g_shader_initialized, "tc_shader");
-
-    if (!tc_pool_init_rebootstrap(&g_shader_pool, sizeof(tc_shader), 64, &g_shader_generation_epoch)) {
-        tc_log(TC_LOG_ERROR, "tc_shader_init: failed to init pool");
-        return;
-    }
-
-    g_shader_uuid_to_index = tc_resource_map_new(NULL);
-    if (!g_shader_uuid_to_index) {
-        tc_log(TC_LOG_ERROR, "tc_shader_init: failed to create uuid map");
-        tc_pool_free(&g_shader_pool);
-        return;
-    }
-
-    g_shader_hash_to_index = tc_resource_map_new(NULL);
+static bool shader_init_locked(void) {
     if (!g_shader_hash_to_index) {
-        tc_log(TC_LOG_ERROR, "tc_shader_init: failed to create hash map");
-        tc_resource_map_free(g_shader_uuid_to_index);
-        g_shader_uuid_to_index = NULL;
-        tc_pool_free(&g_shader_pool);
-        return;
+        g_shader_hash_to_index = tc_resource_map_new(NULL);
+        if (!g_shader_hash_to_index)
+            return false;
     }
+    return dependency_init_locked(&shaders);
+}
 
-    g_shader_next_uuid = 1;
-    g_shader_initialized = true;
+void tc_shader_init(void) {
+    dependency_lock(&shaders);
+    bool ok = shader_init_locked();
+    dependency_unlock(&shaders);
+    if (!ok)
+        tc_log_error("tc_shader_init: failed to initialize registry");
 }
 
 void tc_shader_shutdown(void) {
-    TC_REGISTRY_SHUTDOWN_GUARD(g_shader_initialized, "tc_shader");
-
-    // Free shader data for all occupied slots
-    for (uint32_t i = 0; i < g_shader_pool.capacity; i++) {
-        if (g_shader_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_shader* shader = (tc_shader*)tc_pool_get_unchecked(&g_shader_pool, i);
+    for (uint32_t i = 0; i < shaders.pool.capacity; ++i) {
+        tc_shader* shader = dependency_at_locked(&shaders, i);
+        if (shader) {
             shader_free_data(shader);
+            free(shader);
         }
     }
-
-    tc_pool_free(&g_shader_pool);
-    tc_resource_map_free(g_shader_uuid_to_index);
     tc_resource_map_free(g_shader_hash_to_index);
-    g_shader_uuid_to_index = NULL;
     g_shader_hash_to_index = NULL;
-    g_shader_next_uuid = 1;
-    g_shader_initialized = false;
+    dependency_shutdown(&shaders);
 }
 
 // ============================================================================
 // Handle-based API
 // ============================================================================
 
-tc_shader_handle tc_shader_create(const char* uuid) {
-    if (!g_shader_initialized) {
-        tc_shader_init();
+static tc_shader_handle shader_create(const char* uuid, bool exclusive, bool retain_new) {
+    if (uuid && strlen(uuid) >= TC_UUID_SIZE) {
+        tc_log_error("tc_shader_create: UUID too long");
+        return TC_HANDLE_INVALID;
     }
-
-    char uuid_buf[40];
-    const char* final_uuid;
-
-    if (uuid && uuid[0] != '\0') {
-        if (tc_shader_contains(uuid)) {
-            tc_log(TC_LOG_WARN, "tc_shader_create: uuid '%s' already exists", uuid);
-            return tc_shader_handle_invalid();
-        }
-        final_uuid = uuid;
-    } else {
-        tc_generate_prefixed_uuid(uuid_buf, sizeof(uuid_buf), "shader", &g_shader_next_uuid);
-        final_uuid = uuid_buf;
+    tc_shader* shader = calloc(1, sizeof(*shader));
+    if (!shader) {
+        tc_log_error("tc_shader_create: allocation failed");
+        return TC_HANDLE_INVALID;
     }
-
-    // Allocate slot in pool
-    tc_handle h = tc_pool_alloc(&g_shader_pool);
-    if (tc_handle_is_invalid(h)) {
-        tc_log(TC_LOG_ERROR, "tc_shader_create: pool alloc failed");
-        return tc_shader_handle_invalid();
-    }
-
-    // Get shader pointer and init
-    tc_shader* shader = (tc_shader*)tc_pool_get(&g_shader_pool, h);
-    memset(shader, 0, sizeof(tc_shader));
-    tc_resource_copy_uuid(shader->uuid, sizeof(shader->uuid), final_uuid, "tc_shader_create");
+    shader->ref_count = retain_new ? 1 : 0;
     shader->version = 1;
-    shader->ref_count = 0;
     shader->language = TC_SHADER_LANGUAGE_UNSPECIFIED;
     shader->artifact_policy = TC_SHADER_ARTIFACT_OPTIONAL;
     shader->program_role = TC_SHADER_PROGRAM_EXECUTABLE;
-    shader->pool_index = h.index;
     shader->original_handle = tc_shader_handle_invalid();
 
-    // Add to UUID map
-    if (!tc_resource_map_add(g_shader_uuid_to_index, shader->uuid, tc_pack_index(h.index))) {
-        tc_log(TC_LOG_ERROR, "tc_shader_create: failed to add to uuid map");
-        tc_pool_free_slot(&g_shader_pool, h);
-        return tc_shader_handle_invalid();
+    const char* error = NULL;
+    dependency_lock(&shaders);
+    if (!shader_init_locked()) {
+        dependency_unlock(&shaders);
+        free(shader);
+        tc_log_error("tc_shader_create: initialization failed");
+        return TC_HANDLE_INVALID;
     }
-
+    if (uuid && *uuid) {
+        tc_handle existing = dependency_lookup_locked(&shaders, shaders.uuids, uuid);
+        if (!tc_handle_is_invalid(existing)) {
+            dependency_unlock(&shaders);
+            free(shader);
+            if (exclusive)
+                tc_log_warn("tc_shader_create: uuid '%s' already exists", uuid);
+            return exclusive ? TC_HANDLE_INVALID : existing;
+        }
+        memcpy(shader->uuid, uuid, strlen(uuid) + 1);
+    } else {
+        do {
+            tc_generate_prefixed_uuid(shader->uuid, sizeof(shader->uuid), "shader", &shaders.next_uuid);
+        } while (tc_resource_map_contains(shaders.uuids, shader->uuid));
+    }
+    tc_handle h = dependency_insert_locked(&shaders, shader->uuid, shader, &error);
+    shader->pool_index = h.index;
+    shader->pool_generation = h.generation;
+    dependency_unlock(&shaders);
+    if (error) {
+        free(shader);
+        tc_log_error("tc_shader_create: %s", error);
+    }
     return h;
+}
+
+tc_shader_handle tc_shader_create(const char* uuid) {
+    return shader_create(uuid, true, false);
 }
 
 tc_shader_handle tc_shader_find(const char* uuid) {
-    if (!g_shader_initialized || !uuid) {
-        return tc_shader_handle_invalid();
-    }
-
-    void* ptr = tc_resource_map_get(g_shader_uuid_to_index, uuid);
-    if (!tc_has_index(ptr)) {
-        return tc_shader_handle_invalid();
-    }
-
-    uint32_t index = tc_unpack_index(ptr);
-    if (index >= g_shader_pool.capacity) {
-        return tc_shader_handle_invalid();
-    }
-
-    if (g_shader_pool.states[index] != TC_SLOT_OCCUPIED) {
-        return tc_shader_handle_invalid();
-    }
-
-    tc_shader_handle h;
-    h.index = index;
-    h.generation = g_shader_pool.generations[index];
-    return h;
+    return dependency_find(&shaders, uuid);
 }
 
-tc_shader_handle tc_shader_find_by_hash(const char* source_hash) {
-    if (!g_shader_initialized || !source_hash) {
-        return tc_shader_handle_invalid();
-    }
-
-    void* ptr = tc_resource_map_get(g_shader_hash_to_index, source_hash);
-    if (!tc_has_index(ptr)) {
-        return tc_shader_handle_invalid();
-    }
-
-    uint32_t index = tc_unpack_index(ptr);
-    if (index >= g_shader_pool.capacity) {
-        return tc_shader_handle_invalid();
-    }
-
-    if (g_shader_pool.states[index] != TC_SLOT_OCCUPIED) {
-        return tc_shader_handle_invalid();
-    }
-
-    tc_shader_handle h;
-    h.index = index;
-    h.generation = g_shader_pool.generations[index];
+tc_shader_handle tc_shader_find_by_hash(const char* hash) {
+    dependency_lock(&shaders);
+    tc_handle h = dependency_lookup_locked(&shaders, g_shader_hash_to_index, hash);
+    dependency_unlock(&shaders);
     return h;
 }
 
 tc_shader_handle tc_shader_find_by_name(const char* name) {
-    if (!g_shader_initialized || !name) {
-        return tc_shader_handle_invalid();
-    }
-
-    for (uint32_t i = 0; i < g_shader_pool.capacity; i++) {
-        if (g_shader_pool.states[i] == TC_SLOT_OCCUPIED) {
-            tc_shader* shader = (tc_shader*)tc_pool_get_unchecked(&g_shader_pool, i);
-            if (shader->name && strcmp(shader->name, name) == 0) {
-                tc_shader_handle h;
-                h.index = i;
-                h.generation = g_shader_pool.generations[i];
-                return h;
-            }
+    if (!name)
+        return TC_HANDLE_INVALID;
+    tc_handle h = TC_HANDLE_INVALID;
+    dependency_lock(&shaders);
+    for (uint32_t i = 0; i < shaders.pool.capacity; ++i) {
+        tc_shader* shader = dependency_at_locked(&shaders, i);
+        if (shader && shader->name && strcmp(shader->name, name) == 0) {
+            h = (tc_handle){i, shaders.pool.generations[i]};
+            break;
         }
     }
-
-    return tc_shader_handle_invalid();
+    dependency_unlock(&shaders);
+    return h;
 }
 
 tc_shader_handle tc_shader_get_or_create(const char* uuid) {
-    if (!uuid || uuid[0] == '\0') {
-        tc_log(TC_LOG_WARN, "tc_shader_get_or_create: empty uuid");
-        return tc_shader_handle_invalid();
+    if (!uuid || !*uuid) {
+        tc_log_warn("tc_shader_get_or_create: empty UUID");
+        return TC_HANDLE_INVALID;
     }
-
-    tc_shader_handle h = tc_shader_find(uuid);
-    if (!tc_shader_handle_is_invalid(h)) {
-        return h;
-    }
-
-    return tc_shader_create(uuid);
+    tc_handle existing = tc_shader_find(uuid);
+    return tc_handle_is_invalid(existing) ? shader_create(uuid, false, false) : existing;
 }
 
 tc_shader* tc_shader_get(tc_shader_handle h) {
-    if (!g_shader_initialized)
-        return NULL;
-    return (tc_shader*)tc_pool_get_checked(&g_shader_pool, h, "tc_shader");
+    return dependency_get(&shaders, h, "tc_shader");
 }
 
 bool tc_shader_is_valid(tc_shader_handle h) {
-    if (!g_shader_initialized)
+    return dependency_get(&shaders, h, NULL) != NULL;
+}
+
+bool tc_shader_acquire(tc_shader_handle h) {
+    dependency_lock(&shaders);
+    tc_shader* shader = dependency_get_locked(&shaders, h);
+    const bool exhausted = shader && shader->ref_count == UINT32_MAX;
+    const bool acquired = shader && !exhausted;
+    if (acquired)
+        ++shader->ref_count;
+    dependency_unlock(&shaders);
+    if (exhausted)
+        tc_log_error("tc_shader_acquire: reference count exhausted");
+    return acquired;
+}
+
+// Only the registry's own static pin may be removed by explicit destroy.
+static void shader_retire_and_unlock(tc_shader_handle h, tc_shader* shader) {
+    shader_remove_hash_mapping_locked(shader);
+    dependency_retire_and_unlock(&shaders, h, shader->uuid);
+    shader_free_data(shader);
+    free(shader);
+}
+
+bool tc_shader_release_handle(tc_shader_handle h) {
+    dependency_lock(&shaders);
+    tc_shader* shader = dependency_get_locked(&shaders, h);
+    if (!shader || shader->ref_count <= shader->is_static) {
+        dependency_unlock(&shaders);
+        if (shader)
+            tc_log_error("tc_shader_release_handle: no owner for (%u,%u)", h.index, h.generation);
         return false;
-    return tc_pool_is_valid(&g_shader_pool, h);
+    }
+    if (--shader->ref_count == 0)
+        shader_retire_and_unlock(h, shader);
+    else
+        dependency_unlock(&shaders);
+    return true;
 }
 
 bool tc_shader_destroy(tc_shader_handle h) {
-    if (!g_shader_initialized)
+    dependency_lock(&shaders);
+    tc_shader* shader = dependency_get_locked(&shaders, h);
+    if (!shader || shader->ref_count > shader->is_static) {
+        dependency_unlock(&shaders);
+        if (shader)
+            tc_log_error("tc_shader_destroy: (%u,%u) has live owners", h.index, h.generation);
         return false;
-
-    tc_shader* shader = tc_shader_get(h);
-    if (!shader)
-        return false;
-
-    const uint32_t pool_index = shader->pool_index;
-    for (int i = 0; i < g_destroy_hook_count; i++) {
-        g_destroy_hooks[i](pool_index, g_destroy_hook_user[i]);
     }
-
-    // Remove from UUID map
-    tc_resource_map_remove(g_shader_uuid_to_index, shader->uuid);
-
-    // Remove from hash map
-    if (shader->source_hash[0] != '\0') {
-        tc_resource_map_remove(g_shader_hash_to_index, shader->source_hash);
-    }
-
-    // Free shader data
-    shader_free_data(shader);
-
-    // Free slot in pool (bumps generation)
-    return tc_pool_free_slot(&g_shader_pool, h);
+    shader_retire_and_unlock(h, shader);
+    return true;
 }
 
-void tc_shader_registry_add_destroy_hook(tc_shader_destroy_hook_fn cb, void* user_data) {
-    if (!cb)
-        return;
-    if (g_destroy_hook_count >= TC_MAX_SHADER_DESTROY_HOOKS) {
-        tc_log(TC_LOG_ERROR, "tc_shader_registry: destroy-hook table full (%d)", TC_MAX_SHADER_DESTROY_HOOKS);
-        return;
-    }
-    g_destroy_hooks[g_destroy_hook_count] = cb;
-    g_destroy_hook_user[g_destroy_hook_count] = user_data;
-    g_destroy_hook_count++;
+bool tc_shader_registry_add_destroy_hook(tc_shader_destroy_hook_fn cb, void* user_data) {
+    return dependency_add_hook(&shaders, cb, user_data);
 }
 
 void tc_shader_registry_remove_destroy_hook(tc_shader_destroy_hook_fn cb, void* user_data) {
-    for (int i = 0; i < g_destroy_hook_count; i++) {
-        if (g_destroy_hooks[i] == cb && g_destroy_hook_user[i] == user_data) {
-            g_destroy_hooks[i] = g_destroy_hooks[g_destroy_hook_count - 1];
-            g_destroy_hook_user[i] = g_destroy_hook_user[g_destroy_hook_count - 1];
-            g_destroy_hook_count--;
-            return;
-        }
-    }
+    dependency_remove_hook(&shaders, cb, user_data);
 }
 
 bool tc_shader_contains(const char* uuid) {
-    if (!g_shader_initialized || !uuid)
-        return false;
-    return tc_resource_map_contains(g_shader_uuid_to_index, uuid);
+    return !tc_handle_is_invalid(tc_shader_find(uuid));
 }
 
 size_t tc_shader_count(void) {
-    if (!g_shader_initialized)
-        return 0;
-    return tc_pool_count(&g_shader_pool);
+    return dependency_count(&shaders);
 }
 
 // ============================================================================
@@ -650,75 +592,49 @@ tc_shader_handle tc_shader_from_sources_desc(const tc_shader_create_desc* desc) 
         return tc_shader_handle_invalid();
     }
 
-    // If uuid provided, find or create shader with that uuid
-    if (desc->uuid && desc->uuid[0] != '\0') {
-        tc_shader_handle existing = tc_shader_find(desc->uuid);
-        if (!tc_shader_handle_is_invalid(existing)) {
-            // Update existing shader's sources
-            tc_shader* shader = tc_shader_get(existing);
-            char desired_hash[TC_SHADER_HASH_LEN];
-            tc_shader_compute_extended_identity_hash(
-                &desc->sources, desc->language, desc->artifact_policy, desc->surface_producer, desired_hash);
-            if (shader && shader->language == (uint32_t)desc->language &&
-                shader->artifact_policy == (uint32_t)desc->artifact_policy &&
-                strcmp(shader->source_hash, desired_hash) == 0) {
-                return existing;
-            }
-            tc_shader_set_language(shader, desc->language);
-            tc_shader_set_artifact_policy(shader, desc->artifact_policy);
-            tc_shader_set_sources_desc(shader, &desc->sources);
-            if (!tc_shader_set_surface_producer(shader, desc->surface_producer)) {
-                return tc_shader_handle_invalid();
-            }
-            return existing;
-        }
-        // Create new shader with specified uuid
-        tc_shader_handle h = tc_shader_create(desc->uuid);
-        if (tc_shader_handle_is_invalid(h)) {
-            return h;
-        }
-        tc_shader* shader = tc_shader_get(h);
-        shader->language = (uint32_t)desc->language;
-        shader->artifact_policy = (uint32_t)desc->artifact_policy;
-        if (!tc_shader_set_sources_desc(shader, &desc->sources)) {
-            tc_shader_destroy(h);
-            return tc_shader_handle_invalid();
-        }
-        if (!tc_shader_set_surface_producer(shader, desc->surface_producer)) {
-            tc_shader_destroy(h);
-            return tc_shader_handle_invalid();
-        }
-        return h;
-    }
-
-    // No uuid - use hash-based lookup
+    const bool named = desc->uuid && *desc->uuid;
     char hash[TC_SHADER_HASH_LEN];
     tc_shader_compute_extended_identity_hash(
         &desc->sources, desc->language, desc->artifact_policy, desc->surface_producer, hash);
-
-    tc_shader_handle existing = tc_shader_find_by_hash(hash);
-    if (!tc_shader_handle_is_invalid(existing)) {
-        return existing;
-    }
-
-    // Create new shader with auto-generated uuid
-    tc_shader_handle h = tc_shader_create(NULL);
-    if (tc_shader_handle_is_invalid(h)) {
+    tc_shader_handle h = named ? tc_shader_find(desc->uuid) : tc_shader_find_by_hash(hash);
+    if (!named && !tc_shader_handle_is_invalid(h))
         return h;
-    }
 
+    // Hold the record across source setup, including callbacks. A new record
+    // becomes discoverable by UUID as soon as it enters the registry, so its
+    // first reference must already be in place at that point.
+    const bool created = tc_shader_handle_is_invalid(h);
+    if (created) {
+        h = shader_create(desc->uuid, true, true);
+        if (tc_shader_handle_is_invalid(h))
+            return h;
+    } else if (!tc_shader_acquire(h)) {
+        return tc_shader_handle_invalid();
+    }
     tc_shader* shader = tc_shader_get(h);
-    shader->language = (uint32_t)desc->language;
-    shader->artifact_policy = (uint32_t)desc->artifact_policy;
-    if (!tc_shader_set_sources_desc(shader, &desc->sources)) {
-        tc_shader_destroy(h);
-        return tc_shader_handle_invalid();
-    }
-    if (!tc_shader_set_surface_producer(shader, desc->surface_producer)) {
-        tc_shader_destroy(h);
-        return tc_shader_handle_invalid();
+    if (created || shader->language != (uint32_t)desc->language ||
+        shader->artifact_policy != (uint32_t)desc->artifact_policy || strcmp(shader->source_hash, hash) != 0) {
+        if (created) {
+            shader->language = (uint32_t)desc->language;
+            shader->artifact_policy = (uint32_t)desc->artifact_policy;
+        } else {
+            tc_shader_set_language(shader, desc->language);
+            tc_shader_set_artifact_policy(shader, desc->artifact_policy);
+        }
+        // For a pre-existing shader a false result may also mean identical
+        // sources with a different surface producer.
+        const bool changed = tc_shader_set_sources_desc(shader, &desc->sources);
+        if ((created && !changed) || !tc_shader_set_surface_producer(shader, desc->surface_producer)) {
+            tc_shader_release_handle(h);
+            return tc_shader_handle_invalid();
+        }
     }
 
+    // The C factory hands out a weak result, including when it is an
+    // unowned record waiting for its first wrapper.
+    dependency_lock(&shaders);
+    --shader->ref_count;
+    dependency_unlock(&shaders);
     return h;
 }
 
@@ -769,19 +685,17 @@ tc_shader_handle tc_shader_register_static_desc(const tc_shader_create_desc* des
 }
 
 bool tc_shader_retain_static(tc_shader_handle handle) {
-    tc_shader* shader = tc_shader_get(handle);
-    if (!shader) {
-        tc_log(TC_LOG_ERROR,
-               "tc_shader_retain_static: invalid or stale handle (index=%u gen=%u)",
-               handle.index,
-               handle.generation);
-        return false;
-    }
-    if (!shader->is_static) {
+    dependency_lock(&shaders);
+    tc_shader* shader = dependency_get_locked(&shaders, handle);
+    const bool ok = shader && (shader->is_static || shader->ref_count != UINT32_MAX);
+    if (ok && !shader->is_static) {
         shader->is_static = 1;
-        tc_shader_add_ref(shader);
+        ++shader->ref_count;
     }
-    return true;
+    dependency_unlock(&shaders);
+    if (!ok)
+        tc_log_error("tc_shader_retain_static: cannot acquire (%u,%u)", handle.index, handle.generation);
+    return ok;
 }
 
 bool tc_shader_set_language(tc_shader* shader, tc_shader_language language) {
@@ -851,35 +765,34 @@ tc_shader_artifact_policy tc_shader_get_artifact_policy(const tc_shader* shader)
 // ============================================================================
 
 void tc_shader_add_ref(tc_shader* shader) {
-    if (shader) {
-        shader->ref_count++;
-    }
+    if (!shader)
+        return;
+    dependency_lock(&shaders);
+    bool exhausted = shader->ref_count == UINT32_MAX;
+    if (!exhausted)
+        ++shader->ref_count;
+    dependency_unlock(&shaders);
+    if (exhausted)
+        tc_log_error("tc_shader_add_ref: reference count exhausted");
 }
 
 bool tc_shader_release(tc_shader* shader) {
-    if (!shader) {
-        tc_log(TC_LOG_WARN, "tc_shader_release: null shader");
+    if (!shader)
+        return false;
+    dependency_lock(&shaders);
+    if (shader->ref_count <= shader->is_static) {
+        dependency_unlock(&shaders);
+        tc_log_warn("tc_shader_release: no transient owner");
         return false;
     }
-    if (shader->ref_count == 0) {
-        tc_log(TC_LOG_WARN,
-               "tc_shader_release: '%s' [%s] already at ref_count=0",
-               shader->name ? shader->name : "?",
-               shader->uuid);
-        return false;
+    const bool last = --shader->ref_count == 0;
+    if (last && dependency_at_locked(&shaders, shader->pool_index) == shader) {
+        const tc_handle h = {shader->pool_index, shaders.pool.generations[shader->pool_index]};
+        shader_retire_and_unlock(h, shader);
+    } else {
+        dependency_unlock(&shaders);
     }
-
-    shader->ref_count--;
-
-    if (shader->ref_count == 0) {
-        // Find and destroy by uuid
-        tc_shader_handle h = tc_shader_find(shader->uuid);
-        if (!tc_shader_handle_is_invalid(h)) {
-            tc_shader_destroy(h);
-        }
-        return true;
-    }
-    return false;
+    return last;
 }
 
 // ============================================================================
@@ -890,20 +803,25 @@ void tc_shader_set_variant_info(tc_shader* shader, tc_shader_handle original, tc
     if (!shader)
         return;
 
-    tc_shader* orig = tc_shader_get(original);
+    dependency_lock(&shaders);
+    const tc_shader* orig = dependency_get_locked(&shaders, original);
     if (!orig) {
+        dependency_unlock(&shaders);
         tc_log(TC_LOG_WARN, "tc_shader_set_variant_info: invalid original handle");
         return;
     }
+    const uint32_t version = orig->version;
+    const tc_shader_language language = tc_shader_get_language(orig);
+    const tc_shader_artifact_policy original_policy = tc_shader_get_artifact_policy(orig);
+    dependency_unlock(&shaders);
 
     const tc_shader_artifact_policy current_policy = tc_shader_get_artifact_policy(shader);
-    const tc_shader_artifact_policy original_policy = tc_shader_get_artifact_policy(orig);
 
     shader->is_variant = 1;
     shader->variant_op = (uint8_t)op;
     shader->original_handle = original;
-    shader->original_version = orig->version;
-    tc_shader_set_language(shader, tc_shader_get_language(orig));
+    shader->original_version = version;
+    tc_shader_set_language(shader, language);
     tc_shader_set_artifact_policy(shader,
                                   current_policy == TC_SHADER_ARTIFACT_REQUIRED ||
                                           original_policy == TC_SHADER_ARTIFACT_REQUIRED
@@ -912,21 +830,14 @@ void tc_shader_set_variant_info(tc_shader* shader, tc_shader_handle original, tc
 }
 
 bool tc_shader_variant_is_stale(tc_shader_handle variant) {
-    tc_shader* v = tc_shader_get(variant);
-    if (!v || !v->is_variant) {
-        return false;
-    }
-
-    // Original replacement is an expected cache-invalidation probe. Avoid a
-    // checked dereference here: it would report a stale handle as an engine
-    // error even though the caller is about to rebuild the variant.
-    if (!tc_shader_is_valid(v->original_handle)) {
-        // Original was destroyed, variant is stale
-        return true;
-    }
-    tc_shader* orig = tc_shader_get(v->original_handle);
-
-    return orig->version != v->original_version;
+    // The weak original may retire on another executor. Inspect both
+    // generations and the recorded revision in one protected operation.
+    dependency_lock(&shaders);
+    const tc_shader* v = dependency_get_locked(&shaders, variant);
+    const tc_shader* orig = v && v->is_variant ? dependency_get_locked(&shaders, v->original_handle) : NULL;
+    const bool stale = v && v->is_variant && (!orig || orig->version != v->original_version);
+    dependency_unlock(&shaders);
+    return stale;
 }
 
 void tc_shader_make_variant_uuid(char* out_uuid, size_t out_size, const char* base_uuid, tc_shader_variant_op op) {
@@ -949,27 +860,29 @@ void tc_shader_make_variant_uuid(char* out_uuid, size_t out_size, const char* ba
 // Iteration
 // ============================================================================
 
-typedef struct {
-    tc_shader_iter_fn callback;
-    void* user_data;
-} shader_iter_ctx;
-
-static bool shader_iter_adapter(uint32_t index, void* item, void* ctx_ptr) {
-    shader_iter_ctx* ctx = (shader_iter_ctx*)ctx_ptr;
-    tc_shader* shader = (tc_shader*)item;
-
-    tc_shader_handle h;
-    h.index = index;
-    h.generation = g_shader_pool.generations[index];
-
-    return ctx->callback(h, shader, ctx->user_data);
-}
-
+// Legacy mutable traversal requires external ownership of the visited
+// objects. Snapshot handles so callbacks may grow the pool or remove peers.
 void tc_shader_foreach(tc_shader_iter_fn callback, void* user_data) {
-    if (!g_shader_initialized || !callback)
+    if (!callback)
         return;
-    shader_iter_ctx ctx = {callback, user_data};
-    tc_pool_foreach(&g_shader_pool, shader_iter_adapter, &ctx);
+    dependency_lock(&shaders);
+    size_t n = shaders.pool.count;
+    tc_handle* handles = n ? calloc(n, sizeof(*handles)) : NULL;
+    size_t count = 0;
+    if (handles) {
+        for (uint32_t i = 0; i < shaders.pool.capacity; ++i)
+            if (dependency_at_locked(&shaders, i))
+                handles[count++] = (tc_handle){i, shaders.pool.generations[i]};
+    }
+    dependency_unlock(&shaders);
+    if (n && !handles)
+        tc_log_error("tc_shader_foreach: handle allocation failed");
+    for (size_t i = 0; i < count; ++i) {
+        tc_shader* data = dependency_get(&shaders, handles[i], NULL);
+        if (data && !callback(handles[i], data, user_data))
+            break;
+    }
+    free(handles);
 }
 
 // ============================================================================
@@ -1008,24 +921,20 @@ static bool collect_shader_info(tc_shader_handle h, tc_shader* shader, void* use
 tc_shader_info* tc_shader_get_all_info(size_t* count) {
     if (!count)
         return NULL;
-    *count = 0;
-
-    if (!g_shader_initialized)
-        return NULL;
-
-    size_t shader_count = tc_pool_count(&g_shader_pool);
-    if (shader_count == 0)
-        return NULL;
-
-    tc_shader_info* infos = (tc_shader_info*)malloc(shader_count * sizeof(tc_shader_info));
-    if (!infos) {
-        tc_log(TC_LOG_ERROR, "tc_shader_get_all_info: allocation failed");
-        return NULL;
-    }
-
+    dependency_lock(&shaders);
+    size_t n = shaders.pool.count;
+    tc_shader_info* infos = n ? calloc(n, sizeof(*infos)) : NULL;
     shader_info_collector collector = {infos, 0};
-    tc_shader_foreach(collect_shader_info, &collector);
-
+    if (infos) {
+        for (uint32_t i = 0; i < shaders.pool.capacity; ++i) {
+            tc_shader* data = dependency_at_locked(&shaders, i);
+            if (data)
+                collect_shader_info((tc_handle){i, shaders.pool.generations[i]}, data, &collector);
+        }
+    }
+    dependency_unlock(&shaders);
+    if (n && !infos)
+        tc_log_error("tc_shader_get_all_info: allocation failed");
     *count = collector.count;
     return infos;
 }
@@ -1164,8 +1073,7 @@ bool tc_shader_set_contract(tc_shader* shader, const tc_shader_contract_desc* de
     next.schema_version = schema_version;
     next.source_kind = desc->source_kind;
     next.shader.index = shader->pool_index;
-    next.shader.generation =
-        shader->pool_index < g_shader_pool.capacity ? g_shader_pool.generations[shader->pool_index] : 0u;
+    next.shader.generation = shader->pool_generation;
 
     if (desc->vertex_input_count > 0) {
         const size_t bytes = (size_t)desc->vertex_input_count * sizeof(tc_shader_contract_vertex_input);
@@ -1330,8 +1238,7 @@ bool tc_shader_set_surface_producer(tc_shader* shader, const tc_shader_surface_p
     memset(&next, 0, sizeof(next));
     next.schema_version = desc->schema_version ? desc->schema_version : TC_SHADER_SURFACE_PRODUCER_SCHEMA_VERSION;
     next.shader.index = shader->pool_index;
-    next.shader.generation =
-        shader->pool_index < g_shader_pool.capacity ? g_shader_pool.generations[shader->pool_index] : 0u;
+    next.shader.generation = shader->pool_generation;
     next.contract_version = desc->contract_version;
     next.contract_id = dup_string(desc->contract_id);
     next.surface_type_name = dup_string(desc->surface_type_name);

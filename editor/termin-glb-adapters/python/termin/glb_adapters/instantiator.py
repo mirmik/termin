@@ -939,26 +939,6 @@ def _texture_for_index(
     return texture
 
 
-def _set_material_texture_if_present(material, name: str, texture) -> None:
-    from termin.base import log
-
-    if texture is None:
-        log.info(f"[glb_instantiator] material override texture skipped: slot='{name}' texture=None")
-        return
-    applied = material.set_texture(name, texture)
-    if applied == 0:
-        log.warning(
-            f"[glb_instantiator] material override texture slot missing: "
-            f"material='{material.name}' slot='{name}' available={list(material.textures.keys())}"
-        )
-        return
-    log.info(
-        f"[glb_instantiator] material override texture set: "
-        f"material='{material.name}' slot='{name}' "
-        f"tc_uuid={texture.uuid} tc_name='{texture.name}' phases={applied}"
-    )
-
-
 def _configure_import_material(
     material,
     glb_material: "GLBMaterialData",
@@ -968,6 +948,7 @@ def _configure_import_material(
     from termin.geombase import LinearColor, linear_to_srgb
     from termin.base import log
 
+    expected = material.version
     texture_coordinates = (
         ("baseColor", glb_material.base_color_texture, glb_material.base_color_texcoord),
         (
@@ -1030,19 +1011,26 @@ def _configure_import_material(
         f"emissive_index={glb_material.emissive_texture}"
     )
 
-    # glTF factors are linear; standard surface properties are typed sRGB colors.
-    material.set_uniform_srgb_color("u_color", linear_to_srgb(color))
-    material.set_uniform_float("u_metallic", float(glb_material.metallic_factor))
-    material.set_uniform_float("u_roughness", float(glb_material.roughness_factor))
-    material.set_uniform_float("u_normal_strength", float(glb_material.normal_scale))
-    material.set_uniform_srgb_color("u_emission_color", linear_to_srgb(emission_color))
-    material.set_uniform_float("u_emission_intensity", emission_intensity)
-
-    _set_material_texture_if_present(material, "u_albedo_texture", base_color_texture)
-    _set_material_texture_if_present(material, "u_metallic_roughness_texture", metallic_roughness_texture)
-    _set_material_texture_if_present(material, "u_normal_texture", normal_texture)
-    _set_material_texture_if_present(material, "u_occlusion_texture", occlusion_texture)
-    _set_material_texture_if_present(material, "u_emissive_texture", emissive_texture)
+    # glTF factors are linear. Publish them together with their texture bindings.
+    textures = {
+        "u_albedo_texture": base_color_texture,
+        "u_metallic_roughness_texture": metallic_roughness_texture,
+        "u_normal_texture": normal_texture,
+        "u_occlusion_texture": occlusion_texture,
+        "u_emissive_texture": emissive_texture,
+    }
+    material.set_params(
+        {
+            "u_color": linear_to_srgb(color),
+            "u_metallic": float(glb_material.metallic_factor),
+            "u_roughness": float(glb_material.roughness_factor),
+            "u_normal_strength": float(glb_material.normal_scale),
+            "u_emission_color": linear_to_srgb(emission_color),
+            "u_emission_intensity": emission_intensity,
+        },
+        textures={name: texture for name, texture in textures.items() if texture is not None},
+        expected_version=expected,
+    )
 
 
 def _create_import_material_slot(
@@ -1060,7 +1048,7 @@ def _create_import_material_slot(
     material.name = f"{base_material.name}_gltf_{glb_material.name}"
     log.info(
         f"[glb_instantiator] material slot created: "
-        f"source_material='{glb_material.name}' slot_name='{material.name}' phases={len(material.phases)}"
+        f"source_material='{glb_material.name}' slot_name='{material.name}' phases={material.phase_count}"
     )
     _configure_import_material(material, glb_material, texture_lookup)
     return material
@@ -1081,7 +1069,7 @@ def _apply_import_material_override(
         return
     log.info(
         f"[glb_instantiator] material override created: "
-        f"source_material='{glb_material.name}' override_name='{material.name}' phases={len(material.phases)}"
+        f"source_material='{glb_material.name}' override_name='{material.name}' phases={material.phase_count}"
     )
     _configure_import_material(material, glb_material, texture_lookup)
 

@@ -8,6 +8,7 @@
 
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
+#include "tgfx2/tc_dependency_retirements.hpp"
 #include "tgfx2/opengl/gl_features.hpp"
 #include "tgfx2/opengl/gl_coordinates.hpp"
 #include "tgfx2/opengl/gl_platform_operations.hpp"
@@ -174,6 +175,7 @@ namespace tgfx {
         std::unordered_map<uint32_t, CachedTcTextureEntry> tc_texture_cache_;
 
         TcMeshBufferCache tc_mesh_cache_;
+        TcDependencyRetirements tc_retirements_;
 
         struct CachedTcShaderEntry {
             ShaderHandle vs;

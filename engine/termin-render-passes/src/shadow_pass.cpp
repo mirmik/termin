@@ -82,7 +82,7 @@ namespace termin {
         }
 
         bool plan_shadow_item_shader(const tc_render_item& item,
-                                     tc_material_phase* phase,
+                                     const tc_material_phase* phase,
                                      tc_shader_handle base_shader,
                                      const MaterialPipelinePassContract& shader_contract,
                                      const char* debug_pass_name,
@@ -331,10 +331,6 @@ struct VertexInput {
             const std::function<void(TcShader)>* emit = nullptr;
         };
 
-        tc_material_phase* resolve_render_item_material_phase(const tc_render_item& item) {
-            return tc_material_resolve_phase(item.material, item.material_phase_index, item.material_phase);
-        }
-
         bool collect_shadow_drawable_shader_usages(tc_component* tc, void* user_data) {
             auto* data = static_cast<CollectShadowShaderUsagesData*>(user_data);
             if (!tc || !data || !data->emit) {
@@ -361,7 +357,7 @@ struct VertexInput {
             }
 
             for (const tc_render_item& item : items.items) {
-                tc_material_phase* phase = resolve_render_item_material_phase(item);
+                const tc_material_phase* phase = item.material_phase;
                 if (!phase) {
                     continue;
                 }
@@ -425,7 +421,7 @@ struct VertexInput {
                 continue;
             }
 
-            tc_material_phase* phase = resolve_render_item_material_phase(item);
+            const tc_material_phase* phase = item.material_phase;
             if (!phase) {
                 continue;
             }
@@ -433,10 +429,7 @@ struct VertexInput {
             ShadowDrawCall dc;
             dc.entity = ent;
             dc.component = tc;
-            dc.phase = phase;
             dc.item_index = item_index;
-            dc.material = item.material;
-            dc.phase_index = item.material_phase_index;
             cached_draw_calls_.push_back(dc);
         }
     }
@@ -599,17 +592,12 @@ struct VertexInput {
             if (!visible_to_any[dc.item_index]) {
                 continue;
             }
-            tc_material_phase* phase = dc.resolve_phase();
-            if (!phase) {
-                continue;
-            }
-
             const tc_render_item* item = scene_items->item(dc.item_index);
             if (!item) {
                 tc::Log::error("[ShadowPass/tgfx2] skip planning: invalid item index %zu", dc.item_index);
                 continue;
             }
-            phase = resolve_render_item_material_phase(*item);
+            const tc_material_phase* phase = item->material_phase;
             if (!phase) {
                 continue;
             }

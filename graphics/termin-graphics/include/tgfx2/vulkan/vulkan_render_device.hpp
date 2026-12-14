@@ -22,6 +22,7 @@ VK_DEFINE_HANDLE(VmaAllocation)
 
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
+#include "tgfx2/tc_dependency_retirements.hpp"
 #include "tgfx2/tgfx2_api.h"
 #include "tgfx2/vulkan/internal/device_failure.hpp"
 #include "tgfx2/vulkan/internal/non_coherent_dirty_range.hpp"
@@ -280,10 +281,8 @@ namespace tgfx {
         // Per-device tc_texture cache. `tgfx2_bridge::wrap_tc_texture_as_tgfx2`
         // on the Vulkan path asks the device to produce a TextureHandle for a
         // given tc_texture; we keep one handle per tc_resource_header::pool_index
-        // and re-upload only when the tc_texture's `header.version` bumps.
-        // Owned by the device — handles are destroyed in the destructor or
-        // when `invalidate_tc_texture_cache(pool_index)` is called from the
-        // registry destroy-hook.
+        // and re-upload when the generation or header.version changes.
+        // Destroy hooks queue invalidation for device-side consumption.
         struct CachedTcTextureEntry {
             TextureHandle handle;
             uint32_t version = 0;
@@ -479,6 +478,7 @@ namespace tgfx {
         std::unordered_map<uint32_t, CachedTcTextureEntry> tc_texture_cache_;
         std::mutex tc_texture_cache_mtx_;
         TcMeshBufferCache tc_mesh_cache_;
+        TcDependencyRetirements tc_retirements_;
         std::unordered_map<uint32_t, CachedTcShaderEntry> tc_shader_cache_;
         std::mutex tc_shader_cache_mtx_;
         uint64_t next_pixel_readback_id_ = 1;

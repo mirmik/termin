@@ -1,11 +1,13 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include <termin/render/render_export.hpp>
+#include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx/tgfx_mesh_handle.hpp>
 
 extern "C" {
@@ -35,9 +37,9 @@ namespace termin {
         return read_render_item_mesh(payload.prototype_mesh_handle, payload.geometry);
     }
 
-    // Owns every borrowed payload referenced by its active RenderItems. The
-    // storage retains capacity between frame snapshots but publishes no source-
-    // domain semantics.
+    // Owns captured resource versions and adapter payloads for active items.
+    // An external phase without an owner must outlive the collection. Storage
+    // retains capacity between frame snapshots.
     struct RENDER_CORE_API RenderItemCollection {
         std::vector<tc_render_item> items;
         // Source-adapter payloads whose concrete types remain outside render core.
@@ -48,6 +50,14 @@ namespace termin {
         std::vector<std::unique_ptr<std::string>> text_batch_strings;
         std::vector<std::unique_ptr<std::string>> foliage_batch_strings;
         std::vector<TcMeshRead> mesh_versions;
+
+    private:
+        std::vector<TcMaterialRead> material_versions_;
+        // Flat table of borrowed pointers into material_versions_. Reuse its
+        // storage across frames, without allocating a node for every item.
+        std::vector<const tc_material*> material_slots_;
+
+    public:
         size_t active_line_batch_points = 0;
         size_t active_text_batch_strings = 0;
         size_t active_foliage_batch_strings = 0;
@@ -58,6 +68,12 @@ namespace termin {
         RenderItemCollection& operator=(RenderItemCollection&&) noexcept = default;
         RenderItemCollection(const RenderItemCollection&) = delete;
         RenderItemCollection& operator=(const RenderItemCollection&) = delete;
+
+        // Capture at emission, while the producer still owns the phase.
+        // Handle-only items select their version when they enter the collection.
+        bool retain_material(tc_render_item& item);
+        const std::vector<TcMaterialRead>& material_versions() const& { return material_versions_; }
+        const std::vector<TcMaterialRead>& material_versions() const&& = delete;
 
         // Adjacent submeshes and material phases often share one version.
         // Reallocating this vector moves owners only, never geometry.
@@ -95,6 +111,8 @@ namespace termin {
         void clear() {
             items.clear();
             mesh_versions.clear();
+            std::fill(material_slots_.begin(), material_slots_.end(), nullptr);
+            material_versions_.clear();
             adapter_payloads.clear();
             active_line_batch_points = 0;
             active_text_batch_strings = 0;

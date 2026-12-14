@@ -315,9 +315,7 @@ namespace termin {
                  })
             .def("skybox_material",
                  [](const SceneRenderState& self) -> TcMaterial {
-                     tc_scene_render_state* state = tc_scene_render_state_get(self.handle());
-                     tc_material* material = state ? tc_material_get(state->skybox.material) : nullptr;
-                     return TcMaterial(material);
+                     return TcMaterial(tc_scene_get_skybox_material(self.handle()));
                  })
             .def_prop_rw(
                 "ambient_srgb_color",

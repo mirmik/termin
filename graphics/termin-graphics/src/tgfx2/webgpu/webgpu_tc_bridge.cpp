@@ -79,6 +79,7 @@ namespace tgfx {
         const bool has_vs = shader->vertex_source && shader->vertex_source[0] != '\0';
         const auto& resolver = shader_artifact_resolver();
         const uint64_t resolver_revision = shader_artifact_revision();
+        tc_retirements_.observe(*this, *shader);
         auto cached = tc_shader_cache_.find(shader->pool_index);
         if (cached != tc_shader_cache_.end() && cached->second.version == shader->version &&
             cached->second.resolver_revision == resolver_revision && cached->second.has_vs == has_vs &&
@@ -172,6 +173,7 @@ namespace tgfx {
                            texture->header.name ? texture->header.name : texture->header.uuid);
             return {};
         }
+        tc_retirements_.observe(*this, *texture);
         auto cached = tc_texture_cache_.find(texture->header.pool_index);
         if (cached != tc_texture_cache_.end() && cached->second.version == texture->header.version) {
             return cached->second.handle;

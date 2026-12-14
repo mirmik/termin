@@ -52,6 +52,129 @@ namespace {
         tc_mesh_shutdown();
     }
 
+    class MaterialSource final : public termin::RenderItemSource {
+    public:
+        tc_material_handle material;
+        size_t index = 0;
+
+        const char* source_name() const noexcept override { return "MaterialSource"; }
+        bool collect_items(const termin::RenderItemSourceRequest&, termin::RenderItemCollection& collection,
+                           termin::RenderItemSnapshotCounters&) override {
+            tc_render_item item{};
+            item.kind = TC_RENDER_ITEM_KIND_LINE_BATCH;
+            item.material = material;
+            item.material_phase_index = index;
+            collection.items.push_back(item);
+            return true;
+        }
+    };
+
+    void test_material_capture() {
+        tc_material_init();
+        auto owner = termin::TcMaterial::create("source", "snapshot-material");
+        auto edit = owner.edit();
+        assert(edit.add_phase(tc_shader_handle_invalid(), "opaque", 0));
+        auto* shadow = edit.add_phase(tc_shader_handle_invalid(), "shadow", 42);
+        assert(shadow);
+        const float strength = 3.5f;
+        assert(tc_material_phase_set_uniform(shadow, "strength", TC_UNIFORM_FLOAT, &strength));
+        assert(tc_material_phase_declare_texture_slot(shadow, "history"));
+        assert(tc_material_set_texture_source(edit.get(), "history", "target", "Previous", "color"));
+        assert(edit.commit());
+
+        MaterialSource source;
+        source.material = owner.handle;
+        source.index = 1;
+        termin::RenderItemSnapshot old_frame;
+        assert(source.publish(old_frame, {}));
+        assert(old_frame.storage().material_versions().size() == 1);
+        auto producer = owner.read();
+        const auto* old_phase = producer.get_phase(1);
+        assert(old_frame.item(0)->material_phase == old_phase);
+
+        auto replacement = termin::TcMaterial::create("new");
+        auto next = replacement.edit();
+        assert(next.add_phase(tc_shader_handle_invalid(), "transparent", 1));
+        assert(next.commit());
+        assert(owner.replace_content(replacement, owner.version()));
+        replacement = {};
+
+        // An adapter emitting after replacement still owns the older version.
+        termin::RenderItemCollection emitted;
+        tc_render_item old_item{};
+        old_item.material_phase = old_phase;
+        assert(emitted.retain_material(old_item));
+        assert(tc_material_handle_eq(old_item.material, owner.handle));
+        assert(old_item.material_phase_index == 1);
+        producer = {};
+        tc_render_item new_item{};
+        new_item.material = owner.handle;
+        new_item.material_phase_index = 0;
+        assert(emitted.retain_material(new_item));
+        assert(new_item.material_phase->phase == TC_PHASE_TRANSPARENT);
+        assert(emitted.material_versions().size() == 2);
+        emitted.clear();
+
+        source.index = 0;
+        termin::RenderItemSnapshot new_frame;
+        assert(source.publish(new_frame, {}));
+        assert(new_frame.phase_item_indices(TC_PHASE_TRANSPARENT).size() == 1);
+        assert(new_frame.phase_item_indices(TC_PHASE_SHADOW).empty());
+        assert(tc_material_unpublish(owner.handle));
+        owner = {};
+        assert(!tc_material_is_valid(source.material));
+        auto reused = termin::TcMaterial::create("reused", "snapshot-material");
+        assert(reused.handle.index == source.material.index);
+        assert(reused.handle.generation != source.material.generation);
+        assert(old_frame.phase_item_indices(TC_PHASE_SHADOW).size() == 1);
+        assert(termin::render_item_matches_phase(*old_frame.item(0), TC_PHASE_SHADOW));
+        assert(old_phase->priority == 42 && old_phase->owner_phase_index == 1);
+        assert(tc_material_phase_find_uniform(old_phase, "strength")->data.f == strength);
+        const auto* binding = tc_material_find_texture_source(old_phase->owner_version, "history");
+        assert(binding && std::string(binding->source_name) == "Previous");
+        assert(new_frame.item(0)->material_phase->priority == 1);
+        new_frame.invalidate_keep_capacity();
+        old_frame.invalidate_keep_capacity();
+        reused = {};
+        assert(tc_material_count() == 0);
+        tc_material_shutdown();
+    }
+
+    void test_material_batch_retention() {
+        tc_material_init();
+        {
+            // Alternating draws exercise the table beyond its initial capacity.
+            // One pin per distinct publication even across moves and warm reuse.
+            std::vector<termin::TcMaterialRead> versions;
+            for (int i = 0; i < 37; ++i) {
+                auto material = termin::TcMaterial::create("batch");
+                auto edit = material.edit();
+                assert(edit.add_phase(tc_shader_handle_invalid(), "opaque", i));
+                assert(edit.add_phase(tc_shader_handle_invalid(), "shadow", i));
+                assert(edit.commit());
+                versions.push_back(material.read());
+            }
+            termin::RenderItemCollection batch;
+            size_t capacity = 0;
+            for (int frame = 0; frame < 2; ++frame) {
+                for (int i = 0; i < 8192; ++i) {
+                    tc_render_item item{};
+                    item.material_phase = versions[i % versions.size()].get_phase(i % 2);
+                    assert(batch.retain_material(item));
+                    batch.items.push_back(item);
+                }
+                assert(batch.material_versions().size() == versions.size());
+                if (frame == 0)
+                    capacity = batch.material_versions().capacity();
+                assert(batch.material_versions().capacity() == capacity);
+                assert(batch.items.back().material_phase->priority == 8191 % 37);
+                batch.clear();
+                assert(batch.material_versions().empty());
+            }
+        }
+        tc_material_shutdown();
+    }
+
     class SnapshotTestSource final : public termin::RenderItemSource {
     private:
         tc_material_phase phase_{};
@@ -96,6 +219,8 @@ namespace {
 int main() {
     static_assert(std::is_standard_layout_v<tc_render_item_source>);
     test_mesh_capture();
+    test_material_capture();
+    test_material_batch_retention();
 
     SnapshotTestSource source;
     termin::RenderItemSnapshot snapshot;

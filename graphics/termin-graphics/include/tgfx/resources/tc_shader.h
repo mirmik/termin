@@ -392,6 +392,8 @@ typedef struct tc_shader {
     uint8_t has_surface_producer;
     uint8_t _surface_producer_reserved[3];
     tc_shader_surface_producer surface_producer;
+    // Zero for a stand-alone object. Registered payloads keep their slot generation.
+    uint32_t pool_generation;
 } tc_shader;
 
 // ============================================================================

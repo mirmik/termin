@@ -48,17 +48,6 @@ static constexpr uint32_t TGFX2_VULKAN_DEFAULT_API_VERSION = VK_API_VERSION_1_0;
 static constexpr uint32_t TGFX2_VULKAN_DEFAULT_API_VERSION = VK_API_VERSION_1_3;
 #endif
 
-// Trampolines for destroy-hook C callbacks. Defined at file scope (not in
-// an anonymous namespace) so their addresses are stable identifiers that
-// `tc_*_registry_remove_destroy_hook` can match against.
-static void vulkan_invalidate_tc_texture_trampoline(uint32_t pool_index, void* user) {
-    static_cast<tgfx::VulkanRenderDevice*>(user)->invalidate_tc_texture_cache(pool_index);
-}
-
-static void vulkan_invalidate_tc_shader_trampoline(uint32_t pool_index, void* user) {
-    static_cast<tgfx::VulkanRenderDevice*>(user)->invalidate_tc_shader_cache(pool_index);
-}
-
 namespace tgfx {
 
     AdapterClass classify_vulkan_adapter(VkPhysicalDeviceType device_type) {
@@ -269,19 +258,9 @@ namespace tgfx {
         caps_.max_multiview_views = max_multiview_views_;
         gpu_timestamp_frames_.fill(-1);
         create_gpu_timestamp_pools();
-
-        // The mesh cache manages its own subscription to version retirement.
-        tc_texture_registry_add_destroy_hook(&vulkan_invalidate_tc_texture_trampoline, this);
-        tc_shader_registry_add_destroy_hook(&vulkan_invalidate_tc_shader_trampoline, this);
     }
 
     VulkanRenderDevice::~VulkanRenderDevice() {
-        // Unsubscribe from registry destroy-hooks before tearing anything down
-        // so incoming tc_*_destroy calls after this point can't call into a
-        // half-destroyed device.
-        tc_shader_registry_remove_destroy_hook(&vulkan_invalidate_tc_shader_trampoline, this);
-        tc_texture_registry_remove_destroy_hook(&vulkan_invalidate_tc_texture_trampoline, this);
-
         // Shutdown is the one place where a full device-wide wait is actually
         // correct: everything queued must finish before we tear down VkImages,
         // VkBuffers, VkShaderModules etc. (freeing while in-flight is UB).
@@ -1169,6 +1148,7 @@ namespace tgfx {
 
     void VulkanRenderDevice::submit(ICommandList& cmd) {
         device_failure_.require_operational("frame submit");
+        tc_retirements_.collect(*this);
         tc_mesh_cache_.collect(*this);
         const bool stats_enabled = vulkan_stats_enabled();
         auto& vcmd = static_cast<VulkanCommandList&>(cmd);

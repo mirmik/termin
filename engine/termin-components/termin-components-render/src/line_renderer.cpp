@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <mutex>
 
 #include <tc_inspect_cpp.hpp>
 #include <tcbase/tc_log.hpp>
@@ -59,7 +60,7 @@ namespace termin {
             return model.transform_point(point.to_float());
         }
 
-        tc_material_phase* find_phase(tc_material* material, tc_phase_mask requested_phase) {
+        const tc_material_phase* find_phase(const tc_material* material, tc_phase_mask requested_phase) {
             if (!material) {
                 return nullptr;
             }
@@ -157,7 +158,7 @@ struct VertexInput {
             }
 
             const RenderContext& context = *request.draw_context;
-            tc_material_phase* phase = request.material_phase ? request.material_phase : item.material_phase;
+            const tc_material_phase* phase = request.material_phase ? request.material_phase : item.material_phase;
             const tc_phase_mask requested_phase =
                 request.phase != TC_PHASE_NONE ? request.phase : (phase ? phase->phase : TC_PHASE_NONE);
 
@@ -267,14 +268,14 @@ struct VertexInput {
             if (!collect_all_phases && !accepts_phase(context.phase, cast_shadow)) {
                 return true;
             }
-            tc_material* raw = material.get();
+            const auto raw = material.read_loaded();
             if (!raw) {
                 return true;
             }
             const bool allow_missing_material_phase =
                 (context.flags & TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE) != 0u;
             bool emitted = false;
-            auto emit_phase = [&](tc_material_phase* phase, tc_material_handle owner) {
+            auto emit_phase = [&](const tc_material_phase* phase, tc_material_handle owner) {
                 if (!phase && !allow_missing_material_phase) {
                     return true;
                 }
@@ -283,7 +284,7 @@ struct VertexInput {
             };
             bool found_shadow_phase = false;
             for (size_t i = 0; i < raw->phase_count; ++i) {
-                tc_material_phase* phase = &raw->phases[i];
+                const tc_material_phase* phase = &raw->phases[i];
                 if (!accepts_phase(phase->phase, cast_shadow)) {
                     continue;
                 }
@@ -295,7 +296,8 @@ struct VertexInput {
                 }
             }
             if (cast_shadow && (collect_all_phases || context.phase == TC_PHASE_SHADOW) && !found_shadow_phase) {
-                if (!emit_phase(find_phase(shadow_fallback_material.get(), TC_PHASE_SHADOW),
+                const auto fallback = shadow_fallback_material.read_loaded();
+                if (!emit_phase(find_phase(fallback.get(), TC_PHASE_SHADOW),
                                 shadow_fallback_material.handle)) {
                     return false;
                 }
@@ -319,7 +321,7 @@ struct VertexInput {
             return false;
         }
         return visit_line_batch_material_phases(context, point_count, material, shadow_fallback_material, cast_shadow,
-            [&](tc_material_phase*, tc_material_handle owner) { return sink.emit(owner, sink.user_data); });
+            [&](const tc_material_phase*, tc_material_handle owner) { return sink.emit(owner, sink.user_data); });
     }
 
     bool emit_line_batch_render_items(tc_component* component,
@@ -338,7 +340,7 @@ struct VertexInput {
             return true;
         }
         return visit_line_batch_material_phases(context, desc.point_count, desc.material, desc.shadow_fallback_material,
-            desc.cast_shadow, [&](tc_material_phase* phase, tc_material_handle material_handle) {
+            desc.cast_shadow, [&](const tc_material_phase* phase, tc_material_handle material_handle) {
             tc_render_item item{};
             item.kind = TC_RENDER_ITEM_KIND_LINE_BATCH;
             item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX;
@@ -353,8 +355,7 @@ struct VertexInput {
 
             if (phase) {
                 item.flags |= TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
-                tc_material* owner = tc_material_get(material_handle);
-                item.material_phase_index = owner ? static_cast<size_t>(phase - owner->phases) : SIZE_MAX;
+                item.material_phase_index = phase->owner_phase_index;
             }
             if (desc.has_override_color) {
                 item.flags |= TC_RENDER_ITEM_FLAG_HAS_OVERRIDE_COLOR;
@@ -466,50 +467,47 @@ struct VertexInput {
     LineRenderer::~LineRenderer() = default;
 
     TcMaterial LineRenderer::default_material() {
-        static TcMaterial mat;
-        if (mat.is_valid()) {
-            return mat;
+        static std::mutex mutex;
+        static TcMaterial cached;
+        {
+            std::lock_guard lock(mutex);
+            if (cached.is_valid())
+                return cached;
         }
 
-        mat = TcMaterial::create("DefaultLineMaterial", "");
+        // Shader creation and publication can invoke external code.
+        auto mat = TcMaterial::create("DefaultLineMaterial");
         if (!mat.is_valid()) {
             tc::Log::error("[LineRenderer] failed to create default material");
-            return mat;
+            return {};
         }
-
-        mat.set_shader_name("DefaultLineShader");
-        tc_render_state state = tc_render_state_opaque();
-        state.cull = 0;
-        tc_shader_handle shader_handle = tgfx::register_builtin_shader_from_catalog(DEFAULT_LINE_SHADER_UUID);
-        if (tc_shader_handle_is_invalid(shader_handle)) {
+        const tc_shader_handle shader = tgfx::register_builtin_shader_from_catalog(DEFAULT_LINE_SHADER_UUID);
+        if (tc_shader_handle_is_invalid(shader)) {
             tc::Log::error("[LineRenderer] failed to register default line shader");
-            return mat;
+            return {};
+        }
+        auto edit = mat.edit();
+        if (!edit)
+            return {};
+        detail::copy_c_string_truncated(edit->shader_name, "DefaultLineShader");
+        const float color[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        for (const char* mark : {"opaque", "shadow"}) {
+            auto* phase = edit.add_phase(shader, mark, 0);
+            if (!phase || !tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color)) {
+                tc::Log::error("[LineRenderer] failed to create default %s phase", mark);
+                return {};
+            }
+            phase->state.cull = 0;
+        }
+        if (!edit.commit()) {
+            tc::Log::error("[LineRenderer] failed to publish default material");
+            return {};
         }
 
-        tc_material_phase* phase = mat.add_phase(shader_handle, "opaque", 0);
-        if (!phase) {
-            tc::Log::error("[LineRenderer] failed to create default material phase");
-            return mat;
-        }
-        phase->state = state;
-        {
-            const LinearColor linear_white{1.0f, 1.0f, 1.0f, 1.0f};
-            const float color[4] = {linear_white.r, linear_white.g, linear_white.b, linear_white.a};
-            tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, color);
-        }
-
-        tc_material_phase* shadow_phase = mat.add_phase(shader_handle, "shadow", 0);
-        if (!shadow_phase) {
-            tc::Log::error("[LineRenderer] failed to create default shadow material phase");
-            return mat;
-        }
-        shadow_phase->state = state;
-        {
-            const LinearColor linear_white{1.0f, 1.0f, 1.0f, 1.0f};
-            const float color[4] = {linear_white.r, linear_white.g, linear_white.b, linear_white.a};
-            tc_material_phase_set_uniform(shadow_phase, "u_color", TC_UNIFORM_VEC4, color);
-        }
-        return mat;
+        std::lock_guard lock(mutex);
+        if (!cached.is_valid())
+            std::swap(cached, mat);
+        return cached;
     }
 
     TcMaterial LineRenderer::effective_material() const {
@@ -605,7 +603,7 @@ struct VertexInput {
     tc_phase_mask LineRenderer::get_phase_mask() const {
         tc_phase_mask mask = TC_PHASE_NONE;
         TcMaterial mat = effective_material();
-        tc_material* raw = mat.get();
+        const auto raw = mat.read_loaded();
         if (!raw)
             return mask;
         for (size_t i = 0; i < raw->phase_count; ++i) {

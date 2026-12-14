@@ -174,6 +174,9 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert with_shadow.find_phase("shadow")["shader"].uuid == shadow_uuid
     shadow_shader = termin.graphics.TcShader.from_uuid(shadow_uuid)
     assert shadow_shader.is_valid
+    previous = material.read()
+    with_shadow_version = with_shadow.version
+    retained_shadow = next(p for p in previous.phases if p.phase_mark == "shadow")
 
     shader_path.write_text(
         _shader_source(
@@ -189,6 +192,10 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert without_shadow is not None
     assert without_shadow.find_phase("shadow") is None
     assert shadow_shader.is_valid
+    assert material.version == previous.version + 1
+    assert all(p.phase_mark != "shadow" for p in material.read_phases())
+    assert retained_shadow.shader.uuid == shadow_uuid
+    assert previous.shader_program_version == with_shadow_version
 
     published_version = without_shadow.version
     published_hash = termin.graphics.TcShader.from_uuid(phase_uuid).source_hash
@@ -405,3 +412,24 @@ def test_shader_asset_releases_program_without_invalidating_live_handles(tmp_pat
     del external
     gc.collect()
     assert not termin.graphics.TcShaderProgram.find("shader-lifetime-program").is_valid
+
+
+def test_shader_refresh_uses_uuid_with_ambiguous_material_names() -> None:
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from termin.default_assets.render.pipeline_dependencies import sync_loaded_material_shader_version
+    from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.materials import TcMaterial
+
+    manager = DefaultResourceManager()
+    materials = []
+    for dependency in ("program-a", "program-a", "program-b"):
+        material = TcMaterial.create("Shared", str(uuid4()))
+        material.shader_name = "Same shader name"
+        material.set_shader_program_dependency(dependency, 1)
+        manager.register_material("Shared", material)
+        materials.append(material)
+    sync_loaded_material_shader_version(manager, "Same shader name", SimpleNamespace(uuid="program-a", version=3))
+    assert [material.shader_program_version for material in materials] == [3, 3, 1]
+    manager.clear_runtime_state()

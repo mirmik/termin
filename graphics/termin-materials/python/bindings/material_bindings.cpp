@@ -3,6 +3,8 @@
 #include "tgfx/render_state.hpp"
 #include <cstring>
 #include <initializer_list>
+#include <memory>
+#include <type_traits>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
@@ -92,7 +94,7 @@ namespace termin {
             throw std::runtime_error("Unsupported parsed surface input type: " + value_type);
         }
 
-        void put_uniform_value(nb::dict& result, const std::string& name, tc_uniform_value& u) {
+        void put_uniform_value(nb::dict& result, const std::string& name, const tc_uniform_value& u) {
             switch (u.type) {
             case TC_UNIFORM_BOOL:
             case TC_UNIFORM_INT:
@@ -127,6 +129,275 @@ namespace termin {
             default:
                 break;
             }
+        }
+
+        void commit_or_throw(TcMaterialEdit& draft) {
+            if (!draft.commit())
+                throw std::runtime_error("failed to publish material content");
+        }
+
+        // Import uses one private edit for every phase and every parameter.
+        // Setters address its last appended phase; no borrowed pointer is
+        // exposed to Python, including when a script keeps a completed draft.
+        struct MaterialDraft {
+            TcMaterial owner;
+            TcMaterialEdit edit;
+            std::vector<TcTexture> textures;
+
+            MaterialDraft(const TcMaterial& destination, uint32_t expected, const char* name,
+                          const char* path, const char* shader, const char* program, uint32_t program_version)
+                : owner(destination), edit(owner.edit_empty(expected)) {
+                if (!edit)
+                    throw std::runtime_error("cannot prepare material edit");
+                edit->header.name = tc_intern_string(name);
+                edit->source_path = path && *path ? tc_intern_string(path) : nullptr;
+                detail::copy_c_string_truncated(edit->shader_name, shader);
+                detail::copy_c_string_truncated(edit->shader_program_uuid, program);
+                edit->shader_program_version = program_version;
+            }
+
+            template <class Update> bool update(Update&& change) {
+                if (!edit || !edit->phase_count)
+                    throw std::runtime_error("no active phase in material draft");
+                return change(&edit->phases[edit->phase_count - 1]);
+            }
+        };
+
+        void set_marks(tc_material_phase& phase, const std::vector<std::string>& marks) {
+            phase.available_mark_count = std::min(marks.size(), (size_t)TC_MATERIAL_MAX_MARKS);
+            for (size_t i = 0; i < phase.available_mark_count; ++i)
+                detail::copy_c_string_truncated(phase.available_marks[i], marks[i].c_str());
+        }
+
+        std::vector<std::string> get_marks(const TcMaterialPhaseRef& ref) {
+            auto held = ref.read();
+            const auto& phase = held->phases[ref.index];
+            std::vector<std::string> result;
+            for (size_t i = 0; i < phase.available_mark_count; ++i)
+                result.emplace_back(phase.available_marks[i]);
+            return result;
+        }
+
+        template <class Target>
+        void write_uniform(Target& target, const char* name, tc_uniform_type type, const void* value) {
+            if (!target.update([&](tc_material_phase* phase) {
+                    return tc_material_phase_set_uniform(phase, name, type, value);
+                })) {
+                const char* kind = type == TC_UNIFORM_SRGB_COLOR ? "sRGB color uniform"
+                                   : type == TC_UNIFORM_LINEAR_COLOR ? "linear color uniform"
+                                                                     : "uniform";
+                throw std::runtime_error(std::string("failed to set ") + kind + " '" + name + "'");
+            }
+        }
+
+        template <class Set> void visit_param(const std::string& name, nb::handle value, Set&& set) {
+            if (nb::isinstance<nb::int_>(value)) {
+                const int v = nb::cast<int>(value);
+                set(TC_UNIFORM_INT, &v, sizeof(v));
+            } else if (nb::isinstance<nb::float_>(value)) {
+                const float v = nb::cast<float>(value);
+                set(TC_UNIFORM_FLOAT, &v, sizeof(v));
+            } else if (nb::isinstance<Vec2>(value)) {
+                const auto v = nb::cast<Vec2>(value);
+                const float arr[] = {(float)v.x, (float)v.y};
+                set(TC_UNIFORM_VEC2, arr, sizeof(arr));
+            } else if (nb::isinstance<Vec3>(value)) {
+                const auto v = nb::cast<Vec3>(value);
+                const float arr[] = {(float)v.x, (float)v.y, (float)v.z};
+                set(TC_UNIFORM_VEC3, arr, sizeof(arr));
+            } else if (nb::isinstance<Vec4>(value)) {
+                const auto v = nb::cast<Vec4>(value);
+                const float arr[] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
+                set(TC_UNIFORM_VEC4, arr, sizeof(arr));
+            } else if (nb::isinstance<SrgbColor>(value)) {
+                const auto c = nb::cast<SrgbColor>(value);
+                const tc_srgb_color packed{c.r, c.g, c.b, c.a};
+                set(TC_UNIFORM_SRGB_COLOR, &packed, sizeof(packed));
+            } else if (nb::isinstance<LinearColor>(value)) {
+                const auto c = nb::cast<LinearColor>(value);
+                const tc_linear_color packed{c.r, c.g, c.b, c.a};
+                set(TC_UNIFORM_LINEAR_COLOR, &packed, sizeof(packed));
+            } else if (nb::isinstance<Mat44f>(value)) {
+                const auto matrix = nb::cast<Mat44f>(value);
+                set(TC_UNIFORM_MAT4, matrix.data, sizeof(matrix.data));
+            } else if (nb::isinstance<Mat44>(value)) {
+                const auto matrix = nb::cast<Mat44>(value).to_float();
+                set(TC_UNIFORM_MAT4, matrix.data, sizeof(matrix.data));
+            } else if (supports_python_buffer(value)) {
+                const auto arr = nb::cast<nb::ndarray<float, nb::c_contig, nb::device::cpu>>(value);
+                switch (arr.size()) {
+                case 2: set(TC_UNIFORM_VEC2, arr.data(), 2 * sizeof(float)); break;
+                case 3: set(TC_UNIFORM_VEC3, arr.data(), 3 * sizeof(float)); break;
+                case 4: set(TC_UNIFORM_VEC4, arr.data(), 4 * sizeof(float)); break;
+                case 16:
+                    tc::Log::error("set_param('%s') rejects raw 16-element buffers, use Mat44f or Mat44",
+                                   name.c_str());
+                    throw std::runtime_error("set_param rejects raw 16-element buffers for Mat4, use Mat44f or Mat44");
+                default:
+                    tc::Log::error("set_param('%s') requires 2, 3 or 4 floats", name.c_str());
+                    throw std::runtime_error("set_param expects float32 buffer size 2, 3, or 4");
+                }
+            } else {
+                throw nb::type_error("unsupported material parameter type");
+            }
+        }
+
+        nb::list read_phases(const TcMaterialRead& held, tc_phase_mask phase) {
+            nb::list result;
+            if (held) {
+                for (size_t i = 0; i < held->phase_count; ++i)
+                    if (!phase || held->phases[i].phase == phase)
+                        result.append(nb::cast(TcMaterialPhaseRef{{}, i, held}));
+            }
+            return result;
+        }
+
+        // Debug drawables submit the same small set of values on most frames.
+        // Clone the material only on the first change and publish at most once.
+        nb::list set_params(TcMaterial& material, nb::dict params, tc_phase_mask phase,
+                            std::optional<nb::dict> textures, std::optional<uint32_t> expected) {
+            auto held = material.read_loaded();
+            if (!held)
+                throw std::runtime_error("cannot set parameters on an unloaded material");
+            if (expected && held->header.version != *expected)
+                throw std::runtime_error("material changed before parameter update");
+            std::optional<TcMaterialEdit> draft;
+            auto begin = [&]() -> TcMaterialEdit& {
+                if (!draft) {
+                    draft.emplace(material.handle);
+                    if (!*draft || (*draft)->header.version != held->header.version)
+                        throw std::runtime_error("material changed before parameter update");
+                }
+                return *draft;
+            };
+            for (auto [key, value] : params) {
+                auto name = nb::cast<std::string>(key);
+                visit_param(name, value, [&](tc_uniform_type type, const void* data, size_t size) {
+                    for (size_t i = 0; i < held->phase_count; ++i) {
+                        const auto& current = held->phases[i];
+                        if (phase && current.phase != phase)
+                            continue;
+                        const auto* old = tc_material_phase_find_uniform(&current, name.c_str());
+                        if (old && old->type == type && std::memcmp(&old->data, data, size) == 0)
+                            continue;
+                        if (!tc_material_phase_set_uniform(begin().get_phase(i), name.c_str(), type, data))
+                            throw std::runtime_error("failed to set uniform '" + name + "'");
+                    }
+                });
+            }
+            if (textures) {
+                if (phase)
+                    throw nb::value_error("texture overrides require all phases");
+                for (auto [key, value] : *textures) {
+                    auto name = nb::cast<std::string>(key);
+                    const auto& texture = nb::cast<const TcTexture&>(value);
+                    if (!tc_material_set_texture(begin().get(), name.c_str(), texture.handle))
+                        throw std::runtime_error("failed to set texture '" + name + "'");
+                }
+            }
+            if (draft) {
+                held = draft->commit_read();
+                if (!held)
+                    throw std::runtime_error("failed to publish material parameters");
+            }
+            return read_phases(held, phase);
+        }
+
+        template <class Target> void bind_phase_writes(nb::class_<Target>& cls) {
+            cls.def("set_uniform_float", [](Target& target, const char* name, float v) {
+                    write_uniform(target, name, TC_UNIFORM_FLOAT, &v);
+                })
+                .def("set_uniform_int", [](Target& target, const char* name, int v) {
+                    write_uniform(target, name, TC_UNIFORM_INT, &v);
+                })
+                .def("set_uniform_vec2", [](Target& target, const char* name, const Vec2& v) {
+                    const float arr[] = {(float)v.x, (float)v.y};
+                    write_uniform(target, name, TC_UNIFORM_VEC2, arr);
+                })
+                .def("set_uniform_vec3", [](Target& target, const char* name, const Vec3& v) {
+                    const float arr[] = {(float)v.x, (float)v.y, (float)v.z};
+                    write_uniform(target, name, TC_UNIFORM_VEC3, arr);
+                })
+                .def("set_uniform_vec4", [](Target& target, const char* name, const Vec4& v) {
+                    const float arr[] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
+                    write_uniform(target, name, TC_UNIFORM_VEC4, arr);
+                })
+                .def("set_uniform_srgb_color", [](Target& target, const char* name, const SrgbColor& value) {
+                    const tc_srgb_color c{value.r, value.g, value.b, value.a};
+                    write_uniform(target, name, TC_UNIFORM_SRGB_COLOR, &c);
+                })
+                .def("set_uniform_linear_color", [](Target& target, const char* name, const LinearColor& value) {
+                    const tc_linear_color c{value.r, value.g, value.b, value.a};
+                    write_uniform(target, name, TC_UNIFORM_LINEAR_COLOR, &c);
+                })
+                .def("set_texture", [](Target& target, const char* name, const TcTexture& tex) {
+                    const bool applied = target.update([&](tc_material_phase* phase) {
+                        return tc_material_phase_set_texture(phase, name, tex.handle);
+                    });
+                    // A private draft can outlive the caller's texture wrapper.
+                    if constexpr (std::is_same_v<Target, MaterialDraft>) {
+                        if (applied)
+                            target.textures.push_back(tex);
+                    }
+                    return applied;
+                })
+                .def("declare_texture",
+                     [](Target& target, const char* name, const std::optional<std::string>& encoding) {
+                         if (encoding && *encoding != "srgb" && *encoding != "linear")
+                             throw nb::value_error("texture slot encoding must be 'srgb' or 'linear'");
+                         if (!target.update([&](tc_material_phase* phase) {
+                                 if (!encoding)
+                                     return tc_material_phase_declare_texture_slot(phase, name);
+                                 return tc_material_phase_declare_texture(
+                                     phase, name, *encoding == "srgb" ? TC_TEXTURE_ENCODING_SRGB : TC_TEXTURE_ENCODING_LINEAR);
+                             }))
+                             throw std::runtime_error("failed to declare texture slot '" + std::string(name) + "'");
+                     },
+                     nb::arg("name"), nb::arg("expected_encoding") = nb::none())
+                .def("set_param",
+                     [](Target& target, const std::string& name, nb::object value) {
+                         visit_param(name, value, [&](tc_uniform_type type, const void* data, size_t) {
+                             write_uniform(target, name.c_str(), type, data);
+                         });
+                     },
+                     nb::arg("name"), nb::arg("value"),
+                     "Set a phase uniform. Mat4 values must be typed Mat44f or Mat44.");
+        }
+
+        nb::dict phase_uniforms(const tc_material_phase* phases, size_t count) {
+            nb::dict result;
+            for (size_t p = 0; p < count; ++p)
+                for (size_t i = 0; i < phases[p].uniform_count; ++i) {
+                    const auto& value = phases[p].uniforms[i];
+                    put_uniform_value(result, value.name, value);
+                }
+            return result;
+        }
+
+        nb::dict phase_textures(const tc_material_phase* phases, size_t count) {
+            nb::dict result;
+            for (size_t p = 0; p < count; ++p)
+                for (size_t i = 0; i < phases[p].texture_count; ++i) {
+                    const auto& binding = phases[p].textures[i];
+                    if (!tc_texture_handle_is_invalid(binding.texture))
+                        result[binding.name] = TcTexture(binding.texture);
+                }
+            return result;
+        }
+
+        nb::dict texture_sources(const TcMaterialRead& held) {
+            nb::dict result;
+            if (!held)
+                return result;
+            for (size_t i = 0; i < held->texture_source_count; ++i) {
+                const auto& source = held->texture_sources[i];
+                nb::dict value;
+                value["kind"] = source.kind;
+                value["target"] = source.source_name;
+                value["channel"] = source.channel;
+                result[source.uniform_name] = std::move(value);
+            }
+            return result;
         }
 
         const tc_shader_abi_resource_decl& require_shader_abi_resource(uint32_t id, const char* context) {
@@ -410,16 +681,23 @@ namespace termin {
             }
             tc_shader_language language = shader_language_from_string(program.language);
 
-            // Create material with uuid hint if provided
-            TcMaterial mat = TcMaterial::create(
-                options.name.is_none() ? program.program : nb::cast<std::string>(options.name), options.shader_uuid);
-            if (!mat.is_valid()) {
+            const auto name = options.name.is_none() ? program.program : nb::cast<std::string>(options.name);
+            if (name.empty())
+                throw std::invalid_argument("material name is required");
+            // A caller may already hold a lazy declaration for this UUID.
+            // A failed parse must leave it unloaded and available for retry.
+            TcMaterial mat = options.shader_uuid.empty()
+                                 ? TcMaterial::create(name)
+                                 : TcMaterial::adopt(tc_material_declare(options.shader_uuid.c_str(), nullptr));
+            if (!mat.is_valid())
                 throw std::runtime_error("Failed to create TcMaterial");
-            }
-
-            mat.set_shader_name(program.program.c_str());
+            auto draft = mat.edit_empty(options.shader_uuid.empty() ? mat.version() : 0);
+            if (!draft)
+                throw std::runtime_error("cannot edit material");
+            draft->header.name = name.c_str();
+            detail::copy_c_string_truncated(draft->shader_name, program.program.c_str());
             if (!options.source_path.is_none()) {
-                mat.set_source_path(nb::cast<std::string>(options.source_path).c_str());
+                draft->source_path = tc_intern_string(nb::cast<std::string>(options.source_path).c_str());
             }
 
             TcTexture white_tex = optional_tc_texture(options.default_white_texture,
@@ -496,11 +774,11 @@ namespace termin {
                     phase_info.shader.surface_producer = &producer_desc;
                 }
 
-                tc_material_phase* phase = mat.add_phase_from_sources(phase_info);
+                tc_material_phase* phase = draft.add_phase_from_sources(phase_info);
 
                 if (!phase) {
                     tc::Log::error("Failed to add phase '%s' to material", shader_phase.phase_mark.c_str());
-                    continue;
+                    throw std::runtime_error("failed to add parsed material phase");
                 }
 
                 // Set available marks
@@ -676,6 +954,7 @@ namespace termin {
                 }
             }
 
+            commit_or_throw(draft);
             return mat;
         }
 
@@ -796,290 +1075,161 @@ namespace termin {
             .def_static("transparent", &tc_render_state_transparent)
             .def_static("wireframe", &tc_render_state_wireframe);
 
-        // Resolve the phase from an owning handle on every Python operation.
-        nb::class_<TcMaterialPhaseRef>(m, "TcMaterialPhase")
+        // Live references follow the current slot. Snapshot references retain
+        // their exact publication and reject all writes.
+        nb::class_<TcMaterialPhaseRef> phase_class(m, "TcMaterialPhase");
+        bind_phase_writes(phase_class);
+        phase_class
             .def("__eq__", [](const TcMaterialPhaseRef& a, const TcMaterialPhaseRef& b) {
-                return tc_material_handle_eq(a.material.handle, b.material.handle) && a.index == b.index;
+                return tc_material_handle_eq(a.handle(), b.handle()) && a.index == b.index && a.version() == b.version();
             }, nb::is_operator())
             .def("__hash__", [](const TcMaterialPhaseRef& ref) {
-                return nb::hash(nb::make_tuple(ref.material.handle.index, ref.material.handle.generation, ref.index));
+                const auto owner = ref.handle();
+                return nb::hash(nb::make_tuple(owner.index, owner.generation, ref.index, ref.version()));
             })
-            .def_prop_ro("phase_mark", [](const TcMaterialPhaseRef& ref) { return ref.value().phase_mark; })
-            .def_prop_ro("phase", [](const TcMaterialPhaseRef& ref) { return ref.value().phase; })
-            .def_prop_ro("priority", [](const TcMaterialPhaseRef& ref) { return ref.value().priority; })
-            .def_prop_ro("texture_count", [](const TcMaterialPhaseRef& ref) { return ref.value().texture_count; })
-            .def_prop_ro("uniform_count", [](const TcMaterialPhaseRef& ref) { return ref.value().uniform_count; })
-            .def_prop_ro("shader", [](const TcMaterialPhaseRef& ref) { return TcShader(ref.value().shader); })
-            .def_prop_ro("textures",
+            .def_prop_ro("phase_mark", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return std::string(held->phases[ref.index].phase_mark);
+            })
+            .def_prop_ro("phase", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return held->phases[ref.index].phase;
+            })
+            .def_prop_ro("priority", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return held->phases[ref.index].priority;
+            })
+            .def_prop_ro("texture_count", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return held->phases[ref.index].texture_count;
+            })
+            .def_prop_ro("uniform_count", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return held->phases[ref.index].uniform_count;
+            })
+            .def_prop_ro("shader", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return TcShader(held->phases[ref.index].shader);
+            })
+            .def_prop_ro("textures", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return phase_textures(held.get_phase(ref.index), 1);
+            })
+            .def_prop_ro("uniforms", [](const TcMaterialPhaseRef& ref) {
+                auto held = ref.read();
+                return phase_uniforms(held.get_phase(ref.index), 1);
+            })
+            .def_prop_rw("state",
                          [](const TcMaterialPhaseRef& ref) {
-                             tc_material_phase& p = ref.value();
-                             nb::dict result;
-                             for (size_t i = 0; i < p.texture_count; i++) {
-                                 std::string name = p.textures[i].name;
-                                 if (!tc_texture_handle_is_invalid(p.textures[i].texture)) {
-                                     result[nb::cast(name)] = TcTexture(p.textures[i].texture);
-                                 }
-                             }
-                             return result;
+                             auto held = ref.read();
+                             return held->phases[ref.index].state;
+                         },
+                         [](const TcMaterialPhaseRef& ref, const tc_render_state& state) {
+                             ref.update([&](tc_material_phase* phase) {
+                                 phase->state = state;
+                                 return true;
+                             });
                          })
-            .def_prop_ro(
-                "uniforms",
-                [](const TcMaterialPhaseRef& ref) {
-                    tc_material_phase& p = ref.value();
-                    nb::dict result;
-                    for (size_t i = 0; i < p.uniform_count; i++) {
-                        std::string name = p.uniforms[i].name;
-                        tc_uniform_value& u = p.uniforms[i];
-                        switch (u.type) {
-                        case TC_UNIFORM_BOOL:
-                        case TC_UNIFORM_INT:
-                            result[nb::cast(name)] = u.data.i;
-                            break;
-                        case TC_UNIFORM_FLOAT:
-                            result[nb::cast(name)] = u.data.f;
-                            break;
-                        case TC_UNIFORM_VEC2:
-                            result[nb::cast(name)] = nb::make_tuple(u.data.v2[0], u.data.v2[1]);
-                            break;
-                        case TC_UNIFORM_VEC3:
-                            result[nb::cast(name)] = Vec3{u.data.v3[0], u.data.v3[1], u.data.v3[2]};
-                            break;
-                        case TC_UNIFORM_VEC4:
-                            result[nb::cast(name)] = Vec4{u.data.v4[0], u.data.v4[1], u.data.v4[2], u.data.v4[3]};
-                            break;
-                        case TC_UNIFORM_SRGB_COLOR:
-                            result[nb::cast(name)] = SrgbColor{
-                                u.data.srgb_color.r, u.data.srgb_color.g, u.data.srgb_color.b, u.data.srgb_color.a};
-                            break;
-                        case TC_UNIFORM_LINEAR_COLOR:
-                            result[nb::cast(name)] = LinearColor{u.data.linear_color.r,
-                                                                 u.data.linear_color.g,
-                                                                 u.data.linear_color.b,
-                                                                 u.data.linear_color.a};
-                            break;
-                        case TC_UNIFORM_MAT4: {
-                            Mat44f value;
-                            std::memcpy(value.data, u.data.m4, sizeof(value.data));
-                            result[nb::cast(name)] = value;
-                            break;
-                        }
-                        default:
-                            break;
-                        }
-                    }
-                    return result;
-                })
-            .def_prop_rw(
-                "state",
-                [](const TcMaterialPhaseRef& ref) { return ref.value().state; },
-                [](const TcMaterialPhaseRef& ref, const tc_render_state& s) { ref.value().state = s; })
-            .def("set_uniform_float",
-                 [](const TcMaterialPhaseRef& ref, const char* name, float v) {
-                     tc_material_phase& p = ref.value();
-                     tc_material_phase_set_uniform(&p, name, TC_UNIFORM_FLOAT, &v);
-                 })
-            .def("set_uniform_int",
-                 [](const TcMaterialPhaseRef& ref, const char* name, int v) {
-                     tc_material_phase& p = ref.value();
-                     tc_material_phase_set_uniform(&p, name, TC_UNIFORM_INT, &v);
-                 })
-            .def("set_uniform_vec2",
-                 [](const TcMaterialPhaseRef& ref, const char* name, const Vec2& v) {
-                     tc_material_phase& p = ref.value();
-                     float arr[2] = {(float)v.x, (float)v.y};
-                     tc_material_phase_set_uniform(&p, name, TC_UNIFORM_VEC2, arr);
-                 })
-            .def("set_uniform_vec3",
-                 [](const TcMaterialPhaseRef& ref, const char* name, const Vec3& v) {
-                     tc_material_phase& p = ref.value();
-                     float arr[3] = {(float)v.x, (float)v.y, (float)v.z};
-                     tc_material_phase_set_uniform(&p, name, TC_UNIFORM_VEC3, arr);
-                 })
-            .def("set_uniform_vec4",
-                 [](const TcMaterialPhaseRef& ref, const char* name, const Vec4& v) {
-                     tc_material_phase& p = ref.value();
-                     float arr[4] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
-                     tc_material_phase_set_uniform(&p, name, TC_UNIFORM_VEC4, arr);
-                 })
-            .def("set_uniform_srgb_color",
-                 [](const TcMaterialPhaseRef& ref, const char* name, const SrgbColor& value) {
-                     tc_material_phase& p = ref.value();
-                     if (!tc_material_phase_set_srgb_color(&p, name, tc_srgb_color{value.r, value.g, value.b, value.a}))
-                         throw std::runtime_error(std::string("failed to set sRGB color uniform '") + name + "'");
-                 })
-            .def("set_uniform_linear_color",
-                 [](const TcMaterialPhaseRef& ref, const char* name, const LinearColor& value) {
-                     tc_material_phase& p = ref.value();
-                     if (!tc_material_phase_set_linear_color(
-                             &p, name, tc_linear_color{value.r, value.g, value.b, value.a}))
-                         throw std::runtime_error(std::string("failed to set linear color uniform '") + name + "'");
-                 })
             .def("get_uniform_srgb_color",
                  [](const TcMaterialPhaseRef& ref, const char* name) -> nb::object {
-                     tc_material_phase& p = ref.value();
+                     auto held = ref.read();
                      tc_srgb_color value;
-                     if (!tc_material_phase_get_srgb_color(&p, name, &value))
+                     if (!tc_material_phase_get_srgb_color(held.get_phase(ref.index), name, &value))
                          return nb::none();
                      return nb::cast(SrgbColor{value.r, value.g, value.b, value.a});
                  })
             .def("get_uniform_linear_color",
                  [](const TcMaterialPhaseRef& ref, const char* name) -> nb::object {
-                     tc_material_phase& p = ref.value();
+                     auto held = ref.read();
                      tc_linear_color value;
-                     if (!tc_material_phase_get_linear_color(&p, name, &value))
+                     if (!tc_material_phase_get_linear_color(held.get_phase(ref.index), name, &value))
                          return nb::none();
                      return nb::cast(LinearColor{value.r, value.g, value.b, value.a});
                  })
-            .def("set_texture",
-                 [](const TcMaterialPhaseRef& ref, const char* name, TcTexture& tex) {
-                     tc_material_phase& p = ref.value();
-                     return tc_material_phase_set_texture(&p, name, tex.handle);
-                 })
-            .def(
-                "declare_texture",
-                [](const TcMaterialPhaseRef& ref, const char* name, nb::object encoding) {
-                    tc_material_phase& p = ref.value();
-                    if (encoding.is_none()) {
-                        if (!tc_material_phase_declare_texture_slot(&p, name)) {
-                            throw std::runtime_error("failed to declare texture slot '" + std::string(name) + "'");
-                        }
-                        return;
-                    }
-                    const std::string encoding_text = nb::cast<std::string>(encoding);
-                    tc_texture_encoding expected;
-                    if (encoding_text == "srgb") {
-                        expected = TC_TEXTURE_ENCODING_SRGB;
-                    } else if (encoding_text == "linear") {
-                        expected = TC_TEXTURE_ENCODING_LINEAR;
-                    } else {
-                        throw nb::value_error("texture slot encoding must be 'srgb' or 'linear'");
-                    }
-                    if (!tc_material_phase_declare_texture(&p, name, expected)) {
-                        throw std::runtime_error("failed to declare texture slot '" + std::string(name) + "'");
-                    }
-                },
-                nb::arg("name"),
-                nb::arg("expected_encoding") = nb::none())
-            .def("set_available_marks",
-                 [](const TcMaterialPhaseRef& ref, const std::vector<std::string>& marks) {
-                     tc_material_phase& p = ref.value();
-                     p.available_mark_count = std::min(marks.size(), (size_t)TC_MATERIAL_MAX_MARKS);
-                     for (size_t i = 0; i < p.available_mark_count; i++) {
-                         strncpy(p.available_marks[i], marks[i].c_str(), TC_PHASE_MARK_MAX - 1);
-                         p.available_marks[i][TC_PHASE_MARK_MAX - 1] = '\0';
-                     }
-                 })
-            .def("get_available_marks",
-                 [](const TcMaterialPhaseRef& ref) -> std::vector<std::string> {
-                     tc_material_phase& p = ref.value();
-                     std::vector<std::string> result;
-                     for (size_t i = 0; i < p.available_mark_count; i++) {
-                         result.push_back(p.available_marks[i]);
-                     }
-                     return result;
-                 })
-            // available_marks property for Material API compatibility
-            .def_prop_ro("available_marks",
-                         [](const TcMaterialPhaseRef& ref) -> std::vector<std::string> {
-                             tc_material_phase& p = ref.value();
-                             std::vector<std::string> result;
-                             for (size_t i = 0; i < p.available_mark_count; i++) {
-                                 result.push_back(p.available_marks[i]);
-                             }
-                             return result;
-                         })
-            // set_phase_mark for Material API compatibility
-            .def(
-                "set_phase_mark",
-                [](const TcMaterialPhaseRef& ref, const std::string& mark) {
-                    tc_material_phase& p = ref.value();
-                    const tc_phase_mask phase = tc_phase_find(mark.c_str());
-                    if (phase == TC_PHASE_NONE) {
-                        throw nb::value_error("phase is not present in the project registry");
-                    }
-                    p.phase = phase;
-                    strncpy(p.phase_mark, mark.c_str(), TC_PHASE_MARK_MAX - 1);
-                    p.phase_mark[TC_PHASE_MARK_MAX - 1] = '\0';
-                },
-                nb::arg("mark"))
-            // set_param for Material API compatibility (variant-based uniform setter)
-            .def(
-                "set_param",
-                [](const TcMaterialPhaseRef& ref, const std::string& name, nb::object value) {
-                    tc_material_phase& p = ref.value();
-                    if (nb::isinstance<nb::bool_>(value)) {
-                        int v = nb::cast<bool>(value) ? 1 : 0;
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_INT, &v);
-                    } else if (nb::isinstance<nb::int_>(value)) {
-                        int v = nb::cast<int>(value);
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_INT, &v);
-                    } else if (nb::isinstance<nb::float_>(value)) {
-                        float v = nb::cast<float>(value);
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_FLOAT, &v);
-                    } else if (nb::isinstance<Vec2>(value)) {
-                        Vec2 v = nb::cast<Vec2>(value);
-                        float arr[2] = {(float)v.x, (float)v.y};
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_VEC2, arr);
-                    } else if (nb::isinstance<Vec3>(value)) {
-                        Vec3 v = nb::cast<Vec3>(value);
-                        float arr[3] = {(float)v.x, (float)v.y, (float)v.z};
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_VEC3, arr);
-                    } else if (nb::isinstance<SrgbColor>(value)) {
-                        const SrgbColor c = nb::cast<SrgbColor>(value);
-                        if (!tc_material_phase_set_srgb_color(&p, name.c_str(), tc_srgb_color{c.r, c.g, c.b, c.a})) {
-                            tc::Log::error("TcMaterialPhase.set_param('%s') rejected SrgbColor", name.c_str());
-                            throw std::runtime_error("set_param rejected SrgbColor for '" + name + "'");
-                        }
-                    } else if (nb::isinstance<LinearColor>(value)) {
-                        const LinearColor c = nb::cast<LinearColor>(value);
-                        if (!tc_material_phase_set_linear_color(
-                                &p, name.c_str(), tc_linear_color{c.r, c.g, c.b, c.a})) {
-                            tc::Log::error("TcMaterialPhase.set_param('%s') rejected LinearColor", name.c_str());
-                            throw std::runtime_error("set_param rejected LinearColor for '" + name + "'");
-                        }
-                    } else if (nb::isinstance<Vec4>(value)) {
-                        Vec4 v = nb::cast<Vec4>(value);
-                        float arr[4] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_VEC4, arr);
-                    } else if (nb::isinstance<Mat44f>(value)) {
-                        const Mat44f matrix = nb::cast<Mat44f>(value);
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_MAT4, matrix.data);
-                    } else if (nb::isinstance<Mat44>(value)) {
-                        const Mat44f matrix = nb::cast<Mat44>(value).to_float();
-                        tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_MAT4, matrix.data);
-                    } else if (supports_python_buffer(value)) {
-                        auto arr = nb::cast<nb::ndarray<float, nb::c_contig, nb::device::cpu>>(value);
-                        size_t size = arr.size();
-                        float* ptr = arr.data();
-                        if (size == 2) {
-                            tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_VEC2, ptr);
-                        } else if (size == 3) {
-                            tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_VEC3, ptr);
-                        } else if (size == 4) {
-                            tc_material_phase_set_uniform(&p, name.c_str(), TC_UNIFORM_VEC4, ptr);
-                        } else if (size == 16) {
-                            tc::Log::error("tc_material_phase.set_param('%s') rejects raw 16-element buffers: "
-                                           "Mat4 GPU data is column-major; pass termin.geombase.Mat44f or Mat44",
-                                           name.c_str());
-                            throw std::runtime_error(
-                                "tc_material_phase.set_param rejects raw 16-element buffers for Mat4; "
-                                "pass Mat44f or Mat44");
-                        } else {
-                            tc::Log::error(
-                                "tc_material_phase.set_param('%s') expects float32 buffer size 2, 3, or 4; got %zu",
-                                name.c_str(),
-                                size);
-                            throw std::runtime_error(
-                                "tc_material_phase.set_param expects float32 buffer size 2, 3, or 4; "
-                                "Mat4 requires Mat44f or Mat44");
-                        }
-                    }
-                },
-                nb::arg("name"),
-                nb::arg("value"),
-                "Set a phase uniform. Mat4 values must be Mat44f or Mat44 and are uploaded "
-                "in GPU/Slang column-major order; raw 16-element buffers are rejected because "
-                "their matrix order is ambiguous.");
+            .def("set_available_marks", [](const TcMaterialPhaseRef& ref, const std::vector<std::string>& marks) {
+                ref.update([&](tc_material_phase* phase) {
+                    set_marks(*phase, marks);
+                    return true;
+                });
+            })
+            .def("get_available_marks", &get_marks)
+            .def_prop_ro("available_marks", &get_marks)
+            .def("set_phase_mark",
+                 [](const TcMaterialPhaseRef& ref, const std::string& mark) {
+                     const tc_phase_mask phase = tc_phase_find(mark.c_str());
+                     if (phase == TC_PHASE_NONE)
+                         throw nb::value_error("phase is not present in the project registry");
+                     ref.update([&](tc_material_phase* p) {
+                         p->phase = phase;
+                         detail::copy_c_string_truncated(p->phase_mark, mark.c_str());
+                         return true;
+                     });
+                 },
+                 nb::arg("mark"));
+
+        nb::class_<TcMaterialRead>(m, "TcMaterialData")
+            .def_prop_ro("uuid", [](const TcMaterialRead& held) { return std::string(held->header.uuid); })
+            .def_prop_ro("name", [](const TcMaterialRead& held) {
+                return std::string(held->header.name ? held->header.name : "");
+            })
+            .def_prop_ro("version", [](const TcMaterialRead& held) { return held->header.version; })
+            .def_prop_ro("version_key", [](const TcMaterialRead& held) {
+                return nb::make_tuple(held->self_handle.index, held->self_handle.generation, held->header.version);
+            })
+            .def_prop_ro("shader_name", [](const TcMaterialRead& held) { return std::string(held->shader_name); })
+            .def_prop_ro("shader_program_uuid", [](const TcMaterialRead& held) {
+                return std::string(held->shader_program_uuid);
+            })
+            .def_prop_ro("shader_program_version", [](const TcMaterialRead& held) {
+                return held->shader_program_version;
+            })
+            .def_prop_ro("source_path", [](const TcMaterialRead& held) {
+                return std::string(held->source_path ? held->source_path : "");
+            })
+            .def_prop_ro("active_phase_mark", [](const TcMaterialRead& held) {
+                return std::string(held->active_phase_mark);
+            })
+            .def_prop_ro("phase_count", [](const TcMaterialRead& held) { return held->phase_count; })
+            .def("get_phase", [](const TcMaterialRead& held, size_t index) -> std::optional<TcMaterialPhaseRef> {
+                if (!held.get_phase(index))
+                    return std::nullopt;
+                return TcMaterialPhaseRef{{}, index, held};
+            }, nb::arg("index"))
+            .def_prop_ro("phases", [](const TcMaterialRead& held) { return read_phases(held, 0); })
+            .def_prop_ro("texture_sources", &texture_sources)
+            .def_prop_ro("uniforms", [](const TcMaterialRead& held) {
+                return phase_uniforms(held->phases, held->phase_count);
+            })
+            .def_prop_ro("textures", [](const TcMaterialRead& held) {
+                return phase_textures(held->phases, held->phase_count);
+            });
+
+        nb::class_<MaterialDraft> draft_class(m, "_MaterialDraft");
+        bind_phase_writes(draft_class);
+        draft_class
+            .def(nb::init<const TcMaterial&, uint32_t, const char*, const char*, const char*, const char*, uint32_t>(),
+                 nb::arg("material"), nb::arg("expected_version"), nb::arg("name"), nb::arg("source_path"),
+                 nb::arg("shader_name"), nb::arg("program_uuid"), nb::arg("program_version"))
+            .def("add_phase", [](MaterialDraft& draft, const TcShader& shader, const char* mark,
+                                 int priority, const tc_render_state& state, const std::vector<std::string>& marks) {
+                if (!shader.is_valid())
+                    throw std::runtime_error("cannot add a phase with an invalid shader");
+                auto* phase = draft.edit.add_phase(shader, mark, priority);
+                if (!phase)
+                    throw std::runtime_error("failed to add material phase");
+                phase->state = state;
+                set_marks(*phase, marks);
+            })
+            .def("set_texture_source", [](MaterialDraft& draft, const char* name, const char* kind,
+                                          const char* target, const char* channel) {
+                if (!tc_material_set_texture_source(draft.edit.get(), name, kind, target, channel))
+                    throw std::runtime_error("failed to set texture source for '" + std::string(name) + "'");
+            })
+            .def("commit", [](MaterialDraft& draft) {
+                commit_or_throw(draft.edit);
+                draft.textures.clear();
+                draft.owner = TcMaterial{};
+            });
 
         nb::class_<TcMaterial>(m, "TcMaterial")
             .def(nb::init<>())
@@ -1130,21 +1280,25 @@ namespace termin {
                          priority = nb::cast<int>(kwargs["priority"]);
                      }
 
+                     auto draft = mat.edit();
+                     if (!draft)
+                         throw std::runtime_error("cannot edit material");
                      // Add phase with shader
                      tc_material_phase* phase = nullptr;
                      if (shader.is_valid()) {
-                         phase = mat.add_phase(shader, phase_mark.c_str(), priority);
-                         if (phase) {
-                             phase->state = rs;
-                         }
+                         phase = draft.add_phase(shader, phase_mark.c_str(), priority);
+                         if (!phase)
+                             throw std::runtime_error("failed to add material phase");
+                         phase->state = rs;
                      }
 
                      // Set other properties
                      if (kwargs.contains("source_path")) {
-                         mat.set_source_path(nb::cast<std::string>(kwargs["source_path"]).c_str());
+                         draft->source_path = tc_intern_string(nb::cast<std::string>(kwargs["source_path"]).c_str());
                      }
                      if (kwargs.contains("shader_name")) {
-                         mat.set_shader_name(nb::cast<std::string>(kwargs["shader_name"]).c_str());
+                         detail::copy_c_string_truncated(draft->shader_name,
+                                                         nb::cast<std::string>(kwargs["shader_name"]).c_str());
                      }
 
                      // Set color
@@ -1168,10 +1322,12 @@ namespace termin {
                              nb::object val = nb::borrow<nb::object>(item.second);
                              if (nb::isinstance<TcTexture>(val)) {
                                  TcTexture tex = nb::cast<TcTexture>(val);
-                                 tc_material_phase_set_texture(phase, key.c_str(), tex.handle);
+                                 if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle))
+                                     throw std::runtime_error("failed to set texture '" + key + "'");
                              } else {
                                  TcTexture tex = require_tc_texture(val, "TcMaterial(textures)");
-                                 tc_material_phase_set_texture(phase, key.c_str(), tex.handle);
+                                 if (!tc_material_phase_set_texture(phase, key.c_str(), tex.handle))
+                                     throw std::runtime_error("failed to set texture '" + key + "'");
                              }
                          }
                      }
@@ -1184,21 +1340,26 @@ namespace termin {
                              nb::object val = nb::borrow<nb::object>(item.second);
                              if (nb::isinstance<nb::bool_>(val)) {
                                  int v = nb::cast<bool>(val) ? 1 : 0;
-                                 tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_INT, &v);
+                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_INT, &v))
+                                     throw std::runtime_error("failed to set uniform '" + key + "'");
                              } else if (nb::isinstance<nb::int_>(val)) {
                                  int v = nb::cast<int>(val);
-                                 tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_INT, &v);
+                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_INT, &v))
+                                     throw std::runtime_error("failed to set uniform '" + key + "'");
                              } else if (nb::isinstance<nb::float_>(val)) {
                                  float v = nb::cast<float>(val);
-                                 tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_FLOAT, &v);
+                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_FLOAT, &v))
+                                     throw std::runtime_error("failed to set uniform '" + key + "'");
                              } else if (nb::isinstance<Vec3>(val)) {
                                  Vec3 v = nb::cast<Vec3>(val);
                                  float arr[3] = {(float)v.x, (float)v.y, (float)v.z};
-                                 tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_VEC3, arr);
+                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_VEC3, arr))
+                                     throw std::runtime_error("failed to set uniform '" + key + "'");
                              } else if (nb::isinstance<Vec4>(val)) {
                                  Vec4 v = nb::cast<Vec4>(val);
                                  float arr[4] = {(float)v.x, (float)v.y, (float)v.z, (float)v.w};
-                                 tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_VEC4, arr);
+                                 if (!tc_material_phase_set_uniform(phase, key.c_str(), TC_UNIFORM_VEC4, arr))
+                                     throw std::runtime_error("failed to set uniform '" + key + "'");
                              } else if (nb::isinstance<SrgbColor>(val)) {
                                  const SrgbColor c = nb::cast<SrgbColor>(val);
                                  if (!tc_material_phase_set_srgb_color(
@@ -1213,12 +1374,13 @@ namespace termin {
                          }
                      }
 
+                     commit_or_throw(draft);
                      // Use placement new to construct in-place
                      new (self) TcMaterial(std::move(mat));
                  })
             .def_static("from_uuid", &TcMaterial::from_uuid, nb::arg("uuid"))
             .def_static("declare", [](const std::string& uuid, const std::string& name) {
-                return TcMaterial(tc_material_declare(uuid.c_str(), name.c_str()));
+                return TcMaterial::adopt(tc_material_declare(uuid.c_str(), name.c_str()));
             }, nb::arg("uuid"), nb::arg("name") = "")
             .def_static("from_name", &TcMaterial::from_name, nb::arg("name"))
             .def_static("get_or_create", &TcMaterial::get_or_create, nb::arg("uuid"), nb::arg("name"))
@@ -1229,6 +1391,22 @@ namespace termin {
                 nb::arg("new_uuid") = "")
             .def_prop_ro("is_valid", &TcMaterial::is_valid)
             .def_prop_ro("is_loaded", &TcMaterial::is_loaded)
+            .def("read", [](const TcMaterial& self) -> std::optional<TcMaterialRead> {
+                auto held = self.read_loaded();
+                if (!held)
+                    return std::nullopt;
+                return held;
+            }, "Retain the current immutable material version, loading it if necessary.")
+            .def("read_phases", [](const TcMaterial& self, tc_phase_mask phase) {
+                return read_phases(self.read_loaded(), phase);
+            }, nb::arg("phase") = 0, "Take read-only snapshots of all matching phases in one version.")
+            .def("set_params", &set_params, nb::arg("params"), nb::arg("phase") = 0,
+                 nb::arg("textures") = nb::none(), nb::arg("expected_version") = nb::none(),
+                 "Update matching phases atomically and return their read-only snapshots. Zero selects all phases.")
+            .def("_same_record", [](const TcMaterial& self, const TcMaterial& other) {
+                return self.is_valid() && tc_material_handle_eq(self.handle, other.handle);
+            })
+            .def("_unpublish", [](const TcMaterial& self) { return tc_material_unpublish(self.handle); })
             .def_prop_ro("uuid", &TcMaterial::uuid)
             .def_prop_rw("name", &TcMaterial::name, &TcMaterial::set_name)
             .def_prop_ro("version", &TcMaterial::version)
@@ -1236,14 +1414,27 @@ namespace termin {
             .def_prop_ro("shader_program_uuid", &TcMaterial::shader_program_uuid)
             .def_prop_ro("shader_program_version", &TcMaterial::shader_program_version)
             .def("set_shader_program_dependency",
-                 &TcMaterial::set_shader_program_dependency,
+                 [](TcMaterial& self, const char* uuid, uint32_t version, std::optional<uint32_t> expected) {
+                     auto draft = self.edit();
+                     if (!draft || (expected && draft->header.version != *expected))
+                         throw std::runtime_error("material changed before shader dependency update");
+                     detail::copy_c_string_truncated(draft->shader_program_uuid, uuid);
+                     draft->shader_program_version = version;
+                     commit_or_throw(draft);
+                 },
                  nb::arg("uuid"),
-                 nb::arg("version"))
+                 nb::arg("version"),
+                 nb::arg("expected_version") = nb::none())
             .def_prop_rw("source_path", &TcMaterial::source_path, &TcMaterial::set_source_path)
             .def_prop_ro("phase_count", &TcMaterial::phase_count)
             .def(
                 "get_phase",
-                [](TcMaterial& self, size_t index) { return TcMaterialPhaseRef::from_phase(self.get_phase(index)); },
+                [](const TcMaterial& self, size_t index) -> std::optional<TcMaterialPhaseRef> {
+                    auto held = self.read_loaded();
+                    if (!held.get_phase(index))
+                        return std::nullopt;
+                    return TcMaterialPhaseRef{self, index};
+                },
                 nb::arg("index"))
             .def_prop_ro("phases",
                          [](TcMaterial& self) {
@@ -1255,9 +1446,16 @@ namespace termin {
                          })
             .def(
                 "default_phase",
-                [](TcMaterial& self) { return TcMaterialPhaseRef::from_phase(self.default_phase()); })
+                [](const TcMaterial& self) -> std::optional<TcMaterialPhaseRef> {
+                    auto held = self.read_loaded();
+                    if (!held.default_phase())
+                        return std::nullopt;
+                    return TcMaterialPhaseRef{self, 0};
+                })
             .def("clear_phases", &TcMaterial::clear_phases)
-            .def("replace_content", &TcMaterial::replace_content, nb::arg("source"))
+            .def("replace_content", [](TcMaterial& self, const TcMaterial& source, std::optional<uint32_t> expected) {
+                return self.replace_content(source, expected.value_or(self.version()));
+            }, nb::arg("source"), nb::arg("expected_version") = nb::none())
             .def(
                 "add_phase",
                 [](TcMaterial& self, TcShader& shader, const std::string& phase_mark, int priority) {
@@ -1268,12 +1466,15 @@ namespace termin {
                         throw std::runtime_error("TcMaterial.add_phase requires a valid TcShader");
                     }
 
-                    tc_material_phase* phase = self.add_phase(shader, phase_mark.c_str(), priority);
+                    auto draft = self.edit();
+                    tc_material_phase* phase = draft.add_phase(shader, phase_mark.c_str(), priority);
                     if (!phase) {
                         tc::Log::error("Failed to add phase '%s' to material '%s'", phase_mark.c_str(), self.name());
                         throw std::runtime_error("Failed to add material phase");
                     }
-                    return TcMaterialPhaseRef::from_phase(phase);
+                    const size_t index = phase->owner_phase_index;
+                    commit_or_throw(draft);
+                    return TcMaterialPhaseRef{self, index};
                 },
                 nb::arg("shader"),
                 nb::arg("phase_mark") = "opaque",
@@ -1327,7 +1528,13 @@ namespace termin {
                     phase_info.priority = priority;
                     phase_info.state = state;
 
-                    return TcMaterialPhaseRef::from_phase(self.add_phase_from_sources(phase_info));
+                    auto draft = self.edit();
+                    const auto* phase = draft.add_phase_from_sources(phase_info);
+                    if (!phase)
+                        throw std::runtime_error("failed to add material phase from sources");
+                    const size_t index = phase->owner_phase_index;
+                    commit_or_throw(draft);
+                    return TcMaterialPhaseRef{self, index};
                 },
                 nb::arg("vertex_source"),
                 nb::arg("fragment_source"),
@@ -1388,12 +1595,21 @@ namespace termin {
                  })
             .def(
                 "set_texture",
-                [](TcMaterial& self, const char* name, TcTexture& tex) -> size_t {
-                    return self.set_texture(name, tex);
+                [](TcMaterial& self, const char* name, TcTexture& tex, const char* target, const char* channel) -> size_t {
+                    if (!*target)
+                        return self.set_texture(name, tex);
+                    auto draft = self.edit();
+                    const auto count = tc_material_set_texture(draft.get(), name, tex.handle);
+                    if (!count || !tc_material_set_texture_source(draft.get(), name, "render_target", target, channel))
+                        return 0;
+                    commit_or_throw(draft);
+                    return count;
                 },
                 nb::arg("name"),
                 nb::arg("texture"),
-                "Set a material texture transactionally across all phases.")
+                nb::arg("render_target") = "",
+                nb::arg("channel") = "color",
+                "Set a texture and optional symbolic render target atomically across all phases.")
             .def(
                 "set_texture_source",
                 [](TcMaterial& self,
@@ -1411,64 +1627,23 @@ namespace termin {
                 nb::arg("source_name"),
                 nb::arg("channel"))
             .def("clear_texture_source", &TcMaterial::clear_texture_source, nb::arg("uniform_name"))
-            .def_prop_ro("texture_sources",
-                         [](TcMaterial& self) -> nb::dict {
-                             nb::dict result;
-                             const tc_material* material = self.get();
-                             if (!material)
-                                 return result;
-                             for (size_t i = 0; i < material->texture_source_count; ++i) {
-                                 const tc_material_texture_source& source = material->texture_sources[i];
-                                 nb::dict value;
-                                 value["kind"] = source.kind;
-                                 value["target"] = source.source_name;
-                                 value["channel"] = source.channel;
-                                 result[source.uniform_name] = std::move(value);
-                             }
-                             return result;
-                         })
-            // Phase access
+            .def_prop_ro("texture_sources", [](const TcMaterial& self) {
+                return texture_sources(self.read_loaded());
+            })
             .def_prop_rw("active_phase_mark", &TcMaterial::active_phase_mark, &TcMaterial::set_active_phase_mark)
-            // uniforms property for Material API compatibility (aggregated from all phases)
-            .def_prop_ro("uniforms",
-                         [](TcMaterial& self) -> nb::dict {
-                             nb::dict result;
-                             for (size_t phase_index = 0; phase_index < self.phase_count(); phase_index++) {
-                                 tc_material_phase* phase = self.get_phase(phase_index);
-                                 if (!phase)
-                                     continue;
-                                 for (size_t i = 0; i < phase->uniform_count; i++) {
-                                     std::string name = phase->uniforms[i].name;
-                                     put_uniform_value(result, name, phase->uniforms[i]);
-                                 }
-                             }
-                             return result;
-                         })
-            // textures property for Material API compatibility (aggregated from all phases)
-            .def_prop_ro("textures",
-                         [](TcMaterial& self) -> nb::dict {
-                             nb::dict result;
-                             for (size_t phase_index = 0; phase_index < self.phase_count(); phase_index++) {
-                                 tc_material_phase* phase = self.get_phase(phase_index);
-                                 if (!phase)
-                                     continue;
-                                 for (size_t i = 0; i < phase->texture_count; i++) {
-                                     std::string name = phase->textures[i].name;
-                                     if (!tc_texture_handle_is_invalid(phase->textures[i].texture)) {
-                                         result[nb::cast(name)] = TcTexture(phase->textures[i].texture);
-                                     }
-                                 }
-                             }
-                             return result;
-                         })
-            // shader property for Material API compatibility (from default phase)
-            .def_prop_ro("shader",
-                         [](TcMaterial& self) -> TcShader {
-                             tc_material_phase* phase = self.default_phase();
-                             if (!phase)
-                                 return TcShader();
-                             return TcShader(phase->shader);
-                         })
+            .def_prop_ro("uniforms", [](const TcMaterial& self) {
+                auto held = self.read_loaded();
+                return held ? phase_uniforms(held->phases, held->phase_count) : nb::dict();
+            })
+            .def_prop_ro("textures", [](const TcMaterial& self) {
+                auto held = self.read_loaded();
+                return held ? phase_textures(held->phases, held->phase_count) : nb::dict();
+            })
+            .def_prop_ro("shader", [](const TcMaterial& self) {
+                auto held = self.read_loaded();
+                const auto* phase = held.default_phase();
+                return phase ? TcShader(phase->shader) : TcShader{};
+            })
             // Serialization
             .def("serialize", [](const TcMaterial& self) {
                 nb::dict d;
@@ -1510,7 +1685,8 @@ namespace termin {
             []() -> nb::list {
                 nb::list result;
                 size_t count = 0;
-                tc_material_info* infos = tc_material_get_all_info(&count);
+                std::unique_ptr<tc_material_info[], decltype(&tc_material_free_all_info)> infos(
+                    tc_material_get_all_info(&count), &tc_material_free_all_info);
                 if (!infos)
                     return result;
 
@@ -1526,7 +1702,6 @@ namespace termin {
                     result.append(d);
                 }
 
-                free(infos);
                 return result;
             },
             "Get info for all materials in the registry");

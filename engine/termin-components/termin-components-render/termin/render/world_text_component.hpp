@@ -56,8 +56,8 @@ namespace termin {
         mutable std::string loaded_font_path_;
         mutable std::unique_ptr<tgfx::Text3DRenderer> renderer_;
 
-        tc_material_phase* select_material_phase(const tc_render_item_collect_context& context) const;
-        tc_material_phase* sync_material_phase() const;
+        TcMaterialRead select_material_phase(const tc_render_item_collect_context& context) const;
+        TcMaterialRead sync_material_phase() const;
         tgfx::FontAtlas* ensure_font(const char* captured_font_path) const;
 
     public:

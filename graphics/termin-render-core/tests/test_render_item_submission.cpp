@@ -818,7 +818,11 @@ FragmentOutput fs_main() {
     termin::TcMaterial material =
         termin::TcMaterial::create("static-position-debug-material", "static-position-debug-material-test");
     REQUIRE(material.is_valid());
-    tc_material_phase* phase = material.add_phase_from_sources(phase_info);
+    auto draft = material.edit();
+    REQUIRE(draft.add_phase_from_sources(phase_info));
+    REQUIRE(draft.commit());
+    auto retained = material.read();
+    const tc_material_phase* phase = retained.default_phase();
     REQUIRE(phase != nullptr);
     termin::TcShader candidate(phase->shader);
     REQUIRE(candidate.is_valid());
@@ -897,6 +901,8 @@ FragmentOutput fs_main() {
     CHECK(rejected.empty());
     CHECK(missing_uv_diagnostic);
     REQUIRE(tc_mesh_release(mesh_handle));
+    retained = {};
+    material = {};
 
     tc_mesh_shutdown();
     tc_material_shutdown();
