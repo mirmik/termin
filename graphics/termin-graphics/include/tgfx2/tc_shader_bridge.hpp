@@ -19,8 +19,10 @@
 #include "tgfx2/handles.hpp"
 #include "tgfx2/shader_artifact_target.hpp"
 #include "tgfx2/tgfx2_api.h"
+#include "tgfx/tgfx_shader_handle.hpp"
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -47,27 +49,31 @@ namespace termin {
     // Authoritative per-device view of one registry shader. Re-resolving the
     // view is cheap on a cache hit and observes both source and artifact
     // resolver generations before exposing native handles to a renderer.
+    // source pins the registry version. resolved_shader owns the device's
+    // reflected layout and contract, which can outlive the native handles.
     struct Tgfx2ShaderView {
         tgfx::ShaderHandle vertex_shader;
         tgfx::ShaderHandle fragment_shader;
         uint32_t source_version = 0;
         uint64_t artifact_revision = 0;
+        TcShaderRead source;
+        std::shared_ptr<const tc_shader> resolved_shader;
     };
 
     // Ensure the tgfx2 vertex and fragment ShaderHandles for `shader` are live
     // and up to date for the given device. The device compiles on first call or
-    // when the shader version has advanced past the cached one; stale handles
-    // are destroyed by the device cache before recompiling.
+    // for a new immutable version. The caller retains the source through
+    // command recording. Use the resolving API to also obtain device reflection.
     //
     // Returns true on success (out handles valid), false on any error
     // (missing sources, compile failure, NULL arguments). On failure, out
     // arguments are left in whatever state they had on entry.
-    TGFX2_API bool tc_shader_ensure_tgfx2(::tc_shader* shader,
+    TGFX2_API bool tc_shader_ensure_tgfx2(const ::tc_shader* shader,
                                           tgfx::IRenderDevice* device,
                                           tgfx::ShaderHandle* out_vs,
                                           tgfx::ShaderHandle* out_fs);
 
-    TGFX2_API bool tc_shader_resolve_tgfx2(::tc_shader* shader,
+    TGFX2_API bool tc_shader_resolve_tgfx2(const ::tc_shader* shader,
                                            tgfx::IRenderDevice* device,
                                            Tgfx2ShaderView* out_view);
 
@@ -111,6 +117,8 @@ namespace termin {
                                                           tgfx::BackendType backend,
                                                           tgfx::ShaderStage stage,
                                                           std::vector<uint8_t>& out);
+    // The following stage loaders merge reflection into a private shader
+    // builder or a detached tc_shader_clone(). Never pass a published read.
     TGFX2_API bool tgfx2_load_or_compile_shader_artifact_for_backend(::tc_shader* shader,
                                                                      tgfx::BackendType backend,
                                                                      tgfx::ShaderStage stage,
@@ -127,7 +135,8 @@ namespace termin {
                                                                     tgfx::ShaderArtifactTarget target,
                                                                     tgfx::ShaderStage stage,
                                                                     std::vector<uint8_t>& out,
-                                                                    ShaderArtifactLoadStatus* status = nullptr);
+                                                                    ShaderArtifactLoadStatus* status = nullptr,
+                                                                    std::string* layout_json = nullptr);
     TGFX2_API bool tgfx2_load_or_compile_engine_shader_stage_artifact_for_backend(
         const tgfx::EngineShaderStageSource& shader, tgfx::BackendType backend, std::vector<uint8_t>& out,
         ShaderArtifactLoadStatus* status = nullptr);

@@ -247,7 +247,7 @@ TEST_CASE("material binding passes the CPU sampler and reuses the image after sa
     pass.colors[0].texture = device.create_texture(target);
     REQUIRE(context.begin_pass(pass));
     context.bind_shader(tgfx::ShaderHandle{1}, tgfx::ShaderHandle{2});
-    context.use_shader_resource_layout(&shader);
+    context.use_shader_resource_layout(std::make_shared<const tc_shader>(shader));
     const auto draw = [&]() {
         REQUIRE(termin::apply_material_phase_ubo(&phase, &shader, device, context));
         context.draw_arrays(tgfx::BufferHandle{12}, 3);

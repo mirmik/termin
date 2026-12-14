@@ -7,7 +7,10 @@
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_bridge.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
+#include "tgfx2/tc_shader_cache.hpp"
 
+#include <functional>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -21,18 +24,31 @@ namespace {
         int ensure_mesh_count = 0;
         int fail_buffer_number = 0;
         std::vector<tgfx::BufferHandle> destroyed;
-        std::vector<uint32_t> retired_shaders;
+        std::vector<tgfx::TcShaderKey> retired_shaders;
         std::vector<uint32_t> retired_textures;
+        std::vector<tgfx::ShaderHandle> destroyed_shaders;
+        tgfx::TcShaderCache shader_cache;
+        tgfx::TcDependencyRetirements retirements;
+        uint32_t shader_count = 0;
+        bool fail_fragment = false;
+        std::function<void()> before_fragment;
 
-        void invalidate_tc_shader_cache(uint32_t index) override {
-            retired_shaders.push_back(index);
+        bool ensure_tc_shader(const tc_shader* source,
+                              tgfx::ShaderHandle* vs,
+                              tgfx::ShaderHandle* fs,
+                              std::shared_ptr<const tc_shader>* resolved) override {
+            return shader_cache.ensure(*this, retirements, source, vs, fs, resolved);
+        }
+        void invalidate_tc_shader_cache(tgfx::TcShaderKey key) override {
+            retired_shaders.push_back(key);
+            shader_cache.invalidate(*this, key);
         }
         void invalidate_tc_texture_cache(uint32_t index) override {
             retired_textures.push_back(index);
         }
 
         tgfx::BackendType backend_type() const override {
-            return tgfx::BackendType::Null;
+            return tgfx::BackendType::Vulkan;
         }
         tgfx::BackendCapabilities capabilities() const override {
             return {};
@@ -51,8 +67,14 @@ namespace {
         tgfx::SamplerHandle create_sampler(const tgfx::SamplerDesc&) override {
             return {};
         }
-        tgfx::ShaderHandle create_shader(const tgfx::ShaderDesc&) override {
-            return {};
+        tgfx::ShaderHandle create_shader(const tgfx::ShaderDesc& desc) override {
+            if (before_fragment && desc.stage == tgfx::ShaderStage::Fragment) {
+                auto callback = std::exchange(before_fragment, {});
+                callback();
+            }
+            if (fail_fragment && desc.stage == tgfx::ShaderStage::Fragment)
+                return {};
+            return tgfx::ShaderHandle{++shader_count};
         }
         tgfx::PipelineHandle create_pipeline(const tgfx::PipelineDesc&) override {
             return {};
@@ -66,7 +88,9 @@ namespace {
         }
         void destroy(tgfx::TextureHandle) override {}
         void destroy(tgfx::SamplerHandle) override {}
-        void destroy(tgfx::ShaderHandle) override {}
+        void destroy(tgfx::ShaderHandle shader) override {
+            destroyed_shaders.push_back(shader);
+        }
         void destroy(tgfx::PipelineHandle) override {}
         void destroy(tgfx::ResourceSetHandle) override {}
 
@@ -297,9 +321,13 @@ TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused sl
     tgfx::TcDependencyRetirements retirements;
     auto shader = tc_shader_create(nullptr);
     auto texture = tc_texture_create(nullptr);
-    REQUIRE(tc_shader_acquire(shader));
+    REQUIRE(tc_shader_is_valid(shader));
     REQUIRE(tc_texture_is_valid(texture));
-    retirements.observe(device, *tc_shader_get(shader));
+    {
+        auto source = termin::TcShaderRead::read(shader);
+        REQUIRE(source);
+        retirements.observe(device, *source);
+    }
     retirements.observe(device, *tc_texture_get(texture));
 
     bool released = false;
@@ -315,21 +343,28 @@ TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused sl
     const auto old_texture = texture;
     shader = tc_shader_create(nullptr);
     texture = tc_texture_create(nullptr);
-    REQUIRE(tc_shader_acquire(shader));
+    REQUIRE(tc_shader_is_valid(shader));
     REQUIRE(tc_texture_is_valid(texture));
     REQUIRE_EQ(shader.index, old_shader.index);
     REQUIRE_EQ(texture.index, old_texture.index);
     REQUIRE(shader.generation != old_shader.generation);
     REQUIRE(texture.generation != old_texture.generation);
 
-    retirements.observe(device, *tc_shader_get(shader));
+    {
+        auto source = termin::TcShaderRead::read(shader);
+        REQUIRE(source);
+        retirements.observe(device, *source);
+    }
     retirements.observe(device, *tc_texture_get(texture));
-    REQUIRE_EQ(device.retired_shaders.size(), 1u);
+    // Shader generations have disjoint cache keys. Only textures must
+    // synchronously evict the previous occupant before slot reuse.
+    CHECK(device.retired_shaders.empty());
     REQUIRE_EQ(device.retired_textures.size(), 1u);
-    CHECK_EQ(device.retired_shaders.front(), shader.index);
     CHECK_EQ(device.retired_textures.front(), texture.index);
     retirements.collect(device);
-    CHECK_EQ(device.retired_shaders.size(), 1u);
+    REQUIRE_EQ(device.retired_shaders.size(), 1u);
+    CHECK_EQ(device.retired_shaders.front().index, old_shader.index);
+    CHECK_EQ(device.retired_shaders.front().generation, old_shader.generation);
     CHECK_EQ(device.retired_textures.size(), 1u);
 
     std::thread(release).join();
@@ -340,4 +375,196 @@ TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused sl
     retirements.collect(device);
     CHECK_EQ(device.retired_shaders.size(), 2u);
     CHECK_EQ(device.retired_textures.size(), 2u);
+}
+
+TEST_CASE("Shader device cache retains old frames through failed and successful reload and slot reuse") {
+    FakeRenderDevice device;
+    std::string binding = "old_draw";
+    termin::ShaderArtifactResolver resolver(
+        "memory", {}, {}, false, false,
+        [&](std::string_view path, std::vector<uint8_t>& out) {
+            if (path.ends_with(".layout.json")) {
+                std::string json = R"({"resources":[{"name":")" + binding +
+                    R"(","kind":"constant_buffer","set":0,"binding":0,"stage_mask":1,"size":16}]})";
+                out.assign(json.begin(), json.end());
+                return true;
+            }
+            if (!path.ends_with(".spv"))
+                return false;
+            out = {1, 2, 3, 4};
+            return true;
+        });
+    device.configure_shader_artifacts(resolver);
+    termin::TcShaderCreateInfo info;
+    info.uuid = "gpu-shader-reload";
+    info.language = TC_SHADER_LANGUAGE_SLANG;
+    info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+    info.sources.vertex = "vertex A";
+    info.sources.fragment = "fragment A";
+    auto owner = termin::TcShader::from_sources(info);
+    REQUIRE(owner.is_valid());
+    const auto old_handle = owner.handle;
+    termin::Tgfx2ShaderView old;
+    {
+        auto source = owner.read();
+        REQUIRE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &old));
+        REQUIRE(old.resolved_shader);
+        CHECK_FALSE(tc_shader_has_resource_layout(source.get()));
+        CHECK_FALSE(tc_shader_has_contract(source.get()));
+        CHECK(tc_shader_has_contract(old.resolved_shader.get()));
+        CHECK(tc_shader_find_resource_binding(old.resolved_shader.get(), "old_draw") != nullptr);
+    }
+
+    binding = "new_draw";
+    REQUIRE(owner.set_sources("vertex B", "fragment B"));
+    device.fail_fragment = true;
+    {
+        auto source = owner.read();
+        termin::Tgfx2ShaderView failed;
+        CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &failed));
+        CHECK_FALSE(failed.resolved_shader);
+        CHECK_FALSE(tc_shader_has_resource_layout(source.get()));
+    }
+    REQUIRE_EQ(device.destroyed_shaders.size(), 1u);
+    CHECK(device.destroyed_shaders[0] != old.vertex_shader);
+    CHECK(device.destroyed_shaders[0] != old.fragment_shader);
+    device.fail_fragment = false;
+    REQUIRE(owner.set_sources("vertex C", "fragment C"));
+    termin::Tgfx2ShaderView current;
+    {
+        auto source = owner.read();
+        REQUIRE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &current));
+        CHECK(current.vertex_shader != old.vertex_shader);
+        CHECK(current.fragment_shader != old.fragment_shader);
+        CHECK(tc_shader_find_resource_binding(current.resolved_shader.get(), "new_draw") != nullptr);
+        CHECK(tc_shader_find_resource_binding(current.resolved_shader.get(), "old_draw") == nullptr);
+    }
+    owner = {};
+    REQUIRE_FALSE(tc_shader_is_valid(old_handle));
+    auto replacement = termin::TcShader::from_sources(info);
+    REQUIRE_EQ(replacement.handle.index, old_handle.index);
+    REQUIRE(replacement.handle.generation != old_handle.generation);
+    auto source = replacement.read();
+    termin::Tgfx2ShaderView next;
+    REQUIRE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &next));
+    CHECK(next.vertex_shader != old.vertex_shader);
+    device.retirements.collect(device);
+    CHECK_EQ(device.destroyed_shaders.size(), 1u);
+    {
+        termin::Tgfx2ShaderView again;
+        REQUIRE(termin::tc_shader_resolve_tgfx2(old.source.get(), &device, &again));
+        CHECK(again.vertex_shader == old.vertex_shader);
+        CHECK(again.fragment_shader == old.fragment_shader);
+        CHECK(again.resolved_shader == old.resolved_shader);
+        CHECK(tc_shader_find_resource_binding(again.resolved_shader.get(), "old_draw") != nullptr);
+    }
+    auto layout = old.resolved_shader;
+    const auto old_vs = old.vertex_shader;
+    const auto old_fs = old.fragment_shader;
+    std::thread([&] { old = {}; }).join();
+    CHECK_EQ(device.destroyed_shaders.size(), 1u);
+    device.retirements.collect(device);
+    REQUIRE_EQ(device.destroyed_shaders.size(), 3u);
+    CHECK(device.destroyed_shaders[1] == old_vs);
+    CHECK(device.destroyed_shaders[2] == old_fs);
+    CHECK(tc_shader_find_resource_binding(layout.get(), "old_draw") != nullptr);
+    current = {};
+    device.retirements.collect(device);
+    CHECK_EQ(device.destroyed_shaders.size(), 5u);
+    device.shader_cache.clear(device);
+    CHECK_EQ(device.destroyed_shaders.size(), 7u);
+}
+
+TEST_CASE("Shader device cache rejects unpublished inputs and obsolete resolver work") {
+    FakeRenderDevice device;
+    termin::ShaderArtifactResolver resolver(
+        "memory", {}, {}, false, false,
+        [](std::string_view path, std::vector<uint8_t>& out) {
+            if (!path.ends_with(".spv"))
+                return false;
+            out = {1, 2, 3, 4};
+            return true;
+        });
+    device.configure_shader_artifacts(resolver);
+    termin::TcShaderCreateInfo info;
+    info.uuid = "gpu-shader-revision";
+    info.language = TC_SHADER_LANGUAGE_SLANG;
+    info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+    info.sources.vertex = "vertex";
+    info.sources.fragment = "fragment";
+    auto owner = termin::TcShader::from_sources(info);
+    auto source = owner.read();
+    REQUIRE(source);
+    auto edit = owner.edit();
+    REQUIRE(edit);
+    tgfx::ShaderHandle vs, fs;
+    CHECK_FALSE(termin::tc_shader_ensure_tgfx2(edit.get(), &device, &vs, &fs));
+    CHECK_EQ(device.shader_count, 0u);
+    termin::Tgfx2ShaderView inner;
+    bool resolved = false;
+    device.before_fragment = [&] {
+        device.configure_shader_artifacts(resolver);
+        resolved = termin::tc_shader_resolve_tgfx2(source.get(), &device, &inner);
+    };
+    termin::Tgfx2ShaderView obsolete;
+    CHECK_FALSE(termin::tc_shader_resolve_tgfx2(source.get(), &device, &obsolete));
+    CHECK_FALSE(obsolete.resolved_shader);
+    REQUIRE(resolved);
+    REQUIRE_EQ(device.destroyed_shaders.size(), 2u);
+    for (const auto retired : device.destroyed_shaders) {
+        CHECK(retired != inner.vertex_shader);
+        CHECK(retired != inner.fragment_shader);
+    }
+    REQUIRE(termin::tc_shader_ensure_tgfx2(source.get(), &device, &vs, &fs));
+    CHECK(vs == inner.vertex_shader);
+    CHECK(fs == inner.fragment_shader);
+    CHECK_EQ(device.shader_count, 4u);
+    CHECK_FALSE(termin::tc_shader_ensure_tgfx2(inner.resolved_shader.get(), &device, &vs, &fs));
+    device.shader_cache.clear(device);
+}
+
+TEST_CASE("Shader read-only resolver skips stale dev outputs and pairs fallback bytecode with its own sidecar") {
+    termin::TcShaderCreateInfo info;
+    info.uuid = "gpu-shader-artifact";
+    info.language = TC_SHADER_LANGUAGE_SLANG;
+    info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+    info.sources.fragment = "fragment";
+    auto owner = termin::TcShader::from_sources(info);
+    auto source = owner.read();
+    REQUIRE(source);
+    std::string stamp = "incomplete\n";
+    termin::ShaderArtifactResolver resolver(
+        "writable", {}, {}, false, false,
+        [&](std::string_view path, std::vector<uint8_t>& out) {
+            const bool primary = path.starts_with("writable");
+            std::string text;
+            if (path.ends_with(".artifact")) {
+                if (!primary)
+                    return false;
+                text = stamp;
+            } else if (path.ends_with(".layout.json")) {
+                text = primary ? "incomplete layout" : R"({"resources":[]})";
+            } else {
+                text = primary ? "PARTIAL" : "INSTALLED";
+            }
+            out.assign(text.begin(), text.end());
+            return true;
+        }, {"installed"});
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> copy(tc_shader_clone(source.get()),
+                                                                         tc_shader_free_clone);
+        REQUIRE(copy);
+        std::vector<uint8_t> bytes;
+        std::string layout;
+        REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_target(
+            resolver, copy.get(), tgfx::ShaderArtifactTarget::Vulkan, tgfx::ShaderStage::Fragment, bytes, nullptr,
+            &layout));
+        CHECK(std::string(bytes.begin(), bytes.end()) == "INSTALLED");
+        CHECK(layout == R"({"resources":[]})");
+        CHECK(tc_shader_has_resource_layout(copy.get()));
+        CHECK_FALSE(tc_shader_has_resource_layout(source.get()));
+        stamp = std::string("source_hash=") + source->source_hash +
+                "\nlanguage=slang\ntarget=vulkan\nstage=fragment\nentry=main\nshader_uuid=" + source->uuid +
+                "\nshader_version=" + std::to_string(source->version + 1) + "\n";
+    }
 }

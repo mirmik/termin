@@ -87,28 +87,12 @@ namespace tgfx {
     }
 
     void Text3DRenderer::ensure_shader_(IRenderDevice& device) {
-        vs_ = ShaderHandle{};
-        fs_ = ShaderHandle{};
-
-        termin::Tgfx2ShaderView view;
-        if (termin::builtin_shader_resolve_tgfx2(TEXT3D_SHADER_UUID, &shader_handle_, &device, &view)) {
-            vs_ = view.vertex_shader;
-            fs_ = view.fragment_shader;
-        } else {
+        if (!termin::builtin_shader_resolve_tgfx2(TEXT3D_SHADER_UUID, &shader_handle_, &device, &shader_))
             tc::Log::error("[Text3DRenderer] failed to resolve shader");
-        }
-
-        if (vs_.id == 0 || fs_.id == 0) {
-            tc::Log::error("[Text3DRenderer] shader is unavailable");
-        }
-
     }
 
     void Text3DRenderer::release_gpu() {
-        // Shaders live in the tc_shader registry and are shared across
-        // Text3DRenderer instances; cached handles are local views only.
-        vs_ = ShaderHandle{};
-        fs_ = ShaderHandle{};
+        shader_ = {};
         ctx_ = nullptr;
     }
 
@@ -134,7 +118,7 @@ namespace tgfx {
         if (text_utf8.empty() || font_ == nullptr || ctx_ == nullptr)
             return;
         ensure_shader_(ctx_->device());
-        if (!vs_ || !fs_)
+        if (!shader_.vertex_shader || !shader_.fragment_shader)
             return;
         const bool screen_aligned = expansion_mode_ == ExpansionMode::ScreenAligned;
         const termin::LinearColor& color = options.color;
@@ -165,9 +149,8 @@ namespace tgfx {
         }
 
         RenderContext2& ctx = *ctx_;
-        ctx.bind_shader(vs_, fs_);
-        tc_shader* raw = tc_shader_get(shader_handle_);
-        ctx.use_shader_resource_layout(raw);
+        ctx.bind_shader(shader_.vertex_shader, shader_.fragment_shader);
+        ctx.use_shader_resource_layout(shader_.resolved_shader);
         ctx.set_cull(CullMode::None);
 
         Text3DPushData push{};

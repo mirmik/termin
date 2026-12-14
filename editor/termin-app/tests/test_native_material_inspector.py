@@ -91,6 +91,9 @@ class _Material:
 
 
 class _Program:
+    def pinned(self):
+        return self
+
     phases = [object()]
     properties = [
         {"name": "enabled", "label": "Enabled", "property_type": "Bool", "default": False, "range_min": None, "range_max": None},
@@ -183,7 +186,7 @@ def test_native_material_inspector_projects_and_edits_shared_snapshot():
 
 
 def test_native_material_inspector_keeps_linear_color_out_of_sdr_picker():
-    class LinearProgram:
+    class LinearProgram(_Program):
         phases = _Program.phases
         properties = [
             *_Program.properties,

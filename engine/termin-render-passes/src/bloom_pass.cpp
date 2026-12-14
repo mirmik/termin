@@ -154,21 +154,6 @@ namespace termin {
             composite_ubo_ = make_ubo(sizeof(BloomCompositeParamsStd140));
     }
 
-    static tgfx::ShaderHandle bloom_resolve_fs(tc_shader_handle h,
-                                               tgfx::IRenderDevice* device,
-                                               const char* name,
-                                               ::tc_shader** out_raw = nullptr) {
-        tc_shader* raw = tc_shader_get(h);
-        if (out_raw)
-            *out_raw = raw;
-        tgfx::ShaderHandle fs;
-        if (!raw || !tc_shader_ensure_tgfx2(raw, device, nullptr, &fs)) {
-            tc::Log::error("BloomPass: tc_shader_ensure_tgfx2 failed for %s", name);
-            return {};
-        }
-        return fs;
-    }
-
     void BloomPass::destroy_tgfx2_mip_textures() {
         if (!device2_) {
             mip_textures_.clear();
@@ -295,20 +280,15 @@ namespace termin {
 
         auto& c2 = *ctx.ctx2;
 
-        tc_shader* bright_raw = nullptr;
-        tc_shader* downsample_raw = nullptr;
-        tc_shader* blur_vertical_raw = nullptr;
-        tc_shader* upsample_raw = nullptr;
-        tc_shader* composite_raw = nullptr;
-        tgfx::ShaderHandle bright_fs = bloom_resolve_fs(bright_shader_handle_, device2_, "bright", &bright_raw);
-        tgfx::ShaderHandle downsample_fs =
-            bloom_resolve_fs(downsample_shader_handle_, device2_, "downsample", &downsample_raw);
-        tgfx::ShaderHandle blur_vertical_fs =
-            bloom_resolve_fs(blur_vertical_shader_handle_, device2_, "blur_vertical", &blur_vertical_raw);
-        tgfx::ShaderHandle upsample_fs = bloom_resolve_fs(upsample_shader_handle_, device2_, "upsample", &upsample_raw);
-        tgfx::ShaderHandle composite_fs =
-            bloom_resolve_fs(composite_shader_handle_, device2_, "composite", &composite_raw);
-        if (!bright_fs || !downsample_fs || !blur_vertical_fs || !upsample_fs || !composite_fs) {
+        Tgfx2ShaderView bright, downsample, blur_vertical, upsample, composite;
+        if (!builtin_shader_resolve_tgfx2(BLOOM_BRIGHT_SHADER_UUID, &bright_shader_handle_, device2_, &bright) ||
+            !builtin_shader_resolve_tgfx2(
+                BLOOM_DOWNSAMPLE_SHADER_UUID, &downsample_shader_handle_, device2_, &downsample) ||
+            !builtin_shader_resolve_tgfx2(
+                BLOOM_BLUR_VERTICAL_SHADER_UUID, &blur_vertical_shader_handle_, device2_, &blur_vertical) ||
+            !builtin_shader_resolve_tgfx2(BLOOM_UPSAMPLE_SHADER_UUID, &upsample_shader_handle_, device2_, &upsample) ||
+            !builtin_shader_resolve_tgfx2(BLOOM_COMPOSITE_SHADER_UUID, &composite_shader_handle_, device2_, &composite)) {
+            tc::Log::error("[BloomPass] cannot resolve bloom shaders");
             return;
         }
 
@@ -324,8 +304,8 @@ namespace termin {
 
             c2.begin_pass(mip_textures_[0]);
             c2.set_viewport(0, 0, std::max(1, w >> 1), std::max(1, h >> 1));
-            setup_fsq_state(c2, bright_fs);
-            c2.use_shader_resource_layout(bright_raw);
+            setup_fsq_state(c2, bright.fragment_shader);
+            c2.use_shader_resource_layout(bright.resolved_shader);
             c2.bind_uniform("u_params", bright_ubo_);
             c2.bind_texture("u_texture", input_tex2);
             c2.draw_fullscreen_quad();
@@ -351,8 +331,8 @@ namespace termin {
 
             c2.begin_pass(reconstruction_textures_[i]);
             c2.set_viewport(0, 0, dst_w, dst_h);
-            setup_fsq_state(c2, downsample_fs);
-            c2.use_shader_resource_layout(downsample_raw);
+            setup_fsq_state(c2, downsample.fragment_shader);
+            c2.use_shader_resource_layout(downsample.resolved_shader);
             c2.bind_uniform("u_params", downsample_ubo_);
             c2.bind_texture("u_texture", mip_textures_[i - 1]);
             c2.draw_fullscreen_quad();
@@ -365,8 +345,8 @@ namespace termin {
 
             c2.begin_pass(mip_textures_[i]);
             c2.set_viewport(0, 0, dst_w, dst_h);
-            setup_fsq_state(c2, blur_vertical_fs);
-            c2.use_shader_resource_layout(blur_vertical_raw);
+            setup_fsq_state(c2, blur_vertical.fragment_shader);
+            c2.use_shader_resource_layout(blur_vertical.resolved_shader);
             c2.bind_uniform("u_params", downsample_ubo_);
             c2.bind_texture("u_texture", reconstruction_textures_[i]);
             c2.draw_fullscreen_quad();
@@ -400,8 +380,8 @@ namespace termin {
 
             c2.begin_pass(reconstruction_textures_[i]);
             c2.set_viewport(0, 0, dst_w, dst_h);
-            setup_fsq_state(c2, upsample_fs);
-            c2.use_shader_resource_layout(upsample_raw);
+            setup_fsq_state(c2, upsample.fragment_shader);
+            c2.use_shader_resource_layout(upsample.resolved_shader);
             c2.bind_uniform("u_params", upsample_ubo_);
             c2.bind_texture("u_high", mip_textures_[i]);
             c2.bind_texture("u_low", low_res);
@@ -427,8 +407,8 @@ namespace termin {
 
             c2.begin_pass(horizontal_target);
             c2.set_viewport(0, 0, bloom_w, bloom_h);
-            setup_fsq_state(c2, downsample_fs);
-            c2.use_shader_resource_layout(downsample_raw);
+            setup_fsq_state(c2, downsample.fragment_shader);
+            c2.use_shader_resource_layout(downsample.resolved_shader);
             c2.bind_uniform("u_params", downsample_ubo_);
             c2.bind_texture("u_texture", bloom_texture);
             c2.draw_fullscreen_quad();
@@ -436,8 +416,8 @@ namespace termin {
 
             c2.begin_pass(resolve_texture_);
             c2.set_viewport(0, 0, bloom_w, bloom_h);
-            setup_fsq_state(c2, blur_vertical_fs);
-            c2.use_shader_resource_layout(blur_vertical_raw);
+            setup_fsq_state(c2, blur_vertical.fragment_shader);
+            c2.use_shader_resource_layout(blur_vertical.resolved_shader);
             c2.bind_uniform("u_params", downsample_ubo_);
             c2.bind_texture("u_texture", horizontal_target);
             c2.draw_fullscreen_quad();
@@ -454,8 +434,8 @@ namespace termin {
 
             c2.begin_pass(output_tex2);
             c2.set_viewport(0, 0, w, h);
-            setup_fsq_state(c2, composite_fs);
-            c2.use_shader_resource_layout(composite_raw);
+            setup_fsq_state(c2, composite.fragment_shader);
+            c2.use_shader_resource_layout(composite.resolved_shader);
             c2.bind_uniform("u_params", composite_ubo_);
             c2.bind_texture("u_original", input_tex2);
             c2.bind_texture("u_bloom", bloom_texture);

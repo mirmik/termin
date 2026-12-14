@@ -10,7 +10,6 @@
 #include <utility>
 
 #include <tcbase/tc_log.hpp>
-#include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/descriptors.hpp>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/render_context.hpp>
@@ -58,28 +57,6 @@ namespace tcplot {
             destination[1] = linear.g;
             destination[2] = linear.b;
             destination[3] = linear.a * opacity;
-        }
-
-        tc_shader_handle shader_handle(const char* uuid) {
-            if (std::strcmp(uuid, kLineShader) == 0) {
-                static tc_shader_handle value = tc_shader_handle_invalid();
-                if (!tc_shader_is_valid(value)) {
-                    value = tgfx::register_builtin_shader_from_catalog(uuid);
-                }
-                return value;
-            }
-            if (std::strcmp(uuid, kStyledLineShader) == 0) {
-                static tc_shader_handle value = tc_shader_handle_invalid();
-                if (!tc_shader_is_valid(value)) {
-                    value = tgfx::register_builtin_shader_from_catalog(uuid);
-                }
-                return value;
-            }
-            static tc_shader_handle value = tc_shader_handle_invalid();
-            if (!tc_shader_is_valid(value)) {
-                value = tgfx::register_builtin_shader_from_catalog(kScatterShader);
-            }
-            return value;
         }
 
         bool finite_color(SrgbColor color) {
@@ -289,6 +266,8 @@ namespace tcplot {
 
     struct PlotLineSeriesGpu2D::Impl {
         tgfx::IRenderDevice* device = nullptr;
+        tc_shader_handle line_shader = tc_shader_handle_invalid();
+        tc_shader_handle styled_shader = tc_shader_handle_invalid();
         tgfx::BufferHandle vbo{};
         std::uint32_t capacity = 0;
         std::uint32_t gpu_count = 0;
@@ -387,10 +366,11 @@ namespace tcplot {
         impl_->device = &context.device();
         // The device owns shader caching and can retire its handles after a
         // source or artifact revision. Resolve them for each draw, not per VBO.
-        tgfx::ShaderHandle vs{}, fs{};
-        tc_shader* raw = tc_shader_get(shader_handle(styled ? kStyledLineShader : kLineShader));
-        if (!raw || !termin::tc_shader_ensure_tgfx2(raw, impl_->device, &vs, &fs)) {
-            tc::Log::error("PlotLineSeriesGpu2D failed to prepare %s", styled ? kStyledLineShader : kLineShader);
+        const char* uuid = styled ? kStyledLineShader : kLineShader;
+        auto& handle = styled ? impl_->styled_shader : impl_->line_shader;
+        termin::Tgfx2ShaderView shader;
+        if (!termin::builtin_shader_resolve_tgfx2(uuid, &handle, impl_->device, &shader)) {
+            tc::Log::error("PlotLineSeriesGpu2D failed to prepare %s", uuid);
             return false;
         }
         const auto viewport = transformed_viewport(frame, transform);
@@ -420,8 +400,8 @@ namespace tcplot {
             impl_->full_dirty = false;
             impl_->append_only = false;
 
-            context.bind_shader(vs, fs);
-            context.use_shader_resource_layout(raw);
+            context.bind_shader(shader.vertex_shader, shader.fragment_shader);
+            context.use_shader_resource_layout(shader.resolved_shader);
             tgfx::VertexBufferLayout layout;
             layout.stride = 2 * sizeof(float);
             layout.attributes.push_back({0, tgfx::VertexFormat::Float2, 0, "POSITION"});
@@ -485,8 +465,8 @@ namespace tcplot {
             impl_->append_only = false;
         }
 
-        context.bind_shader(vs, fs);
-        context.use_shader_resource_layout(raw);
+        context.bind_shader(shader.vertex_shader, shader.fragment_shader);
+        context.use_shader_resource_layout(shader.resolved_shader);
         tgfx::VertexBufferLayout layout;
         layout.stride = 10 * sizeof(float);
         layout.attributes.push_back({0, tgfx::VertexFormat::Float2, 0, "LINEPREV"});
@@ -517,6 +497,7 @@ namespace tcplot {
 
     struct PlotScatterSeriesGpu2D::Impl {
         tgfx::IRenderDevice* device = nullptr;
+        tc_shader_handle shader_handle = tc_shader_handle_invalid();
         tgfx::BufferHandle corners{};
         tgfx::BufferHandle instances{};
         std::uint32_t capacity = 0;
@@ -573,9 +554,8 @@ namespace tcplot {
         if (impl_->device != &context.device())
             impl_->release();
         impl_->device = &context.device();
-        tgfx::ShaderHandle vs{}, fs{};
-        tc_shader* raw = tc_shader_get(shader_handle(kScatterShader));
-        if (!raw || !termin::tc_shader_ensure_tgfx2(raw, impl_->device, &vs, &fs)) {
+        termin::Tgfx2ShaderView shader;
+        if (!termin::builtin_shader_resolve_tgfx2(kScatterShader, &impl_->shader_handle, impl_->device, &shader)) {
             tc::Log::error("PlotScatterSeriesGpu2D failed to prepare %s", kScatterShader);
             return false;
         }
@@ -624,8 +604,8 @@ namespace tcplot {
         }
         const auto viewport = transformed_viewport(frame, transform);
         set_draw_area(context, viewport, clip_rect);
-        context.bind_shader(vs, fs);
-        context.use_shader_resource_layout(raw);
+        context.bind_shader(shader.vertex_shader, shader.fragment_shader);
+        context.use_shader_resource_layout(shader.resolved_shader);
         tgfx::VertexBufferLayout corners_layout;
         corners_layout.stride = 2 * sizeof(float);
         corners_layout.attributes.push_back({0, tgfx::VertexFormat::Float2, 0, "POSITION"});

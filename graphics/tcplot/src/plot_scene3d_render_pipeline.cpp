@@ -265,6 +265,8 @@ namespace tcplot {
                             continue;
                         }
                         termin::RenderItemDrawSubmitRequest submission{};
+                        const auto shader = task.final_shader_read();
+                        submission.shader = shader.get();
                         submission.shader_handle = task.final_shader;
                         submission.device = &context.ctx2->device();
                         submission.draw_context = &task.draw_context;

@@ -209,11 +209,11 @@ TEST_CASE("tc_shader: material UBO layout stores pack metadata without resource 
         "00000000-0000-0000-0001-000000000099",
         TC_SHADER_LANGUAGE_GLSL,
         TC_SHADER_ARTIFACT_OPTIONAL};
-    tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
-    CHECK(!tc_shader_handle_is_invalid(handle));
-
-    tc_shader* shader = tc_shader_get(handle);
-    CHECK(shader != nullptr);
+    auto owner = TcShader::adopt(tc_shader_from_sources_desc(&shader_desc));
+    REQUIRE(owner.is_valid());
+    auto draft = owner.edit();
+    tc_shader* shader = draft.get();
+    REQUIRE(shader != nullptr);
 
     tc_material_ubo_entry entries[3]{};
     std::strncpy(entries[0].name, "srgb_tint", TC_MATERIAL_UBO_NAME_MAX - 1);
@@ -259,7 +259,7 @@ TEST_CASE("tc_shader: material UBO layout stores pack metadata without resource 
     CHECK_EQ(tc_shader_resource_binding_count(shader), 0u);
     CHECK(tc_shader_find_resource_binding(shader, TC_SHADER_RESOURCE_MATERIAL) == nullptr);
 
-    tc_shader_destroy(handle);
+    REQUIRE(draft.commit());
 }
 
 TEST_CASE("strip_uniform_decls: removes named uniforms but keeps others") {
@@ -308,21 +308,9 @@ TEST_CASE("skinned shader variants reject parser-owned GLSL skinning injection")
         "skinning-rewrite-original",
         TC_SHADER_LANGUAGE_GLSL,
         TC_SHADER_ARTIFACT_OPTIONAL};
-    tc_shader_handle original_handle = tc_shader_from_sources_desc(&original_desc);
-    CHECK(!tc_shader_handle_is_invalid(original_handle));
-
-    tc_shader_handle skinned_handle = tc_shader_handle_invalid();
-    {
-        TcShader original(original_handle);
-        TcShader skinned = get_skinned_shader(original);
-        CHECK(!skinned.is_valid());
-        skinned_handle = skinned.handle;
-    }
-
-    if (!tc_shader_handle_is_invalid(skinned_handle)) {
-        tc_shader_destroy(skinned_handle);
-    }
-    tc_shader_destroy(original_handle);
+    const auto original = TcShader::adopt(tc_shader_from_sources_desc(&original_desc));
+    REQUIRE(original.is_valid());
+    CHECK(!get_skinned_shader(original).is_valid());
 }
 
 TEST_CASE("skinned shader variants create shader-contract assembler output") {
@@ -347,10 +335,10 @@ TEST_CASE("skinned shader variants create shader-contract assembler output") {
         "skinning-rewrite-slang-original",
         TC_SHADER_LANGUAGE_SLANG,
         TC_SHADER_ARTIFACT_REQUIRED};
-    tc_shader_handle original_handle = tc_shader_from_sources_desc(&original_desc);
-    CHECK(!tc_shader_handle_is_invalid(original_handle));
-    tc_shader* original_raw = tc_shader_get(original_handle);
-    REQUIRE(original_raw != nullptr);
+    auto original = TcShader::adopt(tc_shader_from_sources_desc(&original_desc));
+    REQUIRE(original.is_valid());
+    auto draft = original.edit();
+    REQUIRE(draft.get() != nullptr);
 
     tc_shader_resource_binding original_bindings[2]{};
     std::strncpy(original_bindings[0].name, TC_SHADER_RESOURCE_MATERIAL, TC_SHADER_RESOURCE_NAME_MAX - 1);
@@ -367,10 +355,10 @@ TEST_CASE("skinned shader variants create shader-contract assembler output") {
     original_bindings[1].binding = 0u;
     original_bindings[1].stage_mask = TC_SHADER_STAGE_FRAGMENT;
     original_bindings[1].size = 64u;
-    tc_shader_set_resource_layout(original_raw, original_bindings, 2u);
+    tc_shader_set_resource_layout(draft.get(), original_bindings, 2u);
+    REQUIRE(draft.commit());
 
     {
-        TcShader original(original_handle);
         TcShader skinned = get_skinned_shader("opaque", original);
         CHECK(skinned.is_valid());
         CHECK(skinned.language() == TC_SHADER_LANGUAGE_SLANG);
@@ -378,7 +366,8 @@ TEST_CASE("skinned shader variants create shader-contract assembler output") {
         CHECK(skinned.variant_op() == TC_SHADER_VARIANT_SKINNING);
 
         tc_shader_contract_view contract{};
-        REQUIRE(tc_shader_get_contract_view(skinned.get(), &contract));
+        const auto version = skinned.read();
+        REQUIRE(tc_shader_get_contract_view(version.get(), &contract));
         CHECK_EQ(contract.source_kind, TC_SHADER_CONTRACT_SOURCE_ASSEMBLED);
 
         const tc_shader_resource_requirement* bone = nullptr;
@@ -390,11 +379,9 @@ TEST_CASE("skinned shader variants create shader-contract assembler output") {
         }
         REQUIRE(bone != nullptr);
         CHECK_EQ(bone->scope, static_cast<uint32_t>(TC_SHADER_RESOURCE_SCOPE_DRAW));
-        CHECK(!tc_shader_has_resource_layout(skinned.get()));
-        CHECK(tc_shader_find_resource_binding(skinned.get(), TC_SHADER_RESOURCE_BONE_BLOCK) == nullptr);
+        CHECK(!tc_shader_has_resource_layout(version.get()));
+        CHECK(tc_shader_find_resource_binding(version.get(), TC_SHADER_RESOURCE_BONE_BLOCK) == nullptr);
     }
-
-    tc_shader_destroy(original_handle);
 }
 
 TEST_CASE("parse_shader_text: rejects implicit GLSL material UBO shader") {

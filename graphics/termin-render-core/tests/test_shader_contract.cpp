@@ -2,6 +2,8 @@
 
 GUARD_TEST_MAIN();
 
+#include <tgfx/tgfx_shader_handle.hpp>
+
 #include <cstdio>
 
 #include <termin/render/shader_contract.hpp>
@@ -48,18 +50,20 @@ TEST_CASE("shader contract validation allows explicit legacy shader without cont
     tc_shader_init();
 
     tc_shader_handle handle = tc_shader_create("shader-contract-legacy-allowed");
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
+    REQUIRE(edit.commit());
     termin::ShaderContractValidationOptions options{};
     options.debug_context = "contract-test";
     options.require_contract = false;
-    CHECK(termin::validate_shader_contract(shader, options));
+    CHECK(termin::validate_shader_contract(handle, options));
 
     options.require_contract = true;
-    CHECK(!termin::validate_shader_contract(shader, options));
+    CHECK(!termin::validate_shader_contract(handle, options));
 
-    tc_shader_destroy(handle);
+    REQUIRE(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -67,7 +71,8 @@ TEST_CASE("shader contract validation accepts matching resource layout") {
     tc_shader_init();
 
     tc_shader_handle handle = tc_shader_create("shader-contract-layout-valid");
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_requirement requirement = material_requirement();
@@ -77,12 +82,13 @@ TEST_CASE("shader contract validation accepts matching resource layout") {
     tc_shader_resource_binding binding = material_binding();
     tc_shader_set_resource_layout(shader, &binding, 1);
 
+    REQUIRE(edit.commit());
     termin::ShaderContractValidationOptions options{};
     options.debug_context = "contract-test";
     options.require_contract = true;
-    CHECK(termin::validate_shader_contract(shader, options));
+    CHECK(termin::validate_shader_contract(handle, options));
 
-    tc_shader_destroy(handle);
+    REQUIRE(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -90,7 +96,8 @@ TEST_CASE("shader contract validation rejects missing resource layout entry") {
     tc_shader_init();
 
     tc_shader_handle handle = tc_shader_create("shader-contract-layout-missing");
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_requirement requirement = material_requirement();
@@ -98,12 +105,13 @@ TEST_CASE("shader contract validation rejects missing resource layout entry") {
     REQUIRE(tc_shader_set_contract(shader, &desc));
     tc_shader_mark_resource_layout_known(shader);
 
+    REQUIRE(edit.commit());
     termin::ShaderContractValidationOptions options{};
     options.debug_context = "contract-test";
     options.require_contract = true;
-    CHECK(!termin::validate_shader_contract(shader, options));
+    CHECK(!termin::validate_shader_contract(handle, options));
 
-    tc_shader_destroy(handle);
+    REQUIRE(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -111,7 +119,8 @@ TEST_CASE("shader contract validation rejects incompatible resource layout entry
     tc_shader_init();
 
     tc_shader_handle handle = tc_shader_create("shader-contract-layout-incompatible");
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_binding binding = material_binding();
@@ -122,12 +131,13 @@ TEST_CASE("shader contract validation rejects incompatible resource layout entry
     tc_shader_contract_desc desc = contract_desc(&requirement, 1);
     REQUIRE(tc_shader_set_contract(shader, &desc));
 
+    REQUIRE(edit.commit());
     termin::ShaderContractValidationOptions options{};
     options.debug_context = "contract-test";
     options.require_contract = true;
-    CHECK(!termin::validate_shader_contract(shader, options));
+    CHECK(!termin::validate_shader_contract(handle, options));
 
-    tc_shader_destroy(handle);
+    REQUIRE(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -135,7 +145,8 @@ TEST_CASE("shader contract validation still rejects a genuine stage mismatch") {
     tc_shader_init();
 
     tc_shader_handle handle = tc_shader_create("shader-contract-stage-incompatible");
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_binding binding = material_binding();
@@ -148,11 +159,12 @@ TEST_CASE("shader contract validation still rejects a genuine stage mismatch") {
     desc.source_kind = TC_SHADER_CONTRACT_SOURCE_ASSEMBLED;
     REQUIRE(tc_shader_set_contract(shader, &desc));
 
+    REQUIRE(edit.commit());
     termin::ShaderContractValidationOptions options{};
     options.debug_context = "contract-test";
     options.require_contract = true;
-    CHECK(!termin::validate_shader_contract(shader, options));
+    CHECK(!termin::validate_shader_contract(handle, options));
 
-    tc_shader_destroy(handle);
+    REQUIRE(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }

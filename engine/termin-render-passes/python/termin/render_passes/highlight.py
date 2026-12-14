@@ -80,7 +80,6 @@ class HighlightPass(PythonFramePass):
     }
 
     _shader: TcShader | None = None
-    _params_layout: dict[str, Any] | None = None
 
     def __init__(
         self,
@@ -115,30 +114,12 @@ class HighlightPass(PythonFramePass):
         return {self.output_res}
 
     @classmethod
-    def _ensure_params_layout(cls) -> dict[str, Any] | None:
-        """Extract the u_params buffer field layout from the compiled shader."""
-        if cls._params_layout is not None:
-            return cls._params_layout
+    def _resolve_shader(cls, ctx2):
         if cls._shader is None or not cls._shader.is_valid:
-            return None
-        binding = cls._shader.find_resource_binding("u_params")
-        if binding is None:
-            return None
-        cls._params_layout = {
-            "size": binding.get("size", 48),
-            "fields": binding.get("fields", []),
-        }
-        return cls._params_layout
-
-    @classmethod
-    def _ensure_fragment_shader(cls, ctx2) -> Tgfx2ShaderHandle:
-        if cls._shader is None:
             cls._shader = TcShader.from_builtin_catalog(_HIGHLIGHT_SHADER_UUID)
         if not cls._shader.is_valid:
-            return Tgfx2ShaderHandle()
-        shader_result = tc_shader_ensure_tgfx2(ctx2, cls._shader)
-        cls._ensure_params_layout()
-        return shader_result.fs
+            return None
+        return tc_shader_ensure_tgfx2(ctx2, cls._shader)
 
     def _selected_id(self) -> int:
         if self._get_id is None:
@@ -163,8 +144,8 @@ class HighlightPass(PythonFramePass):
             return
 
         ctx2 = ctx.ctx2
-        fs = self._ensure_fragment_shader(ctx2)
-        if not fs:
+        shader = self._resolve_shader(ctx2)
+        if shader is None or not shader.fs:
             log.error("[HighlightPass] fragment shader was not created")
             return
 
@@ -182,7 +163,7 @@ class HighlightPass(PythonFramePass):
         texel_y = 1.0 / max(1, int(h))
         outline = self.color
 
-        layout = self._ensure_params_layout()
+        layout = shader.find_resource_binding("u_params")
         if layout and layout.get("fields"):
             params_bytes = _pack_uniform_fields(
                 layout,
@@ -203,8 +184,8 @@ class HighlightPass(PythonFramePass):
         ctx2.set_blend(False)
         ctx2.set_cull(CULL_NONE)
         try:
-            ctx2.bind_shader(Tgfx2ShaderHandle(), fs)
-            ctx2.use_shader_resource_layout(self._shader)
+            ctx2.bind_shader(Tgfx2ShaderHandle(), shader.fs)
+            ctx2.use_shader_resource_layout(shader)
             ctx2.bind_texture_by_name("u_color", color_tex2)
             id_bind = tex_id2 if tex_id2 is not None else color_tex2
             ctx2.bind_texture_by_name("u_id", id_bind)

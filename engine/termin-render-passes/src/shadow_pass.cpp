@@ -173,46 +173,23 @@ struct VertexInput {
             fragment_create_info.uuid = "termin-engine-shadow-fragment-source";
             fragment_create_info.language = TC_SHADER_LANGUAGE_SLANG;
             fragment_create_info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
-            TcShader base_shader = TcShader::from_sources(fragment_create_info);
-            if (!base_shader.is_valid()) {
+            const auto desc = fragment_create_info.to_c_desc();
+            const auto base = tc_shader_register_static_desc(&desc);
+            if (tc_shader_handle_is_invalid(base)) {
                 tc::Log::error("[ShadowPass] failed to register shadow fragment source");
                 return tc_shader_handle_invalid();
             }
-            MaterialPipelinePassContract pass_contract = shadow_material_pass_contract();
-            if (!pass_contract.static_vertex_transform.has_value()) {
-                tc::Log::error("[ShadowPass] static shadow transform provider is missing");
-                return tc_shader_handle_invalid();
-            }
 
-            MaterialPipelineShaderAssemblyRequest request{};
-            request.material = material_pipeline_material_contract_from_shader(
-                base_shader, pass_contract.required_material_fragment_input);
-            request.vertex_transform = *pass_contract.static_vertex_transform;
-            request.pass = pass_contract;
-            request.shader_name = "ShadowEngineModular";
-            request.shader_uuid = material_pipeline_shader_intent_fingerprint(
-                base_shader, TC_SHADER_VARIANT_NONE, request.vertex_transform, request.pass);
-            request.language = base_shader.language();
-            request.artifact_policy = base_shader.artifact_policy();
-
-            MaterialPipelineShaderAssemblyResult result = material_pipeline_assemble_shader(request);
-            if (!result.ok()) {
-                for (const MaterialPipelineDiagnostic& diagnostic : result.diagnostics) {
-                    tc::Log::error("[ShadowPass] modular shadow shader assembly failed: %s: %s",
-                                   material_pipeline_diagnostic_code_name(diagnostic.code),
-                                   diagnostic.message.c_str());
-                }
+            MaterialShaderOverrideRequest request;
+            request.original_shader = TcShader(base);
+            request.pass_contract = shadow_material_pass_contract();
+            request.debug_context = "ShadowPass";
+            const TcShader shader = assemble_material_shader_override(request);
+            if (!shader.is_valid() || !tc_shader_is_valid(shader.handle)) {
+                tc::Log::error("[ShadowPass] failed to register modular shadow shader");
                 return tc_shader_handle_invalid();
             }
-            // The assembly result owns a transient RAII reference. ShadowPass caches a
-            // raw handle and is recreated with the framegraph, so transfer the
-            // assembled engine shader to the registry's process-lifetime ownership
-            // before the local result releases its reference.
-            if (!tc_shader_retain_static(result.shader.handle)) {
-                tc::Log::error("[ShadowPass] failed to retain modular shadow shader");
-                return tc_shader_handle_invalid();
-            }
-            return result.shader.handle;
+            return shader.handle;
         }
 
     } // anonymous namespace
@@ -238,34 +215,12 @@ struct VertexInput {
     void ShadowPass::ensure_tgfx2_resources(tgfx::IRenderDevice& device) {
         device2_ = &device;
 
-        // Assemble and register the modular shadow VS plus the engine fragment
-        // source as a TcShader so the global hash-based registry dedups it across
-        // pass re-creations.
-        // When the editor toggles Play/Stop and the frame-graph rebuilds its
-        // ShadowPass, `tc_shader_from_sources` returns the existing handle
-        // (same source -> same hash -> same slot), and `tc_shader_ensure_tgfx2`
-        // below finds cached VkShaderModules on the slot — no shaderc recompile.
-        // Used to live as direct `device.create_shader()` calls owned by this
-        // pass; every ShadowPass destruction destroyed the shader modules,
-        // every construction re-ran shaderc (~35 ms × 19 engine shaders on
-        // Play/Stop = ~700 ms lag).
-        if (!tc_shader_is_valid(shadow_shader_handle_)) {
-            // Process-lifetime engine shader: never destroyed (transient
-            // TcShader wrappers from material phases / Python bindings
-            // can't bounce ref_count through zero and take it down).
+        // The registry retains the canonical variant across framegraph rebuilds.
+        if (!tc_shader_is_valid(shadow_shader_handle_))
             shadow_shader_handle_ = register_modular_shadow_shader();
-        }
     }
 
     void ShadowPass::release_tgfx2_resources() {
-        if (!device2_)
-            return;
-        // shadow_shader_handle_ intentionally NOT released here. The +1 ref
-        // we took in ensure_tgfx2_resources is an intentional process-
-        // lifetime hold: engine shaders need to survive ShadowPass teardown
-        // on Play/Stop (frame-graph rebuild) so the render-device shader
-        // cache can reuse compiled modules instead of forcing shaderc to
-        // recompile on the next pass creation.
         device2_ = nullptr;
     }
 
@@ -372,9 +327,9 @@ struct VertexInput {
                 // invalidation.
                 for (const RenderTask& task : tasks) {
                     for (uint32_t i = 0; i < task.shader_usage_count; ++i) {
-                        tc_shader* shader = tc_shader_get(task.shader_usages[i]);
-                        if (tc_shader_is_executable(shader)) {
-                            (*data->emit)(TcShader(task.shader_usages[i]));
+                        const auto& shader = task.owned_shader_usages[i];
+                        if (shader.is_executable()) {
+                            (*data->emit)(shader);
                         }
                     }
                 }
@@ -628,7 +583,7 @@ struct VertexInput {
             std::memcpy(task.draw_context.model.data, extension.draw_data.u_model, sizeof(extension.draw_data.u_model));
             task.draw_context.phase = TC_PHASE_SHADOW;
             task.draw_context.pass_contract = task_shader_contract;
-            task.draw_context.current_tc_shader = TcShader(task.final_shader);
+            task.draw_context.current_tc_shader = task.final_shader_owner();
             task.draw_context.layer_mask = request.layer_mask;
             task.draw_context.render_category_mask = request.render_category_mask;
         }
@@ -770,7 +725,7 @@ struct VertexInput {
                 ctx.ctx2->set_viewport(0, 0, resolution, resolution);
                 restore_shadow_raster_state();
                 ctx.ctx2->bind_shader(shadow_shader.vertex, shadow_shader.fragment);
-                ctx.ctx2->use_shader_resource_layout(shadow_shader.shader);
+                ctx.ctx2->use_shader_resource_layout(shadow_shader.resolved_shader);
                 prepare_material_pipeline_resources(
                     *ctx.ctx2, device, shadow_shader.shader, nullptr, shadow_resources);
             };
@@ -809,7 +764,8 @@ struct VertexInput {
                 if (!cascade.visible_items[task_ptr->item_index]) continue;
                 const RenderTask& task = *task_ptr;
                 RenderItemDrawSubmitRequest encode_request{};
-                encode_request.shader = tc_shader_get(task.final_shader);
+                const auto final_shader = task.final_shader_read();
+                encode_request.shader = final_shader.get();
                 encode_request.shader_handle = task.final_shader;
                 encode_request.device = &device;
                 encode_request.mesh_vertex_input = MaterialMeshVertexInput::Position;
@@ -826,7 +782,7 @@ struct VertexInput {
                 capture_debug_symbol(task.debug_name.c_str());
                 restore_shadow_raster_state();
                 ctx.ctx2->bind_shader(shadow_shader.vertex, shadow_shader.fragment);
-                ctx.ctx2->use_shader_resource_layout(shadow_shader.shader);
+                ctx.ctx2->use_shader_resource_layout(shadow_shader.resolved_shader);
                 prepare_material_pipeline_resources(
                     *ctx.ctx2, device, shadow_shader.shader, nullptr, shadow_resources);
             }

@@ -72,19 +72,9 @@ class ShaderRuntimePlugin:
         if not asset.should_reload_from_file():
             return True
 
-        from termin.default_assets.render.shader_interface import (
-            shader_graph_input_signature,
-            shader_material_interface_signature,
-        )
+        from termin.default_assets.render.shader_interface import compare_shader_interface
 
-        was_loaded = asset.is_loaded
-        program = asset.cached_data if was_loaded else None
-        old_material_signature = (
-            shader_material_interface_signature(program) if program is not None else ()
-        )
-        old_graph_signature = (
-            shader_graph_input_signature(program) if program is not None else ()
-        )
+        previous = asset.cached_data.pinned() if asset.is_loaded else None
         asset.parse_spec(result.spec_data)
         if not asset.reload():
             log.error(f"[ShaderAssetPlugin] Failed to reload shader '{name}'")
@@ -96,8 +86,9 @@ class ShaderRuntimePlugin:
                 f"[ShaderAssetPlugin] Reloaded shader '{name}' has no canonical program"
             )
             return False
-        material_changed = old_material_signature != shader_material_interface_signature(program)
-        if not material_changed:
+        program = program.pinned()
+        changes = compare_shader_interface(previous, program)
+        if not changes.material_changed:
             from termin.default_assets.render.pipeline_dependencies import (
                 sync_loaded_material_shader_version,
             )
@@ -111,8 +102,7 @@ class ShaderRuntimePlugin:
         )
 
         material_names = refresh_loaded_materials_for_shader(rm, name, asset.uuid, program)
-        graph_changed = old_graph_signature != shader_graph_input_signature(program)
-        if material_names and graph_changed:
+        if material_names and changes.graph_inputs_changed:
             reload_pipelines_for_material_dependencies(rm, material_names)
         return True
 

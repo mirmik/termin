@@ -4,6 +4,7 @@
 #include <termin/geom/color.hpp>
 
 #include "tgfx2/handles.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/line_mesh_builder.hpp"
 #include "tgfx2/tgfx2_api.h"
 
@@ -37,15 +38,11 @@ namespace tgfx {
         BufferHandle cap_corner_vbo_;
         BufferHandle join_corner_vbo_;
         BufferHandle round_join_corner_vbo_;
-        ShaderHandle vertex_shader_;
-        ShaderHandle fragment_shader_;
-        ShaderHandle cap_vertex_shader_;
-        ShaderHandle cap_fragment_shader_;
-        ShaderHandle join_vertex_shader_;
-        ShaderHandle join_fragment_shader_;
-        ShaderHandle round_join_vertex_shader_;
-        ShaderHandle round_join_fragment_shader_;
-        ShaderHandle lit_fragment_shader_;
+        termin::Tgfx2ShaderView shader_;
+        termin::Tgfx2ShaderView cap_shader_;
+        termin::Tgfx2ShaderView join_shader_;
+        termin::Tgfx2ShaderView round_join_shader_;
+        termin::Tgfx2ShaderView lit_shader_;
         tc_shader_handle shader_handle_ = tc_shader_handle_invalid();
         tc_shader_handle cap_shader_handle_ = tc_shader_handle_invalid();
         tc_shader_handle join_shader_handle_ = tc_shader_handle_invalid();

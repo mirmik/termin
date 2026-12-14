@@ -37,6 +37,29 @@ diagnostic containing the pass, item kind, encoder, reason, and detail.
 The result identifies an accepted task by list index rather than a pointer;
 task-vector growth therefore cannot invalidate the planning result.
 
+## Shader lifetime
+
+`RenderItemCollection::retain_material` pins the material phase and its shader
+as separate immutable versions. A producer can supply `item.material_shader`
+while it still owns a read. Otherwise the collection reads the phase's shader
+at emission. Sources that append handle-only items directly select their
+versions in `finish_collection`. Repeated items share one retained read per
+distinct publication.
+
+During planning, `request.selected_shader()` returns the captured candidate.
+Encoders pass the selected shader to `set_final_shader`. A task keeps every
+usage pinned, including the final shader. To submit, keep the result of
+`task.final_shader_read()` alive and pass its pointer as `request.shader` with
+the matching handle. To cache or export a selection, copy
+`task.final_shader_owner()` or the corresponding `owned_shader_usages` entry.
+Looking up the handle again could select a later import.
+
+The public variant UUID stays stable across source revisions. A variant
+assembled for a superseded source receives a separate runtime identity so
+that a delayed frame cannot replace the current publication. Device-specific
+resource bindings live in `MaterialPipelineShaderBinding::resolved_shader`
+and remain owned by the render context while it uses the layout.
+
 ## Shader planning migration boundary
 
 Every encoder registration provides `plan_task_shader` explicitly. The

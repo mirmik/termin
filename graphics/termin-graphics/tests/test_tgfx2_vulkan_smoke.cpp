@@ -384,7 +384,6 @@ static bool render_failed_slang_compile_recovery_smoke(tgfx::IRenderDevice& devi
     device.configure_shader_artifacts(termin::ShaderArtifactResolver(
         artifact_root.string(), (artifact_root / "cache").string(), shaderc.string(), true));
 
-    tc_shader_handle shader_handle = tc_shader_handle_invalid();
     std::array<tgfx::BufferHandle, 4> meshes{};
     tgfx::TextureHandle rt;
     const bool ok = [&]() {
@@ -399,13 +398,12 @@ static bool render_failed_slang_compile_recovery_smoke(tgfx::IRenderDevice& devi
                                             kUuid,
                                             TC_SHADER_LANGUAGE_SLANG,
                                             TC_SHADER_ARTIFACT_REQUIRED};
-        shader_handle = tc_shader_from_sources_desc(&desc);
-        tc_shader* shader = tc_shader_get(shader_handle);
-        if (!shader) {
+        auto owner = termin::TcShader::adopt(tc_shader_from_sources_desc(&desc));
+        const auto original = owner.read();
+        if (!original) {
             fprintf(stderr, "Failed to create Slang compile recovery tc_shader\n");
             return false;
         }
-        const uint32_t initial_version = shader->version;
         const float vertices[] = {-0.8f, -0.8f, 0.8f, -0.8f, 0.0f, 0.8f};
         tgfx::BufferDesc vb_desc;
         vb_desc.size = sizeof(vertices);
@@ -432,7 +430,7 @@ static bool render_failed_slang_compile_recovery_smoke(tgfx::IRenderDevice& devi
                 (void)mesh;
                 tgfx::ShaderHandle vs;
                 tgfx::ShaderHandle fs;
-                const bool ensured = device.ensure_tc_shader(shader, &vs, &fs);
+                const bool ensured = device.ensure_tc_shader(original.get(), &vs, &fs);
                 all_failed = !ensured && !vs && !fs && all_failed;
             }
         }
@@ -456,15 +454,27 @@ static bool render_failed_slang_compile_recovery_smoke(tgfx::IRenderDevice& devi
 
         const tc_shader_source_desc corrected = {slang_matrix_vertex_src, slang_matrix_fragment_src, nullptr,
                                                   kName, nullptr, "vs_main", "fs_main", nullptr};
-        if (!tc_shader_set_sources_desc(shader, &corrected) || tc_shader_get(shader_handle) != shader ||
-            shader->version <= initial_version || std::strcmp(shader->uuid, kUuid) != 0) {
+        auto edit = owner.edit();
+        if (!edit || !tc_shader_set_sources_desc(edit.get(), &corrected) || !edit.commit()) {
+            fprintf(stderr, "Failed to publish corrected Slang sources\n");
+            return false;
+        }
+        const auto shader = owner.read();
+        if (!shader || shader.get() == original.get() || !tc_shader_handle_eq(shader.handle(), original.handle()) ||
+            shader->version <= original->version || std::strcmp(shader->uuid, kUuid) != 0 ||
+            std::strcmp(original->vertex_source, desc.sources.vertex_source) != 0) {
             fprintf(stderr, "Slang source correction did not preserve handle/UUID and advance version\n");
             return false;
         }
-        tgfx::ShaderHandle vs;
-        tgfx::ShaderHandle fs;
-        if (!device.ensure_tc_shader(shader, &vs, &fs) || !vs || !fs) {
+        termin::Tgfx2ShaderView view;
+        if (!termin::tc_shader_resolve_tgfx2(shader.get(), &device, &view) ||
+            !view.vertex_shader || !view.fragment_shader) {
             fprintf(stderr, "Corrected Slang shader did not recover on the same tc_shader handle\n");
+            return false;
+        }
+        if (view.source.get() != shader.get() || tc_shader_has_resource_layout(shader.get()) ||
+            !tc_shader_find_resource_binding(view.resolved_shader.get(), "u_transform")) {
+            fprintf(stderr, "Slang reflection must belong to the resolved device view only\n");
             return false;
         }
 
@@ -494,9 +504,9 @@ static bool render_failed_slang_compile_recovery_smoke(tgfx::IRenderDevice& devi
             ctx.set_blend(false);
             ctx.set_cull(tgfx::CullMode::None);
             ctx.set_polygon_mode(tgfx::PolygonMode::Fill);
-            ctx.bind_shader(vs, fs);
+            ctx.bind_shader(view.vertex_shader, view.fragment_shader);
             ctx.set_vertex_layout(layout);
-            ctx.use_shader_resource_layout(shader);
+            ctx.use_shader_resource_layout(view.resolved_shader);
             ctx.bind_uniform_data("u_transform", identity.data(), static_cast<uint32_t>(sizeof(identity)));
             for (const auto& mesh : meshes)
                 ctx.draw_arrays(mesh, 3);
@@ -518,8 +528,6 @@ static bool render_failed_slang_compile_recovery_smoke(tgfx::IRenderDevice& devi
         if (mesh)
             device.destroy(mesh);
     }
-    if (!tc_shader_handle_is_invalid(shader_handle))
-        tc_shader_destroy(shader_handle);
     device.configure_shader_artifacts(previous_resolver);
     return ok;
 }
@@ -1741,8 +1749,6 @@ int main(int argc, char** argv) {
 
         tgfx::TextureHandle slang_rt_tex;
         tgfx::BufferHandle slang_vb;
-        tc_shader_handle slang_shader_handle = tc_shader_handle_invalid();
-
         if (slang_artifact_ok) {
             termin::tgfx2_set_shader_artifact_root(artifact_root.string().c_str());
             const tc_shader_create_desc shader_desc = {{invalid_fallback_src,
@@ -1756,15 +1762,13 @@ int main(int argc, char** argv) {
                                                        artifact_uuid,
                                                        TC_SHADER_LANGUAGE_SLANG,
                                                        TC_SHADER_ARTIFACT_REQUIRED};
-            slang_shader_handle = tc_shader_from_sources_desc(&shader_desc);
-
-            tc_shader* slang_shader = tc_shader_get(slang_shader_handle);
-            tgfx::ShaderHandle slang_vs;
-            tgfx::ShaderHandle slang_fs;
+            const auto shader_owner = termin::TcShader::adopt(tc_shader_from_sources_desc(&shader_desc));
+            const auto slang_shader = shader_owner.read();
+            termin::Tgfx2ShaderView view;
             if (!slang_shader) {
                 fprintf(stderr, "Failed to create Vulkan Slang smoke tc_shader\n");
                 slang_artifact_ok = false;
-            } else if (!vk_device->ensure_tc_shader(slang_shader, &slang_vs, &slang_fs)) {
+            } else if (!termin::tc_shader_resolve_tgfx2(slang_shader.get(), vk_device, &view)) {
                 fprintf(stderr, "Failed to load generated Vulkan Slang artifacts\n");
                 slang_artifact_ok = false;
             } else {
@@ -1831,9 +1835,9 @@ int main(int argc, char** argv) {
                     slang_ctx.set_depth_write(false);
                     slang_ctx.set_blend(false);
                     slang_ctx.set_cull(tgfx::CullMode::None);
-                    slang_ctx.bind_shader(slang_vs, slang_fs);
+                    slang_ctx.bind_shader(view.vertex_shader, view.fragment_shader);
                     slang_ctx.set_vertex_layout(slang_layout);
-                    slang_ctx.use_shader_resource_layout(slang_shader);
+                    slang_ctx.use_shader_resource_layout(view.resolved_shader);
 
                     // Exhaust the deliberately tiny per-frame ring and make
                     // the following real shader binding take the standalone
@@ -1884,9 +1888,6 @@ int main(int argc, char** argv) {
             device->destroy(slang_rt_tex);
         if (slang_vb)
             device->destroy(slang_vb);
-        if (!tc_shader_handle_is_invalid(slang_shader_handle)) {
-            tc_shader_destroy(slang_shader_handle);
-        }
 
         if (slang_artifact_ok && !render_fsq_artifact_smoke(*device)) {
             fprintf(stderr, "FSQ Slang artifact render smoke failed\n");

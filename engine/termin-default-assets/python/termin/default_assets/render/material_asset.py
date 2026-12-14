@@ -447,6 +447,7 @@ def _parse_material_content(
     # Convert uniforms according to the shader schema. A four-component JSON
     # array is ambiguous on its own: retain the declared color semantic rather
     # than eagerly turning every such value into Vec4.
+    program = program.pinned()
     property_types = {prop["name"]: prop["property_type"] for prop in program.properties}
     uniforms_data = data.get("uniforms", {})
     uniforms: Dict[str, Any] = {}

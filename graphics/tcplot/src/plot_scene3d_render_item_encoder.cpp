@@ -145,8 +145,7 @@ namespace tcplot {
                 out_detail = "failed to register the builtin tcplot3d shader";
                 return termin::RenderItemTaskRejection::ShaderPlanningRejected;
             }
-            out_plan.final_shader = shader;
-            if (!out_plan.add_shader_usage(shader)) {
+            if (!out_plan.set_final_shader(termin::TcShader(shader))) {
                 out_detail = "PlotScene3D shader usage packet is full";
                 return termin::RenderItemTaskRejection::ShaderPlanningRejected;
             }
@@ -163,7 +162,7 @@ namespace tcplot {
                                        tgfx::VertexLayoutDesc& out_layout) {
             termin::MaterialPipelineShaderBinding shader_binding{};
             if (!termin::ensure_material_pipeline_shader(
-                    context, *request.device, request.shader_handle, pass_name, shader_binding)) {
+                    context, *request.device, request.shader, pass_name, shader_binding)) {
                 tc::Log::error("[%s] failed to prepare PlotScene3D shader", pass_name);
                 return false;
             }

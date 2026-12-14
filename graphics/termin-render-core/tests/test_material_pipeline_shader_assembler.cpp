@@ -146,7 +146,9 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         create_info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
         termin::TcShader shader = termin::TcShader::from_sources(create_info);
         REQUIRE(shader.is_valid());
-        tc_shader_set_feature(shader.get(), TC_SHADER_FEATURE_LIGHTING_UBO);
+        auto edit = shader.edit();
+        REQUIRE(edit.get() != nullptr);
+        tc_shader_set_feature(edit.get(), TC_SHADER_FEATURE_LIGHTING_UBO);
 
         tc_shader_resource_binding resources[2]{};
         std::snprintf(resources[0].name, sizeof(resources[0].name), "%s", TC_SHADER_RESOURCE_MATERIAL);
@@ -165,7 +167,8 @@ FragmentOutput consume_test_surface_b(FragmentInput input) {
         resources[1].stage_mask = TC_SHADER_STAGE_VERTEX;
         resources[1].size = 64;
 
-        tc_shader_set_resource_layout(shader.get(), resources, 2);
+        REQUIRE(tc_shader_set_resource_layout(edit.get(), resources, 2));
+        REQUIRE(edit.commit());
 
         return termin::material_pipeline_material_contract_from_shader(
             shader, termin::material_pipeline_standard_material_fragment_interface());
@@ -401,7 +404,31 @@ TEST_CASE("material contract projects reflected resources to fragment stage") {
     CHECK(material.resources[0].requirement.name == TC_SHADER_RESOURCE_MATERIAL);
     CHECK_EQ(material.resources[0].requirement.stage_mask, static_cast<uint32_t>(TC_SHADER_STAGE_FRAGMENT));
 
-    tc_shader_destroy(material.shader.handle);
+    tc_shader_shutdown();
+}
+
+TEST_CASE("a material contract keeps its source and resources together until assembly") {
+    tc_shader_init();
+    {
+        termin::MaterialPipelineShaderAssemblyRequest request{};
+        request.material = material_contract();
+        request.pass = material_pass_contract();
+        request.vertex_transform = *request.pass.static_vertex_transform;
+        request.shader_name = "frozen-material-contract";
+        request.shader_uuid = "frozen-material-contract";
+        const auto version = request.material.shader.version();
+        termin::TcShaderSources changed;
+        changed.fragment = std::string(kFragmentSource) + "\n// new program\n";
+        changed.fragment_entry = "fs_main";
+        REQUIRE(request.material.shader.set_sources(changed));
+        CHECK(request.material.shader.version() != version);
+        const auto result = termin::material_pipeline_assemble_shader(request);
+        REQUIRE(result.ok());
+        CHECK(result.shader.fragment_source() == kFragmentSource);
+        auto retained = result.shader.read();
+        REQUIRE(retained && retained->has_contract);
+        CHECK(retained->contract.resource_count > 0);
+    }
     tc_shader_shutdown();
 }
 
@@ -416,7 +443,9 @@ TEST_CASE("assembled material shader preserves authored color semantics") {
     std::snprintf(entry.property_type, sizeof(entry.property_type), "%s", "SrgbColor");
     entry.offset = 0u;
     entry.size = 16u;
-    tc_shader_set_material_ubo_layout(material.shader.get(), &entry, 1u, 16u);
+    auto edit = material.shader.edit();
+    REQUIRE(tc_shader_set_material_ubo_layout(edit.get(), &entry, 1u, 16u));
+    REQUIRE(edit.commit());
     material = termin::material_pipeline_material_contract_from_shader(
         material.shader, termin::material_pipeline_standard_material_fragment_interface());
     REQUIRE_EQ(material.resources.size(), 1u);
@@ -433,13 +462,14 @@ TEST_CASE("assembled material shader preserves authored color semantics") {
     termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
     REQUIRE(result.ok());
 
-    REQUIRE_EQ(tc_shader_material_ubo_entry_count(result.shader.get()), 1u);
-    const tc_material_ubo_entry* assembled_entries = tc_shader_material_ubo_entries(result.shader.get());
+    const auto result_shader_read = result.shader.read();
+    REQUIRE_EQ(tc_shader_material_ubo_entry_count(result_shader_read.get()), 1u);
+    const tc_material_ubo_entry* assembled_entries = tc_shader_material_ubo_entries(result_shader_read.get());
     REQUIRE(assembled_entries != nullptr);
     CHECK_EQ(std::string(assembled_entries[0].property_type), std::string("SrgbColor"));
 
     tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(result.shader.get(), &view));
+    REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
     const tc_shader_resource_requirement* resource = contract_resource(view, TC_SHADER_RESOURCE_MATERIAL);
     REQUIRE(resource != nullptr);
     REQUIRE_EQ(resource->field_count, 1u);
@@ -475,11 +505,15 @@ TEST_CASE("picking batch shader selects compact position and original uint ID vi
     create_info.declared_contract = &contract;
     auto shader = termin::TcShader::from_sources(create_info);
     REQUIRE(shader.is_valid());
-    CHECK(termin::material_mesh_vertex_input_for_shader(shader.get(), termin::MaterialMeshVertexInput::Position) ==
+    const auto shader_read = shader.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(shader_read.get(), termin::MaterialMeshVertexInput::Position) ==
           termin::MaterialMeshVertexInput::PositionPickId);
     contract.vertex_input_count = 3;
-    REQUIRE(tc_shader_set_contract(shader.get(), &contract));
-    CHECK(termin::material_mesh_vertex_input_for_shader(shader.get(), termin::MaterialMeshVertexInput::Position) ==
+    auto edit = shader.edit();
+    REQUIRE(tc_shader_set_contract(edit.get(), &contract));
+    REQUIRE(edit.commit());
+    const auto changed = shader.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(changed.get(), termin::MaterialMeshVertexInput::Position) ==
           termin::MaterialMeshVertexInput::FullMaterial);
     tc_shader_shutdown();
 }
@@ -515,7 +549,8 @@ TEST_CASE("surface producer composes with distinct pass consumers") {
     CHECK(std::string(result_a.shader.fragment_source()).find("consume_test_surface_a") != std::string::npos);
 
     tc_shader_contract_view view_a{};
-    REQUIRE(tc_shader_get_contract_view(result_a.shader.get(), &view_a));
+    const auto result_a_shader_read = result_a.shader.read();
+    REQUIRE(tc_shader_get_contract_view(result_a_shader_read.get(), &view_a));
     REQUIRE(contract_resource(view_a, TC_SHADER_RESOURCE_MATERIAL) != nullptr);
     REQUIRE(contract_resource(view_a, "surface_consumer_a_output") != nullptr);
 
@@ -702,7 +737,8 @@ TEST_CASE("surface composition preserves static skinned and foliage resources") 
         termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
         REQUIRE(result.ok());
         tc_shader_contract_view view{};
-        REQUIRE(tc_shader_get_contract_view(result.shader.get(), &view));
+        const auto result_shader_read = result.shader.read();
+        REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
         REQUIRE(contract_resource(view, TC_SHADER_RESOURCE_MATERIAL) != nullptr);
         REQUIRE(contract_resource(view, transform_case.expected_resource) != nullptr);
         CHECK(contract_has_vertex_input(view, "position"));
@@ -736,7 +772,8 @@ TEST_CASE("surface fingerprint tracks producer consumer and interface identities
     CHECK(original != changed_interface);
 
     tc_shader_surface_producer_view producer{};
-    REQUIRE(tc_shader_get_surface_producer_view(material.shader.get(), &producer));
+    const auto material_shader_read = material.shader.read();
+    REQUIRE(tc_shader_get_surface_producer_view(material_shader_read.get(), &producer));
     tc_shader_surface_producer_desc changed_producer = {
         producer.schema_version,
         producer.contract_id,
@@ -750,7 +787,9 @@ TEST_CASE("surface fingerprint tracks producer consumer and interface identities
         producer.resources,
         producer.resource_count,
     };
-    REQUIRE(tc_shader_set_surface_producer(material.shader.get(), &changed_producer));
+    auto edit = material.shader.edit();
+    REQUIRE(tc_shader_set_surface_producer(edit.get(), &changed_producer));
+    REQUIRE(edit.commit());
     const std::string changed_all =
         termin::material_pipeline_shader_intent_fingerprint(material.shader, TC_SHADER_VARIANT_NONE, transform, pass);
     CHECK(changed_interface != changed_all);
@@ -779,7 +818,8 @@ TEST_CASE("pass-owned fragment is explicit and ignores material resources") {
     REQUIRE(result.ok());
     CHECK(std::string(result.shader.fragment_source()) == kFragmentSource);
     tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(result.shader.get(), &view));
+    const auto result_shader_read = result.shader.read();
+    REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
     CHECK(contract_resource(view, TC_SHADER_RESOURCE_MATERIAL) == nullptr);
 
     tc_shader_shutdown();
@@ -799,9 +839,10 @@ TEST_CASE("material pipeline assembler attaches skinned shader contract") {
     termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
 
     REQUIRE(result.ok());
-    REQUIRE(tc_shader_has_feature(result.shader.get(), TC_SHADER_FEATURE_LIGHTING_UBO));
+    const auto result_shader_read = result.shader.read();
+    REQUIRE(tc_shader_has_feature(result_shader_read.get(), TC_SHADER_FEATURE_LIGHTING_UBO));
     tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(result.shader.get(), &view));
+    REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
     CHECK_EQ(view.source_kind, TC_SHADER_CONTRACT_SOURCE_ASSEMBLED);
     CHECK(contract_has_vertex_input(view, "position"));
     CHECK(contract_has_vertex_input(view, "joints"));
@@ -810,10 +851,9 @@ TEST_CASE("material pipeline assembler attaches skinned shader contract") {
     const tc_shader_resource_requirement* bone = contract_resource(view, TC_SHADER_RESOURCE_BONE_BLOCK);
     REQUIRE(bone != nullptr);
     CHECK_EQ(bone->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
-    CHECK(!tc_shader_has_resource_layout(result.shader.get()));
-    CHECK(tc_shader_find_resource_binding(result.shader.get(), TC_SHADER_RESOURCE_BONE_BLOCK) == nullptr);
+    CHECK(!tc_shader_has_resource_layout(result_shader_read.get()));
+    CHECK(tc_shader_find_resource_binding(result_shader_read.get(), TC_SHADER_RESOURCE_BONE_BLOCK) == nullptr);
 
-    tc_shader_destroy(result.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -831,7 +871,8 @@ TEST_CASE("material pipeline assembler keeps skinned debug normal material seman
     termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
 
     REQUIRE(result.ok());
-    REQUIRE(result.shader.get() != nullptr);
+    const auto result_shader_read = result.shader.read();
+    REQUIRE(result_shader_read.get() != nullptr);
     const std::string vertex_source = result.shader.vertex_source();
     const std::string fragment_source = result.shader.fragment_source();
     CHECK(vertex_source.find("import termin_material_vertex_output_adapter;") != std::string::npos);
@@ -839,7 +880,6 @@ TEST_CASE("material pipeline assembler keeps skinned debug normal material seman
     CHECK(fragment_source.find("normal_world : TEXCOORD1") != std::string::npos);
     CHECK(fragment_source.find("normal_world : NORMAL") == std::string::npos);
 
-    tc_shader_destroy(result.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -858,7 +898,8 @@ TEST_CASE("material pipeline assembler attaches foliage instance contract") {
 
     REQUIRE(result.ok());
     tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(result.shader.get(), &view));
+    const auto result_shader_read = result.shader.read();
+    REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
     CHECK(contract_has_vertex_input(view, "position"));
     CHECK(contract_has_vertex_input(view, "normal"));
     CHECK(contract_has_vertex_input(view, "uv"));
@@ -867,10 +908,9 @@ TEST_CASE("material pipeline assembler attaches foliage instance contract") {
     REQUIRE(instances != nullptr);
     CHECK_EQ(instances->kind, TC_SHADER_RESOURCE_STORAGE_BUFFER);
     CHECK_EQ(instances->element_stride, 48u);
-    CHECK(!tc_shader_has_resource_layout(result.shader.get()));
-    CHECK(tc_shader_find_resource_binding(result.shader.get(), "foliage_instances") == nullptr);
+    CHECK(!tc_shader_has_resource_layout(result_shader_read.get()));
+    CHECK(tc_shader_find_resource_binding(result_shader_read.get(), "foliage_instances") == nullptr);
 
-    tc_shader_destroy(result.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -889,11 +929,11 @@ TEST_CASE("material mesh input selection follows static compact shader contract"
     termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
 
     REQUIRE(result.ok());
-    CHECK(termin::material_mesh_vertex_input_for_shader(result.shader.get(),
+    const auto result_shader_read = result.shader.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(result_shader_read.get(),
                                                         termin::MaterialMeshVertexInput::FullMaterial) ==
           termin::MaterialMeshVertexInput::Position);
 
-    tc_shader_destroy(result.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -922,7 +962,8 @@ TEST_CASE("material mesh input selection preserves authored vertex attributes") 
 
     termin::TcShader shader = termin::TcShader::from_sources(create_info);
     REQUIRE(shader.is_valid());
-    CHECK(termin::material_mesh_vertex_input_for_shader(shader.get(), termin::MaterialMeshVertexInput::FullMaterial) ==
+    const auto shader_read = shader.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(shader_read.get(), termin::MaterialMeshVertexInput::FullMaterial) ==
           termin::MaterialMeshVertexInput::FullMaterial);
 
     tc_shader_shutdown();
@@ -943,11 +984,11 @@ TEST_CASE("material mesh input selection follows skinned compact shader contract
     termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
 
     REQUIRE(result.ok());
-    CHECK(termin::material_mesh_vertex_input_for_shader(result.shader.get(),
+    const auto result_shader_read = result.shader.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(result_shader_read.get(),
                                                         termin::MaterialMeshVertexInput::FullMaterial) ==
           termin::MaterialMeshVertexInput::SkinnedPositionJointsWeights);
 
-    tc_shader_destroy(result.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -965,11 +1006,11 @@ TEST_CASE("material mesh input selection keeps full skinned material attributes"
     termin::MaterialPipelineShaderAssemblyResult result = termin::material_pipeline_assemble_shader(request);
 
     REQUIRE(result.ok());
-    CHECK(termin::material_mesh_vertex_input_for_shader(result.shader.get(),
+    const auto result_shader_read = result.shader.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(result_shader_read.get(),
                                                         termin::MaterialMeshVertexInput::FullMaterial) ==
           termin::MaterialMeshVertexInput::SkinnedFullMaterial);
 
-    tc_shader_destroy(result.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -1066,12 +1107,12 @@ TEST_CASE("material pipeline composes one skinned provider across pass adapters"
         }
 
         tc_shader_contract_view view{};
-        REQUIRE(tc_shader_get_contract_view(result.shader.get(), &view));
+        const auto result_shader_read = result.shader.read();
+        REQUIRE(tc_shader_get_contract_view(result_shader_read.get(), &view));
         CHECK(contract_has_vertex_input(view, "joints"));
         CHECK(contract_has_vertex_input(view, "normal") == adapter_case.normal_input);
         REQUIRE(contract_resource(view, TC_SHADER_RESOURCE_BONE_BLOCK) != nullptr);
         REQUIRE(contract_resource(view, adapter_case.draw_resource) != nullptr);
-        tc_shader_destroy(result.shader.handle);
     }
     tc_shader_shutdown();
 }
@@ -1095,7 +1136,8 @@ TEST_CASE("material pipeline assembler composes shadow providers with one output
     CHECK(static_source.find("termin_static_world_position") != std::string::npos);
 
     tc_shader_contract_view static_view{};
-    REQUIRE(tc_shader_get_contract_view(static_result.shader.get(), &static_view));
+    const auto static_result_shader_read = static_result.shader.read();
+    REQUIRE(tc_shader_get_contract_view(static_result_shader_read.get(), &static_view));
     REQUIRE(contract_resource(static_view, "per_frame") != nullptr);
     REQUIRE(contract_resource(static_view, "shadow_draw") != nullptr);
     CHECK(contract_resource(static_view, TC_SHADER_RESOURCE_BONE_BLOCK) == nullptr);
@@ -1110,7 +1152,8 @@ TEST_CASE("material pipeline assembler composes shadow providers with one output
     CHECK(skinned_source.find("termin_skinned_world_position") != std::string::npos);
 
     tc_shader_contract_view skinned_view{};
-    REQUIRE(tc_shader_get_contract_view(skinned_result.shader.get(), &skinned_view));
+    const auto skinned_result_shader_read = skinned_result.shader.read();
+    REQUIRE(tc_shader_get_contract_view(skinned_result_shader_read.get(), &skinned_view));
     const tc_shader_resource_requirement* bone = contract_resource(skinned_view, TC_SHADER_RESOURCE_BONE_BLOCK);
     REQUIRE(bone != nullptr);
     CHECK_EQ(bone->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
@@ -1127,7 +1170,8 @@ TEST_CASE("material pipeline assembler composes shadow providers with one output
     CHECK(foliage_source.find("instance_id : SV_InstanceID") != std::string::npos);
 
     tc_shader_contract_view foliage_view{};
-    REQUIRE(tc_shader_get_contract_view(foliage_result.shader.get(), &foliage_view));
+    const auto foliage_result_shader_read = foliage_result.shader.read();
+    REQUIRE(tc_shader_get_contract_view(foliage_result_shader_read.get(), &foliage_view));
     REQUIRE(contract_resource(foliage_view, "per_frame") != nullptr);
     CHECK(contract_resource(foliage_view, "shadow_draw") == nullptr);
     REQUIRE(contract_resource(foliage_view, "foliage_draw") != nullptr);
@@ -1136,9 +1180,6 @@ TEST_CASE("material pipeline assembler composes shadow providers with one output
     CHECK_EQ(instances->scope, TC_SHADER_RESOURCE_SCOPE_DRAW);
     CHECK_EQ(instances->element_stride, 48u);
 
-    tc_shader_destroy(static_result.shader.handle);
-    tc_shader_destroy(skinned_result.shader.handle);
-    tc_shader_destroy(foliage_result.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -1157,7 +1198,6 @@ TEST_CASE("material shader intent fingerprint includes skinned vertex transform"
 
     CHECK(fingerprint_a != fingerprint_b);
 
-    tc_shader_destroy(material.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -1184,7 +1224,6 @@ TEST_CASE("material shader intent fingerprint includes modular source identities
 
     CHECK(fingerprint_a != provider_fingerprint);
 
-    tc_shader_destroy(material.shader.handle);
     tc_shader_shutdown();
 }
 
@@ -1205,8 +1244,9 @@ TEST_CASE("material shader overrides stay canonical across frame-local owners") 
         termin::TcShader first = termin::assemble_material_shader_override(request);
         REQUIRE(first.is_valid());
         first_handle = first.handle;
-        REQUIRE(first.get() != nullptr);
-        CHECK(first.get()->is_static != 0);
+        const auto first_read = first.read();
+        REQUIRE(first_read.get() != nullptr);
+        CHECK(tc_shader_owner_count(first_handle) > 0u);
         CHECK_FALSE(tc_shader_variant_is_stale(first_handle));
     }
 
@@ -1219,7 +1259,7 @@ TEST_CASE("material shader overrides stay canonical across frame-local owners") 
 
     // Hot reload/version changes must bypass the fast path and refresh the
     // canonical variant metadata rather than returning stale shader state.
-    tc_shader_bump_version(material.shader.get());
+    material.shader.bump_version();
     CHECK(tc_shader_variant_is_stale(first_handle));
     termin::TcShader refreshed = termin::assemble_material_shader_override(request);
     REQUIRE(refreshed.is_valid());
@@ -1229,10 +1269,56 @@ TEST_CASE("material shader overrides stay canonical across frame-local owners") 
     tc_shader_shutdown();
 }
 
+TEST_CASE("an older frame can still assemble its variant after reimport without replacing the new one") {
+    tc_shader_init();
+    {
+        auto material = material_contract();
+        const auto old = material.shader.pinned();
+        const auto kind = termin::VertexTransformKind::StaticMesh;
+        const auto pass = material_pass_contract();
+        termin::MaterialShaderVariantBatch batch(pass);
+        const auto first = batch.resolve(old, kind, "versioned-variant");
+        REQUIRE(first.is_valid());
+        const auto original = first.read();
+        REQUIRE(original->original_version == old.version());
+
+        termin::TcShaderSources changed;
+        changed.fragment = std::string(kFragmentSource) + "\n// reimported\n";
+        changed.fragment_entry = "fs_main";
+        REQUIRE(material.shader.set_sources(changed));
+        const auto current = batch.resolve(material.shader, kind, "versioned-variant");
+        REQUIRE(current.is_valid());
+        CHECK(tc_shader_handle_eq(current.handle, first.handle));
+        CHECK(current.version() != first.version());
+        CHECK(current.fragment_source() == changed.fragment);
+        CHECK(first.fragment_source() == kFragmentSource);
+        const auto cached = batch.resolve(old, kind, "versioned-variant").read();
+        CHECK(cached.get() == original.get());
+
+        // A different batch has no old cache entry. It must assemble against
+        // the captured source while preserving the package's public UUID.
+        termin::MaterialShaderVariantBatch late_batch(pass);
+        const auto late = late_batch.resolve(old, kind, "late-versioned-variant");
+        REQUIRE(late.is_valid());
+        const auto version = late.read();
+        REQUIRE(version->original_version == old.version());
+        CHECK(late.fragment_source() == kFragmentSource);
+        CHECK(std::string(late.uuid()) == current.uuid());
+        CHECK_FALSE(tc_shader_handle_eq(late.handle, current.handle));
+        CHECK(tc_shader_handle_eq(tc_shader_find(late.uuid()), current.handle));
+        const auto latest = termin::TcShaderRead::read(current.handle);
+        REQUIRE(latest.get() != nullptr);
+        CHECK(latest->version == current.version());
+        CHECK(latest->original_version == material.shader.version());
+        CHECK(std::string(latest->fragment_source) == changed.fragment);
+    }
+    tc_shader_shutdown();
+}
+
 TEST_CASE("material shader batch isolates transforms and refreshes changed sources") {
     tc_shader_init();
     {
-        const termin::MaterialPipelineMaterialContract material = material_contract();
+        auto material = material_contract();
         termin::MaterialShaderVariantBatch batch(material_pass_contract());
         const auto static_kind = termin::VertexTransformKind::StaticMesh;
         const auto skinned_kind = termin::VertexTransformKind::SkinnedMesh;
@@ -1246,7 +1332,7 @@ TEST_CASE("material shader batch isolates transforms and refreshes changed sourc
         CHECK(skinned.variant_op() == TC_SHADER_VARIANT_SKINNING);
         CHECK(tc_shader_handle_eq(skinned.handle, batch.resolve(material.shader, skinned_kind, "batch-test").handle));
 
-        tc_shader_bump_version(material.shader.get());
+        material.shader.bump_version();
         REQUIRE(tc_shader_variant_is_stale(first.handle));
         termin::TcShader refreshed = batch.resolve(material.shader, static_kind, "batch-test");
         REQUIRE(refreshed.is_valid());
@@ -1287,8 +1373,10 @@ TEST_CASE("destroyed variant originals are quiet cache invalidation probes") {
     const tc_shader_handle variant = tc_shader_create("variant-derived");
     REQUIRE(tc_shader_is_valid(original));
     REQUIRE(tc_shader_is_valid(variant));
-    tc_shader_set_variant_info(tc_shader_get(variant), original, TC_SHADER_VARIANT_SKINNING);
-    REQUIRE(tc_shader_destroy(original));
+    termin::TcShaderEdit edit(variant);
+    tc_shader_set_variant_info(edit.get(), original, TC_SHADER_VARIANT_SKINNING);
+    REQUIRE(edit.commit());
+    REQUIRE(tc_shader_release_handle(original));
 
     stale_shader_log_count = 0;
     tc_log_set_callback(capture_stale_shader_log);
@@ -1296,7 +1384,7 @@ TEST_CASE("destroyed variant originals are quiet cache invalidation probes") {
     tc_log_set_callback(nullptr);
     CHECK_EQ(stale_shader_log_count, 0);
 
-    REQUIRE(tc_shader_destroy(variant));
+    REQUIRE(tc_shader_release_handle(variant));
     tc_shader_shutdown();
 }
 
@@ -1313,14 +1401,15 @@ TEST_CASE("static material shader overrides are canonical derived shaders") {
 
     termin::TcShader first = termin::assemble_material_shader_override(request);
     REQUIRE(first.is_valid());
-    REQUIRE(first.get() != nullptr);
+    const auto first_read = first.read();
+    REQUIRE(first_read.get() != nullptr);
     CHECK_FALSE(tc_shader_handle_eq(first.handle, material.shader.handle));
     CHECK(first.is_variant());
     CHECK(first.variant_op() == TC_SHADER_VARIANT_NONE);
     CHECK(tc_shader_handle_eq(first.original().handle, material.shader.handle));
 
     tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(first.get(), &view));
+    REQUIRE(tc_shader_get_contract_view(first_read.get(), &view));
     const tc_shader_resource_requirement* material_resource = contract_resource(view, TC_SHADER_RESOURCE_MATERIAL);
     REQUIRE(material_resource != nullptr);
     CHECK_EQ(material_resource->stage_mask, static_cast<uint32_t>(TC_SHADER_STAGE_FRAGMENT));
@@ -1331,7 +1420,7 @@ TEST_CASE("static material shader overrides are canonical derived shaders") {
     REQUIRE(second.is_valid());
     CHECK(tc_shader_handle_eq(second.handle, first_handle));
 
-    tc_shader_bump_version(material.shader.get());
+    material.shader.bump_version();
     CHECK(tc_shader_variant_is_stale(second.handle));
     termin::TcShader refreshed = termin::assemble_material_shader_override(request);
     REQUIRE(refreshed.is_valid());
@@ -1364,7 +1453,9 @@ TEST_CASE("static authored vertex interface is not widened by material pipeline 
     contract.vertex_inputs = &position;
     contract.vertex_input_count = 1;
     contract.debug_name = "authored-static-position-material";
-    REQUIRE(tc_shader_set_contract(shader.get(), &contract));
+    auto edit = shader.edit();
+    REQUIRE(tc_shader_set_contract(edit.get(), &contract));
+    REQUIRE(edit.commit());
 
     termin::MaterialShaderOverrideRequest request{};
     request.original_shader = shader;
@@ -1376,11 +1467,12 @@ TEST_CASE("static authored vertex interface is not widened by material pipeline 
     REQUIRE(planned.is_valid());
     CHECK(tc_shader_handle_eq(planned.handle, shader.handle));
     CHECK_FALSE(planned.is_variant());
-    CHECK(termin::material_mesh_vertex_input_for_shader(planned.get(), termin::MaterialMeshVertexInput::FullMaterial) ==
+    const auto planned_read = planned.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(planned_read.get(), termin::MaterialMeshVertexInput::FullMaterial) ==
           termin::MaterialMeshVertexInput::Position);
 
     tc_shader_contract_view view{};
-    REQUIRE(tc_shader_get_contract_view(planned.get(), &view));
+    REQUIRE(tc_shader_get_contract_view(planned_read.get(), &view));
     CHECK(contract_has_vertex_input(view, "position"));
     CHECK_FALSE(contract_has_vertex_input(view, "normal"));
     CHECK_FALSE(contract_has_vertex_input(view, "uv"));

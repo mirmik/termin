@@ -181,6 +181,7 @@ set(TGFX2_SOURCES
     src/tgfx2/tc_dependency_retirements.cpp
     src/tgfx2/tc_sampler_bridge.cpp
     src/tgfx2/tc_shader_bridge.cpp
+    src/tgfx2/tc_shader_cache.cpp
     src/tgfx2/tc_texture_upload.cpp
     src/tgfx2/texture_pool.cpp
     src/tgfx2/vertex_layout.cpp
@@ -673,6 +674,12 @@ if(TERMIN_BUILD_TESTS)
     termin_set_rpath_test(tgfx_tests)
 
     add_test(NAME tgfx_tests COMMAND tgfx_tests)
+
+    add_executable(termin_shader_versions_test tests/test_shader_versions.cpp)
+    target_include_directories(termin_shader_versions_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)
+    target_link_libraries(termin_shader_versions_test PRIVATE termin_graphics Threads::Threads)
+    termin_set_rpath_test(termin_shader_versions_test)
+    add_test(NAME termin_shader_versions_test COMMAND termin_shader_versions_test)
 
     add_executable(termin_material_versions_test tests/test_material_versions.cpp)
     target_include_directories(termin_material_versions_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)

@@ -2,6 +2,8 @@
 
 GUARD_TEST_MAIN();
 
+#include <tgfx/tgfx_shader_handle.hpp>
+
 #include <termin/render/shader_abi.hpp>
 
 #include <cstdio>
@@ -101,7 +103,8 @@ TEST_CASE("shader ABI resource binding lookup validates kind and scope") {
     tc_shader_init();
 
     tc_shader_handle handle = tc_shader_create("shader-abi-layout");
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_binding draw =
@@ -116,6 +119,6 @@ TEST_CASE("shader ABI resource binding lookup validates kind and scope") {
     tc_shader_set_resource_layout(shader, &draw, 1);
     CHECK(find_shader_abi_resource_binding(shader, ShaderAbiResourceId::DrawData) == nullptr);
 
-    tc_shader_destroy(handle);
+    REQUIRE(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }

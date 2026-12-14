@@ -140,6 +140,53 @@ namespace {
         tc_material_shutdown();
     }
 
+    void test_shader_capture() {
+        tc_shader_init();
+        tc_material_init();
+        {
+            termin::TcShaderCreateInfo info;
+            info.sources.fragment = "void main() { /* first */ }";
+            info.language = TC_SHADER_LANGUAGE_GLSL;
+            info.uuid = "snapshot-shader";
+            auto shader = termin::TcShader::from_sources(info);
+            auto owner = termin::TcMaterial::create("source", "snapshot-shader-material");
+            auto edit = owner.edit();
+            assert(edit.add_phase(shader.handle, "opaque", 0));
+            assert(edit.commit());
+
+            termin::RenderItemCollection frame;
+            tc_render_item first{};
+            first.material = owner.handle;
+            assert(frame.retain_material(first));
+            assert(first.material_shader && first.material_shader->version == shader.version());
+            assert(shader.set_sources("", "void main() { /* replacement */ }"));
+
+            tc_render_item second{};
+            second.material = owner.handle;
+            assert(frame.retain_material(second));
+            assert(first.material_phase == second.material_phase);
+            assert(second.material_shader && second.material_shader->version == shader.version());
+            assert(first.material_shader != second.material_shader);
+            for (int i = 0; i < 128; ++i) {
+                tc_render_item emitted = i % 2 ? first : second;
+                assert(frame.retain_material(emitted));
+            }
+            assert(frame.shader_versions().size() == 2);
+
+            termin::RenderItemCollection delayed;
+            assert(delayed.retain_material(first));
+            frame.clear();
+            assert(frame.shader_versions().empty());
+            assert(tc_shader_unpublish(shader.handle));
+            shader = {};
+            owner = {};
+            assert(std::string(first.material_shader->fragment_source) == info.sources.fragment);
+            assert(delayed.shader_versions().size() == 1);
+        }
+        tc_material_shutdown();
+        tc_shader_shutdown();
+    }
+
     void test_material_batch_retention() {
         tc_material_init();
         {
@@ -220,6 +267,7 @@ int main() {
     static_assert(std::is_standard_layout_v<tc_render_item_source>);
     test_mesh_capture();
     test_material_capture();
+    test_shader_capture();
     test_material_batch_retention();
 
     SnapshotTestSource source;

@@ -15,6 +15,8 @@
 extern "C" {
 #endif
 
+struct tc_shader;
+
 typedef enum tc_render_item_kind {
     TC_RENDER_ITEM_KIND_INVALID = 0,
     TC_RENDER_ITEM_KIND_MESH = 1,
@@ -185,6 +187,9 @@ typedef struct tc_render_item {
     // that exact publication, even after the record or phase index disappears.
     // Stand-alone phases without an owner must outlive the collection.
     const tc_material_phase* material_phase;
+    // Borrowed during emit. The collection retains this exact publication of
+    // material_phase->shader, or selects it at emission if omitted.
+    const struct tc_shader* material_shader;
     tc_material_handle material;
     size_t material_phase_index;
     float model_matrix[16];

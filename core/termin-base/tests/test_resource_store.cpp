@@ -189,4 +189,99 @@ TEST_CASE("catalog naming never changes an existing publication or a reissued UU
     CHECK(tc_resource_store_destroy(store));
 }
 
+TEST_CASE("a batch validates every participant before changing either store") {
+    tc_pool_generation_epoch ae{}, be{};
+    auto* a = tc_resource_store_create(&ae, dispose);
+    auto* b = tc_resource_store_create(&be, dispose);
+    REQUIRE(a && b);
+    auto x = tc_resource_store_declare(a, "x");
+    auto y = tc_resource_store_declare(b, "y");
+    auto dependency = tc_resource_store_declare(a, "dependency");
+    std::atomic<int> disposed{0};
+    REQUIRE(tc_resource_store_publish(a, dependency, 0, new Payload{1, disposed}));
+    const tc_resource_snapshot *backlink = nullptr, *held = nullptr;
+    tc_resource_publication items[] = {
+        {b, y, 0, new Payload{1, disposed}, "first", &backlink, &held},
+        {a, x, 0, new Payload{1, disposed}},
+        {a, dependency, 0, nullptr},
+    };
+    CHECK(!tc_resource_store_publish_batch(items, 3));
+    CHECK(!held && !backlink);
+    CHECK(!tc_resource_store_read(a, x));
+    CHECK(!tc_resource_store_read(b, y));
+    CHECK(disposed == 0);
+    items[2].expected_version = 1;
+    auto duplicate = items[2];
+    tc_resource_publication repeated[] = {items[2], duplicate};
+    CHECK(!tc_resource_store_publish_batch(repeated, 2));
+    REQUIRE(tc_resource_store_publish_batch(items, 3));
+    CHECK(backlink == held);
+    CHECK(matches(held, 1));
+    CHECK(tc_resource_store_release(b, y));
+    CHECK(tc_resource_store_release(a, x));
+    CHECK(tc_resource_store_release(a, dependency));
+    CHECK(disposed == 2);
+    tc_resource_snapshot_release(held);
+    CHECK(disposed == 3);
+    CHECK(tc_resource_store_destroy(a));
+    CHECK(tc_resource_store_destroy(b));
+}
+
+TEST_CASE("competing cross-store transactions in reverse order have one winner") {
+    tc_pool_generation_epoch epochs[2]{};
+    auto* a = tc_resource_store_create(&epochs[0], dispose);
+    auto* b = tc_resource_store_create(&epochs[1], dispose);
+    REQUIRE(a && b);
+    auto x = tc_resource_store_declare(a, "x");
+    auto y = tc_resource_store_declare(b, "y");
+    std::atomic<int> disposed{0};
+    Barrier start(2);
+    bool wins[2]{};
+    auto publish = [&](unsigned id) {
+        tc_resource_publication pair[] = {{a, x, 0, new Payload{id, disposed}}, {b, y, 0, new Payload{id, disposed}}};
+        if (id)
+            std::swap(pair[0], pair[1]);
+        start.arrive_and_wait();
+        wins[id] = tc_resource_store_publish_batch(pair, 2);
+        if (!wins[id]) {
+            dispose(pair[0].payload);
+            dispose(pair[1].payload);
+        }
+    };
+    std::thread first(publish, 0), second(publish, 1);
+    first.join();
+    second.join();
+    CHECK(wins[0] != wins[1]);
+    auto* left = tc_resource_store_read(a, x);
+    auto* right = tc_resource_store_read(b, y);
+    REQUIRE(left && right);
+    CHECK(static_cast<const Payload*>(tc_resource_snapshot_data(left))->value == unsigned(wins[1]));
+    CHECK(static_cast<const Payload*>(tc_resource_snapshot_data(right))->value == unsigned(wins[1]));
+    tc_resource_snapshot_release(left);
+    tc_resource_snapshot_release(right);
+    CHECK(tc_resource_store_release(a, x));
+    CHECK(tc_resource_store_release(b, y));
+    CHECK(disposed == 4);
+    CHECK(tc_resource_store_destroy(a));
+    CHECK(tc_resource_store_destroy(b));
+}
+
+TEST_CASE("a registry pin is unique and never consumes an external reference") {
+    tc_pool_generation_epoch epoch{};
+    auto* store = tc_resource_store_create(&epoch, dispose);
+    REQUIRE(store);
+    auto h = tc_resource_store_declare(store, "builtin");
+    REQUIRE(tc_resource_store_pin(store, h));
+    REQUIRE(tc_resource_store_pin(store, h));
+    tc_resource_record_info info{};
+    REQUIRE(tc_resource_store_info(store, h, &info));
+    CHECK(info.owners == 2);
+    CHECK(!tc_resource_store_destroy_pinned(store, h));
+    CHECK(tc_resource_store_release(store, h));
+    CHECK(!tc_resource_store_release(store, h));
+    CHECK(tc_resource_store_destroy_pinned(store, h));
+    CHECK(!tc_resource_store_acquire(store, h));
+    CHECK(tc_resource_store_destroy(store));
+}
+
 GUARD_TEST_MAIN();

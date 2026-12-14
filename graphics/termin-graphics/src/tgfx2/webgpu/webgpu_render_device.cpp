@@ -660,12 +660,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
             if (entry.handle)
                 destroy(entry.handle);
         }
-        for (auto& [_, entry] : tc_shader_cache_) {
-            if (entry.vs)
-                destroy(entry.vs);
-            if (entry.fs)
-                destroy(entry.fs);
-        }
+        tc_shader_cache_.clear(*this);
         if (default_sampler_)
             destroy(default_sampler_);
         if (surface_)

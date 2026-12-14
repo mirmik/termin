@@ -166,7 +166,8 @@ TEST_CASE("built-in fragment shader registration reads source file from resource
         tgfx::register_builtin_fragment_shader(kFilename, "TestBuiltinShaderFS", "test-builtin-shader-source-uuid");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    const auto shader_read = termin::TcShaderRead::read(handle);
+    const tc_shader* shader = shader_read.get();
     REQUIRE(shader != nullptr);
     REQUIRE(shader->fragment_source != nullptr);
     CHECK(std::strstr(shader->fragment_source, kMarker) != nullptr);
@@ -201,7 +202,8 @@ TEST_CASE("built-in vertex-fragment shader registration reads both source files"
         kProgramFilename, kProgramFilename, "TestBuiltinShaderVSFS", "test-builtin-vsfs-source-uuid");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    const auto shader_read = termin::TcShaderRead::read(handle);
+    const tc_shader* shader = shader_read.get();
     REQUIRE(shader != nullptr);
     REQUIRE(shader->vertex_source != nullptr);
     REQUIRE(shader->fragment_source != nullptr);
@@ -242,10 +244,19 @@ TEST_CASE("built-in shader catalog registration resolves fragment-only entry by 
     set_builtin_root(root);
     tc_shader_init();
 
+    auto declaration = termin::TcShader::declare("test-catalog-fragment");
+    REQUIRE(declaration.is_valid());
+    REQUIRE_FALSE(declaration.read());
     tc_shader_handle handle = tgfx::register_builtin_shader_from_catalog("test-catalog-fragment");
+    CHECK(tc_shader_handle_eq(declaration.handle, handle));
+    declaration = {};
+    CHECK(tc_shader_owner_count(handle) == 1u);
+    CHECK(tc_shader_handle_eq(tgfx::register_builtin_shader_from_catalog("test-catalog-fragment"), handle));
+    CHECK(tc_shader_owner_count(handle) == 1u);
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    const auto shader_read = termin::TcShaderRead::read(handle);
+    const tc_shader* shader = shader_read.get();
     REQUIRE(shader != nullptr);
     CHECK(shader->vertex_source == nullptr);
     REQUIRE(shader->fragment_source != nullptr);
@@ -300,7 +311,8 @@ TEST_CASE("built-in shader catalog registration resolves vertex-fragment entry b
     tc_shader_handle handle = tgfx::register_builtin_shader_from_catalog("test-catalog-vsfs");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    const auto shader_read = termin::TcShaderRead::read(handle);
+    const tc_shader* shader = shader_read.get();
     REQUIRE(shader != nullptr);
     REQUIRE(shader->vertex_source != nullptr);
     REQUIRE(shader->fragment_source != nullptr);
@@ -388,7 +400,8 @@ TEST_CASE("shader layout sidecar attaches reflected shader contract") {
 
     tc_shader_handle handle = tgfx::register_builtin_shader_from_catalog("test-sidecar-fragment");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_contract_view before{};
@@ -467,7 +480,8 @@ TEST_CASE("real built-in shader artifact sidecar exposes reflected shader contra
 
     tc_shader_handle handle = tgfx::register_builtin_shader_from_catalog("termin-engine-tonemap");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
     CHECK(std::strcmp(shader->uuid, "termin-engine-tonemap") == 0);
     REQUIRE(shader->fragment_source != nullptr);
@@ -608,7 +622,8 @@ TEST_CASE("engine shader descriptors resolve through the catalog manifest") {
 
     tc_shader_handle shadow_handle = tgfx::register_builtin_shader_from_catalog("termin-engine-shadow");
     REQUIRE(!tc_shader_handle_is_invalid(shadow_handle));
-    tc_shader* shadow = tc_shader_get(shadow_handle);
+    const auto shadow_read = termin::TcShaderRead::read(shadow_handle);
+    const tc_shader* shadow = shadow_read.get();
     REQUIRE(shadow != nullptr);
     REQUIRE(shadow->vertex_source != nullptr);
     REQUIRE(shadow->fragment_source != nullptr);
@@ -619,7 +634,8 @@ TEST_CASE("engine shader descriptors resolve through the catalog manifest") {
 
     tc_shader_handle tonemap_handle = tgfx::register_builtin_shader_from_catalog("termin-engine-tonemap");
     REQUIRE(!tc_shader_handle_is_invalid(tonemap_handle));
-    tc_shader* tonemap = tc_shader_get(tonemap_handle);
+    const auto tonemap_read = termin::TcShaderRead::read(tonemap_handle);
+    const tc_shader* tonemap = tonemap_read.get();
     REQUIRE(tonemap != nullptr);
     CHECK(tonemap->vertex_source == nullptr);
     REQUIRE(tonemap->fragment_source != nullptr);
@@ -700,7 +716,8 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
         tc_shader_handle handle = tgfx::register_builtin_shader_from_catalog(expected.uuid);
         REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-        tc_shader* shader = tc_shader_get(handle);
+        const auto shader_read = termin::TcShaderRead::read(handle);
+        const tc_shader* shader = shader_read.get();
         REQUIRE(shader != nullptr);
         CHECK(std::strcmp(shader->uuid, expected.uuid) == 0);
         REQUIRE(shader->name != nullptr);
@@ -777,7 +794,8 @@ TEST_CASE("built-in slang shader catalog registers explicit stage entry points")
     tc_shader_handle handle = tgfx::register_builtin_shader_from_catalog("termin-engine-shadow");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    const auto shader_read = termin::TcShaderRead::read(handle);
+    const tc_shader* shader = shader_read.get();
     REQUIRE(shader != nullptr);
     REQUIRE(shader->vertex_source != nullptr);
     REQUIRE(shader->fragment_source != nullptr);

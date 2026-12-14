@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <memory>
 #include <span>
 
 #include "tgfx2/handles.hpp"
@@ -24,7 +25,7 @@ namespace tgfx {
     struct WorldTubeLineParams {
         ShaderHandle vertex_shader{};
         ShaderHandle fragment_shader{};
-        const tc_shader* shader_layout = nullptr;
+        std::shared_ptr<const tc_shader> shader_layout;
 
         std::function<bool(RenderContext2&, const tc_shader*)> bind_resources;
     };

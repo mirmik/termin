@@ -84,10 +84,10 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     const tc_material_phase* phase = held.find_phase(termin::NAVMESH_DEBUG_PHASE);
     REQUIRE(phase != nullptr);
 
-    tc_shader* shader = tc_shader_get(phase->shader);
-    REQUIRE(shader != nullptr);
+    const auto shader = termin::TcShaderRead::read(phase->shader);
+    REQUIRE(shader.get() != nullptr);
     tc_shader_contract_view shader_contract_view{};
-    REQUIRE(tc_shader_get_contract_view(shader, &shader_contract_view));
+    REQUIRE(tc_shader_get_contract_view(shader.get(), &shader_contract_view));
     CHECK(contract_has_required_input(shader_contract_view, "position"));
     CHECK(contract_has_required_input(shader_contract_view, "color"));
     CHECK_FALSE(contract_has_required_input(shader_contract_view, "normal"));
@@ -109,6 +109,7 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     item.flags = TC_RENDER_ITEM_FLAG_HAS_MODEL_MATRIX | TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
     item.material = material.handle;
     item.material_phase = phase;
+    item.material_shader = shader.get();
     item.material_phase_index = 0;
     item.payload.mesh.mesh_handle = mesh_handle;
 
@@ -136,6 +137,7 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     request.item = &item;
     request.material_phase = phase;
     request.candidate_shader = phase->shader;
+    request.candidate_shader_version = item.material_shader;
     request.contract = &planning_contract;
 
     termin::RenderTaskList tasks;
@@ -143,6 +145,8 @@ TEST_CASE("navmesh debug shader publishes its authored vertex interface") {
     REQUIRE(result.accepted());
     REQUIRE_EQ(tasks.size(), 1u);
     CHECK(tc_shader_handle_eq(tasks.at(result.task_index).final_shader, phase->shader));
+    const auto planned = tasks.at(result.task_index).final_shader_read();
+    CHECK(planned.get() == shader.get());
 
     REQUIRE(tc_mesh_release(mesh_handle));
     tc_mesh_shutdown();

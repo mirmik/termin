@@ -182,21 +182,25 @@ namespace {
         }
         void present() override {}
 
-        bool ensure_tc_shader(tc_shader* shader,
+        bool ensure_tc_shader(const tc_shader* shader,
                               tgfx::ShaderHandle* out_vertex,
-                              tgfx::ShaderHandle* out_fragment) override {
+                              tgfx::ShaderHandle* out_fragment,
+                              std::shared_ptr<const tc_shader>* resolved) override {
             if (!shader || !out_fragment)
                 return false;
             const uint64_t artifact_revision = shader_artifact_revision();
             auto cached = shader_cache_.find(shader->pool_index);
-            if (cached == shader_cache_.end() || cached->second.source_version != shader->version ||
+            if (cached == shader_cache_.end() || cached->second.layout->pool_generation != shader->pool_generation ||
+                cached->second.layout->version != shader->version ||
                 cached->second.artifact_revision != artifact_revision) {
                 if (cached != shader_cache_.end()) {
                     notify_shader_handles_replaced();
                     shader_cache_.erase(cached);
                 }
                 CachedShader replacement;
-                replacement.source_version = shader->version;
+                replacement.layout.reset(tc_shader_clone(shader), tc_shader_free_clone);
+                if (!replacement.layout)
+                    return false;
                 replacement.artifact_revision = artifact_revision;
                 if (shader->vertex_source && shader->vertex_source[0] != '\0')
                     replacement.vertex = tgfx::ShaderHandle{next_shader_id_++};
@@ -206,6 +210,8 @@ namespace {
             if (out_vertex)
                 *out_vertex = cached->second.vertex;
             *out_fragment = cached->second.fragment;
+            if (resolved)
+                *resolved = cached->second.layout;
             return true;
         }
 
@@ -226,7 +232,7 @@ namespace {
         struct CachedShader {
             tgfx::ShaderHandle vertex;
             tgfx::ShaderHandle fragment;
-            uint32_t source_version = 0;
+            std::shared_ptr<const tc_shader> layout;
             uint64_t artifact_revision = 0;
         };
 
@@ -585,16 +591,11 @@ TEST_CASE("live Canvas2D renderers reacquire shaders and retire pipelines after 
         CHECK(cache.size() == 1u);
 
         const tc_shader_handle solid_handle = tc_shader_find("termin-engine-canvas2d-solid");
-        tc_shader* solid_shader = tc_shader_get(solid_handle);
-        REQUIRE(solid_shader != nullptr);
-        struct ShaderVersionRestore {
-            tc_shader* shader;
-            uint32_t version;
-            ~ShaderVersionRestore() {
-                shader->version = version;
-            }
-        } restore_version{solid_shader, solid_shader->version};
-        ++solid_shader->version;
+        const auto initial_source = termin::TcShaderRead::read(solid_handle);
+        REQUIRE(initial_source.get() != nullptr);
+        termin::TcShaderEdit edit(solid_handle);
+        REQUIRE(edit.commit());
+        CHECK(tc_shader_version(solid_handle) > initial_source->version);
 
         device.submitted_pipelines.clear();
         render_both();

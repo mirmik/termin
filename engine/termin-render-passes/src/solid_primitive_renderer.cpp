@@ -312,9 +312,6 @@ namespace termin {
             destroy_mesh(_cylinder);
             destroy_mesh(_cone);
             destroy_mesh(_quad);
-            // Shader handles are owned by the tgfx2 tc_shader device cache.
-            _vs = {};
-            _fs = {};
         }
     }
 
@@ -334,10 +331,6 @@ namespace termin {
             other._quad = {};
             _initialized = other._initialized;
             _shader_handle = other._shader_handle;
-            _vs = other._vs;
-            other._vs = {};
-            _fs = other._fs;
-            other._fs = {};
             _device = other._device;
             _ctx2 = other._ctx2;
             _vp = other._vp;
@@ -378,20 +371,8 @@ namespace termin {
             if (_quad.ibo)
                 _device->destroy(_quad.ibo);
             _torus = _cylinder = _cone = _quad = {};
-            _vs = {};
-            _fs = {};
         }
         _device = device;
-
-        if (tc_shader_handle_is_invalid(_shader_handle)) {
-            _shader_handle = tgfx::register_builtin_shader_from_catalog(SOLID_PRIMITIVE_ENGINE_SHADER_UUID);
-        }
-        tc_shader* raw = tc_shader_get(_shader_handle);
-        if (!raw || !tc_shader_ensure_tgfx2(raw, device, &_vs, &_fs)) {
-            tc::Log::error("[SolidPrimitiveRenderer] failed to load built-in shader '%s'",
-                           SOLID_PRIMITIVE_ENGINE_SHADER_UUID);
-            return false;
-        }
 
         // Upload unit primitives as tgfx2 buffers (pos-only, vec3 at loc 0).
         _torus =
@@ -430,12 +411,15 @@ namespace termin {
         }
         ctx2->set_cull(tgfx::CullMode::Back);
 
-        ctx2->bind_shader(_vs, _fs);
-        {
-            tc_shader* raw = tc_shader_get(_shader_handle);
-            if (raw)
-                ctx2->use_shader_resource_layout(raw);
+        Tgfx2ShaderView shader;
+        if (!builtin_shader_resolve_tgfx2(SOLID_PRIMITIVE_ENGINE_SHADER_UUID, &_shader_handle, _device, &shader)) {
+            tc::Log::error("[SolidPrimitiveRenderer] failed to load built-in shader '%s'",
+                           SOLID_PRIMITIVE_ENGINE_SHADER_UUID);
+            _ctx2 = nullptr;
+            return;
         }
+        ctx2->bind_shader(shader.vertex_shader, shader.fragment_shader);
+        ctx2->use_shader_resource_layout(shader.resolved_shader);
 
         // Vertex layout: single vec3 position at location 0, tightly packed.
         tgfx::VertexBufferLayout layout;

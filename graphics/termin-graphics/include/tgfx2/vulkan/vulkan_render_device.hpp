@@ -289,13 +289,6 @@ namespace tgfx {
         };
 
 
-        struct CachedTcShaderEntry {
-            ShaderHandle vs;
-            ShaderHandle fs;
-            uint32_t version = 0;
-            uint64_t resolver_revision = 0;
-            bool has_vs = false;
-        };
 
         enum class PixelReadbackKind : uint8_t {
             Rgba8,
@@ -479,8 +472,7 @@ namespace tgfx {
         std::mutex tc_texture_cache_mtx_;
         TcMeshBufferCache tc_mesh_cache_;
         TcDependencyRetirements tc_retirements_;
-        std::unordered_map<uint32_t, CachedTcShaderEntry> tc_shader_cache_;
-        std::mutex tc_shader_cache_mtx_;
+        TcShaderCache tc_shader_cache_;
         uint64_t next_pixel_readback_id_ = 1;
         std::vector<PendingPixelReadback> pixel_readbacks_current_;
         std::array<std::vector<PendingPixelReadback>, kFrameSlotCount> pixel_readbacks_slots_;
@@ -758,8 +750,15 @@ namespace tgfx {
         // Returns {vbo, ebo}. Either is zero-id on upload failure, in which
         // case the cache entry is left empty so the next call retries.
         std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* mesh) override;
-        bool ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) override;
-        void invalidate_tc_shader_cache(uint32_t pool_index) override;
+        bool ensure_tc_shader(const tc_shader* shader,
+                              ShaderHandle* out_vs,
+                              ShaderHandle* out_fs,
+                              std::shared_ptr<const tc_shader>* resolved = nullptr) override {
+            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved);
+        }
+        void invalidate_tc_shader_cache(TcShaderKey key) override {
+            tc_shader_cache_.invalidate(*this, key);
+        }
 
     private:
         void invalidate_descriptor_cache();

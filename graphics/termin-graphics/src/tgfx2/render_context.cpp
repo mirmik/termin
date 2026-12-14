@@ -968,8 +968,15 @@ namespace tgfx {
     // Symbolic resource binding
     // ============================================================================
 
+    void RenderContext2::use_shader_resource_layout(std::shared_ptr<const ::tc_shader> shader) {
+        use_shader_resource_layout(shader.get());
+        retained_shader_layout_ = std::move(shader);
+    }
+
     void RenderContext2::use_shader_resource_layout(const struct ::tc_shader* shader) {
         const tc::ProfilerScope profile_scope("Build binding plan");
+        if (retained_shader_layout_.get() != shader)
+            retained_shader_layout_.reset();
         if (!shader) {
             active_shader_layout_ = nullptr;
             active_backend_binding_plan_ = {};

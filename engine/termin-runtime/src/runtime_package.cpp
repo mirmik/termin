@@ -260,6 +260,10 @@ namespace termin::runtime {
                         return result;
                     }
                 }
+                if (std::string_view(ordered_type) == "shader_program" &&
+                    !detail::publish_standalone_shaders(*keepalive, result.message)) {
+                    return result;
+                }
             }
             for (const nos::trent& resource : resource_list) {
                 const std::string type = string_field(resource, "type");

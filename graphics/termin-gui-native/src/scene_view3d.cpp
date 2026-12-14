@@ -19,7 +19,6 @@
 #include <termin/geom/mat44.hpp>
 #include <termin_visual_scene/annotation_geometry3d.hpp>
 #include <termin_visual_scene/items/item3d_packets.hpp>
-#include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/descriptors.hpp>
 #include <tgfx2/font_atlas.hpp>
 #include <tgfx2/i_render_device.hpp>
@@ -386,17 +385,9 @@ namespace termin::gui_native {
         std::vector<BaseColorTextureCache> base_color_textures;
         std::vector<StaticMeshCache> static_meshes;
         tc_shader_handle static_mesh_shader = tc_shader_handle_invalid();
-        tgfx::ShaderHandle static_mesh_vertex{};
-        tgfx::ShaderHandle static_mesh_fragment{};
         tc_shader_handle smooth_static_mesh_shader = tc_shader_handle_invalid();
-        tgfx::ShaderHandle smooth_static_mesh_vertex{};
-        tgfx::ShaderHandle smooth_static_mesh_fragment{};
         tc_shader_handle textured_mesh_shader = tc_shader_handle_invalid();
-        tgfx::ShaderHandle textured_mesh_vertex{};
-        tgfx::ShaderHandle textured_mesh_fragment{};
         tc_shader_handle smooth_textured_mesh_shader = tc_shader_handle_invalid();
-        tgfx::ShaderHandle smooth_textured_mesh_vertex{};
-        tgfx::ShaderHandle smooth_textured_mesh_fragment{};
     };
 
     SceneView3D::SceneView3D(termin::visual::TcVisualScene3D scene)
@@ -1253,21 +1244,15 @@ namespace termin::gui_native {
                 if (!draw.mesh.base_color_texture) {
                     tc_shader_handle& shader_handle =
                         use_smooth ? state.smooth_static_mesh_shader : state.static_mesh_shader;
-                    tgfx::ShaderHandle& vertex =
-                        use_smooth ? state.smooth_static_mesh_vertex : state.static_mesh_vertex;
-                    tgfx::ShaderHandle& fragment =
-                        use_smooth ? state.smooth_static_mesh_fragment : state.static_mesh_fragment;
-                    if (tc_shader_handle_is_invalid(shader_handle))
-                        shader_handle = tgfx::register_builtin_shader_from_catalog(use_smooth ? kSmoothStaticMeshShader
-                                                                                              : kStaticMeshShader);
-                    tc_shader* shader = tc_shader_get(shader_handle);
-                    if (!shader || !termin::tc_shader_ensure_tgfx2(shader, &device, &vertex, &fragment)) {
+                    termin::Tgfx2ShaderView shader;
+                    const auto uuid = use_smooth ? kSmoothStaticMeshShader : kStaticMeshShader;
+                    if (!termin::builtin_shader_resolve_tgfx2(uuid, &shader_handle, &device, &shader)) {
                         tc_log_error("[termin-gui-native] SceneView3D static-mesh shader is unavailable");
                         continue;
                     }
 
-                    context.bind_shader(vertex, fragment);
-                    context.use_shader_resource_layout(shader);
+                    context.bind_shader(shader.vertex_shader, shader.fragment_shader);
+                    context.use_shader_resource_layout(shader.resolved_shader);
                     context.bind_uniform_data("u_push", &push, sizeof(push));
                     context.draw(mesh_cache->vertex_buffer,
                                  mesh_cache->index_buffer,
@@ -1305,21 +1290,15 @@ namespace termin::gui_native {
 
                 tc_shader_handle& shader_handle =
                     use_smooth ? state.smooth_textured_mesh_shader : state.textured_mesh_shader;
-                tgfx::ShaderHandle& vertex =
-                    use_smooth ? state.smooth_textured_mesh_vertex : state.textured_mesh_vertex;
-                tgfx::ShaderHandle& fragment =
-                    use_smooth ? state.smooth_textured_mesh_fragment : state.textured_mesh_fragment;
-                if (tc_shader_handle_is_invalid(shader_handle))
-                    shader_handle = tgfx::register_builtin_shader_from_catalog(
-                        use_smooth ? kSmoothTexturedStaticMeshShader : kTexturedStaticMeshShader);
-                tc_shader* shader = tc_shader_get(shader_handle);
-                if (!shader || !termin::tc_shader_ensure_tgfx2(shader, &device, &vertex, &fragment)) {
+                termin::Tgfx2ShaderView shader;
+                const auto uuid = use_smooth ? kSmoothTexturedStaticMeshShader : kTexturedStaticMeshShader;
+                if (!termin::builtin_shader_resolve_tgfx2(uuid, &shader_handle, &device, &shader)) {
                     tc_log_error("[termin-gui-native] SceneView3D textured static-mesh shader is unavailable");
                     continue;
                 }
 
-                context.bind_shader(vertex, fragment);
-                context.use_shader_resource_layout(shader);
+                context.bind_shader(shader.vertex_shader, shader.fragment_shader);
+                context.use_shader_resource_layout(shader.resolved_shader);
                 context.bind_uniform_data("u_push", &push, sizeof(push));
                 context.bind_texture("u_base_color_texture", texture_cache->gpu);
                 context.draw(mesh_cache->vertex_buffer,
@@ -1408,14 +1387,6 @@ namespace termin::gui_native {
                 state.device->destroy(cache.index_buffer);
         }
         state.static_meshes.clear();
-        state.static_mesh_vertex = {};
-        state.static_mesh_fragment = {};
-        state.smooth_static_mesh_vertex = {};
-        state.smooth_static_mesh_fragment = {};
-        state.textured_mesh_vertex = {};
-        state.textured_mesh_fragment = {};
-        state.smooth_textured_mesh_vertex = {};
-        state.smooth_textured_mesh_fragment = {};
         state.point_renderer.release(*state.device);
         if (state.color)
             state.device->destroy(state.color);

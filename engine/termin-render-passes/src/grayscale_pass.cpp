@@ -110,17 +110,13 @@ namespace termin {
         ctx.ctx2->set_blend(false);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
 
-        tgfx::ShaderHandle gs_fs;
-        tc_shader* raw = nullptr;
-        {
-            raw = tc_shader_get(shader_handle_);
-            if (!raw || !tc_shader_ensure_tgfx2(raw, device2_, nullptr, &gs_fs)) {
-                tc::Log::error("GrayscalePass: tc_shader_ensure_tgfx2 failed");
-                ctx.ctx2->end_pass();
-                return;
-            }
+        Tgfx2ShaderView shader_view;
+        if (!builtin_shader_resolve_tgfx2(GRAYSCALE_ENGINE_SHADER_UUID, &shader_handle_, device2_, &shader_view)) {
+            tc::Log::error("GrayscalePass: builtin_shader_resolve_tgfx2 failed");
+            ctx.ctx2->end_pass();
+            return;
         }
-        ctx.ctx2->bind_shader(ctx.ctx2->fsq_vertex_shader(), gs_fs);
+        ctx.ctx2->bind_shader(ctx.ctx2->fsq_vertex_shader(), shader_view.fragment_shader);
 
         tgfx::VertexLayoutDesc fsq_layout;
         fsq_layout.stride = 4 * sizeof(float);
@@ -130,7 +126,7 @@ namespace termin {
             1, tgfx::VertexFormat::Float2, 2 * sizeof(float), tgfx::intern_vertex_semantic("uv")};
         ctx.ctx2->set_vertex_layout(fsq_layout);
 
-        ctx.ctx2->use_shader_resource_layout(raw);
+        ctx.ctx2->use_shader_resource_layout(shader_view.resolved_shader);
         ctx.ctx2->bind_uniform("u_params", params_ubo_);
         ctx.ctx2->bind_texture("u_input", input_tex2);
 

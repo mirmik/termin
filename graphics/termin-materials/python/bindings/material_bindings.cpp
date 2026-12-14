@@ -16,6 +16,7 @@
 #include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx/tgfx_material_phase_handle.hpp>
 #include <tgfx/tgfx_shader_handle.hpp>
+#include <tgfx/tgfx_shader_program_edit.hpp>
 extern "C" {
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_shader.h>
@@ -614,7 +615,7 @@ namespace termin {
                                           const MaterialUboLayout& layout) {
             if (!shader) {
                 tc::Log::error("apply_parser_shader_contract called with null shader");
-                return;
+                throw std::runtime_error("Shader edit is invalid");
             }
 
             std::vector<tc_shader_contract_vertex_input> vertex_inputs = infer_material_vertex_contract(shader_phase);
@@ -635,14 +636,15 @@ namespace termin {
             if (!tc_shader_set_contract(shader, &desc)) {
                 tc::Log::error("Failed to attach shader parser contract to material shader '%s'",
                                shader->name ? shader->name : shader->uuid);
+                throw std::runtime_error("Failed to attach parsed shader contract");
             }
         }
 
         void apply_parser_resource_layout(tc_shader* shader,
                                           const ShaderPhase& shader_phase,
                                           const MaterialUboLayout& layout) {
+            std::vector<tc_material_ubo_entry> entries;
             if (!layout.empty()) {
-                std::vector<tc_material_ubo_entry> entries;
                 entries.reserve(layout.entries.size());
                 for (const auto& src : layout.entries) {
                     tc_material_ubo_entry entry{};
@@ -654,13 +656,79 @@ namespace termin {
                     entry.size = src.size;
                     entries.push_back(entry);
                 }
-                tc_shader_set_material_ubo_layout(
-                    shader, entries.data(), static_cast<uint32_t>(entries.size()), layout.block_size);
-            } else {
-                tc_shader_set_material_ubo_layout(shader, nullptr, 0, 0);
+            }
+            if (!tc_shader_set_material_ubo_layout(shader, entries.data(), static_cast<uint32_t>(entries.size()),
+                                                   entries.empty() ? 0 : layout.block_size)) {
+                tc::Log::error("Failed to set material UBO for phase '%s'", shader_phase.phase_mark.c_str());
+                throw std::runtime_error("Failed to set parsed shader material UBO");
             }
 
             apply_parser_shader_contract(shader, shader_phase, layout);
+        }
+
+        void configure_shader_from_parsed(tc_shader* raw,
+                                          const ShaderMultyPhaseProgramm& program,
+                                          const ShaderPhase& phase,
+                                          const std::string& name,
+                                          const std::string& source_path) {
+            if (!raw) {
+                tc::Log::error("Failed to prepare shader phase '%s'", phase.phase_mark.c_str());
+                throw std::runtime_error("Cannot prepare shader phase");
+            }
+
+            const auto vertex = phase.stages.find("vertex");
+            const auto fragment = phase.stages.find("fragment");
+            const auto geometry = phase.stages.find("geometry");
+            if (vertex == phase.stages.end() || fragment == phase.stages.end()) {
+                tc::Log::error("Shader phase '%s' has no complete vertex/fragment stage pair",
+                               phase.phase_mark.c_str());
+                throw std::runtime_error("Shader phase has no complete vertex/fragment stage pair");
+            }
+
+            const tc_shader_language language = shader_language_from_string(program.language);
+            TcShaderCreateInfo info{};
+            info.language = language;
+            info.artifact_policy = artifact_policy_for_language(language);
+            auto& sources = info.sources;
+            sources.vertex = vertex->second.source;
+            sources.fragment = fragment->second.source;
+            sources.geometry = geometry == phase.stages.end() ? "" : geometry->second.source;
+            sources.name = name;
+            sources.source_path = source_path;
+            sources.vertex_entry = vertex->second.entry;
+            sources.fragment_entry = fragment->second.entry;
+            sources.geometry_entry = geometry == phase.stages.end() ? "" : geometry->second.entry;
+            auto desc = info.to_c_desc();
+            if (!tc_shader_edit_set_desc(raw, &desc)) {
+                tc::Log::error("Failed to prepare sources for shader phase '%s'", phase.phase_mark.c_str());
+                throw std::runtime_error("Failed to prepare parsed shader sources");
+            }
+            raw->features = 0;
+            for (const std::string& feature : program.features) {
+                if (feature == "lighting_ubo")
+                    tc_shader_set_feature(raw, TC_SHADER_FEATURE_LIGHTING_UBO);
+            }
+
+            apply_parser_resource_layout(raw, phase, phase.material_ubo_layout);
+            if (phase.surface_producer.has_value()) {
+                std::vector<tc_shader_resource_field> producer_material_fields =
+                    material_fields_from_layout(phase.material_ubo_layout);
+                std::vector<tc_shader_fragment_input> producer_fragment_inputs;
+                std::vector<tc_shader_resource_requirement> producer_resources;
+                const tc_shader_surface_producer_desc producer_desc = parser_surface_producer_desc(
+                    phase, producer_material_fields, producer_fragment_inputs, producer_resources);
+                if (!tc_shader_set_surface_producer(raw, &producer_desc)) {
+                    tc::Log::error("Failed to publish surface producer for shader phase '%s'",
+                                   phase.phase_mark.c_str());
+                    throw std::runtime_error("Failed to publish parsed surface producer");
+                }
+            } else {
+                tc_shader_clear_surface_producer(raw);
+            }
+            if (!tc_shader_has_contract(raw)) {
+                tc::Log::error("Failed to publish interface contract for shader phase '%s'", phase.phase_mark.c_str());
+                throw std::runtime_error("Failed to publish parsed shader contract");
+            }
         }
 
         struct ParsedMaterialCreateOptions {
@@ -679,8 +747,6 @@ namespace termin {
             if (program.phases.empty()) {
                 throw std::runtime_error("Program has no phases");
             }
-            tc_shader_language language = shader_language_from_string(program.language);
-
             const auto name = options.name.is_none() ? program.program : nb::cast<std::string>(options.name);
             if (name.empty())
                 throw std::invalid_argument("material name is required");
@@ -713,22 +779,6 @@ namespace termin {
             TcTexture srgb_white_tex = TcTexture::white_1x1_srgb();
 
             for (const auto& shader_phase : program.phases) {
-                // Get shader sources from stages
-                auto it_vert = shader_phase.stages.find("vertex");
-                auto it_frag = shader_phase.stages.find("fragment");
-                auto it_geom = shader_phase.stages.find("geometry");
-
-                if (it_vert == shader_phase.stages.end()) {
-                    throw std::runtime_error("Phase has no vertex stage");
-                }
-                if (it_frag == shader_phase.stages.end()) {
-                    throw std::runtime_error("Phase has no fragment stage");
-                }
-
-                std::string vs = it_vert->second.source;
-                std::string fs = it_frag->second.source;
-                std::string gs = (it_geom != shader_phase.stages.end()) ? it_geom->second.source : "";
-
                 // Build render state
                 tc_render_state rs = tc_render_state_opaque();
                 rs.depth_write = shader_phase.gl_depth_mask.value_or(true);
@@ -747,39 +797,20 @@ namespace termin {
                     shader_name = shader_phase.phase_mark;
                 }
 
-                TcMaterialPhaseFromSourcesInfo phase_info;
-                phase_info.shader.sources.vertex = vs;
-                phase_info.shader.sources.fragment = fs;
-                phase_info.shader.sources.geometry = gs;
-                phase_info.shader.sources.name = shader_name;
-                phase_info.shader.sources.vertex_entry = it_vert->second.entry;
-                phase_info.shader.sources.fragment_entry = it_frag->second.entry;
-                if (it_geom != shader_phase.stages.end()) {
-                    phase_info.shader.sources.geometry_entry = it_geom->second.entry;
+                auto shader = TcShader::adopt(tc_shader_create(nullptr));
+                auto edit = shader.edit_empty(shader.version());
+                configure_shader_from_parsed(edit.get(), program, shader_phase, shader_name,
+                                             draft->source_path ? draft->source_path : "");
+                if (!edit.commit()) {
+                    tc::Log::error("Failed to publish parsed phase '%s'", shader_phase.phase_mark.c_str());
+                    throw std::runtime_error("Failed to publish parsed shader");
                 }
-                phase_info.shader.language = language;
-                phase_info.shader.artifact_policy = artifact_policy_for_language(language);
-                phase_info.phase_mark = shader_phase.phase_mark;
-                phase_info.priority = shader_phase.priority;
-                phase_info.state = rs;
-
-                std::vector<tc_shader_resource_field> producer_material_fields =
-                    material_fields_from_layout(shader_phase.material_ubo_layout);
-                std::vector<tc_shader_fragment_input> producer_fragment_inputs;
-                std::vector<tc_shader_resource_requirement> producer_resources;
-                tc_shader_surface_producer_desc producer_desc{};
-                if (shader_phase.surface_producer.has_value()) {
-                    producer_desc = parser_surface_producer_desc(
-                        shader_phase, producer_material_fields, producer_fragment_inputs, producer_resources);
-                    phase_info.shader.surface_producer = &producer_desc;
-                }
-
-                tc_material_phase* phase = draft.add_phase_from_sources(phase_info);
-
+                auto* phase = draft.add_phase(shader, shader_phase.phase_mark.c_str(), shader_phase.priority);
                 if (!phase) {
                     tc::Log::error("Failed to add phase '%s' to material", shader_phase.phase_mark.c_str());
                     throw std::runtime_error("failed to add parsed material phase");
                 }
+                phase->state = rs;
 
                 // Set available marks
                 phase->available_mark_count =
@@ -788,17 +819,6 @@ namespace termin {
                     strncpy(phase->available_marks[i], shader_phase.available_marks[i].c_str(), TC_PHASE_MARK_MAX - 1);
                     phase->available_marks[i][TC_PHASE_MARK_MAX - 1] = '\0';
                 }
-
-                // Apply shader features
-                TcShader shader(phase->shader);
-                for (const auto& feature : program.features) {
-                    if (feature == "lighting_ubo") {
-                        shader.set_feature(TC_SHADER_FEATURE_LIGHTING_UBO);
-                    }
-                }
-
-                const MaterialUboLayout& layout = shader_phase.material_ubo_layout;
-                apply_parser_resource_layout(tc_shader_get(phase->shader), shader_phase, layout);
 
                 std::vector<MaterialProperty> shader_uniforms = shader_phase.uniforms;
                 shader_uniforms.insert(shader_uniforms.end(),
@@ -958,76 +978,6 @@ namespace termin {
             return mat;
         }
 
-        void configure_shader_from_parsed(TcShader& shader,
-                                          const ShaderMultyPhaseProgramm& program,
-                                          const ShaderPhase& phase,
-                                          const std::string& name,
-                                          const std::string& source_path) {
-            tc_shader* raw = shader.get();
-            if (!raw) {
-                tc::Log::error("configure_shader_from_parsed called with a stale TcShader");
-                throw std::runtime_error("Cannot configure a stale TcShader");
-            }
-
-            const auto vertex = phase.stages.find("vertex");
-            const auto fragment = phase.stages.find("fragment");
-            const auto geometry = phase.stages.find("geometry");
-            if (vertex == phase.stages.end() || fragment == phase.stages.end()) {
-                tc::Log::error("Shader phase '%s' has no complete vertex/fragment stage pair",
-                               phase.phase_mark.c_str());
-                throw std::runtime_error("Shader phase has no complete vertex/fragment stage pair");
-            }
-
-            const tc_shader_language language = shader_language_from_string(program.language);
-            shader.set_language(language);
-            shader.set_artifact_policy(artifact_policy_for_language(language));
-            shader.set_features(0);
-            for (const std::string& feature : program.features) {
-                if (feature == "lighting_ubo") {
-                    shader.set_feature(TC_SHADER_FEATURE_LIGHTING_UBO);
-                }
-            }
-
-            TcShaderSources sources{};
-            sources.vertex = vertex->second.source;
-            sources.fragment = fragment->second.source;
-            sources.geometry = geometry == phase.stages.end() ? "" : geometry->second.source;
-            sources.name = name;
-            sources.source_path = source_path;
-            sources.vertex_entry = vertex->second.entry;
-            sources.fragment_entry = fragment->second.entry;
-            sources.geometry_entry = geometry == phase.stages.end() ? "" : geometry->second.entry;
-            shader.set_sources(sources);
-
-            if (std::string(shader.vertex_source()) != sources.vertex ||
-                std::string(shader.fragment_source()) != sources.fragment ||
-                std::string(shader.geometry_source()) != sources.geometry) {
-                tc::Log::error("Failed to publish sources for shader phase '%s'", phase.phase_mark.c_str());
-                throw std::runtime_error("Failed to publish parsed shader sources");
-            }
-
-            apply_parser_resource_layout(raw, phase, phase.material_ubo_layout);
-            if (phase.surface_producer.has_value()) {
-                std::vector<tc_shader_resource_field> producer_material_fields =
-                    material_fields_from_layout(phase.material_ubo_layout);
-                std::vector<tc_shader_fragment_input> producer_fragment_inputs;
-                std::vector<tc_shader_resource_requirement> producer_resources;
-                const tc_shader_surface_producer_desc producer_desc = parser_surface_producer_desc(
-                    phase, producer_material_fields, producer_fragment_inputs, producer_resources);
-                if (!tc_shader_set_surface_producer(raw, &producer_desc)) {
-                    tc::Log::error("Failed to publish surface producer for shader phase '%s'",
-                                   phase.phase_mark.c_str());
-                    throw std::runtime_error("Failed to publish parsed surface producer");
-                }
-            } else {
-                tc_shader_clear_surface_producer(raw);
-            }
-            if (!tc_shader_has_contract(raw)) {
-                tc::Log::error("Failed to publish interface contract for shader phase '%s'", phase.phase_mark.c_str());
-                throw std::runtime_error("Failed to publish parsed shader contract");
-            }
-        }
-
         // NOLINTNEXTLINE(readability-function-size): preserves the Python API; implementation uses
         // ParsedMaterialCreateOptions.
         TcMaterial create_material_from_parsed_py(const ShaderMultyPhaseProgramm& program,
@@ -1058,7 +1008,10 @@ namespace termin {
     }
 
     void bind_tc_material(nb::module_& m) {
-        m.def("validate_bake_surface", [](const TcShader& shader) { validate_bake_surface(shader.get()); },
+        m.def("validate_bake_surface", [](const TcShader& shader) {
+                  auto held = shader.read();
+                  validate_bake_surface(held.get());
+              },
               nb::arg("shader"), "Reject camera or lighting dependencies in an offline surface evaluator.");
         // tc_render_state struct
         nb::class_<tc_render_state>(m, "TcRenderState")
@@ -1671,13 +1624,30 @@ namespace termin {
               "Create a TcMaterial from a parsed ShaderMultyPhaseProgramm");
 
         m.def("configure_shader_from_parsed",
-              &configure_shader_from_parsed,
-              nb::arg("shader"),
+              [](TcShaderProgramEdit& draft, const ShaderMultyPhaseProgramm& program) {
+                  // Consume the draft, even when Python retains the wrapper after an exception.
+                  TcShaderProgramEdit edit(std::move(draft));
+                  if (!edit || edit.marks.size() != program.phases.size() || edit.marks.empty()) {
+                      tc::Log::error("Invalid shader program draft or mismatched phase count");
+                      throw std::runtime_error("Invalid shader program draft or mismatched phase count");
+                  }
+                  for (uint32_t i = 0; i < program.phases.size(); ++i) {
+                      const auto& phase = program.phases[i];
+                      if (edit.marks[i] != phase.phase_mark) {
+                          tc::Log::error("Shader program phase '%s' does not match draft", phase.phase_mark.c_str());
+                          throw std::runtime_error("Shader program phase does not match draft");
+                      }
+                      configure_shader_from_parsed(edit.phase(i), program, phase,
+                                                   edit.name + "/" + phase.phase_mark, edit.source_path);
+                  }
+                  if (!edit.commit()) {
+                      tc::Log::error("Failed to publish shader program '%s'", edit.name.c_str());
+                      throw std::runtime_error("Failed to publish shader program");
+                  }
+              },
+              nb::arg("draft").lock(),
               nb::arg("program"),
-              nb::arg("phase"),
-              nb::arg("name"),
-              nb::arg("source_path") = "",
-              "Publish one parsed shader phase into an existing canonical TcShader");
+              "Consume a program draft and publish all parsed shaders and metadata atomically.");
 
         // Material registry info functions
         m.def(

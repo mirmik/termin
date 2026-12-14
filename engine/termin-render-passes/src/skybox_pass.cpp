@@ -122,16 +122,18 @@ namespace termin {
             return;
         }
 
-        // Process-lifetime engine shader — hash-dedup keeps one handle
-        // across pass re-creations, compiled VkShaderModule stays cached.
-        skybox_shader_handle_ = tc_shader_register_static_uuid_ex(vs_it->second.source.c_str(),
-                                                                  fs_it->second.source.c_str(),
-                                                                  nullptr,
-                                                                  shader_program.name.c_str(),
-                                                                  SKYBOX_ENGINE_SHADER_UUID,
-                                                                  TC_SHADER_LANGUAGE_SLANG,
-                                                                  TC_SHADER_ARTIFACT_REQUIRED);
-        if (tc_shader* raw = tc_shader_get(skybox_shader_handle_)) {
+        // The source and its authored UBO form one immutable publication.
+        auto shader = TcShader::declare(SKYBOX_ENGINE_SHADER_UUID);
+        const auto current = shader.read();
+        if (!current || !current->fragment_source || !current->material_ubo_entry_count) {
+            TcShaderCreateInfo info;
+            info.uuid = SKYBOX_ENGINE_SHADER_UUID;
+            info.sources.vertex = vs_it->second.source;
+            info.sources.fragment = fs_it->second.source;
+            info.sources.name = shader_program.name;
+            info.language = TC_SHADER_LANGUAGE_SLANG;
+            info.artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+            auto edit = shader.edit_empty(current ? current->version : 0);
             std::vector<tc_material_ubo_entry> entries;
             entries.reserve(skybox_layout_.entries.size());
             for (const auto& src : skybox_layout_.entries) {
@@ -144,9 +146,19 @@ namespace termin {
                 entry.size = src.size;
                 entries.push_back(entry);
             }
-            tc_shader_set_material_ubo_layout(
-                raw, entries.data(), static_cast<uint32_t>(entries.size()), skybox_layout_.block_size);
+            if (!edit || !edit.set_desc(info.to_c_desc()) ||
+                !tc_shader_set_material_ubo_layout(edit.get(), entries.data(),
+                                                   static_cast<uint32_t>(entries.size()), skybox_layout_.block_size) ||
+                !edit.commit()) {
+                tc::Log::error("[SkyBoxPass] failed to publish skybox shader layout");
+                return;
+            }
         }
+        if (!tc_shader_retain_static(shader.handle)) {
+            tc::Log::error("[SkyBoxPass] failed to retain skybox shader");
+            return;
+        }
+        skybox_shader_handle_ = shader.handle;
     }
 
     // ============================================================================
@@ -296,18 +308,18 @@ namespace termin {
         ctx.ctx2->set_blend(false);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
 
-        tgfx::ShaderHandle sky_vs, sky_fs;
-        tc_shader* raw = tc_shader_get(skybox_shader_handle_);
-        if (!raw || !tc_shader_ensure_tgfx2(raw, device2_, &sky_vs, &sky_fs)) {
-            tc::Log::error("SkyBoxPass: tc_shader_ensure_tgfx2 failed for engine skybox shader");
+        Tgfx2ShaderView shader;
+        const auto read = TcShaderRead::read(skybox_shader_handle_);
+        if (!read || !tc_shader_resolve_tgfx2(read.get(), device2_, &shader)) {
+            tc::Log::error("SkyBoxPass: tc_shader_resolve_tgfx2 failed for engine skybox shader");
             if (!raster_scope_already_open)
                 ctx.ctx2->end_pass();
             return false;
         }
 
         ctx.ctx2->clear_resource_bindings();
-        ctx.ctx2->bind_shader(sky_vs, sky_fs);
-        ctx.ctx2->use_shader_resource_layout(raw);
+        ctx.ctx2->bind_shader(shader.vertex_shader, shader.fragment_shader);
+        ctx.ctx2->use_shader_resource_layout(shader.resolved_shader);
 
         std::vector<uint8_t> material_data(skybox_layout_.block_size, 0);
         std140_pack(skybox_layout_, values, material_data.data());

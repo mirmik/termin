@@ -59,15 +59,16 @@ TEST_CASE("shader program registry owns canonical payload and phase shaders") {
             phases,
             2,
         };
-        REQUIRE(tc_shader_program_set_payload(program.get(), &payload));
+        REQUIRE(tc_shader_program_set_payload(program.handle, program.version(), &payload));
+        auto held = program.read();
         CHECK_EQ(program.version(), 2u);
-        CHECK_EQ(program.get()->property_count, 1u);
-        CHECK_EQ(std::string(program.get()->properties[0].name), "roughness");
-        CHECK_EQ(program.get()->properties[0].default_value.data.f, 0.5f);
-        CHECK_EQ(program.get()->phase_count, 2u);
-        CHECK_EQ(std::string(program.get()->phases[0].phase_mark), "opaque");
+        CHECK_EQ(held->property_count, 1u);
+        CHECK_EQ(std::string(held->properties[0].name), "roughness");
+        CHECK_EQ(held->properties[0].default_value.data.f, 0.5f);
+        CHECK_EQ(held->phase_count, 2u);
+        CHECK_EQ(std::string(held->phases[0].phase_mark), "opaque");
 
-        const tc_shader_program_phase* opaque = tc_shader_program_find_phase(program.get(), "opaque");
+        const tc_shader_program_phase* opaque = tc_shader_program_find_phase(held.get(), "opaque");
         REQUIRE(opaque != nullptr);
         old_shader_handle = opaque->shader;
         TcShader old_shader(old_shader_handle);
@@ -80,9 +81,11 @@ TEST_CASE("shader program registry owns canonical payload and phase shaders") {
         const tc_shader_program_phase_desc replacement_phase = {"forward", 9, tc_render_state_transparent()};
         const tc_shader_program_payload_desc replacement = {
             "Program Test Reloaded", nullptr, "slang", 8, nullptr, 0, &replacement_phase, 1};
-        REQUIRE(tc_shader_program_set_payload(program.get(), &replacement));
+        REQUIRE(tc_shader_program_set_payload(program.handle, program.version(), &replacement));
         CHECK_EQ(program.version(), 3u);
-        CHECK_EQ(program.get()->phase_count, 1u);
+        CHECK_EQ(held->phase_count, 2u);
+        auto current = program.read();
+        CHECK_EQ(current->phase_count, 1u);
         CHECK(old_shader.is_valid());
 
         const tc_shader_program_phase_desc duplicate_phases[] = {
@@ -91,10 +94,10 @@ TEST_CASE("shader program registry owns canonical payload and phase shaders") {
         };
         const tc_shader_program_payload_desc rejected = {
             "Rejected", nullptr, nullptr, 0, nullptr, 0, duplicate_phases, 2};
-        CHECK(!tc_shader_program_set_payload(program.get(), &rejected));
+        CHECK(!tc_shader_program_set_payload(program.handle, program.version(), &rejected));
         CHECK_EQ(program.version(), 3u);
         CHECK_EQ(std::string(program.name()), "Program Test Reloaded");
-        CHECK(!tc_shader_program_remove(program.handle));
+        CHECK(tc_shader_program_is_valid(program.handle));
     }
 
     CHECK(!tc_shader_program_is_valid(stale));
@@ -168,22 +171,25 @@ TEST_CASE("shader program texture properties accept optional expected encoding")
         texture.property_type = "Texture";
         const tc_shader_program_payload_desc unconstrained = {
             "Texture Contract", nullptr, "slang", 0, &texture, 1, &phase, 1};
-        REQUIRE(tc_shader_program_set_payload(program.get(), &unconstrained));
-        REQUIRE_EQ(program.get()->property_count, 1u);
-        CHECK(program.get()->properties[0].has_expected_encoding == 0);
+        REQUIRE(tc_shader_program_set_payload(program.handle, program.version(), &unconstrained));
+        auto held = program.read();
+        REQUIRE_EQ(held->property_count, 1u);
+        CHECK(held->properties[0].has_expected_encoding == 0);
 
         texture.has_expected_encoding = 1;
         texture.expected_encoding = TC_TEXTURE_ENCODING_SRGB;
         const tc_shader_program_payload_desc valid = {"Texture Contract", nullptr, "slang", 0, &texture, 1, &phase, 1};
-        REQUIRE(tc_shader_program_set_payload(program.get(), &valid));
-        REQUIRE_EQ(program.get()->property_count, 1u);
-        CHECK(program.get()->properties[0].has_expected_encoding != 0);
-        CHECK(program.get()->properties[0].expected_encoding == TC_TEXTURE_ENCODING_SRGB);
+        REQUIRE(tc_shader_program_set_payload(program.handle, program.version(), &valid));
+        CHECK(held->properties[0].has_expected_encoding == 0);
+        held = program.read();
+        REQUIRE_EQ(held->property_count, 1u);
+        CHECK(held->properties[0].has_expected_encoding != 0);
+        CHECK(held->properties[0].expected_encoding == TC_TEXTURE_ENCODING_SRGB);
 
         texture.expected_encoding = (tc_texture_encoding)99;
         const tc_shader_program_payload_desc invalid_encoding = {
             "Texture Contract", nullptr, "slang", 0, &texture, 1, &phase, 1};
-        CHECK(!tc_shader_program_set_payload(program.get(), &invalid_encoding));
+        CHECK(!tc_shader_program_set_payload(program.handle, program.version(), &invalid_encoding));
     }
     tc_shader_program_shutdown();
     tc_shader_shutdown();
@@ -192,9 +198,7 @@ TEST_CASE("shader program texture properties accept optional expected encoding")
 TEST_CASE("shader program stale dereference is logged while validity probes stay quiet") {
     tc_shader_program_init();
     tc_shader_program_handle handle = tc_shader_program_create("stale-program", "Stale Program");
-    tc_shader_program* program = tc_shader_program_get(handle);
-    REQUIRE(program != nullptr);
-    tc_shader_program_retain(program);
+    REQUIRE(tc_shader_program_is_valid(handle));
 
     size_t info_count = 0;
     tc_shader_program_info* infos = tc_shader_program_get_all_info(&info_count);
@@ -206,14 +210,14 @@ TEST_CASE("shader program stale dereference is logged while validity probes stay
     CHECK(infos[0].is_loaded != 0);
     free(infos);
 
-    REQUIRE(tc_shader_program_release(program));
+    REQUIRE(tc_shader_program_release(handle));
     stale_log_count = 0;
     stale_log_message.clear();
     tc_log_set_callback(capture_stale_log);
 
     CHECK(!tc_shader_program_is_valid(handle));
     CHECK_EQ(stale_log_count, 0);
-    CHECK(tc_shader_program_get(handle) == nullptr);
+    CHECK(tc_shader_program_read(handle) == nullptr);
     CHECK_EQ(stale_log_count, 1);
     CHECK(stale_log_message.find("type=tc_shader_program") != std::string::npos);
     CHECK(stale_log_message.find("index=") != std::string::npos);

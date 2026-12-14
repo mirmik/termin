@@ -9,7 +9,7 @@ extern "C" {
 }
 
 namespace termin::runtime::detail {
-    void set_shader_material_ubo_layout_from_glsl(tc_shader* shader, const std::string& fragment_source);
+    bool set_shader_material_ubo_layout_from_glsl(tc_shader* shader, const std::string& fragment_source);
 
     // Apply package-declared property kinds to the matching reflected fields.
     // The match is by the declared uniform name; kinds are never inferred from

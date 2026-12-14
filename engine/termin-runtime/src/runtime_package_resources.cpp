@@ -47,6 +47,9 @@ namespace termin::runtime {
     struct RuntimePackageResourceKeepalive {
         std::shared_ptr<RuntimePackageReader> reader;
         std::vector<TcShader> shaders;
+        // Hold package shaders privately until program properties have been
+        // checked against their UBOs. Unclaimed shaders publish afterwards.
+        std::unordered_map<std::string, TcShaderEdit> pending_shaders;
         std::vector<TcShaderProgram> shader_programs;
         std::unordered_map<std::string, TcTexture> textures;
         std::vector<TcMaterial> materials;
@@ -280,7 +283,7 @@ namespace termin::runtime {
                 }
                 std::string declared_type;
                 if (program.is_valid()) {
-                    const tc_shader_program* raw_program = program.get();
+                    const auto raw_program = program.read();
                     for (uint32_t index = 0; index < raw_program->property_count; ++index) {
                         if (name == raw_program->properties[index].name) {
                             declared_type = raw_program->properties[index].property_type;
@@ -378,13 +381,13 @@ namespace termin::runtime {
             return true;
         }
 
-        bool material_texture_slot_encoding(const tc_material* raw,
-                                            const std::string& name,
-                                            tc_texture_encoding& encoding) {
+        bool
+        material_texture_slot_encoding(const tc_material* raw, const std::string& name, tc_texture_encoding& encoding) {
             if (!raw)
                 return false;
             for (size_t phase_index = 0; phase_index < raw->phase_count; ++phase_index) {
-                const tc_material_texture* slot = tc_material_phase_find_texture(&raw->phases[phase_index], name.c_str());
+                const tc_material_texture* slot =
+                    tc_material_phase_find_texture(&raw->phases[phase_index], name.c_str());
                 if (slot && slot->has_expected_encoding) {
                     encoding = static_cast<tc_texture_encoding>(slot->expected_encoding);
                     return true;
@@ -409,7 +412,7 @@ namespace termin::runtime {
                                               const std::string& material_uuid,
                                               std::string& error) {
             tc_material* raw_material = material;
-            tc_shader_program* raw_program = program.get();
+            const auto raw_program = program.read();
             if (!raw_material || !raw_program) {
                 error = "material '" + material_uuid + "' has stale material or shader program";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -506,7 +509,8 @@ namespace termin::runtime {
                         tc_log_error("RuntimePackageLoader: %s", error.c_str());
                         return false;
                     }
-                    if (!tc_material_set_texture_source(material, name.c_str(), "render_target", target.c_str(), channel.c_str())) {
+                    if (!tc_material_set_texture_source(
+                            material, name.c_str(), "render_target", target.c_str(), channel.c_str())) {
                         error = "material '" + material_uuid + "' failed to bind render_target '" + target +
                                 "' to texture slot '" + name + "'";
                         tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -771,7 +775,7 @@ namespace termin::runtime {
             const std::string geometry_source =
                 geometry_rel.empty() ? std::string() : read_text_file(reader, geometry_rel);
 
-            TcShader shader = TcShader::get_or_create(uuid);
+            TcShader shader = TcShader::declare(uuid);
             if (!shader.is_valid()) {
                 error = "failed to create shader '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -783,10 +787,12 @@ namespace termin::runtime {
             const std::string vertex_entry = string_field(spec, "vertex_entry");
             const std::string fragment_entry = string_field(spec, "fragment_entry");
             const std::string geometry_entry = string_field(spec, "geometry_entry");
-            shader.set_language(language);
-            shader.set_artifact_policy(language == TC_SHADER_LANGUAGE_SLANG ? TC_SHADER_ARTIFACT_REQUIRED
-                                                                            : TC_SHADER_ARTIFACT_OPTIONAL);
-            TcShaderSources sources;
+            auto edit = shader.edit_empty(shader.version());
+            TcShaderCreateInfo info;
+            info.language = language;
+            info.artifact_policy =
+                language == TC_SHADER_LANGUAGE_SLANG ? TC_SHADER_ARTIFACT_REQUIRED : TC_SHADER_ARTIFACT_OPTIONAL;
+            auto& sources = info.sources;
             sources.vertex = vertex_source;
             sources.fragment = fragment_source;
             sources.geometry = geometry_source;
@@ -795,16 +801,19 @@ namespace termin::runtime {
             sources.vertex_entry = vertex_entry;
             sources.fragment_entry = fragment_entry;
             sources.geometry_entry = geometry_entry;
-            shader.set_sources(sources);
-            tc_shader* raw = shader.get();
-            if (!raw || !raw->fragment_source) {
+            tc_shader* raw = edit.get();
+            if (!edit || !edit.set_desc(info.to_c_desc()) || !raw->fragment_source) {
                 error = "shader '" + uuid + "' has no registered fragment source";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
-            shader.set_features(uint32_field(spec, "features", 0));
+            raw->features = uint32_field(spec, "features", 0);
             detail::set_shader_features_from_glsl(raw, fragment_source);
-            detail::set_shader_material_ubo_layout_from_glsl(raw, fragment_source);
+            if (!detail::set_shader_material_ubo_layout_from_glsl(raw, fragment_source)) {
+                error = "invalid material UBO in shader '" + uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
             if (!restore_shader_contract(spec, raw, error)) {
                 error = "shader '" + uuid + "': " + error;
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -812,6 +821,11 @@ namespace termin::runtime {
             }
             if (!restore_shader_surface_producer(spec, raw, error)) {
                 error = "shader '" + uuid + "': " + error;
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            if (!keepalive.pending_shaders.emplace(uuid, std::move(edit)).second) {
+                error = "duplicate package shader '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
             }
@@ -1055,7 +1069,7 @@ namespace termin::runtime {
                 tc_shader_program_make_phase_uuid(
                     expected_uuid, sizeof(expected_uuid), uuid.c_str(), phase_marks.back().c_str());
                 if (phase_marks.back().empty() || shader_uuid != expected_uuid ||
-                    !TcShader::from_uuid(shader_uuid).is_valid()) {
+                    keepalive.pending_shaders.find(shader_uuid) == keepalive.pending_shaders.end()) {
                     error = "shader program phase has missing or inconsistent phase shader identity";
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
@@ -1094,7 +1108,10 @@ namespace termin::runtime {
             payload.property_count = static_cast<uint32_t>(properties.size());
             payload.phases = phases.data();
             payload.phase_count = static_cast<uint32_t>(phases.size());
-            if (!program.is_valid() || !tc_shader_program_set_payload(program.get(), &payload)) {
+            std::unique_ptr<tc_shader_program_edit, decltype(&tc_shader_program_edit_discard)> draft(
+                tc_shader_program_edit_begin(program.handle, program.version(), &payload),
+                tc_shader_program_edit_discard);
+            if (!draft) {
                 error = "failed to publish shader program '" + uuid + "'";
                 tc_log_error("RuntimePackageLoader: %s", error.c_str());
                 return false;
@@ -1107,17 +1124,24 @@ namespace termin::runtime {
                 }
                 return result;
             }();
-            for (const std::string& phase_shader_uuid : phase_shader_uuids) {
-                TcShader phase_shader = TcShader::from_uuid(phase_shader_uuid);
-                if (phase_shader.is_valid()) {
-                    if (!detail::set_shader_material_ubo_property_types(
-                            phase_shader.get(), shader_property_types, error)) {
-                        error = "shader program '" + uuid + "': " + error;
-                        tc_log_error("RuntimePackageLoader: %s", error.c_str());
-                        return false;
-                    }
+            for (uint32_t i = 0; i < phase_shader_uuids.size(); ++i) {
+                auto it = keepalive.pending_shaders.find(phase_shader_uuids[i]);
+                if (it == keepalive.pending_shaders.end() ||
+                    !detail::set_shader_material_ubo_property_types(it->second.get(), shader_property_types, error) ||
+                    !tc_shader_program_edit_take_phase(draft.get(), i, it->second.get())) {
+                    error = "shader program '" + uuid + "' rejected phase '" + phase_marks[i] + "': " + error;
+                    tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                    return false;
                 }
+                (void)it->second.release();
+                keepalive.pending_shaders.erase(it);
             }
+            if (!tc_shader_program_edit_commit(draft.get())) {
+                error = "failed to commit shader program '" + uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+            draft.release();
             keepalive.shader_programs.push_back(std::move(program));
             return true;
         }
@@ -1144,7 +1168,7 @@ namespace termin::runtime {
             const std::string program_uuid = string_field(spec, "shader_program");
             TcShaderProgram program;
             if (!program_uuid.empty()) {
-                program = TcShaderProgram::find(program_uuid);
+                program = TcShaderProgram::find(program_uuid).pinned();
                 if (!program.is_valid()) {
                     error = "material '" + uuid + "' references missing shader program '" + program_uuid + "'";
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
@@ -1183,7 +1207,7 @@ namespace termin::runtime {
                     return false;
                 }
                 // Materials may override the routing mark of a shader program phase.
-                if (const tc_shader_program* source = program.get()) {
+                if (auto source = program.read()) {
                     for (uint32_t i = 0; i < source->phase_count; ++i) {
                         if (tc_shader_handle_eq(source->phases[i].shader, shader.handle)) {
                             phase->state = source->phases[i].state;
@@ -1655,14 +1679,14 @@ namespace termin::runtime {
             for (const auto& [id, tile] : tileset.tiles) {
                 const auto sprite = keepalive.sprites.find(tile.sprite_uuid);
                 if (sprite == keepalive.sprites.end()) {
-                    error = "tile_set_asset '" + uuid + "' tile '" + id +
-                        "' references missing packaged sprite '" + tile.sprite_uuid + "'";
+                    error = "tile_set_asset '" + uuid + "' tile '" + id + "' references missing packaged sprite '" +
+                            tile.sprite_uuid + "'";
                     return false;
                 }
                 const auto& texture = sprite->second.get()->texture_uuid;
                 if (!keepalive.textures.contains(texture)) {
-                    error = "tile_set_asset '" + uuid + "' tile '" + id +
-                        "' requires missing packaged texture '" + texture + "'";
+                    error = "tile_set_asset '" + uuid + "' tile '" + id + "' requires missing packaged texture '" +
+                            texture + "'";
                     return false;
                 }
             }
@@ -1688,8 +1712,7 @@ namespace termin::runtime {
             const auto map = parse_tile_map(spec);
             const auto tileset = keepalive.tile_sets.find(map.tileset_uuid);
             if (tileset == keepalive.tile_sets.end()) {
-                error = "tile_map_asset '" + uuid + "' references missing packaged tileset '" +
-                    map.tileset_uuid + "'";
+                error = "tile_map_asset '" + uuid + "' references missing packaged tileset '" + map.tileset_uuid + "'";
                 return false;
             }
             const auto& tiles = tileset->second.get()->tiles;
@@ -1698,7 +1721,7 @@ namespace termin::runtime {
                     for (const auto& [cell_position, cell] : chunk.cells) {
                         if (!tiles.contains(cell.tile)) {
                             error = "tile_map_asset '" + uuid + "' references unknown tile '" + cell.tile +
-                                "' in tileset '" + map.tileset_uuid + "'";
+                                    "' in tileset '" + map.tileset_uuid + "'";
                             return false;
                         }
                     }
@@ -1773,7 +1796,20 @@ namespace termin::runtime {
         return keepalive;
     }
 
-    bool detail::load_package_resource(const nos::trent& entry, RuntimePackageResourceKeepalive& keepalive,
+    bool detail::publish_standalone_shaders(RuntimePackageResourceKeepalive& keepalive, std::string& error) {
+        for (auto& [uuid, edit] : keepalive.pending_shaders) {
+            if (!edit.commit()) {
+                error = "failed to publish package shader '" + uuid + "'";
+                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                return false;
+            }
+        }
+        keepalive.pending_shaders.clear();
+        return true;
+    }
+
+    bool detail::load_package_resource(const nos::trent& entry,
+                                       RuntimePackageResourceKeepalive& keepalive,
                                        std::string& error) {
         const RuntimePackageReader& reader = *keepalive.reader;
         const std::string type = string_field(entry, "type");

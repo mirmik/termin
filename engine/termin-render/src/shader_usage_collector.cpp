@@ -30,24 +30,26 @@ namespace termin {
                 return;
             }
 
-            if (!shader.is_valid()) {
+            const auto version = shader.read();
+            if (!version) {
                 tc::Log::warn("%s: drawable emitted invalid shader", ctx->log_context);
                 return;
             }
 
-            const char* uuid = shader.uuid();
-            if (!uuid || uuid[0] == '\0') {
-                tc::Log::warn("%s: shader '%s' has empty uuid", ctx->log_context, shader.name());
+            const char* uuid = version->uuid;
+            const char* name = version->name ? version->name : "";
+            if (uuid[0] == '\0') {
+                tc::Log::warn("%s: shader '%s' has empty uuid", ctx->log_context, name);
                 return;
             }
 
-            if (!shader.fragment_source() || shader.fragment_source()[0] == '\0') {
-                tc::Log::warn("%s: shader '%s' [%s] has no fragment source", ctx->log_context, shader.name(), uuid);
+            if (!version->fragment_source || version->fragment_source[0] == '\0') {
+                tc::Log::warn("%s: shader '%s' [%s] has no fragment source", ctx->log_context, name, uuid);
                 return;
             }
 
             if (ctx->seen->insert(uuid).second) {
-                ctx->shaders->push_back(shader);
+                ctx->shaders->push_back(TcShader::snapshot(version.get()));
             }
         }
 

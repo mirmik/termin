@@ -41,20 +41,22 @@ namespace termin::gui_native {
 
         auto version = material_.read_loaded();
         const tc_material_phase* phase = version.default_phase();
-        tc_shader* shader = phase ? tc_shader_get(phase->shader) : nullptr;
-        if (!shader) {
+        const auto source = phase ? TcShaderRead::read(phase->shader) : TcShaderRead{};
+        if (!source) {
             tc_log_error("[MaterialWidget] material '%s' has no usable first phase", material_.uuid());
             return;
         }
 
         tgfx::PreparedCanvasMaterial2D ready;
         auto& device = context.device();
-        if (!tc_shader_ensure_tgfx2(shader, &device, &ready.vertex, &ready.fragment) ||
-            !ready.vertex || !ready.fragment) {
+        Tgfx2ShaderView view;
+        if (!tc_shader_resolve_tgfx2(source.get(), &device, &view) ||
+            !view.vertex_shader || !view.fragment_shader || !view.resolved_shader) {
             tc_log_error("[MaterialWidget] failed to prepare shader for material '%s'", material_.uuid());
             return;
         }
 
+        const auto* shader = view.resolved_shader.get();
         const auto* draw = tc_shader_find_resource_binding(shader, "canvas_draw");
         if (!draw || draw->kind != TC_SHADER_RESOURCE_CONSTANT_BUFFER ||
             draw->scope != TC_SHADER_RESOURCE_SCOPE_DRAW ||
@@ -97,8 +99,12 @@ namespace termin::gui_native {
         }
 
         ready.device = &device;
-        ready.shader = TcShader(phase->shader);
-        ready.shader_version = shader->version;
+        ready.shader = TcShader::snapshot(source.get());
+        ready.shader_version = source->version;
+        ready.artifact_revision = view.artifact_revision;
+        ready.vertex = view.vertex_shader;
+        ready.fragment = view.fragment_shader;
+        ready.resolved_shader = std::move(view.resolved_shader);
         ready.material = std::move(version);
         prepared_ = std::make_shared<const tgfx::PreparedCanvasMaterial2D>(std::move(ready));
     }

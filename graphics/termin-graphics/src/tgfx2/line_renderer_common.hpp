@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "tgfx2/handles.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/line_mesh_builder.hpp"
 
 extern "C" {
@@ -24,20 +25,12 @@ namespace tgfx {
             uint64_t offset = 0;
         };
 
-        bool ensure_shader_pair(IRenderDevice& device,
-                                tc_shader_handle& registry_handle,
-                                const char* uuid,
-                                const char* label,
-                                const char* owner_name,
-                                ShaderHandle& vertex_shader,
-                                ShaderHandle& fragment_shader);
-
-        bool ensure_fragment_shader(IRenderDevice& device,
-                                    tc_shader_handle& registry_handle,
-                                    const char* uuid,
-                                    const char* label,
-                                    const char* owner_name,
-                                    ShaderHandle& fragment_shader);
+        bool ensure_shader(IRenderDevice& device,
+                           tc_shader_handle& registry_handle,
+                           const char* uuid,
+                           const char* label,
+                           const char* owner_name,
+                           termin::Tgfx2ShaderView& view);
 
         bool same_point(LinePoint3 a, LinePoint3 b);
         std::vector<LinePoint3> clean_points(std::span<const LinePoint3> points);

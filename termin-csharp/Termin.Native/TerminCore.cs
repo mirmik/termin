@@ -3,6 +3,23 @@ using System.Runtime.InteropServices;
 
 namespace Termin.Native;
 
+public enum TcShaderLanguage : uint { Glsl, Slang, Hlsl }
+public enum TcShaderArtifactPolicy : uint { Optional, Required }
+
+/// <summary>Source strings and optional stage entry points matching tc_shader_source_desc.</summary>
+[StructLayout(LayoutKind.Sequential)]
+public struct TcShaderSources
+{
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string? Vertex;
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string Fragment;
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string? Geometry;
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string? Name;
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string? SourcePath;
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string? VertexEntry;
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string? FragmentEntry;
+    [MarshalAs(UnmanagedType.LPUTF8Str)] public string? GeometryEntry;
+}
+
 /// <summary>Linear RGBA matching tc_linear_color.</summary>
 [StructLayout(LayoutKind.Sequential)]
 public readonly struct TcLinearColor
@@ -505,18 +522,42 @@ public static class TerminCore
     [DllImport(GRAPHICS_DLL, EntryPoint = "tc_shader_shutdown")]
     public static extern void ShaderShutdown();
 
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_shader_from_sources", CharSet = CharSet.Ansi)]
-    public static extern TcShaderHandle ShaderFromSources(
-        string vertexSource,
-        string fragmentSource,
-        string? geometrySource,
-        string? name,
-        string? sourcePath,
-        string? uuid
-    );
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ShaderCreateDesc
+    {
+        public TcShaderSources Sources;
+        [MarshalAs(UnmanagedType.LPUTF8Str)] public string? Uuid;
+        public TcShaderLanguage Language;
+        public TcShaderArtifactPolicy ArtifactPolicy;
+        public IntPtr SurfaceProducer;
+        public IntPtr DeclaredContract;
+    }
 
-    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_shader_get")]
-    public static extern IntPtr ShaderGet(TcShaderHandle handle);
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_shader_from_sources_desc", CallingConvention = CallingConvention.Cdecl)]
+    private static extern TcShaderHandle ShaderFromSourcesNative(in ShaderCreateDesc descriptor);
+
+    /// <summary>Publishes shader sources. Release each returned owner with ShaderRelease.</summary>
+    public static TcShaderHandle ShaderFromSources(
+        TcShaderSources sources, TcShaderLanguage language, TcShaderArtifactPolicy artifactPolicy, string? uuid = null)
+    {
+        var descriptor = new ShaderCreateDesc
+        {
+            Sources = sources, Uuid = uuid, Language = language, ArtifactPolicy = artifactPolicy
+        };
+        return ShaderFromSourcesNative(in descriptor);
+    }
+
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_shader_version", CallingConvention = CallingConvention.Cdecl)]
+    public static extern uint ShaderVersion(TcShaderHandle handle);
+
+    /// <summary>Keep the shader identity alive. Pair each success with ShaderRelease.</summary>
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_shader_acquire", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ShaderAcquire(TcShaderHandle handle);
+
+    [DllImport(GRAPHICS_DLL, EntryPoint = "tc_shader_release_handle", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    public static extern bool ShaderRelease(TcShaderHandle handle);
 
     // ========================================================================
     // Material Registry

@@ -58,14 +58,10 @@ namespace termin {
                 return;
         }
 
-        tgfx::ShaderHandle vs;
-        tgfx::ShaderHandle fs;
-        {
-            tc_shader* raw = tc_shader_get(shader_handle_);
-            if (!raw || !tc_shader_ensure_tgfx2(raw, device2_, &vs, &fs)) {
-                tc::Log::error("[DebugTrianglePass] tc_shader_ensure_tgfx2 failed");
-                return;
-            }
+        Tgfx2ShaderView shader_view;
+        if (!builtin_shader_resolve_tgfx2(DEBUG_TRIANGLE_ENGINE_SHADER_UUID, &shader_handle_, device2_, &shader_view)) {
+            tc::Log::error("[DebugTrianglePass] builtin_shader_resolve_tgfx2 failed");
+            return;
         }
 
         static const float vertices[] = {
@@ -80,7 +76,7 @@ namespace termin {
         ctx.ctx2->set_depth_write(false);
         ctx.ctx2->set_blend(false);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
-        ctx.ctx2->bind_shader(vs, fs);
+        ctx.ctx2->bind_shader(shader_view.vertex_shader, shader_view.fragment_shader);
         ctx.ctx2->draw_immediate_triangles(vertices, 3);
         ctx.ctx2->end_pass();
     }

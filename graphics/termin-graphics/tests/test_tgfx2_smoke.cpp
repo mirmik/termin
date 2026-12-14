@@ -391,12 +391,12 @@ int main() {
                                                    TC_SHADER_ARTIFACT_REQUIRED};
         artifact_shader_handle = tc_shader_from_sources_desc(&shader_desc);
 
-        tc_shader* artifact_shader = tc_shader_get(artifact_shader_handle);
+        const auto artifact_shader = termin::TcShaderRead::read(artifact_shader_handle);
         tgfx::ShaderHandle artifact_vs;
         tgfx::ShaderHandle artifact_fs;
         if (!artifact_shader) {
             fprintf(stderr, "Failed to create artifact smoke tc_shader\n");
-        } else if (!gl_device->ensure_tc_shader(artifact_shader, &artifact_vs, &artifact_fs)) {
+        } else if (!gl_device->ensure_tc_shader(artifact_shader.get(), &artifact_vs, &artifact_fs)) {
             fprintf(stderr, "Failed to load required OpenGL shader artifacts\n");
         } else {
             tgfx::PipelineDesc artifact_pipe_desc;
@@ -484,7 +484,7 @@ int main() {
     if (artifact_pipeline)
         device->destroy(artifact_pipeline);
     if (!tc_shader_handle_is_invalid(artifact_shader_handle)) {
-        tc_shader_destroy(artifact_shader_handle);
+        tc_shader_release_handle(artifact_shader_handle);
     }
     device->destroy(vb);
     device->destroy(ib);

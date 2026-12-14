@@ -230,13 +230,7 @@ namespace tgfx {
                 destroy(pair.second.handle);
         }
         tc_texture_cache_.clear();
-        for (auto& pair : tc_shader_cache_) {
-            if (pair.second.vs)
-                destroy(pair.second.vs);
-            if (pair.second.fs)
-                destroy(pair.second.fs);
-        }
-        tc_shader_cache_.clear();
+        tc_shader_cache_.clear(*this);
         reset_state();
         wait_idle();
     }

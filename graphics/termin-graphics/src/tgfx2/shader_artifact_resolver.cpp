@@ -48,9 +48,6 @@ namespace termin {
         read_callback_ = other.read_callback_;
         fallback_artifact_roots_ = other.fallback_artifact_roots_;
         revision_ = other.revision_;
-        environment_artifact_root_.clear();
-        environment_cache_root_.clear();
-        environment_compiler_path_.clear();
         clear_failed_compilations();
         return *this;
     }
@@ -60,10 +57,10 @@ namespace termin {
         failed_compilations_.clear();
     }
 
-    void ShaderArtifactResolver::clear_failed_tc_shader_compilations(uint32_t pool_index) const {
+    void ShaderArtifactResolver::clear_failed_tc_shader_compilations(tgfx::TcShaderKey key) const {
         std::lock_guard<std::mutex> lock(compile_mutex_);
         for (auto it = failed_compilations_.begin(); it != failed_compilations_.end();) {
-            if (!std::get<0>(it->first) && it->second.tc_pool_index == pool_index)
+            if (!std::get<0>(it->first) && std::get<4>(it->first) == key)
                 it = failed_compilations_.erase(it);
             else
                 ++it;
@@ -99,32 +96,27 @@ namespace termin {
           read_callback_(std::move(read_callback)),
           fallback_artifact_roots_(std::move(fallback_artifact_roots)) {}
 
-    const std::string& ShaderArtifactResolver::artifact_root() const {
+    std::string ShaderArtifactResolver::artifact_root() const {
         if (!artifact_root_.empty() || !environment_fallback_)
             return artifact_root_;
         const char* value = std::getenv("TERMIN_SHADER_ARTIFACT_ROOT");
-        if (value && value[0] != '\0') {
-            environment_artifact_root_ = value;
-            return environment_artifact_root_;
-        }
-        environment_artifact_root_ = discover_installed_shader_artifact_root();
-        return environment_artifact_root_;
+        if (value && value[0] != '\0')
+            return value;
+        return discover_installed_shader_artifact_root();
     }
 
-    const std::string& ShaderArtifactResolver::cache_root() const {
+    std::string ShaderArtifactResolver::cache_root() const {
         if (!cache_root_.empty() || !environment_fallback_)
             return cache_root_;
         const char* value = std::getenv("TERMIN_SHADER_CACHE_ROOT");
-        environment_cache_root_ = value ? value : "";
-        return environment_cache_root_;
+        return value ? value : "";
     }
 
-    const std::string& ShaderArtifactResolver::compiler_path() const {
+    std::string ShaderArtifactResolver::compiler_path() const {
         if (!compiler_path_.empty() || !environment_fallback_)
             return compiler_path_;
         const char* value = std::getenv("TERMIN_SHADERC");
-        environment_compiler_path_ = value ? value : "";
-        return environment_compiler_path_;
+        return value ? value : "";
     }
 
     const std::vector<std::string>& ShaderArtifactResolver::fallback_artifact_roots() const {

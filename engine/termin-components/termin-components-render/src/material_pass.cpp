@@ -228,7 +228,7 @@ namespace termin {
         // draw_fullscreen_quad() to substitute the VS late can leave D3D11 with a
         // stale input/signature combination and collapses UVs to the top-left texel.
         ctx2->bind_shader(ctx2->fsq_vertex_shader(), shader_binding.fragment);
-        ctx2->use_shader_resource_layout(shader_binding.shader);
+        ctx2->use_shader_resource_layout(shader_binding.resolved_shader);
 
         EnginePerFrameStd140 per_frame = make_engine_per_frame_uniforms(ctx);
         MaterialPipelineResourceView material_resources{};

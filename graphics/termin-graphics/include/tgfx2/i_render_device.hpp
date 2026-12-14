@@ -18,6 +18,7 @@
 #include "tgfx2/i_command_list.hpp"
 #include "tgfx2/shader_artifact_resolver.hpp"
 #include "tgfx2/shader_artifact_target.hpp"
+#include "tgfx2/tc_shader_cache.hpp"
 #include "tgfx2/tgfx2_api.h"
 #include <termin/geom/bounds2.hpp>
 #include <termin/geom/color.hpp>
@@ -46,6 +47,7 @@ namespace tgfx {
     };
 
     class IRenderDevice {
+        friend class TcShaderCache;
     private:
         struct LifetimeToken {};
 
@@ -454,9 +456,8 @@ namespace tgfx {
         // materializes resources into device-owned GPU objects. The mesh
         // caller keeps its immutable version pinned through command recording.
         // Cache keys include index, generation and geometry version.
-        // Shader and texture pointers require a live owner. The caches observe
-        // their generation before lookup. Mutable payloads still require
-        // serialization against edits.
+        // Shader callers pin the immutable source version through recording.
+        // Texture pointers require a live owner and serialization against edits.
         //
         // Backends that cannot materialize canonical tc_* resources leave the
         // default empty implementation in place.
@@ -466,13 +467,16 @@ namespace tgfx {
         virtual std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* /*mesh*/) {
             return {};
         }
-        virtual bool ensure_tc_shader(tc_shader* /*shader*/, ShaderHandle* /*out_vs*/, ShaderHandle* /*out_fs*/) {
+        virtual bool ensure_tc_shader(const tc_shader* /*shader*/,
+                                      ShaderHandle* /*out_vs*/,
+                                      ShaderHandle* /*out_fs*/,
+                                      std::shared_ptr<const tc_shader>* /*resolved*/ = nullptr) {
             return false;
         }
         // Device-side invalidation. Registry hooks enqueue a retirement,
         // consumed before slot reuse or at submit.
         virtual void invalidate_tc_texture_cache(uint32_t /*pool_index*/) {}
-        virtual void invalidate_tc_shader_cache(uint32_t /*pool_index*/) {}
+        virtual void invalidate_tc_shader_cache(TcShaderKey /*key*/) {}
     };
 
 } // namespace tgfx

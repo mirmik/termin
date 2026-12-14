@@ -185,10 +185,10 @@ namespace termin {
                                     shadow_settings, false, sky_visibility_.params());
 
         auto shader_handle = tgfx::register_builtin_shader_from_catalog(DEFERRED_LIGHTING_SHADER_UUID);
-        auto* shader = tc_shader_get(shader_handle);
-        tgfx::ShaderHandle fragment;
+        Tgfx2ShaderView shader;
         const auto vertex = render.fsq_vertex_shader();
-        if (!vertex || !shader || !tc_shader_ensure_tgfx2(shader, &device, nullptr, &fragment) || !fragment) {
+        if (!vertex || !builtin_shader_resolve_tgfx2(DEFERRED_LIGHTING_SHADER_UUID, &shader_handle, &device, &shader) ||
+            !shader.fragment_shader) {
             tc::Log::error("[StandardDeferredLightingPass] fullscreen shader is unavailable");
             return;
         }
@@ -222,8 +222,8 @@ namespace termin {
         render.set_blend(false);
         render.set_cull(tgfx::CullMode::None);
         render.clear_resource_bindings();
-        render.bind_shader(vertex, fragment);
-        render.use_shader_resource_layout(shader);
+        render.bind_shader(vertex, shader.fragment_shader);
+        render.use_shader_resource_layout(shader.resolved_shader);
         render.bind_uniform_data("u_deferred_params", inverse.data, sizeof(inverse.data));
         render.bind_uniform_data("lighting", &lighting.data, sizeof(lighting.data));
         render.bind_texture("sky_visibility", sky_visibility_.texture(), sky_visibility_.sampler());
@@ -231,8 +231,9 @@ namespace termin {
             const bool load_depth = input.depth && device.backend_type() == tgfx::BackendType::WebGPU;
             render.bind_texture(input.uniform, input.texture, load_depth ? tgfx::SamplerHandle{} : nearest_sampler_);
         }
-        if (bind_shadow_block_for_shader(render, shader, &shadow_block, sizeof(shadow_block)) &&
-            bind_shadow_maps_for_shader(render, shader, std::span(shadow_textures.data(), shadow_binding_count),
+        const auto* layout = shader.resolved_shader.get();
+        if (bind_shadow_block_for_shader(render, layout, &shadow_block, sizeof(shadow_block)) &&
+            bind_shadow_maps_for_shader(render, layout, std::span(shadow_textures.data(), shadow_binding_count),
                                        shadow_sampler_, shadow_binding_count)) {
             render.draw_fullscreen_quad();
         } else {

@@ -458,11 +458,41 @@ int main() {
         mat = tc_material_edit_begin(material);
         mat->phases[0].shader = shader_handle;
         assert(tc_material_edit_commit(mat));
-        indexed_collect(UINT64_MAX, UINT64_MAX, 0);
+        auto old_shader_batch = indexed_collect(UINT64_MAX, UINT64_MAX, 0);
         assert(indexed_cache.stats().rebuilt_batches == group_count);
-        ++tc_shader_get(shader_handle)->version;
-        indexed_collect(UINT64_MAX, UINT64_MAX, 0);
+        assert(old_shader_batch.shader_versions().size() == 1);
+        const auto* old_shader = old_shader_batch.items.front().material_shader;
+        assert(old_shader && old_shader->version == tc_shader_version(shader_handle));
+        termin::RenderItemCollection captured;
+        captured.items = grouped;
+        for (auto& item : captured.items)
+            assert(captured.retain_material(item));
+        auto* draft = tc_shader_edit_begin(shader_handle);
+        assert(draft && tc_shader_edit_commit(draft));
+
+        // A reimport after collection must not invalidate the old frame's cache
+        // entry or replace the version carried by the merged draw.
+        assert(indexed_cache.apply(captured, scene, UINT64_MAX, UINT64_MAX));
+        assert(indexed_cache.stats().reused_batches == group_count);
+        assert(captured.items.front().material_shader == old_shader);
+        auto new_shader_batch = indexed_collect(UINT64_MAX, UINT64_MAX, 0);
         assert(indexed_cache.stats().rebuilt_batches == group_count);
+        const auto* new_shader = new_shader_batch.items.front().material_shader;
+        assert(new_shader && new_shader != old_shader && new_shader->version > old_shader->version);
+        assert(tc_shader_release_handle(shader_handle));
+
+        // The same material can also straddle the publication during collection.
+        // Such items cannot share a draw, even when their phase is identical.
+        termin::StaticMeshBatchCache mixed_cache;
+        termin::RenderItemCollection mixed_versions;
+        mixed_versions.items = {grouped[0], grouped[1]};
+        mixed_versions.items[0].material_shader = old_shader;
+        mixed_versions.items[1].material_shader = new_shader;
+        assert(mixed_cache.apply(mixed_versions, scene, UINT64_MAX, UINT64_MAX));
+        assert(mixed_versions.shader_versions().size() == 2);
+        assert(mixed_cache.stats().work_groups == 2 && mixed_cache.stats().output_batches == 0);
+        assert(mixed_versions.items.size() == 2 && mixed_versions.items[0].material_shader == old_shader &&
+               mixed_versions.items[1].material_shader == new_shader);
         std::swap(grouped[0], grouped[1]);
         indexed_collect(UINT64_MAX, UINT64_MAX, 0);
         assert(indexed_cache.stats().rebuilt_batches == 1 && indexed_cache.stats().reused_batches == group_count - 1);

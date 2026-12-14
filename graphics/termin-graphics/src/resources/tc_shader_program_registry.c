@@ -1,20 +1,26 @@
-#include <tgfx/resources/tc_shader_program_registry.h>
-
+#include "tc_shader_storage_internal.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
 #include <tcbase/tc_log.h>
-#include <tcbase/tc_pool.h>
-#include <tcbase/tc_registry_utils.h>
-#include <tcbase/tc_resource_map.h>
 #include <tcbase/tc_string.h>
-#include <tgfx/resources/tc_shader_registry.h>
+#include <tgfx/resources/tc_shader_program_registry.h>
 
-static tc_pool g_program_pool;
-static tc_pool_generation_epoch g_program_generation_epoch;
-static tc_resource_map* g_program_uuid_to_index = NULL;
-static bool g_program_initialized = false;
+static _Atomic(tc_resource_store*) store;
+static tc_pool_generation_epoch epoch;
+static shader_mutex bootstrap = SHADER_MUTEX_INITIALIZER;
+
+typedef struct phase_input {
+    tc_shader* edit;
+    const tc_shader* previous;
+    const tc_resource_snapshot* retained;
+} phase_input;
+
+struct tc_shader_program_edit {
+    tc_shader_program* data;
+    uint32_t expected;
+    phase_input* inputs;
+};
 
 static bool copy_required_string(char* destination, size_t capacity, const char* source, const char* field_name) {
     if (!source || source[0] == '\0') {
@@ -34,200 +40,141 @@ static void release_phases(tc_shader_program_phase* phases, uint32_t count) {
     if (!phases)
         return;
     for (uint32_t i = 0; i < count; ++i) {
+        tc_shader_read_release(phases[i].shader_version);
         tc_shader_release_handle(phases[i].shader);
     }
     free(phases);
 }
 
-static void clear_payload(tc_shader_program* program) {
-    if (!program)
-        return;
+static void dispose_program(void* payload) {
+    tc_shader_program* program = payload;
     release_phases(program->phases, program->phase_count);
     free(program->properties);
-    program->properties = NULL;
-    program->property_count = 0;
-    program->phases = NULL;
-    program->phase_count = 0;
+    free(program);
 }
 
 void tc_shader_program_init(void) {
-    TC_REGISTRY_INIT_GUARD(g_program_initialized, "tc_shader_program");
-    if (!tc_pool_init_rebootstrap(&g_program_pool, sizeof(tc_shader_program), 32, &g_program_generation_epoch)) {
-        tc_log_error("tc_shader_program_init: failed to initialize pool");
-        return;
-    }
-    g_program_uuid_to_index = tc_resource_map_new(NULL);
-    if (!g_program_uuid_to_index) {
-        tc_log_error("tc_shader_program_init: failed to create UUID map");
-        tc_pool_free(&g_program_pool);
-        return;
-    }
-    g_program_initialized = true;
+    shader_lock(&bootstrap);
+    if (!store)
+        store = tc_resource_store_create(&epoch, dispose_program);
+    shader_unlock(&bootstrap);
 }
-
 void tc_shader_program_shutdown(void) {
-    TC_REGISTRY_SHUTDOWN_GUARD(g_program_initialized, "tc_shader_program");
-    for (uint32_t i = 0; i < g_program_pool.capacity; ++i) {
-        if (g_program_pool.states[i] == TC_SLOT_OCCUPIED) {
-            clear_payload((tc_shader_program*)tc_pool_get_unchecked(&g_program_pool, i));
-        }
-    }
-    tc_pool_free(&g_program_pool);
-    tc_resource_map_free(g_program_uuid_to_index);
-    g_program_uuid_to_index = NULL;
-    g_program_initialized = false;
+    tc_resource_store* closing = store;
+    store = NULL;
+    tc_resource_store_close(closing);
 }
-
-tc_shader_program_handle tc_shader_program_create(const char* uuid, const char* name) {
-    if (!g_program_initialized)
-        tc_shader_program_init();
-    if (!uuid || uuid[0] == '\0' || !name || name[0] == '\0') {
-        tc_log_error("tc_shader_program_create: UUID and name are required");
-        return tc_shader_program_handle_invalid();
-    }
-    if (strlen(uuid) >= TC_UUID_SIZE) {
-        tc_log_error("tc_shader_program_create: UUID '%s' exceeds %u bytes", uuid, TC_UUID_SIZE - 1);
-        return tc_shader_program_handle_invalid();
-    }
-    if (tc_shader_program_contains(uuid)) {
-        tc_log_warn("tc_shader_program_create: UUID '%s' already exists", uuid);
-        return tc_shader_program_handle_invalid();
-    }
-
-    tc_handle raw = tc_pool_alloc(&g_program_pool);
-    if (tc_handle_is_invalid(raw)) {
-        tc_log_error("tc_shader_program_create: pool allocation failed");
-        return tc_shader_program_handle_invalid();
-    }
-    tc_shader_program* program = (tc_shader_program*)tc_pool_get(&g_program_pool, raw);
-    memset(program, 0, sizeof(*program));
-    tc_resource_header_init(&program->header, uuid);
-    program->header.name = tc_intern_string(name);
-    program->header.is_loaded = 1;
-    program->header.pool_index = raw.index;
-    program->self_handle = raw;
-    if (!tc_resource_map_add(g_program_uuid_to_index, uuid, tc_pack_index(raw.index))) {
-        tc_log_error("tc_shader_program_create: failed to publish UUID '%s'", uuid);
-        tc_pool_free_slot(&g_program_pool, raw);
-        return tc_shader_program_handle_invalid();
-    }
-    return raw;
-}
-
 tc_shader_program_handle tc_shader_program_find(const char* uuid) {
-    if (!g_program_initialized || !uuid)
-        return tc_shader_program_handle_invalid();
-    void* value = tc_resource_map_get(g_program_uuid_to_index, uuid);
-    if (!tc_has_index(value))
-        return tc_shader_program_handle_invalid();
-    const uint32_t index = tc_unpack_index(value);
-    if (index >= g_program_pool.capacity || g_program_pool.states[index] != TC_SLOT_OCCUPIED) {
-        return tc_shader_program_handle_invalid();
+    return store ? tc_resource_store_find(store, uuid) : TC_HANDLE_INVALID;
+}
+bool tc_shader_program_acquire(tc_shader_program_handle h) {
+    return store && tc_resource_store_acquire(store, h);
+}
+bool tc_shader_program_release(tc_shader_program_handle h) {
+    return store && tc_resource_store_release(store, h);
+}
+bool tc_shader_program_unpublish(tc_shader_program_handle h) {
+    return store && tc_resource_store_unpublish(store, h);
+}
+bool tc_shader_program_is_valid(tc_shader_program_handle h) {
+    return store && tc_resource_store_info(store, h, NULL);
+}
+bool tc_shader_program_contains(const char* uuid) {
+    return !tc_handle_is_invalid(tc_shader_program_find(uuid));
+}
+size_t tc_shader_program_count(void) {
+    return store ? tc_resource_store_count(store) : 0;
+}
+uint32_t tc_shader_program_version(tc_shader_program_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) ? (uint32_t)info.version : 0;
+}
+const char* tc_shader_program_uuid(tc_shader_program_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) ? tc_intern_string(info.uuid) : "";
+}
+const char* tc_shader_program_name(tc_shader_program_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) && info.name ? info.name : "";
+}
+const tc_shader_program* tc_shader_program_read(tc_shader_program_handle h) {
+    const tc_resource_snapshot* held = NULL;
+    if (!store || !tc_resource_store_read_info(store, h, NULL, &held)) {
+        if (!tc_handle_is_invalid(h))
+            tc_log_error("stale resource handle dereference: type=tc_shader_program index=%u generation=%u",
+                         h.index,
+                         h.generation);
+        return NULL;
     }
-    tc_shader_program_handle result = {index, g_program_pool.generations[index]};
-    return result;
+    return tc_resource_snapshot_data(held);
 }
-
+const tc_shader_program* tc_shader_program_read_retain(const tc_shader_program* data) {
+    return data && tc_resource_snapshot_retain(data->_snapshot) ? data : NULL;
+}
+void tc_shader_program_read_release(const tc_shader_program* data) {
+    if (data)
+        tc_resource_snapshot_release(data->_snapshot);
+}
+static tc_handle declare_program(const char* uuid, const char* name, bool exclusive) {
+    if (!name || !*name) {
+        tc_log_error("tc_shader_program: declaration name required");
+        return TC_HANDLE_INVALID;
+    }
+    tc_shader_program_init();
+    if (!store)
+        return TC_HANDLE_INVALID;
+    tc_handle h = tc_resource_store_declare_named(store, uuid, NULL, exclusive);
+    if (tc_handle_is_invalid(h) || tc_shader_program_version(h))
+        return h;
+    const tc_shader_program_payload_desc empty = {.name = name};
+    if (!tc_shader_program_set_payload(h, 0, &empty) && !tc_shader_program_version(h)) {
+        tc_shader_program_release(h);
+        return TC_HANDLE_INVALID;
+    }
+    return h;
+}
+tc_shader_program_handle tc_shader_program_create(const char* uuid, const char* name) {
+    return declare_program(uuid, name, true);
+}
 tc_shader_program_handle tc_shader_program_declare(const char* uuid, const char* name) {
-    tc_shader_program_handle existing = tc_shader_program_find(uuid);
-    if (!tc_shader_program_handle_is_invalid(existing))
-        return existing;
-    return tc_shader_program_create(uuid, name);
+    return declare_program(uuid, name, false);
 }
-
 tc_shader_program_handle tc_shader_program_get_or_create(const char* uuid, const char* name) {
     return tc_shader_program_declare(uuid, name);
-}
-
-tc_shader_program* tc_shader_program_get(tc_shader_program_handle handle) {
-    if (!g_program_initialized)
-        return NULL;
-    return (tc_shader_program*)tc_pool_get_checked(&g_program_pool, handle, "tc_shader_program");
-}
-
-bool tc_shader_program_is_valid(tc_shader_program_handle handle) {
-    return g_program_initialized && tc_pool_is_valid(&g_program_pool, handle);
-}
-
-bool tc_shader_program_contains(const char* uuid) {
-    return !tc_shader_program_handle_is_invalid(tc_shader_program_find(uuid));
-}
-
-size_t tc_shader_program_count(void) {
-    return g_program_initialized ? tc_pool_count(&g_program_pool) : 0;
 }
 
 tc_shader_program_info* tc_shader_program_get_all_info(size_t* count) {
     if (!count)
         return NULL;
     *count = 0;
-    const size_t program_count = tc_shader_program_count();
-    if (program_count == 0)
+    if (!store)
         return NULL;
-
-    tc_shader_program_info* infos = (tc_shader_program_info*)calloc(program_count, sizeof(*infos));
-    if (!infos) {
+    size_t n = 0;
+    tc_handle* handles = tc_resource_store_handles(store, &n);
+    tc_shader_program_info* infos = n ? calloc(n, sizeof(*infos)) : NULL;
+    if (n && !infos)
         tc_log_error("tc_shader_program_get_all_info: allocation failed");
-        return NULL;
-    }
-
-    size_t output_index = 0;
-    for (uint32_t index = 0; index < g_program_pool.capacity && output_index < program_count; ++index) {
-        if (g_program_pool.states[index] != TC_SLOT_OCCUPIED)
+    for (size_t i = 0; infos && i < n; ++i) {
+        tc_resource_record_info record;
+        const tc_resource_snapshot* held;
+        if (!tc_resource_store_read_info(store, handles[i], &record, &held) || !held)
             continue;
-        tc_shader_program* program = (tc_shader_program*)tc_pool_get_unchecked(&g_program_pool, index);
-        tc_shader_program_info* info = &infos[output_index++];
-        info->handle.index = index;
-        info->handle.generation = g_program_pool.generations[index];
-        memcpy(info->uuid, program->header.uuid, sizeof(info->uuid));
-        info->name = program->header.name;
-        info->source_path = program->source_path;
-        info->language = program->language;
-        info->ref_count = program->header.ref_count;
+        const tc_shader_program* program = tc_resource_snapshot_data(held);
+        tc_shader_program_info* info = &infos[(*count)++];
+        info->handle = record.handle;
+        memcpy(info->uuid, record.uuid, sizeof(info->uuid));
+        info->name = record.name;
+        info->source_path = program->source_path ? tc_intern_string(program->source_path) : NULL;
+        info->language = program->language ? tc_intern_string(program->language) : NULL;
+        info->ref_count = record.owners;
         info->version = program->header.version;
         info->property_count = program->property_count;
         info->phase_count = program->phase_count;
         info->is_loaded = program->header.is_loaded;
+        tc_resource_snapshot_release(held);
     }
-    *count = output_index;
+    tc_resource_store_free_handles(handles);
     return infos;
-}
-
-static bool destroy_program(tc_shader_program_handle handle) {
-    tc_shader_program* program = tc_shader_program_get(handle);
-    if (!program)
-        return false;
-    tc_resource_map_remove(g_program_uuid_to_index, program->header.uuid);
-    clear_payload(program);
-    tc_pool_free_slot(&g_program_pool, handle);
-    return true;
-}
-
-void tc_shader_program_retain(tc_shader_program* program) {
-    if (program)
-        ++program->header.ref_count;
-}
-
-bool tc_shader_program_release(tc_shader_program* program) {
-    if (!program || program->header.ref_count == 0)
-        return false;
-    --program->header.ref_count;
-    if (program->header.ref_count != 0)
-        return false;
-    return destroy_program(program->self_handle);
-}
-
-bool tc_shader_program_remove(tc_shader_program_handle handle) {
-    tc_shader_program* program = tc_shader_program_get(handle);
-    if (!program)
-        return false;
-    if (program->header.ref_count != 0) {
-        tc_log_error("tc_shader_program_remove: '%s' still has %u retained handle(s)",
-                     program->header.uuid,
-                     program->header.ref_count);
-        return false;
-    }
-    return destroy_program(handle);
 }
 
 static uint64_t fnv1a_append(uint64_t hash, const char* text) {
@@ -377,12 +324,13 @@ static bool build_phases(const tc_shader_program* program,
         }
         char shader_uuid[TC_UUID_SIZE];
         tc_shader_program_make_phase_uuid(shader_uuid, sizeof(shader_uuid), program->header.uuid, output->phase_mark);
-        output->shader = tc_shader_get_or_create(shader_uuid);
-        if (!tc_shader_acquire(output->shader)) {
+        output->shader = tc_shader_declare(shader_uuid);
+        if (tc_handle_is_invalid(output->shader)) {
             tc_log_error("tc_shader_program_set_payload: failed to declare shader for phase '%s'", output->phase_mark);
             release_phases(phases, i);
             return false;
         }
+        output->shader_version = tc_shader_read(output->shader);
         output->priority = input->priority;
         output->state = input->state;
     }
@@ -390,35 +338,151 @@ static bool build_phases(const tc_shader_program* program,
     return true;
 }
 
-bool tc_shader_program_set_payload(tc_shader_program* program, const tc_shader_program_payload_desc* desc) {
-    if (!program || !desc || !desc->name || desc->name[0] == '\0') {
-        tc_log_error("tc_shader_program_set_payload: program and payload name are required");
-        return false;
+// Allocate the strings with the version. An old read can outlive both
+// bootstrap and the process string table.
+static const char* append_string(char** cursor, const char* source) {
+    if (!source || !*source)
+        return NULL;
+    char* value = *cursor;
+    size_t bytes = strlen(source) + 1;
+    memcpy(value, source, bytes);
+    *cursor += bytes;
+    return value;
+}
+tc_shader_program_edit* tc_shader_program_edit_begin(tc_shader_program_handle h,
+                                                     uint32_t expected,
+                                                     const tc_shader_program_payload_desc* desc) {
+    tc_resource_record_info info;
+    if (!store || !desc || !desc->name || !*desc->name || expected == UINT32_MAX ||
+        !tc_resource_store_info(store, h, &info) || !info.published || info.version != expected) {
+        tc_log_error("tc_shader_program_edit_begin: invalid or stale declaration");
+        return NULL;
     }
-    tc_shader_program_property* properties = NULL;
-    tc_shader_program_phase* phases = NULL;
-    if (!build_properties(desc, &properties))
-        return false;
-    if (!build_phases(program, desc, &phases)) {
-        free(properties);
-        return false;
+    size_t bytes = sizeof(tc_shader_program) + strlen(desc->name) + 1 +
+                   (desc->source_path ? strlen(desc->source_path) + 1 : 0) +
+                   (desc->language ? strlen(desc->language) + 1 : 0);
+    tc_shader_program_edit* edit = calloc(1, sizeof(*edit));
+    tc_shader_program* d = calloc(1, bytes);
+    if (!edit || !d || (desc->phase_count && !(edit->inputs = calloc(desc->phase_count, sizeof(*edit->inputs))))) {
+        free(d);
+        free(edit);
+        tc_log_error("tc_shader_program_edit_begin: allocation failed");
+        return NULL;
     }
+    edit->data = d;
+    edit->expected = expected;
+    d->self_handle = h;
+    memcpy(d->header.uuid, info.uuid, sizeof(d->header.uuid));
+    d->header.pool_index = h.index;
+    d->header.is_loaded = 1;
+    d->header.version = expected + 1;
+    char* cursor = (char*)(d + 1);
+    d->header.name = append_string(&cursor, desc->name);
+    d->source_path = append_string(&cursor, desc->source_path);
+    d->language = append_string(&cursor, desc->language);
+    d->features = desc->features;
+    if (!build_properties(desc, &d->properties) || !build_phases(d, desc, &d->phases)) {
+        tc_shader_program_edit_discard(edit);
+        return NULL;
+    }
+    d->property_count = desc->property_count;
+    d->phase_count = desc->phase_count;
+    for (uint32_t i = 0; i < d->phase_count; ++i) {
+        edit->inputs[i].previous = d->phases[i].shader_version;
+        if (!d->phases[i].shader_version && !tc_shader_program_edit_phase(edit, i)) {
+            tc_shader_program_edit_discard(edit);
+            return NULL;
+        }
+    }
+    return edit;
+}
 
-    clear_payload(program);
-    program->header.name = tc_intern_string(desc->name);
-    program->source_path = desc->source_path && desc->source_path[0] ? tc_intern_string(desc->source_path) : NULL;
-    program->language = desc->language && desc->language[0] ? tc_intern_string(desc->language) : NULL;
-    program->features = desc->features;
-    program->properties = properties;
-    program->property_count = desc->property_count;
-    program->phases = phases;
-    program->phase_count = desc->phase_count;
-    ++program->header.version;
+// Phase authoring is a replacement, not a patch. Never inherit reflection
+// or an ABI from a previous import. Untouched phases retain their exact read.
+tc_shader* tc_shader_program_edit_phase(tc_shader_program_edit* edit, uint32_t index) {
+    if (!edit || index >= edit->data->phase_count)
+        return NULL;
+    phase_input* in = &edit->inputs[index];
+    if (!in->edit)
+        in->edit = tc_shader_edit_empty(edit->data->phases[index].shader, in->previous ? in->previous->version : 0);
+    return in->edit;
+}
+
+bool tc_shader_program_edit_take_phase(tc_shader_program_edit* edit, uint32_t index, tc_shader* replacement) {
+    if (!edit || index >= edit->data->phase_count)
+        return false;
+    phase_input* in = &edit->inputs[index];
+    if (in->edit == replacement ||
+        !tc_shader_targets(replacement, edit->data->phases[index].shader, in->previous ? in->previous->version : 0)) {
+        tc_log_error("tc_shader_program: stale or mismatched phase shader");
+        return false;
+    }
+    tc_shader_edit_discard(in->edit);
+    in->edit = replacement;
     return true;
 }
 
-uint32_t tc_shader_program_version(const tc_shader_program* program) {
-    return program ? program->header.version : 0;
+void tc_shader_program_edit_discard(tc_shader_program_edit* edit) {
+    if (!edit)
+        return;
+    for (uint32_t i = 0; i < edit->data->phase_count; ++i)
+        tc_shader_edit_discard(edit->inputs[i].edit);
+    dispose_program(edit->data);
+    free(edit->inputs);
+    free(edit);
+}
+
+bool tc_shader_program_edit_commit(tc_shader_program_edit* edit) {
+    if (!edit || !store)
+        return false;
+    tc_shader_program* d = edit->data;
+    const size_t n = d->phase_count;
+    tc_resource_publication* items = calloc(n + 1, sizeof(*items));
+    if (!items) {
+        tc_log_error("tc_shader_program_edit_commit: allocation failed");
+        return false;
+    }
+    items[0] = (tc_resource_publication){store, d->self_handle, edit->expected, d, d->header.name, &d->_snapshot, NULL};
+    size_t prepared = 0;
+    for (; prepared < n; ++prepared) {
+        phase_input* in = &edit->inputs[prepared];
+        if (!in->edit) {
+            items[prepared + 1] = tc_shader_validate_version(in->previous);
+            continue;
+        }
+        if (!tc_shader_prepare_publication(in->edit, &items[prepared + 1], &in->retained))
+            break;
+        // The extra read requested from the store belongs to this phase.
+        d->phases[prepared].shader_version = in->edit;
+    }
+    const bool success = prepared == n && tc_resource_store_publish_batch(items, n + 1);
+    free(items);
+    if (!success) {
+        for (size_t i = 0; i < prepared; ++i) {
+            phase_input* in = &edit->inputs[i];
+            if (in->edit)
+                tc_shader_restore_edit(in->edit);
+            d->phases[i].shader_version = in->previous;
+        }
+        return false;
+    }
+    // A racing writer could already have retired d. Only the private input
+    // list remains ours. Its replaced reads are released outside all locks.
+    for (size_t i = 0; i < n; ++i)
+        if (edit->inputs[i].edit)
+            tc_shader_read_release(edit->inputs[i].previous);
+    free(edit->inputs);
+    free(edit);
+    return true;
+}
+bool tc_shader_program_set_payload(tc_shader_program_handle h,
+                                   uint32_t expected,
+                                   const tc_shader_program_payload_desc* desc) {
+    tc_shader_program_edit* edit = tc_shader_program_edit_begin(h, expected, desc);
+    if (tc_shader_program_edit_commit(edit))
+        return true;
+    tc_shader_program_edit_discard(edit);
+    return false;
 }
 
 const tc_shader_program_phase* tc_shader_program_find_phase(const tc_shader_program* program, const char* phase_mark) {

@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -31,7 +32,9 @@ namespace tgfx {
 namespace termin {
 
     struct MaterialPipelineShaderBinding {
-        tc_shader* shader = nullptr;
+        TcShaderRead source;
+        std::shared_ptr<const tc_shader> resolved_shader;
+        const tc_shader* shader = nullptr;
         tgfx::ShaderHandle vertex;
         tgfx::ShaderHandle fragment;
     };
@@ -164,6 +167,12 @@ namespace termin {
                                                         const tc_mesh* mesh,
                                                         size_t submesh_index,
                                                         MaterialMeshVertexInput input);
+
+    RENDER_CORE_API bool ensure_material_pipeline_shader(tgfx::RenderContext2& ctx,
+                                                         tgfx::IRenderDevice& device,
+                                                         const tc_shader* shader,
+                                                         const char* debug_context,
+                                                         MaterialPipelineShaderBinding& out);
 
     RENDER_CORE_API bool ensure_material_pipeline_shader(tgfx::RenderContext2& ctx,
                                                          tgfx::IRenderDevice& device,

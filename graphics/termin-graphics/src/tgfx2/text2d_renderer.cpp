@@ -119,44 +119,15 @@ namespace tgfx {
     }
 
     void Text2DRenderer::ensure_shader_(IRenderDevice& device) {
-        vs_ = ShaderHandle{};
-        fs_ = ShaderHandle{};
-        termin::Tgfx2ShaderView bitmap_view;
-        if (termin::builtin_shader_resolve_tgfx2(TEXT2D_SHADER_UUID, &shader_handle_, &device, &bitmap_view)) {
-            vs_ = bitmap_view.vertex_shader;
-            fs_ = bitmap_view.fragment_shader;
-        } else {
+        if (!termin::builtin_shader_resolve_tgfx2(TEXT2D_SHADER_UUID, &shader_handle_, &device, &shader_))
             tc::Log::error("[Text2DRenderer] failed to resolve bitmap shader");
-        }
-
-        if (vs_.id == 0 || fs_.id == 0) {
-            tc::Log::error("[Text2DRenderer] bitmap shader is unavailable");
-        }
-
-        vs_sdf_ = ShaderHandle{};
-        fs_sdf_ = ShaderHandle{};
-        termin::Tgfx2ShaderView sdf_view;
-        if (termin::builtin_shader_resolve_tgfx2(TEXT2D_SDF_SHADER_UUID, &sdf_shader_handle_, &device, &sdf_view)) {
-            vs_sdf_ = sdf_view.vertex_shader;
-            fs_sdf_ = sdf_view.fragment_shader;
-        } else {
+        if (!termin::builtin_shader_resolve_tgfx2(TEXT2D_SDF_SHADER_UUID, &sdf_shader_handle_, &device, &sdf_shader_))
             tc::Log::error("[Text2DRenderer] failed to resolve SDF shader");
-        }
-
-        if (vs_sdf_.id == 0 || fs_sdf_.id == 0) {
-            tc::Log::error("[Text2DRenderer] SDF shader is unavailable");
-        }
     }
 
     void Text2DRenderer::release_gpu() {
-        // Shaders live on the tc_shader registry (`shader_handle_`) and are
-        // shared across Text2DRenderer instances — nothing to destroy here.
-        // Cached handles (vs_/fs_) are just local views into the slot's
-        // current tgfx2 ids, stale after the device goes away.
-        vs_ = ShaderHandle{};
-        fs_ = ShaderHandle{};
-        vs_sdf_ = ShaderHandle{};
-        fs_sdf_ = ShaderHandle{};
+        shader_ = {};
+        sdf_shader_ = {};
         ctx_ = nullptr;
     }
 
@@ -322,17 +293,15 @@ namespace tgfx {
 
         RenderContext2& ctx = *ctx_;
         const bool use_sdf = font->is_sdf_size(display_px);
-        const ShaderHandle selected_vs = use_sdf ? vs_sdf_ : vs_;
-        const ShaderHandle selected_fs = use_sdf ? fs_sdf_ : fs_;
-        if (selected_vs.id == 0 || selected_fs.id == 0) {
+        const auto& shader = use_sdf ? sdf_shader_ : shader_;
+        if (!shader.vertex_shader || !shader.fragment_shader) {
             tc::Log::error("[Text2DRenderer] %s shader is unavailable; skipping text mesh", use_sdf ? "SDF" : "bitmap");
             return;
         }
 
-        tc_shader* raw = nullptr;
+        ctx.bind_shader(shader.vertex_shader, shader.fragment_shader);
+        ctx.use_shader_resource_layout(shader.resolved_shader);
         if (use_sdf) {
-            ctx.bind_shader(selected_vs, selected_fs);
-            raw = tc_shader_get(sdf_shader_handle_);
             Text2DSdfPushData push{};
             for (int row = 0; row < 4; ++row) {
                 for (int col = 0; col < 4; ++col) {
@@ -343,11 +312,8 @@ namespace tgfx {
             push.color[1] = color.g;
             push.color[2] = color.b;
             push.color[3] = color.a;
-            ctx.use_shader_resource_layout(raw);
             ctx.bind_uniform_data("text2d_sdf_draw", &push, static_cast<uint32_t>(sizeof(push)));
         } else {
-            ctx.bind_shader(selected_vs, selected_fs);
-            raw = tc_shader_get(shader_handle_);
             Text2DPushData push{};
             for (int row = 0; row < 4; ++row) {
                 for (int col = 0; col < 4; ++col) {
@@ -360,7 +326,6 @@ namespace tgfx {
             push.color[3] = color.a;
             push.coverage_gamma =
                 coverage_gamma.value_or(bitmap_coverage_gamma_for_size(bitmap_coverage_gamma_, display_px, color));
-            ctx.use_shader_resource_layout(raw);
             ctx.bind_uniform_data("text2d_draw", &push, static_cast<uint32_t>(sizeof(push)));
         }
 

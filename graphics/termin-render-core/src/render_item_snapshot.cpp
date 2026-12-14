@@ -16,18 +16,58 @@ namespace termin {
 
         // At most half full. The full pointer distinguishes publications
         // sharing an index, generation or version number.
-        size_t material_slot(const std::vector<const tc_material*>& slots, const tc_material* version) {
+        template <class T> size_t version_slot(const std::vector<const T*>& slots, const T* version) {
             const size_t mask = slots.size() - 1;
-            size_t hash = version->self_handle.index;
-            hash = hash * 16777619u ^ version->self_handle.generation;
-            hash = hash * 16777619u ^ version->header.version;
+            size_t hash = reinterpret_cast<uintptr_t>(version) >> 4;
+            hash ^= hash >> 13;
             size_t index = hash & mask;
             while (slots[index] && slots[index] != version)
                 index = (index + 1) & mask;
             return index;
         }
 
+        template <class T, class Read>
+        bool retain_version(std::vector<const T*>& slots, std::vector<Read>& versions, const T* version, Read read) {
+            if (!versions.empty() && versions.back().get() == version)
+                return true;
+            if (slots.empty())
+                slots.resize(16);
+            size_t slot = version_slot(slots, version);
+            if (slots[slot])
+                return true;
+            if (!read)
+                read = Read::retain(version);
+            if (!read)
+                return false;
+            if (versions.size() * 2 >= slots.size()) {
+                slots.assign(slots.size() * 2, nullptr);
+                for (const auto& retained : versions)
+                    slots[version_slot(slots, retained.get())] = retained.get();
+                slot = version_slot(slots, version);
+            }
+            versions.push_back(std::move(read));
+            slots[slot] = version;
+            return true;
+        }
+
     } // namespace
+
+    bool RenderItemCollection::retain_shader(tc_render_item& item, const tc_material_phase& phase) {
+        const auto handle = phase.shader;
+        if (!item.material_shader && (!handle.generation || tc_shader_handle_is_invalid(handle)))
+            return true; // An external or incomplete phase without a shader.
+        TcShaderRead read;
+        if (!item.material_shader)
+            read = TcShaderRead::read(handle);
+        const tc_shader* version = item.material_shader ? item.material_shader : read.get();
+        if (!version || version->pool_index != handle.index || version->pool_generation != handle.generation ||
+            !retain_version(shader_slots_, shader_versions_, version, std::move(read))) {
+            tc::Log::error("[RenderItem] cannot retain shader (%u,%u) for the captured phase", handle.index, handle.generation);
+            return false;
+        }
+        item.material_shader = version;
+        return true;
+    }
 
     bool RenderItemCollection::retain_material(tc_render_item& item) {
         const bool has_slot = item.material.generation && !tc_material_handle_is_invalid(item.material) &&
@@ -35,8 +75,11 @@ namespace termin {
         auto* phase = item.material_phase;
         TcMaterialRead read;
         if (!phase) {
-            if (!has_slot)
-                return true; // Material-free path.
+            if (!has_slot) {
+                // A material-free emitter cannot lend a shader to the collection.
+                item.material_shader = nullptr;
+                return true;
+            }
             read = TcMaterialRead::read_loaded(item.material);
             phase = read.get_phase(item.material_phase_index);
             if (!phase) {
@@ -49,7 +92,7 @@ namespace termin {
         const tc_material* version = phase->owner_version;
         if (!version) {
             if (!has_slot && (!phase->owner_material.generation || tc_material_handle_is_invalid(phase->owner_material)))
-                return true; // External phase, lifetime guaranteed by the source.
+                return retain_shader(item, *phase); // External phase, lifetime guaranteed by the source.
             tc::Log::error("[RenderItem] registered material phase has no published owner");
             return false;
         }
@@ -61,32 +104,14 @@ namespace termin {
             return false;
         }
 
-        // Common case: many phases or submeshes in a row use one material.
-        if (material_versions_.empty() || material_versions_.back().get() != version) {
-            if (material_slots_.empty())
-                material_slots_.resize(16);
-            size_t slot = material_slot(material_slots_, version);
-            if (!material_slots_[slot]) {
-                if (!read)
-                    read = TcMaterialRead::retain(version);
-                if (!read) {
-                    tc::Log::error("[RenderItem] cannot retain a material version");
-                    return false;
-                }
-                if (material_versions_.size() * 2 >= material_slots_.size()) {
-                    material_slots_.assign(material_slots_.size() * 2, nullptr);
-                    for (const auto& retained : material_versions_)
-                        material_slots_[material_slot(material_slots_, retained.get())] = retained.get();
-                    slot = material_slot(material_slots_, version);
-                }
-                material_versions_.push_back(std::move(read));
-                material_slots_[slot] = version;
-            }
+        if (!retain_version(material_slots_, material_versions_, version, std::move(read))) {
+            tc::Log::error("[RenderItem] cannot retain a material version");
+            return false;
         }
         item.material_phase = phase;
         item.material = handle;
         item.material_phase_index = index;
-        return true;
+        return retain_shader(item, *phase);
     }
 
     RenderItemCollection& RenderItemSnapshot::begin_collection() {
@@ -119,6 +144,7 @@ namespace termin {
             update_render_item_world_bounds(item);
             if (!storage_.retain_material(item)) {
                 item.material_phase = nullptr;
+                item.material_shader = nullptr;
                 item.material = tc_material_handle_invalid();
                 item.material_phase_index = SIZE_MAX;
                 item.flags &= ~TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;

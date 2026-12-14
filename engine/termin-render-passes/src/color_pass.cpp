@@ -246,9 +246,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             return contract;
         }
 
-        bool color_routes_shader(const MaterialPipelinePassContract& contract, tc_shader_handle shader) {
+        bool color_routes_shader(const MaterialPipelinePassContract& contract, const tc_shader* shader) {
             return contract.fragment_composition != MaterialFragmentComposition::FinalColor ||
-                   material_pipeline_pass_accepts_shader(contract, TcShader(shader));
+                   material_pipeline_pass_accepts_shader(contract, TcShader::snapshot(shader));
         }
 
         // Convert float distance to uint32 for radix-friendly sorting.
@@ -270,9 +270,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             bool lightmapped = false;
         };
 
-        bool uses_lightmap(const tc_render_item& item, const tc_material_phase& phase) {
+        bool uses_lightmap(const tc_render_item& item) {
             return (item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED) != 0 &&
-                   tc_shader_has_surface_producer(tc_shader_get(phase.shader));
+                   tc_shader_has_surface_producer(item.material_shader);
         }
 
         RenderItemTaskPlanningContract color_task_planning_contract(tc_phase_mask phase,
@@ -303,6 +303,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             request.item = &item;
             request.material_phase = phase;
             request.candidate_shader = phase ? phase->shader : tc_shader_handle_invalid();
+            request.candidate_shader_version = item.material_shader;
             request.contract = &contract;
             return plan_render_item_task(request, tasks).accepted();
         }
@@ -439,12 +440,12 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 
             for (const tc_render_item& item : items.items) {
                 const tc_material_phase* phase = item.material_phase;
-                if (!phase || !color_routes_shader(data->pass_contract, phase->shader)) {
+                if (!phase || !color_routes_shader(data->pass_contract, item.material_shader)) {
                     continue;
                 }
 
                 RenderTaskList tasks;
-                const auto& contract = data->lightmapped_contract && uses_lightmap(item, *phase)
+                const auto& contract = data->lightmapped_contract && uses_lightmap(item)
                     ? *data->lightmapped_contract : data->pass_contract;
                 if (!plan_color_item_shader(item, phase, contract, "ColorPass/ShaderUsage", tasks)) {
                     continue;
@@ -456,9 +457,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 // incorrectly treat authoring dependencies as GPU entry points.
                 for (const RenderTask& task : tasks) {
                     for (uint32_t i = 0; i < task.shader_usage_count; ++i) {
-                        tc_shader* shader = tc_shader_get(task.shader_usages[i]);
-                        if (tc_shader_is_executable(shader)) {
-                            (*data->emit)(TcShader(task.shader_usages[i]));
+                        const auto& shader = task.owned_shader_usages[i];
+                        if (shader.is_executable()) {
+                            (*data->emit)(shader);
                         }
                     }
                 }
@@ -491,11 +492,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         for (size_t item_index : routed_items) {
             const tc_render_item& item = items[item_index];
             const tc_material_phase* phase = item.material_phase;
-            if (!phase || !color_routes_shader(render_context.pass_contract, phase->shader)) {
+            if (!phase || !color_routes_shader(render_context.pass_contract, item.material_shader)) {
                 continue;
             }
             const bool supported_bounds = !material_shader_preserves_authored_vertex_stage(
-                TcShader(phase->shader), render_context.pass_contract);
+                TcShader::snapshot(item.material_shader), render_context.pass_contract);
             if (!culling.visible(item, counters, supported_bounds)) {
                 continue;
             }
@@ -771,7 +772,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             planning_request.source_draw_index = source_draw_index;
             planning_request.material_phase = phase;
             planning_request.candidate_shader = phase->shader;
-            const bool lightmapped = has_lightmap && uses_lightmap(*item, *phase);
+            planning_request.candidate_shader_version = item->material_shader;
+            const bool lightmapped = has_lightmap && uses_lightmap(*item);
             if (lightmapped && !lightmapped_variants) {
                 lightmapped_variants.emplace(lightmapped_surface_contract(task_shader_contract));
                 lightmapped_planning.shader_contract = &lightmapped_variants->contract();
@@ -784,7 +786,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 continue;
             }
             if (sky && !lightmapped && !forward_surface) {
-                forward_surface = tc_shader_has_surface_producer(tc_shader_get(planning_request.candidate_shader));
+                forward_surface = tc_shader_has_surface_producer(item->material_shader);
             }
 
             ColorTaskExtension& extension = render_tasks.emplace_extension<ColorTaskExtension>();
@@ -805,14 +807,14 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             task.draw_context.projection = data.projection;
             task.draw_context.phase = tc_phase_find(phase_mark.c_str());
             task.draw_context.pass_contract = *planning_request.contract->shader_contract;
-            task.draw_context.current_tc_shader = TcShader(task.final_shader);
+            task.draw_context.current_tc_shader = task.final_shader_owner();
             task.draw_context.layer_mask = data.layer_mask;
             task.draw_context.render_category_mask = data.render_category_mask;
             task.draw_context.camera_position = data.camera_position;
             task.draw_context.viewport_width = data.rect.width;
             task.draw_context.viewport_height = data.rect.height;
 
-            dc.final_shader = TcShader(task.final_shader);
+            dc.final_shader = task.final_shader_owner();
             tasks_by_item_index[dc.item_index] = &task;
             sorted_draw_calls_.push_back(std::move(dc));
         }
@@ -1004,7 +1006,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                                                                            : tgfx::PolygonMode::Fill);
 
             RenderItemDrawSubmitRequest encode_request{};
-            encode_request.shader = tc_shader_get(task.final_shader);
+            const auto final_shader = task.final_shader_read();
+            encode_request.shader = final_shader.get();
             encode_request.shader_handle = task.final_shader;
             encode_request.device = &device;
             encode_request.mesh_vertex_input = MaterialMeshVertexInput::FullMaterial;

@@ -81,6 +81,9 @@ class _Material:
 
 
 class _Program:
+    def pinned(self):
+        return self
+
     phases = [object()]
     properties = [
         {"name": "enabled", "label": "Enabled", "property_type": "Bool", "default": False, "range_min": None, "range_max": None},

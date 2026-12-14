@@ -10,6 +10,7 @@
 #include <termin/geom/color.hpp>
 
 #include "tgfx2/handles.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tgfx2_api.h"
 
 extern "C" {
@@ -130,8 +131,7 @@ namespace tgfx {
     class TGFX2_TYPE_API PointCloudRenderer {
     private:
         BufferHandle corner_buffer_{};
-        ShaderHandle vertex_shader_{};
-        ShaderHandle fragment_shader_{};
+        termin::Tgfx2ShaderView shader_;
         tc_shader_handle shader_handle_ = tc_shader_handle_invalid();
         IRenderDevice* device_ = nullptr;
 

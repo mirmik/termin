@@ -11,6 +11,7 @@
 
 #include "tgfx/resources/tc_shader.h"
 #include "tgfx/tgfx_shader_handle.hpp"
+#include "tgfx/tgfx_shader_program_edit.hpp"
 #include "tgfx/tgfx_shader_program_handle.hpp"
 #include "tgfx2/builtin_shader_sources.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
@@ -23,6 +24,14 @@ using namespace termin;
 namespace tgfx_bindings {
 
     namespace {
+
+        TcShader& writable_shader(TcShader& shader) {
+            if (shader.is_pinned() || !shader.is_valid()) {
+                tc_log_error("Cannot edit a pinned or invalid TcShader '%s'", shader.uuid());
+                throw std::runtime_error("Cannot edit a pinned or invalid TcShader");
+            }
+            return shader;
+        }
 
         const char* shader_resource_kind_name(uint32_t kind) {
             switch (kind) {
@@ -269,7 +278,109 @@ namespace tgfx_bindings {
             }
         }
 
+        TcShaderProgramEdit begin_program_payload(
+            const TcShaderProgram& value, const std::string& name, const std::string& source_path,
+            const std::string& language, uint32_t features, nb::list property_values, nb::list phase_values,
+            std::optional<uint32_t> expected_version) {
+            const uint32_t expected = expected_version.value_or(value.version());
+            std::vector<std::string> property_names;
+            std::vector<std::string> property_types;
+            std::vector<std::string> property_labels;
+            std::vector<tc_uniform_value> defaults;
+            std::vector<uint8_t> has_defaults;
+            std::vector<std::string> default_texts;
+            std::vector<tc_shader_program_property_desc> properties;
+            const size_t property_count = nb::len(property_values);
+            property_names.reserve(property_count);
+            property_types.reserve(property_count);
+            property_labels.reserve(property_count);
+            defaults.resize(property_count);
+            has_defaults.resize(property_count);
+            default_texts.resize(property_count);
+            properties.reserve(property_count);
+            for (size_t i = 0; i < property_count; ++i) {
+                nb::dict item = nb::cast<nb::dict>(property_values[i]);
+                property_names.push_back(nb::cast<std::string>(item["name"]));
+                property_types.push_back(nb::cast<std::string>(item["property_type"]));
+                property_labels.push_back(item.contains("label") ? nb::cast<std::string>(item["label"])
+                                                                 : std::string());
+                tc_uniform_value& default_value = defaults[i];
+                memset(&default_value, 0, sizeof(default_value));
+                if (item.contains("default") && !item["default"].is_none()) {
+                    nb::object object = nb::borrow<nb::object>(item["default"]);
+                    has_defaults[i] = 1;
+                    set_shader_program_property_default(
+                        property_names.back(), property_types.back(), object, default_value, default_texts[i]);
+                }
+                tc_shader_program_property_desc desc{};
+                desc.name = property_names.back().c_str();
+                desc.property_type = property_types.back().c_str();
+                desc.label = property_labels.back().empty() ? nullptr : property_labels.back().c_str();
+                if (item.contains("expected_encoding") && !item["expected_encoding"].is_none()) {
+                    const std::string encoding = nb::cast<std::string>(item["expected_encoding"]);
+                    if (encoding == "srgb") {
+                        desc.expected_encoding = TC_TEXTURE_ENCODING_SRGB;
+                    } else if (encoding == "linear") {
+                        desc.expected_encoding = TC_TEXTURE_ENCODING_LINEAR;
+                    } else {
+                        throw std::runtime_error(
+                            "Shader property expected_encoding must be 'srgb' or 'linear'");
+                    }
+                    desc.has_expected_encoding = 1;
+                }
+                desc.default_value = has_defaults[i] && default_texts[i].empty() ? &defaults[i] : nullptr;
+                desc.default_text = default_texts[i].empty() ? nullptr : default_texts[i].c_str();
+                if (item.contains("range_min") && !item["range_min"].is_none()) {
+                    desc.range_min = nb::cast<double>(item["range_min"]);
+                    desc.has_range_min = 1;
+                }
+                if (item.contains("range_max") && !item["range_max"].is_none()) {
+                    desc.range_max = nb::cast<double>(item["range_max"]);
+                    desc.has_range_max = 1;
+                }
+                properties.push_back(desc);
+            }
+
+            std::vector<std::string> phase_marks;
+            std::vector<tc_shader_program_phase_desc> phases;
+            const size_t phase_count = nb::len(phase_values);
+            phase_marks.reserve(phase_count);
+            phases.reserve(phase_count);
+            for (size_t i = 0; i < phase_count; ++i) {
+                nb::dict item = nb::cast<nb::dict>(phase_values[i]);
+                phase_marks.push_back(nb::cast<std::string>(item["phase_mark"]));
+                tc_shader_program_phase_desc desc{};
+                desc.phase_mark = phase_marks.back().c_str();
+                desc.priority = item.contains("priority") ? nb::cast<int32_t>(item["priority"]) : 0;
+                desc.state = item.contains("state")
+                                 ? shader_program_render_state_from_dict(nb::cast<nb::dict>(item["state"]))
+                                 : tc_render_state_opaque();
+                phases.push_back(desc);
+            }
+
+            tc_shader_program_payload_desc desc{};
+            desc.name = name.c_str();
+            desc.source_path = source_path.empty() ? nullptr : source_path.c_str();
+            desc.language = language.empty() ? nullptr : language.c_str();
+            desc.features = features;
+            desc.properties = properties.empty() ? nullptr : properties.data();
+            desc.property_count = static_cast<uint32_t>(properties.size());
+            desc.phases = phases.empty() ? nullptr : phases.data();
+            desc.phase_count = static_cast<uint32_t>(phases.size());
+            TcShaderProgramEdit draft(value, expected, desc, std::move(phase_marks));
+            if (!draft) {
+                tc_log_error("TcShaderProgram: cannot prepare '%s' at version %u", value.uuid(), expected);
+                throw std::runtime_error("Cannot prepare shader program edit");
+            }
+            return draft;
+        }
+
     } // namespace
+
+    nb::object find_shader_resource_binding(const tc_shader* shader, const std::string& name) {
+        const auto* binding = tc_shader_find_resource_binding(shader, name.c_str());
+        return binding ? nb::object(shader_resource_binding_to_dict(*binding)) : nb::none();
+    }
 
     void bind_shader(nb::module_& m) {
         // tc_shader_handle - C struct
@@ -334,6 +445,8 @@ namespace tgfx_bindings {
             .def(nb::init<tc_shader_handle>(), nb::arg("handle"))
             .def_prop_ro("handle", [](const TcShader& s) { return s.handle; })
             .def_prop_ro("is_valid", &TcShader::is_valid)
+            .def_prop_ro("is_pinned", &TcShader::is_pinned)
+            .def("pinned", &TcShader::pinned, "Retain the current immutable shader version.")
             .def_prop_ro("uuid", [](const TcShader& s) { return std::string(s.uuid()); })
             .def_prop_ro("name", [](const TcShader& s) { return std::string(s.name()); })
             .def_prop_ro("source_path", [](const TcShader& s) { return std::string(s.source_path()); })
@@ -344,17 +457,17 @@ namespace tgfx_bindings {
             .def_prop_ro("geometry_source", [](const TcShader& s) { return std::string(s.geometry_source()); })
             .def_prop_ro("vertex_entry",
                          [](const TcShader& s) {
-                             const tc_shader* shader = s.get();
+                             auto shader = s.read();
                              return std::string(shader && shader->vertex_entry ? shader->vertex_entry : "");
                          })
             .def_prop_ro("fragment_entry",
                          [](const TcShader& s) {
-                             const tc_shader* shader = s.get();
+                             auto shader = s.read();
                              return std::string(shader && shader->fragment_entry ? shader->fragment_entry : "");
                          })
             .def_prop_ro("geometry_entry",
                          [](const TcShader& s) {
-                             const tc_shader* shader = s.get();
+                             auto shader = s.read();
                              return std::string(shader && shader->geometry_entry ? shader->geometry_entry : "");
                          })
             .def_prop_ro("has_geometry", &TcShader::has_geometry)
@@ -369,17 +482,19 @@ namespace tgfx_bindings {
             .def_prop_ro("has_surface_producer", &TcShader::has_surface_producer)
             .def("surface_dependency_fingerprint", [](const TcShader& s) -> nb::object {
                 tc_shader_surface_producer_view view{};
-                if (!tc_shader_get_surface_producer_view(s.get(), &view))
+                auto held = s.read();
+                if (!tc_shader_get_surface_producer_view(held.get(), &view))
                     return nb::none();
                 std::string hash;
-                if (!shader_dependency_fingerprint(s.language(), view.evaluator_source, hash))
+                if (!shader_dependency_fingerprint(tc_shader_get_language(held.get()), view.evaluator_source, hash))
                     throw nb::value_error("could not resolve imports for surface evaluation");
                 return nb::str(hash.c_str());
             }, "Fingerprint the evaluator's transitive Slang imports without compiling it.")
             .def_prop_ro("surface_producer",
                          [](const TcShader& s) -> nb::object {
                              tc_shader_surface_producer_view view{};
-                             if (!tc_shader_get_surface_producer_view(s.get(), &view)) {
+                             auto held = s.read();
+                             if (!tc_shader_get_surface_producer_view(held.get(), &view)) {
                                  return nb::none();
                              }
 
@@ -408,11 +523,15 @@ namespace tgfx_bindings {
                              result["resources"] = resources;
                              return result;
                          })
-            .def_prop_ro("has_contract", [](const TcShader& s) { return tc_shader_has_contract(s.get()); })
+            .def_prop_ro("has_contract", [](const TcShader& s) {
+                auto held = s.read();
+                return tc_shader_has_contract(held.get());
+            })
             .def_prop_ro("contract",
                          [](const TcShader& s) -> nb::object {
                              tc_shader_contract_view view{};
-                             if (!tc_shader_get_contract_view(s.get(), &view)) {
+                             auto held = s.read();
+                             if (!tc_shader_get_contract_view(held.get(), &view)) {
                                  return nb::none();
                              }
 
@@ -440,15 +559,12 @@ namespace tgfx_bindings {
                              result["resources"] = resources;
                              return result;
                          })
-            .def_prop_ro("_raw_ptr", [](const TcShader& s) -> const ::tc_shader* { return s.get(); })
             .def_prop_ro("resource_binding_count", &TcShader::resource_binding_count)
             .def(
                 "find_resource_binding",
                 [](const TcShader& self, const std::string& name) -> nb::object {
-                    const tc_shader_resource_binding* binding = self.find_resource_binding(name.c_str());
-                    if (!binding)
-                        return nb::none();
-                    return shader_resource_binding_to_dict(*binding);
+                    auto held = self.read();
+                    return find_shader_resource_binding(held.get(), name);
                 },
                 nb::arg("name"),
                 "Return resource layout entry by shader resource name, or None")
@@ -462,13 +578,7 @@ namespace tgfx_bindings {
                                                 uint32_t,
                                                 uint32_t,
                                                 uint32_t>>& entries) {
-                    tc_shader* shader = self.get();
-                    if (!shader)
-                        return;
-                    if (entries.empty()) {
-                        tc_shader_set_resource_layout(shader, nullptr, 0);
-                        return;
-                    }
+                    auto draft = writable_shader(self).edit();
                     std::vector<tc_shader_resource_binding> bindings;
                     bindings.reserve(entries.size());
                     for (const auto& item : entries) {
@@ -484,19 +594,34 @@ namespace tgfx_bindings {
                         binding.size = std::get<6>(item);
                         bindings.push_back(binding);
                     }
-                    tc_shader_set_resource_layout(shader, bindings.data(), static_cast<uint32_t>(bindings.size()));
+                    if (!draft || !tc_shader_set_resource_layout(draft.get(), bindings.data(),
+                                                                  static_cast<uint32_t>(bindings.size())) ||
+                        !draft.commit()) {
+                        tc_log_error("TcShader.set_resource_layout failed for '%s'", self.uuid());
+                        throw std::runtime_error("Cannot publish shader resource layout");
+                    }
                 },
                 nb::arg("entries"),
                 "Replace shader resource layout with tuples: "
                 "(name, kind, scope, set, binding, stage_mask, size)")
             .def("has_feature", &TcShader::has_feature, nb::arg("feature"))
-            .def("set_feature", &TcShader::set_feature, nb::arg("feature"))
-            .def("set_features", &TcShader::set_features, nb::arg("features"))
-            .def("set_language", &TcShader::set_language, nb::arg("language"))
-            .def("set_artifact_policy", &TcShader::set_artifact_policy, nb::arg("policy"))
+            .def("set_feature", [](TcShader& self, tc_shader_feature feature) {
+                writable_shader(self).set_feature(feature);
+            }, nb::arg("feature"))
+            .def("set_features", [](TcShader& self, uint32_t features) {
+                writable_shader(self).set_features(features);
+            }, nb::arg("features"))
+            .def("set_language", [](TcShader& self, tc_shader_language language) {
+                return writable_shader(self).set_language(language);
+            }, nb::arg("language"))
+            .def("set_artifact_policy", [](TcShader& self, tc_shader_artifact_policy policy) {
+                return writable_shader(self).set_artifact_policy(policy);
+            }, nb::arg("policy"))
             .def("variant_is_stale", &TcShader::variant_is_stale)
             .def("original", &TcShader::original)
-            .def("set_variant_info", &TcShader::set_variant_info)
+            .def("set_variant_info", [](TcShader& self, const TcShader& original, tc_shader_variant_op op) {
+                writable_shader(self).set_variant_info(original, op);
+            })
             .def_static(
                 "from_sources",
                 [](const std::string& vertex,
@@ -561,14 +686,14 @@ namespace tgfx_bindings {
                    const std::string& geometry,
                    const std::string& name,
                    const std::string& source_path) {
-                    return self.set_sources(vertex, fragment, geometry, name, source_path);
+                    return writable_shader(self).set_sources(vertex, fragment, geometry, name, source_path);
                 },
                 nb::arg("vertex"),
                 nb::arg("fragment"),
                 nb::arg("geometry") = "",
                 nb::arg("name") = "",
                 nb::arg("source_path") = "",
-                "Set shader sources (bumps version if changed)")
+                "Publish a new shader version with updated sources")
             .def(
                 "set_sources_with_entries",
                 [](TcShader& self,
@@ -589,7 +714,7 @@ namespace tgfx_bindings {
                     sources.vertex_entry = vertex_entry;
                     sources.fragment_entry = fragment_entry;
                     sources.geometry_entry = geometry_entry;
-                    return self.set_sources(sources);
+                    return writable_shader(self).set_sources(sources);
                 },
                 nb::arg("vertex"),
                 nb::arg("fragment"),
@@ -603,20 +728,12 @@ namespace tgfx_bindings {
             // Push a std140 material UBO layout onto the shader. `entries`
             // is a list of (name, property_type, offset, size) tuples
             // produced by the parser (see ShaderPhase.material_ubo_layout).
-            // Called from ShaderAsset._update_tc_shaders after set_sources
-            // so the layout always matches the current source version.
             .def(
                 "set_material_ubo_layout",
                 [](TcShader& self,
                    const std::vector<std::tuple<std::string, std::string, uint32_t, uint32_t>>& entries,
                    uint32_t block_size) {
-                    tc_shader* s = self.get();
-                    if (!s)
-                        return;
-                    if (entries.empty()) {
-                        tc_shader_set_material_ubo_layout(s, nullptr, 0, 0);
-                        return;
-                    }
+                    auto draft = writable_shader(self).edit();
                     std::vector<tc_material_ubo_entry> buf;
                     buf.reserve(entries.size());
                     for (const auto& t : entries) {
@@ -631,19 +748,23 @@ namespace tgfx_bindings {
                         e.size = std::get<3>(t);
                         buf.push_back(e);
                     }
-                    tc_shader_set_material_ubo_layout(s, buf.data(), static_cast<uint32_t>(buf.size()), block_size);
+                    if (!draft || !tc_shader_set_material_ubo_layout(draft.get(), buf.data(),
+                            static_cast<uint32_t>(buf.size()), buf.empty() ? 0 : block_size) || !draft.commit()) {
+                        tc_log_error("TcShader.set_material_ubo_layout failed for '%s'", self.uuid());
+                        throw std::runtime_error("Cannot publish shader material UBO layout");
+                    }
                 },
                 nb::arg("entries"),
                 nb::arg("block_size"),
                 "Push std140 material UBO layout from parser onto this shader")
             .def_prop_ro("material_ubo_block_size",
                          [](const TcShader& self) {
-                             tc_shader* s = self.get();
+                             auto s = self.read();
                              return s ? s->material_ubo_block_size : 0u;
                          })
             .def_prop_ro("material_ubo_entry_count",
                          [](const TcShader& self) {
-                             tc_shader* s = self.get();
+                             auto s = self.read();
                              return s ? s->material_ubo_entry_count : 0u;
                          })
             .def("__repr__", [](const TcShader& s) {
@@ -655,33 +776,40 @@ namespace tgfx_bindings {
                 return "<TcShader " + name + " v" + std::to_string(s.version()) + ">";
             });
 
+        nb::class_<TcShaderProgramEdit>(m, "_ShaderProgramDraft");
         nb::class_<TcShaderProgram>(m, "TcShaderProgram")
             .def(nb::init<>())
             .def_static("declare", &TcShaderProgram::declare, nb::arg("uuid"), nb::arg("name"))
             .def_static("find", &TcShaderProgram::find, nb::arg("uuid"))
             .def_prop_ro("is_valid", &TcShaderProgram::is_valid)
+            .def_prop_ro("is_pinned", &TcShaderProgram::is_pinned)
+            .def("pinned", &TcShaderProgram::pinned, "Retain one immutable program and its phase shaders.")
+            .def("_same_record", [](const TcShaderProgram& self, const TcShaderProgram& other) {
+                return self.is_valid() && other.is_valid() && self.handle.index == other.handle.index &&
+                       self.handle.generation == other.handle.generation;
+            })
             .def_prop_ro("uuid", [](const TcShaderProgram& value) { return std::string(value.uuid()); })
             .def_prop_ro("name", [](const TcShaderProgram& value) { return std::string(value.name()); })
             .def_prop_ro("version", &TcShaderProgram::version)
             .def_prop_ro("source_path",
                          [](const TcShaderProgram& value) {
-                             const tc_shader_program* program = value.get();
+                             auto program = value.read();
                              return std::string(program && program->source_path ? program->source_path : "");
                          })
             .def_prop_ro("language",
                          [](const TcShaderProgram& value) {
-                             const tc_shader_program* program = value.get();
+                             auto program = value.read();
                              return std::string(program && program->language ? program->language : "");
                          })
             .def_prop_ro("features",
                          [](const TcShaderProgram& value) {
-                             const tc_shader_program* program = value.get();
+                             auto program = value.read();
                              return program ? program->features : 0u;
                          })
             .def_prop_ro("properties",
                          [](const TcShaderProgram& value) {
                              nb::list result;
-                             const tc_shader_program* program = value.get();
+                             auto program = value.read();
                              if (!program)
                                  return result;
                              for (uint32_t i = 0; i < program->property_count; ++i) {
@@ -759,7 +887,7 @@ namespace tgfx_bindings {
             .def_prop_ro("phases",
                          [](const TcShaderProgram& value) {
                              nb::list result;
-                             const tc_shader_program* program = value.get();
+                             auto program = value.read();
                              if (!program)
                                  return result;
                              for (uint32_t i = 0; i < program->phase_count; ++i) {
@@ -768,109 +896,29 @@ namespace tgfx_bindings {
                                  item["phase_mark"] = std::string(phase.phase_mark);
                                  item["priority"] = phase.priority;
                                  item["state"] = shader_program_render_state_to_dict(phase.state);
-                                 item["shader"] = TcShader(phase.shader);
+                                 item["shader"] = TcShader::snapshot(phase.shader_version);
                                  result.append(item);
                              }
                              return result;
                          })
             .def(
+                "_begin_payload", &begin_program_payload,
+                nb::arg("name"),
+                nb::arg("source_path") = "",
+                nb::arg("language") = "",
+                nb::arg("features") = 0,
+                nb::arg("properties") = nb::list(),
+                nb::arg("phases") = nb::list(),
+                nb::arg("expected_version") = nb::none())
+            .def(
                 "set_payload",
-                [](TcShaderProgram& value,
-                   const std::string& name,
-                   const std::string& source_path,
-                   const std::string& language,
-                   uint32_t features,
-                   nb::list property_values,
-                   nb::list phase_values) {
-                    tc_shader_program* program = value.get();
-                    if (!program)
-                        throw std::runtime_error("TcShaderProgram is stale");
-
-                    std::vector<std::string> property_names;
-                    std::vector<std::string> property_types;
-                    std::vector<std::string> property_labels;
-                    std::vector<tc_uniform_value> defaults;
-                    std::vector<uint8_t> has_defaults;
-                    std::vector<std::string> default_texts;
-                    std::vector<tc_shader_program_property_desc> properties;
-                    const size_t property_count = nb::len(property_values);
-                    property_names.reserve(property_count);
-                    property_types.reserve(property_count);
-                    property_labels.reserve(property_count);
-                    defaults.resize(property_count);
-                    has_defaults.resize(property_count);
-                    default_texts.resize(property_count);
-                    properties.reserve(property_count);
-                    for (size_t i = 0; i < property_count; ++i) {
-                        nb::dict item = nb::cast<nb::dict>(property_values[i]);
-                        property_names.push_back(nb::cast<std::string>(item["name"]));
-                        property_types.push_back(nb::cast<std::string>(item["property_type"]));
-                        property_labels.push_back(item.contains("label") ? nb::cast<std::string>(item["label"])
-                                                                         : std::string());
-                        tc_uniform_value& default_value = defaults[i];
-                        memset(&default_value, 0, sizeof(default_value));
-                        if (item.contains("default") && !item["default"].is_none()) {
-                            nb::object object = nb::borrow<nb::object>(item["default"]);
-                            has_defaults[i] = 1;
-                            set_shader_program_property_default(
-                                property_names.back(), property_types.back(), object, default_value, default_texts[i]);
-                        }
-                        tc_shader_program_property_desc desc{};
-                        desc.name = property_names.back().c_str();
-                        desc.property_type = property_types.back().c_str();
-                        desc.label = property_labels.back().empty() ? nullptr : property_labels.back().c_str();
-                        if (item.contains("expected_encoding") && !item["expected_encoding"].is_none()) {
-                            const std::string encoding = nb::cast<std::string>(item["expected_encoding"]);
-                            if (encoding == "srgb") {
-                                desc.expected_encoding = TC_TEXTURE_ENCODING_SRGB;
-                            } else if (encoding == "linear") {
-                                desc.expected_encoding = TC_TEXTURE_ENCODING_LINEAR;
-                            } else {
-                                throw std::runtime_error(
-                                    "Shader property expected_encoding must be 'srgb' or 'linear'");
-                            }
-                            desc.has_expected_encoding = 1;
-                        }
-                        desc.default_value = has_defaults[i] && default_texts[i].empty() ? &defaults[i] : nullptr;
-                        desc.default_text = default_texts[i].empty() ? nullptr : default_texts[i].c_str();
-                        if (item.contains("range_min") && !item["range_min"].is_none()) {
-                            desc.range_min = nb::cast<double>(item["range_min"]);
-                            desc.has_range_min = 1;
-                        }
-                        if (item.contains("range_max") && !item["range_max"].is_none()) {
-                            desc.range_max = nb::cast<double>(item["range_max"]);
-                            desc.has_range_max = 1;
-                        }
-                        properties.push_back(desc);
-                    }
-
-                    std::vector<std::string> phase_marks;
-                    std::vector<tc_shader_program_phase_desc> phases;
-                    const size_t phase_count = nb::len(phase_values);
-                    phase_marks.reserve(phase_count);
-                    phases.reserve(phase_count);
-                    for (size_t i = 0; i < phase_count; ++i) {
-                        nb::dict item = nb::cast<nb::dict>(phase_values[i]);
-                        phase_marks.push_back(nb::cast<std::string>(item["phase_mark"]));
-                        tc_shader_program_phase_desc desc{};
-                        desc.phase_mark = phase_marks.back().c_str();
-                        desc.priority = item.contains("priority") ? nb::cast<int32_t>(item["priority"]) : 0;
-                        desc.state = item.contains("state")
-                                         ? shader_program_render_state_from_dict(nb::cast<nb::dict>(item["state"]))
-                                         : tc_render_state_opaque();
-                        phases.push_back(desc);
-                    }
-
-                    tc_shader_program_payload_desc desc{};
-                    desc.name = name.c_str();
-                    desc.source_path = source_path.empty() ? nullptr : source_path.c_str();
-                    desc.language = language.empty() ? nullptr : language.c_str();
-                    desc.features = features;
-                    desc.properties = properties.empty() ? nullptr : properties.data();
-                    desc.property_count = static_cast<uint32_t>(properties.size());
-                    desc.phases = phases.empty() ? nullptr : phases.data();
-                    desc.phase_count = static_cast<uint32_t>(phases.size());
-                    if (!tc_shader_program_set_payload(program, &desc)) {
+                [](const TcShaderProgram& value, const std::string& name, const std::string& source_path,
+                   const std::string& language, uint32_t features, nb::list properties, nb::list phases,
+                   std::optional<uint32_t> expected_version) {
+                    auto draft = begin_program_payload(value, name, source_path, language, features,
+                                                       properties, phases, expected_version);
+                    if (!draft.commit()) {
+                        tc_log_error("TcShaderProgram: cannot publish '%s'", value.uuid());
                         throw std::runtime_error("TcShaderProgram payload was rejected");
                     }
                 },
@@ -879,7 +927,8 @@ namespace tgfx_bindings {
                 nb::arg("language") = "",
                 nb::arg("features") = 0,
                 nb::arg("properties") = nb::list(),
-                nb::arg("phases") = nb::list())
+                nb::arg("phases") = nb::list(),
+                nb::arg("expected_version") = nb::none())
             .def_static(
                 "make_phase_uuid",
                 [](const std::string& program_uuid, const std::string& phase_mark) {
@@ -891,14 +940,15 @@ namespace tgfx_bindings {
                 nb::arg("phase_mark"))
             .def("find_phase",
                  [](const TcShaderProgram& value, const std::string& mark) -> nb::object {
-                     const tc_shader_program_phase* phase = tc_shader_program_find_phase(value.get(), mark.c_str());
+                     auto program = value.read();
+                     const auto* phase = tc_shader_program_find_phase(program.get(), mark.c_str());
                      if (!phase)
                          return nb::none();
                      nb::dict result;
                      result["phase_mark"] = std::string(phase->phase_mark);
                      result["priority"] = phase->priority;
                      result["state"] = shader_program_render_state_to_dict(phase->state);
-                     result["shader"] = TcShader(phase->shader);
+                     result["shader"] = TcShader::snapshot(phase->shader_version);
                      return result;
                  })
             .def("__repr__", [](const TcShaderProgram& value) {

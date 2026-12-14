@@ -9,11 +9,19 @@ extern "C" {
 TGFX_API void tc_shader_program_init(void);
 TGFX_API void tc_shader_program_shutdown(void);
 
+// create, declare and get_or_create return a strong owner. find is weak.
 TGFX_API tc_shader_program_handle tc_shader_program_create(const char* uuid, const char* name);
 TGFX_API tc_shader_program_handle tc_shader_program_declare(const char* uuid, const char* name);
 TGFX_API tc_shader_program_handle tc_shader_program_get_or_create(const char* uuid, const char* name);
 TGFX_API tc_shader_program_handle tc_shader_program_find(const char* uuid);
-TGFX_API tc_shader_program* tc_shader_program_get(tc_shader_program_handle handle);
+TGFX_API bool tc_shader_program_acquire(tc_shader_program_handle handle);
+TGFX_API bool tc_shader_program_release(tc_shader_program_handle handle);
+TGFX_API bool tc_shader_program_unpublish(tc_shader_program_handle handle);
+TGFX_API const tc_shader_program* tc_shader_program_read(tc_shader_program_handle handle);
+TGFX_API const tc_shader_program* tc_shader_program_read_retain(const tc_shader_program* data);
+TGFX_API void tc_shader_program_read_release(const tc_shader_program* data);
+TGFX_API const char* tc_shader_program_uuid(tc_shader_program_handle handle);
+TGFX_API const char* tc_shader_program_name(tc_shader_program_handle handle);
 TGFX_API bool tc_shader_program_is_valid(tc_shader_program_handle handle);
 TGFX_API bool tc_shader_program_contains(const char* uuid);
 TGFX_API size_t tc_shader_program_count(void);
@@ -34,12 +42,20 @@ typedef struct tc_shader_program_info {
 
 TGFX_API tc_shader_program_info* tc_shader_program_get_all_info(size_t* count);
 
-TGFX_API void tc_shader_program_retain(tc_shader_program* program);
-TGFX_API bool tc_shader_program_release(tc_shader_program* program);
-TGFX_API bool tc_shader_program_remove(tc_shader_program_handle handle);
-
-TGFX_API bool tc_shader_program_set_payload(tc_shader_program* program, const tc_shader_program_payload_desc* desc);
-TGFX_API uint32_t tc_shader_program_version(const tc_shader_program* program);
+typedef struct tc_shader_program_edit tc_shader_program_edit;
+TGFX_API tc_shader_program_edit*
+tc_shader_program_edit_begin(tc_shader_program_handle h, uint32_t expected, const tc_shader_program_payload_desc* desc);
+// Lazily prepare an empty replacement of this phase's shader. All edits publish atomically with the program.
+TGFX_API tc_shader* tc_shader_program_edit_phase(tc_shader_program_edit* edit, uint32_t index);
+// Transfer a prepared phase replacement on success only. Its expected
+// shader version must match the one captured at program edit_begin.
+TGFX_API bool tc_shader_program_edit_take_phase(tc_shader_program_edit* edit, uint32_t index, tc_shader* replacement);
+TGFX_API bool tc_shader_program_edit_commit(tc_shader_program_edit* edit);
+TGFX_API void tc_shader_program_edit_discard(tc_shader_program_edit* edit);
+TGFX_API bool tc_shader_program_set_payload(tc_shader_program_handle h,
+                                            uint32_t expected,
+                                            const tc_shader_program_payload_desc* desc);
+TGFX_API uint32_t tc_shader_program_version(tc_shader_program_handle h);
 TGFX_API const tc_shader_program_phase* tc_shader_program_find_phase(const tc_shader_program* program,
                                                                      const char* phase_mark);
 TGFX_API void

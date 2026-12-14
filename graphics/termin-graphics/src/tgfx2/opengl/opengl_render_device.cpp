@@ -5,7 +5,6 @@
 #include "gl_web_compat.hpp"
 #include "tgfx2/opengl/opengl_type_conversions.hpp"
 #include "tgfx2/pixel_format_utils.hpp"
-#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tc_sampler_bridge.hpp"
 #include "tgfx2/tc_texture_upload.hpp"
 
@@ -30,8 +29,6 @@ extern "C" int tgfx_webgl2_supports_sample_count(GLenum format, GLint samples);
 #endif
 
 extern "C" {
-#include "tgfx/resources/tc_shader.h"
-#include "tgfx/resources/tc_shader_registry.h"
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
@@ -184,14 +181,7 @@ namespace tgfx {
     OpenGLRenderDevice::~OpenGLRenderDevice() {
         destroy_pixel_readback_resources();
 
-        for (auto& pair : tc_shader_cache_) {
-            auto& entry = pair.second;
-            if (entry.vs)
-                destroy(entry.vs);
-            if (entry.fs)
-                destroy(entry.fs);
-        }
-        tc_shader_cache_.clear();
+        tc_shader_cache_.clear(*this);
 
         tc_mesh_cache_.clear(*this);
 
@@ -364,20 +354,6 @@ namespace tgfx {
             if (usage & TC_TEXTURE_USAGE_COPY_DST)
                 out |= static_cast<uint32_t>(TextureUsage::CopyDst);
             return static_cast<TextureUsage>(out);
-        }
-
-        bool load_opengl_shader_artifact_source(const termin::ShaderArtifactResolver& resolver,
-                                                tc_shader* shader,
-                                                ShaderArtifactTarget target,
-                                                ShaderStage stage,
-                                                std::string& out_source,
-                                                termin::ShaderArtifactLoadStatus* status) {
-            std::vector<uint8_t> bytes;
-            if (!termin::tgfx2_load_or_compile_shader_artifact_for_target(resolver, shader, target, stage, bytes, status)) {
-                return false;
-            }
-            out_source.assign(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-            return true;
         }
 
         bool validate_sampler_anisotropy(float anisotropy) {
@@ -576,134 +552,6 @@ namespace tgfx {
 
     std::pair<BufferHandle, BufferHandle> OpenGLRenderDevice::ensure_tc_mesh(const tc_mesh* mesh) {
         return tc_mesh_cache_.ensure(*this, mesh);
-    }
-
-    bool OpenGLRenderDevice::ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) {
-        if (!shader) {
-            tc_log_error("OpenGLRenderDevice::ensure_tc_shader: shader is NULL");
-            return false;
-        }
-        if (!out_fs) {
-            tc_log_error("OpenGLRenderDevice::ensure_tc_shader: out_fs is NULL");
-            return false;
-        }
-        if (!shader->fragment_source) {
-            tc_log_error("OpenGLRenderDevice::ensure_tc_shader: missing fragment_source for '%s'",
-                         shader->name ? shader->name : shader->uuid);
-            return false;
-        }
-
-        const bool has_vs = shader->vertex_source && shader->vertex_source[0] != '\0';
-        const bool artifacts_required = tc_shader_requires_artifacts(shader);
-        const auto shader_language = static_cast<tc_shader_language>(shader->language);
-        tc_retirements_.observe(*this, *shader);
-        const uint32_t pool_index = shader->pool_index;
-        const uint32_t version = shader->version;
-        const auto& resolver = shader_artifact_resolver();
-        const uint64_t resolver_revision = shader_artifact_revision();
-        const bool resource_layout_ready = tc_shader_has_resource_layout(shader) ||
-                                           (!artifacts_required && shader_language == TC_SHADER_LANGUAGE_GLSL);
-        auto it = tc_shader_cache_.find(pool_index);
-        if (it != tc_shader_cache_.end() && it->second.version == version &&
-            it->second.resolver_revision == resolver_revision && it->second.has_vs == has_vs && it->second.fs &&
-            (!has_vs || it->second.vs) && resource_layout_ready) {
-            if (out_vs)
-                *out_vs = it->second.vs;
-            *out_fs = it->second.fs;
-            return true;
-        }
-
-        if (it != tc_shader_cache_.end()) {
-            notify_shader_handles_replaced();
-            if (it->second.vs)
-                destroy(it->second.vs);
-            if (it->second.fs)
-                destroy(it->second.fs);
-            tc_shader_cache_.erase(it);
-        }
-
-        ShaderHandle vs;
-        if (has_vs) {
-            ShaderDesc vs_desc;
-            vs_desc.stage = ShaderStage::Vertex;
-            vs_desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":vertex";
-            termin::ShaderArtifactLoadStatus status = termin::ShaderArtifactLoadStatus::Failure;
-            if (!load_opengl_shader_artifact_source(
-                    resolver, shader, shader_artifact_target(), vs_desc.stage, vs_desc.source, &status)) {
-                if (artifacts_required || shader_language != TC_SHADER_LANGUAGE_GLSL) {
-                    if (status != termin::ShaderArtifactLoadStatus::CachedFailure) {
-                        tc_log_error("OpenGLRenderDevice::ensure_tc_shader: %s vertex artifact missing or dev compile "
-                                     "failed for '%s' language=%u",
-                                     artifacts_required ? "required" : "non-GLSL",
-                                     shader->name ? shader->name : shader->uuid,
-                                     static_cast<unsigned>(shader->language));
-                    }
-                    return false;
-                }
-                vs_desc.source = shader->vertex_source;
-            }
-            vs = create_shader(vs_desc);
-            if (!vs) {
-                tc_log_error("OpenGLRenderDevice::ensure_tc_shader: VS compile failed for '%s'",
-                             shader->name ? shader->name : shader->uuid);
-                return false;
-            }
-        }
-
-        ShaderDesc fs_desc;
-        fs_desc.stage = ShaderStage::Fragment;
-        fs_desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":fragment";
-        termin::ShaderArtifactLoadStatus status = termin::ShaderArtifactLoadStatus::Failure;
-        if (!load_opengl_shader_artifact_source(
-                resolver, shader, shader_artifact_target(), fs_desc.stage, fs_desc.source, &status)) {
-            if (artifacts_required || shader_language != TC_SHADER_LANGUAGE_GLSL) {
-                if (vs)
-                    destroy(vs);
-                if (status != termin::ShaderArtifactLoadStatus::CachedFailure) {
-                    tc_log_error("OpenGLRenderDevice::ensure_tc_shader: %s fragment artifact missing or dev compile failed "
-                                 "for '%s' language=%u",
-                                 artifacts_required ? "required" : "non-GLSL",
-                                 shader->name ? shader->name : shader->uuid,
-                                 static_cast<unsigned>(shader->language));
-                }
-                return false;
-            }
-            fs_desc.source = shader->fragment_source;
-        }
-        ShaderHandle fs = create_shader(fs_desc);
-        if (!fs) {
-            if (vs)
-                destroy(vs);
-            tc_log_error("OpenGLRenderDevice::ensure_tc_shader: FS compile failed for '%s'",
-                         shader->name ? shader->name : shader->uuid);
-            return false;
-        }
-
-        CachedTcShaderEntry entry;
-        entry.vs = vs;
-        entry.fs = fs;
-        entry.version = version;
-        entry.resolver_revision = resolver_revision;
-        entry.has_vs = has_vs;
-        tc_shader_cache_.emplace(pool_index, entry);
-
-        if (out_vs)
-            *out_vs = vs;
-        *out_fs = fs;
-        return true;
-    }
-
-    void OpenGLRenderDevice::invalidate_tc_shader_cache(uint32_t pool_index) {
-        shader_artifact_resolver().clear_failed_tc_shader_compilations(pool_index);
-        auto it = tc_shader_cache_.find(pool_index);
-        if (it == tc_shader_cache_.end())
-            return;
-        notify_shader_handles_replaced();
-        if (it->second.vs)
-            destroy(it->second.vs);
-        if (it->second.fs)
-            destroy(it->second.fs);
-        tc_shader_cache_.erase(it);
     }
 
     // --- Buffer ---

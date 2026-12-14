@@ -2,6 +2,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <tgfx/tgfx_shader_handle.hpp>
 
 extern "C" {
 #include <tgfx/resources/tc_shader_abi.h>
@@ -40,7 +41,8 @@ TEST_CASE("shader resource layout presence distinguishes known empty layout") {
     tc_shader_handle handle = tc_shader_create("resource-layout-presence-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
     CHECK(!tc_shader_has_resource_layout(shader));
     CHECK_EQ(tc_shader_resource_binding_count(shader), 0u);
@@ -66,7 +68,8 @@ TEST_CASE("shader resource layout presence distinguishes known empty layout") {
     CHECK(!tc_shader_has_resource_layout(shader));
     CHECK_EQ(tc_shader_resource_binding_count(shader), 0u);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -76,7 +79,8 @@ TEST_CASE("shader resource layout preserves D3D11 register placement") {
     tc_shader_handle handle = tc_shader_create("resource-layout-d3d11-placement-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_binding binding{};
@@ -98,7 +102,8 @@ TEST_CASE("shader resource layout preserves D3D11 register placement") {
     CHECK_EQ(stored->d3d11.register_class, TC_SHADER_D3D11_REGISTER_B);
     CHECK_EQ(stored->d3d11.register_index, 3u);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -108,7 +113,8 @@ TEST_CASE("shader resource layout stores backend-dependent set binding overlaps"
     tc_shader_handle handle = tc_shader_create("resource-layout-backend-dependent-overlap-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_binding bindings[2]{};
@@ -133,7 +139,8 @@ TEST_CASE("shader resource layout stores backend-dependent set binding overlaps"
     CHECK(tc_shader_find_resource_binding(shader, "material") != nullptr);
     CHECK(tc_shader_find_resource_binding(shader, "albedo_texture") != nullptr);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -143,7 +150,8 @@ TEST_CASE("shader contract attaches deep-copied interface contract") {
     tc_shader_handle handle = tc_shader_create("shader-contract-attach-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
     CHECK(!tc_shader_has_contract(shader));
 
@@ -212,7 +220,8 @@ TEST_CASE("shader contract attaches deep-copied interface contract") {
     CHECK(!tc_shader_has_contract(shader));
     CHECK(!tc_shader_get_contract_view(shader, &view));
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -222,7 +231,8 @@ TEST_CASE("shader contract clears when shader sources change") {
     tc_shader_handle handle = tc_shader_create("shader-contract-source-reset-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_contract_vertex_input vertex_input{};
@@ -242,7 +252,8 @@ TEST_CASE("shader contract clears when shader sources change") {
         tc_shader_set_sources(shader, "void main() {}", "void main() {}", nullptr, "contract reset shader", nullptr));
     CHECK(!tc_shader_has_contract(shader));
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -292,7 +303,8 @@ TEST_CASE("surface producer metadata is owned and changes shader identity") {
 
     tc_shader_handle handle = tc_shader_from_sources_desc(&create);
     REQUIRE(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    const auto initial = termin::TcShaderRead::read(handle);
+    const tc_shader* shader = initial.get();
     REQUIRE(shader != nullptr);
     CHECK_EQ(tc_shader_get_program_role(shader), TC_SHADER_PROGRAM_SURFACE_PRODUCER);
     CHECK(!tc_shader_is_executable(shader));
@@ -338,6 +350,8 @@ TEST_CASE("surface producer metadata is owned and changes shader identity") {
     same_create.surface_producer = &same;
     tc_shader_handle same_handle = tc_shader_from_sources_desc(&same_create);
     CHECK(tc_shader_handle_eq(same_handle, handle));
+    CHECK_EQ(tc_shader_owner_count(handle), 2u);
+    CHECK(tc_shader_release_handle(same_handle));
 
     tc_shader_surface_producer_desc different = producer;
     different.contract_id = "game.surface.other";
@@ -356,15 +370,23 @@ TEST_CASE("surface producer metadata is owned and changes shader identity") {
     tc_shader_handle different_handle = tc_shader_from_sources_desc(&different_create);
     REQUIRE(!tc_shader_handle_is_invalid(different_handle));
     CHECK_FALSE(tc_shader_handle_eq(different_handle, handle));
-    CHECK(std::strcmp(tc_shader_get(different_handle)->source_hash, producer_hash.c_str()) != 0);
+    const auto other = termin::TcShaderRead::read(different_handle);
+    REQUIRE(other);
+    CHECK(std::strcmp(other->source_hash, producer_hash.c_str()) != 0);
 
+    termin::TcShaderEdit edit(handle);
+    REQUIRE(edit);
     REQUIRE(tc_shader_set_sources(
-        shader, "void vs_main() {}", "float4 fs_main() : SV_Target0 { return 1.0; }", nullptr, "final color", nullptr));
-    CHECK(tc_shader_is_executable(shader));
-    CHECK(!tc_shader_has_surface_producer(shader));
+        edit.get(), "void vs_main() {}", "float4 fs_main() : SV_Target0 { return 1.0; }", nullptr, "final color", nullptr));
+    auto updated = edit.commit_read();
+    REQUIRE(updated);
+    CHECK(tc_shader_is_executable(updated.get()));
+    CHECK(!tc_shader_has_surface_producer(updated.get()));
+    CHECK(tc_shader_has_surface_producer(shader));
+    CHECK(std::strcmp(view.contract_id, "game.surface.weathered") == 0);
 
-    tc_shader_destroy(different_handle);
-    tc_shader_destroy(handle);
+    CHECK(tc_shader_release_handle(different_handle));
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -374,7 +396,8 @@ TEST_CASE("shader contract resources are independent from shader resource layout
     tc_shader_handle handle = tc_shader_create("shader-contract-resource-independence-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_contract_vertex_input vertex_input{};
@@ -425,7 +448,8 @@ TEST_CASE("shader contract resources are independent from shader resource layout
     CHECK(std::strcmp(view.resources[0].name, "declared_material") == 0);
     CHECK_EQ(view.resources[0].size, 32u);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -434,7 +458,8 @@ TEST_CASE("declared shader contract resources synchronize from compiler layout e
 
     tc_shader_handle handle = tc_shader_create("declared-contract-reflection-sync-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_contract_vertex_input vertex_input{};
@@ -503,7 +528,8 @@ TEST_CASE("declared shader contract resources synchronize from compiler layout e
     }
     CHECK(found_vertex_resource);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -512,7 +538,8 @@ TEST_CASE("assembled shader contract resources are not replaced by reflection sy
 
     tc_shader_handle handle = tc_shader_create("assembled-contract-reflection-sync-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_requirement assembled{};
@@ -539,7 +566,8 @@ TEST_CASE("assembled shader contract resources are not replaced by reflection sy
     REQUIRE_EQ(view.resource_count, 1u);
     CHECK(std::strcmp(view.resources[0].name, "assembled_only") == 0);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -549,7 +577,8 @@ TEST_CASE("material UBO layout update preserves D3D11 register placement") {
     tc_shader_handle handle = tc_shader_create("material-layout-d3d11-placement-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_binding binding{};
@@ -580,7 +609,8 @@ TEST_CASE("material UBO layout update preserves D3D11 register placement") {
     CHECK_EQ(stored->d3d11.register_index, 0u);
     CHECK_EQ(stored->size, 192u);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -590,7 +620,8 @@ TEST_CASE("shader resource layout rejects overlapping D3D11 register placement")
     tc_shader_handle handle = tc_shader_create("resource-layout-d3d11-conflict-test");
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit edit(handle);
+    tc_shader* shader = edit.get();
     REQUIRE(shader != nullptr);
 
     tc_shader_resource_binding bindings[2]{};
@@ -625,7 +656,8 @@ TEST_CASE("shader resource layout rejects overlapping D3D11 register placement")
     CHECK(tc_shader_has_resource_layout(shader));
     CHECK_EQ(tc_shader_resource_binding_count(shader), 2u);
 
-    tc_shader_destroy(handle);
+    REQUIRE(edit.commit());
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -662,14 +694,15 @@ void main() {
     tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* shader = tc_shader_get(handle);
+    const auto held = termin::TcShaderRead::read(handle);
+    const tc_shader* shader = held.get();
     REQUIRE(shader != nullptr);
     CHECK(!tc_shader_has_resource_layout(shader));
     CHECK_EQ(tc_shader_resource_binding_count(shader), 0u);
     CHECK(tc_shader_find_resource_binding(shader, TC_SHADER_RESOURCE_PER_FRAME) == nullptr);
     CHECK(tc_shader_find_resource_binding(shader, TC_SHADER_RESOURCE_DRAW_DATA) == nullptr);
 
-    tc_shader_destroy(handle);
+    CHECK(tc_shader_release_handle(handle));
     tc_shader_shutdown();
 }
 
@@ -722,10 +755,10 @@ struct FragmentOutput { float4 color : SV_Target0; };
     REQUIRE(!tc_shader_handle_is_invalid(second));
     CHECK(first.index != second.index);
 
-    tc_shader* first_shader = tc_shader_get(first);
-    tc_shader* second_shader = tc_shader_get(second);
-    REQUIRE(first_shader != nullptr);
-    REQUIRE(second_shader != nullptr);
+    const auto first_shader = termin::TcShaderRead::read(first);
+    const auto second_shader = termin::TcShaderRead::read(second);
+    REQUIRE(first_shader);
+    REQUIRE(second_shader);
     REQUIRE(first_shader->vertex_entry != nullptr);
     REQUIRE(first_shader->fragment_entry != nullptr);
     REQUIRE(second_shader->vertex_entry != nullptr);
@@ -734,7 +767,7 @@ struct FragmentOutput { float4 color : SV_Target0; };
     CHECK(std::strcmp(second_shader->vertex_entry, "vs_alt") == 0);
     CHECK(std::strcmp(first_shader->source_hash, second_shader->source_hash) != 0);
 
-    tc_shader_destroy(first);
-    tc_shader_destroy(second);
+    CHECK(tc_shader_release_handle(first));
+    CHECK(tc_shader_release_handle(second));
     tc_shader_shutdown();
 }

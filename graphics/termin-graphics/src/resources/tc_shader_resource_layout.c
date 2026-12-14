@@ -108,8 +108,7 @@ static bool tc_shader_material_ubo_entry_valid(const tc_material_ubo_entry* entr
         expected_size = 8;
     } else if (strcmp(entry->property_type, "Vec3") == 0) {
         expected_size = 12;
-    } else if (strcmp(entry->property_type, "Vec4") == 0 ||
-               strcmp(entry->property_type, "SrgbColor") == 0 ||
+    } else if (strcmp(entry->property_type, "Vec4") == 0 || strcmp(entry->property_type, "SrgbColor") == 0 ||
                strcmp(entry->property_type, "LinearColor") == 0) {
         expected_size = 16;
     } else if (strcmp(entry->property_type, "Mat4") == 0) {
@@ -134,16 +133,20 @@ static bool tc_shader_material_ubo_entry_valid(const tc_material_ubo_entry* entr
     return true;
 }
 
-void tc_shader_set_material_ubo_layout(tc_shader* shader,
+bool tc_shader_set_material_ubo_layout(tc_shader* shader,
                                        const tc_material_ubo_entry* entries,
                                        uint32_t count,
                                        uint32_t block_size) {
     if (!shader) {
         tc_log(TC_LOG_ERROR, "[Stage 5.H bridge] set_material_ubo_layout called with NULL shader");
-        return;
+        return false;
     }
 
-    if (count == 0 || !entries) {
+    if (count && !entries) {
+        tc_log_error("tc_shader_set_material_ubo_layout: missing entries");
+        return false;
+    }
+    if (count == 0) {
         // An empty descriptor explicitly clears the current layout.
         if (shader->material_ubo_entries) {
             free(shader->material_ubo_entries);
@@ -151,7 +154,7 @@ void tc_shader_set_material_ubo_layout(tc_shader* shader,
         }
         shader->material_ubo_entry_count = 0;
         shader->material_ubo_block_size = 0;
-        return;
+        return true;
     }
 
     // Validate before replacing the current layout. A malformed descriptor is
@@ -159,7 +162,7 @@ void tc_shader_set_material_ubo_layout(tc_shader* shader,
     for (uint32_t i = 0; i < count; ++i) {
         if (!tc_shader_material_ubo_entry_valid(&entries[i])) {
             tc_log(TC_LOG_ERROR, "tc_shader_set_material_ubo_layout: rejecting invalid entry %u", i);
-            return;
+            return false;
         }
     }
 
@@ -167,7 +170,7 @@ void tc_shader_set_material_ubo_layout(tc_shader* shader,
     tc_material_ubo_entry* copy = (tc_material_ubo_entry*)malloc(bytes);
     if (!copy) {
         tc_log(TC_LOG_ERROR, "tc_shader_set_material_ubo_layout: allocation failed (%u entries)", count);
-        return;
+        return false;
     }
     memcpy(copy, entries, bytes);
 
@@ -178,6 +181,7 @@ void tc_shader_set_material_ubo_layout(tc_shader* shader,
     shader->material_ubo_entries = copy;
     shader->material_ubo_entry_count = count;
     shader->material_ubo_block_size = block_size;
+    return true;
 }
 
 uint32_t tc_shader_material_ubo_entry_count(const tc_shader* shader) {
@@ -272,32 +276,41 @@ static bool tc_shader_validate_resource_layout(const tc_shader_resource_binding*
     return true;
 }
 
-void tc_shader_set_resource_layout(tc_shader* shader, const tc_shader_resource_binding* bindings, uint32_t count) {
+bool tc_shader_set_resource_layout(tc_shader* shader, const tc_shader_resource_binding* bindings, uint32_t count) {
     if (!shader) {
         tc_log(TC_LOG_ERROR, "tc_shader_set_resource_layout called with NULL shader");
-        return;
+        return false;
     }
 
-    if (count == 0 || !bindings) {
+    if (count && !bindings) {
+        tc_log_error("tc_shader_set_resource_layout: missing entries");
+        return false;
+    }
+    if (count == 0) {
         if (shader->resource_bindings) {
             tc_shader_free_resource_binding_array(shader->resource_bindings, shader->resource_binding_count);
             shader->resource_bindings = NULL;
         }
         shader->resource_binding_count = 0;
         shader->has_resource_layout = 0;
-        return;
+        return true;
     }
 
     tc_shader_resource_binding* copy = (tc_shader_resource_binding*)calloc(count, sizeof(tc_shader_resource_binding));
     if (!copy) {
         tc_log(TC_LOG_ERROR, "tc_shader_set_resource_layout: allocation failed (%u entries)", count);
-        return;
+        return false;
     }
     for (uint32_t i = 0; i < count; i++) {
         copy[i] = bindings[i];
         copy[i].name[TC_SHADER_RESOURCE_NAME_MAX - 1] = '\0';
         copy[i].fields = NULL;
-        if (bindings[i].field_count > 0 && bindings[i].fields) {
+        if (bindings[i].field_count && !bindings[i].fields) {
+            tc_log_error("tc_shader_set_resource_layout: missing fields");
+            tc_shader_free_resource_binding_array(copy, count);
+            return false;
+        }
+        if (bindings[i].field_count > 0) {
             size_t field_bytes = (size_t)bindings[i].field_count * sizeof(tc_shader_resource_field);
             copy[i].fields = (tc_shader_resource_field*)malloc(field_bytes);
             if (!copy[i].fields) {
@@ -306,7 +319,7 @@ void tc_shader_set_resource_layout(tc_shader* shader, const tc_shader_resource_b
                        copy[i].name,
                        bindings[i].field_count);
                 tc_shader_free_resource_binding_array(copy, count);
-                return;
+                return false;
             }
             memcpy(copy[i].fields, bindings[i].fields, field_bytes);
             for (uint32_t f = 0; f < bindings[i].field_count; ++f) {
@@ -319,7 +332,7 @@ void tc_shader_set_resource_layout(tc_shader* shader, const tc_shader_resource_b
 
     if (!tc_shader_validate_resource_layout(copy, count)) {
         tc_shader_free_resource_binding_array(copy, count);
-        return;
+        return false;
     }
 
     if (count > 1) {
@@ -335,6 +348,7 @@ void tc_shader_set_resource_layout(tc_shader* shader, const tc_shader_resource_b
     shader->resource_bindings = copy;
     shader->resource_binding_count = count;
     shader->has_resource_layout = 1;
+    return true;
 }
 
 uint32_t tc_shader_resource_binding_count(const tc_shader* shader) {

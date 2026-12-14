@@ -97,7 +97,7 @@ namespace termin {
                 return false;
             }
 
-            if (!ensure_material_pipeline_shader(ctx, *request.device, request.shader_handle, pass_name, out_binding)) {
+            if (!ensure_material_pipeline_shader(ctx, *request.device, request.shader, pass_name, out_binding)) {
                 return false;
             }
             out_shader = out_binding.shader;
@@ -268,10 +268,10 @@ namespace termin {
                     out_detail = "shader variant batch does not own the requested pass contract";
                     return RenderItemTaskRejection::ShaderPlanningRejected;
                 }
-                planned = batch.resolve(TcShader(request.candidate_shader), out_plan.vertex_transform_kind, debug_context);
+                planned = batch.resolve(request.selected_shader(), out_plan.vertex_transform_kind, debug_context);
             } else {
                 MaterialShaderOverrideRequest override_request{};
-                override_request.original_shader = TcShader(request.candidate_shader);
+                override_request.original_shader = request.selected_shader();
                 override_request.vertex_transform_kind = out_plan.vertex_transform_kind;
                 override_request.pass_contract = *request.contract->shader_contract;
                 override_request.debug_context = debug_context;
@@ -329,7 +329,8 @@ namespace termin {
             bool checked_planned_shader = false;
             if (planned.is_valid()) {
                 tc_shader_contract_view shader_contract{};
-                if (tc_shader_get_contract_view(planned.get(), &shader_contract)) {
+                const auto read = planned.read();
+                if (tc_shader_get_contract_view(read.get(), &shader_contract)) {
                     checked_planned_shader = true;
                     for (uint32_t i = 0; i < shader_contract.vertex_input_count; ++i) {
                         const tc_shader_contract_vertex_input& required = shader_contract.vertex_inputs[i];
@@ -495,8 +496,10 @@ namespace termin {
                                                                 const char*& out_detail,
                                                                 void* user_data) {
         (void)user_data;
-        out_plan = {};
-        out_plan.final_shader = request.candidate_shader;
+        if (!out_plan.set_final_shader(request.selected_shader())) {
+            out_detail = "passthrough shader is unavailable";
+            return RenderItemTaskRejection::ShaderPlanningRejected;
+        }
         out_detail = nullptr;
         return RenderItemTaskRejection::None;
     }
@@ -595,15 +598,29 @@ namespace termin {
         }
 
         RenderItemTaskShaderPlan shader_plan{};
-        if (!shader_plan.add_shader_usage(request.candidate_shader)) {
+        RenderItemTaskPlanningRequest selected = request;
+        if (!selected.candidate_shader_version && request.item->material_shader && request.item->material_phase &&
+            tc_shader_handle_eq(request.item->material_phase->shader, request.candidate_shader))
+            selected.candidate_shader_version = request.item->material_shader;
+        TcShaderRead candidate;
+        if (selected.candidate_shader_version)
+            candidate = TcShaderRead::retain(selected.candidate_shader_version);
+        else if (!tc_shader_handle_is_invalid(request.candidate_shader))
+            candidate = TcShaderRead::read(request.candidate_shader);
+        if (candidate && tc_shader_handle_is_invalid(selected.candidate_shader))
+            selected.candidate_shader = candidate.handle();
+        if (!tc_shader_handle_is_invalid(selected.candidate_shader) &&
+            (!candidate || !tc_shader_handle_eq(candidate.handle(), selected.candidate_shader) ||
+             !shader_plan.add_shader_usage(TcShader::snapshot(candidate.get())))) {
             result.rejection = RenderItemTaskRejection::ShaderPlanningRejected;
-            result.detail = "shader usage packet is full before encoder planning";
+            result.detail = "candidate shader version is unavailable or mismatched";
             log_task_rejection(request, encoder.get(), result);
             return result;
         }
+        selected.candidate_shader_version = candidate.get();
         const char* planner_detail = nullptr;
         RenderItemTaskRejection planner_rejection =
-            encoder->plan_task_shader(request, shader_plan, planner_detail, encoder->user_data);
+            encoder->plan_task_shader(selected, shader_plan, planner_detail, encoder->user_data);
         if (planner_rejection != RenderItemTaskRejection::None) {
             result.rejection = planner_rejection;
             result.detail = planner_detail ? planner_detail : "encoder shader planner rejected the task";
@@ -618,7 +635,7 @@ namespace termin {
         }
         if (!shader_plan.add_shader_usage(shader_plan.final_shader)) {
             result.rejection = RenderItemTaskRejection::ShaderPlanningRejected;
-            result.detail = "encoder shader planner produced too many shader usages";
+            result.detail = "final shader is unavailable or the usage packet is full";
             log_task_rejection(request, encoder.get(), result);
             return result;
         }
@@ -710,6 +727,24 @@ namespace termin {
 
         RegisteredRenderItemDrawEncoderPtr encoder;
         if (find_registered_render_item_draw_encoder(item.kind, encoder)) {
+            if (request_has_shader_handle(request)) {
+                auto selected = request;
+                if (!selected.shader && item.material_shader && item.material_phase &&
+                    tc_shader_handle_eq(item.material_phase->shader, request.shader_handle))
+                    selected.shader = item.material_shader;
+                TcShaderRead read;
+                if (!selected.shader) {
+                    read = TcShaderRead::read(request.shader_handle);
+                    selected.shader = read.get();
+                }
+                if (!selected.shader || selected.shader->pool_index != request.shader_handle.index ||
+                    selected.shader->pool_generation != request.shader_handle.generation) {
+                    tc::Log::error("[%s] skip RenderItem draw for '%s': shader is unavailable or mismatched",
+                                   pass_name, entity_name);
+                    return false;
+                }
+                return encoder->encode(ctx, item, selected, encoder->user_data);
+            }
             return encoder->encode(ctx, item, request, encoder->user_data);
         }
         tc::Log::error(

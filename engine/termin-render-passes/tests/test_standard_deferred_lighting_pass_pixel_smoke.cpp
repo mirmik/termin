@@ -252,8 +252,11 @@ namespace {
         }
     }
 
-    void check_shader_contract() {
-        const auto* shader = tc_shader_get(tc_shader_find("termin-engine-standard-deferred-lighting"));
+    void check_shader_contract(tgfx::IRenderDevice& device) {
+        const auto read = termin::TcShaderRead::read(tc_shader_find("termin-engine-standard-deferred-lighting"));
+        termin::Tgfx2ShaderView view;
+        require(termin::tc_shader_resolve_tgfx2(read.get(), &device, &view), "Failed to resolve deferred lighting");
+        const auto* shader = view.resolved_shader.get();
         require(shader != nullptr, "Deferred lighting did not register its built-in shader");
         const auto* lighting = tc_shader_find_resource_binding(shader, "lighting");
         require(lighting && lighting->scope == TC_SHADER_RESOURCE_SCOPE_PASS,
@@ -326,9 +329,9 @@ namespace {
         context.tex2_writes.emplace("color_hdr", hdr);
 
         const auto depth_shader_handle = tgfx::register_builtin_shader_from_catalog("termin-engine-shadow");
-        auto* depth_shader = tc_shader_get(depth_shader_handle);
+        const auto depth_shader = termin::TcShaderRead::read(depth_shader_handle);
         tgfx::ShaderHandle depth_fragment;
-        require(depth_shader && termin::tc_shader_ensure_tgfx2(depth_shader, device.get(), nullptr, &depth_fragment) &&
+        require(depth_shader && termin::tc_shader_ensure_tgfx2(depth_shader.get(), device.get(), nullptr, &depth_fragment) &&
                     depth_fragment,
                 "Failed to resolve the built-in depth-only fragment shader");
 
@@ -354,7 +357,7 @@ namespace {
             render_lighting(metallic);
             check_pixels(pixels, metallic);
         }
-        check_shader_contract();
+        check_shader_contract(*device);
 
         // Occluding the whole sky must not attenuate the directional light,
         // the point light, their specular response or the HDR emission.

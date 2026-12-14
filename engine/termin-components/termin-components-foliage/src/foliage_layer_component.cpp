@@ -250,7 +250,7 @@ namespace termin {
                 }
             }
             TcShader planned =
-                get_foliage_instanced_shader(TcShader(request.candidate_shader), *request.contract->shader_contract);
+                get_foliage_instanced_shader(request.selected_shader(), *request.contract->shader_contract);
             if (!planned.is_valid()) {
                 out_detail = "failed to assemble the foliage shader";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
@@ -647,20 +647,9 @@ namespace termin {
             return false;
         }
 
-        TcShader shader = context.current_tc_shader;
-        if (!shader.is_valid()) {
-            shader = get_foliage_instanced_shader(TcShader(phase->shader), pass_contract);
-        }
-        if (!shader.is_valid()) {
-            // Shader assembly reports and caches the actionable failure.  This
-            // encoder runs for every submitted foliage batch, so logging the
-            // cached invalid result here would repeat the same diagnostic every
-            // frame until the shader contract changes.
-            return false;
-        }
         MaterialPipelineShaderBinding shader_binding{};
         if (!ensure_material_pipeline_shader(
-                ctx2, ctx2.device(), shader.handle, "FoliageLayerComponent", shader_binding)) {
+                ctx2, ctx2.device(), request.shader, "FoliageLayerComponent", shader_binding)) {
             tc::Log::error("[FoliageLayerComponent] failed to prepare instanced shader");
             return false;
         }
@@ -691,7 +680,7 @@ namespace termin {
         push.interaction[3] = static_cast<float>(std::max(interaction_radius, 0.0));
 
         ctx2.clear_resource_bindings();
-        ctx2.use_shader_resource_layout(shader_binding.shader);
+        ctx2.use_shader_resource_layout(shader_binding.resolved_shader);
 
         if (!bind_render_item_common_resources(ctx2, shader_binding.shader, request)) {
             tc::Log::error("[FoliageLayerComponent] failed to bind common RenderItem resources");

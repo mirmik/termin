@@ -37,7 +37,8 @@ static void leave_bootstrap(void) {
 #endif
 
 // One strong reference per distinct dependency, including inspector-only
-// bindings. The legacy registries cannot yet pin shader code or texture pixels.
+// bindings. A render collection selects the exact shader version at submission.
+// Pixel contents still require external synchronization.
 typedef struct material_dependencies {
     size_t shader_count;
     size_t texture_count;

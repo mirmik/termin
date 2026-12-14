@@ -1,6 +1,8 @@
 from pathlib import Path
 import gc
 
+import pytest
+
 
 def _shader_source(
     color_expr: str,
@@ -102,6 +104,8 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert program is not None
     assert program.uuid == "hot-reload-shader"
     old_program_version = program.version
+    before_reload = program.pinned()
+    before_phase = before_reload.find_phase("opaque")["shader"]
 
     from termin.default_assets.render.material_asset import MaterialAsset
 
@@ -135,6 +139,14 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert reloaded.version > old_version
     assert reloaded.source_hash != old_hash
     assert "float4(0.0, 1.0, 0.0, 1.0)" in reloaded.fragment_source
+    assert tc_shader.version == reloaded.version == old_version + 1
+    assert before_reload.version == old_program_version
+    assert before_reload.phases[0]["shader"].source_hash == old_hash
+    assert before_phase.source_hash == old_hash
+    assert before_phase.version == old_version
+    assert before_phase.is_pinned
+    assert "float4(1.0, 0.0, 0.0, 1.0)" in before_phase.fragment_source
+    assert program.find_phase("opaque")["shader"].source_hash == reloaded.source_hash
     same_program = rm.get_shader("HotReload")
     assert same_program is not None
     assert same_program.uuid == program.uuid
@@ -144,7 +156,7 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
 
     shader_path.write_text(
         _shader_source(
-            "float4(0.0, 0.0, 1.0, 1.0)",
+            "float4(0.0, 0.0, material.u_factor, 1.0)",
             "@property Float u_factor = 0.25",
         ),
         encoding="utf-8",
@@ -156,10 +168,14 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert after_interface_change is not None
     assert material.shader_program_version == after_interface_change.version
     assert material.default_phase().uniforms["u_factor"] == 0.25
+    assert before_reload.properties == []
+    assert before_phase.contract == before_reload.find_phase("opaque")["shader"].contract
+    assert before_phase.material_ubo_entry_count == 0
+    assert after_interface_change.find_phase("opaque")["shader"].material_ubo_entry_count == 1
 
     shader_path.write_text(
         _shader_source(
-            "float4(0.0, 0.0, 1.0, 1.0)",
+            "float4(0.0, 0.0, material.u_factor, 1.0)",
             "@property Float u_factor = 0.25",
             include_shadow_phase=True,
         ),
@@ -180,7 +196,7 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
 
     shader_path.write_text(
         _shader_source(
-            "float4(0.0, 0.0, 1.0, 1.0)",
+            "float4(0.0, 0.0, material.u_factor, 1.0)",
             "@property Float u_factor = 0.25",
         ),
         encoding="utf-8",
@@ -208,6 +224,58 @@ def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) 
     assert after_failure is not None
     assert after_failure.version == published_version
     assert termin.graphics.TcShader.from_uuid(phase_uuid).source_hash == published_hash
+
+
+def test_shader_import_discards_all_phases_on_late_failure() -> None:
+    from termin.default_assets.render.shader_asset import ShaderAsset, make_phase_uuid
+    from termin.graphics import TcShader
+    from termin.materials import parse_shader_text
+
+    original = _shader_source("float4(0.0)")
+    asset = ShaderAsset.from_program(parse_shader_text(original), uuid="shader-late-rejection")
+    previous = asset.program.pinned()
+    live = TcShader.from_uuid(make_phase_uuid(asset.uuid, "opaque"))
+    old_shader = previous.phases[0]["shader"]
+    # Bypass the importer's early stage-pair check. The native parser must
+    # discard the already prepared opaque edit when it reaches the bad phase.
+    broken = _shader_source(
+        "float4(0.5)", "@property Float u_new = 1.0", include_shadow_phase=True
+    )
+    broken = broken[:broken.rindex("@stage fragment")] + "@endphase\n"
+    assert not asset.publish_import_ir(parse_shader_text(broken))
+    assert asset.program.version == previous.version
+    assert asset.program.properties == previous.properties
+    assert asset.program.find_phase("shadow") is None
+    assert not TcShader.from_uuid(make_phase_uuid(asset.uuid, "shadow")).is_valid
+    assert live.version == old_shader.version
+    assert live.source_hash == old_shader.source_hash
+    assert live.contract == old_shader.contract
+
+
+def test_stale_shader_import_cannot_replace_newer_program_or_phase() -> None:
+    from termin.default_assets.render.shader_asset import ShaderAsset, make_phase_uuid
+    from termin.graphics import TcShader
+    from termin.materials import configure_shader_from_parsed, parse_shader_text
+
+    asset = ShaderAsset.from_program(
+        parse_shader_text(_shader_source("float4(0.0)")), uuid="shader-import-compare-version"
+    )
+    program = asset.program
+    draft = program._begin_payload(
+        name="Loser", language="slang", phases=[{"phase_mark": "opaque"}],
+        expected_version=program.version,
+    )
+    assert asset.publish_import_ir(parse_shader_text(_shader_source("float4(0.75)")))
+    winner = program.pinned()
+    with pytest.raises(RuntimeError):
+        configure_shader_from_parsed(draft, parse_shader_text(_shader_source("float4(0.25)")))
+    assert program.version == winner.version
+    assert program.name == winner.name
+    live = TcShader.from_uuid(make_phase_uuid(asset.uuid, "opaque"))
+    assert live.version == winner.phases[0]["shader"].version
+    assert "float4(0.75)" in live.fragment_source
+    with pytest.raises(RuntimeError, match="Invalid shader program draft"):
+        configure_shader_from_parsed(draft, parse_shader_text(_shader_source("float4(0.5)")))
 
 
 def test_shader_reload_recovers_material_after_initial_shader_parse_failure(
@@ -401,6 +469,7 @@ def test_shader_asset_releases_program_without_invalidating_live_handles(tmp_pat
     rm.register_file(result)
     external = rm.get_shader("Lifetime")
     assert external is not None and external.is_valid
+    retained = external.pinned()
 
     removed = rm.unregister_runtime_asset_by_uuid("shader", external.uuid)
     assert removed is not None
@@ -412,6 +481,8 @@ def test_shader_asset_releases_program_without_invalidating_live_handles(tmp_pat
     del external
     gc.collect()
     assert not termin.graphics.TcShaderProgram.find("shader-lifetime-program").is_valid
+    assert retained.is_valid
+    assert "float4(1.0, 1.0, 1.0, 1.0)" in retained.find_phase("opaque")["shader"].fragment_source
 
 
 def test_shader_refresh_uses_uuid_with_ambiguous_material_names() -> None:

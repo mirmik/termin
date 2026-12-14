@@ -192,15 +192,10 @@ namespace tgfx {
                 std::span<const uint8_t>(reinterpret_cast<const uint8_t*>(kCorners.data()), sizeof(kCorners)));
         }
 
-        termin::Tgfx2ShaderView view;
-        if (!termin::builtin_shader_resolve_tgfx2(kShaderUuid, &shader_handle_, &device, &view)) {
+        if (!termin::builtin_shader_resolve_tgfx2(kShaderUuid, &shader_handle_, &device, &shader_)) {
             tc::Log::error("PointCloudRenderer: failed to resolve the built-in shader");
-            vertex_shader_ = {};
-            fragment_shader_ = {};
             return false;
         }
-        vertex_shader_ = view.vertex_shader;
-        fragment_shader_ = view.fragment_shader;
         return true;
     }
 
@@ -238,8 +233,8 @@ namespace tgfx {
         ctx.set_depth_write(style.depth_test && style.depth_write);
         ctx.set_blend(false);
         ctx.set_cull(CullMode::None);
-        ctx.bind_shader(vertex_shader_, fragment_shader_);
-        ctx.use_shader_resource_layout(tc_shader_get(shader_handle_));
+        ctx.bind_shader(shader_.vertex_shader, shader_.fragment_shader);
+        ctx.use_shader_resource_layout(shader_.resolved_shader);
         ctx.bind_uniform_data(kDrawResource, &draw_data, static_cast<uint32_t>(sizeof(draw_data)));
 
         VertexLayoutDesc layouts[2] = {corner_layout(), point_layout()};
@@ -269,8 +264,7 @@ namespace tgfx {
             device.destroy(corner_buffer_);
         }
         corner_buffer_ = {};
-        vertex_shader_ = {};
-        fragment_shader_ = {};
+        shader_ = {};
         device_ = nullptr;
     }
 

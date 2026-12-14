@@ -344,16 +344,12 @@ typedef struct tc_shader {
     char* fragment_entry;                 // fragment shader entry point (owned, defaults to "main")
     char* geometry_entry;                 // geometry shader entry point (owned, defaults to "main")
     char source_hash[TC_SHADER_HASH_LEN]; // source + metadata identity hash
-    uint32_t version;                     // incremented on source change
-    uint32_t ref_count;                   // reference count for ownership
+    uint32_t version;                     // publication sequence within this generation
     char uuid[TC_UUID_SIZE];              // unique identifier
-    const char* name;                     // human-readable name (interned string)
-    const char* source_path;              // optional source file path (interned string)
+    const char* name;                     // human-readable name (owned by the version)
+    const char* source_path;              // optional source file path (owned by the version)
     uint8_t is_variant;                   // true if this is a derived variant
     uint8_t variant_op;                   // tc_shader_variant_op if is_variant
-    uint8_t is_static;                    // true if registered via tc_shader_register_static
-                                          // (engine shader, never destroyed — see
-                                          // tc_shader_register_static in tc_shader_registry.h)
     uint8_t has_resource_layout;          // true once artifact/catalog layout was loaded,
                                           // even if the reflected resource list is empty
     tc_shader_handle original_handle;     // handle to original shader (if is_variant)
@@ -394,6 +390,8 @@ typedef struct tc_shader {
     tc_shader_surface_producer surface_producer;
     // Zero for a stand-alone object. Registered payloads keep their slot generation.
     uint32_t pool_generation;
+    const struct tc_resource_snapshot* _snapshot;
+    struct tc_shader_storage* _edit;
 } tc_shader;
 
 // ============================================================================
@@ -437,16 +435,6 @@ static inline bool tc_shader_requires_artifacts(const tc_shader* shader) {
 }
 
 // ============================================================================
-// Reference counting
-// ============================================================================
-
-// Increment reference count
-TGFX_API void tc_shader_add_ref(tc_shader* shader);
-
-// Decrement reference count. Returns true if shader was destroyed
-TGFX_API bool tc_shader_release(tc_shader* shader);
-
-// ============================================================================
 // Hash computation
 // ============================================================================
 
@@ -474,9 +462,8 @@ TGFX_API tc_shader_artifact_policy tc_shader_get_artifact_policy(const tc_shader
 // caller retains ownership of its buffer. Pass count=0 to clear the layout.
 // This stores CPU-side packing metadata only; backend resource placement must
 // come from tc_shader_set_resource_layout() / compiler sidecars.
-// Version is NOT bumped — layout changes travel together with source changes,
-// which already bump version via tc_shader_set_sources.
-TGFX_API void tc_shader_set_material_ubo_layout(tc_shader* shader,
+// Mutation is restricted to private builders and detached device copies.
+TGFX_API bool tc_shader_set_material_ubo_layout(tc_shader* shader,
                                                 const tc_material_ubo_entry* entries,
                                                 uint32_t count,
                                                 uint32_t block_size);
@@ -491,10 +478,8 @@ TGFX_API uint32_t tc_shader_material_ubo_block_size(const tc_shader* shader);
 // ============================================================================
 
 // Replace the whole resource layout. A copy of `bindings` is made; caller
-// retains ownership. Pass count=0 to clear. Version is not bumped for the same
-// reason as material UBO layout: resource layout belongs to the compiled source
-// identity and is populated immediately after source/artifact load.
-TGFX_API void
+// retains ownership. Pass count=0 to clear. Only edit a private draft or device copy.
+TGFX_API bool
 tc_shader_set_resource_layout(tc_shader* shader, const tc_shader_resource_binding* bindings, uint32_t count);
 
 TGFX_API uint32_t tc_shader_resource_binding_count(const tc_shader* shader);

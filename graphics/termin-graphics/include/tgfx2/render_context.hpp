@@ -134,7 +134,8 @@ namespace tgfx {
         ResourceSetHandle current_resource_set_;
 
         // Shader resource layout for named/resolved resource binding. Set by
-        // use_shader_resource_layout(), cleared when shader changes.
+        // use_shader_resource_layout() until the next layout selection.
+        std::shared_ptr<const ::tc_shader> retained_shader_layout_;
         const struct ::tc_shader* active_shader_layout_ = nullptr;
         BackendBindingPlan active_backend_binding_plan_;
         bool active_backend_binding_plan_valid_ = false;
@@ -331,6 +332,9 @@ namespace tgfx {
         // resolution. Call once after bind_shader() when named/resolved
         // bind_uniform / bind_texture will be used later in the pass.
         // Passing nullptr clears the layout and any pending resource bindings.
+        void use_shader_resource_layout(std::shared_ptr<const ::tc_shader> shader);
+        // Borrowed layouts (including stack-built test layouts) must remain
+        // valid until cleared or replaced.
         void use_shader_resource_layout(const struct ::tc_shader* shader);
         const struct ::tc_shader* active_shader_resource_layout() const {
             return active_shader_layout_;

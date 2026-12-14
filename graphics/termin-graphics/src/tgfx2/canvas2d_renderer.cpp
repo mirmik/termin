@@ -1156,10 +1156,8 @@ namespace tgfx {
         linear_sampler_ = SamplerHandle{};
         nearest_sampler_ = SamplerHandle{};
         samplers_on_ = nullptr;
-        solid_vs_ = ShaderHandle{};
-        solid_fs_ = ShaderHandle{};
-        texture_vs_ = ShaderHandle{};
-        texture_fs_ = ShaderHandle{};
+        solid_shader_ = {};
+        texture_shader_ = {};
     }
 
     void Canvas2DRenderer::ensure_samplers_(IRenderDevice& device) {
@@ -1192,36 +1190,12 @@ namespace tgfx {
     }
 
     void Canvas2DRenderer::ensure_shaders_(IRenderDevice& device) {
-        solid_vs_ = ShaderHandle{};
-        solid_fs_ = ShaderHandle{};
-        texture_vs_ = ShaderHandle{};
-        texture_fs_ = ShaderHandle{};
-
-        termin::Tgfx2ShaderView solid_view;
-        if (termin::builtin_shader_resolve_tgfx2(
-                CANVAS2D_SOLID_SHADER_UUID, &solid_shader_handle_, &device, &solid_view)) {
-            solid_vs_ = solid_view.vertex_shader;
-            solid_fs_ = solid_view.fragment_shader;
-        } else {
+        if (!termin::builtin_shader_resolve_tgfx2(
+                CANVAS2D_SOLID_SHADER_UUID, &solid_shader_handle_, &device, &solid_shader_))
             tc::Log::error("[Canvas2DRenderer] failed to resolve solid shader");
-        }
-        termin::Tgfx2ShaderView texture_view;
-        if (termin::builtin_shader_resolve_tgfx2(
-                CANVAS2D_TEXTURE_SHADER_UUID, &texture_shader_handle_, &device, &texture_view)) {
-            texture_vs_ = texture_view.vertex_shader;
-            texture_fs_ = texture_view.fragment_shader;
-        } else {
+        if (!termin::builtin_shader_resolve_tgfx2(
+                CANVAS2D_TEXTURE_SHADER_UUID, &texture_shader_handle_, &device, &texture_shader_))
             tc::Log::error("[Canvas2DRenderer] failed to resolve texture shader");
-        }
-
-        if (solid_vs_.id == 0 || solid_fs_.id == 0) {
-            tc::Log::error("[Canvas2DRenderer] solid shader is unavailable");
-        }
-
-        if (texture_vs_.id == 0 || texture_fs_.id == 0) {
-            tc::Log::error("[Canvas2DRenderer] texture shader is unavailable");
-        }
-
     }
 
     void Canvas2DRenderer::build_projection_() {
@@ -1259,7 +1233,7 @@ namespace tgfx {
     }
 
     bool Canvas2DRenderer::bind_solid_(termin::LinearColor color) {
-        if (solid_vs_.id == 0 || solid_fs_.id == 0) {
+        if (!solid_shader_.vertex_shader || !solid_shader_.fragment_shader) {
             tc::Log::error("[Canvas2DRenderer] solid shader is unavailable; skipping batch");
             return false;
         }
@@ -1271,16 +1245,15 @@ namespace tgfx {
         push.color[2] = color.b;
         push.color[3] = color.a;
 
-        ctx_->bind_shader(solid_vs_, solid_fs_);
-        tc_shader* raw = tc_shader_get(solid_shader_handle_);
-        ctx_->use_shader_resource_layout(raw);
+        ctx_->bind_shader(solid_shader_.vertex_shader, solid_shader_.fragment_shader);
+        ctx_->use_shader_resource_layout(solid_shader_.resolved_shader);
         ctx_->bind_uniform_data("canvas_draw", &push, static_cast<uint32_t>(sizeof(push)));
         return true;
     }
 
     bool
     Canvas2DRenderer::bind_texture_(termin::LinearColor tint, TextureHandle texture, CanvasTextureSampling sampling) {
-        if (texture_vs_.id == 0 || texture_fs_.id == 0) {
+        if (!texture_shader_.vertex_shader || !texture_shader_.fragment_shader) {
             tc::Log::error("[Canvas2DRenderer] texture shader is unavailable; skipping batch");
             return false;
         }
@@ -1296,9 +1269,8 @@ namespace tgfx {
         push.color[2] = tint.b;
         push.color[3] = tint.a;
 
-        ctx_->bind_shader(texture_vs_, texture_fs_);
-        tc_shader* raw = tc_shader_get(texture_shader_handle_);
-        ctx_->use_shader_resource_layout(raw);
+        ctx_->bind_shader(texture_shader_.vertex_shader, texture_shader_.fragment_shader);
+        ctx_->use_shader_resource_layout(texture_shader_.resolved_shader);
         ctx_->bind_uniform_data("canvas_draw", &push, static_cast<uint32_t>(sizeof(push)));
         const SamplerHandle sampler = sampling == CanvasTextureSampling::Nearest ? nearest_sampler_ : linear_sampler_;
         if (!sampler) {
@@ -1314,9 +1286,10 @@ namespace tgfx {
                                           float opacity) {
         if (vertices.empty() || opacity == 0.0f)
             return true;
-        const tc_shader* shader = material.shader.get();
-        if (material.device != &ctx_->device() || !shader || shader->version != material.shader_version ||
-            !material.vertex || !material.fragment) {
+        const auto shader = material.shader.read();
+        if (material.device != &ctx_->device() || !shader || !material.resolved_shader ||
+            material.artifact_revision != ctx_->device().shader_artifact_revision() ||
+            shader->version != material.shader_version || !material.vertex || !material.fragment) {
             tc::Log::error("[Canvas2DRenderer] material rectangle needs a current shader prepared for this device");
             return false;
         }
@@ -1326,7 +1299,7 @@ namespace tgfx {
         CanvasDrawUniform2D draw{{}, {1.0f, 1.0f, 1.0f, opacity}};
         std::memcpy(draw.projection, projection_, sizeof(projection_));
         ctx_->bind_shader(material.vertex, material.fragment);
-        ctx_->use_shader_resource_layout(shader);
+        ctx_->use_shader_resource_layout(material.resolved_shader);
         ctx_->bind_uniform_data("canvas_draw", &draw, sizeof(draw));
         if (!material.uniforms.empty()) {
             ctx_->bind_uniform_data(
