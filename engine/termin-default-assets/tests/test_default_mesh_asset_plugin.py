@@ -209,10 +209,15 @@ def test_scene_mesh_reference_stays_lazy_until_geometry_is_used(tmp_path: Path, 
         assert not tc_mesh_is_loaded(mesh)
 
         path.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
-        with patch.object(asset, "ensure_loaded", wraps=asset.ensure_loaded) as load:
+        with patch.object(asset, "prepare_geometry", wraps=asset.prepare_geometry) as load:
             if consumer == "raycast":
                 assert mesh.raycast(ray) is not None
             elif consumer == "renderer":
+                from termin.mesh import MeshLoadRequest, MeshLoadStatus
+
+                # The phase query enqueues a cold mesh. Only the test joins.
+                _ = renderer.phase_mask
+                assert MeshLoadRequest(mesh, deferred=True).wait() == MeshLoadStatus.LOADED
                 assert renderer.phase_mask & RENDER_PHASE_NORMAL
             else:
                 assert mesh.vertices.shape == (3, 3)
@@ -220,7 +225,7 @@ def test_scene_mesh_reference_stays_lazy_until_geometry_is_used(tmp_path: Path, 
             assert mesh.vertex_count == 3
             assert mesh.triangle_count == 1
             assert renderer.phase_mask & RENDER_PHASE_NORMAL
-            load.assert_called_once_with()
+            load.assert_called_once()
     finally:
         scene.destroy()
         set_resource_manager_factory(None)

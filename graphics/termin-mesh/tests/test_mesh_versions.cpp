@@ -211,4 +211,66 @@ TEST_CASE("identical buffers with different interpretation have distinct generat
     tc_mesh_shutdown();
 }
 
+TEST_CASE("a queued frame miss owns one mesh, publishes the original buffers and survives stop without a frame") {
+    struct Queue {
+        int submitted = 0, prepared = 0, released = 0;
+        tc_resource_load_job* job = nullptr;
+        const void* vertices = nullptr;
+    } queue;
+    auto prepare = [](const tc_resource_load_context* context, tc_mesh_data_builder* builder, void* user) {
+        auto& q = *static_cast<Queue*>(user);
+        ++q.prepared;
+        auto layout = tc_vertex_layout_pos();
+        if (context->expected_version || std::strcmp(context->uuid, "queued") ||
+            !tc_mesh_data_builder_allocate(builder, 3, &layout, 3, 0))
+            return false;
+        q.vertices = builder->vertices;
+        builder->indices[1] = 1;
+        builder->indices[2] = 2;
+        return true;
+    };
+    auto submit = [](tc_resource_load_job* job, void* user) {
+        auto& q = *static_cast<Queue*>(user);
+        ++q.submitted;
+        q.job = job;
+        return true;
+    };
+    auto release = [](void* user) { ++static_cast<Queue*>(user)->released; };
+    REQUIRE(tc_mesh_register_loader({prepare, submit, release, &queue}));
+    auto h = tc_mesh_declare("queued", "From catalog");
+    tc_resource_load_ticket *first = nullptr, *second = nullptr;
+    CHECK(tc_mesh_enqueue_load(h, &first) == TC_LOAD_PENDING);
+    CHECK(tc_mesh_request_load(h, TC_LOAD_ENSURE, nullptr, &second) == TC_LOAD_PENDING);
+    CHECK(!TcMeshRead::for_frame(h));
+    CHECK(queue.submitted == 1 && queue.prepared == 0);
+    REQUIRE(queue.job);
+    tc_resource_load_run(queue.job);
+    CHECK(tc_resource_load_poll(first) == TC_LOAD_LOADED);
+    CHECK(tc_resource_load_poll(second) == TC_LOAD_LOADED);
+    tc_resource_load_release(first);
+    tc_resource_load_release(second);
+    auto geometry = TcMeshRead::for_frame(h);
+    REQUIRE(geometry);
+    CHECK(geometry->vertices == queue.vertices);
+    CHECK(std::strcmp(geometry->header.name, "From catalog") == 0);
+    auto retained = TcMeshRead::retain(geometry.get());
+    CHECK(tc_mesh_release(h));
+    CHECK(!tc_mesh_is_valid(h));
+    CHECK(retained && retained->vertices == queue.vertices);
+
+    auto next = tc_mesh_declare("queued", "Next");
+    CHECK(next.index == h.index && next.generation != h.generation);
+    REQUIRE(tc_mesh_enqueue_load(next, &first) == TC_LOAD_PENDING);
+    tc_resource_load_stop();
+    CHECK(tc_resource_load_wait(first) == TC_LOAD_CANCELLED);
+    CHECK(queue.released == 0);
+    tc_resource_load_run(queue.job);
+    CHECK(queue.released == 1 && queue.prepared == 1 && queue.submitted == 2);
+    CHECK(!tc_mesh_is_loaded(next));
+    tc_resource_load_release(first);
+    CHECK(tc_mesh_release(next));
+    CHECK(tc_resource_load_start());
+    tc_mesh_shutdown();
+}
+
 GUARD_TEST_MAIN();

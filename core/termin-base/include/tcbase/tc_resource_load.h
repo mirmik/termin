@@ -22,6 +22,7 @@ typedef enum tc_resource_load_mode {
 } tc_resource_load_mode;
 
 typedef struct tc_resource_load_ticket tc_resource_load_ticket;
+typedef struct tc_resource_load_job tc_resource_load_job;
 
 // Borrowed for the duration of prepare. A synchronous dependency (even on
 // another executor) passes this context as its parent. Independent roots pass NULL.
@@ -41,6 +42,12 @@ typedef struct tc_resource_load_provider {
     void (*discard)(void* payload, void* user);
     void (*release_user)(void* user); // optional, once after removal and the last call
     void* user;
+    // Optional typed publication, invoked only after admission by the coordinator.
+    // Success consumes the candidate. Failure leaves it for discard.
+    bool (*commit)(const tc_resource_load_context* context, void* candidate, void* user);
+    // Optional executor. On true, run or cancel exactly once, even at shutdown.
+    // On false the coordinator cancels the job. Never prepare on the submitting frame.
+    bool (*submit)(tc_resource_load_job* job, void* user);
 } tc_resource_load_provider;
 
 // One registration per typed store. A nonzero token transfers ownership
@@ -60,6 +67,13 @@ TCBASE_API tc_resource_load_result tc_resource_load_request(tc_resource_store* s
                                                             const tc_resource_load_context* parent,
                                                             tc_resource_load_ticket** pending);
 TCBASE_API tc_resource_load_result tc_resource_load_poll(const tc_resource_load_ticket* ticket);
+// Independent cold root. Reserves the operation before submitting it once.
+// The ticket contract is the same as request, including for the first caller.
+TCBASE_API tc_resource_load_result tc_resource_load_enqueue(tc_resource_store* store,
+                                                           tc_handle handle,
+                                                           tc_resource_load_ticket** pending);
+TCBASE_API void tc_resource_load_run(tc_resource_load_job* job);
+TCBASE_API void tc_resource_load_cancel(tc_resource_load_job* job);
 // Only for independent consumers. Never block a provider or the frame on a dependency.
 TCBASE_API tc_resource_load_result tc_resource_load_wait(const tc_resource_load_ticket* ticket);
 TCBASE_API void tc_resource_load_release(tc_resource_load_ticket* ticket);

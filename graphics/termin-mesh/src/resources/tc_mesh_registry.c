@@ -13,6 +13,7 @@ static _Atomic(tc_resource_store*) store;
 static tc_pool_generation_epoch epoch;
 static mesh_mutex bootstrap_mutex = MESH_MUTEX_INITIALIZER;
 static uint64_t next_uuid = 1;
+static uint64_t loader_token;
 
 typedef struct mesh_version {
     tc_mesh data;
@@ -112,6 +113,10 @@ void tc_mesh_init(void) {
 void tc_mesh_shutdown(void) {
     tc_resource_store* closing = store;
     store = NULL;
+    uint64_t token = loader_token;
+    loader_token = 0;
+    if (token)
+        tc_resource_load_unregister(token);
     tc_resource_store_close(closing);
 }
 
@@ -207,29 +212,85 @@ void tc_mesh_read_release(const tc_mesh* mesh) {
         tc_resource_snapshot_release(mesh->_snapshot);
 }
 
+static void discard_geometry(void* candidate, void* user) {
+    (void)user;
+    tc_mesh_data_builder_discard(candidate);
+    free(candidate);
+}
+
+static void* prepare_geometry(const tc_resource_load_context* context, void* user) {
+    tc_mesh_load_provider* provider = user;
+    tc_mesh_data_builder* builder = calloc(1, sizeof(*builder));
+    if (!builder)
+        return NULL;
+    if (!provider->prepare(context, builder, provider->user) || !builder->vertices || !builder->vertex_count) {
+        discard_geometry(builder, NULL);
+        return NULL;
+    }
+    return builder;
+}
+
+static bool commit_geometry(const tc_resource_load_context* context, void* candidate, void* user) {
+    (void)user;
+    if (context->store != store || context->expected_version >= UINT32_MAX ||
+        !tc_mesh_data_builder_commit(context->handle, (uint32_t)context->expected_version, candidate, NULL))
+        return false;
+    free(candidate);
+    return true;
+}
+
+static bool submit_geometry(tc_resource_load_job* job, void* user) {
+    tc_mesh_load_provider* provider = user;
+    return provider->submit(job, provider->user);
+}
+
+static void release_loader(void* user) {
+    tc_mesh_load_provider* provider = user;
+    if (provider->release_user)
+        provider->release_user(provider->user);
+    free(provider);
+}
+
+uint64_t tc_mesh_register_loader(tc_mesh_load_provider provider) {
+    if (!provider.prepare)
+        return 0;
+    tc_mesh_init();
+    tc_mesh_load_provider* owned = malloc(sizeof(*owned));
+    if (!owned)
+        return 0;
+    *owned = provider;
+    uint64_t token = tc_resource_load_register(store, (tc_resource_load_provider){
+        .prepare = prepare_geometry, .discard = discard_geometry, .commit = commit_geometry,
+        .submit = provider.submit ? submit_geometry : NULL, .release_user = release_loader, .user = owned});
+    if (token)
+        loader_token = token;
+    else
+        free(owned);
+    return token;
+}
+
+tc_resource_load_result tc_mesh_request_load(tc_mesh_handle h, tc_resource_load_mode mode,
+                                             const tc_resource_load_context* parent,
+                                             tc_resource_load_ticket** pending) {
+    return tc_resource_load_request(store, h, mode, parent, pending);
+}
+
+tc_resource_load_result tc_mesh_enqueue_load(tc_mesh_handle h, tc_resource_load_ticket** pending) {
+    return tc_resource_load_enqueue(store, h, pending);
+}
+
+const tc_mesh* tc_mesh_read_for_frame(tc_mesh_handle h) {
+    const tc_mesh* mesh = tc_mesh_read(h);
+    if (mesh || !store || tc_mesh_handle_is_invalid(h))
+        return mesh;
+    return tc_mesh_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_mesh_read(h) : NULL;
+}
+
 const tc_mesh* tc_mesh_read_loaded(tc_mesh_handle h) {
     const tc_mesh* mesh = tc_mesh_read(h);
-    if (mesh || !store)
+    if (mesh || !store || tc_mesh_handle_is_invalid(h))
         return mesh;
-    char uuid[TC_UUID_SIZE];
-    if (!tc_resource_store_begin_load(store, h, uuid)) {
-        tc_resource_record_info info;
-        if (tc_resource_store_info(store, h, &info)) {
-            if (info.version)
-                return tc_mesh_read(h);
-            tc_log_error("tc_mesh_read_loaded: %s '%s'",
-                         info.loading ? "load already in progress for" : "unpublished mesh",
-                         info.uuid);
-        }
-        return NULL;
-    }
-    const bool success = tc_resource_request_load(uuid);
-    const bool ready = store && tc_resource_store_end_load(store, h);
-    if (!success || !ready) {
-        tc_log_error("tc_mesh_ensure_loaded: resource loader failed or lost identity for '%s'", uuid);
-        return NULL;
-    }
-    return tc_mesh_read(h);
+    return tc_mesh_request_load(h, TC_LOAD_ENSURE, NULL, NULL) == TC_LOAD_LOADED ? tc_mesh_read(h) : NULL;
 }
 
 bool tc_mesh_ensure_loaded(tc_mesh_handle h) {
@@ -396,19 +457,19 @@ bool tc_mesh_data_builder_allocate(tc_mesh_data_builder* builder,
         return false;
     }
 
-    void* vertices = vertex_size > 0 ? calloc(1, vertex_size) : NULL;
-    if (vertex_size > 0 && !vertices) {
+    void* vertices = vertex_count ? calloc(1, vertex_size) : NULL;
+    if (vertex_count && !vertices) {
         tc_log(TC_LOG_ERROR, "tc_mesh_data_builder_allocate: vertex allocation failed (%zu bytes)", vertex_size);
         return false;
     }
-    uint32_t* indices = index_size > 0 ? (uint32_t*)calloc(1, index_size) : NULL;
-    if (index_size > 0 && !indices) {
+    uint32_t* indices = index_count ? (uint32_t*)calloc(1, index_size) : NULL;
+    if (index_count && !indices) {
         tc_log(TC_LOG_ERROR, "tc_mesh_data_builder_allocate: index allocation failed (%zu bytes)", index_size);
         free(vertices);
         return false;
     }
-    tc_submesh* submeshes = submesh_size > 0 ? (tc_submesh*)calloc(1, submesh_size) : NULL;
-    if (submesh_size > 0 && !submeshes) {
+    tc_submesh* submeshes = effective_submesh_count ? (tc_submesh*)calloc(1, submesh_size) : NULL;
+    if (effective_submesh_count && !submeshes) {
         tc_log(TC_LOG_ERROR, "tc_mesh_data_builder_allocate: submesh allocation failed (%zu bytes)", submesh_size);
         free(indices);
         free(vertices);
@@ -566,7 +627,7 @@ bool tc_mesh_set_data(tc_mesh_handle h,
     tc_mesh_data_builder builder;
     if (!tc_mesh_data_builder_allocate(&builder, vertex_count, layout, index_count, 0))
         return false;
-    if (vertices && builder.vertex_capacity_bytes)
+    if (vertices && vertex_count)
         memcpy(builder.vertices, vertices, builder.vertex_capacity_bytes);
     if (indices && index_count)
         memcpy(builder.indices, indices, index_count * sizeof(*indices));

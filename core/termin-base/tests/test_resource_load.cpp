@@ -78,6 +78,33 @@ namespace {
     };
 } // namespace
 
+TEST_CASE("rejected jobs can retry and an executor may finish before submit returns") {
+    Store store;
+    Probe p;
+    tc_resource_load_provider provider{Probe::prepare, Probe::discard, Probe::release, &p};
+    provider.submit = [](tc_resource_load_job*, void*) { return false; };
+    auto token = tc_resource_load_register(store.ptr, provider);
+    REQUIRE(token);
+    tc_resource_load_ticket* ticket = nullptr;
+    CHECK(tc_resource_load_enqueue(store.ptr, store.ship, &ticket) == TC_LOAD_CANCELLED);
+    CHECK(!ticket && p.calls == 0 && store.value() == 0);
+    CHECK(tc_resource_load_unregister(token));
+    CHECK(p.released == 1);
+
+    provider.submit = [](tc_resource_load_job* job, void* user) {
+        std::thread worker(tc_resource_load_run, job);
+        worker.join();
+        tc_resource_load_stop();
+        CHECK(static_cast<Probe*>(user)->released == 1);
+        return true;
+    };
+    REQUIRE(tc_resource_load_register(store.ptr, provider));
+    CHECK(tc_resource_load_enqueue(store.ptr, store.ship, &ticket) == TC_LOAD_LOADED);
+    CHECK(!ticket && p.calls == 1 && p.canonical && store.value() == 42);
+    CHECK(p.released == 2);
+    CHECK(tc_resource_load_start());
+}
+
 TEST_CASE("simultaneous cold requests have one leader and share the terminal result") {
     Store store;
     Probe p;

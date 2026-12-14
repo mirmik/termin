@@ -260,25 +260,28 @@ def test_glb_child_resources_lazy_load_through_canonical_uuid_bridge() -> None:
         assert skeleton is not None
         assert animation is not None
 
-        def load_parent() -> bool:
-            # A successful parent load publishes geometry into the declared child.
-            triangle = Mesh3(
+        def prepare_child(key, child, context):
+            assert key == "Body" and child is mesh_asset
+            assert context.matches(mesh)
+            return Mesh3(
                 vertices=np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0]], dtype=np.float32),
                 triangles=np.array([[0, 1, 2]], dtype=np.uint32),
             )
-            assert mesh.set_from_mesh3(triangle)
+
+        def load_parent() -> bool:
             glb_asset._loaded = True
-            mesh_asset.set_runtime_data(mesh, loaded=True)
             skeleton_asset.set_runtime_data(skeleton, loaded=True)
             animation_asset.set_runtime_data(animation, loaded=True)
             return True
 
+        glb_asset.prepare_child_mesh = prepare_child
         glb_asset._load = load_parent
 
         assert not tc_mesh_is_loaded(mesh)
         assert tc_mesh_ensure_loaded(mesh)
         assert mesh.version == 1
         assert mesh.triangle_count == 1
+        assert not glb_asset.is_loaded
         assert skeleton.ensure_loaded()
         assert tc_animation_ensure_loaded(animation)
         assert tc_mesh_is_loaded(mesh)

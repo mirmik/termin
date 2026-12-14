@@ -2,6 +2,7 @@
 #pragma once
 
 #include "tgfx/resources/tc_mesh.h"
+#include <tcbase/tc_resource_load.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -113,6 +114,25 @@ typedef struct tc_mesh_data_builder {
     size_t index_capacity;
     size_t submesh_capacity;
 } tc_mesh_data_builder;
+
+// Fill a private, initially empty builder. The registry owns its buffers on
+// both outcomes and publishes against the generation and version in context.
+typedef struct tc_mesh_load_provider {
+    bool (*prepare)(const tc_resource_load_context*, tc_mesh_data_builder*, void* user);
+    bool (*submit)(tc_resource_load_job*, void* user); // optional, for frame requests
+    void (*release_user)(void* user);
+    void* user;
+} tc_mesh_load_provider;
+
+// Remove with tc_resource_load_unregister. Stop and join executors before registry teardown.
+TGFX_API uint64_t tc_mesh_register_loader(tc_mesh_load_provider provider);
+TGFX_API tc_resource_load_result tc_mesh_request_load(tc_mesh_handle h, tc_resource_load_mode mode,
+                                                      const tc_resource_load_context* parent,
+                                                      tc_resource_load_ticket** pending);
+TGFX_API tc_resource_load_result tc_mesh_enqueue_load(tc_mesh_handle h, tc_resource_load_ticket** pending);
+// Same ownership as tc_mesh_read. A cold read only queues preparation and
+// returns NULL until publication. Never executes a synchronous provider.
+TGFX_API const tc_mesh* tc_mesh_read_for_frame(tc_mesh_handle h);
 
 TGFX_API bool tc_mesh_data_builder_allocate(tc_mesh_data_builder* builder,
                                             size_t vertex_count,

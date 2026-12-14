@@ -79,6 +79,11 @@ class GLBAsset(DataAsset["GLBSceneData"]):
         self._mesh_assets: Dict[str, "MeshAsset"] = {}
         self._mesh_aliases: dict[str, str] = {}
         self._mesh_spec_changed = False
+        # A geometry request opens the source without marking the whole
+        # model ready or publishing other children from a provider callback.
+        self._mesh_source_lock = threading.Lock()
+        self._mesh_source = None
+        self._mesh_source_stamp = None
         self._skeleton_assets: Dict[str, "SkeletonAsset"] = {}
         self._animation_assets: Dict[str, "AnimationClipAsset"] = {}
         self._resource_manager: GLBResourceManager | None = None
@@ -402,6 +407,41 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             blender_z_up_fix=self._blender_z_up_fix,
         )
 
+    def prepare_child_mesh(self, key: str, child: "MeshAsset", context):
+        from termin.glb.native import NativeGLBSceneData
+
+        if self._mesh_assets.get(key) is not child or self._source_path is None:
+            raise ValueError(f"Unknown mesh '{key}' in '{self.name}'")
+        # Only the first reader opens the container. Builders use independent
+        # buffers. Never enter ensure_loaded or run a publication under this lock.
+        with self._mesh_source_lock:
+            stat = self._source_path.stat()
+            stamp = (self._source_path, stat.st_mtime_ns, stat.st_size, self._effective_import_backend(),
+                     self._normalize_scale, self._convert_to_z_up, self._blender_z_up_fix)
+            if self._mesh_source_stamp != stamp or context.expected_version:
+                # Both path-based backends open the file themselves.
+                scene = self._parse_content(b"")
+                if scene is None:
+                    raise ValueError(f"Cannot open '{self._source_path}'")
+                self._mesh_source, self._mesh_source_stamp = scene, stamp
+            scene = self._mesh_source
+        if isinstance(scene, NativeGLBSceneData):
+            document = scene.native_document
+            return document.prepare_geometry(document.mesh_keys.index(key), convert_to_z_up=self._convert_to_z_up)
+        from termin.glb_adapters.instantiator import _glb_mesh_geometry
+
+        mesh = next((item for item in scene.meshes if item.name == key), None)
+        if mesh is None:
+            raise ValueError(f"No geometry for '{key}' in '{self.name}'")
+        from termin.mesh import TcMeshDraft
+
+        return TcMeshDraft.from_interleaved(*_glb_mesh_geometry(mesh))
+
+    def unload(self) -> None:
+        with self._mesh_source_lock:
+            self._mesh_source = self._mesh_source_stamp = None
+        super().unload()
+
     def _child_groups(self):
         return {
             "mesh": self._mesh_assets,
@@ -537,6 +577,8 @@ class GLBAsset(DataAsset["GLBSceneData"]):
             for asset, publish in prepared:
                 asset.set_runtime_data(publish(), loaded=True)
             self._retire_except(active)
+        with self._mesh_source_lock:
+            self._mesh_source = self._mesh_source_stamp = None
 
         if (previous != active or self._mesh_spec_changed) and self._source_path:
             with self._load_stage("save-spec"):

@@ -1,5 +1,7 @@
 #include <tcbase/tc_log.h>
 #include <tcbase/tc_resource_load.h>
+#include "resource_store_internal.h"
+#include <string.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -50,6 +52,12 @@ struct tc_resource_load_ticket {
     size_t refs; // one leader and zero or more independent observers
     tc_resource_load_result result;
     bool committing;
+};
+
+struct tc_resource_load_job {
+    tc_resource_load_ticket* leader;
+    tc_resource_load_context context;
+    char uuid[TC_UUID_SIZE];
 };
 
 // Only active calls are indexed. There is no coordinator state per idle asset.
@@ -234,7 +242,7 @@ static tc_resource_load_result select_request(tc_resource_load_context* context,
 
 static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc_resource_load_context* context) {
     const tc_resource_load_provider* provider = &t->owner->provider;
-    void* candidate = provider->prepare(context, provider->user);
+    void* candidate = tc_resource_load_poll(t) == TC_LOAD_PENDING ? provider->prepare(context, provider->user) : NULL;
 
     // Decide between cancellation and commit exactly once. Publication can
     // release an old snapshot and reenter the coordinator via its disposer.
@@ -242,8 +250,12 @@ static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc
     bool commit = candidate && t->result == TC_LOAD_PENDING;
     t->committing = commit;
     unlock();
-    bool published =
-        commit && tc_resource_store_publish(context->store, context->handle, context->expected_version, candidate);
+    bool published = false;
+    if (commit) {
+        published = provider->commit
+                        ? provider->commit(context, candidate, provider->user)
+                        : tc_resource_store_publish(context->store, context->handle, context->expected_version, candidate);
+    }
     lock();
     if (t->result == TC_LOAD_PENDING)
         t->result = published ? TC_LOAD_LOADED : TC_LOAD_FAILED;
@@ -261,18 +273,76 @@ static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc
     return result;
 }
 
-tc_resource_load_result tc_resource_load_request(tc_resource_store* store,
-                                                 tc_handle handle,
-                                                 tc_resource_load_mode mode,
-                                                 const tc_resource_load_context* parent,
-                                                 tc_resource_load_ticket** pending) {
+static tc_resource_load_result finish(tc_resource_load_ticket* leader, const tc_resource_load_context* context) {
+    tc_resource_load_result result = run_provider(leader, context);
+    if (result == TC_LOAD_FAILED)
+        tc_log_error("[resource_load] load failed for '%s'", context->uuid);
+    else if (result == TC_LOAD_CANCELLED)
+        tc_log_error("[resource_load] cancelled load for '%s'", context->uuid);
+    tc_resource_store_end_request(context->store, context->handle);
+    release_provider(leader->owner);
+    tc_resource_load_release(leader);
+    return result;
+}
+
+void tc_resource_load_run(tc_resource_load_job* job) {
+    finish(job->leader, &job->context);
+    free(job);
+}
+
+void tc_resource_load_cancel(tc_resource_load_job* job) {
+    lock();
+    job->leader->result = TC_LOAD_CANCELLED;
+    unlock();
+    tc_resource_load_run(job);
+}
+
+// The submit callback may hand the job to a worker that finishes before
+// submit returns. Keep both its registration and the observer alive.
+static tc_resource_load_result enqueue(tc_resource_load_ticket* leader, const tc_resource_load_context* context,
+                                        tc_resource_load_ticket** pending) {
+    registration* owner = leader->owner;
+    tc_resource_load_job* job = owner->provider.submit ? malloc(sizeof(*job)) : NULL;
+    if (!job) {
+        tc_log_error("[resource_load] missing executor or job allocation failed for '%s'", context->uuid);
+        lock();
+        if (leader->result == TC_LOAD_PENDING)
+            leader->result = TC_LOAD_FAILED;
+        unlock();
+        return finish(leader, context);
+    }
+    job->leader = leader;
+    job->context = *context;
+    memcpy(job->uuid, context->uuid, sizeof(job->uuid));
+    job->context.uuid = job->uuid;
+    lock();
+    ++owner->refs;
+    ++leader->refs;
+    unlock();
+    if (!owner->provider.submit(job, owner->provider.user))
+        tc_resource_load_cancel(job);
+    release_provider(owner);
+    tc_resource_load_result result = tc_resource_load_poll(leader);
+    if (result == TC_LOAD_PENDING && pending)
+        *pending = leader;
+    else
+        tc_resource_load_release(leader);
+    return result;
+}
+
+static tc_resource_load_result request(tc_resource_store* store,
+                                       tc_handle handle,
+                                       tc_resource_load_mode mode,
+                                       const tc_resource_load_context* parent,
+                                       tc_resource_load_ticket** pending,
+                                       bool deferred) {
     if (pending)
         *pending = NULL;
     if (!store || (mode != TC_LOAD_ENSURE && mode != TC_LOAD_RELOAD)) {
         tc_log_error("[resource_load] invalid store or load mode");
         return TC_LOAD_FAILED;
     }
-    if (!tc_resource_store_acquire(store, handle)) {
+    if (!tc_resource_store_begin_request(store, handle)) {
         tc_log_warn("[resource_load] expired declaration (%u,%u)", handle.index, handle.generation);
         return TC_LOAD_CANCELLED;
     }
@@ -284,19 +354,27 @@ tc_resource_load_result tc_resource_load_request(tc_resource_store* store,
     tc_resource_load_result result = select_request(&context, mode, pending, &info, &leader);
     unlock();
     if (leader)
-        result = run_provider(leader, &context);
+        return deferred ? enqueue(leader, &context, pending) : finish(leader, &context);
 
     if (result == TC_LOAD_REENTRANT)
         tc_log_error("[resource_load] dependency cycle: '%s' requested '%s' again", parent->uuid, info.uuid);
     else if (result == TC_LOAD_NO_PROVIDER)
         tc_log_warn("[resource_load] no provider for '%s'", info.uuid);
     else if (result == TC_LOAD_FAILED)
-        tc_log_error("[resource_load] %s failed for '%s'", leader ? "load" : "request allocation", info.uuid);
-
-    tc_resource_store_release(store, handle);
-    if (leader) {
-        release_provider(leader->owner);
-        tc_resource_load_release(leader);
-    }
+        tc_log_error("[resource_load] request allocation failed for '%s'", info.uuid);
+    tc_resource_store_end_request(store, handle);
     return result;
+}
+
+tc_resource_load_result tc_resource_load_request(tc_resource_store* store,
+                                                 tc_handle handle,
+                                                 tc_resource_load_mode mode,
+                                                 const tc_resource_load_context* parent,
+                                                 tc_resource_load_ticket** pending) {
+    return request(store, handle, mode, parent, pending, false);
+}
+
+tc_resource_load_result tc_resource_load_enqueue(tc_resource_store* store, tc_handle handle,
+                                                 tc_resource_load_ticket** pending) {
+    return request(store, handle, TC_LOAD_ENSURE, NULL, pending, true);
 }

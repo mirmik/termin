@@ -597,7 +597,7 @@ namespace termin {
     tc_phase_mask MeshRenderer::get_phase_mask() const {
         if (!visible_in_camera)
             return cast_shadow ? TC_PHASE_SHADOW : TC_PHASE_NONE;
-        const auto mesh = current_mesh_read();
+        const auto mesh = TcMeshRead::for_frame(current_mesh_handle());
         const auto base = TcMaterialRead::read_loaded(active_material_handle());
         tc_phase_mask mask = phase_mask_for_geometry(mesh.get(), base.get());
         for (const auto& slot : materials) {
@@ -676,9 +676,9 @@ namespace termin {
             (context.phase != TC_PHASE_NONE && !allows_phase(context.phase))) {
             return true;
         }
-        auto mesh = current_mesh_read();
+        auto mesh = TcMeshRead::for_frame(current_mesh_handle());
         if (!mesh)
-            return true;
+            return true; // Pending geometry is eligible on a subsequent frame.
         // Repeated slots, including distinct slots sharing one material, must
         // use the same publication even if a sink reloads it between emissions.
         // The usual single-material case needs no allocation.

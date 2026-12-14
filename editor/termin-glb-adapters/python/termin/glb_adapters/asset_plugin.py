@@ -79,7 +79,7 @@ class GLBRuntimePlugin:
         if asset is None:
             return
 
-        if not asset.is_loaded:
+        if not asset.is_loaded and not any(mesh.is_loaded for mesh in asset.get_mesh_assets().values()):
             return
 
         if not asset.should_reload_from_file():

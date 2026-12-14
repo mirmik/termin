@@ -4,6 +4,7 @@
 #include <tcbase/tc_resource_store.h>
 #include <tcbase/tc_string.h>
 #include <tcbase/tc_uuid.h>
+#include "resource_store_internal.h"
 
 #ifdef _WIN32
 #include <windows.h>
@@ -68,6 +69,7 @@ struct tc_resource_store {
     tc_resource_map* by_uuid;
     tc_resource_free_fn dispose;
     size_t live_versions;
+    size_t requests;
     bool closed;
 };
 
@@ -97,10 +99,11 @@ tc_resource_store* tc_resource_store_create(tc_pool_generation_epoch* epoch, tc_
 bool tc_resource_store_destroy(tc_resource_store* store) {
     if (!store)
         return true;
-    if (store->records.count || store->live_versions) {
-        tc_log_error("[resource_store] cannot destroy with %u live records and %zu live versions",
+    if (store->records.count || store->live_versions || store->requests) {
+        tc_log_error("[resource_store] cannot destroy with %u records, %zu versions and %zu requests",
                      store->records.count,
-                     store->live_versions);
+                     store->live_versions,
+                     store->requests);
         return false;
     }
     tc_resource_map_free(store->by_uuid);
@@ -190,6 +193,25 @@ bool tc_resource_store_acquire(tc_resource_store* store, tc_handle h) {
     return acquired;
 }
 
+bool tc_resource_store_begin_request(tc_resource_store* store, tc_handle h) {
+    lock(&store->mutex);
+    bool ok = !store->closed && store->requests != SIZE_MAX && retain_locked(tc_pool_get(&store->records, h));
+    if (ok)
+        ++store->requests;
+    unlock(&store->mutex);
+    return ok;
+}
+
+// The last request or retained snapshot can outlive a detached registry.
+static void unlock_and_finish_if_closed(tc_resource_store* store) {
+    const bool finished = store->closed && !store->requests && !store->live_versions;
+    unlock(&store->mutex);
+    if (finished) {
+        mutex_destroy(&store->mutex);
+        free(store);
+    }
+}
+
 static bool unpublish_locked(tc_resource_store* store, tc_handle h, resource_record* record) {
     if (!record || !tc_handle_eq(find_locked(store, record->uuid), h))
         return false;
@@ -209,10 +231,17 @@ bool tc_resource_store_unpublish(tc_resource_store* store, tc_handle h) {
     return removed;
 }
 
-bool tc_resource_store_release(tc_resource_store* store, tc_handle h) {
+static bool release_record(tc_resource_store* store, tc_handle h, bool request) {
     tc_resource_snapshot* detached = NULL;
     bool retired = false;
     lock(&store->mutex);
+    if (request) {
+        --store->requests;
+        if (store->closed) {
+            unlock_and_finish_if_closed(store);
+            return true;
+        }
+    }
     resource_record* record = tc_pool_get(&store->records, h);
     if (!record) {
         unlock(&store->mutex);
@@ -230,6 +259,14 @@ bool tc_resource_store_release(tc_resource_store* store, tc_handle h) {
         tc_log_error("[resource_store] retired slot %u after handle generation exhaustion", h.index);
     tc_resource_snapshot_release(detached);
     return true;
+}
+
+bool tc_resource_store_release(tc_resource_store* store, tc_handle h) {
+    return release_record(store, h, false);
+}
+
+void tc_resource_store_end_request(tc_resource_store* store, tc_handle h) {
+    release_record(store, h, true);
 }
 
 bool tc_resource_store_publish(tc_resource_store* store, tc_handle h, uint64_t expected_version, void* payload) {
@@ -332,12 +369,7 @@ void tc_resource_snapshot_release(const tc_resource_snapshot* snapshot) {
         free(owned);
         lock(&store->mutex);
         --store->live_versions;
-        const bool finished = store->closed && !store->live_versions;
-        unlock(&store->mutex);
-        if (finished) {
-            mutex_destroy(&store->mutex);
-            free(store);
-        }
+        unlock_and_finish_if_closed(store);
     }
 }
 
@@ -356,7 +388,8 @@ bool tc_resource_snapshot_retain(const tc_resource_snapshot* snapshot) {
 }
 
 bool tc_resource_store_alias(tc_resource_store* store, tc_handle h, const char* uuid) {
-    if (!uuid || !*uuid || strlen(uuid) >= TC_UUID_SIZE) {
+    const size_t length = uuid ? strlen(uuid) : 0;
+    if (!length || length >= TC_UUID_SIZE) {
         tc_log_error("[resource_store] invalid alias");
         return false;
     }
@@ -368,7 +401,7 @@ bool tc_resource_store_alias(tc_resource_store* store, tc_handle h, const char* 
         resource_alias* alias = malloc(sizeof(*alias));
         ok = alias && tc_resource_map_add(store->by_uuid, uuid, tc_pack_index(h.index));
         if (ok) {
-            strcpy(alias->uuid, uuid);
+            memcpy(alias->uuid, uuid, length + 1);
             alias->next = record->aliases;
             record->aliases = alias;
         } else {
@@ -520,10 +553,5 @@ void tc_resource_store_close(tc_resource_store* store) {
     }
     lock(&store->mutex);
     store->closed = true;
-    const bool finished = !store->live_versions;
-    unlock(&store->mutex);
-    if (finished) {
-        mutex_destroy(&store->mutex);
-        free(store);
-    }
+    unlock_and_finish_if_closed(store);
 }

@@ -7,8 +7,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from termin.base import log
-from termin.mesh import Mesh3, TcMesh
-from termin_assets import DataAsset
+from termin.mesh import (
+    Mesh3, MeshLoadRequest, MeshLoadStatus, TcMesh, tc_mesh_is_loaded,
+    tc_mesh_register_loader, tc_mesh_unregister_loader,
+)
+from termin_assets import DataAsset, get_resource_manager
+from termin_assets.resource_handle import register_resource_provider
 from termin.default_assets.mesh.mesh_spec import DEFAULT_AXIS_X, DEFAULT_AXIS_Y, DEFAULT_AXIS_Z
 
 if TYPE_CHECKING:
@@ -40,6 +44,8 @@ class MeshAsset(DataAsset[TcMesh]):
         uuid: str | None = None,
     ):
         super().__init__(data=mesh_data, name=name, source_path=source_path, uuid=uuid)
+        self._retired = False
+        self._coordinated = False
 
         # Spec settings (parsed from spec file)
         self._scale: float = 1.0
@@ -49,6 +55,57 @@ class MeshAsset(DataAsset[TcMesh]):
         self._flip_uv_v: bool = False
 
     # --- Convenience property ---
+
+    @property
+    def is_loaded(self) -> bool:
+        # Native publication may happen after the catalog callback returns.
+        mesh = self.cached_data
+        return mesh is not None and tc_mesh_is_loaded(mesh)
+
+    def _catalog_mesh(self) -> TcMesh | None:
+        # Detaching the provider must not turn a managed declaration into
+        # a standalone import while its original prepare is still running.
+        if self._coordinated:
+            return self.cached_data
+        manager = get_resource_manager()
+        if manager is not None and manager.get_asset_by_uuid(self.uuid) is self:
+            self._coordinated = True
+            return self.cached_data
+        return None
+
+    def _load(self) -> bool:
+        if self._retired:
+            return False
+        if self.is_loaded:
+            return True
+        mesh = self._catalog_mesh()
+        if mesh is None:
+            # Standalone import tools can own a local, unbound catalog.
+            return super()._load()
+        return MeshLoadRequest(mesh).status == MeshLoadStatus.LOADED
+
+    def reload(self) -> bool:
+        if self._retired:
+            return False
+        mesh = self._catalog_mesh()
+        if mesh is None:
+            return super().reload()
+        if MeshLoadRequest(mesh, reload=True).status != MeshLoadStatus.LOADED:
+            return False
+        self._bump_version()
+        return True
+
+    def retire(self) -> None:
+        """A removed file must never resolve its UUID to a later declaration."""
+        self._retired = True
+        mesh = self.cached_data
+        if mesh is not None and mesh.is_valid and not mesh._unpublish():
+            log.warn(f"[MeshAsset] Already unpublished mesh '{self.uuid}'")
+        self.unload()
+
+    @DataAsset.data.getter
+    def data(self) -> TcMesh | None:
+        return self.cached_data if self.is_loaded or self._load() else None
 
     @property
     def mesh_data(self) -> TcMesh | None:
@@ -119,11 +176,10 @@ class MeshAsset(DataAsset[TcMesh]):
 
     def declare_runtime_mesh(self) -> TcMesh:
         """Retain the native UUID, including any geometry already published for it."""
-        from termin.mesh import (
-            tc_mesh_declare,
-            tc_mesh_is_loaded,
-        )
+        from termin.mesh import tc_mesh_declare
 
+        if self._retired:
+            raise RuntimeError(f"Retired mesh declaration '{self.uuid}'")
         tc_mesh = tc_mesh_declare(self._uuid, self._name)
         if tc_mesh.is_valid:
             self._data = tc_mesh
@@ -132,7 +188,17 @@ class MeshAsset(DataAsset[TcMesh]):
 
     # --- Content parsing ---
 
+    def prepare_geometry(self, context):
+        """Return private geometry only. The coordinator owns publication."""
+        if self._parent_asset is not None:
+            return self._parent_asset.prepare_child_mesh(self._parent_key, self, context)
+        return self._parse_mesh3(self._read_file())
+
     def _parse_content(self, content: bytes) -> TcMesh | None:
+        mesh = self._parse_mesh3(content)
+        return self._populate_or_create_tc_mesh(mesh) if mesh is not None else None
+
+    def _parse_mesh3(self, content: bytes) -> Mesh3 | None:
         """Parse mesh content (STL or OBJ based on file extension)."""
         if self._source_path is None:
             return None
@@ -150,10 +216,7 @@ class MeshAsset(DataAsset[TcMesh]):
             log.warn(f"[MeshAsset] Unsupported format: {ext}")
             return None
 
-        if mesh3 is None:
-            return None
-
-        return self._populate_or_create_tc_mesh(mesh3)
+        return mesh3
 
     def _populate_or_create_tc_mesh(self, mesh3: Mesh3) -> TcMesh | None:
         """Populate existing declared TcMesh or create new one."""
@@ -321,9 +384,12 @@ class BuiltinMeshAsset(MeshAsset):
         self._build_geometry = build_geometry
         self.declare_runtime_mesh()
 
-    def _load(self) -> bool:
-        from termin.mesh import tc_mesh_is_loaded
+    def prepare_geometry(self, context):
+        return self._build_geometry()
 
+    def _load(self) -> bool:
+        if self._catalog_mesh() is not None:
+            return super()._load()
         mesh = self.declare_runtime_mesh()
         if not mesh.is_valid:
             return False
@@ -334,3 +400,25 @@ class BuiltinMeshAsset(MeshAsset):
                 return False
             self.set_runtime_data(mesh)
         return True
+
+
+def _install_mesh_provider(factory, submit):
+    def prepare(context):
+        manager = factory()
+        asset = manager.get_asset_by_uuid(context.uuid) if manager is not None else None
+        if not isinstance(asset, MeshAsset):
+            raise LookupError(f"No mesh in catalog for '{context.uuid}'")
+        target = asset.cached_data
+        if target is None or not context.matches(target):
+            raise RuntimeError(f"Retired mesh declaration for '{context.uuid}'")
+        asset._coordinated = True
+        draft = asset.prepare_geometry(context)
+        if manager.get_asset_by_uuid(context.uuid) is not asset or asset.cached_data is not target:
+            raise RuntimeError(f"Mesh catalog changed while preparing '{context.uuid}'")
+        return draft
+
+    token = tc_mesh_register_loader(prepare, submit)
+    return lambda: tc_mesh_unregister_loader(token)
+
+
+register_resource_provider(_install_mesh_provider)

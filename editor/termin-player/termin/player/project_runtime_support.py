@@ -179,6 +179,7 @@ def open_source_project_resources(
     asset_issues: list[SourceAssetIssue] | None = None,
 ) -> Iterator[DefaultResourceManager]:
     """Load source-project modules and assets, giving explicit files UUID precedence."""
+    from termin_assets.resource_handle import shutdown_resource_providers
     from termin.stdlib import stdlib_root
 
     def close_modules(runtime: ProjectModulesRuntime) -> None:
@@ -194,6 +195,7 @@ def open_source_project_resources(
             project_root, log_prefix=log_prefix, scene_manager=scene_manager,
         )
         cleanup.callback(close_modules, runtime)
+        cleanup.callback(shutdown_resource_providers)
         resource_manager = DefaultResourceManager.instance()
         preferred_keys: set[tuple[str, str]] = set()
         for result in preferred_assets:

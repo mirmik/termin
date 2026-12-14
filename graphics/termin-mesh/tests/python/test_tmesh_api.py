@@ -8,7 +8,6 @@ from threading import Barrier
 import numpy as np
 import termin.mesh
 import pytest
-from termin.base import clear_resource_loader, set_resource_loader
 from termin.base._geom_native import Ray3, Vec3
 
 
@@ -872,19 +871,13 @@ def test_surface_edge_query_loads_declared_mesh_before_validating_start_triangle
     )
     indices = np.array([0, 1, 2], dtype=np.uint32)
 
-    def load_mesh(resource_uuid: str) -> bool:
-        assert resource_uuid == mesh_uuid
-        return termin.mesh.tc_mesh_set_data(
-            declared,
-            vertices,
-            3,
-            layout,
-            indices,
-            "surface-edge-lazy",
-        )
+    def load_mesh(context):
+        assert context.uuid == mesh_uuid
+        assert context.matches(declared)
+        return termin.mesh.TcMeshDraft.from_interleaved(vertices, 3, indices, layout, [])
 
     assert not termin.mesh.tc_mesh_is_loaded(declared)
-    set_resource_loader(load_mesh)
+    token = termin.mesh.tc_mesh_register_loader(load_mesh)
     try:
         hit = declared.find_surface_edge(
             start_triangle=0,
@@ -892,7 +885,7 @@ def test_surface_edge_query_loads_declared_mesh_before_validating_start_triangle
             normal=Vec3.up(),
         )
     finally:
-        clear_resource_loader()
+        assert termin.mesh.tc_mesh_unregister_loader(token)
 
     assert termin.mesh.tc_mesh_is_loaded(declared)
     assert hit is not None

@@ -64,6 +64,30 @@ def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup:
     return scene
 
 
+def _prepare_preview_geometry(scene) -> None:
+    """A one-shot capture cannot defer a cold mesh to a later frame."""
+    from termin.foliage import FoliageLayerComponent
+    from termin.mesh import MeshLoadRequest, MeshLoadStatus, tc_mesh_is_loaded
+    from termin.mesh.components import MeshComponent
+
+    def prepare(mesh, entity):
+        if mesh.is_valid and not tc_mesh_is_loaded(mesh):
+            status = MeshLoadRequest(mesh).wait()
+            if status != MeshLoadStatus.LOADED:
+                raise RuntimeError(f"Cannot prepare mesh '{mesh.uuid}' on '{entity.name}' for preview ({status})")
+
+    for entity in scene.get_all_entities():
+        if not entity.enabled or not entity.visible:
+            continue
+        component = entity.get_component(MeshComponent)
+        renderer = entity.get_tc_component("MeshRenderer")
+        if component is not None and renderer and renderer.enabled:
+            prepare(component.get_mesh(), entity)
+        foliage = entity.get_component(FoliageLayerComponent)
+        if foliage is not None and foliage.enabled and foliage.foliage_uuid:
+            prepare(foliage.prototype_mesh, entity)
+
+
 def _require_close_scene(scene_manager, key) -> None:
     _require(scene_manager.close_scene(key), f"could not close preview scene {key.identity}")
 
@@ -255,6 +279,8 @@ def _run_job(job: dict, workspace: Path) -> dict:
         )
         cleanup.callback(manager.set_pipeline_factory, None)
         scene = _load_scene(engine, project, scene_identity, resource_manager, cleanup)
+        if views:
+            _prepare_preview_geometry(scene)
         renderer = _PreviewRenderer(manager, scene, tuple(views[0]["size"]), cleanup) if views else None
         layers = debug_geometry_types()
         for item in layers:

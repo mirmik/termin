@@ -1,0 +1,220 @@
+"""CPU diagnostic for #4287. Run each case in a fresh SDK process on a project copy."""
+
+import argparse
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack
+from functools import wraps
+import json
+from pathlib import Path
+import sys
+from threading import Event
+from time import perf_counter
+from unittest.mock import patch
+
+from termin.bootstrap import bootstrap_player
+from termin.default_assets.mesh.asset import MeshAsset
+from termin.default_assets.render.material_asset import MaterialAsset
+from termin.default_assets.resource_manager import DefaultResourceManager
+from termin.player import PlayerRuntime, bake_lighting
+from termin.render import configure_project_render_phases, scene_render_state
+from termin_assets.data_asset import DataAsset
+
+MISSION = "Scenes/ColdRelayShift.scene"
+MENU_MATERIAL = "1882d9c8-2d00-5a36-b43a-0b7a0488c3c5"
+MATERIAL = "031495ee-16ad-5160-8154-17f0c619ba26"
+MESH = "4c0f57f3-03c9-56e7-8d9e-272e56fc1aba"
+SIBLING = "150fed35-6403-5024-9c9d-87218fbfa385"
+
+
+def initialize(game):
+    bootstrap_player()
+    game._bootstrap_started = True
+    configure_project_render_phases(game.render_phase_names)
+    game._configure_backend_default()
+    game._ensure_texture_registry()
+    if not game._ensure_engine_core():
+        raise RuntimeError("EngineCore initialization failed")
+    game._engine.scene_manager.configure_entity_classification(game.layer_names, game.flag_names)
+    if not game._configure_shader_runtime():
+        raise RuntimeError("Shader runtime initialization failed")
+    game._resource_manager = DefaultResourceManager.instance()
+    game._register_components()
+    game._scan_project_assets()
+    if game._materialize_runtime_scene(game.scene_name, bind=False) is None:
+        raise RuntimeError("Cannot load MainMenu")
+    return game.resource_manager
+
+
+def read(catalog, kind, uuid):
+    handle = catalog.get_asset_by_uuid(uuid).cached_data
+    return handle.mesh if kind == "MeshAsset" else handle.read()
+
+
+def prefetch(catalog, requests):
+    for kind, uuid in requests:
+        if read(catalog, kind, uuid) is None:
+            raise RuntimeError(f"Cannot preload {kind} {uuid}")
+
+
+def measure(game, catalog, args):
+    timings = defaultdict(list)
+    requests = []
+
+    def timed(func, label=None):
+        @wraps(func)
+        def wrapper(*a, **kw):
+            start = perf_counter()
+            result = func(*a, **kw)
+            elapsed = (perf_counter() - start) * 1000
+            name = label or type(a[0]).__name__
+            timings[name].append(elapsed)
+            if not label:
+                asset = a[0]
+                print("PROBE load", name, asset.uuid, asset.name, result, round(elapsed, 2))
+                if name in ("MaterialAsset", "MeshAsset"):
+                    requests.append((name, asset.uuid))
+            return result
+        return wrapper
+
+    if args.preload:
+        manifest = json.loads(args.preload.read_text())
+        with ThreadPoolExecutor(1) as pool:
+            pool.submit(timed(prefetch, "preload"), catalog, manifest).result()
+
+    with ExitStack() as stack:
+        stack.enter_context(patch.object(DataAsset, "_load", timed(DataAsset._load)))
+        stack.enter_context(patch.object(MeshAsset, "prepare_geometry", timed(MeshAsset.prepare_geometry)))
+        for cls, name in [(bake_lighting.Lighting, "read"), (bake_lighting.Geometry, "collect")]:
+            wrapper = timed(vars(cls)[name].__func__, name)
+            stack.enter_context(patch.object(cls, name, classmethod(wrapper)))
+        apply = timed(bake_lighting.apply_baked_lighting, "apply_baked_lighting")
+        stack.enter_context(patch.object(bake_lighting, "apply_baked_lighting", apply))
+        materialize = timed(game._materialize_runtime_scene, "materialize")
+        if args.worker:
+            # Only touch the already loaded menu material on the caller.
+            # SceneManager is shared and the new scene is visible during this experiment.
+            handle = catalog.get_asset_by_uuid(MENU_MATERIAL).cached_data
+            count = 0
+            with ThreadPoolExecutor(1) as pool:
+                future = pool.submit(materialize, MISSION, bind=False)
+                while not future.done():
+                    if handle.read() is None:
+                        raise RuntimeError("Lost menu material")
+                    count += 1
+                    wait([future], timeout=0.016)
+                scene = future.result()
+            print("PROBE menu_reads", count)
+        else:
+            scene = materialize(MISSION, bind=False)
+    if scene is None or not scene_render_state(scene).has_sky_visibility:
+        raise RuntimeError("Expected a matching lighting file")
+    for name, calls in timings.items():
+        print("PROBE inclusive_ms", name, len(calls), round(sum(calls), 2))
+    if args.save:
+        args.save.write_text(json.dumps(requests, indent=2) + "\n")
+
+
+def collide(game, catalog, args):
+    mesh = args.block == "mesh"
+    kind, uuid = ("MeshAsset", MESH) if mesh else ("MaterialAsset", MATERIAL)
+    cls, method, target = ((MeshAsset, "prepare_geometry", MESH) if mesh
+                           else (MaterialAsset, "_parse_content", MATERIAL))
+    original = vars(cls)[method]
+    entered, release, expired = Event(), Event(), Event()
+
+    def blocked(asset, *a, **kw):
+        if mesh:
+            draft = original(asset, *a, **kw)
+        if asset.uuid == target:
+            entered.set()
+            if not release.wait(30):
+                expired.set()
+                raise TimeoutError("Worker was not released")
+        return draft if mesh else original(asset, *a, **kw)
+
+    with patch.object(cls, method, blocked), ThreadPoolExecutor(1) as pool:
+        future = pool.submit(read, catalog, kind, uuid)
+        try:
+            if not entered.wait(15):
+                raise TimeoutError("Worker did not reach the barrier")
+            if mesh:
+                from termin.mesh import MeshLoadRequest
+
+                observer = MeshLoadRequest(catalog.get_asset_by_uuid(MESH).cached_data)
+                print("PROBE request", observer.status)
+                sibling = catalog.get_asset_by_uuid(SIBLING)
+                print("PROBE parent_loaded", sibling.embedded_parent.is_loaded,
+                      "sibling_ready", sibling.cached_data.mesh is not None)
+            print("PROBE same_ready", read(catalog, kind, uuid) is not None,
+                  "menu_version", read(catalog, "MaterialAsset", MENU_MATERIAL).version)
+            scene = game._materialize_runtime_scene(MISSION, bind=False)
+            print("PROBE accepted", scene is not None, "lighting",
+                  scene is not None and scene_render_state(scene).has_sky_visibility)
+        finally:
+            release.set()
+        if future.result() is None or expired.is_set() or read(catalog, kind, uuid) is None:
+            raise RuntimeError("Worker failed or published no data")
+    if mesh:
+        print("PROBE request_after", observer.status)
+        print("PROBE sibling_after", sibling.cached_data.mesh is not None)
+    if scene is not None:
+        print("PROBE after", scene_render_state(scene).has_sky_visibility)
+        print("PROBE manual_retry", bake_lighting.apply_baked_lighting(scene, args.project / MISSION),
+              scene_render_state(scene).has_sky_visibility)
+
+
+def replace_between_checks(game, catalog, args):
+    from termin.mesh import TcMesh
+
+    bindings = bake_lighting.lightmap_bindings
+
+    def replace(*a, **kw):
+        handle = catalog.get_asset_by_uuid(MESH).cached_data
+        old = handle.mesh
+        vertices = old.get_vertices_buffer().copy().reshape(old.vertex_count, -1)
+        vertices[:, old.layout.find("position")["offset"] // 4] += 1
+        candidate = TcMesh.from_interleaved_with_submeshes(
+            vertices, old.vertex_count, old.get_indices_buffer(), old.layout, old.submeshes)
+        handle._replace_content(candidate, old.version)
+        print("PROBE replaced", old.version, handle.mesh.version)
+        return bindings(*a, **kw)
+
+    with patch.object(bake_lighting, "lightmap_bindings", replace):
+        scene = game._materialize_runtime_scene(MISSION, bind=False)
+    print("PROBE first_lighting", scene_render_state(scene).has_sky_visibility)
+    print("PROBE recheck", bake_lighting.apply_baked_lighting(scene, args.project / MISSION),
+          scene_render_state(scene).has_sky_visibility)
+
+
+def run(game, args):
+    catalog = initialize(game)
+    menu = read(catalog, "MaterialAsset", MENU_MATERIAL)
+    print("PROBE gil", sys._is_gil_enabled(), "menu_version", menu.version)
+    if args.replace:
+        replace_between_checks(game, catalog, args)
+    elif args.block:
+        collide(game, catalog, args)
+    else:
+        measure(game, catalog, args)
+    print("PROBE retained_menu", menu.version, len(menu.phases))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("project", type=Path, help="Disposable ChronoSquad project directory")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--worker", action="store_true", help="Run materialization on one isolated worker")
+    mode.add_argument("--replace", action="store_true", help="Change geometry before binding the lightmap")
+    mode.add_argument("--save", type=Path, help="Write cold mesh and material requests to JSON")
+    mode.add_argument("--preload", type=Path, help="Replay saved requests on one worker before loading")
+    mode.add_argument("--block", choices=["mesh", "material"])
+    options = parser.parse_args()
+    options.project = options.project.resolve()
+    if not (options.project / (MISSION + ".lighting")).is_file():
+        parser.error("ColdRelayShift.scene.lighting is required")
+    runtime = PlayerRuntime(options.project, "Scenes/MainMenu.scene")
+    try:
+        run(runtime, options)
+    finally:
+        runtime.shutdown()

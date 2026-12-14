@@ -185,13 +185,13 @@ class DefaultResourceManagerBase(DefaultAssetRegistryFactoryMixin, AssetRuntimeM
         if instance is None:
             return
 
+        from termin_assets.resource_handle import shutdown_resource_providers
+
+        shutdown_resource_providers()
         try:
             instance.clear_runtime_state()
         finally:
             cls._instance = None
-            from termin_assets import set_resource_manager_factory
-
-            set_resource_manager_factory(None)
 
     @classmethod
     def _reset_for_testing(cls) -> None:

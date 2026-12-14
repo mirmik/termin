@@ -194,7 +194,13 @@ def _glb_mesh_to_tc_mesh(glb_mesh: "GLBMeshData", uuid: str = "") -> "TcMesh":
         glb_mesh: Mesh data from GLB file
         uuid: Optional UUID to use for TcMesh (if empty, generates new)
     """
-    from termin.mesh import TcMesh, TcVertexLayout
+    from termin.mesh import TcMesh
+
+    return TcMesh.from_interleaved_with_submeshes(*_glb_mesh_geometry(glb_mesh), glb_mesh.name, uuid)
+
+
+def _glb_mesh_geometry(glb_mesh: "GLBMeshData"):
+    from termin.mesh import TcVertexLayout
 
     vertices = glb_mesh.vertices.astype(np.float32)
     indices = glb_mesh.indices.astype(np.uint32).ravel()
@@ -261,9 +267,7 @@ def _glb_mesh_to_tc_mesh(glb_mesh: "GLBMeshData", uuid: str = "") -> "TcMesh":
     # Flatten buffer for TcMesh
     buffer_flat = buffer.ravel().astype(np.float32)
 
-    return TcMesh.from_interleaved_with_submeshes(
-        buffer_flat, num_verts, indices, layout, _glb_submeshes_to_tc(glb_mesh), glb_mesh.name, uuid
-    )
+    return buffer_flat, num_verts, indices, layout, _glb_submeshes_to_tc(glb_mesh)
 
 
 def _glb_skin_to_tc_skeleton(skin, nodes, uuid: str = "") -> "TcSkeleton":

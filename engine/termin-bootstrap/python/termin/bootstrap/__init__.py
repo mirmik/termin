@@ -128,6 +128,9 @@ def _shutdown_python_components() -> None:
 
 def shutdown_runtime() -> None:
     """Release native process-global runtime registries."""
+    from termin_assets.resource_handle import shutdown_resource_providers
+
+    shutdown_resource_providers()
     _shutdown_runtime_native()
 
 

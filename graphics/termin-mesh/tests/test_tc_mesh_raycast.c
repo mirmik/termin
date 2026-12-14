@@ -306,7 +306,8 @@ typedef struct lazy_load_state {
     bool uuid_survived;
 } lazy_load_state;
 
-static bool mesh_test_loader(const char* uuid, void* user_data) {
+static bool mesh_test_loader(const tc_resource_load_context* context, tc_mesh_data_builder* builder, void* user_data) {
+    const char* uuid = context->uuid;
     lazy_load_state* state = user_data;
     ++state->calls;
     const size_t initial_count = tc_mesh_count();
@@ -327,6 +328,9 @@ static bool mesh_test_loader(const char* uuid, void* user_data) {
     if (state->mode == LOAD_FAIL)
         return false;
     if (state->mode == LOAD_DESTROY || state->mode == LOAD_REPLACE) {
+        // The coordinator owns a reference until return. Retire this
+        // generation explicitly before giving up the catalog's reference.
+        GUARD_C_CHECK(tc_mesh_unpublish(state->target));
         GUARD_C_CHECK(tc_mesh_release(state->target));
         if (state->mode == LOAD_REPLACE)
             state->replacement = tc_mesh_declare(uuid, "replacement");
@@ -345,7 +349,11 @@ static bool mesh_test_loader(const char* uuid, void* user_data) {
     const float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
     const uint32_t indices[] = {0, 1, 2};
     const tc_vertex_layout layout = tc_vertex_layout_pos();
-    return tc_mesh_set_data(state->target, vertices, 3, &layout, indices, 3, "lazy triangle");
+    if (!tc_mesh_data_builder_allocate(builder, 3, &layout, 3, 0))
+        return false;
+    memcpy(builder->vertices, vertices, sizeof(vertices));
+    memcpy(builder->indices, indices, sizeof(indices));
+    return true;
 }
 
 static lazy_load_state begin_lazy_mesh_test(enum lazy_load_mode mode) {
@@ -359,7 +367,6 @@ static lazy_load_state begin_lazy_mesh_test(enum lazy_load_mode mode) {
 }
 
 static void end_lazy_mesh_test(void) {
-    tc_resource_clear_loader();
     tc_log_set_callback(NULL);
     tc_mesh_shutdown();
 }
@@ -367,7 +374,7 @@ static void end_lazy_mesh_test(void) {
 GUARD_C_TEST(test_mesh_lazy_queries_reacquire_after_pool_growth) {
     for (int query_kind = 0; query_kind < 4; ++query_kind) {
         lazy_load_state state = begin_lazy_mesh_test(LOAD_GROW);
-        tc_resource_set_loader(mesh_test_loader, &state);
+        GUARD_C_CHECK(tc_mesh_register_loader((tc_mesh_load_provider){.prepare = mesh_test_loader, .user = &state}));
         const tc_mesh_ray ray = make_default_ray();
         tc_mesh_hit hit;
         tc_mesh_surface_edge_hit edge;
@@ -404,7 +411,7 @@ GUARD_C_TEST(test_mesh_lazy_queries_reacquire_after_pool_growth) {
 GUARD_C_TEST(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_change) {
     for (enum lazy_load_mode mode = LOAD_FAIL; mode <= LOAD_REBOOTSTRAP; ++mode) {
         lazy_load_state state = begin_lazy_mesh_test(mode);
-        tc_resource_set_loader(mesh_test_loader, &state);
+        GUARD_C_CHECK(tc_mesh_register_loader((tc_mesh_load_provider){.prepare = mesh_test_loader, .user = &state}));
         g_raycast_error_log_count = 0;
         tc_log_set_callback(capture_raycast_log);
         tc_mesh_hit hit;
@@ -425,8 +432,11 @@ GUARD_C_TEST(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_chan
         if (mode == LOAD_REPLACE || mode == LOAD_REBOOTSTRAP) {
             GUARD_C_CHECK(tc_mesh_is_valid(state.replacement));
             GUARD_C_CHECK_FALSE(tc_mesh_is_loaded(state.replacement));
-            GUARD_C_CHECK_EQ_UINT(state.target.index, state.replacement.index);
-            GUARD_C_CHECK(state.target.generation != state.replacement.generation);
+            GUARD_C_CHECK(!tc_mesh_handle_eq(state.target, state.replacement));
+            if (mode == LOAD_REBOOTSTRAP) {
+                GUARD_C_CHECK_EQ_UINT(state.target.index, state.replacement.index);
+                GUARD_C_CHECK(state.target.generation != state.replacement.generation);
+            }
         }
         end_lazy_mesh_test();
     }
@@ -435,7 +445,7 @@ GUARD_C_TEST(test_mesh_lazy_load_rejects_failure_disappearance_and_identity_chan
 
 GUARD_C_TEST(test_mesh_pointer_queries_require_resident_data_without_loading) {
     lazy_load_state state = begin_lazy_mesh_test(LOAD_GROW);
-    tc_resource_set_loader(mesh_test_loader, &state);
+    GUARD_C_CHECK(tc_mesh_register_loader((tc_mesh_load_provider){.prepare = mesh_test_loader, .user = &state}));
     const tc_mesh_ray ray = make_default_ray();
     GUARD_C_CHECK(tc_mesh_read(state.target) == NULL);
     tc_mesh empty = {0};

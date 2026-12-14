@@ -391,6 +391,14 @@ namespace {
             return result;
         }
 
+        termin::TcMeshDraft prepare_geometry(size_t index, bool convert) {
+            termin::TcMeshDraft draft;
+            termin_glb_error error{};
+            if (!termin_glb_document_prepare_mesh(document_, index, &draft.data, convert, &error))
+                throw native_error(error);
+            return draft;
+        }
+
         std::unique_ptr<PreparedMesh> prepare_mesh(size_t index, const std::string& uuid,
                                                      const std::string& name, bool convert,
                                                      const termin::TcMesh* existing) {
@@ -448,6 +456,8 @@ NB_MODULE(_glb_native, module) {
         .def_prop_ro("materials", &NativeDocument::materials)
         .def("material_info", &NativeDocument::material_info, nb::arg("material_index"))
         .def("rig_data", &NativeDocument::rig_data)
+        .def("prepare_geometry", &NativeDocument::prepare_geometry,
+             nb::arg("mesh_index"), nb::arg("convert_to_z_up"))
         .def("prepare_mesh",
              &NativeDocument::prepare_mesh,
              nb::arg("mesh_index"),

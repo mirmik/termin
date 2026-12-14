@@ -408,7 +408,7 @@ namespace termin {
     std::optional<std::array<float, 6>> FoliageLayerComponent::compute_world_bounds() const {
         TcFoliageData foliage = TcFoliageData::from_uuid(foliage_uuid);
         if (!foliage.ensure_loaded() || foliage.instance_count() == 0) return std::nullopt;
-        const auto mesh = prototype_mesh.read_loaded();
+        const auto mesh = TcMeshRead::for_frame(prototype_mesh.handle);
         if (!mesh) return std::nullopt;
         float radius = 0.0f;
         for (size_t i = 0; i < mesh->vertex_count; ++i) {
@@ -440,7 +440,7 @@ namespace termin {
         if (!enabled || foliage_uuid.empty() || !prototype_mesh.is_valid() || !material.is_valid()) {
             return TC_PHASE_NONE;
         }
-        const auto mesh = prototype_mesh.read_loaded();
+        const auto mesh = TcMeshRead::for_frame(prototype_mesh.handle);
         const auto held = material.read_loaded();
         return phase_mask_for_geometry(mesh.get(), held.get());
     }
@@ -472,12 +472,8 @@ namespace termin {
             return true;
         }
 
-        const auto mesh = prototype_mesh.read_loaded();
-        if (!mesh) {
-            tc::Log::error("[FoliageLayerComponent] cannot emit foliage RenderItem: prototype mesh is missing");
-            return false;
-        }
-        if (mesh->index_count == 0) {
+        const auto mesh = TcMeshRead::for_frame(prototype_mesh.handle);
+        if (!mesh || mesh->index_count == 0) {
             return true;
         }
         const auto mat = material.read_loaded();

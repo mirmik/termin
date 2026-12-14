@@ -675,6 +675,10 @@ class NativeGLBDocument:
             )
         return tuple(materials), tuple(textures)
 
+    def prepare_geometry(self, mesh_index: int, *, convert_to_z_up: bool = True):
+        """Return private geometry for a coordinator-owned publication."""
+        return self._document.prepare_geometry(mesh_index, convert_to_z_up)
+
     def prepare_mesh(
         self,
         mesh_index: int,

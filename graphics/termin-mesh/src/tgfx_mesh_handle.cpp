@@ -169,17 +169,7 @@ namespace termin {
             return std::string(bytes) + suffix;
         }
 
-        struct GeometryBuilder {
-            tc_mesh_data_builder data{};
-            ~GeometryBuilder() {
-                tc_mesh_data_builder_discard(&data);
-            }
-            GeometryBuilder() = default;
-            GeometryBuilder(const GeometryBuilder&) = delete;
-            GeometryBuilder& operator=(const GeometryBuilder&) = delete;
-        };
-
-        bool pack_mesh(GeometryBuilder& builder, const Mesh3& mesh, const tc_vertex_layout* custom_layout) {
+        bool pack_mesh(TcMeshDraft& builder, const Mesh3& mesh, const tc_vertex_layout* custom_layout) {
             if (mesh.vertices.empty()) {
                 return false;
             }
@@ -254,7 +244,7 @@ namespace termin {
 
     bool TcMesh::set_from_mesh3(const Mesh3& mesh, const tc_vertex_layout* custom_layout) {
         const auto expected = version();
-        GeometryBuilder builder;
+        TcMeshDraft builder;
         return is_valid() && pack_mesh(builder, mesh, custom_layout) &&
                tc_mesh_data_builder_commit(
                    handle, expected, &builder.data, mesh.name.empty() ? nullptr : mesh.name.c_str());
@@ -418,7 +408,7 @@ namespace termin {
             if (existing.version())
                 return existing;
         }
-        GeometryBuilder builder;
+        TcMeshDraft builder;
         if (!pack_mesh(builder, mesh, custom_layout))
             return {};
         if (uuid_str.empty()) {
@@ -434,20 +424,28 @@ namespace termin {
         return result;
     }
 
-    TcMesh TcMesh::from_interleaved(const TcMeshCreateInfo& info) {
+    TcMeshDraft TcMeshDraft::from_mesh3(const Mesh3& mesh) {
+        TcMeshDraft builder;
+        if (!pack_mesh(builder, mesh, nullptr))
+            return {};
+        return builder;
+    }
+
+    static bool valid_input(const TcMeshCreateInfo& info) {
         const auto& data = info.data;
         if (!data.vertices || !data.vertex_count || !data.layout || (data.index_count && !data.indices) ||
             (info.submesh_count && !info.submeshes) || !data.layout->stride ||
             data.layout->attrib_count > TC_VERTEX_ATTRIBS_MAX || info.submesh_count > SIZE_MAX / sizeof(tc_submesh) ||
             data.vertex_count > SIZE_MAX / data.layout->stride || data.index_count > SIZE_MAX / sizeof(uint32_t))
+            return false;
+        return true;
+    }
+
+    TcMeshDraft TcMeshDraft::from_interleaved(const TcMeshCreateInfo& info) {
+        if (!valid_input(info))
             return {};
-        std::string uuid = info.uuid_hint;
-        if (uuid.empty())
-            uuid = geometry_uuid(data, info.draw_mode, info.submeshes, info.submesh_count);
-        auto result = get_or_create(uuid);
-        if (!result.is_valid() || result.version())
-            return result;
-        GeometryBuilder builder;
+        const auto& data = info.data;
+        TcMeshDraft builder;
         auto& b = builder.data;
         if (!tc_mesh_data_builder_allocate(&b, data.vertex_count, data.layout, data.index_count, info.submesh_count))
             return {};
@@ -459,6 +457,23 @@ namespace termin {
             std::memcpy(b.submeshes, info.submeshes, info.submesh_count * sizeof(tc_submesh));
         else if (b.submesh_count)
             b.submeshes[0].draw_mode = b.draw_mode;
+        return builder;
+    }
+
+    TcMesh TcMesh::from_interleaved(const TcMeshCreateInfo& info) {
+        if (!valid_input(info))
+            return {};
+        const auto& data = info.data;
+        std::string uuid = info.uuid_hint;
+        if (uuid.empty())
+            uuid = geometry_uuid(data, info.draw_mode, info.submeshes, info.submesh_count);
+        auto result = get_or_create(uuid);
+        if (!result.is_valid() || result.version())
+            return result;
+        auto builder = TcMeshDraft::from_interleaved(info);
+        auto& b = builder.data;
+        if (!b.vertices)
+            return {};
         if (!tc_mesh_data_builder_commit(result.handle, 0, &b, info.name.empty() ? nullptr : info.name.c_str()) &&
             !result.version())
             return {};

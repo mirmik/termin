@@ -859,6 +859,13 @@ class PlayerRuntime:
             self._owned_runtime_identities.clear()
         self.scene = None
 
+        if self._bootstrap_started and self._resource_manager is not None:
+            # Drain frame jobs while project callbacks and native stores are live.
+            from termin.default_assets.resource_manager import DefaultResourceManager
+
+            DefaultResourceManager.shutdown_instance()
+            self._resource_manager = None
+
         if self._owns_engine and self._engine is not None:
             if not self._engine.shutdown():
                 log.error("[PlayerRuntime] EngineCore shutdown reported lifecycle failures")

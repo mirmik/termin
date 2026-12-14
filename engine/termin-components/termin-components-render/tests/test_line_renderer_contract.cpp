@@ -288,7 +288,7 @@ FragmentOutput fs_main(FragmentInput input)
         using termin::NormalPass::shader_pass_contract;
     };
 
-    termin::TcMesh make_two_submesh_mesh(const char* uuid = "mesh-renderer-geometry-ids-test") {
+    termin::TcMeshDraft make_two_submesh_draft() {
         const float vertices[] = {
             0.0f,
             0.0f,
@@ -328,9 +328,15 @@ FragmentOutput fs_main(FragmentInput input)
         create_info.data = termin::TcMeshInterleavedDataView{vertices, 6, indices, 6, &layout};
         create_info.submeshes = submeshes.data();
         create_info.submesh_count = submeshes.size();
-        create_info.name = "mesh-renderer-geometry-ids-test";
-        create_info.uuid_hint = uuid;
-        return termin::TcMesh::from_interleaved(create_info);
+        return termin::TcMeshDraft::from_interleaved(create_info);
+    }
+
+    termin::TcMesh make_two_submesh_mesh() {
+        auto mesh = termin::TcMesh::get_or_create("mesh-renderer-geometry-ids-test");
+        auto draft = make_two_submesh_draft();
+        if (!mesh.version() && !tc_mesh_data_builder_commit(mesh.handle, 0, &draft.data, "mesh-renderer-geometry-ids-test"))
+            return {};
+        return mesh;
     }
 
 } // namespace
@@ -632,16 +638,34 @@ TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
 
     termin::RenderItemCollection collection;
     CHECK_FALSE(tc_mesh_is_loaded(mesh.handle));
-    int load_requests = 0;
-    tc_resource_set_loader([](const char* uuid, void* calls) {
-        ++*static_cast<int*>(calls);
-        return make_two_submesh_mesh(uuid).is_valid();
-    }, &load_requests);
-    const bool collected =
-        termin::collect_drawable_render_items(renderer->tc_component_ptr(), collect_context, collection);
-    tc_resource_clear_loader();
-    REQUIRE(collected);
-    CHECK_EQ(load_requests, 1);
+    struct Queue {
+        tc_resource_load_job* job = nullptr;
+        int preparations = 0;
+    } queue;
+    auto prepare = [](const tc_resource_load_context*, tc_mesh_data_builder* builder, void* user) {
+        ++static_cast<Queue*>(user)->preparations;
+        auto draft = make_two_submesh_draft();
+        *builder = std::exchange(draft.data, {});
+        return true;
+    };
+    auto submit = [](tc_resource_load_job* job, void* user) {
+        auto& pending = static_cast<Queue*>(user)->job;
+        if (pending)
+            return false;
+        pending = job;
+        return true;
+    };
+    auto token = tc_mesh_register_loader({prepare, submit, nullptr, &queue});
+    REQUIRE(token);
+    REQUIRE(termin::collect_drawable_render_items(renderer->tc_component_ptr(), collect_context, collection));
+    REQUIRE(queue.job);
+    CHECK(collection.items.empty());
+    CHECK_EQ(queue.preparations, 0);
+    CHECK_EQ(renderer->preparations, 0u);
+    tc_resource_load_run(queue.job);
+    CHECK(tc_resource_load_unregister(token));
+    REQUIRE(termin::collect_drawable_render_items(renderer->tc_component_ptr(), collect_context, collection));
+    CHECK_EQ(queue.preparations, 1);
 
     const std::vector<tc_render_item>& items = collection.items;
     REQUIRE(items.size() == 2u);

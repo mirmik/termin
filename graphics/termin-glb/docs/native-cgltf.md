@@ -45,6 +45,11 @@ Import is deliberately two-phase:
    to that UUID. The returned `TcMesh` owns the record. A Python
    `mesh.mesh` view retains the particular version read at that point.
 
+For a lazy catalog request, `NativeGLBDocument.prepare_geometry(mesh_index, ...)`
+returns a private `TcMeshDraft`. The loader shares the open document between
+children. Only the coordinator can commit a draft to the requested generation
+and version. Loading one mesh leaves sibling declarations untouched.
+
 For reimport, `NativeGLBDocument.prepare_mesh(..., existing=mesh)` keeps the
 destination handle and records its version before decoding. The adapter
 prepares every child before calling `publish()` on each candidate. Publishing

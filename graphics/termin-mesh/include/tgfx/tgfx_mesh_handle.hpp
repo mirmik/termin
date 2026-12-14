@@ -39,6 +39,19 @@ namespace termin {
         tc_draw_mode draw_mode = TC_DRAW_TRIANGLES;
     };
 
+    // Not registered or published. The final owner either transfers all
+    // buffers to a builder or releases them in termin-mesh.
+    struct TcMeshDraft {
+        tc_mesh_data_builder data{};
+        TcMeshDraft() = default;
+        TcMeshDraft(const TcMeshDraft&) = delete;
+        TcMeshDraft& operator=(const TcMeshDraft&) = delete;
+        TcMeshDraft(TcMeshDraft&& other) noexcept : data(std::exchange(other.data, {})) {}
+        ~TcMeshDraft() { tc_mesh_data_builder_discard(&data); }
+        static TGFX_API TcMeshDraft from_mesh3(const Mesh3& mesh);
+        static TGFX_API TcMeshDraft from_interleaved(const TcMeshCreateInfo& info);
+    };
+
     /** Rich result of a mesh-local metric raycast. */
     struct TcMeshRayHit {
         double distance = 0.0;
@@ -70,6 +83,9 @@ namespace termin {
         }
         static TcMeshRead read_loaded(tc_mesh_handle h) {
             return TcMeshRead(tc_mesh_read_loaded(h));
+        }
+        static TcMeshRead for_frame(tc_mesh_handle h) {
+            return TcMeshRead(tc_mesh_read_for_frame(h));
         }
         static TcMeshRead retain(const tc_mesh* data) {
             return TcMeshRead(tc_mesh_read_retain(data));

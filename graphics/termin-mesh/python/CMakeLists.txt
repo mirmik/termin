@@ -4,6 +4,7 @@ find_package(nanobind CONFIG REQUIRED)
 nanobind_add_module(_mesh_native NB_SHARED
     bindings/tmesh_module.cpp
     bindings/mesh_bindings.cpp
+    bindings/mesh_load.cpp
 )
 
 target_link_libraries(_mesh_native PRIVATE termin_mesh)

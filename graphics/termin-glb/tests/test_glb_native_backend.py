@@ -1391,6 +1391,99 @@ def test_native_glb_mesh_names_reuse_canonical_uuid_and_load_legacy_alias(tmp_pa
     assert TcMesh.from_uuid(old_uuid).uuid == canonical_uuid
 
 
+@pytest.mark.parametrize("backend", ["cgltf", "python"])
+def test_mesh_provider_prepares_only_the_requested_glb_child(tmp_path, backend, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from termin.mesh import MeshLoadRequest, MeshLoadStatus
+    from termin_assets import set_resource_manager_factory
+
+    positions = struct.pack("<9f", 0, 0, 0, 1, 0, 0, 0, 1, 0)
+    keys = {name: str(uuid.uuid4()) for name in ("Shell", "Light")}
+    path = _write_glb(tmp_path / "tower.glb", {
+        "asset": {"version": "2.0"},
+        "bufferViews": [{"buffer": 0, "byteLength": len(positions)}],
+        "accessors": [{"bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3",
+                       "min": [0, 0, 0], "max": [1, 1, 0]}],
+        "meshes": [{"name": name, "primitives": [{"attributes": {"POSITION": 0}}]} for name in keys],
+        "nodes": [{"mesh": 0}, {"mesh": 1}],
+        "scenes": [{"nodes": [0, 1]}], "scene": 0,
+    }, positions)
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    parent = GLBAsset(name="tower", source_path=path)
+    parent.set_resource_manager(manager)
+    parent.parse_spec({"import_backend": backend, "resources": {"meshes": keys}})
+    shell, light = (parent.get_mesh_assets()[key] for key in keys)
+    entered, release = Event(), Event()
+    parsing, allow_parse, joining = Event(), Event(), Event()
+    prepare_light = light.prepare_geometry
+    prepare = shell.prepare_geometry
+    opens = []
+    parse = parent._parse_content
+
+    def open_source(content):
+        opens.append(True)
+        parsing.set()
+        assert allow_parse.wait(10)
+        return parse(content)
+
+    def joining_light(context):
+        joining.set()
+        return prepare_light(context)
+
+    def blocked(context):
+        geometry = prepare(context)
+        entered.set()
+        assert release.wait(10)
+        return geometry
+
+    def fail_parse(content):
+        raise ValueError("injected container failure")
+
+    def fail_after_prepare(context):
+        prepare(context)
+        raise ValueError("injected child failure")
+
+    try:
+        with monkeypatch.context() as changes:
+            changes.setattr(parent, "_parse_content", fail_parse)
+            assert MeshLoadRequest(shell.cached_data).status == MeshLoadStatus.FAILED
+            assert not parent.is_loaded and not shell.is_loaded and not light.is_loaded
+        monkeypatch.setattr(parent, "_parse_content", open_source)
+        monkeypatch.setattr(shell, "prepare_geometry", blocked)
+        monkeypatch.setattr(light, "prepare_geometry", joining_light)
+        with ThreadPoolExecutor(2) as pool:
+            worker = pool.submit(MeshLoadRequest, shell.cached_data)
+            try:
+                assert parsing.wait(5)
+                sibling = pool.submit(MeshLoadRequest, light.cached_data)
+                assert joining.wait(5)
+                assert not parent.is_loaded and not shell.is_loaded and not light.is_loaded
+                assert MeshLoadRequest(light.cached_data, deferred=True).status == MeshLoadStatus.PENDING
+                allow_parse.set()
+                assert entered.wait(5)
+                assert sibling.result(timeout=5).status == MeshLoadStatus.LOADED
+                assert light.ensure_loaded() and light.cached_data.mesh.vertex_count == 3
+                assert not shell.is_loaded and not parent.is_loaded
+                assert MeshLoadRequest(shell.cached_data).status == MeshLoadStatus.PENDING
+            finally:
+                allow_parse.set()
+                release.set()
+            assert worker.result().status == MeshLoadStatus.LOADED
+        assert shell.is_loaded and shell.cached_data.version == light.cached_data.version == 1
+        assert len(opens) == 1
+        monkeypatch.setattr(shell, "prepare_geometry", fail_after_prepare)
+        assert MeshLoadRequest(shell.cached_data, reload=True).status == MeshLoadStatus.FAILED
+        assert shell.cached_data.version == light.cached_data.version == 1
+        monkeypatch.setattr(shell, "prepare_geometry", prepare)
+        assert MeshLoadRequest(shell.cached_data, reload=True).status == MeshLoadStatus.LOADED
+        assert shell.cached_data.version == 2 and light.cached_data.version == 1
+    finally:
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
+
+
 def _glb_project():
     from termin.glb_adapters.asset_plugin import GLBImportPlugin, GLBRuntimePlugin
     from termin_assets import PluginPreLoader

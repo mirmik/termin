@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import atexit
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable, Generic, TypeVar
 
 from termin.base import clear_resource_loader, log, set_resource_loader
@@ -11,6 +13,32 @@ T = TypeVar("T")
 AssetT = TypeVar("AssetT", bound=Asset)
 
 _resource_manager_factory: Callable[[], object] | None = None
+_providers: list[Callable] = []
+_detach: list[Callable[[], None]] = []
+_executor: ThreadPoolExecutor | None = None
+
+
+def register_resource_provider(install: Callable) -> None:
+    """Bind a typed adapter to the current and future catalog lifetimes.
+
+    Installation and factory replacement are serialized bootstrap operations.
+    The adapter captures the supplied factory, never the next global factory.
+    """
+    _providers.append(install)
+    if _resource_manager_factory is not None:
+        _detach.append(install(_resource_manager_factory, _executor.submit))
+
+
+def shutdown_resource_providers() -> None:
+    """Detach first, then drain frame submissions before native teardown."""
+    global _executor
+    set_resource_manager_factory(None)
+    if _executor is not None:
+        _executor.shutdown(wait=True, cancel_futures=True)
+        _executor = None
+
+
+atexit.register(shutdown_resource_providers)
 
 
 def _load_resource_by_uuid(uuid: str) -> bool:
@@ -48,19 +76,24 @@ def _load_resource_by_uuid(uuid: str) -> bool:
 
 def set_resource_manager_factory(factory: Callable[[], object] | None) -> None:
     """Set the canonical manager factory and its process UUID loader bridge."""
-    global _resource_manager_factory
+    global _resource_manager_factory, _executor
+    while _detach:
+        _detach.pop()()
     _resource_manager_factory = factory
     if factory is None:
         clear_resource_loader()
     else:
+        if _executor is None:
+            _executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="resource-load")
+        for install in _providers:
+            _detach.append(install(factory, _executor.submit))
         set_resource_loader(_load_resource_by_uuid)
 
 
 def get_resource_manager() -> object | None:
     """Return the configured process resource manager, if one is registered."""
-    if _resource_manager_factory is None:
-        return None
-    return _resource_manager_factory()
+    factory = _resource_manager_factory
+    return factory() if factory is not None else None
 
 
 def _resource_manager_getter(resource_manager: object, getter_name: str) -> Callable:

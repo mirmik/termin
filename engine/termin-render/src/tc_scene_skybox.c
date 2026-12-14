@@ -93,5 +93,9 @@ tc_mesh_handle tc_scene_skybox_ensure_mesh(tc_scene_skybox* skybox) {
         return tc_mesh_handle_invalid();
     if (tc_mesh_handle_is_invalid(skybox->mesh))
         skybox->mesh = create_skybox_cube_mesh();
-    return tc_mesh_ensure_loaded(skybox->mesh) ? skybox->mesh : tc_mesh_handle_invalid();
+    const tc_mesh* geometry = tc_mesh_read_for_frame(skybox->mesh);
+    if (!geometry)
+        return tc_mesh_handle_invalid();
+    tc_mesh_read_release(geometry);
+    return skybox->mesh;
 }
