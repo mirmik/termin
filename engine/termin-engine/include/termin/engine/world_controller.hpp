@@ -52,6 +52,7 @@ namespace termin {
         SceneResourcePolicy() = default; // collect the scene graph
         static SceneResourcePolicy skip();
         static SceneResourcePolicy custom(Selector selector);
+        bool automatic() const noexcept { return !_skip && !_selector; }
         bool skipped() const noexcept { return _skip; }
         bool operator==(const SceneResourcePolicy& other) const noexcept {
             return _skip == other._skip && _selector == other._selector;

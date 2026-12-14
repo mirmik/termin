@@ -224,8 +224,9 @@ namespace termin {
                     return false;
                 }
                 stop_scene_requests(_context);
-                _preparing.reset();
+                if (_preparing && _preparing->extra) _preparing->extra->cancel.request_stop();
                 if (_engine._scene_loader) _engine._scene_loader->stop();
+                _preparing.reset();
                 bool clean = true;
                 release_primary_scene();
                 // Detach and controller callbacks may close or replace another scene.
@@ -364,17 +365,18 @@ namespace termin {
 
             bool has_pending_work() const {
                 return world_context_has_pending_request(_context) ||
-                       (_preparing && _preparing->resources.status() != TC_LOAD_PENDING) ||
+                       (_preparing && _preparing->ready()) ||
                        (_engine._scene_loader && _engine._scene_loader->ready());
             }
 
             void process_primary_scene_request() {
-                if (_preparing && _preparing->resources.status() == TC_LOAD_PENDING) return;
+                auto* loader = _engine._scene_loader.get();
+                auto job = loader ? loader->take() : nullptr;
+                if (_preparing && !_preparing->ready()) return;
                 // Keep the roots and, for new scenes, the private allocation
                 // alive through registration and the entire switch transaction.
                 auto prepared = std::move(_preparing);
-                auto* loader = _engine._scene_loader.get();
-                auto job = prepared ? std::move(prepared->job) : (loader ? loader->take() : nullptr);
+                if (prepared) job = std::move(prepared->job);
                 auto request = prepared ? std::move(prepared->request) :
                                job ? std::move(job->request) : take_world_context_primary_request(_context);
                 if (!request.id) return;
@@ -417,16 +419,23 @@ namespace termin {
 
                     if (!prepared) {
                         prepared = prepare_resources(request, candidate, job.get());
-                        if (prepared && prepared->resources.status() == TC_LOAD_PENDING) {
-                            prepared->resources.on_complete([weak = std::weak_ptr(_engine._loop_state)](auto) {
-                                if (auto state = weak.lock()) wake_loop(state);
-                            });
-                            prepared->job = std::move(job);
-                            _preparing = std::move(prepared);
-                            return;
+                        if (prepared && !prepared->ready()) {
+                            if (prepared->resources.status() == TC_LOAD_PENDING) {
+                                prepared->resources.on_complete([weak = std::weak_ptr(_engine._loop_state)](auto) {
+                                    if (auto state = weak.lock()) wake_loop(state);
+                                });
+                            }
+                            // Completion can race the decision to subscribe.
+                            if (!prepared->ready()) {
+                                prepared->job = std::move(job);
+                                _preparing = std::move(prepared);
+                                return;
+                            }
                         }
                     }
                     if (prepared) {
+                        if (prepared->extra && prepared->extra->done.load() && prepared->extra->failure)
+                            std::rethrow_exception(prepared->extra->failure);
                         auto result = prepared->resources.status();
                         if (result == TC_LOAD_CANCELLED) {
                             cancel_scene_request(_context, request.id);
@@ -435,6 +444,12 @@ namespace termin {
                         if (result != TC_LOAD_LOADED) {
                             fail(prepared->resources.error());
                             return;
+                        }
+                        if (prepared->extra && prepared->extra->publish) {
+                            const tc::ProfilerScope scope("Scene resource publication", tc_profiler_enabled());
+                            prepared->extra->publish();
+                            if (!valid_target(request, candidate, job.get()))
+                                throw std::runtime_error("target changed during resource publication");
                         }
                     }
                     if (job) {
@@ -461,6 +476,21 @@ namespace termin {
                 WorldContextSceneRequest request;
                 std::unique_ptr<SceneLoader::Job> job;
                 ResourcePreload resources;
+                std::shared_ptr<SceneLoader::Extra> extra;
+
+                bool ready() const {
+                    const auto status = resources.status();
+                    if (status != TC_LOAD_LOADED && status != TC_LOAD_PENDING) return true;
+                    if (extra) {
+                        if (!extra->done.load(std::memory_order_acquire)) return false;
+                        if (extra->failure) return true;
+                    }
+                    return status == TC_LOAD_LOADED;
+                }
+
+                ~Preparation() {
+                    if (extra && !extra->done.load()) extra->cancel.request_stop();
+                }
 
                 Preparation(const WorldContextSceneRequest& request, const ResourceSet& roots)
                     : request(request), resources(roots) {}
@@ -473,10 +503,17 @@ namespace termin {
                 if (policy.skipped()) return {};
                 const tc::ProfilerScope scope("Scene resource selection and enqueue", tc_profiler_enabled());
                 auto roots = policy.select(candidate);
+                auto* loader = _engine._scene_loader.get();
+                EngineCore::SceneResourceWork work;
+                if (loader && policy.automatic()) work = loader->plan(candidate, roots);
                 // A project selector may have closed a bound scene.
                 if (!valid_target(request, candidate, job))
                     throw std::runtime_error("target changed during resource selection");
-                return std::make_unique<Preparation>(request, roots);
+                auto result = std::make_unique<Preparation>(request, roots);
+                auto status = result->resources.status();
+                if (work && (status == TC_LOAD_PENDING || status == TC_LOAD_LOADED))
+                    result->extra = loader->submit_resources(std::move(work));
+                return result;
             }
 
             bool valid_target(const WorldContextSceneRequest& request, tc_scene_handle candidate,
@@ -984,7 +1021,8 @@ namespace termin {
     }
 
     bool EngineCore::set_scene_load_provider(SceneLoadProvider provider, SceneLoadExecution execution,
-                                             std::vector<tc_scene_ext_type_id> extensions, SceneWorkerJoin join) {
+                                             std::vector<tc_scene_ext_type_id> extensions, SceneWorkerJoin join,
+                                             SceneResourcePlanner planner) {
         if (!_runtime_session || _session_operation != SessionOperation::Idle || !session_mutation_is_safe()) {
             tc_log_error("[EngineCore] Installing a scene load provider requires an active, idle session");
             return false;
@@ -998,7 +1036,7 @@ namespace termin {
                 std::move(provider), execution, std::move(extensions), join,
                 [weak = std::weak_ptr(_loop_state)] {
                     if (auto state = weak.lock()) engine_detail::wake_loop(state);
-                });
+                }, std::move(planner));
             engine_detail::enable_scene_preload(_runtime_session->context());
             return true;
         } catch (...) {

@@ -11,6 +11,7 @@
 
 #include "termin/engine/engine_core.hpp"
 #include <termin/tc_scene.hpp>
+#include <termin/engine/scene_resources.hpp>
 
 namespace nb = nanobind;
 
@@ -31,16 +32,64 @@ namespace termin {
             }
         }
 
+        // Each callable crossing the worker boundary owns one reference.
+        // Translate Python errors while still attached to that interpreter.
+        using Callback = std::shared_ptr<nb::callable>;
+        Callback retain_callback(nb::handle value) {
+            if (!PyCallable_Check(value.ptr())) throw std::invalid_argument("Expected a callable");
+            return Callback(new nb::callable(nb::borrow<nb::callable>(value)), [](nb::callable* item) {
+                nb::gil_scoped_acquire gil;
+                delete item;
+            });
+        }
+
+        template<class F>
+        auto with_python(F&& call) {
+            nb::gil_scoped_acquire gil;
+            try {
+                return call();
+            } catch (const nb::python_error& error) {
+                // Destroy Python exception state on the calling interpreter thread.
+                throw std::runtime_error(error.what());
+            }
+        }
+
+        EngineCore::SceneResourceWork scene_work(nb::handle work) {
+            if (work.is_none()) return {};
+            return [prepare = retain_callback(work)](std::stop_token stop) {
+                return with_python([&]() -> EngineCore::ScenePublication {
+                    auto result = (*prepare)(std::function<bool()>([stop] { return stop.stop_requested(); }));
+                    if (stop.stop_requested()) return {};
+                    return [publish = retain_callback(result)] {
+                        with_python([&] { (*publish)(); });
+                    };
+                });
+            };
+        }
+
+        EngineCore::SceneResourcePlanner scene_planner(nb::handle planner) {
+            if (planner.is_none()) return {};
+            return [plan = retain_callback(planner)](tc_scene_handle scene, ResourceSet& roots) {
+                return with_python([&] {
+                    // The callback owns its additions. Never expose a view of
+                    // the caller's stack-based ResourceSet to Python.
+                    auto additions = nb::cast(ResourceSet{});
+                    auto work = (*plan)(TcSceneRef(scene), additions);
+                    const auto& set = nb::cast<const ResourceSet&>(additions);
+                    for (size_t i = 0; i < set.size(); ++i)
+                        if (!tc_resource_set_add(roots.get(), set.at(i)))
+                            throw std::runtime_error("Cannot retain project resource");
+                    return scene_work(work);
+                });
+            };
+        }
+
         EngineCore::SceneLoadProvider scene_provider(Populate callback) {
             if (!callback) return {};
             return [callback = std::move(callback)](const SceneKey& key, tc_scene_handle scene, std::stop_token stop) {
-                nb::gil_scoped_acquire guard;
-                try {
+                with_python([&] {
                     callback(key.identity, TcSceneRef(scene), [stop] { return stop.stop_requested(); });
-                } catch (const nb::python_error& error) {
-                    // Destroy Python exception state on the calling interpreter thread.
-                    throw std::runtime_error(error.what());
-                }
+                });
             };
         }
     }
@@ -190,15 +239,16 @@ namespace termin {
 
             .def("set_scene_load_provider",
                  [](EngineCore& self, Populate provider, std::vector<tc_scene_ext_type_id> extensions,
-                    bool background) {
+                    bool background, nb::object plan_resources) {
                      using Execution = EngineCore::SceneLoadExecution;
                      return self.set_scene_load_provider(scene_provider(std::move(provider)),
                                                          background ? Execution::Background : Execution::Inline,
-                                                         std::move(extensions), join_scene_worker);
+                                                         std::move(extensions), join_scene_worker,
+                                                         scene_planner(plan_resources));
                  },
                  nb::arg("provider"), nb::arg("extensions") = std::vector<tc_scene_ext_type_id>{},
-                 nb::kw_only(), nb::arg("background") = false,
-                 "Install populate(identity, scene, cancelled) for this session. Raise on failure.")
+                 nb::kw_only(), nb::arg("background") = false, nb::arg("plan_resources") = nb::none(),
+                 "Install populate and optional automatic plan_resources(scene, additions) for this session.")
 
             .def("load_initial_scene",
                  [](EngineCore& self, const std::string& identity, Populate populate) -> nb::object {

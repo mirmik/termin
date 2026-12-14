@@ -338,6 +338,91 @@ def test_end_session_wakes_python_provider_before_disposing_partial_scene(engine
     assert not engine.scene_manager.scene_entries()
 
 
+@pytest.mark.parametrize("background", [False, True])
+def test_provider_resource_plan_runs_only_for_automatic_requests(engine, room, background):
+    from threading import get_ident
+
+    from termin.engine import ResourceSet, SceneResourcePolicy
+
+    assert engine.end_session()
+    assert engine.begin_session()
+    owner = get_ident()
+    phases = []
+    target = SceneKey(room.name, SceneRole.RUNTIME)
+
+    def plan(scene, additions):
+        assert get_ident() == owner and len(additions) == 0
+        phases.append("plan")
+        existing = engine.scene_manager.has_scene(target)
+
+        def work(cancelled):
+            assert get_ident() != owner and not cancelled()
+            phases.append("work")
+            if len(phases) == 2:
+                raise ValueError("invalid animation")
+
+            def publish():
+                assert get_ident() == owner
+                assert scene.get_mode() == SceneMode.INACTIVE
+                assert engine.scene_manager.has_scene(target) == existing
+                assert world.primary_scene.equal(menu)
+                phases.append("republish" if existing else "publish")
+
+            return publish
+
+        return work
+
+    assert engine.set_scene_load_provider(lambda *args: None, background=background, plan_resources=plan)
+    menu = engine.load_initial_scene("menu", lambda *args: None)
+    world = world_context(menu)
+    assert world.transition_to("menu", resources=SceneResourcePolicy.skip())
+    engine.tick(0)
+    assert world.preload_scene(room.name)
+    status = _finish_request(engine, world)
+    assert status.state == SceneLoadState.FAILED and "invalid animation" in status.error
+    assert not engine.scene_manager.has_scene(target)
+    assert world.preload_scene(room.name)
+    assert _finish_request(engine, world).state == SceneLoadState.READY
+    assert world.preload_scene(room.name, resources=SceneResourcePolicy.custom(lambda scene: ResourceSet()))
+    assert _finish_request(engine, world).state == SceneLoadState.READY
+    assert world.transition_to(room.name)
+    assert _finish_request(engine, world).transition == SceneTransitionState.SUCCEEDED
+    assert phases == ["plan", "work", "plan", "work", "publish", "plan", "work", "republish"]
+
+
+def test_session_joins_resource_work_before_disposing_private_scene(engine, room):
+    assert engine.end_session()
+    assert engine.begin_session()
+    started, stopped, published = Event(), Event(), Event()
+    observed = []
+
+    def plan(scene, additions):
+        observed.append(scene)
+
+        def work(cancelled):
+            started.set()
+            deadline = monotonic() + 10
+            while not cancelled():
+                if monotonic() > deadline:
+                    raise TimeoutError("Resource work did not observe cancellation")
+                sleep(0.001)
+            stopped.set()
+            return published.set
+
+        return work
+
+    assert engine.set_scene_load_provider(lambda *args: None, plan_resources=plan)
+    menu = engine.load_initial_scene("menu", lambda *args: None)
+    world = world_context(menu)
+    assert world.preload_scene(room.name)
+    engine.tick(0)
+    assert started.wait(10)
+    assert engine.end_session()
+    assert stopped.is_set() and not published.is_set()
+    assert world.scene_load_status.state == SceneLoadState.CANCELLED
+    assert not observed[0].is_alive()
+
+
 def test_unregister_transfers_ownership_even_if_same_handle_returns(engine, room):
     manager = engine.scene_manager
     scene = engine.load_initial_scene(room.name)

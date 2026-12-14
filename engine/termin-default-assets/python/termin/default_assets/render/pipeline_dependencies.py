@@ -7,55 +7,34 @@ from typing import Iterable
 from termin.base import log
 
 
-def material_pass_materials(graph_data: dict | None) -> set[str]:
-    """Return material asset names referenced by MaterialPass nodes/passes."""
-    if graph_data is None:
-        return set()
-
-    result: set[str] = set()
-
-    nodes = graph_data.get("nodes", [])
-    if isinstance(nodes, list):
-        for node in nodes:
-            if not isinstance(node, dict):
+def material_pass_references(data: dict | None) -> frozenset[tuple[str, str]]:
+    """Extract (UUID, display name) without loading a pipeline or resolving a material."""
+    refs = set()
+    for group in ("nodes", "passes"):
+        entries = data.get(group) if data else None
+        if not isinstance(entries, list):
+            continue
+        for item in entries:
+            if not isinstance(item, dict) or not any(
+                item.get(field) == "MaterialPass" for field in ("type", "pass_class", "graph_type")
+            ):
                 continue
-            node_type = str(node.get("type", ""))
-            pass_class = str(node.get("pass_class", ""))
-            graph_type = str(node.get("graph_type", ""))
-            if node_type != "MaterialPass" and pass_class != "MaterialPass" and graph_type != "MaterialPass":
-                continue
-            params = node.get("params", {})
-            if not isinstance(params, dict):
-                continue
-            material_ref = params.get("material")
-            material_name = (
-                material_ref.get("name") if isinstance(material_ref, dict) else material_ref
-            )
-            if isinstance(material_name, str) and material_name:
-                result.add(material_name)
-
-    passes = graph_data.get("passes", [])
-    if isinstance(passes, list):
-        for pass_data in passes:
-            if not isinstance(pass_data, dict):
-                continue
-            pass_type = str(pass_data.get("type", ""))
-            pass_class = str(pass_data.get("pass_class", ""))
-            if pass_type != "MaterialPass" and pass_class != "MaterialPass":
-                continue
-
-            for field_name in ("params", "data"):
-                field_data = pass_data.get(field_name, {})
-                if not isinstance(field_data, dict):
+            for field in ("params", "data"):
+                params = item.get(field)
+                if not isinstance(params, dict):
                     continue
-                material_ref = field_data.get("material")
-                material_name = (
-                    material_ref.get("name") if isinstance(material_ref, dict) else material_ref
-                )
-                if isinstance(material_name, str) and material_name:
-                    result.add(material_name)
+                value = params.get("material")
+                uuid = value.get("uuid") if isinstance(value, dict) else None
+                name = value.get("name") if isinstance(value, dict) else value
+                uuid = uuid if isinstance(uuid, str) else ""
+                name = name if isinstance(name, str) else ""
+                if uuid or name:
+                    refs.add((uuid, name))
+    return frozenset(refs)
 
-    return result
+
+def material_pass_materials(graph_data: dict | None) -> set[str]:
+    return {name for _, name in material_pass_references(graph_data) if name}
 
 
 def uses_material_names(graph_data: dict | None, material_names: Iterable[str]) -> bool:

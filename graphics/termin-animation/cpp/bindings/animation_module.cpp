@@ -196,6 +196,10 @@ struct ParsedTracks {
     std::vector<Track> storage;
     std::vector<tc_animation_track_desc> descriptors;
 
+    // Descriptors refer to the vectors owned by this draft.
+    ParsedTracks(const ParsedTracks&) = delete;
+    ParsedTracks& operator=(const ParsedTracks&) = delete;
+
     explicit ParsedTracks(nb::list data) {
         storage.reserve(nb::len(data));
         for (size_t i = 0; i < nb::len(data); ++i) {
@@ -306,9 +310,22 @@ nb::dict animation_channel_to_dict(const tc_animation_channel& channel) {
     return result;
 }
 
+TcAnimationClip publish_tracks(const std::string& name, const std::string& uuid,
+                               double tps, bool loop, const ParsedTracks& parsed) {
+    validate_publication_strings(name, uuid);
+    const auto handle = tc_animation_publish_tracks(uuid.c_str(), name.c_str(), tps, loop,
+                                                     parsed.descriptors.data(), parsed.descriptors.size());
+    if (tc_animation_handle_is_invalid(handle))
+        throw std::invalid_argument("animation track publication failed; previous clip was preserved");
+    return TcAnimationClip(handle);
+}
+
 } // namespace
 
 void bind_tc_animation_clip(nb::module_& m) {
+    nb::class_<ParsedTracks>(m, "AnimationTrackDraft")
+        .def(nb::init<nb::list>(), nb::arg("tracks"));
+
     nb::class_<tc_animation>(m, "TcAnimationData")
         .def_prop_rw(
             "is_loaded",
@@ -321,6 +338,9 @@ void bind_tc_animation_clip(nb::module_& m) {
 
     nb::class_<TcAnimationClip>(m, "TcAnimationClip")
         .def(nb::init<>())
+        .def("_same_record", [](const TcAnimationClip& self, const TcAnimationClip& other) {
+            return tc_animation_handle_eq(self.handle, other.handle);
+        })
         .def("_unpublish", [](const TcAnimationClip& self) { return tc_animation_unpublish(self.handle); })
         .def("_exchange_payload", [](const TcAnimationClip& self, const TcAnimationClip& prepared) {
             tc::exchange_resource_payload(tc_animation_get(self.handle), tc_animation_get(prepared.handle));
@@ -328,16 +348,12 @@ void bind_tc_animation_clip(nb::module_& m) {
         .def_static("from_uuid", &TcAnimationClip::from_uuid, nb::arg("uuid"))
         .def_static("get_or_create", &TcAnimationClip::get_or_create, nb::arg("uuid"))
         .def_static("create", &TcAnimationClip::create, nb::arg("name") = "", nb::arg("uuid_hint") = "")
+        .def_static("publish_tracks", &publish_tracks,
+                    nb::arg("name"), nb::arg("uuid"), nb::arg("tps"), nb::arg("loop"), nb::arg("tracks"))
         .def_static("publish_tracks", [](const std::string& name, const std::string& uuid,
                                          double tps, bool loop, nb::list tracks) {
             try {
-                validate_publication_strings(name, uuid);
-                const ParsedTracks parsed(tracks);
-                const auto handle = tc_animation_publish_tracks(uuid.c_str(), name.c_str(), tps, loop,
-                                                                 parsed.descriptors.data(), parsed.descriptors.size());
-                if (tc_animation_handle_is_invalid(handle))
-                    throw std::invalid_argument("animation track publication failed; previous clip was preserved");
-                return TcAnimationClip(handle);
+                return publish_tracks(name, uuid, tps, loop, ParsedTracks(tracks));
             } catch (const std::exception& error) {
                 tc::Log::error("TcAnimationClip::publish_tracks: %s", error.what());
                 throw;

@@ -225,9 +225,21 @@ class NativeGLBDocument:
         retained by TcAnimationClip but are deliberately rejected by the
         player until their runtime lowering exists.
         """
-        import numpy as np
-
         from termin.animation import TcAnimationClip
+
+        tracks = self.prepare_animation_tracks(
+            animation_index, convert_to_z_up=convert_to_z_up,
+            blender_z_up_fix=blender_z_up_fix, normalize_scale=normalize_scale,
+        )
+        clip_name = name or self.rig_data()["animations"][animation_index]["name"]
+        return TcAnimationClip.publish_tracks(clip_name, animation_uuid, 1.0, True, tracks)
+
+    def prepare_animation_tracks(
+        self, animation_index: int, *, convert_to_z_up: bool = False,
+        blender_z_up_fix: bool = False, normalize_scale: bool = False,
+    ) -> list[dict]:
+        """Build independent track descriptors without accessing the animation registry."""
+        import numpy as np
 
         rig = self.rig_data()
         animations = rig["animations"]
@@ -365,7 +377,7 @@ class NativeGLBDocument:
                 }
             )
 
-        return TcAnimationClip.publish_tracks(name or animation["name"], animation_uuid, 1.0, True, tracks)
+        return tracks
 
     def prepared_rig_data(
         self,
@@ -506,8 +518,24 @@ class NativeGLBDocument:
         normalize_scale: bool = False,
     ):
         """Publish one prepared skin through the transactional bulk API."""
-        from termin.geombase import Mat44, Quat, Vec3
         from termin.skeleton import TcSkeleton
+
+        bones = self.prepare_skeleton_bones(
+            skin_index, convert_to_z_up=convert_to_z_up,
+            blender_z_up_fix=blender_z_up_fix, normalize_scale=normalize_scale,
+        )
+        skeleton = TcSkeleton.from_uuid(skeleton_uuid)
+        if not skeleton.is_valid:
+            skeleton = TcSkeleton.create(name or self.rig_data()["skins"][skin_index]["name"], skeleton_uuid)
+        skeleton.set_bones(bones)
+        return skeleton
+
+    def prepare_skeleton_bones(
+        self, skin_index: int, *, convert_to_z_up: bool = True,
+        blender_z_up_fix: bool = False, normalize_scale: bool = False,
+    ) -> list[dict]:
+        """Build bone descriptors without looking up or publishing a skeleton."""
+        from termin.geombase import Mat44, Quat, Vec3
 
         prepared = self.prepared_rig_data(
             convert_to_z_up=convert_to_z_up,
@@ -539,11 +567,7 @@ class NativeGLBDocument:
                 }
             )
 
-        skeleton = TcSkeleton.from_uuid(skeleton_uuid)
-        if not skeleton.is_valid:
-            skeleton = TcSkeleton.create(name or skin["name"], skeleton_uuid)
-        skeleton.set_bones(bones)
-        return skeleton
+        return bones
 
     @staticmethod
     def _quaternion_left_multiply(left, right):

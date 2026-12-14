@@ -20,6 +20,7 @@ class PipelineImportPlugin:
 
     def preload(self, path: str) -> "PreLoadResult | None":
         from termin_assets import PreLoadResult, read_spec_file
+        from .pipeline_dependencies import material_pass_references
 
         try:
             with open(path, "r", encoding="utf-8") as source_file:
@@ -55,7 +56,12 @@ class PipelineImportPlugin:
             content=None,
             uuid=embedded_uuid or spec_uuid,
             spec_data=spec_data,
+            extra={"material_refs": sorted(material_pass_references(data))},
         )
+
+
+def _declared_materials(result: "PreLoadResult") -> frozenset[tuple[str, str]]:
+    return frozenset((uuid, name) for uuid, name in result.extra.get("material_refs", ()))
 
 
 class PipelineRuntimePlugin:
@@ -71,6 +77,7 @@ class PipelineRuntimePlugin:
         uuid = context.uuid
         asset = rm.get_runtime_asset_by_uuid(self.type_id, uuid)
         if isinstance(asset, PipelineAsset):
+            asset.set_declared_materials(_declared_materials(result))
             asset.bind_resource_manager(rm)
             rm.register_runtime_asset(self.type_id, name, asset, source_path=result.path, uuid=uuid)
             return
@@ -82,6 +89,7 @@ class PipelineRuntimePlugin:
             uuid=uuid,
         )
         asset.bind_resource_manager(rm)
+        asset.set_declared_materials(_declared_materials(result))
 
     def reload(self, context: "AssetContext", result: "PreLoadResult") -> bool:
         rm = context.resource_manager
@@ -91,6 +99,7 @@ class PipelineRuntimePlugin:
             return False
 
         if not asset.is_loaded:
+            asset.set_declared_materials(_declared_materials(result))
             return True
 
         if not asset.should_reload_from_file():

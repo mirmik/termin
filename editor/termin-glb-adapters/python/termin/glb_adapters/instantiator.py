@@ -305,12 +305,16 @@ def _populate_tc_skeleton_from_glb(tc_skel: "TcSkeleton", skin, nodes) -> bool:
     if not tc_skel.is_valid:
         return False
 
+    bones = glb_skin_bones(skin, nodes)
+    if bones:
+        tc_skel.set_bones(bones)
+    return True
+
+
+def glb_skin_bones(skin, nodes) -> list[dict]:
+    """Build bone descriptors without looking up a skeleton."""
     joint_indices = skin.joint_node_indices
     inverse_bind_matrices = skin.inverse_bind_matrices
-    num_joints = len(joint_indices)
-
-    if num_joints == 0:
-        return True
 
     node_parents: Dict[int, int] = {}
     for parent_index, parent in enumerate(nodes):
@@ -340,10 +344,7 @@ def _populate_tc_skeleton_from_glb(tc_skel: "TcSkeleton", skin, nodes) -> bool:
             }
         )
 
-    # The native call validates and allocates the complete payload before
-    # replacing the existing skeleton, so reload failure cannot corrupt it.
-    tc_skel.set_bones(bones)
-    return True
+    return bones
 
 
 class _PendingSkinnedMesh:

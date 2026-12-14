@@ -1536,6 +1536,70 @@ def _model_children(asset):
             asset.get_animation_assets()["Move"])
 
 
+@pytest.mark.parametrize("backend", ["cgltf", "python"])
+def test_scene_rig_preparation_preserves_records_and_matches_full_import(tmp_path, backend):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+
+    from termin.glb_adapters.scene_rigs import plan_scene_rigs
+    from termin_assets import set_resource_manager_factory
+
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    try:
+        path = _write_production_native_glb(tmp_path / "pose.glb", with_skin=True)
+        parent = GLBAsset(name="pose", source_path=path)
+        parent.set_resource_manager(manager)
+        parent.parse_spec({"import_backend": backend, "resources": {
+            "meshes": {"Body": str(uuid.uuid4())},
+            "animations": {"Move": str(uuid.uuid4())},
+            "skeletons": {"skeleton": str(uuid.uuid4())},
+        }})
+        mesh, rig, clip = _model_children(parent)
+        skeleton, animation = rig.cached_data, clip.cached_data
+        components = {
+            "AnimationPlayer": [SimpleNamespace(clips=[animation, animation])],
+            "SkeletonController": [SimpleNamespace(skeleton=skeleton)],
+        }
+        scene = SimpleNamespace(get_components_of_type=components.__getitem__)
+        work = plan_scene_rigs(scene, manager)
+        assert work(lambda: True) is None
+        with ThreadPoolExecutor(1) as pool:
+            publish = pool.submit(work, lambda: False).result()
+        assert not clip.is_loaded and not rig.is_loaded
+        set_resource_manager_factory(None)
+        with pytest.raises(RuntimeError, match="catalog changed"):
+            publish()
+        assert not clip.is_loaded and not rig.is_loaded
+        set_resource_manager_factory(lambda: manager)
+        # A reimport can retire a record and reuse its UUID without changing
+        # the logical parent, catalog or key while preparation is in flight.
+        from termin.skeleton._skeleton_native import tc_skeleton_declare
+
+        assert skeleton._unpublish()
+        skeleton = tc_skeleton_declare(rig.uuid, "replacement")
+        rig.set_runtime_data(skeleton, loaded=False)
+        with pytest.raises(RuntimeError, match="no longer published"):
+            publish()
+        assert not clip.is_loaded and not rig.is_loaded
+        components["SkeletonController"][0].skeleton = skeleton
+        with ThreadPoolExecutor(1) as pool:
+            publish = pool.submit(plan_scene_rigs(scene, manager), lambda: False).result()
+        publish()
+        assert clip.is_loaded and rig.is_loaded
+        assert not mesh.is_loaded and not parent.is_loaded
+        assert animation._same_record(clip.cached_data) and skeleton._same_record(rig.cached_data)
+        assert plan_scene_rigs(scene, manager) is None
+        assert skeleton.bone_count == 1
+        poses = [tuple(animation.sample_track(0, t)) for t in (0., .5, 1.)]
+        assert parent.ensure_loaded()
+        for t, pose in zip((0., .5, 1.), poses, strict=True):
+            assert tuple(clip.data.sample_track(0, t)) == pytest.approx(pose)
+    finally:
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
+
+
 def _mesh_width(asset):
     return np.asarray(asset.data.mesh.get_vertices_buffer()).reshape(3, -1)[1, 0]
 

@@ -272,9 +272,16 @@ namespace termin {
         // A language host can drop its interpreter lock strictly around join().
         // Cancellation is requested before this call, cleanup follows on return.
         using SceneWorkerJoin = void (*)(std::jthread&);
+        // The source host can extend automatic collection at the safe point.
+        // Optional CPU work receives no scene and returns a publication for
+        // the next safe point. Only the owner may access mutable registries.
+        using ScenePublication = std::function<void()>;
+        using SceneResourceWork = std::function<ScenePublication(std::stop_token)>;
+        using SceneResourcePlanner = std::function<SceneResourceWork(tc_scene_handle, ResourceSet&)>;
         bool set_scene_load_provider(SceneLoadProvider provider, SceneLoadExecution execution,
                                      std::vector<tc_scene_ext_type_id> extensions = {},
-                                     SceneWorkerJoin join = nullptr);
+                                     SceneWorkerJoin join = nullptr,
+                                     SceneResourcePlanner planner = {});
         // The initial scene is filled synchronously with a WorldContext. A one-shot
         // provider can supply an unsaved document without replacing the file loader.
         tc_scene_handle load_initial_scene(const std::string& identity, SceneLoadProvider populate = {});
