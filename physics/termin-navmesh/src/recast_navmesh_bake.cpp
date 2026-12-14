@@ -305,7 +305,7 @@ namespace termin {
             debug_hooks->capture_contours(cset);
         }
 
-        rcPolyMesh* pmesh = rcAllocPolyMesh();
+        std::shared_ptr<rcPolyMesh> pmesh(rcAllocPolyMesh(), rcFreePolyMesh);
         if (!pmesh) {
             result.error = "Failed to allocate polygon mesh";
             rcFreeContourSet(cset);
@@ -315,7 +315,6 @@ namespace termin {
 
         if (!rcBuildPolyMesh(&ctx, *cset, cfg.maxVertsPerPoly, *pmesh)) {
             result.error = "Failed to build polygon mesh";
-            rcFreePolyMesh(pmesh);
             rcFreeContourSet(cset);
             rcFreeCompactHeightfield(chf);
             return result;
@@ -327,7 +326,6 @@ namespace termin {
             result.error = "Recast produced an empty polygon mesh; check agent radius, cell size, region area, and "
                            "source mesh scale";
             tc_log_error("[NavMesh] %s", result.error.c_str());
-            rcFreePolyMesh(pmesh);
             rcFreeContourSet(cset);
             rcFreeCompactHeightfield(chf);
             return result;
@@ -337,23 +335,20 @@ namespace termin {
         cset = nullptr;
 
         if (debug_hooks && debug_hooks->capture_poly_mesh) {
-            debug_hooks->capture_poly_mesh(pmesh);
+            debug_hooks->capture_poly_mesh(pmesh.get());
         }
 
-        rcPolyMeshDetail* dmesh = nullptr;
+        std::shared_ptr<rcPolyMeshDetail> dmesh;
         if (build_config.build_detail_mesh) {
-            dmesh = rcAllocPolyMeshDetail();
+            dmesh.reset(rcAllocPolyMeshDetail(), rcFreePolyMeshDetail);
             if (!dmesh) {
                 result.error = "Failed to allocate detail mesh";
-                rcFreePolyMesh(pmesh);
                 rcFreeCompactHeightfield(chf);
                 return result;
             }
 
             if (!rcBuildPolyMeshDetail(&ctx, *pmesh, *chf, cfg.detailSampleDist, cfg.detailSampleMaxError, *dmesh)) {
                 result.error = "Failed to build detail mesh";
-                rcFreePolyMeshDetail(dmesh);
-                rcFreePolyMesh(pmesh);
                 rcFreeCompactHeightfield(chf);
                 return result;
             }
@@ -381,15 +376,17 @@ namespace termin {
             }
 
             if (debug_hooks && debug_hooks->capture_detail_mesh) {
-                debug_hooks->capture_detail_mesh(dmesh);
+                debug_hooks->capture_detail_mesh(dmesh.get());
             }
         }
 
         rcFreeCompactHeightfield(chf);
 
         result.success = true;
-        result.poly_mesh = pmesh;
-        result.detail_mesh = dmesh;
+        result.poly_mesh = std::move(pmesh);
+        result.detail_mesh = std::move(dmesh);
+        result.detour_config = {build_config.default_area_id, build_config.agent_height,
+                                build_config.agent_radius, build_config.agent_max_climb};
         return result;
     }
 
@@ -403,15 +400,7 @@ namespace termin {
     }
 
     void free_recast_build_result(RecastBuildResult& result) {
-        if (result.poly_mesh) {
-            rcFreePolyMesh(result.poly_mesh);
-            result.poly_mesh = nullptr;
-        }
-        if (result.detail_mesh) {
-            rcFreePolyMeshDetail(result.detail_mesh);
-            result.detail_mesh = nullptr;
-        }
-        result.success = false;
+        result = {};
     }
 
 } // namespace termin

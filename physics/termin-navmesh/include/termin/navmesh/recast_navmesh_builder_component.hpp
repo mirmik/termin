@@ -148,7 +148,7 @@ namespace termin {
                                       int ntris,
                                       const unsigned char* triangle_area_ids = nullptr);
 
-        // Free result meshes
+        // Reset this copy. Meshes and links live until the last owner releases them.
         static void free_result(RecastBuildResult& result);
 
         // Clear debug data and meshes

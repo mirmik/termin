@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from termin.project_modules import runtime as runtime_module
-from termin_modules import CppModuleBackend, ModuleRuntime, ModuleState
+from termin_modules import CppModuleBackend, ModuleEnvironment, ModuleRuntime, ModuleState
 from termin_nanobind.runtime import find_sdk
 
 
@@ -91,6 +91,110 @@ def native_project(tmp_path: Path, monkeypatch):
         yield _NativeProject(runtime, artifact, source / "probe.cpp", build_marker, compile_version)
     finally:
         assert runtime.close()
+
+
+def test_native_sdk_layout_change_with_older_headers(tmp_path):
+    sdk = find_sdk()
+    assert sdk is not None
+    prefix = tmp_path / "sdk"
+    include = prefix / "include"
+    shutil.copytree(sdk / "include" / "termin_modules", include / "termin_modules")
+    if sys.platform == "win32":
+        (prefix / "bin").mkdir()
+        shutil.copy2(sdk / "bin" / "termin_module_native_validator.exe", prefix / "bin")
+    else:
+        (prefix / "bin").symlink_to(sdk / "bin", target_is_directory=True)
+    install = Path(__file__).resolve().parents[3] / "cmake" / "InstallModuleSdkId.cmake"
+    header = include / "base.hpp"
+    identity = include / "termin_modules" / "sdk_header_id.h"
+
+    def install_headers(bases):
+        header.write_text(
+            "struct Extra { virtual ~Extra() = default; int field; };\n"
+            f"struct Base {bases} {{ virtual int value() const = 0; }};\n"
+        )
+        subprocess.run(["cmake", f"-DCMAKE_INSTALL_PREFIX={prefix}", "-P", str(install)], check=True)
+        for path in (header, identity):
+            os.utime(path, (1000000000, 1000000000))
+        return identity.read_bytes()
+
+    project = tmp_path / "game"
+    project.mkdir()
+    trace = tmp_path / "opened.txt"
+    (project / "probe.cpp").write_text(
+        '#include <termin_modules/native_module_abi.h>\n#include <base.hpp>\n#include <fstream>\n'
+        'struct Derived : Base { int value() const override { return sizeof(Base); } };\n'
+        # Executed even if only the standalone validator opens the library.
+        'struct Open { Open() { std::ofstream(R"(' + trace.as_posix() + ')", std::ios::app)'
+        ' << Derived().value() << "\\n"; } } opened;\n'
+        'static int32_t init(const termin_native_module_host_v1*, termin_native_module_error*) { return 0; }\n'
+        'TERMIN_NATIVE_MODULE_DESCRIPTOR_V1("probe", "1", "test", 0, init, init);\n'
+    )
+    (project / "CMakeLists.txt").write_text(
+        'cmake_minimum_required(VERSION 3.16)\nproject(probe LANGUAGES CXX)\n'
+        'add_library(probe SHARED probe.cpp)\n'
+        f'target_include_directories(probe PRIVATE "{include.as_posix()}" "{sdk.as_posix()}/include")\n'
+        'set_target_properties(probe PROPERTIES PREFIX "" LIBRARY_OUTPUT_DIRECTORY_RELEASE "." '
+        'RUNTIME_OUTPUT_DIRECTORY_RELEASE ".")\n'
+    )
+    suffix = {"win32": ".dll", "darwin": ".dylib"}.get(sys.platform, ".so")
+    build = {"output": "build/probe" + suffix,
+             "command": "cmake -S . -B build && cmake --build build --config Release"}
+    descriptor = project / "probe.module"
+
+    def discover():
+        descriptor.write_text(json.dumps({"name": "probe", "build": build}))
+        os.utime(descriptor, (1000000000, 1000000000))
+        env = ModuleEnvironment()
+        env.sdk_prefix = str(prefix)
+        runtime = ModuleRuntime()
+        runtime.set_environment(env)
+        runtime.register_cpp_backend(CppModuleBackend())
+        assert runtime.discover(str(project)), runtime.last_error
+        return runtime
+
+    old_id = install_headers("")
+    runtime = discover()
+    try:
+        assert runtime.load_module("probe"), runtime.last_error
+        assert runtime.unload_module("probe"), runtime.last_error
+        assert install_headers("") == old_id
+        assert not runtime.needs_rebuild("probe")
+        artifact = project / build["output"]
+        built_at = artifact.stat().st_mtime_ns
+        assert runtime.load_module("probe"), runtime.last_error
+        assert runtime.unload_module("probe"), runtime.last_error
+        assert artifact.stat().st_mtime_ns == built_at
+        previous = trace.read_text()
+        assert install_headers(": Extra") != old_id
+        assert runtime.needs_rebuild("probe")
+        assert not runtime.load_module("probe")
+        assert "SDK header mismatch" in runtime.last_error
+        assert trace.read_text() == previous
+    finally:
+        runtime.shutdown()
+
+    command = build.pop("command")
+    runtime = discover()
+    try:
+        assert not runtime.load_module("probe")
+        assert "SDK header mismatch" in runtime.last_error
+        assert trace.read_text() == previous
+    finally:
+        runtime.shutdown()
+
+    build.update(command=command, clean_command="cmake -E rm -rf build")
+    runtime = discover()
+    try:
+        assert runtime.load_module("probe"), runtime.last_error
+        assert trace.read_text().splitlines()[-1] != previous.splitlines()[-1]
+        assert not runtime.needs_rebuild("probe")
+        assert runtime.unload_module("probe"), runtime.last_error
+        identity.unlink()
+        assert not runtime.load_module("probe")
+        assert "Missing SDK header identity" in runtime.last_error
+    finally:
+        runtime.shutdown()
 
 
 def test_relative_discovery_ignores_absolute_generated_header(tmp_path, monkeypatch):

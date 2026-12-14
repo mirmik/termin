@@ -259,6 +259,11 @@ else()
     endif()
 endif()
 
+if(TARGET termin_modules)
+    # Compute the module contract after all SDK packages have installed their headers.
+    install(SCRIPT "${CMAKE_CURRENT_SOURCE_DIR}/cmake/InstallModuleSdkId.cmake")
+endif()
+
 if(TERMIN_BUILD_PYTHON AND CMAKE_SYSTEM_NAME STREQUAL "Linux"
         AND NOT TERMIN_RELOCATABLE_PYTHON_WHEELS)
     termin_finalize_python_rpaths(

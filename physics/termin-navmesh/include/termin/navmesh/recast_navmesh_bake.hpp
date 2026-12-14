@@ -14,12 +14,26 @@ namespace termin {
         class ColliderPrimitive;
     }
 
+    struct DetourOffMeshLinkData;
+    struct DetourLinearPathData;
+
+    struct TERMIN_NAVMESH_COMPONENTS_API DetourNavMeshBuildConfig {
+        int area_id = 0;
+        float agent_height = 2.0f;
+        float agent_radius = 0.5f;
+        float agent_max_climb = 0.4f;
+    };
+
+    // Copies share the finished meshes and links, never the builder's mutable inputs.
     struct TERMIN_NAVMESH_COMPONENTS_API RecastBuildResult {
         bool success = false;
         std::string error;
 
-        rcPolyMesh* poly_mesh = nullptr;
-        rcPolyMeshDetail* detail_mesh = nullptr;
+        std::shared_ptr<const rcPolyMesh> poly_mesh;
+        std::shared_ptr<const rcPolyMeshDetail> detail_mesh;
+        DetourNavMeshBuildConfig detour_config;
+        std::shared_ptr<const DetourOffMeshLinkData> off_mesh_links;
+        std::shared_ptr<const DetourLinearPathData> linear_paths;
     };
 
     struct TERMIN_NAVMESH_COMPONENTS_API RecastNavMeshBuildConfig {

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import gc
 import json
 import uuid
 
+import numpy as np
 import pytest
 
 
@@ -16,6 +18,7 @@ from termin.navmesh import (
     DetourQuerySession,
     MeshSource,
     NavMeshKeeperComponent,
+    OffMeshLinkComponent,
     RecastNavMeshBuilderComponent,
     TcNavMesh,
     navmesh_bake_frame_from_transform,
@@ -53,6 +56,65 @@ def _attach_cube_mesh(entity: Entity, name_prefix: str) -> MeshComponent:
     mesh_component.mesh = TcMesh.from_mesh3(CubeMesh(size=1.0), mesh_name)
     entity.add_component(mesh_component)
     return mesh_component
+
+
+def test_result_survives_rebuild_release_and_builder_destruction() -> None:
+    builder = RecastNavMeshBuilderComponent()
+    _configure_builder(builder)
+    vertices = np.array([[-2, 0, -2], [2, 0, -2], [2, 0, 2], [-2, 0, 2]], dtype=np.float32)
+    triangles = np.array([[0, 2, 1], [0, 3, 2]], dtype=np.int32)
+    first = builder.build_with_areas(vertices, triangles, np.array([9, 9], dtype=np.uint8))
+    assert first.success and first.has_detail_mesh()
+    count = first.poly_count()
+    saved = builder.last_result
+    expected = builder.build_detour_tile_data(first).data
+    assert count > 0 and expected
+
+    builder.agent_height = 2.0
+    builder.agent_radius = 0.3
+    builder.agent_max_climb = 0.3
+    builder.build_detail_mesh = False
+    second = builder.build(vertices * 2, triangles)
+    assert second.success and not second.has_detail_mesh()
+    assert first.poly_count() == count and first.has_detail_mesh()
+    assert builder.build_detour_tile_data(first).data == expected
+
+    builder.free_result(first)
+    builder.free_result(first)
+    assert not first.success and first.poly_count() == 0 and not first.has_detail_mesh()
+    assert not builder.build_detour_tile_data(first).success
+    builder.free_result(builder.last_result)
+    assert builder.last_result.success and second.poly_count() > 0
+    failed = builder.build_from_entity_geometry()
+    assert not failed.success and builder.last_result.error == failed.error
+    del builder
+    gc.collect()
+    other = RecastNavMeshBuilderComponent()
+    assert saved.success and saved.poly_count() == count and saved.has_detail_mesh()
+    assert other.build_detour_tile_data(saved).data == expected
+    assert other.build_detour_tile_data(second).success
+
+
+def test_result_retains_links_from_its_own_geometry() -> None:
+    root = Entity("navmesh_link_snapshot")
+    root.transform.set_local_scale(5.0, 5.0, 0.3)
+    builder = RecastNavMeshBuilderComponent()
+    root.add_component(builder)
+    _configure_builder(builder)
+    _attach_cube_mesh(root, "navmesh-link-snapshot")
+    link = OffMeshLinkComponent()
+    link.start_local = Vec3(-0.2, 0, 0.5)
+    link.end_local = Vec3(0.2, 0, 0.5)
+    link.stable_user_id = 17
+    root.add_component(link)
+    first = builder.build_from_entity_geometry()
+    expected = builder.build_detour_tile_data(first).data
+    assert first.success and expected
+    link.enabled = False
+    second = builder.build_from_entity_geometry()
+    without_link = builder.build_detour_tile_data(second)
+    assert without_link.success and len(without_link.data) < len(expected)
+    assert builder.build_detour_tile_data(first).data == expected
 
 
 def _build_query_session(builder: RecastNavMeshBuilderComponent) -> DetourQuerySession:

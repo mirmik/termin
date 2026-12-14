@@ -306,9 +306,7 @@ namespace termin {
         (void)descriptor.commit();
     }
 
-    RecastNavMeshBuilderComponent::~RecastNavMeshBuilderComponent() {
-        free_result(last_result);
-    }
+    RecastNavMeshBuilderComponent::~RecastNavMeshBuilderComponent() = default;
 
     void RecastNavMeshBuilderComponent::apply_agent_type(float height, float radius, float max_climb, float max_slope) {
         agent_height = height;
@@ -350,7 +348,7 @@ namespace termin {
                                                                     const unsigned char* triangle_area_ids,
                                                                     bool clear_bake_input,
                                                                     std::span<const std::unique_ptr<colliders::ColliderPrimitive>> obstacles) {
-        free_result(last_result);
+        last_result = {};
         clear_debug_data();
         if (clear_bake_input) {
             last_bake_input = NavMeshBakeInput();
@@ -406,6 +404,14 @@ namespace termin {
 
         RecastBuildResult result =
             build_recast_navmesh(verts, nverts, tris, ntris, triangle_area_ids, config, &debug_hooks);
+        if (result.success && !last_bake_input.off_mesh_links.empty()) {
+            result.off_mesh_links =
+                std::make_shared<DetourOffMeshLinkData>(detour_links_from_bake_input(last_bake_input));
+        }
+        if (result.success && !last_bake_input.linear_segments.empty()) {
+            result.linear_paths =
+                std::make_shared<DetourLinearPathData>(detour_linear_paths_from_bake_input(last_bake_input));
+        }
         last_result = result;
         rebuild_debug_meshes();
 
@@ -418,17 +424,8 @@ namespace termin {
 
     DetourNavMeshTileBuildResult
     RecastNavMeshBuilderComponent::build_detour_tile_data(const RecastBuildResult& result) {
-        DetourOffMeshLinkData off_mesh_links = detour_links_from_bake_input(last_bake_input);
-        DetourLinearPathData linear_paths = detour_linear_paths_from_bake_input(last_bake_input);
-        DetourNavMeshBuildConfig detour_config;
-        detour_config.area_id = area_id;
-        detour_config.agent_height = agent_height;
-        detour_config.agent_radius = agent_radius;
-        detour_config.agent_max_climb = agent_max_climb;
-        return build_detour_navmesh_tile_data(result,
-                                              detour_config,
-                                              off_mesh_links.count() > 0 ? &off_mesh_links : nullptr,
-                                              linear_paths.count() > 0 ? &linear_paths : nullptr);
+        return build_detour_navmesh_tile_data(result, result.detour_config,
+                                             result.off_mesh_links.get(), result.linear_paths.get());
     }
 
     // --- Drawable interface ---
