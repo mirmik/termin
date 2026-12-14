@@ -250,12 +250,9 @@ namespace termin {
         }
 
         ensure_fs(ctx2->device());
-        tgfx::ShaderHandle fs;
-        {
-            tc_shader* raw = tc_shader_get(shader_handle_);
-            if (!raw || !tc_shader_ensure_tgfx2(raw, device2_, nullptr, &fs)) {
-                return;
-            }
+        Tgfx2ShaderView shader_view;
+        if (!builtin_shader_resolve_tgfx2("termin-engine-frame-graph-presenter", &shader_handle_, device2_, &shader_view)) {
+            return;
         }
 
         ctx2->set_viewport(dst.x, dst.y, dst.width, dst.height);
@@ -268,8 +265,8 @@ namespace termin {
         ctx2->set_blend(false);
         ctx2->set_cull(tgfx::CullMode::None);
 
-        ctx2->bind_shader(ctx2->fsq_vertex_shader(), fs);
-        ctx2->use_shader_resource_layout(tc_shader_get(shader_handle_));
+        ctx2->bind_shader(ctx2->fsq_vertex_shader(), shader_view.fragment_shader);
+        ctx2->use_shader_resource_layout(shader_view.resolved_shader);
 
         ctx2->bind_texture("u_tex", draw.capture_tex);
         PresenterPushData push{};

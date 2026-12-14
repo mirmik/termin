@@ -5,17 +5,12 @@
 #include "tgfx2/tc_texture_upload.hpp"
 
 #include "tgfx2/tc_mesh_bridge.hpp"
-#include "tgfx2/tc_shader_bridge.hpp"
 
-#include <cstring>
 #include <span>
-#include <string>
-#include <vector>
 
 #include <tcbase/tc_log.hpp>
 
 extern "C" {
-#include "tgfx/resources/tc_shader.h"
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
@@ -38,128 +33,6 @@ namespace tgfx {
         }
 
     } // namespace
-
-    bool D3D11RenderDevice::ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) {
-        if (!shader) {
-            tc::Log::error("D3D11RenderDevice::ensure_tc_shader: shader is NULL");
-            return false;
-        }
-        if (!out_fs) {
-            tc::Log::error("D3D11RenderDevice::ensure_tc_shader: out_fs is NULL");
-            return false;
-        }
-        if (!shader->fragment_source) {
-            tc::Log::error("D3D11RenderDevice::ensure_tc_shader: missing fragment_source for '%s'",
-                           shader->name ? shader->name : shader->uuid);
-            return false;
-        }
-
-        const bool has_vs = shader->vertex_source && shader->vertex_source[0] != '\0';
-        tc_retirements_.observe(*this, *shader);
-        const uint32_t pool_index = shader->pool_index;
-        const uint32_t version = shader->version;
-        const auto& resolver = shader_artifact_resolver();
-        const uint64_t resolver_revision = shader_artifact_revision();
-        const bool resource_layout_ready =
-            tc_shader_has_resource_layout(shader) || !tc_shader_requires_artifacts(shader);
-
-        auto it = tc_shader_cache_.find(pool_index);
-        if (it != tc_shader_cache_.end() && it->second.version == version &&
-            it->second.resolver_revision == resolver_revision && it->second.has_vs == has_vs && it->second.fs &&
-            (!has_vs || it->second.vs) && resource_layout_ready) {
-            if (out_vs)
-                *out_vs = it->second.vs;
-            *out_fs = it->second.fs;
-            return true;
-        }
-        if (it != tc_shader_cache_.end()) {
-            notify_shader_handles_replaced();
-            if (it->second.vs)
-                destroy(it->second.vs);
-            if (it->second.fs)
-                destroy(it->second.fs);
-            tc_shader_cache_.erase(it);
-        }
-
-        ShaderHandle vs;
-        if (has_vs) {
-            ShaderDesc vs_desc;
-            vs_desc.stage = ShaderStage::Vertex;
-            vs_desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":vertex";
-            if (shader->vertex_entry && shader->vertex_entry[0]) {
-                vs_desc.entry_point = shader->vertex_entry;
-            }
-            termin::ShaderArtifactLoadStatus status = termin::ShaderArtifactLoadStatus::Failure;
-            if (!termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-                    resolver, shader, BackendType::D3D11, vs_desc.stage, vs_desc.bytecode, &status)) {
-                if (status != termin::ShaderArtifactLoadStatus::CachedFailure) {
-                    tc::Log::error(
-                        "D3D11RenderDevice::ensure_tc_shader: vertex .cso artifact missing or dev compile failed for '%s'",
-                        shader->name ? shader->name : shader->uuid);
-                }
-                return false;
-            }
-            vs = create_shader(vs_desc);
-            if (!vs) {
-                tc::Log::error("D3D11RenderDevice::ensure_tc_shader: VS create failed for '%s'",
-                               shader->name ? shader->name : shader->uuid);
-                return false;
-            }
-        }
-
-        ShaderDesc fs_desc;
-        fs_desc.stage = ShaderStage::Fragment;
-        fs_desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":fragment";
-        if (shader->fragment_entry && shader->fragment_entry[0]) {
-            fs_desc.entry_point = shader->fragment_entry;
-        }
-        termin::ShaderArtifactLoadStatus status = termin::ShaderArtifactLoadStatus::Failure;
-        if (!termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-                resolver, shader, BackendType::D3D11, fs_desc.stage, fs_desc.bytecode, &status)) {
-            if (vs)
-                destroy(vs);
-            if (status != termin::ShaderArtifactLoadStatus::CachedFailure) {
-                tc::Log::error(
-                    "D3D11RenderDevice::ensure_tc_shader: fragment .cso artifact missing or dev compile failed for '%s'",
-                    shader->name ? shader->name : shader->uuid);
-            }
-            return false;
-        }
-        ShaderHandle fs = create_shader(fs_desc);
-        if (!fs) {
-            if (vs)
-                destroy(vs);
-            tc::Log::error("D3D11RenderDevice::ensure_tc_shader: PS create failed for '%s'",
-                           shader->name ? shader->name : shader->uuid);
-            return false;
-        }
-
-        CachedTcShaderEntry entry;
-        entry.vs = vs;
-        entry.fs = fs;
-        entry.version = version;
-        entry.resolver_revision = resolver_revision;
-        entry.has_vs = has_vs;
-        tc_shader_cache_.emplace(pool_index, entry);
-
-        if (out_vs)
-            *out_vs = vs;
-        *out_fs = fs;
-        return true;
-    }
-
-    void D3D11RenderDevice::invalidate_tc_shader_cache(uint32_t pool_index) {
-        shader_artifact_resolver().clear_failed_tc_shader_compilations(pool_index);
-        auto it = tc_shader_cache_.find(pool_index);
-        if (it == tc_shader_cache_.end())
-            return;
-        notify_shader_handles_replaced();
-        if (it->second.vs)
-            destroy(it->second.vs);
-        if (it->second.fs)
-            destroy(it->second.fs);
-        tc_shader_cache_.erase(it);
-    }
 
     TextureHandle D3D11RenderDevice::ensure_tc_texture(tc_texture* tex) {
         if (!tex)

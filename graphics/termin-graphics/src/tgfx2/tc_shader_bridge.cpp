@@ -9,9 +9,11 @@
 #include "tgfx2/internal/process_runner.hpp"
 #include "tgfx2/internal/shader_logging.hpp"
 #include "tgfx2/shader_artifact_resolver.hpp"
+#include <tcbase/tc_string.h>
 #include <tcbase/trent/json.h>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdarg>
 #include <cstdint>
@@ -22,6 +24,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <regex>
 #include <sstream>
@@ -48,7 +51,7 @@ namespace termin {
     }
 
     const char* tgfx2_get_shader_artifact_root(void) {
-        return tgfx2_legacy_shader_artifact_resolver().artifact_root().c_str();
+        return tc_intern_string(tgfx2_legacy_shader_artifact_resolver().artifact_root().c_str());
     }
 
     void tgfx2_set_shader_artifact_fallback_roots(std::vector<std::string> roots) {
@@ -64,7 +67,7 @@ namespace termin {
     }
 
     const char* tgfx2_get_shader_cache_root(void) {
-        return tgfx2_legacy_shader_artifact_resolver().cache_root().c_str();
+        return tc_intern_string(tgfx2_legacy_shader_artifact_resolver().cache_root().c_str());
     }
 
     void tgfx2_set_shader_compiler_path(const char* path) {
@@ -72,7 +75,7 @@ namespace termin {
     }
 
     const char* tgfx2_get_shader_compiler_path(void) {
-        return tgfx2_legacy_shader_artifact_resolver().compiler_path().c_str();
+        return tc_intern_string(tgfx2_legacy_shader_artifact_resolver().compiler_path().c_str());
     }
 
     void tgfx2_set_shader_dev_compile_enabled(bool enabled) {
@@ -465,7 +468,7 @@ namespace termin {
     }
 
     static std::string artifact_metadata_text(const tc_shader* shader,
-                                              tgfx::BackendType backend,
+                                              tgfx::ShaderArtifactTarget target,
                                               tgfx::ShaderStage stage,
                                               const std::string& compiler_fingerprint,
                                               const std::string& dependency_fingerprint) {
@@ -485,7 +488,7 @@ namespace termin {
         out << "dependency_hash=" << dependency_fingerprint << "\n";
         out << "source_hash=" << shader->source_hash << "\n";
         out << "language=" << shader_language_name((tc_shader_language)shader->language) << "\n";
-        out << "target=" << backend_name(backend) << "\n";
+        out << "target=" << tgfx::shader_artifact_target_name(target) << "\n";
         out << "stage=" << stage_name(stage) << "\n";
         out << "entry=" << entry << "\n";
         out << "shader_uuid=" << shader->uuid << "\n";
@@ -539,18 +542,12 @@ namespace termin {
         return out.str();
     }
 
-    static bool artifact_metadata_current(const std::filesystem::path& artifact_path,
-                                          const tc_shader* shader,
-                                          tgfx::BackendType backend,
-                                          tgfx::ShaderStage stage,
-                                          const std::string& compiler_fingerprint,
-                                          const std::string& dependency_fingerprint) {
-        std::ifstream in(shader_artifact_metadata_path(artifact_path), std::ios::binary);
-        if (!in) {
-            return false;
-        }
-        std::string text{std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
-        return text == artifact_metadata_text(shader, backend, stage, compiler_fingerprint, dependency_fingerprint);
+    // Device resolvers may share both the writable artifact directory and the
+    // compiler input files. Stages of a program can read each other's inputs.
+    // Serialize by program UUID across resolvers, without invoking callbacks.
+    static std::mutex& shader_file_mutex(std::string_view uuid) {
+        static std::array<std::mutex, 64> locks;
+        return locks[std::hash<std::string_view>{}(uuid) % locks.size()];
     }
 
     static bool engine_shader_artifact_metadata_current(const std::filesystem::path& artifact_path,
@@ -581,6 +578,22 @@ namespace termin {
         out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
         return true;
     }
+
+    // Snapshot sidecar bytes together with the compiler output. Parsing,
+    // reflection and all diagnostics stay outside file and resolver locks.
+    struct ShaderLayoutSnapshot {
+        std::optional<std::string> text;
+        bool readable = true;
+
+        void capture(const std::filesystem::path& artifact_path) {
+            const auto path = shader_resource_layout_sidecar_path(artifact_path);
+            std::error_code ec;
+            if (std::filesystem::exists(path, ec) && !std::filesystem::is_directory(path, ec))
+                readable = read_text_file(path, text.emplace());
+            else
+                readable = !ec;
+        }
+    };
 
     static uint32_t shader_resource_kind_from_name(const std::string& name) {
         if (name == "constant_buffer")
@@ -1013,29 +1026,52 @@ namespace termin {
 
     static bool apply_shader_resource_layout_sidecar(const ShaderArtifactResolver& resolver,
                                                      tc_shader* shader,
-                                                     const std::filesystem::path& artifact_path) {
+                                                     const std::filesystem::path& artifact_path,
+                                                     std::string* layout_json,
+                                                     const ShaderLayoutSnapshot* snapshot = nullptr,
+                                                     const std::string* expected_metadata = nullptr) {
         if (!shader) {
             return true;
         }
 
         const std::filesystem::path sidecar = shader_resource_layout_sidecar_path(artifact_path);
-        std::vector<std::uint8_t> bytes;
-        if (!resolver.read_artifact(sidecar.generic_string(), bytes)) {
-            if (resolver.has_read_callback())
-                return true;
-            std::error_code ec;
-            if (!std::filesystem::exists(sidecar, ec) || std::filesystem::is_directory(sidecar, ec))
-                return true;
+        ShaderLayoutSnapshot loaded;
+        if (!snapshot) {
+            if (resolver.has_read_callback()) {
+                std::vector<std::uint8_t> bytes;
+                if (resolver.read_artifact(sidecar.generic_string(), bytes))
+                    loaded.text.emplace(bytes.begin(), bytes.end());
+                if (expected_metadata) {
+                    // A callback can reenter compilation for another version.
+                    // Never attach its new layout to our original bytecode.
+                    std::string stamp;
+                    {
+                        std::lock_guard lock(shader_file_mutex(shader->uuid));
+                        loaded.readable = read_text_file(shader_artifact_metadata_path(artifact_path), stamp) &&
+                                          stamp == *expected_metadata;
+                    }
+                }
+            } else {
+                loaded.capture(artifact_path);
+            }
+            snapshot = &loaded;
+        }
+        if (!snapshot->readable) {
             tc_log(TC_LOG_ERROR, "tgfx2 shader resource layout: failed to read '%s'", sidecar.string().c_str());
             return false;
         }
-        const std::string text(bytes.begin(), bytes.end());
+        if (!snapshot->text)
+            return true;
+        const auto& text = *snapshot->text;
 
         std::vector<tc_shader_resource_binding> incoming;
         if (!parse_shader_resource_layout_sidecar(text, incoming)) {
+            free_shader_resource_binding_fields(incoming);
             tc_log(TC_LOG_ERROR, "tgfx2 shader resource layout: malformed sidecar '%s'", sidecar.string().c_str());
             return false;
         }
+        if (layout_json)
+            *layout_json = text;
         if (incoming.empty()) {
             tc_shader_mark_resource_layout_known(shader);
             return attach_shader_contract_from_resource_layout(shader, "shader resource layout sidecar");
@@ -1052,8 +1088,8 @@ namespace termin {
         for (const tc_shader_resource_binding& binding : incoming) {
             merge_shader_resource_binding(merged, binding);
         }
-        tc_shader_set_resource_layout(shader, merged.data(), static_cast<uint32_t>(merged.size()));
         const bool contract_attached =
+            tc_shader_set_resource_layout(shader, merged.data(), static_cast<uint32_t>(merged.size())) &&
             attach_shader_contract_from_resource_layout(shader, "shader resource layout sidecar");
         free_shader_resource_binding_fields(merged);
         free_shader_resource_binding_fields(incoming);
@@ -1154,13 +1190,17 @@ namespace termin {
             diagnostics.log(TC_LOG_DEBUG, "%s: %s stage=%s output='%s'", request.log_prefix.c_str(),
                             request.debug_name.c_str(), request.stage.c_str(), request.artifact_path.string().c_str());
 
-        // A failed compiler may overwrite the artifact with partial output.
-        // Remove the previous success stamp before allowing that mutation.
-        std::filesystem::remove(shader_artifact_metadata_path(request.artifact_path), ec);
-        if (ec) {
-            diagnostics.log(TC_LOG_ERROR, "%s: failed to remove stale metadata for '%s': %s",
-                            request.log_prefix.c_str(), request.artifact_path.string().c_str(), ec.message().c_str());
-            return false;
+        // A failed compiler may leave partial output. Never certify an old
+        // binary or layout if the next compiler omits either output.
+        for (const auto& stale : {shader_artifact_metadata_path(request.artifact_path),
+                                  shader_resource_layout_sidecar_path(request.artifact_path),
+                                  request.artifact_path}) {
+            std::filesystem::remove(stale, ec);
+            if (ec) {
+                diagnostics.log(TC_LOG_ERROR, "%s: failed to remove stale file '%s': %s",
+                                request.log_prefix.c_str(), stale.string().c_str(), ec.message().c_str());
+                return false;
+            }
         }
 
 #ifdef __EMSCRIPTEN__
@@ -1169,6 +1209,11 @@ namespace termin {
                         request.log_prefix.c_str());
         return false;
 #else
+        // A crash or failed compiler can leave nonempty output. Read-only
+        // consumers must distinguish this from an unstamped packaged shader.
+        if (!write_compile_text_file(shader_artifact_metadata_path(request.artifact_path),
+                                     "incomplete\n", diagnostics))
+            return false;
         const auto result = tgfx::internal::run_process(request.args);
         if (!result.start_error.empty())
             diagnostics.log(TC_LOG_ERROR, "%s: failed to run '%s': %s", request.log_prefix.c_str(),
@@ -1222,8 +1267,9 @@ namespace termin {
 
     struct ShaderArtifactResolverAccess {
         static ShaderArtifactResolver::FailureSlot slot(bool engine, const char* uuid,
-                                                         tgfx::ShaderArtifactTarget target, tgfx::ShaderStage stage) {
-            return {engine, uuid, static_cast<uint8_t>(target), static_cast<uint8_t>(stage)};
+                                                         tgfx::ShaderArtifactTarget target, tgfx::ShaderStage stage,
+                                                         tgfx::TcShaderKey source = {}) {
+            return {engine, uuid, static_cast<uint8_t>(target), static_cast<uint8_t>(stage), source};
         }
 
         static void forget(const ShaderArtifactResolver& resolver,
@@ -1234,11 +1280,12 @@ namespace termin {
 
         static ShaderArtifactLoadStatus compile(const ShaderArtifactResolver& resolver,
                                                   const ShaderArtifactResolver::FailureSlot& key,
-                                                  uint32_t pool_index, const std::string& fingerprint,
+                                                  const std::string& fingerprint,
                                                   const ShaderCompileRequest& request,
                                                   std::vector<uint8_t>& out,
-                                                  ShaderCompileDiagnostics& diagnostics) {
-            std::lock_guard<std::mutex> lock(resolver.compile_mutex_);
+                                                  ShaderCompileDiagnostics& diagnostics,
+                                                  ShaderLayoutSnapshot* layout = nullptr) {
+            std::scoped_lock lock(resolver.compile_mutex_, shader_file_mutex(std::get<1>(key)));
             // A concurrent caller may have published an artifact since the
             // ordinary resolution check. Recheck only physical compiler output;
             // never invoke ReadCallback or layout processing under this lock.
@@ -1246,6 +1293,8 @@ namespace termin {
                 std::ifstream metadata(shader_artifact_metadata_path(request.artifact_path), std::ios::binary);
                 const std::string text{std::istreambuf_iterator<char>(metadata), std::istreambuf_iterator<char>()};
                 if (metadata && text == request.metadata) {
+                    if (layout)
+                        layout->capture(request.artifact_path);
                     resolver.failed_compilations_.erase(key);
                     return ShaderArtifactLoadStatus::Success;
                 }
@@ -1256,6 +1305,8 @@ namespace termin {
                 return ShaderArtifactLoadStatus::CachedFailure;
             if (compile_shader_artifact(request, diagnostics)) {
                 if (read_binary_file(request.artifact_path, out)) {
+                    if (layout)
+                        layout->capture(request.artifact_path);
                     resolver.failed_compilations_.erase(key);
                     return ShaderArtifactLoadStatus::Success;
                 }
@@ -1263,7 +1314,7 @@ namespace termin {
                                 request.artifact_path.string().c_str());
             }
             out.clear();
-            resolver.failed_compilations_[key] = {fingerprint, pool_index};
+            resolver.failed_compilations_[key] = {fingerprint};
             return ShaderArtifactLoadStatus::Failure;
         }
     };
@@ -1379,8 +1430,8 @@ namespace termin {
                 candidates.push_back(std::move(candidate));
             }
         };
-        if (!resolver.artifact_root().empty()) {
-            append_unique(std::filesystem::path(resolver.artifact_root()) / relative_path);
+        if (const auto root = resolver.artifact_root(); !root.empty()) {
+            append_unique(std::filesystem::path(root) / relative_path);
         } else if (resolver.has_read_callback()) {
             append_unique(relative_path);
         }
@@ -1392,65 +1443,74 @@ namespace termin {
         return candidates;
     }
 
+    // Packaged shaderc output has no .artifact file. A runtime cache can
+    // also be opened read-only, in which case its stamp must still describe
+    // the requested immutable source and exact target, even without shaderc.
+    static bool read_shader_candidate(const ShaderArtifactResolver& resolver,
+                                      const std::filesystem::path& path,
+                                      const tc_shader* source,
+                                      tgfx::ShaderArtifactTarget target,
+                                      tgfx::ShaderStage stage,
+                                      std::vector<uint8_t>& out,
+                                      ShaderLayoutSnapshot* layout) {
+        if (!source)
+            return resolver.read_artifact(path.string(), out);
+
+        std::unique_lock lock(shader_file_mutex(source->uuid), std::defer_lock);
+        if (!resolver.has_read_callback())
+            lock.lock();
+        if (!resolver.read_artifact(path.string(), out))
+            return false;
+        const auto metadata_path = shader_artifact_metadata_path(path);
+        std::vector<uint8_t> bytes;
+        if (resolver.read_artifact(metadata_path.string(), bytes)) {
+            const std::string_view stamp(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            const std::string expected = artifact_metadata_text(source, target, stage, {}, {});
+            const auto identity = std::string_view(expected).substr(expected.find("source_hash="));
+            if (!stamp.ends_with(identity)) {
+                out.clear();
+                return false;
+            }
+        }
+        if (layout)
+            layout->capture(path);
+        return true;
+    }
+
     static bool load_shader_artifact_for_target(const ShaderArtifactResolver& resolver,
                                                 const char* shader_uuid,
                                                 tgfx::ShaderArtifactTarget target,
                                                 tgfx::ShaderStage stage,
                                                 std::vector<uint8_t>& out,
-                                                std::filesystem::path* loaded_path = nullptr) {
-        const std::vector<std::filesystem::path> candidates =
-            shader_artifact_candidate_paths(resolver, shader_uuid, target, stage);
-        if (candidates.empty()) {
-            return false;
-        }
-
-        for (const std::filesystem::path& path : candidates) {
-            if (resolver.read_artifact(path.string(), out)) {
-                if (out.empty()) {
-                    tc_log(TC_LOG_ERROR, "tgfx2_load_shader_artifact: empty shader artifact '%s'", path.string().c_str());
-                    return false;
-                }
-                if (loaded_path) {
-                    *loaded_path = path;
-                }
-                return true;
-            }
-        }
-
-        std::ostringstream roots;
-        for (size_t index = 0; index < candidates.size(); ++index) {
-            if (index != 0) {
-                roots << ", ";
-            }
-            roots << '\'' << candidates[index].string() << '\'';
-        }
-        tc_log(TC_LOG_ERROR, "tgfx2_load_shader_artifact: missing shader artifact in [%s]", roots.str().c_str());
-        return false;
-    }
-
-    static bool load_fallback_shader_artifact_for_target(const ShaderArtifactResolver& resolver,
-                                                         const char* shader_uuid,
-                                                         tgfx::ShaderArtifactTarget target,
-                                                         tgfx::ShaderStage stage,
-                                                         const std::filesystem::path& primary_path,
-                                                         std::vector<uint8_t>& out,
-                                                         std::filesystem::path& loaded_path) {
-        for (const std::filesystem::path& candidate :
-             shader_artifact_candidate_paths(resolver, shader_uuid, target, stage)) {
-            if (candidate == primary_path) {
+                                                std::filesystem::path* loaded_path = nullptr,
+                                                const std::filesystem::path* skip_primary = nullptr,
+                                                const tc_shader* source = nullptr,
+                                                ShaderLayoutSnapshot* layout = nullptr) {
+        const auto candidates = shader_artifact_candidate_paths(resolver, shader_uuid, target, stage);
+        for (const auto& path : candidates) {
+            if (skip_primary && path == *skip_primary)
                 continue;
-            }
-            if (!resolver.read_artifact(candidate.string(), out)) {
+            if (!read_shader_candidate(resolver, path, source, target, stage, out, layout))
                 continue;
-            }
             if (out.empty()) {
-                tc_log(TC_LOG_ERROR,
-                       "tgfx2_load_shader_artifact: empty fallback shader artifact '%s'",
-                       candidate.string().c_str());
+                tc_log_error("tgfx2_load_shader_artifact: empty shader artifact '%s'", path.string().c_str());
                 return false;
             }
-            loaded_path = candidate;
+            if (loaded_path)
+                *loaded_path = path;
             return true;
+        }
+
+        const bool optional_glsl = source && !tc_shader_requires_artifacts(source) &&
+                                   source->language == TC_SHADER_LANGUAGE_GLSL;
+        if (!skip_primary && !candidates.empty() && !optional_glsl) {
+            std::ostringstream roots;
+            for (size_t index = 0; index < candidates.size(); ++index) {
+                if (index != 0)
+                    roots << ", ";
+                roots << '\'' << candidates[index].string() << '\'';
+            }
+            tc_log_error("tgfx2_load_shader_artifact: no matching shader artifact in [%s]", roots.str().c_str());
         }
         return false;
     }
@@ -1477,8 +1537,11 @@ namespace termin {
                                                           tgfx::ShaderArtifactTarget target,
                                                           tgfx::ShaderStage stage,
                                                           std::vector<uint8_t>& out,
-                                                          ShaderArtifactLoadStatus* status) {
+                                                          ShaderArtifactLoadStatus* status,
+                                                          std::string* layout_json) {
         out.clear();
+        if (layout_json)
+            layout_json->clear();
         finish_artifact_load(false, status);
         if (!shader) {
             tc_log(TC_LOG_ERROR, "tgfx2_load_or_compile_shader_artifact_for_target: shader is NULL");
@@ -1488,51 +1551,61 @@ namespace termin {
         if (!tgfx2_shader_artifact_path(resolver, shader->uuid, target, stage, path_text))
             return false;
         const std::filesystem::path artifact_path(path_text);
-        const auto key = ShaderArtifactResolverAccess::slot(false, shader->uuid, target, stage);
+        const auto key = ShaderArtifactResolverAccess::slot(
+            false, shader->uuid, target, stage, {shader->pool_index, shader->pool_generation, shader->version});
         const tgfx::BackendType backend = backend_for_shader_artifact_target(target);
+        ShaderLayoutSnapshot snapshot;
+        auto* physical_layout = resolver.has_read_callback() ? nullptr : &snapshot;
         const auto loaded = [&](const std::filesystem::path& path) {
             ShaderArtifactResolverAccess::forget(resolver, key);
-            return finish_artifact_load(apply_shader_resource_layout_sidecar(resolver, shader, path), status);
+            return finish_artifact_load(
+                apply_shader_resource_layout_sidecar(resolver, shader, path, layout_json, physical_layout), status);
         };
-        if (!resolver.dev_compile_enabled()) {
-            std::filesystem::path loaded_path;
-            if (!load_shader_artifact_for_target(resolver, shader->uuid, target, stage, out, &loaded_path))
-                return false;
-            return loaded(loaded_path);
-        }
-
         const tc_shader_language language = (tc_shader_language)shader->language;
         const bool supported = shader_language_target_supported(language, backend);
+        // A writable root may still hold partial output from a previous
+        // language under this UUID. If we cannot rebuild this target, apply
+        // the same identity checks as a read-only resolver, even in dev mode.
+        if (!resolver.dev_compile_enabled() || !supported) {
+            std::filesystem::path loaded_path;
+            if (load_shader_artifact_for_target(
+                    resolver, shader->uuid, target, stage, out, &loaded_path, nullptr, shader, physical_layout))
+                return loaded(loaded_path);
+            if (resolver.dev_compile_enabled() && !supported && tc_shader_requires_artifacts(shader))
+                tc_log_error("tgfx2 shader dev compile: missing artifact and unsupported language/target for "
+                             "shader '%s': %s -> %s", shader->name ? shader->name : shader->uuid,
+                             shader_language_name(language), backend_name(backend));
+            return false;
+        }
+
         std::string dependency_fingerprint;
         if (!shader_program_dependency_fingerprint(shader, backend, stage, dependency_fingerprint))
             return false;
-        std::optional<std::filesystem::path> compiler;
-        std::string compiler_fingerprint;
-        if (supported) {
-            compiler = resolve_shader_compiler(resolver);
-            if (compiler)
-                compiler_fingerprint = shader_compiler_fingerprint(*compiler);
+        const auto compiler = resolve_shader_compiler(resolver);
+        const auto compiler_fingerprint = compiler ? shader_compiler_fingerprint(*compiler) : std::string{};
+        const auto metadata = artifact_metadata_text(shader, target, stage, compiler_fingerprint, dependency_fingerprint);
+        bool current = false;
+        {
+            std::lock_guard lock(shader_file_mutex(shader->uuid));
+            std::string stamp;
+            current = compiler && read_text_file(shader_artifact_metadata_path(artifact_path), stamp) &&
+                      stamp == metadata && read_binary_file(artifact_path, out);
+            if (current && physical_layout)
+                physical_layout->capture(artifact_path);
         }
-        if (read_binary_file(artifact_path, out)) {
-            if ((compiler && artifact_metadata_current(artifact_path, shader, backend, stage,
-                                                       compiler_fingerprint, dependency_fingerprint)) || !supported)
-                return loaded(artifact_path);
+        if (current) {
+            ShaderArtifactResolverAccess::forget(resolver, key);
+            return finish_artifact_load(apply_shader_resource_layout_sidecar(
+                resolver, shader, artifact_path, layout_json, physical_layout, &metadata), status);
         }
         // Failed compilers can leave nonempty partial output. Such output must
         // not hide an immutable installed artifact or an already fixed shader.
         out.clear();
         std::filesystem::path fallback_path;
-        if (load_fallback_shader_artifact_for_target(resolver, shader->uuid, target, stage,
-                                                      artifact_path, out, fallback_path))
+        if (load_shader_artifact_for_target(resolver, shader->uuid, target, stage, out, &fallback_path,
+                                            &artifact_path, shader, physical_layout))
             return loaded(fallback_path);
         out.clear();
-        if (!supported) {
-            if (tc_shader_requires_artifacts(shader))
-                tc_log(TC_LOG_ERROR, "tgfx2 shader dev compile: missing artifact and unsupported language/target for "
-                       "shader '%s': %s -> %s", shader->name ? shader->name : shader->uuid,
-                       shader_language_name(language), backend_name(backend));
-            return false;
-        }
         if (!compiler)
             return false;
         const char* source = shader_stage_source(shader, stage);
@@ -1544,7 +1617,7 @@ namespace termin {
 
         ShaderCompileRequest request;
         request.artifact_path = artifact_path;
-        request.metadata = artifact_metadata_text(shader, backend, stage, compiler_fingerprint, dependency_fingerprint);
+        request.metadata = metadata;
         request.log_prefix = "tgfx2 shader dev compile";
         request.debug_name = shader->name ? shader->name : shader->uuid;
         const auto source_path = shader_cache_source_path(resolver, shader, stage);
@@ -1572,13 +1645,14 @@ namespace termin {
         const auto fingerprint = compile_failure_fingerprint(resolver, request);
         ShaderCompileDiagnostics diagnostics;
         const auto result = ShaderArtifactResolverAccess::compile(
-            resolver, key, shader->pool_index, fingerprint, request, out, diagnostics);
+            resolver, key, fingerprint, request, out, diagnostics, physical_layout);
         if (status)
             *status = result;
         diagnostics.emit();
         if (result != ShaderArtifactLoadStatus::Success)
             return false;
-        return finish_artifact_load(apply_shader_resource_layout_sidecar(resolver, shader, artifact_path), status);
+        return finish_artifact_load(apply_shader_resource_layout_sidecar(
+            resolver, shader, artifact_path, layout_json, physical_layout, &metadata), status);
     }
 
     bool tgfx2_load_or_compile_shader_artifact_for_backend(const ShaderArtifactResolver& resolver,
@@ -1640,16 +1714,19 @@ namespace termin {
             if (compiler)
                 compiler_fingerprint = shader_compiler_fingerprint(*compiler);
         }
-        if (read_binary_file(artifact_path, out)) {
-            if ((compiler && engine_shader_artifact_metadata_current(
-                    artifact_path, shader, source_hash, backend, compiler_fingerprint, dependency_fingerprint)) ||
-                !supported)
-                return loaded();
+        bool current = false;
+        {
+            std::lock_guard lock(shader_file_mutex(shader.uuid));
+            current = read_binary_file(artifact_path, out) &&
+                      (!supported || (compiler && engine_shader_artifact_metadata_current(
+                          artifact_path, shader, source_hash, backend, compiler_fingerprint, dependency_fingerprint)));
         }
+        if (current)
+            return loaded();
         out.clear();
         std::filesystem::path fallback_path;
-        if (load_fallback_shader_artifact_for_target(resolver, shader.uuid, target, shader.stage,
-                                                      artifact_path, out, fallback_path))
+        if (load_shader_artifact_for_target(resolver, shader.uuid, target, shader.stage, out,
+                                            &fallback_path, &artifact_path))
             return loaded();
         out.clear();
         if (!supported) {
@@ -1673,7 +1750,7 @@ namespace termin {
                              shader.entry_point && shader.entry_point[0] ? shader.entry_point : "main", source_path);
         const auto fingerprint = compile_failure_fingerprint(resolver, request);
         ShaderCompileDiagnostics diagnostics;
-        const auto result = ShaderArtifactResolverAccess::compile(resolver, key, 0, fingerprint, request, out, diagnostics);
+        const auto result = ShaderArtifactResolverAccess::compile(resolver, key, fingerprint, request, out, diagnostics);
         if (status)
             *status = result;
         diagnostics.emit();
@@ -1698,7 +1775,7 @@ namespace termin {
         return tgfx2_load_shader_artifact_for_backend(shader_uuid, tgfx::BackendType::Vulkan, stage, out);
     }
 
-    bool tc_shader_ensure_tgfx2(::tc_shader* shader,
+    bool tc_shader_ensure_tgfx2(const ::tc_shader* shader,
                                 tgfx::IRenderDevice* device,
                                 tgfx::ShaderHandle* out_vs,
                                 tgfx::ShaderHandle* out_fs) {
@@ -1717,25 +1794,17 @@ namespace termin {
             tc_log(TC_LOG_ERROR, "tc_shader_ensure_tgfx2: out_fs is NULL");
             return false;
         }
-        if (!device->ensure_tc_shader(shader, out_vs, out_fs)) {
-            return false;
-        }
-        if (tc_shader_has_resource_layout(shader) && !tc_shader_sync_reflected_contract_resources(shader)) {
-            tc_log(TC_LOG_ERROR,
-                   "tc_shader_ensure_tgfx2: failed to synchronize reflected contract for '%s'",
-                   shader->name ? shader->name : shader->uuid);
-            return false;
-        }
-        return true;
+        return device->ensure_tc_shader(shader, out_vs, out_fs);
     }
 
-    bool tc_shader_resolve_tgfx2(::tc_shader* shader,
+    bool tc_shader_resolve_tgfx2(const ::tc_shader* shader,
                                  tgfx::IRenderDevice* device,
                                  Tgfx2ShaderView* out_view) {
         if (!out_view) {
             tc_log(TC_LOG_ERROR, "tc_shader_resolve_tgfx2: out_view is NULL");
             return false;
         }
+        auto source = TcShaderRead::retain(shader);
         *out_view = {};
         if (!shader || !device) {
             tc_log(TC_LOG_ERROR, "tc_shader_resolve_tgfx2: shader and device are required");
@@ -1743,12 +1812,23 @@ namespace termin {
         }
 
         Tgfx2ShaderView resolved;
-        if (!tc_shader_ensure_tgfx2(shader, device, &resolved.vertex_shader, &resolved.fragment_shader)) {
+        if (!source) {
+            tc_log_error("tc_shader_resolve_tgfx2: a published shader version is required");
             return false;
         }
+        if (!tc_shader_require_executable(shader, "tc_shader_resolve_tgfx2") ||
+            !device->ensure_tc_shader(shader, &resolved.vertex_shader, &resolved.fragment_shader,
+                                      &resolved.resolved_shader)) {
+            return false;
+        }
+        if (!resolved.resolved_shader) {
+            tc_log_error("tc_shader_resolve_tgfx2: device returned no reflection for '%s'", shader->uuid);
+            return false;
+        }
+        resolved.source = std::move(source);
         resolved.source_version = shader->version;
         resolved.artifact_revision = device->shader_artifact_revision();
-        *out_view = resolved;
+        *out_view = std::move(resolved);
         return true;
     }
 
@@ -1773,12 +1853,12 @@ namespace termin {
             tc_log(TC_LOG_ERROR, "builtin_shader_resolve_tgfx2: failed to register '%s'", uuid);
             return false;
         }
-        ::tc_shader* shader = tc_shader_get(*inout_registry_handle);
+        auto shader = TcShaderRead::read(*inout_registry_handle);
         if (!shader) {
             tc_log(TC_LOG_ERROR, "builtin_shader_resolve_tgfx2: registry view for '%s' is unavailable", uuid);
             return false;
         }
-        return tc_shader_resolve_tgfx2(shader, device, out_view);
+        return tc_shader_resolve_tgfx2(shader.get(), device, out_view);
     }
 
 } // namespace termin

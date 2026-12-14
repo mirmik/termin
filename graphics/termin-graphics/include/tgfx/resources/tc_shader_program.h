@@ -39,6 +39,7 @@ typedef struct tc_shader_program_phase {
     int32_t priority;
     tc_render_state state;
     tc_shader_handle shader;
+    const tc_shader* shader_version; // held by this program version
 } tc_shader_program_phase;
 
 typedef struct tc_shader_program_property_desc {
@@ -74,6 +75,7 @@ typedef struct tc_shader_program_payload_desc {
 
 typedef struct tc_shader_program {
     tc_resource_header header;
+    const struct tc_resource_snapshot* _snapshot;
     tc_shader_program_handle self_handle;
     const char* source_path;
     const char* language;

@@ -169,6 +169,8 @@ namespace termin {
             request.item = &item;
             request.material_phase = phase;
             request.candidate_shader = candidate_shader;
+            if (phase && tc_shader_handle_eq(phase->shader, candidate_shader))
+                request.candidate_shader_version = item.material_shader;
             request.contract = &contract;
             return plan_render_item_task(request, tasks).accepted();
         }
@@ -310,7 +312,7 @@ namespace termin {
             ctx.ctx2->set_blend(false);
             ctx.ctx2->set_cull(tgfx::CullMode::Back);
             ctx.ctx2->bind_shader(depth_shader.vertex, depth_shader.fragment);
-            ctx.ctx2->use_shader_resource_layout(depth_shader.shader);
+            ctx.ctx2->use_shader_resource_layout(depth_shader.resolved_shader);
             prepare_material_pipeline_resources(*ctx.ctx2, device, depth_shader.shader, nullptr, depth_resources);
         };
         for (const auto& dc : cached_draw_calls_) {
@@ -352,6 +354,8 @@ namespace termin {
             draw_context.render_category_mask = data.render_category_mask;
             draw_context.viewport_width = data.rect.width;
             draw_context.viewport_height = data.rect.height;
+            const auto final_shader = dc.final_shader.read();
+            encode_request.shader = final_shader.get();
             encode_request.shader_handle = dc.final_shader.handle;
             encode_request.device = &device;
             encode_request.mesh_vertex_input = MaterialMeshVertexInput::Position;
@@ -544,7 +548,7 @@ namespace termin {
                 dc.entity = ent;
                 dc.component = component;
                 dc.item_index = selected_index;
-                dc.final_shader = TcShader(planned_shader.at(0).final_shader);
+                dc.final_shader = planned_shader.at(0).final_shader_owner();
                 dc.geometry_id = item.geometry_id;
                 dc.use_material_phase = selected_phase != nullptr;
                 cached_draw_calls_.push_back(std::move(dc));
@@ -630,7 +634,7 @@ namespace termin {
                 }
                 const RenderTask& task = tasks.at(0);
                 for (uint32_t i = 0; i < task.shader_usage_count; ++i) {
-                    (*collect_ctx->emit)(TcShader(task.shader_usages[i]));
+                    (*collect_ctx->emit)(task.owned_shader_usages[i]);
                 }
             }
 
@@ -788,7 +792,7 @@ namespace termin {
             ctx.ctx2->set_blend(false);
             ctx.ctx2->set_cull(tgfx::CullMode::Back);
             ctx.ctx2->bind_shader(depth_shader.vertex, depth_shader.fragment);
-            ctx.ctx2->use_shader_resource_layout(depth_shader.shader);
+            ctx.ctx2->use_shader_resource_layout(depth_shader.resolved_shader);
             prepare_material_pipeline_resources(*ctx.ctx2, device, depth_shader.shader, nullptr, depth_resources);
         };
         for (const auto& dc : cached_draw_calls_) {
@@ -827,6 +831,8 @@ namespace termin {
             draw_context.render_category_mask = camera_render_category_mask;
             draw_context.viewport_width = rect.width;
             draw_context.viewport_height = rect.height;
+            const auto final_shader = dc.final_shader.read();
+            encode_request.shader = final_shader.get();
             encode_request.shader_handle = dc.final_shader.handle;
             encode_request.device = &device;
             encode_request.mesh_vertex_input = MaterialMeshVertexInput::Position;
@@ -885,9 +891,8 @@ namespace termin {
         auto& device = ctx.ctx2->device();
         ensure_tgfx2_resources(device);
 
-        tgfx::ShaderHandle fs;
-        tc_shader* raw = tc_shader_get(shader_handle_);
-        if (!raw || !tc_shader_ensure_tgfx2(raw, &device, nullptr, &fs)) {
+        Tgfx2ShaderView shader;
+        if (!builtin_shader_resolve_tgfx2(DEPTH_TO_COLOR_ENGINE_SHADER_UUID, &shader_handle_, &device, &shader)) {
             tc::Log::error("[DepthToColorPass] failed to prepare shader");
             return;
         }
@@ -906,8 +911,8 @@ namespace termin {
         ctx.ctx2->set_depth_write(false);
         ctx.ctx2->set_blend(false);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
-        ctx.ctx2->bind_shader(ctx.ctx2->fsq_vertex_shader(), fs);
-        ctx.ctx2->use_shader_resource_layout(raw);
+        ctx.ctx2->bind_shader(ctx.ctx2->fsq_vertex_shader(), shader.fragment_shader);
+        ctx.ctx2->use_shader_resource_layout(shader.resolved_shader);
         ctx.ctx2->clear_resource_bindings();
         ctx.ctx2->bind_texture("u_depth_tex", depth_tex);
         ctx.ctx2->draw_fullscreen_quad();
@@ -953,9 +958,8 @@ namespace termin {
         auto& device = ctx.ctx2->device();
         ensure_tgfx2_resources(device);
 
-        tgfx::ShaderHandle fs;
-        tc_shader* raw = tc_shader_get(shader_handle_);
-        if (!raw || !tc_shader_ensure_tgfx2(raw, &device, nullptr, &fs)) {
+        Tgfx2ShaderView shader;
+        if (!builtin_shader_resolve_tgfx2(COLOR_TO_DEPTH_ENGINE_SHADER_UUID, &shader_handle_, &device, &shader)) {
             tc::Log::error("[ColorToDepthPass] failed to prepare shader");
             return;
         }
@@ -974,8 +978,8 @@ namespace termin {
         ctx.ctx2->set_depth_write(true);
         ctx.ctx2->set_blend(false);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
-        ctx.ctx2->bind_shader(ctx.ctx2->fsq_vertex_shader(), fs);
-        ctx.ctx2->use_shader_resource_layout(raw);
+        ctx.ctx2->bind_shader(ctx.ctx2->fsq_vertex_shader(), shader.fragment_shader);
+        ctx.ctx2->use_shader_resource_layout(shader.resolved_shader);
         ctx.ctx2->clear_resource_bindings();
         ctx.ctx2->bind_texture("u_color_tex", color_tex);
         ctx.ctx2->draw_fullscreen_quad();

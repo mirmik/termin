@@ -78,6 +78,39 @@ namespace {
     };
 } // namespace
 
+TEST_CASE("a queued request protects a pinned record and leaves the registry pin intact") {
+    tc_pool_generation_epoch epoch{};
+    auto* store = tc_resource_store_create(&epoch, dispose);
+    REQUIRE(store);
+    auto ship = tc_resource_store_declare(store, "ship");
+    REQUIRE(tc_resource_store_pin(store, ship));
+    struct Queue {
+        tc_resource_load_job* job = nullptr;
+    } queue;
+    tc_resource_load_provider provider{};
+    provider.prepare = [](const tc_resource_load_context*, void*) -> void* { return new int(42); };
+    provider.discard = [](void* data, void*) { dispose(data); };
+    provider.user = &queue;
+    provider.submit = [](tc_resource_load_job* job, void* user) {
+        static_cast<Queue*>(user)->job = job;
+        return true;
+    };
+    auto token = tc_resource_load_register(store, provider);
+    REQUIRE(token);
+    REQUIRE(tc_resource_load_enqueue(store, ship, nullptr) == TC_LOAD_PENDING);
+    REQUIRE(queue.job);
+    CHECK(tc_resource_store_release(store, ship));
+    CHECK_FALSE(tc_resource_store_destroy_pinned(store, ship));
+    tc_resource_load_run(queue.job);
+    CHECK(tc_resource_load_unregister(token));
+    const auto* snapshot = tc_resource_store_read(store, ship);
+    REQUIRE(snapshot);
+    CHECK(tc_resource_snapshot_version(snapshot) == 1);
+    tc_resource_snapshot_release(snapshot);
+    CHECK(tc_resource_store_destroy_pinned(store, ship));
+    CHECK(tc_resource_store_destroy(store));
+}
+
 TEST_CASE("rejected jobs can retry and an executor may finish before submit returns") {
     Store store;
     Probe p;

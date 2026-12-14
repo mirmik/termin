@@ -158,7 +158,8 @@ namespace termin {
                 return;
             }
 
-            const tc_shader* shader = original_shader.get();
+            const auto read = original_shader.read();
+            const tc_shader* shader = read.get();
             tc_shader_surface_producer_view producer{};
             if (tc_shader_get_surface_producer_view(shader, &producer)) {
                 hash = fnv1a_append(":producer_contract:", hash);
@@ -316,6 +317,7 @@ namespace termin {
                                                             tc_shader_variant_op variant_op,
                                                             const VertexTransformContract& vertex_transform,
                                                             const MaterialPipelinePassContract& pass_contract) {
+        original_shader = original_shader.pinned();
         uint64_t hash = 0xcbf29ce484222325ULL;
         hash = fnv1a_append(original_shader.uuid(), hash);
         hash = fnv1a_append("::material_override::", hash);
@@ -344,17 +346,18 @@ namespace termin {
 
     bool material_shader_preserves_authored_vertex_stage(const TcShader& shader,
                                                          const MaterialPipelinePassContract& pass) {
-        return pass.allows_authored_vertex_stage && shader.is_valid() && shader.is_executable() &&
-               pass.fragment_source_override.empty() && shader.vertex_source()[0] != '\0' &&
+        const auto version = shader.read();
+        return pass.allows_authored_vertex_stage && version && tc_shader_is_executable(version.get()) &&
+               pass.fragment_source_override.empty() && version->vertex_source && version->vertex_source[0] != '\0' &&
                (pass.fragment_composition == MaterialFragmentComposition::FinalColor ||
                 (pass.fragment_composition == MaterialFragmentComposition::SurfaceConsumerOrFinalColor &&
-                 !shader.has_surface_producer()));
+                 !tc_shader_has_surface_producer(version.get())));
     }
 
     TcShader assemble_material_shader_override(const MaterialShaderOverrideRequest& request) {
         const tc::ProfilerScope profile_scope("Shader variant plan");
         const char* context = material_shader_override_context(request);
-        TcShader original_shader = request.original_shader;
+        TcShader original_shader = request.original_shader.pinned();
         if (!original_shader.is_valid()) {
             return TcShader();
         }
@@ -439,21 +442,15 @@ namespace termin {
         // rebuild the canonical entry in place below.
         const tc_shader_handle cached_handle = tc_shader_find(variant_uuid.c_str());
         if (!tc_shader_handle_is_invalid(cached_handle)) {
-            tc_shader* cached = tc_shader_get(cached_handle);
+            const auto cached = TcShaderRead::read(cached_handle);
             const bool matches_request =
                 cached && cached->is_variant && cached->variant_op == static_cast<uint8_t>(shader_variant_op) &&
-                tc_shader_handle_eq(cached->original_handle, original_shader.handle) && tc_shader_has_contract(cached);
-            const bool stale = tc_shader_variant_is_stale(cached_handle);
-            if (matches_request && !stale) {
-                if (!tc_shader_retain_static(cached_handle)) {
-                    tc::Log::error("[%s] failed to retain cached material shader override for '%s'",
-                                   context,
-                                   original_shader.name());
-                    return TcShader();
-                }
-                return TcShader(cached_handle);
+                tc_shader_handle_eq(cached->original_handle, original_shader.handle) && tc_shader_has_contract(cached.get());
+            if (matches_request && cached->original_version == original_shader.version()) {
+                return TcShader::snapshot(cached.get());
             }
-            if (!stale) {
+            if (cached && cached->fragment_source &&
+                (!cached->is_variant || cached->variant_op != static_cast<uint8_t>(shader_variant_op))) {
                 tc::Log::error("[%s] material shader override fingerprint collision for '%s' (%s)",
                                context,
                                original_shader.name(),
@@ -470,6 +467,7 @@ namespace termin {
         assembly_request.shader_name =
             shader_override_name_for_request(original_shader, request, vertex_transform_contract, pass_contract);
         assembly_request.shader_uuid = variant_uuid;
+        assembly_request.variant_op = shader_variant_op;
         assembly_request.language = original_shader.language();
         assembly_request.artifact_policy = original_shader.artifact_policy();
 
@@ -481,24 +479,6 @@ namespace termin {
             return TcShader();
         }
 
-        // A static material-pipeline shader is still derived from the authored
-        // material shader: its vertex stage and assembled ABI contract belong to
-        // the selected pass/transform.  Keep the original relationship even when
-        // no deformation operation is applied so canonical cache entries can be
-        // reused and invalidated on material shader reloads in exactly the same
-        // way as skinned and foliage variants.
-        assembly.shader.set_variant_info(original_shader, shader_variant_op);
-        if (!tc_shader_has_contract(assembly.shader.get())) {
-            tc::Log::error("[%s] material shader override for '%s' was created without tc_shader_contract",
-                           context,
-                           original_shader.name());
-            return TcShader();
-        }
-        if (!tc_shader_retain_static(assembly.shader.handle)) {
-            tc::Log::error(
-                "[%s] failed to retain canonical material shader override for '%s'", context, original_shader.name());
-            return TcShader();
-        }
         return assembly.shader;
     }
 
@@ -508,6 +488,7 @@ namespace termin {
     TcShader MaterialShaderVariantBatch::resolve(TcShader original,
                                                  VertexTransformKind kind,
                                                  const char* debug_context) {
+        original = original.pinned();
         const uint32_t source_version = original.version();
         for (const Entry& entry : entries_) {
             if (tc_shader_handle_eq(entry.original, original.handle) && entry.source_version == source_version &&
@@ -664,39 +645,51 @@ namespace termin {
                                          tc_shader_handle shader_handle,
                                          const char* debug_context,
                                          MaterialPipelineShaderBinding& out) {
-        const tc::ProfilerScope profile_scope("Ensure material shader");
-        out = {};
-
-        tc_shader* shader = tc_shader_get(shader_handle);
+        const auto shader = TcShaderRead::read(shader_handle);
         if (!shader) {
+            out = {};
             tc::Log::error("[MaterialPipeline] %s shader handle is stale (index=%u gen=%u)",
                            debug_context ? debug_context : "material",
                            shader_handle.index,
                            shader_handle.generation);
             return false;
         }
-        tgfx::ShaderHandle vs;
-        tgfx::ShaderHandle fs;
-        if (!tc_shader_ensure_tgfx2(shader, &device, &vs, &fs)) {
-            tc::Log::error("[MaterialPipeline] %s tc_shader_ensure_tgfx2 failed for '%s'",
+        return ensure_material_pipeline_shader(ctx, device, shader.get(), debug_context, out);
+    }
+
+    bool ensure_material_pipeline_shader(tgfx::RenderContext2& ctx,
+                                         tgfx::IRenderDevice& device,
+                                         const tc_shader* shader,
+                                         const char* debug_context,
+                                         MaterialPipelineShaderBinding& out) {
+        const tc::ProfilerScope profile_scope("Ensure material shader");
+        // The input can borrow out.source. Keep it alive through resolution.
+        Tgfx2ShaderView view;
+        if (!shader || !tc_shader_resolve_tgfx2(shader, &device, &view)) {
+            tc::Log::error("[MaterialPipeline] %s tc_shader_resolve_tgfx2 failed for '%s'",
                            debug_context ? debug_context : "material",
-                           shader->name ? shader->name : shader->uuid);
+                           shader ? (shader->name ? shader->name : shader->uuid) : "<null>");
+            out = {};
             return false;
         }
+        shader = view.resolved_shader.get();
         const bool requires_contract = shader_requires_material_pipeline_contract(shader);
         if (!validate_shader_contract(
                 shader,
                 ShaderContractValidationOptions{
                     debug_context ? debug_context : "MaterialPipeline", requires_contract, true})) {
+            out = {};
             return false;
         }
 
-        ctx.bind_shader(vs, fs);
-        ctx.use_shader_resource_layout(shader);
+        ctx.bind_shader(view.vertex_shader, view.fragment_shader);
+        ctx.use_shader_resource_layout(view.resolved_shader);
 
+        out.source = std::move(view.source);
+        out.resolved_shader = std::move(view.resolved_shader);
         out.shader = shader;
-        out.vertex = vs;
-        out.fragment = fs;
+        out.vertex = view.vertex_shader;
+        out.fragment = view.fragment_shader;
         return true;
     }
 

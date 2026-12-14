@@ -66,7 +66,6 @@ namespace termin {
         // RenderContext2 re-creations) — see the comment in _ensure_shader
         // and the broader pattern in ShadowPass.
         tc_shader_handle _shader_handle = tc_shader_handle_invalid();
-        tgfx::IRenderDevice* _device = nullptr;
 
     public:
         ImmediateRenderer() = default;
@@ -235,7 +234,6 @@ namespace termin {
         void _add_vertex(std::vector<float>& buffer, const Vec3& pos, const SrgbColor& color);
         std::pair<Vec3, Vec3> _build_basis(const Vec3& axis);
 
-        void _ensure_shader(tgfx::IRenderDevice* device);
 
         void _flush_buffers(tgfx::RenderContext2* ctx2,
                             std::vector<float>& lines,

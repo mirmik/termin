@@ -194,6 +194,40 @@ try
     if (TerminCore.MeshAcquire(mesh))
         throw new InvalidOperationException("A stale mesh handle acquired a new reference.");
 
+    const string shaderUuid = "csharp-shader-publication";
+    var sources = new TcShaderSources
+    {
+        Name = "Проверка шейдера",
+        Vertex = "void main() { gl_Position = vec4(0.0); }",
+        Fragment = "out vec4 color; void main() { color = vec4(1.0); }"
+    };
+    var shader = TerminCore.ShaderFromSources(sources, TcShaderLanguage.Glsl, TcShaderArtifactPolicy.Optional, shaderUuid);
+    try
+    {
+        var version = TerminCore.ShaderVersion(shader);
+        if (version == 0 || !TerminCore.ShaderAcquire(shader))
+            throw new InvalidOperationException("Could not acquire the shader created by managed code.");
+        TerminCore.ShaderRelease(shader);
+        sources.Fragment = "out vec4 color; void main() { color = vec4(0.0); }";
+        var updated = TerminCore.ShaderFromSources(sources, TcShaderLanguage.Glsl, TcShaderArtifactPolicy.Optional, shaderUuid);
+        try
+        {
+            if (updated.Index != shader.Index || updated.Generation != shader.Generation ||
+                TerminCore.ShaderVersion(shader) <= version)
+                throw new InvalidOperationException("Shader reimport failed to publish to the same record.");
+        }
+        finally
+        {
+            TerminCore.ShaderRelease(updated);
+        }
+    }
+    finally
+    {
+        TerminCore.ShaderRelease(shader);
+    }
+    if (TerminCore.ShaderAcquire(shader) || TerminCore.ShaderVersion(shader) != 0)
+        throw new InvalidOperationException("A stale shader handle still resolves.");
+
     if (Marshal.SizeOf<TcMaterialInfo>() != (IntPtr.Size == 8 ? 112 : 100))
         throw new InvalidOperationException($"TcMaterialInfo ABI size mismatch: {Marshal.SizeOf<TcMaterialInfo>()}");
     const string materialUuid = "csharp-material-ownership";
@@ -221,7 +255,7 @@ try
                 info.RefCount != 1 || info.IsLoaded == 0 || info.Version != 1 || info.PhaseCount != 0)
                 throw new InvalidOperationException("A fresh material must own an independent loaded record.");
 
-            var noShader = new TcShaderHandle { Index = uint.MaxValue };
+            var noShader = TcShaderHandle.Invalid;
             using (var stale = new MaterialEdit(material))
             using (var edit = new MaterialEdit(material))
             {

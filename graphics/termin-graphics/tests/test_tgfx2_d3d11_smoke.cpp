@@ -47,6 +47,7 @@ extern "C" {
 #include "tgfx/resources/tc_mesh_registry.h"
 #include "tgfx/resources/tc_shader.h"
 #include "tgfx/resources/tc_shader_registry.h"
+#include <tgfx/tgfx_shader_handle.hpp>
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
@@ -700,7 +701,9 @@ int main() {
             TC_SHADER_LANGUAGE_HLSL,
             TC_SHADER_ARTIFACT_REQUIRED};
         tc_shader_handle shader_handle = tc_shader_from_sources_desc(&shader_desc);
-        tc_shader* shader = tc_shader_get(shader_handle);
+        auto shader_owner = termin::TcShader::adopt(shader_handle);
+        auto shader_read = shader_owner.read();
+        const tc_shader* shader = shader_read.get();
         if (!shader) {
             std::fprintf(stderr, "D3D11 smoke: failed to create tc_shader\n");
             return 1;
@@ -793,7 +796,9 @@ int main() {
                                                             TC_SHADER_LANGUAGE_HLSL,
                                                             TC_SHADER_ARTIFACT_REQUIRED};
         tc_shader_handle textured_shader_handle = tc_shader_from_sources_desc(&textured_shader_desc);
-        tc_shader* textured_shader = tc_shader_get(textured_shader_handle);
+        auto textured_shader_owner = termin::TcShader::adopt(textured_shader_handle);
+        auto textured_shader_read = textured_shader_owner.read();
+        const tc_shader* textured_shader = textured_shader_read.get();
         if (!textured_shader) {
             std::fprintf(stderr, "D3D11 smoke: failed to create textured tc_shader\n");
             return 1;

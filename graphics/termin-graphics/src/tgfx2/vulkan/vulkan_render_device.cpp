@@ -290,7 +290,6 @@ namespace tgfx {
         // below, so we just need to clear the cache maps here — no explicit
         // destroy() calls required.
         tc_texture_cache_.clear();
-        tc_shader_cache_.clear();
 
         // Deferred-destroy queues are now safe to release (GPU is idle).
         // Slot queues represent handles freed by submitted frames; `current`

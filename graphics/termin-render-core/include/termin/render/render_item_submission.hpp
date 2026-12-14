@@ -48,6 +48,8 @@ namespace termin {
     };
 
     struct RenderItemDrawSubmitRequest {
+        // With a handle, this is the exact CPU version to bind. Without one
+        // the caller has already bound the pipeline and supplies its layout.
         const tc_shader* shader = nullptr;
         tc_shader_handle shader_handle = tc_shader_handle_invalid();
         tgfx::IRenderDevice* device = nullptr;
@@ -143,23 +145,18 @@ namespace termin {
                     return true;
                 }
             }
-            if (shader_usage_count >= MAX_SHADER_USAGES) {
-                return false;
-            }
-            shader_usages[shader_usage_count++] = shader;
-            return true;
+            auto read = TcShaderRead::read(shader);
+            return read && add_shader_usage(TcShader::snapshot(read.get()));
         }
 
         bool add_shader_usage(TcShader shader) {
-            if (!shader.is_valid()) {
-                return true;
-            }
+            if (!shader.is_pinned())
+                shader = shader.pinned();
+            if (!shader.is_valid())
+                return false;
             for (uint32_t i = 0; i < shader_usage_count; ++i) {
                 if (tc_shader_handle_eq(shader_usages[i], shader.handle)) {
-                    if (!owned_shader_usages[i].is_valid()) {
-                        owned_shader_usages[i] = std::move(shader);
-                    }
-                    return true;
+                    return owned_shader_usages[i].version() == shader.version();
                 }
             }
             if (shader_usage_count >= MAX_SHADER_USAGES) {
@@ -184,6 +181,14 @@ namespace termin {
         const tc_material_phase* material_phase = nullptr;
         tc_shader_handle candidate_shader = tc_shader_handle_invalid();
         const RenderItemTaskPlanningContract* contract = nullptr;
+        const tc_shader* candidate_shader_version = nullptr;
+
+        TcShader selected_shader() const {
+            if (candidate_shader_version)
+                return TcShader::snapshot(candidate_shader_version);
+            auto read = TcShaderRead::read(candidate_shader);
+            return TcShader::snapshot(read.get());
+        }
     };
 
     struct RenderItemTaskPlanningResult {

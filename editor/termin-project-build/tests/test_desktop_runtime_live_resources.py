@@ -30,6 +30,46 @@ def test_export_runtime_package_uses_live_mesh_material_shader(tmp_path: Path) -
     program_uuid = "live-shader-program-uuid"
     shader_uuid = termin.graphics.TcShaderProgram.make_phase_uuid(program_uuid, "opaque")
 
+    layout = TcVertexLayout()
+    layout.add("position", 3, TcAttribType.FLOAT32, 0)
+    layout.add("color", 3, TcAttribType.FLOAT32, 1)
+    vertices = np.array(
+        [
+            0.0, 0.5, 0.0, 1.0, 0.0, 0.0,
+            -0.5, -0.5, 0.0, 0.0, 1.0, 0.0,
+            0.5, -0.5, 0.0, 0.0, 0.0, 1.0,
+        ],
+        dtype=np.float32,
+    )
+    indices = np.array([0, 1, 2], dtype=np.uint32)
+    mesh = TcMesh.from_interleaved(
+        vertices,
+        3,
+        indices,
+        layout,
+        "Live Triangle",
+        mesh_uuid,
+        TcDrawMode.TRIANGLES,
+    )
+    assert mesh.is_valid
+
+    material = TcMaterial.create("Live Material", material_uuid)
+    phase = material.add_phase_from_sources(
+        "#version 450\nlayout(location=0) in vec3 in_position;\nvoid main(){gl_Position=vec4(in_position,1.0);}\n",
+        "#version 450\nlayout(location=0) out vec4 out_color;\nvoid main(){out_color=vec4(1.0);}\n",
+        "",
+        "LiveShader",
+        "opaque",
+        7,
+        shader_uuid=shader_uuid,
+        language=termin.graphics.ShaderLanguage.GLSL.value,
+    )
+    assert phase is not None
+    shader = termin.graphics.TcShader.from_uuid(shader_uuid)
+    assert shader.is_valid
+    shader.set_feature(termin.graphics.ShaderFeature.LIGHTING_UBO)
+
+    # A program retains the exact phase versions available at publication.
     program = termin.graphics.TcShaderProgram.declare(program_uuid, "LiveShaderProgram")
     program.set_payload(
         name="LiveShaderProgram",
@@ -69,46 +109,7 @@ def test_export_runtime_package_uses_live_mesh_material_shader(tmp_path: Path) -
             }
         ],
     )
-
-    layout = TcVertexLayout()
-    layout.add("position", 3, TcAttribType.FLOAT32, 0)
-    layout.add("color", 3, TcAttribType.FLOAT32, 1)
-    vertices = np.array(
-        [
-            0.0, 0.5, 0.0, 1.0, 0.0, 0.0,
-            -0.5, -0.5, 0.0, 0.0, 1.0, 0.0,
-            0.5, -0.5, 0.0, 0.0, 0.0, 1.0,
-        ],
-        dtype=np.float32,
-    )
-    indices = np.array([0, 1, 2], dtype=np.uint32)
-    mesh = TcMesh.from_interleaved(
-        vertices,
-        3,
-        indices,
-        layout,
-        "Live Triangle",
-        mesh_uuid,
-        TcDrawMode.TRIANGLES,
-    )
-    assert mesh.is_valid
-
-    material = TcMaterial.create("Live Material", material_uuid)
-    phase = material.add_phase_from_sources(
-        "#version 450\nlayout(location=0) in vec3 in_position;\nvoid main(){gl_Position=vec4(in_position,1.0);}\n",
-        "#version 450\nlayout(location=0) out vec4 out_color;\nvoid main(){out_color=vec4(1.0);}\n",
-        "",
-        "LiveShader",
-        "opaque",
-        7,
-        shader_uuid=shader_uuid,
-        language=termin.graphics.ShaderLanguage.GLSL.value,
-    )
-    assert phase is not None
     material.set_shader_program_dependency(program_uuid, program.version)
-    shader = termin.graphics.TcShader.from_uuid(shader_uuid)
-    assert shader.is_valid
-    shader.set_feature(1)
     material.set_uniform_srgb_color("u_color", SrgbColor(0.25, 0.5, 0.75, 1.0))
     material.set_uniform_float("u_roughness", 0.625)
 

@@ -148,8 +148,15 @@ namespace tgfx {
         void submit(ICommandList& cmd) override;
         void present() override;
 
-        bool ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) override;
-        void invalidate_tc_shader_cache(uint32_t pool_index) override;
+        bool ensure_tc_shader(const tc_shader* shader,
+                              ShaderHandle* out_vs,
+                              ShaderHandle* out_fs,
+                              std::shared_ptr<const tc_shader>* resolved = nullptr) override {
+            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved);
+        }
+        void invalidate_tc_shader_cache(TcShaderKey key) override {
+            tc_shader_cache_.invalidate(*this, key);
+        }
         TextureHandle ensure_tc_texture(tc_texture* texture) override;
         void invalidate_tc_texture_cache(uint32_t pool_index) override;
         std::pair<BufferHandle, BufferHandle> ensure_tc_mesh(const tc_mesh* mesh) override;
@@ -207,14 +214,7 @@ namespace tgfx {
         SamplerHandle default_sampler_;
         std::unique_ptr<TextureOpState> texture_ops_;
 
-        struct CachedTcShaderEntry {
-            ShaderHandle vs;
-            ShaderHandle fs;
-            uint32_t version = 0;
-            uint64_t resolver_revision = 0;
-            bool has_vs = false;
-        };
-        std::unordered_map<uint32_t, CachedTcShaderEntry> tc_shader_cache_;
+        TcShaderCache tc_shader_cache_;
 
         struct CachedTcTextureEntry {
             TextureHandle handle;

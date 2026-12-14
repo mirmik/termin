@@ -8,6 +8,7 @@ GUARD_TEST_MAIN();
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -214,11 +215,13 @@ TEST_CASE("project-owned surface contract composes compiles and unloads safely")
     termin::TcShader variant = termin::assemble_material_shader_override(request);
     REQUIRE(variant.is_valid());
     REQUIRE(variant.is_executable());
-    CHECK(std::strstr(variant.fragment_source(), "TestWeatheredSurfaceV1") != nullptr);
-    CHECK(std::strstr(variant.fragment_source(), "surface.weathering") != nullptr);
+    const auto version = variant.read();
+    REQUIRE(version.get() != nullptr);
+    CHECK(std::strstr(version->fragment_source, "TestWeatheredSurfaceV1") != nullptr);
+    CHECK(std::strstr(version->fragment_source, "surface.weathering") != nullptr);
 
     tc_shader_contract_view contract{};
-    REQUIRE(tc_shader_get_contract_view(variant.get(), &contract));
+    REQUIRE(tc_shader_get_contract_view(version.get(), &contract));
     REQUIRE(contract_resource(contract, "weather_material") != nullptr);
     REQUIRE(contract_resource(contract, "weather_pass") != nullptr);
     REQUIRE(contract_resource(contract, "draw_data") != nullptr);
@@ -226,13 +229,16 @@ TEST_CASE("project-owned surface contract composes compiles and unloads safely")
 
     {
         ScopedArtifactConfiguration artifacts;
+        std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> reflection(tc_shader_clone(version.get()),
+                                                                             &tc_shader_free_clone);
+        REQUIRE(reflection.get() != nullptr);
         std::vector<uint8_t> vertex_artifact;
         std::vector<uint8_t> fragment_artifact;
         REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            variant.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, vertex_artifact));
+            reflection.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Vertex, vertex_artifact));
         REQUIRE_FALSE(vertex_artifact.empty());
         REQUIRE(termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-            variant.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Fragment, fragment_artifact));
+            reflection.get(), tgfx::BackendType::Vulkan, tgfx::ShaderStage::Fragment, fragment_artifact));
         REQUIRE_FALSE(fragment_artifact.empty());
     }
 
@@ -244,7 +250,7 @@ TEST_CASE("project-owned surface contract composes compiles and unloads safely")
     CHECK(std::string(standard_after->source_identity) == standard_identity);
     CHECK(std::string(standard_after->interface_source) == standard_interface);
 
-    CHECK(std::strstr(variant.fragment_source(), "surface.weathering") != nullptr);
+    CHECK(std::strstr(version->fragment_source, "surface.weathering") != nullptr);
     termin::TcShader after_unload = termin::assemble_material_shader_override(request);
     CHECK_FALSE(after_unload.is_valid());
 

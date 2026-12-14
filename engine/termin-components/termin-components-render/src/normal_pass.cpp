@@ -230,6 +230,8 @@ namespace termin {
             draw_context.render_category_mask = render_category_mask;
             draw_context.viewport_width = rect.width;
             draw_context.viewport_height = rect.height;
+            const auto final_shader = dc.final_shader.read();
+            encode_request.shader = final_shader.get();
             encode_request.shader_handle = dc.final_shader.handle;
             encode_request.device = &device;
             encode_request.mesh_vertex_input = MaterialMeshVertexInput::PositionNormal;

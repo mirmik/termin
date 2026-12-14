@@ -678,19 +678,20 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     termin::TcMaterial material = termin::TcMaterial::from_uuid(kMaterialUuid);
     REQUIRE(material.is_valid());
     termin::TcShaderProgram program = termin::TcShaderProgram::find(kProgramUuid);
+    auto held_program = program.read();
     REQUIRE(program.is_valid());
     CHECK_EQ(std::string(material.shader_program_uuid()), std::string(kProgramUuid));
     CHECK_EQ(material.shader_program_version(), program.version());
-    REQUIRE(program.get() != nullptr);
-    REQUIRE_EQ(program.get()->property_count, 5u);
-    CHECK_EQ(std::string(program.get()->properties[0].property_type), "Vec4");
-    CHECK_EQ(std::string(program.get()->properties[1].property_type), "SrgbColor");
-    CHECK_EQ(std::string(program.get()->properties[2].property_type), "LinearColor");
-    CHECK(program.get()->properties[3].has_expected_encoding != 0);
-    CHECK(program.get()->properties[3].expected_encoding == TC_TEXTURE_ENCODING_SRGB);
-    CHECK(program.get()->properties[4].expected_encoding == TC_TEXTURE_ENCODING_LINEAR);
-    CHECK_EQ(program.get()->phase_count, 1u);
-    tc_shader* program_phase_shader = tc_shader_get(program.get()->phases[0].shader);
+    REQUIRE(held_program.get() != nullptr);
+    REQUIRE_EQ(held_program.get()->property_count, 5u);
+    CHECK_EQ(std::string(held_program.get()->properties[0].property_type), "Vec4");
+    CHECK_EQ(std::string(held_program.get()->properties[1].property_type), "SrgbColor");
+    CHECK_EQ(std::string(held_program.get()->properties[2].property_type), "LinearColor");
+    CHECK(held_program.get()->properties[3].has_expected_encoding != 0);
+    CHECK(held_program.get()->properties[3].expected_encoding == TC_TEXTURE_ENCODING_SRGB);
+    CHECK(held_program.get()->properties[4].expected_encoding == TC_TEXTURE_ENCODING_LINEAR);
+    CHECK_EQ(held_program.get()->phase_count, 1u);
+    const tc_shader* program_phase_shader = held_program->phases[0].shader_version;
     REQUIRE(program_phase_shader != nullptr);
     CHECK_EQ(std::string(program_phase_shader->uuid), std::string(kShaderUuid));
     auto held_material = material.read_loaded();
@@ -698,22 +699,24 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     REQUIRE(phase != nullptr);
     CHECK_FALSE(phase->state.depth_write);
     CHECK(phase->state.blend);
-    CHECK_EQ(phase->state.blend_src, program.get()->phases[0].state.blend_src);
-    CHECK_EQ(phase->state.blend_dst, program.get()->phases[0].state.blend_dst);
+    CHECK_EQ(phase->state.blend_src, held_program.get()->phases[0].state.blend_src);
+    CHECK_EQ(phase->state.blend_dst, held_program.get()->phases[0].state.blend_dst);
 
     termin::TcShader shader = termin::TcShader::from_uuid(kShaderUuid);
     REQUIRE(shader.is_valid());
     CHECK(shader.has_feature(TC_SHADER_FEATURE_LIGHTING_UBO));
-    REQUIRE(tc_shader_has_contract(shader.get()));
+    auto held_shader = shader.read();
+    CHECK(held_shader.get() == program_phase_shader);
+    REQUIRE(tc_shader_has_contract(held_shader.get()));
     tc_shader_contract_view shader_contract{};
-    REQUIRE(tc_shader_get_contract_view(shader.get(), &shader_contract));
+    REQUIRE(tc_shader_get_contract_view(held_shader.get(), &shader_contract));
     CHECK_EQ(shader_contract.source_kind, TC_SHADER_CONTRACT_SOURCE_DECLARED);
     REQUIRE_EQ(shader_contract.vertex_input_count, 2u);
     CHECK_EQ(std::string(shader_contract.vertex_inputs[0].semantic), std::string("position"));
     CHECK_EQ(std::string(shader_contract.vertex_inputs[1].semantic), std::string("color"));
     REQUIRE(shader.has_surface_producer());
     tc_shader_surface_producer_view producer{};
-    REQUIRE(tc_shader_get_surface_producer_view(shader.get(), &producer));
+    REQUIRE(tc_shader_get_surface_producer_view(held_shader.get(), &producer));
     CHECK_EQ(std::string(producer.contract_id), std::string("termin.surface.standard-pbr"));
     CHECK_EQ(producer.contract_version, 1u);
     REQUIRE_EQ(producer.fragment_input_count, 1u);
@@ -723,9 +726,9 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     REQUIRE_EQ(producer.resources[0].field_count, 1u);
     CHECK_EQ(std::string(producer.resources[0].fields[0].name), std::string("u_srgb_color"));
 
-    const tc_material_ubo_entry* reflected = tc_shader_material_ubo_entries(shader.get());
+    const tc_material_ubo_entry* reflected = tc_shader_material_ubo_entries(held_shader.get());
     REQUIRE(reflected != nullptr);
-    REQUIRE_EQ(tc_shader_material_ubo_entry_count(shader.get()), 6u);
+    REQUIRE_EQ(tc_shader_material_ubo_entry_count(held_shader.get()), 6u);
     CHECK_EQ(std::string(reflected[0].property_type), "Vec4");
     CHECK_EQ(std::string(reflected[1].property_type), "SrgbColor");
     CHECK_EQ(std::string(reflected[2].property_type), "LinearColor");
@@ -1074,9 +1077,10 @@ TEST_CASE("RuntimePackageLoader accepts shader texture property without encoding
     REQUIRE(result.ok);
 
     termin::TcShaderProgram program = termin::TcShaderProgram::find(kProgramUuid);
+    auto held_program = program.read();
     REQUIRE(program.is_valid());
-    REQUIRE(program.get()->property_count > 3);
-    CHECK(program.get()->properties[3].has_expected_encoding == 0);
+    REQUIRE(held_program.get()->property_count > 3);
+    CHECK(held_program.get()->properties[3].has_expected_encoding == 0);
 
     termin::TcMaterial material = termin::TcMaterial::from_uuid(kMaterialUuid);
     REQUIRE(material.is_valid());

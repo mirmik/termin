@@ -8,7 +8,6 @@
 #include <limits>
 #include <stdexcept>
 #include <tcbase/tc_log.hpp>
-#include <tgfx2/builtin_shader_sources.hpp>
 #include <tgfx2/i_render_device.hpp>
 #include <tgfx2/render_context.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
@@ -84,6 +83,7 @@ namespace tcplot {
 
         struct HeatmapGpu {
             tgfx::IRenderDevice* device = nullptr;
+            tc_shader_handle shader_handle = tc_shader_handle_invalid();
             tgfx::BufferHandle quad{};
             tgfx::TextureHandle data{}, palette{};
             tgfx::SamplerHandle nearest{}, linear{};
@@ -172,12 +172,8 @@ namespace tcplot {
                     gpu.release();
                 gpu.device = &context.device();
                 auto& device = *gpu.device;
-                static tc_shader_handle handle = tc_shader_handle_invalid();
-                if (!tc_shader_is_valid(handle))
-                    handle = tgfx::register_builtin_shader_from_catalog(kShader);
-                tc_shader* raw = tc_shader_get(handle);
-                tgfx::ShaderHandle vs{}, fs{};
-                if (!raw || !termin::tc_shader_ensure_tgfx2(raw, &device, &vs, &fs)) {
+                termin::Tgfx2ShaderView shader;
+                if (!termin::builtin_shader_resolve_tgfx2(kShader, &gpu.shader_handle, &device, &shader)) {
                     tc::Log::error("Heatmap failed to prepare shader");
                     return false;
                 }
@@ -277,8 +273,8 @@ namespace tcplot {
                 context.set_blend(true);
                 context.set_blend_func(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::OneMinusSrcAlpha);
                 context.set_cull(tgfx::CullMode::None);
-                context.bind_shader(vs, fs);
-                context.use_shader_resource_layout(raw);
+                context.bind_shader(shader.vertex_shader, shader.fragment_shader);
+                context.use_shader_resource_layout(shader.resolved_shader);
                 tgfx::VertexBufferLayout layout;
                 layout.stride = sizeof(float) * 2;
                 layout.attributes.push_back({0, tgfx::VertexFormat::Float2, 0, "POSITION"});

@@ -176,13 +176,13 @@ struct VertexInput {
                 world_points.push_back(transform_line_point(context.model, tc_vec3{point.x, point.y, point.z}));
             }
 
-            if (!request.device || tc_shader_handle_is_invalid(request.shader_handle)) {
+            if (!request.device || !request.shader) {
                 tc::Log::error("[LineRenderer] planned WorldTube draw has no final shader/device");
                 return false;
             }
             MaterialPipelineShaderBinding shader_binding{};
             if (!ensure_material_pipeline_shader(
-                    ctx, *request.device, request.shader_handle, "LineRenderer/WorldTube", shader_binding)) {
+                    ctx, *request.device, request.shader, "LineRenderer/WorldTube", shader_binding)) {
                 tc::Log::error("[LineRenderer] failed to prepare planned WorldTube shader");
                 return false;
             }
@@ -197,7 +197,7 @@ struct VertexInput {
             tgfx::WorldTubeLineParams params;
             params.vertex_shader = shader_binding.vertex;
             params.fragment_shader = shader_binding.fragment;
-            params.shader_layout = shader_binding.shader;
+            params.shader_layout = shader_binding.resolved_shader;
             params.bind_resources = [&request, phase](tgfx::RenderContext2& line_ctx,
                                                       const tc_shader* shader_layout) -> bool {
                 RenderItemDrawSubmitRequest line_request = request;
@@ -392,7 +392,7 @@ struct VertexInput {
             }
 
             TcShader variant = assemble_world_tube_material_shader(
-                TcShader(request.candidate_shader),
+                request.selected_shader(),
                 *request.contract->shader_contract,
                 request.contract->debug_pass_name);
             if (!variant.is_valid()) {

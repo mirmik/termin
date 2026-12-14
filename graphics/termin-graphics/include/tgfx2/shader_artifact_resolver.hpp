@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "tgfx2/tgfx2_api.h"
+#include "tgfx2/tc_shader_cache.hpp"
 
 namespace termin {
 
@@ -35,9 +36,9 @@ namespace termin {
                                ReadCallback read_callback,
                                std::vector<std::string> fallback_artifact_roots);
 
-        const std::string& artifact_root() const;
-        const std::string& cache_root() const;
-        const std::string& compiler_path() const;
+        std::string artifact_root() const;
+        std::string cache_root() const;
+        std::string compiler_path() const;
         const std::vector<std::string>& fallback_artifact_roots() const;
         bool dev_compile_enabled() const;
         bool read_artifact(std::string_view path, std::vector<std::uint8_t>& out) const;
@@ -70,19 +71,17 @@ namespace termin {
 
         // Retry unchanged inputs without invalidating successful GPU handles.
         // Read/log callbacks may call these methods: callbacks never run under
-        // the compile-cache mutex. Configuration and shader source mutation
-        // must remain serialized with artifact loading by the owning runtime.
+        // the compile-cache mutex. The runtime serializes resolver changes
+        // with artifact loading. Each request owns its source and path values.
         void clear_failed_compilations() const;
-        void clear_failed_tc_shader_compilations(uint32_t pool_index) const;
+        void clear_failed_tc_shader_compilations(tgfx::TcShaderKey key) const;
 
     private:
         friend struct ShaderArtifactResolverAccess;
-        // One latest failure per source kind/UUID/exact target/stage, rather
-        // than retaining the history of failed source versions.
-        using FailureSlot = std::tuple<bool, std::string, uint8_t, uint8_t>;
+        // Independent failure slots for concurrently live registry versions.
+        using FailureSlot = std::tuple<bool, std::string, uint8_t, uint8_t, tgfx::TcShaderKey>;
         struct FailedCompilation {
             std::string fingerprint;
-            uint32_t tc_pool_index = 0;
         };
         mutable std::mutex compile_mutex_;
         mutable std::map<FailureSlot, FailedCompilation> failed_compilations_;
@@ -92,9 +91,6 @@ namespace termin {
         bool dev_compile_enabled_ = false;
         bool environment_fallback_ = false;
         uint64_t revision_ = 1;
-        mutable std::string environment_artifact_root_;
-        mutable std::string environment_cache_root_;
-        mutable std::string environment_compiler_path_;
         ReadCallback read_callback_;
         std::vector<std::string> fallback_artifact_roots_;
     };

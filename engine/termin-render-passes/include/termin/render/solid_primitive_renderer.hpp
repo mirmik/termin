@@ -46,8 +46,6 @@ namespace termin {
 
         bool _initialized = false;
         tc_shader_handle _shader_handle = tc_shader_handle_invalid();
-        tgfx::ShaderHandle _vs;
-        tgfx::ShaderHandle _fs;
         tgfx::IRenderDevice* _device = nullptr;
         tgfx::RenderContext2* _ctx2 = nullptr;
         // View-projection cached per begin() — premultiplied with per-draw

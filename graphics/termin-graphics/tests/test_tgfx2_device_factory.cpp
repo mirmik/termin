@@ -14,6 +14,7 @@
 #include <tcbase/tc_log.h>
 
 #include "tgfx/resources/tc_shader_registry.h"
+#include <tgfx/tgfx_shader_handle.hpp>
 #include "tgfx2/backend_binding_plan.hpp"
 #include "tgfx2/device_factory.hpp"
 #include "tgfx2/engine_shader_catalog.hpp"
@@ -395,6 +396,29 @@ TEST_CASE("shader artifact resolver configure explicitly invalidates unchanged s
     CHECK(resolver.revision() > before);
 }
 
+TEST_CASE("parallel environment path lookups return independent caller-owned values") {
+    ScopedTestEnvironmentVariable root("TERMIN_SHADER_ARTIFACT_ROOT");
+    ScopedTestEnvironmentVariable cache("TERMIN_SHADER_CACHE_ROOT");
+    ScopedTestEnvironmentVariable compiler("TERMIN_SHADERC");
+    root.set("environment-artifact-root");
+    cache.set("environment-cache-root");
+    compiler.set("environment-compiler-path");
+    const termin::ShaderArtifactResolver resolver({}, {}, {}, false, true);
+    auto read = [&] {
+        for (int i = 0; i < 128; ++i) {
+            if (resolver.artifact_root() != "environment-artifact-root" ||
+                resolver.cache_root() != "environment-cache-root" ||
+                resolver.compiler_path() != "environment-compiler-path")
+                return false;
+        }
+        return true;
+    };
+    auto first = std::async(std::launch::async, read);
+    auto second = std::async(std::launch::async, read);
+    CHECK(first.get());
+    CHECK(second.get());
+}
+
 TEST_CASE("shader artifact resolver loads immutable fallback without writing it") {
     namespace fs = std::filesystem;
 
@@ -432,7 +456,8 @@ float4 main() : SV_Target {
         TC_SHADER_ARTIFACT_REQUIRED};
     tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
     REQUIRE(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit shader_draft(handle);
+    tc_shader* shader = shader_draft.get();
     REQUIRE(shader != nullptr);
 
     termin::ShaderArtifactResolver resolver(
@@ -443,7 +468,33 @@ float4 main() : SV_Target {
     CHECK(std::string(bytes.begin(), bytes.end()) == "INSTALLED-SPIRV");
     CHECK(!fs::exists(writable_root / "shaders" / "vulkan" / (shader_uuid + ".vert.spv")));
 
-    tc_shader_destroy(handle);
+    tc_shader_release_handle(handle);
+    fs::remove_all(root);
+}
+
+TEST_CASE("an OpenGL GLSL reload never uses partial output from an earlier language") {
+    namespace fs = std::filesystem;
+    const auto unique = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto root = fs::temp_directory_path() / ("termin-tgfx2-reload-" + std::to_string(unique));
+    termin::ShaderArtifactResolver resolver(root.string(), (root / "cache").string(), {}, true, false);
+    termin::TcShaderCreateInfo info;
+    info.uuid = "reload-across-languages";
+    info.language = TC_SHADER_LANGUAGE_GLSL;
+    info.sources.fragment = "void main() {}";
+    auto shader = termin::TcShader::from_sources(info);
+    auto copy = shader.edit();
+    REQUIRE(copy);
+    std::string path;
+    const auto target = tgfx::ShaderArtifactTarget::OpenGL330;
+    const auto stage = tgfx::ShaderStage::Fragment;
+    REQUIRE(termin::tgfx2_shader_artifact_path(resolver, info.uuid.c_str(), target, stage, path));
+    fs::create_directories(fs::path(path).parent_path());
+    std::ofstream(path, std::ios::binary) << "PARTIAL";
+    std::ofstream(path + ".artifact") << "incomplete\\n";
+    std::vector<uint8_t> bytes;
+    CHECK_FALSE(termin::tgfx2_load_or_compile_shader_artifact_for_target(
+        resolver, copy.get(), target, stage, bytes));
+    CHECK(bytes.empty());
     fs::remove_all(root);
 }
 
@@ -710,7 +761,8 @@ TEST_CASE("tc_shader records language and artifact policy") {
         TC_SHADER_ARTIFACT_OPTIONAL};
     tc_shader_handle legacy = tc_shader_from_sources_desc(&glsl_desc);
     CHECK(!tc_shader_handle_is_invalid(legacy));
-    tc_shader* legacy_shader = tc_shader_get(legacy);
+    auto legacy_shader_read = termin::TcShaderRead::read(legacy);
+    const tc_shader* legacy_shader = legacy_shader_read.get();
     CHECK(legacy_shader != nullptr);
     CHECK(tc_shader_get_language(legacy_shader) == TC_SHADER_LANGUAGE_GLSL);
     CHECK(tc_shader_get_artifact_policy(legacy_shader) == TC_SHADER_ARTIFACT_OPTIONAL);
@@ -727,7 +779,8 @@ TEST_CASE("tc_shader records language and artifact policy") {
         TC_SHADER_ARTIFACT_REQUIRED};
     tc_shader_handle slang = tc_shader_from_sources_desc(&slang_desc);
     CHECK(!tc_shader_handle_is_invalid(slang));
-    tc_shader* slang_shader = tc_shader_get(slang);
+    termin::TcShaderEdit slang_shader_draft(slang);
+    tc_shader* slang_shader = slang_shader_draft.get();
     CHECK(slang_shader != nullptr);
     CHECK(tc_shader_get_language(slang_shader) == TC_SHADER_LANGUAGE_SLANG);
     CHECK(tc_shader_get_artifact_policy(slang_shader) == TC_SHADER_ARTIFACT_REQUIRED);
@@ -745,7 +798,8 @@ TEST_CASE("tc_shader records language and artifact policy") {
         TC_SHADER_ARTIFACT_OPTIONAL};
     tc_shader_handle variant = tc_shader_from_sources_desc(&variant_desc);
     CHECK(!tc_shader_handle_is_invalid(variant));
-    tc_shader* variant_shader = tc_shader_get(variant);
+    termin::TcShaderEdit variant_shader_draft(variant);
+    tc_shader* variant_shader = variant_shader_draft.get();
     CHECK(variant_shader != nullptr);
     tc_shader_set_variant_info(variant_shader, slang, TC_SHADER_VARIANT_SKINNING);
     CHECK(tc_shader_get_language(variant_shader) == TC_SHADER_LANGUAGE_SLANG);
@@ -758,16 +812,17 @@ TEST_CASE("tc_shader records language and artifact policy") {
         TC_SHADER_ARTIFACT_REQUIRED};
     tc_shader_handle required_variant = tc_shader_from_sources_desc(&required_variant_desc);
     CHECK(!tc_shader_handle_is_invalid(required_variant));
-    tc_shader* required_variant_shader = tc_shader_get(required_variant);
+    termin::TcShaderEdit required_variant_shader_draft(required_variant);
+    tc_shader* required_variant_shader = required_variant_shader_draft.get();
     REQUIRE(required_variant_shader != nullptr);
     tc_shader_set_variant_info(required_variant_shader, legacy, TC_SHADER_VARIANT_FOLIAGE);
     CHECK(tc_shader_get_language(required_variant_shader) == TC_SHADER_LANGUAGE_GLSL);
     CHECK(tc_shader_get_artifact_policy(required_variant_shader) == TC_SHADER_ARTIFACT_REQUIRED);
 
-    tc_shader_destroy(required_variant);
-    tc_shader_destroy(variant);
-    tc_shader_destroy(slang);
-    tc_shader_destroy(legacy);
+    tc_shader_release_handle(required_variant);
+    tc_shader_release_handle(variant);
+    tc_shader_release_handle(slang);
+    tc_shader_release_handle(legacy);
 }
 
 TEST_CASE("static uuid registration preserves non-default shader identity") {
@@ -786,7 +841,8 @@ TEST_CASE("static uuid registration preserves non-default shader identity") {
                                                                TC_SHADER_LANGUAGE_SLANG,
                                                                TC_SHADER_ARTIFACT_REQUIRED);
     REQUIRE(!tc_shader_handle_is_invalid(first));
-    tc_shader* first_shader = tc_shader_get(first);
+    auto first_shader_read = termin::TcShaderRead::read(first);
+    const tc_shader* first_shader = first_shader_read.get();
     REQUIRE(first_shader != nullptr);
 
     const uint32_t version = first_shader->version;
@@ -802,7 +858,8 @@ TEST_CASE("static uuid registration preserves non-default shader identity") {
     CHECK(second.index == first.index);
     CHECK(second.generation == first.generation);
 
-    tc_shader* second_shader = tc_shader_get(second);
+    auto second_shader_read = termin::TcShaderRead::read(second);
+    const tc_shader* second_shader = second_shader_read.get();
     REQUIRE(second_shader != nullptr);
     CHECK(second_shader->version == version);
     CHECK(std::string(second_shader->source_hash) == source_hash);
@@ -821,19 +878,16 @@ TEST_CASE("retaining an assembled shader as static survives transient owner rele
     tc_shader_handle handle = tc_shader_from_sources_desc(&desc);
     REQUIRE(!tc_shader_handle_is_invalid(handle));
 
-    tc_shader* transient_owner = tc_shader_get(handle);
-    REQUIRE(transient_owner != nullptr);
-    tc_shader_add_ref(transient_owner);
     REQUIRE(tc_shader_retain_static(handle));
-    const uint32_t retained_ref_count = transient_owner->ref_count;
+    const uint32_t retained_ref_count = tc_shader_owner_count(handle);
 
     // Repeated promotion is idempotent, and releasing the temporary owner
     // leaves the registry's process-lifetime reference alive.
     REQUIRE(tc_shader_retain_static(handle));
-    CHECK(transient_owner->ref_count == retained_ref_count);
-    CHECK(!tc_shader_release(transient_owner));
+    CHECK(tc_shader_owner_count(handle) == retained_ref_count);
+    CHECK(tc_shader_release_handle(handle));
     CHECK(tc_shader_is_valid(handle));
-    CHECK(tc_shader_get(handle) != nullptr);
+    CHECK(tc_shader_owner_count(handle) == 1);
 }
 
 TEST_CASE("tc_shader identity hash separates source languages") {
@@ -855,14 +909,16 @@ TEST_CASE("tc_shader identity hash separates source languages") {
     CHECK(!tc_shader_handle_is_invalid(slang));
     CHECK(glsl.index != slang.index);
 
-    tc_shader* glsl_shader = tc_shader_get(glsl);
-    tc_shader* slang_shader = tc_shader_get(slang);
+    auto glsl_shader_read = termin::TcShaderRead::read(glsl);
+    const tc_shader* glsl_shader = glsl_shader_read.get();
+    termin::TcShaderEdit slang_shader_draft(slang);
+    tc_shader* slang_shader = slang_shader_draft.get();
     CHECK(glsl_shader != nullptr);
     CHECK(slang_shader != nullptr);
     CHECK(std::string(glsl_shader->source_hash) != std::string(slang_shader->source_hash));
 
-    tc_shader_destroy(slang);
-    tc_shader_destroy(glsl);
+    tc_shader_release_handle(slang);
+    tc_shader_release_handle(glsl);
 }
 
 #ifndef _WIN32
@@ -918,13 +974,14 @@ namespace {
                 {vertex, fragment, nullptr, "failed_shader", nullptr, nullptr, nullptr, nullptr},
                 uuid.c_str(), TC_SHADER_LANGUAGE_SLANG, TC_SHADER_ARTIFACT_REQUIRED};
             handle = tc_shader_from_sources_desc(&desc);
-            shader = tc_shader_get(handle);
+            shader = tc_shader_edit_begin(handle);
             resolver.configure((root / "writable").string(), (root / "cache").string(), compiler.string(),
                                true, {}, {(root / "installed").string()});
         }
 
         ~FailedShaderCompileFixture() {
-            tc_shader_destroy(handle);
+            tc_shader_edit_discard(shader);
+            tc_shader_release_handle(handle);
             std::filesystem::remove_all(root);
         }
 
@@ -1103,7 +1160,7 @@ TEST_CASE("shader failures isolate stages targets kinds copies and destroyed tc 
     CHECK_FALSE(fixture.load(bytes, &status));
     CHECK(status == Status::CachedFailure);
 
-    fixture.resolver.clear_failed_tc_shader_compilations(fixture.shader->pool_index);
+    fixture.resolver.clear_failed_tc_shader_compilations({fixture.shader->pool_index, fixture.shader->pool_generation, fixture.shader->version});
     CHECK_FALSE(termin::tgfx2_load_or_compile_engine_shader_stage_artifact_for_target(
         fixture.resolver, engine, tgfx::ShaderArtifactTarget::Vulkan, bytes, &status));
     CHECK(status == Status::CachedFailure);
@@ -1322,7 +1379,8 @@ float4 main() : SV_Target {
         TC_SHADER_ARTIFACT_REQUIRED};
     tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
     CHECK(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit shader_draft(handle);
+    tc_shader* shader = shader_draft.get();
     CHECK(shader != nullptr);
 
     termin::tgfx2_set_shader_artifact_root(artifact_root.string().c_str());
@@ -1396,7 +1454,7 @@ float4 main() : SV_Target {
     CHECK(bytes == std::vector<uint8_t>({'S', 'P', 'I', 'R', 'V'}));
     CHECK(read_test_text_file(root / "compile_count.txt") == "4");
 
-    tc_shader_destroy(handle);
+    tc_shader_release_handle(handle);
     unsetenv("TERMIN_BUILTIN_SHADER_ROOT");
 }
 #endif
@@ -1446,7 +1504,8 @@ TEST_CASE("tgfx2 shader runtime returns generated D3D11 bytecode") {
                                                TC_SHADER_ARTIFACT_REQUIRED};
     tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
     REQUIRE(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit shader_draft(handle);
+    tc_shader* shader = shader_draft.get();
     REQUIRE(shader != nullptr);
 
     termin::tgfx2_set_shader_artifact_root(artifact_root.string().c_str());
@@ -1469,7 +1528,7 @@ TEST_CASE("tgfx2 shader runtime returns generated D3D11 bytecode") {
     CHECK(fs::is_regular_file(shader_root / (std::string(shader->uuid) + ".ps.cso")));
     CHECK(read_test_text_file(root / "compiled_stages.txt") == "vertex\nfragment\n");
 
-    tc_shader_destroy(handle);
+    tc_shader_release_handle(handle);
 }
 #endif
 
@@ -1595,7 +1654,8 @@ TEST_CASE("tgfx2 shader runtime loads D3D11 resource placement sidecar") {
                                                TC_SHADER_ARTIFACT_REQUIRED};
     tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
     CHECK(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit shader_draft(handle);
+    tc_shader* shader = shader_draft.get();
     REQUIRE(shader != nullptr);
 
     const fs::path artifact = shader_dir / (std::string(shader->uuid) + ".ps.cso");
@@ -1672,7 +1732,7 @@ TEST_CASE("tgfx2 shader runtime loads D3D11 resource placement sidecar") {
     CHECK(texture_entry->placement.d3d11.scalar_sampler_for_texture_array);
     CHECK(texture_entry->placement.d3d11.sampler_slot(15) == 0u);
 
-    tc_shader_destroy(handle);
+    tc_shader_release_handle(handle);
 }
 
 #ifndef _WIN32
@@ -1727,7 +1787,8 @@ float4 main() : SV_Target {
         TC_SHADER_ARTIFACT_REQUIRED};
     tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
     CHECK(!tc_shader_handle_is_invalid(handle));
-    tc_shader* shader = tc_shader_get(handle);
+    termin::TcShaderEdit shader_draft(handle);
+    tc_shader* shader = shader_draft.get();
     REQUIRE(shader != nullptr);
 
     tc_material_ubo_entry entry{};
@@ -1759,7 +1820,7 @@ float4 main() : SV_Target {
     termin::tgfx2_set_shader_compiler_path("");
     termin::tgfx2_set_shader_cache_root("");
     termin::tgfx2_set_shader_artifact_root("");
-    tc_shader_destroy(handle);
+    tc_shader_release_handle(handle);
     fs::remove_all(root);
 }
 #endif

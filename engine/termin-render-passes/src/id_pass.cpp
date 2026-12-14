@@ -249,7 +249,7 @@ struct VertexInput {
             ctx.ctx2->set_blend(false);
             ctx.ctx2->set_cull(tgfx::CullMode::Back);
             ctx.ctx2->bind_shader(id_shader.vertex, id_shader.fragment);
-            ctx.ctx2->use_shader_resource_layout(id_shader.shader);
+            ctx.ctx2->use_shader_resource_layout(id_shader.resolved_shader);
         };
 
         int current_pick_id = -1;
@@ -326,6 +326,8 @@ struct VertexInput {
             draw_context.override_color = Vec4{pick_r, pick_g, pick_b, 1.0};
 
             RenderItemDrawSubmitRequest encode_request{};
+            const auto final_shader = dc.final_shader.read();
+            encode_request.shader = final_shader.get();
             encode_request.shader_handle = dc.final_shader.handle;
             encode_request.device = &device;
             encode_request.mesh_vertex_input = MaterialMeshVertexInput::Position;

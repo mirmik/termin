@@ -1,6 +1,7 @@
 #include "termin/render/shader_contract.hpp"
 
 #include "tcbase/tc_log.hpp"
+#include <tgfx/tgfx_shader_handle.hpp>
 
 #include <cstring>
 
@@ -127,7 +128,7 @@ namespace termin {
     }
 
     bool validate_shader_contract(tc_shader_handle shader_handle, const ShaderContractValidationOptions& options) {
-        tc_shader* shader = tc_shader_get(shader_handle);
+        const auto shader = TcShaderRead::read(shader_handle);
         if (!shader) {
             tc::Log::error("[%s] shader handle is stale (index=%u gen=%u)",
                            context_name(options),
@@ -135,7 +136,7 @@ namespace termin {
                            shader_handle.generation);
             return false;
         }
-        return validate_shader_contract(shader, options);
+        return validate_shader_contract(shader.get(), options);
     }
 
 } // namespace termin

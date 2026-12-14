@@ -79,17 +79,15 @@ class DefaultAssetRegistryFactoryMixin:
         from termin.graphics import TcShaderProgram
 
         def data_from_asset(asset):
-            if asset.program is None:
-                asset.ensure_loaded()
             return asset.program
 
         def data_to_asset(data):
             if not isinstance(data, TcShaderProgram) or not data.is_valid:
                 return None
-            for asset in self._shader_registry.iter_assets():
-                if asset.uuid == data.uuid:
-                    return asset
-            return None
+            asset = self._shader_registry.get_asset_by_uuid(data.uuid)
+            if asset is None or asset.cached_data is None:
+                return None
+            return asset if asset.cached_data._same_record(data) else None
 
         def get_asset_class():
             from termin.default_assets.render.shader_asset import ShaderAsset

@@ -527,7 +527,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         bool packaged_lightmap = false;
         bool packaged_probes = false;
         pass.collect_scene_shader_usages(scene.handle(), [&](termin::TcShader shader) {
-            if (std::strstr(shader.fragment_source(), "#define TERMIN_LIGHTMAPPED 1"))
+            if (shader.fragment_source().find("#define TERMIN_LIGHTMAPPED 1") != std::string::npos)
                 packaged_lightmap = true;
             else
                 packaged_probes = true;

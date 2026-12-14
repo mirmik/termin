@@ -81,25 +81,22 @@ namespace tgfx {
         bool& selected_shader_failed = multiview ? multiview_shader_failed_ : shader_failed_;
         const char* selected_shader_uuid =
             multiview ? kMultiviewOutputTransformShaderUuid : kOutputTransformShaderUuid;
-        if (selected_shader_failed) {
+        // A missing catalog entry is latched until close(). With a valid
+        // record, let the device retry a changed version or resolver.
+        if (selected_shader_failed && tc_shader_handle_is_invalid(selected_shader_handle))
             return false;
-        }
-        if (tc_shader_handle_is_invalid(selected_shader_handle)) {
-            selected_shader_handle = register_builtin_shader_from_catalog(selected_shader_uuid);
-            if (tc_shader_handle_is_invalid(selected_shader_handle)) {
-                tc::Log::error("[OutputTransform] failed to register built-in shader");
-                selected_shader_failed = true;
-                return false;
+        termin::Tgfx2ShaderView shader;
+        if (!termin::builtin_shader_resolve_tgfx2(selected_shader_uuid, &selected_shader_handle, device_, &shader)) {
+            if (!selected_shader_failed) {
+                if (tc_shader_handle_is_invalid(selected_shader_handle))
+                    tc::Log::error("[OutputTransform] failed to register built-in shader");
+                else
+                    tc::Log::error("[OutputTransform] failed to prepare built-in shader");
             }
-        }
-
-        ShaderHandle fragment_shader;
-        tc_shader* raw = tc_shader_get(selected_shader_handle);
-        if (!raw || !termin::tc_shader_ensure_tgfx2(raw, device_, nullptr, &fragment_shader)) {
-            tc::Log::error("[OutputTransform] failed to prepare built-in shader");
             selected_shader_failed = true;
             return false;
         }
+        selected_shader_failed = false;
 
         const bool dither_enabled = params.dither == OutputDitherMode::StableSpatial && params.target_rgb_bits > 0;
         const uint32_t quantization_levels = params.target_rgb_bits >= 31 ? 0u : ((1u << params.target_rgb_bits) - 1u);
@@ -138,7 +135,7 @@ namespace tgfx {
         context.set_depth_write(false);
         context.set_blend(false);
         context.set_cull(CullMode::None);
-        context.bind_shader(context.fsq_vertex_shader(), fragment_shader);
+        context.bind_shader(context.fsq_vertex_shader(), shader.fragment_shader);
 
         VertexLayoutDesc fsq_layout;
         fsq_layout.stride = 4 * sizeof(float);
@@ -148,7 +145,7 @@ namespace tgfx {
             1, VertexFormat::Float2, 2 * sizeof(float), intern_vertex_semantic("uv")};
         context.set_vertex_layout(fsq_layout);
 
-        context.use_shader_resource_layout(raw);
+        context.use_shader_resource_layout(shader.resolved_shader);
         context.bind_uniform_data("u_params", &gpu_params, sizeof(gpu_params));
         context.bind_texture("u_input", input);
         context.draw_fullscreen_quad();

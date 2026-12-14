@@ -151,13 +151,13 @@ namespace tgfx {
         }
 
         bool bind_tube_line_shader(RenderContext2& ctx,
-                                   const tc_shader* shader_layout,
+                                   const std::shared_ptr<const tc_shader>& shader_layout,
                                    ShaderHandle vertex_shader,
                                    ShaderHandle fragment_shader,
                                    const std::function<bool(RenderContext2&, const tc_shader*)>& bind_resources) {
             ctx.bind_shader(vertex_shader, fragment_shader);
             ctx.use_shader_resource_layout(shader_layout);
-            if (bind_resources && !bind_resources(ctx, shader_layout)) {
+            if (bind_resources && !bind_resources(ctx, shader_layout.get())) {
                 return false;
             }
             return true;
@@ -274,7 +274,7 @@ namespace tgfx {
         }
         const ShaderHandle selected_vertex_shader = params.vertex_shader;
         const ShaderHandle selected_fragment_shader = params.fragment_shader;
-        const tc_shader* selected_layout = params.shader_layout;
+        const auto& selected_layout = params.shader_layout;
         if (!selected_vertex_shader || !selected_fragment_shader || !selected_layout) {
             tc::Log::error("[WorldTubeLineRenderer] cannot draw body: shader state is incomplete");
             return false;

@@ -143,6 +143,8 @@ class MaterialInspectorController:
 
         shader_choices = tuple(self._resource_manager.list_shader_names())
         program = self._resource_manager.get_shader(material.shader_name)
+        if program is not None:
+            program = program.pinned()
         properties: tuple[MaterialPropertySnapshot, ...] = ()
         message = ""
         if program is None or not program.phases:

@@ -217,12 +217,11 @@ namespace tgfx {
         }
 
         void bind_screen_line_shader(RenderContext2& ctx,
-                                     tc_shader_handle shader_handle,
-                                     ShaderHandle vertex_shader,
+                                     const termin::Tgfx2ShaderView& shader,
                                      ShaderHandle fragment_shader,
                                      const ScreenLinePush& draw_data) {
-            ctx.bind_shader(vertex_shader, fragment_shader);
-            ctx.use_shader_resource_layout(tc_shader_get(shader_handle));
+            ctx.bind_shader(shader.vertex_shader, fragment_shader);
+            ctx.use_shader_resource_layout(shader.resolved_shader);
             ctx.bind_uniform_data(SCREEN_LINE_DRAW_RESOURCE, &draw_data, static_cast<uint32_t>(sizeof(draw_data)));
         }
 
@@ -236,42 +235,38 @@ namespace tgfx {
                 device, kSegmentCorners.data(), sizeof(CornerVertex) * kSegmentCorners.size());
         }
 
-        line_renderer::ensure_shader_pair(device,
-                                          shader_handle_,
-                                          SCREEN_LINE_SHADER_UUID,
-                                          "segment",
-                                          "ScreenSpaceLineRenderer",
-                                          vertex_shader_,
-                                          fragment_shader_);
+        line_renderer::ensure_shader(device,
+                                     shader_handle_,
+                                     SCREEN_LINE_SHADER_UUID,
+                                     "segment",
+                                     "ScreenSpaceLineRenderer",
+                                     shader_);
 
         if (!join_corner_vbo_) {
             join_corner_vbo_ = line_renderer::create_static_vertex_buffer(
                 device, kBevelJoinCorners.data(), sizeof(JoinCornerVertex) * kBevelJoinCorners.size());
         }
 
-        line_renderer::ensure_shader_pair(device,
-                                          cap_shader_handle_,
-                                          SCREEN_LINE_CAP_SHADER_UUID,
-                                          "cap",
-                                          "ScreenSpaceLineRenderer",
-                                          cap_vertex_shader_,
-                                          cap_fragment_shader_);
+        line_renderer::ensure_shader(device,
+                                     cap_shader_handle_,
+                                     SCREEN_LINE_CAP_SHADER_UUID,
+                                     "cap",
+                                     "ScreenSpaceLineRenderer",
+                                     cap_shader_);
 
-        line_renderer::ensure_shader_pair(device,
-                                          join_shader_handle_,
-                                          SCREEN_LINE_JOIN_SHADER_UUID,
-                                          "join",
-                                          "ScreenSpaceLineRenderer",
-                                          join_vertex_shader_,
-                                          join_fragment_shader_);
+        line_renderer::ensure_shader(device,
+                                     join_shader_handle_,
+                                     SCREEN_LINE_JOIN_SHADER_UUID,
+                                     "join",
+                                     "ScreenSpaceLineRenderer",
+                                     join_shader_);
 
-        line_renderer::ensure_shader_pair(device,
-                                          round_join_shader_handle_,
-                                          SCREEN_LINE_ROUND_JOIN_SHADER_UUID,
-                                          "round join",
-                                          "ScreenSpaceLineRenderer",
-                                          round_join_vertex_shader_,
-                                          round_join_fragment_shader_);
+        line_renderer::ensure_shader(device,
+                                     round_join_shader_handle_,
+                                     SCREEN_LINE_ROUND_JOIN_SHADER_UUID,
+                                     "round join",
+                                     "ScreenSpaceLineRenderer",
+                                     round_join_shader_);
     }
 
     void ScreenSpaceLineRenderer::ensure_cap_template(RenderContext2& ctx, int round_segments) {
@@ -411,7 +406,7 @@ namespace tgfx {
         }
 
         ensure_resources(ctx);
-        if (!vertex_shader_ || !fragment_shader_) {
+        if (!shader_.vertex_shader || !shader_.fragment_shader) {
             return;
         }
 
@@ -431,7 +426,7 @@ namespace tgfx {
             screen_segment_instance_layout(),
         };
 
-        bind_screen_line_shader(ctx, shader_handle_, vertex_shader_, fragment_shader_, push);
+        bind_screen_line_shader(ctx, shader_, shader_.fragment_shader, push);
         ctx.set_vertex_layouts(segment_layouts, 2);
         ctx.set_topology(PrimitiveTopology::TriangleList);
         ctx.draw_arrays_instanced(corner_vbo_,
@@ -443,7 +438,7 @@ namespace tgfx {
 
         if (!cap_instances.empty()) {
             ensure_cap_template(ctx, style.round_segments);
-            if (!cap_vertex_shader_ || !cap_fragment_shader_) {
+            if (!cap_shader_.vertex_shader || !cap_shader_.fragment_shader) {
                 return;
             }
             const line_renderer::UploadedInstanceStream cap_stream = line_renderer::upload_instance_stream(
@@ -457,7 +452,7 @@ namespace tgfx {
                 screen_cap_instance_layout(),
             };
 
-            bind_screen_line_shader(ctx, cap_shader_handle_, cap_vertex_shader_, cap_fragment_shader_, push);
+            bind_screen_line_shader(ctx, cap_shader_, cap_shader_.fragment_shader, push);
             ctx.set_vertex_layouts(cap_layouts, 2);
             ctx.set_topology(PrimitiveTopology::TriangleList);
             ctx.draw_arrays_instanced(cap_corner_vbo_,
@@ -470,7 +465,7 @@ namespace tgfx {
 
         if (!round_join_instances.empty()) {
             ensure_round_join_template(ctx, style.round_segments);
-            if (!round_join_vertex_shader_ || !round_join_fragment_shader_) {
+            if (!round_join_shader_.vertex_shader || !round_join_shader_.fragment_shader) {
                 return;
             }
             const line_renderer::UploadedInstanceStream round_join_stream = line_renderer::upload_instance_stream(
@@ -485,7 +480,7 @@ namespace tgfx {
             };
 
             bind_screen_line_shader(
-                ctx, round_join_shader_handle_, round_join_vertex_shader_, round_join_fragment_shader_, push);
+                ctx, round_join_shader_, round_join_shader_.fragment_shader, push);
             ctx.set_vertex_layouts(round_join_layouts, 2);
             ctx.set_topology(PrimitiveTopology::TriangleList);
             ctx.draw_arrays_instanced(round_join_corner_vbo_,
@@ -497,7 +492,7 @@ namespace tgfx {
         }
 
         if (!join_instances.empty()) {
-            if (!join_vertex_shader_ || !join_fragment_shader_) {
+            if (!join_shader_.vertex_shader || !join_shader_.fragment_shader) {
                 return;
             }
             const line_renderer::UploadedInstanceStream join_stream = line_renderer::upload_instance_stream(
@@ -511,7 +506,7 @@ namespace tgfx {
                 screen_join_instance_layout(),
             };
 
-            bind_screen_line_shader(ctx, join_shader_handle_, join_vertex_shader_, join_fragment_shader_, push);
+            bind_screen_line_shader(ctx, join_shader_, join_shader_.fragment_shader, push);
             ctx.set_vertex_layouts(join_layouts, 2);
             ctx.set_topology(PrimitiveTopology::TriangleList);
             ctx.draw_arrays_instanced(join_corner_vbo_,
@@ -545,14 +540,10 @@ namespace tgfx {
             round_join_corner_count_ = 0;
             round_join_segments_ = 0;
         }
-        vertex_shader_ = {};
-        fragment_shader_ = {};
-        cap_vertex_shader_ = {};
-        cap_fragment_shader_ = {};
-        join_vertex_shader_ = {};
-        join_fragment_shader_ = {};
-        round_join_vertex_shader_ = {};
-        round_join_fragment_shader_ = {};
+        shader_ = {};
+        cap_shader_ = {};
+        join_shader_ = {};
+        round_join_shader_ = {};
     }
 
 } // namespace tgfx

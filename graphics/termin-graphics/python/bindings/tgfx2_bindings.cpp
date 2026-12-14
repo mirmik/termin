@@ -55,6 +55,8 @@ namespace nb = nanobind;
 
 namespace tgfx_bindings {
 
+    nb::object find_shader_resource_binding(const tc_shader* shader, const std::string& name);
+
     void bind_tgfx2(nb::module_& m) {
         m.def(
             "compiled_backend_name",
@@ -93,13 +95,15 @@ namespace tgfx_bindings {
             .def_prop_ro("id", [](const tgfx::ShaderHandle& h) { return h.id; })
             .def("__bool__", [](const tgfx::ShaderHandle& h) { return static_cast<bool>(h); });
 
-        // Paired (vs, fs) return type for tc_shader_ensure_tgfx2 — easier
-        // to return one object than two out parameters.
-        struct ShaderPair {
-            tgfx::ShaderHandle vs;
-            tgfx::ShaderHandle fs;
-        };
-        nb::class_<ShaderPair>(m, "Tgfx2ShaderPair").def_ro("vs", &ShaderPair::vs).def_ro("fs", &ShaderPair::fs);
+        // Keep the source and reflected layout alive alongside the native handles.
+        using ShaderPair = termin::Tgfx2ShaderView;
+        nb::class_<ShaderPair>(m, "Tgfx2ShaderPair")
+            .def_ro("vs", &ShaderPair::vertex_shader)
+            .def_ro("fs", &ShaderPair::fragment_shader)
+            .def_ro("source_version", &ShaderPair::source_version)
+            .def("find_resource_binding", [](const ShaderPair& pair, const std::string& name) {
+                return find_shader_resource_binding(pair.resolved_shader.get(), name);
+            }, nb::arg("name"));
 
         m.def(
             "set_shader_artifact_root",
@@ -769,8 +773,8 @@ namespace tgfx_bindings {
             // metadata set via use_shader_resource_layout().
             .def(
                 "use_shader_resource_layout",
-                [](tgfx::RenderContext2& self, const termin::TcShader& shader) {
-                    self.use_shader_resource_layout(shader.get());
+                [](tgfx::RenderContext2& self, const ShaderPair& shader) {
+                    self.use_shader_resource_layout(shader.resolved_shader);
                 },
                 nb::arg("shader"))
             .def(
@@ -1083,19 +1087,16 @@ namespace tgfx_bindings {
                 nb::arg("samples") = 1);
 
         // --- Helpers: bridge Termin C resources to tgfx2 handles ---
-        // Compile a TcShader's GLSL sources into a tgfx2 VS/FS pair.
-        // Uses the same tc_shader_ensure_tgfx2 bridge that C++ passes use,
-        // so the result is cached on the render device and shared across
-        // Python/C++ callers. Returns (vs, fs) as a Tgfx2ShaderPair;
-        // both handles are zero on compile failure.
+        // Resolve stage handles and device reflection from the same shader version.
         m.def(
             "tc_shader_ensure_tgfx2",
-            [](tgfx::RenderContext2& ctx, termin::TcShader shader) -> ShaderPair {
-                ShaderPair out;
-                tc_shader* raw = tc_shader_get(shader.handle);
-                if (!raw)
-                    return out;
-                termin::tc_shader_ensure_tgfx2(raw, &ctx.device(), &out.vs, &out.fs);
+            [](tgfx::RenderContext2& ctx, const termin::TcShader& shader) -> ShaderPair {
+                ShaderPair out{};
+                auto held = shader.read();
+                if (!held || !termin::tc_shader_resolve_tgfx2(held.get(), &ctx.device(), &out)) {
+                    tc_log_error("tc_shader_ensure_tgfx2: failed to resolve '%s'", shader.uuid());
+                    return {};
+                }
                 return out;
             },
             nb::arg("ctx"),

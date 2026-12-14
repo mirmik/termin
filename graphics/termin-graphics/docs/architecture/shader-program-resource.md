@@ -6,43 +6,52 @@ authored multi-phase shader program. Its UUID registry and payload live in
 modules, pipelines, or device caches.
 
 The payload contains program metadata, the ordered material-property schema,
-and ordered phase descriptors. Each phase owns a strong `tc_shader_handle`.
+and ordered phase descriptors. Each phase owns a strong `tc_shader_handle`
+and retains the exact `shader_version` selected at publication.
 The shader UUID is derived deterministically from the program UUID and phase
 mark with `tc_shader_program_make_phase_uuid()`, so reloads preserve phase
 identity even when the payload is rebuilt.
 
-`tc_shader_program_set_payload()` builds and validates a complete replacement
-before publishing it. A rejected property or phase leaves the previous
-payload and version unchanged. A successful replacement swaps the arrays,
-releases old phase handles, and increments the program version once.
+`tc_shader_program_edit_begin()` takes an expected program version and
+validates the replacement metadata. For each changed phase, the importer
+fills a private shader returned by `tc_shader_program_edit_phase()`.
+`tc_shader_program_edit_commit()` validates the program and phase versions
+together and publishes all changes in one batch. A stale writer or a rejected
+phase leaves all previous versions intact. Discard the edit on failure.
+`tc_shader_program_set_payload()` handles metadata-only changes, retaining the
+current versions of existing phase shaders.
 
 The Python binding encodes property defaults according to the declared
-`property_type`, rather than inferring their meaning from the Python value
-shape. Vector defaults therefore require exactly 2, 3, or 4 components and a
+`property_type`. Vector defaults require exactly 2, 3, or 4 components and a
 `Mat4` default requires exactly 16. Matrix values are stored and exposed as a
-flat column-major tuple matching `Mat44f`; material construction converts that
+flat column-major tuple matching `Mat44f`. Material construction converts that
 tuple back to a typed `Mat44f` before publishing the uniform.
 
-Ownership follows the canonical resource contract:
+Ownership follows the canonical resource contract.
 
-- `create` rejects duplicate UUIDs; `declare`/`get_or_create` are idempotent;
-- `find` returns a non-retained C handle;
-- C consumers use `retain`/`release`; `TcShaderProgram` and the Python binding
-  retain automatically;
-- the last retained handle removes the UUID mapping and releases all phase
-  shaders;
-- explicit `remove` is accepted only when no retained handle exists.
+- `create` rejects duplicate UUIDs. Each successful `create`, `declare` or
+  `get_or_create` returns one owner of the record.
+- `find` returns a weak C handle. Use `tc_shader_program_acquire` to retain
+  the record and `tc_shader_program_release` to drop an owner. C++ and Python
+  wrappers manage ownership automatically.
+- The last owner removes the UUID mapping. Explicit `unpublish` detaches the
+  mapping earlier. Existing reads keep the selected program and all its
+  phase data alive until `tc_shader_program_read_release`.
+- In Python, call `program.pinned()` before reading several fields together.
+  Both `program.phases` and `program.find_phase(mark)` return read-only
+  snapshots of phase shaders. Use `TcShader.from_uuid(uuid)` to follow future
+  publications or `shader.pinned()` to retain the selected shader version.
 
 The authored `.shader` importer parses `ShaderMultyPhaseProgramm` only as a
 temporary source-domain IR. `ShaderAsset` declares and strongly retains the
-program handle with the catalog UUID, atomically replaces the program payload,
-and publishes each parsed phase into the `TcShader` owned by the corresponding
-phase descriptor. Neither the parsed IR nor a parallel name-keyed program cache
-survives the import.
+program handle with the catalog UUID and captures the expected version before
+parsing. The native `configure_shader_from_parsed` binding consumes the draft
+and publishes the complete program with its sources, contracts and layouts.
+The asset releases the parsed IR after import.
 
 `TcMaterial` resolves its shader reference to a canonical program UUID. Its
 phases, render state, defaults, property schema and phase shader handles are
-read from `TcShaderProgram`; the material records the program UUID and version
+read from a pinned `TcShaderProgram`. The material records the program UUID and version
 used to build it. Source-only reloads keep phase identity and merely advance
 that dependency version, while schema changes rebuild loaded materials and
 invalidate dependent material-pass pipelines.

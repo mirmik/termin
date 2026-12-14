@@ -107,14 +107,10 @@ namespace termin {
         if (tc_shader_handle_is_invalid(_shader_handle))
             return;
 
-        tgfx::ShaderHandle grid_vs, grid_fs;
-        tc_shader* raw = nullptr;
-        {
-            raw = tc_shader_get(_shader_handle);
-            if (!raw || !tc_shader_ensure_tgfx2(raw, _device, &grid_vs, &grid_fs)) {
-                tc::Log::error("GroundGridPass: tc_shader_ensure_tgfx2 failed for engine grid shader");
-                return;
-            }
+        Tgfx2ShaderView shader_view;
+        if (!builtin_shader_resolve_tgfx2(GROUND_GRID_ENGINE_SHADER_UUID, &_shader_handle, _device, &shader_view)) {
+            tc::Log::error("GroundGridPass: builtin_shader_resolve_tgfx2 failed for engine grid shader");
+            return;
         }
 
         GridParamsStd140 params{};
@@ -144,8 +140,8 @@ namespace termin {
 
         // Bind our grid VS/FS (NOT the built-in FSQ VS) and draw the
         // built-in fullscreen quad.
-        ctx2->bind_shader(grid_vs, grid_fs);
-        ctx2->use_shader_resource_layout(raw);
+        ctx2->bind_shader(shader_view.vertex_shader, shader_view.fragment_shader);
+        ctx2->use_shader_resource_layout(shader_view.resolved_shader);
         ctx2->bind_uniform_data("GridParams", &params, sizeof(params));
 
         ctx2->draw_fullscreen_quad_with_bound_shader();

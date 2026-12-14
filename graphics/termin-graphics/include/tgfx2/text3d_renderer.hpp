@@ -25,6 +25,7 @@
 #include <termin/geom/vec3.hpp>
 
 #include "tgfx2/handles.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tgfx2_api.h"
 extern "C" {
 #include <tgfx/resources/tc_shader_registry.h>
@@ -59,8 +60,7 @@ namespace tgfx {
 
     private:
         tc_shader_handle shader_handle_ = tc_shader_handle_invalid();
-        ShaderHandle vs_{};
-        ShaderHandle fs_{};
+        termin::Tgfx2ShaderView shader_;
 
         RenderContext2* ctx_ = nullptr;
         FontAtlas* font_ = nullptr;

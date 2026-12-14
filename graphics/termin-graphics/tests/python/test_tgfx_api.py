@@ -68,6 +68,36 @@ def test_shader_resource_layout_accepts_typed_kind_and_scope():
     assert binding["scope_name"] == "transient"
 
 
+def test_shader_snapshot_keeps_layout_and_sources_after_record_release():
+    import gc
+
+    shader = tgfx.TcShader.get_or_create("python-held-shader")
+    assert shader.set_language(tgfx.ShaderLanguage.GLSL)
+    assert shader.set_sources("old vertex", "old fragment")
+    shader.set_material_ubo_layout([("roughness", "Float", 0, 4)], 16)
+    shader.set_resource_layout([
+        ("albedo", tgfx.ShaderResourceKind.TEXTURE, tgfx.ShaderResourceScope.MATERIAL, 0, 2, 2, 0),
+    ])
+    before = shader.pinned()
+    assert before.is_pinned and not shader.is_pinned
+    with pytest.raises(RuntimeError, match="pinned"):
+        before.set_features(1)
+    with pytest.raises(RuntimeError, match="pinned"):
+        before.set_resource_layout([])
+    assert shader.set_sources("new vertex", "new fragment")
+    assert shader.version == before.version + 1
+    assert shader.material_ubo_entry_count == 0
+    assert shader.find_resource_binding("albedo") is None
+    assert before.material_ubo_block_size == 16
+    assert before.find_resource_binding("albedo")["binding"] == 2
+    del shader
+    gc.collect()
+    assert not tgfx.TcShader.from_uuid(before.uuid).is_valid
+    assert not tgfx.TcShader(before.handle).is_valid
+    assert before.vertex_source == "old vertex"
+    assert before.fragment_source == "old fragment"
+
+
 def test_shader_from_sources_accepts_explicit_entries():
     shader = tgfx.TcShader.from_sources(
         "import termin_prelude;\n"
@@ -284,6 +314,18 @@ def test_shader_program_registry_owns_canonical_multiphase_payload():
     assert phases[0]["shader"].uuid != phases[1]["shader"].uuid
     assert program.find_phase("transparent")["state"]["blend"] is True
     assert program.find_phase("missing") is None
+    saved = program.pinned()
+    assert saved.is_pinned and not program.is_pinned
+    with pytest.raises(RuntimeError):
+        saved.set_payload(name="Unexpected change")
+    program.set_payload(name="Updated", phases=[{"phase_mark": "depth"}], expected_version=saved.version)
+    with pytest.raises(RuntimeError):
+        same_program.set_payload(name="Stale write", expected_version=saved.version)
+    assert same_program.name == "Updated"
+    assert same_program.version == saved.version + 1
+    assert same_program.find_phase("transparent") is None
+    assert saved.find_phase("transparent")["shader"].uuid == phases[1]["shader"].uuid
+    assert saved.name == "Python Program"
 
 
 def test_shader_program_rejects_default_shape_mismatched_with_property_type():

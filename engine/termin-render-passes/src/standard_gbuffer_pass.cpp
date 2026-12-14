@@ -102,8 +102,8 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         }
 
         bool standard_gbuffer_routes_shader(const MaterialPipelinePassContract& contract,
-                                            tc_shader_handle shader_handle) {
-            return material_pipeline_pass_accepts_shader(contract, TcShader(shader_handle));
+                                            const tc_shader* shader) {
+            return material_pipeline_pass_accepts_shader(contract, TcShader::snapshot(shader));
         }
 
         bool pipeline_accepts_surface(const RenderPipeline& pipeline, tc_phase_mask phase, const TcShader& shader) {
@@ -153,7 +153,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
                 gbuffer_task_contract(data->phase, data->pass_contract, "StandardGBufferPass/ShaderUsage");
             for (const tc_render_item& item : items.items) {
                 const tc_material_phase* phase = item.material_phase;
-                if (!phase || !standard_gbuffer_routes_shader(data->pass_contract, phase->shader)) {
+                if (!phase || !standard_gbuffer_routes_shader(data->pass_contract, item.material_shader)) {
                     continue;
                 }
                 RenderTaskList tasks;
@@ -161,6 +161,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
                 request.item = &item;
                 request.material_phase = phase;
                 request.candidate_shader = phase->shader;
+                request.candidate_shader_version = item.material_shader;
                 auto selected = task_contract;
                 if (data->lightmapped_contract && (item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED))
                     selected.shader_contract = &*data->lightmapped_contract;
@@ -170,9 +171,9 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
                 }
                 for (const RenderTask& task : tasks) {
                     for (uint32_t index = 0; index < task.shader_usage_count; ++index) {
-                        tc_shader* shader = tc_shader_get(task.shader_usages[index]);
-                        if (tc_shader_is_executable(shader)) {
-                            (*data->emit)(TcShader(task.shader_usages[index]));
+                        const auto& shader = task.owned_shader_usages[index];
+                        if (shader.is_executable()) {
+                            (*data->emit)(shader);
                         }
                     }
                 }
@@ -233,8 +234,9 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
     }
 
     bool StandardGBufferPass::accepts_scene_surface_shader(tc_phase_mask phase, const TcShader& shader) const {
+        const auto read = shader.read();
         tc_shader_surface_producer_view producer{};
-        return phase == tc_phase_find(OPAQUE_PHASE) && tc_shader_get_surface_producer_view(shader.get(), &producer) &&
+        return phase == tc_phase_find(OPAQUE_PHASE) && tc_shader_get_surface_producer_view(read.get(), &producer) &&
                std::strcmp(producer.contract_id, TC_STANDARD_PBR_SURFACE_CONTRACT_ID) == 0 &&
                producer.contract_version == TC_STANDARD_PBR_SURFACE_CONTRACT_VERSION;
     }
@@ -384,10 +386,10 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             if (!phase) {
                 continue;
             }
-            if (!standard_gbuffer_routes_shader(shader_contract, phase->shader)) {
-                const TcShader shader(phase->shader);
+            if (!standard_gbuffer_routes_shader(shader_contract, item->material_shader)) {
+                const auto shader = TcShader::snapshot(item->material_shader);
                 tc_shader_surface_producer_view producer{};
-                if (services->pipeline && tc_shader_get_surface_producer_view(shader.get(), &producer) &&
+                if (services->pipeline && tc_shader_get_surface_producer_view(item->material_shader, &producer) &&
                     !reported_unhandled_surfaces_.contains(shader.uuid()) &&
                     !pipeline_accepts_surface(*services->pipeline, opaque_phase, shader)) {
                     reported_unhandled_surfaces_.insert(shader.uuid());
@@ -408,6 +410,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             request.source_draw_index = item_index;
             request.material_phase = phase;
             request.candidate_shader = phase->shader;
+            request.candidate_shader_version = item->material_shader;
             const bool lightmapped = has_lightmap && (item->flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED);
             if (lightmapped && !lightmapped_variants) {
                 lightmapped_variants.emplace(lightmapped_surface_contract(shader_contract));
@@ -435,7 +438,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             task.draw_context.projection = projection;
             task.draw_context.phase = opaque_phase;
             task.draw_context.pass_contract = *request.contract->shader_contract;
-            task.draw_context.current_tc_shader = TcShader(task.final_shader);
+            task.draw_context.current_tc_shader = task.final_shader_owner();
             task.draw_context.layer_mask = layer_mask;
             task.draw_context.render_category_mask = render_category_mask;
             task.draw_context.camera_position = camera_position;
@@ -499,7 +502,8 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
             ctx.ctx2->set_cull(state.cull ? tgfx::CullMode::Back : tgfx::CullMode::None);
 
             RenderItemDrawSubmitRequest submit{};
-            submit.shader = tc_shader_get(task.final_shader);
+            const auto final_shader = task.final_shader_read();
+            submit.shader = final_shader.get();
             submit.shader_handle = task.final_shader;
             submit.device = &ctx.ctx2->device();
             submit.mesh_vertex_input = MaterialMeshVertexInput::FullMaterial;

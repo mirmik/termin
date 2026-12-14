@@ -30,13 +30,15 @@ public struct TcMeshHandle
 }
 
 /// <summary>
-/// Shader handle matching tc_shader_handle in C.
+/// Shader handle matching tc_shader_handle in C. Copying these bits never acquires an owner.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct TcShaderHandle
 {
     public uint Index;
     public uint Generation;
+
+    public static readonly TcShaderHandle Invalid = new() { Index = uint.MaxValue };
 }
 
 /// <summary>

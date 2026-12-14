@@ -354,7 +354,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
                     base[3], metal[0], lit[0], lit[1], lit[2]);
         bool lightmap_ok = lightmap_read && near(base[3], 0, 0.001f) && near(metal[0], 0.25f, 0.001f) &&
                            lightmap_usages.size() == 1 &&
-                           std::strstr(lightmap_usages.front().fragment_source(), "#define TERMIN_LIGHTMAPPED 1");
+                           lightmap_usages.front().fragment_source().find("#define TERMIN_LIGHTMAPPED 1") != std::string::npos;
         for (size_t c = 0; c < 3; ++c)
             lightmap_ok &= near(metal[c + 1], expected[c], 0.005f) && near(lit[c], expected[c], 0.005f);
         if (!lightmap_ok)
@@ -369,7 +369,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         device->destroy(depth);
         const bool usage_ok =
             packaged_usages.size() == 1u && packaged_usages[0].is_executable() &&
-            std::strstr(packaged_usages[0].fragment_source(), "termin_standard_gbuffer_fs") != nullptr;
+            packaged_usages[0].fragment_source().find("termin_standard_gbuffer_fs") != std::string::npos;
         if (!read_ok || !center_ok || !corner_ok || cache.size() == 0u || !usage_ok || !lightmap_ok) {
             std::fprintf(stderr,
                          "StandardGBufferPass pixel smoke failed: read=%s center=%s corner=%s cache=%zu usage=%s\n",

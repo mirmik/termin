@@ -291,10 +291,12 @@ namespace termin {
     material_pipeline_material_contract_from_shader(TcShader shader,
                                                     MaterialFragmentInterface final_color_required_fragment_input) {
         MaterialPipelineMaterialContract contract;
-        contract.shader = shader;
+        contract.shader = std::move(shader);
+        contract.source_version = contract.shader.read();
         contract.required_fragment_input = std::move(final_color_required_fragment_input);
 
-        if (tc_shader* raw = shader.get()) {
+        const auto& read = contract.source_version;
+        if (const tc_shader* raw = read.get()) {
             tc_shader_surface_producer_view producer{};
             if (tc_shader_get_surface_producer_view(raw, &producer)) {
                 contract.required_fragment_input.semantics.clear();
@@ -342,7 +344,8 @@ namespace termin {
     }
 
     bool material_pipeline_pass_accepts_shader(const MaterialPipelinePassContract& pass, const TcShader& shader) {
-        if (!shader.is_valid()) {
+        const auto read = shader.read();
+        if (!read) {
             return false;
         }
         if (pass.fragment_composition == MaterialFragmentComposition::PassOwned) {
@@ -350,11 +353,11 @@ namespace termin {
         }
 
         tc_shader_surface_producer_view producer{};
-        const bool has_surface_producer = tc_shader_get_surface_producer_view(shader.get(), &producer);
+        const bool has_surface_producer = tc_shader_get_surface_producer_view(read.get(), &producer);
         if (!has_surface_producer) {
             return (pass.fragment_composition == MaterialFragmentComposition::FinalColor ||
                     pass.fragment_composition == MaterialFragmentComposition::SurfaceConsumerOrFinalColor) &&
-                   shader.is_executable();
+                   tc_shader_is_executable(read.get());
         }
 
         if (pass.fragment_composition != MaterialFragmentComposition::SurfaceConsumer &&
@@ -373,6 +376,7 @@ namespace termin {
     MaterialPipelineShaderAssemblyResult
     material_pipeline_assemble_shader(const MaterialPipelineShaderAssemblyRequest& request) {
         MaterialPipelineShaderAssemblyResult result;
+        const auto& material = request.material.source_version;
 
         const bool has_modular_provider = vertex_transform_provider_is_modular(request.vertex_transform);
         const bool has_output_adapter = request.pass.vertex_output_adapter.has_value();
@@ -396,27 +400,26 @@ namespace termin {
         std::vector<MaterialPipelineResourceDecl> fragment_resources;
         MaterialFragmentComposition fragment_composition = request.pass.fragment_composition;
         if (fragment_composition == MaterialFragmentComposition::SurfaceConsumerOrFinalColor) {
-            fragment_composition = request.material.shader.has_surface_producer()
+            fragment_composition = tc_shader_has_surface_producer(material.get())
                                        ? MaterialFragmentComposition::SurfaceConsumer
                                        : MaterialFragmentComposition::FinalColor;
         }
         switch (fragment_composition) {
         case MaterialFragmentComposition::FinalColor: {
-            if (!request.material.shader.is_valid() || request.material.shader.fragment_source()[0] == '\0') {
+            if (!material || !material->fragment_source || material->fragment_source[0] == '\0') {
                 result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::MissingFragmentSource,
                                                         "final-color material fragment source is empty"));
                 break;
             }
-            if (!request.material.shader.is_executable()) {
+            if (!tc_shader_is_executable(material.get())) {
                 result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::FragmentCompositionMismatch,
                                                         "pass '" + request.pass.debug_name +
                                                             "' requires a final-color fragment but the material is a "
                                                             "surface producer"));
                 break;
             }
-            fragment_source = request.material.shader.fragment_source();
-            const tc_shader* raw = request.material.shader.get();
-            fragment_entry = raw && raw->fragment_entry ? raw->fragment_entry : "main";
+            fragment_source = material->fragment_source;
+            fragment_entry = material->fragment_entry ? material->fragment_entry : "main";
             if (!source_defines_entry(fragment_source, fragment_entry)) {
                 result.diagnostics.push_back(
                     diagnostic(MaterialPipelineDiagnosticCode::MissingFragmentEntry,
@@ -428,18 +431,18 @@ namespace termin {
             break;
         }
         case MaterialFragmentComposition::SurfaceConsumer: {
-            if (!request.material.shader.is_valid()) {
+            if (!material) {
                 result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::MissingFragmentSource,
                                                         "surface material shader is missing"));
                 break;
             }
-            if (request.material.shader.language() != TC_SHADER_LANGUAGE_SLANG) {
+            if (tc_shader_get_language(material.get()) != TC_SHADER_LANGUAGE_SLANG) {
                 result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::FragmentCompositionMismatch,
                                                         "surface producer/consumer composition requires Slang source"));
                 break;
             }
             tc_shader_surface_producer_view producer{};
-            if (!tc_shader_get_surface_producer_view(request.material.shader.get(), &producer)) {
+            if (!tc_shader_get_surface_producer_view(material.get(), &producer)) {
                 result.diagnostics.push_back(
                     diagnostic(MaterialPipelineDiagnosticCode::FragmentCompositionMismatch,
                                "pass '" + request.pass.debug_name +
@@ -571,9 +574,9 @@ namespace termin {
 
         tc_shader_language language = request.language;
         tc_shader_artifact_policy artifact_policy = request.artifact_policy;
-        if (request.material.shader.is_valid()) {
-            language = request.material.shader.language();
-            artifact_policy = request.material.shader.artifact_policy();
+        if (material) {
+            language = tc_shader_get_language(material.get());
+            artifact_policy = tc_shader_get_artifact_policy(material.get());
         }
 
         const tc_shader_create_desc shader_desc = {
@@ -588,35 +591,26 @@ namespace termin {
             request.shader_uuid.empty() ? nullptr : request.shader_uuid.c_str(),
             language,
             artifact_policy,
+            nullptr,
             nullptr};
-        tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
-        if (tc_shader_handle_is_invalid(handle)) {
+        auto held = TcShader::declare(request.shader_uuid);
+        auto edit = held.edit_empty(held.version());
+        if (!edit || !edit.set_desc(shader_desc)) {
             result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::ShaderCreationFailed,
-                                                    "tc_shader_from_sources_desc failed for '" + shader_name + "'"));
+                                                    "cannot create shader edit for '" + shader_name + "'"));
             return result;
         }
+        if (material)
+            edit->features = material->features;
 
-        TcShader held(handle);
-        tc_shader* shader = held.get();
-        if (!shader) {
+        // Slang reflection cannot recover the authored SrgbColor/LinearColor
+        // distinction from float4. Include it in the same publication as the ABI.
+        if (material && fragment_composition != MaterialFragmentComposition::PassOwned &&
+            !tc_shader_set_material_ubo_layout(edit.get(), material->material_ubo_entries,
+                                               material->material_ubo_entry_count, material->material_ubo_block_size)) {
             result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::ShaderCreationFailed,
-                                                    "tc_shader_get failed after creating '" + shader_name + "'"));
+                                                    "cannot copy material UBO for '" + shader_name + "'"));
             return result;
-        }
-        if (request.material.shader.is_valid()) {
-            shader->features = request.material.shader.get()->features;
-        }
-
-        // Slang reflection can only recover the physical float4 ABI of color
-        // properties.  Preserve the authored material layout so CPU packing of
-        // assembled shaders retains the SrgbColor/LinearColor distinction.
-        // Pass-owned fragments do not consume the material shader's UBO.
-        if (request.material.shader.is_valid() && fragment_composition != MaterialFragmentComposition::PassOwned) {
-            const tc_shader* material_shader = request.material.shader.get();
-            tc_shader_set_material_ubo_layout(shader,
-                                              material_shader->material_ubo_entries,
-                                              material_shader->material_ubo_entry_count,
-                                              material_shader->material_ubo_block_size);
         }
 
         tc_shader_contract_desc contract_desc{};
@@ -628,13 +622,26 @@ namespace termin {
         contract_desc.resource_count = static_cast<uint32_t>(requirements.size());
         contract_desc.debug_name = shader_name.c_str();
         contract_desc.source_debug_name = "material_pipeline_assembler";
-        if (!tc_shader_set_contract(shader, &contract_desc)) {
+        if (!tc_shader_set_contract(edit.get(), &contract_desc)) {
             result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::ShaderCreationFailed,
                                                     "tc_shader_set_contract failed for '" + shader_name + "'"));
             return result;
         }
 
-        result.shader = std::move(held);
+        if (request.variant_op && material) {
+            tc_shader_set_variant_from_read(edit.get(), material.get(), *request.variant_op);
+            // A frame may first request its variant after the authored shader
+            // was replaced. Publish only if the source is still current.
+            auto variant = edit.commit_variant(material.get());
+            if (variant && (!tc_shader_handle_eq(variant.handle(), held.handle) || tc_shader_retain_static(held.handle)))
+                result.shader = TcShader::snapshot(variant.get());
+        } else if (!request.variant_op && edit.commit()) {
+            result.shader = std::move(held);
+        }
+        if (!result.shader.is_valid()) {
+            result.diagnostics.push_back(diagnostic(MaterialPipelineDiagnosticCode::ShaderCreationFailed,
+                                                    "cannot publish shader '" + shader_name + "'"));
+        }
         return result;
     }
 

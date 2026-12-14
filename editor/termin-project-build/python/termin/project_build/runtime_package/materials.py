@@ -269,7 +269,7 @@ def material_to_spec(
     if program_uuid:
         from termin.graphics import TcShaderProgram, TextureEncoding
 
-        program = TcShaderProgram.find(program_uuid)
+        program = TcShaderProgram.find(program_uuid).pinned()
         if not program.is_valid:
             raise ValueError(
                 f"Material '{material.uuid}' references missing shader program '{program_uuid}'"
@@ -384,6 +384,7 @@ def fallback_material_spec(uuid_value: str, name: str, default_shader_uuid: str)
 
 
 def shader_to_spec(shader: Any) -> ShaderSpec:
+    shader = shader.pinned()
     if shader.fragment_source == "":
         raise ValueError(f"Shader '{shader.uuid}' has no fragment source")
     surface_producer = shader.surface_producer if shader.has_surface_producer else None

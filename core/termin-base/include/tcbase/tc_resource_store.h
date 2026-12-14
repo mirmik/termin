@@ -66,6 +66,11 @@ TCBASE_API tc_handle tc_resource_store_declare(tc_resource_store* store, const c
 TCBASE_API tc_handle tc_resource_store_find(tc_resource_store* store, const char* uuid);
 TCBASE_API bool tc_resource_store_acquire(tc_resource_store* store, tc_handle handle);
 // True means one reference was released. The last release retires the record.
+// Optional, idempotent registry ownership for process-lifetime resources.
+// Only the registry may drop this reference, and only when it is the last
+// owner. close() invalidates pins along with all other record references.
+TCBASE_API bool tc_resource_store_pin(tc_resource_store* store, tc_handle handle);
+TCBASE_API bool tc_resource_store_destroy_pinned(tc_resource_store* store, tc_handle handle);
 TCBASE_API bool tc_resource_store_release(tc_resource_store* store, tc_handle handle);
 // Detach from discovery and reject late publications. Existing owners can
 // still read the last version. This does not consume a strong reference.
@@ -87,12 +92,29 @@ TCBASE_API bool tc_resource_store_publish_named(tc_resource_store* store,
 // With a non-null retained output the caller owns a read of this exact
 // publication, even if a subsequent writer has already retired it on return.
 TCBASE_API bool tc_resource_store_publish_and_read(tc_resource_store* store,
-                                                  tc_handle h,
-                                                  uint64_t expected_version,
-                                                  void* payload,
-                                                  const char* name,
-                                                  const tc_resource_snapshot** backlink,
-                                                  const tc_resource_snapshot** retained);
+                                                   tc_handle h,
+                                                   uint64_t expected_version,
+                                                   void* payload,
+                                                   const char* name,
+                                                   const tc_resource_snapshot** backlink,
+                                                   const tc_resource_snapshot** retained);
+// Atomic publication across a set of records (possibly in different stores).
+// A null payload is a validation-only entry. Other entries have the same
+// ownership and output semantics as publish_and_read. Each target must be
+// unique. On failure no payload is consumed, on success all are consumed.
+// Storage for entries and output slots must remain valid until publication.
+typedef struct tc_resource_publication {
+    tc_resource_store* store;
+    tc_handle handle;
+    uint64_t expected_version;
+    void* payload;
+    const char* name;
+    const tc_resource_snapshot** backlink;
+    const tc_resource_snapshot** retained;
+} tc_resource_publication;
+
+TCBASE_API bool tc_resource_store_publish_batch(const tc_resource_publication* items, size_t count);
+
 TCBASE_API bool tc_resource_snapshot_retain(const tc_resource_snapshot* snapshot);
 // No loading or waiting for a provider. NULL if the handle is stale or no
 // data has been published. Each successful read must be released once.

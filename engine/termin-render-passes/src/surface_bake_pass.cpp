@@ -101,6 +101,7 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             request.vertex_transform.resources.push_back(
                 material_pipeline_draw_resource_decl("bake_draw", TC_SHADER_STAGE_VERTEX, 16u));
             request.vertex_source_override = BAKE_VERTEX_SOURCE;
+            request.variant_op = TC_SHADER_VARIANT_NONE;
             request.shader_name = std::string("SurfaceBake_") + producer.name();
             request.shader_uuid = material_pipeline_shader_intent_fingerprint(
                 producer, TC_SHADER_VARIANT_NONE, request.vertex_transform, request.pass);
@@ -176,7 +177,8 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
         }
 
         TcShader shader_for(const TcShader& source) {
-            validate_bake_surface(source.get());
+            const auto read = source.read();
+            validate_bake_surface(read.get());
             const auto cached = variants.find(source.uuid());
             if (cached != variants.end() && tc_shader_handle_eq(cached->second.source.handle, source.handle) &&
                 cached->second.version == source.version()) {
@@ -201,7 +203,8 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
             context.set_polygon_mode(tgfx::PolygonMode::Fill);
             context.clear_resource_bindings();
             MaterialPipelineShaderBinding binding;
-            if (!ensure_material_pipeline_shader(context, *device, shader.handle, "SurfaceBakePass", binding)) {
+            const auto read = shader.read();
+            if (!ensure_material_pipeline_shader(context, *device, read.get(), "SurfaceBakePass", binding)) {
                 throw std::runtime_error(std::string("SurfaceBakePass cannot load shader ") + shader.name());
             }
             const uint32_t grid[4] = {columns, rows, 0, 0};
@@ -279,7 +282,7 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
         }
         const auto held = material.read_loaded();
         const tc_material_phase* phase = bake_phase(held.get());
-        const TcShader shader = impl_->shader_for(TcShader(phase->shader));
+        const TcShader shader = impl_->shader_for(TcShader(phase->shader).pinned());
         // Bound both GPU attachments and expanded vertex data even for R=1.
         const uint32_t max_axis = std::min(2048u, impl_->device->capabilities().max_texture_dimension_2d) / resolution;
         if (!max_axis) {

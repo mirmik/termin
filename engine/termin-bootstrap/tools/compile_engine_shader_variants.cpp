@@ -1,3 +1,4 @@
+#include <memory>
 #include <termin/bootstrap/bootstrap.hpp>
 #include <termin/render/color_pass.hpp>
 #include <termin/render/line_renderer.hpp>
@@ -38,17 +39,27 @@ namespace {
         });
         scene.destroy();
         if (variants.size() != 1 || !variants.front().is_valid()) {
-            std::fprintf(stderr, "ColorPass reported %zu default line shader variants, expected one valid variant\n",
+            std::fprintf(stderr,
+                         "ColorPass reported %zu default line shader variants, expected one valid variant\n",
                          variants.size());
             return false;
         }
 
         auto& variant = variants.front();
+        auto read = variant.read();
+        std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> reflection(tc_shader_clone(read.get()),
+                                                                               tc_shader_free_clone);
+        if (!reflection)
+            return false;
         std::vector<uint8_t> artifact;
         for (const auto stage : {tgfx::ShaderStage::Vertex, tgfx::ShaderStage::Fragment}) {
-            if (!termin::tgfx2_load_or_compile_shader_artifact_for_target(resolver, variant.get(), target, stage, artifact)) {
-                std::fprintf(stderr, "Cannot compile the default line variant %s for %s (stage %u)\n",
-                             variant.uuid(), tgfx::shader_artifact_target_name(target), static_cast<unsigned>(stage));
+            if (!termin::tgfx2_load_or_compile_shader_artifact_for_target(
+                    resolver, reflection.get(), target, stage, artifact)) {
+                std::fprintf(stderr,
+                             "Cannot compile the default line variant %s for %s (stage %u)\n",
+                             variant.uuid(),
+                             tgfx::shader_artifact_target_name(target),
+                             static_cast<unsigned>(stage));
                 return false;
             }
         }
@@ -59,8 +70,9 @@ namespace {
 
 int main(int argc, char** argv) {
     if (argc != 5) {
-        std::fprintf(stderr, "Usage: termin_compile_engine_shader_variants <vulkan|d3d11> <builtin-source-root> "
-                             "<output-root> <termin_shaderc>\n");
+        std::fprintf(stderr,
+                     "Usage: termin_compile_engine_shader_variants <vulkan|d3d11> <builtin-source-root> "
+                     "<output-root> <termin_shaderc>\n");
         return 2;
     }
     const std::string_view backend = argv[1];

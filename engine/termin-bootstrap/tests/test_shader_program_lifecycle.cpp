@@ -6,6 +6,7 @@
 #include <tcbase/tc_log.h>
 #include <tgfx/resources/tc_shader_program_registry.h>
 #include <tgfx/resources/tc_shader_registry.h>
+#include <tgfx/tgfx_shader_program_handle.hpp>
 
 namespace {
 
@@ -19,10 +20,8 @@ namespace {
     }
 
     bool load_program_payload() {
-        tc_shader_program_handle handle =
-            tc_shader_program_get_or_create("bootstrap-lifecycle-program", "Lifecycle Program");
-        tc_shader_program* program = tc_shader_program_get(handle);
-        if (!program) {
+        auto owner = termin::TcShaderProgram::declare("bootstrap-lifecycle-program", "Lifecycle Program");
+        if (!owner.is_valid()) {
             std::fprintf(stderr, "failed to create shader program\n");
             return false;
         }
@@ -30,11 +29,12 @@ namespace {
         const tc_shader_program_phase_desc phase = {"opaque", 0, tc_render_state_opaque()};
         const tc_shader_program_payload_desc payload = {
             "Lifecycle Program", nullptr, "slang", 1, nullptr, 0, &phase, 1};
-        if (!tc_shader_program_set_payload(program, &payload)) {
+        if (!tc_shader_program_set_payload(owner.handle, owner.version(), &payload)) {
             std::fprintf(stderr, "failed to set shader program payload\n");
             return false;
         }
-        if (program->phase_count != 1 || !tc_shader_is_valid(program->phases[0].shader)) {
+        auto program = owner.read();
+        if (!program || program->phase_count != 1 || !tc_shader_is_valid(program->phases[0].shader)) {
             std::fprintf(stderr, "shader program phase was not created\n");
             return false;
         }

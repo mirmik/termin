@@ -240,23 +240,11 @@ class DefaultAssetResourceMixin:
 
     def get_shader(self, name: str) -> Optional["TcShaderProgram"]:
         """Get the canonical shader program by unique catalog name."""
-        asset = self._shader_registry.get_asset(name)
-        if asset is None:
-            return None
-        if asset.program is None:
-            if not asset.ensure_loaded():
-                return None
-        return asset.program
+        return self._shader_registry.get(name)
 
     def get_shader_by_uuid(self, uuid: str) -> Optional["TcShaderProgram"]:
         """Get the canonical shader program by UUID (lazy loading)."""
-        asset = self._shader_registry.get_asset_by_uuid(uuid)
-        if asset is None:
-            return None
-        if asset.program is None:
-            if not asset.ensure_loaded():
-                return None
-        return asset.program
+        return self._shader_registry.get_by_uuid(uuid)
 
     def list_shader_names(self) -> list[str]:
         return self._shader_registry.list_names()

@@ -1,7 +1,6 @@
 #pragma once
 
-// Shared lifetime machinery for the two mutable registries referenced by
-// material snapshots. Only the slot array moves. Borrowed data still requires
+// Lifetime machinery for the remaining mutable texture registry. Only the slot array moves. Borrowed data still requires
 // a live owner and external exclusion against mutations of the same payload.
 #include <tcbase/tc_log.h>
 #include <tcbase/tc_pool.h>

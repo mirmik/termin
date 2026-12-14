@@ -107,6 +107,7 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
         CHECK(!tc_material_destroy(h));
     }
     REQUIRE(publish(owner, 0, shader, texture, 2));
+    REQUIRE(tc_shader_release_handle(shader));
     auto old = owner.read();
     REQUIRE(matches(old, 1, 2));
     {
@@ -115,7 +116,7 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
         CHECK(std::string(old->header.name) == "primary");
         CHECK(catalog.version() == 1);
     }
-    CHECK(tc_shader_get(shader)->ref_count == 1);
+    CHECK(tc_shader_owner_count(shader) == 1);
     CHECK(tc_texture_get(texture)->header.ref_count == 1);
     CHECK(!tc_shader_destroy(shader));
     CHECK(!tc_texture_destroy(texture));
@@ -128,7 +129,7 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     }
     CHECK(tc_material_replace_content(h, 1, candidate.handle));
     CHECK(!tc_material_replace_content(h, 1, candidate.handle));
-    CHECK(tc_shader_get(shader)->ref_count == 3);
+    CHECK(tc_shader_owner_count(shader) == 3);
     CHECK(tc_texture_get(texture)->header.ref_count == 3);
     CHECK(tc_texture_get(inspect_only)->header.ref_count == 2);
     candidate = {};
@@ -137,7 +138,7 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     CHECK(!current.get_phase(1));
     CHECK(tc_handle_eq(current.default_phase()->owner_material, h));
     CHECK(current.default_phase()->owner_version == current.get());
-    CHECK(tc_shader_get(shader)->ref_count == 2);
+    CHECK(tc_shader_owner_count(shader) == 2);
     CHECK(tc_texture_get(texture)->header.ref_count == 2);
     CHECK(tc_texture_get(inspect_only)->header.ref_count == 1);
     CHECK(matches(old, 1, 2));
@@ -150,7 +151,7 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     CHECK(tc_handle_eq(tc_material_find("material"), reissued.handle));
     current = {};
     CHECK(tc_texture_get(inspect_only)->header.ref_count == 0);
-    CHECK(tc_shader_get(shader)->ref_count == 1);
+    CHECK(tc_shader_owner_count(shader) == 1);
     CHECK(tc_texture_get(texture)->header.ref_count == 1);
     reused = {};
     reissued = {};
@@ -173,17 +174,19 @@ TEST_CASE("failed edits cannot change working data or leak candidate dependencie
     const auto shader = tc_shader_create("original");
     const auto texture = tc_texture_create("texture");
     REQUIRE(publish(owner, 0, shader, texture, 2));
+    REQUIRE(tc_shader_release_handle(shader));
     {
         auto draft = owner.edit();
         REQUIRE(draft);
         const auto temporary = tc_shader_create("candidate");
         REQUIRE(draft.add_phase(temporary, "depth"));
+        REQUIRE(tc_shader_release_handle(temporary));
         const auto stale = tc_texture_create("stale");
         REQUIRE(tc_texture_destroy(stale));
         draft->texture_handles[0].texture = stale;
         CHECK(!draft.commit());
         CHECK(matches(owner.read(), 1, 2));
-        CHECK(tc_shader_get(shader)->ref_count == 1);
+        CHECK(tc_shader_owner_count(shader) == 1);
         CHECK(tc_texture_get(texture)->header.ref_count == 1);
     }
     CHECK(!tc_shader_contains("candidate"));
@@ -205,6 +208,7 @@ TEST_CASE("material readers survive competing commits, growth and final release"
     auto shader = tc_shader_create("shader");
     auto texture = tc_texture_create("texture");
     REQUIRE(publish(owner, 0, shader, texture, 2));
+    REQUIRE(tc_shader_release_handle(shader));
     constexpr uint32_t rounds = 128;
     std::barrier gate(3);
     std::atomic<int> errors{0};
@@ -271,6 +275,7 @@ TEST_CASE("only one material writer can commit a given revision") {
     const auto shader = tc_shader_create("winner");
     const auto texture = tc_texture_create("texture");
     REQUIRE(publish(owner, 1, shader, texture, 1));
+    REQUIRE(tc_shader_release_handle(shader));
     bool ok[2]{};
     std::barrier gate(2);
     auto writer = [&](int id) {
@@ -286,7 +291,7 @@ TEST_CASE("only one material writer can commit a given revision") {
     auto current = owner.read();
     CHECK(current->header.version == 3);
     CHECK(current.default_phase()->priority == (ok[0] ? 10 : 11));
-    CHECK(tc_shader_get(shader)->ref_count == 1);
+    CHECK(tc_shader_owner_count(shader) == 1);
     CHECK(tc_texture_get(texture)->header.ref_count == 1);
 }
 

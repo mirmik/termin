@@ -166,8 +166,7 @@ FragmentOutput fs_main(FragmentInput input)
                                                    uuid,
                                                    TC_SHADER_LANGUAGE_SLANG,
                                                    TC_SHADER_ARTIFACT_REQUIRED};
-        tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
-        return termin::TcShader(handle);
+        return termin::TcShader::adopt(tc_shader_from_sources_desc(&shader_desc));
     }
 
     termin::MaterialPipelinePassContract line_material_fragment_contract() {
@@ -211,7 +210,9 @@ FragmentOutput fs_main(FragmentInput input)
 
         termin::RenderItemTaskPlanningRequest request{};
         request.item = &item;
+        const auto version = candidate.read();
         request.candidate_shader = candidate.handle;
+        request.candidate_shader_version = version.get();
         request.contract = &contract;
         termin::RenderTaskList tasks;
         termin::RenderItemTaskPlanningResult result = termin::plan_render_item_task(request, tasks);
@@ -220,7 +221,7 @@ FragmentOutput fs_main(FragmentInput input)
         const termin::RenderTask& task = tasks.at(result.task_index);
         std::vector<termin::TcShader> usages;
         for (uint32_t i = 0; i < task.shader_usage_count; ++i) {
-            usages.emplace_back(task.shader_usages[i]);
+            usages.push_back(task.owned_shader_usages[i]);
         }
         return usages;
     }
@@ -243,7 +244,9 @@ FragmentOutput fs_main(FragmentInput input)
 
         termin::RenderItemTaskPlanningRequest request{};
         request.item = &item;
+        const auto version = candidate.read();
         request.candidate_shader = candidate.handle;
+        request.candidate_shader_version = version.get();
         request.contract = &contract;
         const termin::RenderItemTaskPlanningResult result = termin::plan_render_item_task(request, tasks);
         REQUIRE(result.accepted());
@@ -380,6 +383,33 @@ TEST_CASE("typed LineBatch task planning enumerates pass-owned shader usages") {
     tc_shader_shutdown();
 }
 
+TEST_CASE("WorldTube plans and retains the shader captured before reimport") {
+    tc_shader_init();
+    auto material = make_test_material_shader("line-contract-reimport");
+    const auto captured = material.pinned();
+    REQUIRE(captured.is_valid());
+    const auto old_version = captured.version();
+    auto draft = material.edit();
+    REQUIRE(draft.commit());
+    REQUIRE(material.version() > old_version);
+
+    tc_render_item first_item{}, second_item{};
+    termin::RenderTaskList first_tasks, second_tasks;
+    const auto contract = line_material_fragment_contract();
+    const auto& first = plan_line_shader_task(captured, contract, first_item, first_tasks);
+    const auto first_variant = first.final_shader_read();
+    REQUIRE(first_variant.get() != nullptr);
+    CHECK_EQ(first_variant->original_version, old_version);
+    const auto& second = plan_line_shader_task(material, contract, second_item, second_tasks);
+    const auto second_variant = second.final_shader_read();
+    REQUIRE(second_variant.get() != nullptr);
+    CHECK_EQ(second_variant->original_version, material.version());
+    const auto retained = first.final_shader_read();
+    CHECK(retained.get() == first_variant.get());
+    CHECK(retained.get() != second_variant.get());
+    tc_shader_shutdown();
+}
+
 TEST_CASE("LineRenderer composes WorldTube with the multiview pass adapter") {
     tc_shader_init();
 
@@ -399,13 +429,14 @@ TEST_CASE("LineRenderer composes WorldTube with the multiview pass adapter") {
     CHECK(tc_shader_handle_eq(task.final_shader, variant->handle));
     CHECK(variant->language() == TC_SHADER_LANGUAGE_SLANG);
     CHECK(variant->artifact_policy() == TC_SHADER_ARTIFACT_REQUIRED);
-    REQUIRE(variant->get() != nullptr);
-    CHECK(std::strcmp(variant->get()->fragment_entry, "fs_main") == 0);
-    REQUIRE(variant->vertex_source() != nullptr);
-    CHECK(std::string(variant->vertex_source()).find("import termin_world_tube_line_transform;") != std::string::npos);
-    CHECK(std::string(variant->vertex_source()).find("import termin_multiview_material_vertex_output_adapter;") !=
-          std::string::npos);
-    CHECK(std::string(variant->vertex_source()).find("SV_ViewID") != std::string::npos);
+    const auto version = variant->read();
+    REQUIRE(version.get() != nullptr);
+    CHECK(std::strcmp(version->fragment_entry, "fs_main") == 0);
+    REQUIRE(version->vertex_source != nullptr);
+    const std::string source(version->vertex_source);
+    CHECK(source.find("import termin_world_tube_line_transform;") != std::string::npos);
+    CHECK(source.find("import termin_multiview_material_vertex_output_adapter;") != std::string::npos);
+    CHECK(source.find("SV_ViewID") != std::string::npos);
 
     material_shader = termin::TcShader();
     CHECK(variant->is_valid());
@@ -434,7 +465,8 @@ TEST_CASE("Auxiliary pass model resources belong to mesh transforms and are abse
     REQUIRE(variant != nullptr);
 
     tc_shader_contract_view shader_contract{};
-    REQUIRE(tc_shader_get_contract_view(variant->get(), &shader_contract));
+    const auto depth_shader = variant->read();
+    REQUIRE(tc_shader_get_contract_view(depth_shader.get(), &shader_contract));
     CHECK(shader_contract_contains(shader_contract, TC_SHADER_RESOURCE_PER_FRAME));
     CHECK_FALSE(shader_contract_contains(shader_contract, "depth_draw"));
 
@@ -454,7 +486,8 @@ TEST_CASE("Auxiliary pass model resources belong to mesh transforms and are abse
     variant = find_owned_variant(normal_task, TC_SHADER_VARIANT_LINE_TUBE);
     REQUIRE(variant != nullptr);
     shader_contract = {};
-    REQUIRE(tc_shader_get_contract_view(variant->get(), &shader_contract));
+    const auto normal_shader = variant->read();
+    REQUIRE(tc_shader_get_contract_view(normal_shader.get(), &shader_contract));
     CHECK(shader_contract_contains(shader_contract, TC_SHADER_RESOURCE_PER_FRAME));
     CHECK_FALSE(shader_contract_contains(shader_contract, "normal_draw"));
 

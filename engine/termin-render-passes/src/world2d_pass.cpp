@@ -212,10 +212,8 @@ namespace termin {
         if (tc_shader_handle_is_invalid(shader_handle_) || !linear_sampler_ || !nearest_sampler_) {
             return;
         }
-        tc_shader* shader = tc_shader_get(shader_handle_);
-        tgfx::ShaderHandle vertex_shader;
-        tgfx::ShaderHandle fragment_shader;
-        if (!shader || !tc_shader_ensure_tgfx2(shader, &ctx.ctx2->device(), &vertex_shader, &fragment_shader)) {
+        Tgfx2ShaderView shader;
+        if (!builtin_shader_resolve_tgfx2(WORLD2D_SHADER_UUID, &shader_handle_, &ctx.ctx2->device(), &shader)) {
             tc::Log::error("[World2DPass] failed to prepare world2d shader");
             return;
         }
@@ -227,8 +225,8 @@ namespace termin {
         ctx.ctx2->set_blend(true);
         ctx.ctx2->set_blend_func(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::OneMinusSrcAlpha);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
-        ctx.ctx2->bind_shader(vertex_shader, fragment_shader);
-        ctx.ctx2->use_shader_resource_layout(shader);
+        ctx.ctx2->bind_shader(shader.vertex_shader, shader.fragment_shader);
+        ctx.ctx2->use_shader_resource_layout(shader.resolved_shader);
         ctx.ctx2->bind_uniform_data("world2d_frame", view_projection.data, sizeof(view_projection.data));
 
         tgfx::VertexLayoutDesc layout{};

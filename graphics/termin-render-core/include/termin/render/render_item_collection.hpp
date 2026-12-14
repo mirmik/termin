@@ -9,6 +9,7 @@
 #include <termin/render/render_export.hpp>
 #include <tgfx/tgfx_material_handle.hpp>
 #include <tgfx/tgfx_mesh_handle.hpp>
+#include <tgfx/tgfx_shader_handle.hpp>
 
 extern "C" {
 #include <core/tc_render_item.h>
@@ -56,6 +57,9 @@ namespace termin {
         // Flat table of borrowed pointers into material_versions_. Reuse its
         // storage across frames, without allocating a node for every item.
         std::vector<const tc_material*> material_slots_;
+        std::vector<TcShaderRead> shader_versions_;
+        std::vector<const tc_shader*> shader_slots_;
+        bool retain_shader(tc_render_item& item, const tc_material_phase& phase);
 
     public:
         size_t active_line_batch_points = 0;
@@ -74,6 +78,8 @@ namespace termin {
         bool retain_material(tc_render_item& item);
         const std::vector<TcMaterialRead>& material_versions() const& { return material_versions_; }
         const std::vector<TcMaterialRead>& material_versions() const&& = delete;
+        const std::vector<TcShaderRead>& shader_versions() const& { return shader_versions_; }
+        const std::vector<TcShaderRead>& shader_versions() const&& = delete;
 
         // Adjacent submeshes and material phases often share one version.
         // Reallocating this vector moves owners only, never geometry.
@@ -113,6 +119,8 @@ namespace termin {
             mesh_versions.clear();
             std::fill(material_slots_.begin(), material_slots_.end(), nullptr);
             material_versions_.clear();
+            std::fill(shader_slots_.begin(), shader_slots_.end(), nullptr);
+            shader_versions_.clear();
             adapter_payloads.clear();
             active_line_batch_points = 0;
             active_text_batch_strings = 0;

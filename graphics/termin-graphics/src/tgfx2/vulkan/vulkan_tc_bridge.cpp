@@ -1,18 +1,13 @@
 #ifdef TGFX2_HAS_VULKAN
 
 #include "tgfx2/pixel_format_utils.hpp"
-#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tc_texture_upload.hpp"
 #include "tgfx2/vulkan/vulkan_render_device.hpp"
 
-#include <cstring>
 #include <span>
-#include <string>
-#include <vector>
 
 extern "C" {
 #include <tcbase/tc_log.h>
-#include <tgfx/resources/tc_shader.h>
 #include <tgfx/resources/tc_texture.h>
 #include <tgfx/resources/tc_texture_registry.h>
 }
@@ -182,158 +177,6 @@ namespace tgfx {
 
     std::pair<BufferHandle, BufferHandle> VulkanRenderDevice::ensure_tc_mesh(const tc_mesh* mesh) {
         return tc_mesh_cache_.ensure(*this, mesh);
-    }
-
-    bool VulkanRenderDevice::ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) {
-        if (!shader) {
-            tc_log(TC_LOG_ERROR, "VulkanRenderDevice::ensure_tc_shader: shader is NULL");
-            return false;
-        }
-        if (!out_fs) {
-            tc_log(TC_LOG_ERROR, "VulkanRenderDevice::ensure_tc_shader: out_fs is NULL");
-            return false;
-        }
-        if (!shader->fragment_source) {
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::ensure_tc_shader: missing fragment_source for '%s'",
-                   shader->name ? shader->name : shader->uuid);
-            return false;
-        }
-
-        const bool has_vs = shader->vertex_source && shader->vertex_source[0] != '\0';
-        const bool artifacts_required = tc_shader_requires_artifacts(shader);
-        const auto shader_language = static_cast<tc_shader_language>(shader->language);
-        tc_retirements_.observe(*this, *shader);
-        const uint32_t pool_index = shader->pool_index;
-        const uint32_t version = shader->version;
-        const auto& resolver = shader_artifact_resolver();
-        const uint64_t resolver_revision = shader_artifact_revision();
-        const bool resource_layout_ready = tc_shader_has_resource_layout(shader) ||
-                                           (!artifacts_required && shader_language == TC_SHADER_LANGUAGE_GLSL);
-        {
-            std::lock_guard<std::mutex> lock(tc_shader_cache_mtx_);
-            auto it = tc_shader_cache_.find(pool_index);
-            if (it != tc_shader_cache_.end() && it->second.version == version &&
-                it->second.resolver_revision == resolver_revision && it->second.has_vs == has_vs && it->second.fs &&
-                (!has_vs || it->second.vs) && resource_layout_ready) {
-                if (out_vs)
-                    *out_vs = it->second.vs;
-                *out_fs = it->second.fs;
-                return true;
-            }
-            if (it != tc_shader_cache_.end()) {
-                notify_shader_handles_replaced();
-                if (it->second.vs)
-                    destroy(it->second.vs);
-                if (it->second.fs)
-                    destroy(it->second.fs);
-                tc_shader_cache_.erase(it);
-            }
-        }
-
-        ShaderHandle vs;
-        if (has_vs) {
-            ShaderDesc vs_desc;
-            vs_desc.stage = ShaderStage::Vertex;
-            vs_desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":vertex";
-            if (shader->vertex_entry && shader->vertex_entry[0]) {
-                vs_desc.entry_point = shader->vertex_entry;
-            }
-            termin::ShaderArtifactLoadStatus status = termin::ShaderArtifactLoadStatus::Failure;
-            if (!termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-                    resolver, shader, BackendType::Vulkan, vs_desc.stage, vs_desc.bytecode, &status)) {
-                if (artifacts_required || shader_language != TC_SHADER_LANGUAGE_GLSL) {
-                    if (status != termin::ShaderArtifactLoadStatus::CachedFailure) {
-                        tc_log(TC_LOG_ERROR,
-                               "VulkanRenderDevice::ensure_tc_shader: %s vertex artifact missing or dev compile failed for "
-                               "'%s' language=%u",
-                               artifacts_required ? "required" : "non-GLSL",
-                               shader->name ? shader->name : shader->uuid,
-                               static_cast<unsigned>(shader->language));
-                    }
-                    return false;
-                }
-                vs_desc.source = shader->vertex_source;
-            }
-            vs = create_shader(vs_desc);
-            if (!vs) {
-                tc_log(TC_LOG_ERROR,
-                       "VulkanRenderDevice::ensure_tc_shader: VS compile failed for '%s'",
-                       shader->name ? shader->name : shader->uuid);
-                return false;
-            }
-        }
-
-        ShaderDesc fs_desc;
-        fs_desc.stage = ShaderStage::Fragment;
-        fs_desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":fragment";
-        if (shader->fragment_entry && shader->fragment_entry[0]) {
-            fs_desc.entry_point = shader->fragment_entry;
-        }
-        termin::ShaderArtifactLoadStatus status = termin::ShaderArtifactLoadStatus::Failure;
-        if (!termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-                resolver, shader, BackendType::Vulkan, fs_desc.stage, fs_desc.bytecode, &status)) {
-            if (artifacts_required || shader_language != TC_SHADER_LANGUAGE_GLSL) {
-                if (vs)
-                    destroy(vs);
-                if (status != termin::ShaderArtifactLoadStatus::CachedFailure) {
-                    tc_log(TC_LOG_ERROR,
-                           "VulkanRenderDevice::ensure_tc_shader: %s fragment artifact missing or dev compile failed for "
-                           "'%s' language=%u",
-                           artifacts_required ? "required" : "non-GLSL",
-                           shader->name ? shader->name : shader->uuid,
-                           static_cast<unsigned>(shader->language));
-                }
-                return false;
-            }
-            fs_desc.source = shader->fragment_source;
-        }
-        ShaderHandle fs = create_shader(fs_desc);
-        if (!fs) {
-            if (vs)
-                destroy(vs);
-            tc_log(TC_LOG_ERROR,
-                   "VulkanRenderDevice::ensure_tc_shader: FS compile failed for '%s'",
-                   shader->name ? shader->name : shader->uuid);
-            return false;
-        }
-
-        std::lock_guard<std::mutex> lock(tc_shader_cache_mtx_);
-        auto it = tc_shader_cache_.find(pool_index);
-        if (it != tc_shader_cache_.end()) {
-            notify_shader_handles_replaced();
-            if (it->second.vs)
-                destroy(it->second.vs);
-            if (it->second.fs)
-                destroy(it->second.fs);
-            tc_shader_cache_.erase(it);
-        }
-        CachedTcShaderEntry entry;
-        entry.vs = vs;
-        entry.fs = fs;
-        entry.version = version;
-        entry.resolver_revision = resolver_revision;
-        entry.has_vs = has_vs;
-        tc_shader_cache_.emplace(pool_index, entry);
-
-        if (out_vs)
-            *out_vs = vs;
-        *out_fs = fs;
-        return true;
-    }
-
-    void VulkanRenderDevice::invalidate_tc_shader_cache(uint32_t pool_index) {
-        shader_artifact_resolver().clear_failed_tc_shader_compilations(pool_index);
-        std::lock_guard<std::mutex> lock(tc_shader_cache_mtx_);
-        auto it = tc_shader_cache_.find(pool_index);
-        if (it == tc_shader_cache_.end())
-            return;
-        notify_shader_handles_replaced();
-        if (it->second.vs)
-            destroy(it->second.vs);
-        if (it->second.fs)
-            destroy(it->second.fs);
-        tc_shader_cache_.erase(it);
     }
 
 } // namespace tgfx

@@ -199,10 +199,10 @@ namespace {
                      const termin::TcSceneRef& scene,
                      uint32_t pick_id) {
         const tc_shader_handle base_id_shader = tgfx::register_builtin_shader_from_catalog("termin-engine-id");
-        tc_shader* base_id = tc_shader_get(base_id_shader);
+        const auto base_id = termin::TcShaderRead::read(base_id_shader);
         tgfx::ShaderHandle base_vs;
         tgfx::ShaderHandle base_fs;
-        if (!base_id || !termin::tc_shader_ensure_tgfx2(base_id, &device, &base_vs, &base_fs)) {
+        if (!base_id || !termin::tc_shader_ensure_tgfx2(base_id.get(), &device, &base_vs, &base_fs)) {
             std::fprintf(stderr, "Failed to prime the base ID shader resource layout\n");
             return false;
         }

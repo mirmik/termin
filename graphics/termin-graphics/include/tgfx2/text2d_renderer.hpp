@@ -27,6 +27,7 @@
 #include <termin/geom/vec2.hpp>
 
 #include "tgfx2/handles.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/font_size.hpp"
 #include "tgfx2/tgfx2_api.h"
 extern "C" {
@@ -75,12 +76,10 @@ namespace tgfx {
         // Text2DRenderer instances so Play/Stop doesn't re-run shaderc.
         // vs_/fs_ are per-frame cached views into the slot's current ids.
         tc_shader_handle shader_handle_ = tc_shader_handle_invalid();
-        ShaderHandle vs_{};
-        ShaderHandle fs_{};
+        termin::Tgfx2ShaderView shader_;
         // SDF shader pair uses extended push constants.
         tc_shader_handle sdf_shader_handle_ = tc_shader_handle_invalid();
-        ShaderHandle vs_sdf_{};
-        ShaderHandle fs_sdf_{};
+        termin::Tgfx2ShaderView sdf_shader_;
 
         // Active frame state (valid between begin() and end()).
         RenderContext2* ctx_ = nullptr;

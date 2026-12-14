@@ -152,8 +152,8 @@ FragmentOutput consume_planner_surface(FragmentInput input) {
             out_detail = "missing pass-owned shader contract";
             return termin::RenderItemTaskRejection::ShaderPlanningRejected;
         }
-        out_plan.final_shader = request.candidate_shader;
-        ++out_plan.final_shader.index;
+        if (!request.candidate_shader_version || !out_plan.set_final_shader(*static_cast<termin::TcShader*>(user_data)))
+            return termin::RenderItemTaskRejection::ShaderPlanningRejected;
         out_detail = nullptr;
         return termin::RenderItemTaskRejection::None;
     }
@@ -390,7 +390,8 @@ FragmentOutput fs_main() {
     material_layout.scope = TC_SHADER_RESOURCE_SCOPE_MATERIAL;
     material_layout.stage_mask = TC_SHADER_STAGE_FRAGMENT;
     material_layout.size = 64u;
-    tc_shader_set_resource_layout(candidate.get(), &material_layout, 1u);
+    auto edit = candidate.edit();
+    REQUIRE(tc_shader_set_resource_layout(edit.get(), &material_layout, 1u));
 
     // Reproduce the authored/reflection contract that triggered the runtime
     // regression.  The mesh planner must not pass this original all-graphics
@@ -407,7 +408,8 @@ FragmentOutput fs_main() {
     authored_contract.resources = &authored_material;
     authored_contract.resource_count = 1u;
     authored_contract.debug_name = "static-mesh-planner-authored-contract";
-    REQUIRE(tc_shader_set_contract(candidate.get(), &authored_contract));
+    REQUIRE(tc_shader_set_contract(edit.get(), &authored_contract));
+    REQUIRE(edit.commit());
 
     tc_render_item item{};
     item.kind = TC_RENDER_ITEM_KIND_MESH;
@@ -456,7 +458,8 @@ FragmentOutput fs_main() {
     CHECK(task.has_vertex_transform_kind);
     CHECK(task.vertex_transform_kind == termin::VertexTransformKind::StaticMesh);
     CHECK_FALSE(tc_shader_handle_eq(task.final_shader, candidate.handle));
-    tc_shader* planned_shader = tc_shader_get(task.final_shader);
+    const auto selected = task.final_shader_read();
+    const tc_shader* planned_shader = selected.get();
     REQUIRE(planned_shader != nullptr);
     tc_shader_contract_view planned_contract{};
     REQUIRE(tc_shader_get_contract_view(planned_shader, &planned_contract));
@@ -668,8 +671,9 @@ TEST_CASE("RenderItem planner assembles surface consumers without fallback") {
     const tc_shader_handle final_shader = tasks.at(accepted.task_index).final_shader;
     CHECK_FALSE(tc_shader_handle_eq(final_shader, candidate.handle));
     REQUIRE(tc_shader_is_valid(final_shader));
-    CHECK(tc_shader_is_executable(tc_shader_get(final_shader)));
-    CHECK(std::string(tc_shader_get(final_shader)->fragment_source).find("consume_planner_surface") !=
+    const auto selected = tasks.at(accepted.task_index).final_shader_read();
+    CHECK(tc_shader_is_executable(selected.get()));
+    CHECK(std::string(selected->fragment_source).find("consume_planner_surface") !=
           std::string::npos);
 
     termin::MaterialPipelinePassContract incompatible = planner_surface_pass(2u);
@@ -730,8 +734,9 @@ struct VertexOutput { float4 position : SV_Position; float2 uv : TEXCOORD0; };
     info.declared_contract = &contract;
     auto shader = termin::TcShader::from_sources(info);
     REQUIRE(shader.is_valid());
+    const auto before = shader.read();
     const auto view = termin::material_mesh_vertex_input_for_shader(
-        shader.get(), termin::MaterialMeshVertexInput::FullMaterial);
+        before.get(), termin::MaterialMeshVertexInput::FullMaterial);
     tc_mesh mesh{};
     mesh.layout = tc_vertex_layout_pos_normal_uv();
     mesh.index_count = 3;
@@ -765,8 +770,11 @@ struct VertexOutput { float4 position : SV_Position; float2 uv : TEXCOORD0; };
         CHECK(layout.use_shader_input_locations);
     }
     contract.vertex_input_count = 3;
-    REQUIRE(tc_shader_set_contract(shader.get(), &contract));
-    CHECK(termin::material_mesh_vertex_input_for_shader(shader.get(), termin::MaterialMeshVertexInput::Position) ==
+    auto edit = shader.edit();
+    REQUIRE(tc_shader_set_contract(edit.get(), &contract));
+    REQUIRE(edit.commit());
+    const auto after = shader.read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(after.get(), termin::MaterialMeshVertexInput::Position) ==
           termin::MaterialMeshVertexInput::FullMaterial);
     tc_shader_shutdown();
 }
@@ -826,7 +834,8 @@ FragmentOutput fs_main() {
     REQUIRE(phase != nullptr);
     termin::TcShader candidate(phase->shader);
     REQUIRE(candidate.is_valid());
-    REQUIRE(tc_shader_has_contract(candidate.get()));
+    const auto original = candidate.read();
+    REQUIRE(tc_shader_has_contract(original.get()));
 
     tc_render_item item{};
     item.kind = TC_RENDER_ITEM_KIND_MESH;
@@ -865,9 +874,16 @@ FragmentOutput fs_main() {
     REQUIRE_EQ(tasks.size(), 1u);
     const termin::RenderTask& task = tasks.at(result.task_index);
     CHECK(tc_shader_handle_eq(task.final_shader, candidate.handle));
-    CHECK(termin::material_mesh_vertex_input_for_shader(tc_shader_get(task.final_shader),
+    const auto selected = task.final_shader_read();
+    CHECK(termin::material_mesh_vertex_input_for_shader(selected.get(),
                                                         termin::MaterialMeshVertexInput::FullMaterial) ==
           termin::MaterialMeshVertexInput::Position);
+
+    termin::RenderItemCollection captured;
+    auto emitted = item;
+    emitted.material_phase = phase;
+    REQUIRE(captured.retain_material(emitted));
+    REQUIRE(captured.retain_mesh(emitted.payload.mesh));
 
     termin::MaterialPipelinePassContract multiview_contract = shader_contract;
     multiview_contract.debug_name = "multiview_color";
@@ -887,7 +903,62 @@ FragmentOutput fs_main() {
     textured_inputs[1].required = 1;
     shader_contract_desc.vertex_inputs = textured_inputs;
     shader_contract_desc.vertex_input_count = 2;
-    REQUIRE(tc_shader_set_contract(candidate.get(), &shader_contract_desc));
+    auto edit = candidate.edit();
+    REQUIRE(tc_shader_set_contract(edit.get(), &shader_contract_desc));
+    REQUIRE(edit.commit());
+    // An existing task continues to use the exact authored ABI it selected.
+    const auto previous = task.final_shader_read();
+    CHECK(previous.get() == original.get());
+    CHECK(previous->version != candidate.version());
+
+    // Both planning and actual submission must still see the position-only
+    // program, even though its handle now resolves to the textured shader.
+    auto delayed = request;
+    delayed.item = &emitted;
+    termin::RenderTaskList old_tasks;
+    REQUIRE(termin::plan_render_item_task(delayed, old_tasks).accepted());
+    const auto old_shader = old_tasks.at(0).final_shader_read();
+    REQUIRE(old_shader.get() == original.get());
+    class ShaderRecordingDevice final : public termin::test::ExecutionRecordingDevice {
+    public:
+        const tc_shader* bound = nullptr;
+        std::pair<tgfx::BufferHandle, tgfx::BufferHandle> ensure_tc_mesh(const tc_mesh*) override {
+            return {tgfx::BufferHandle{1}, tgfx::BufferHandle{2}};
+        }
+        bool ensure_tc_shader(const tc_shader* source, tgfx::ShaderHandle* vs, tgfx::ShaderHandle* fs,
+                              std::shared_ptr<const tc_shader>* resolved) override {
+            bound = source;
+            *vs = tgfx::ShaderHandle{1};
+            *fs = tgfx::ShaderHandle{2};
+            *resolved = std::shared_ptr<const tc_shader>(tc_shader_clone(source), tc_shader_free_clone);
+            return static_cast<bool>(*resolved);
+        }
+    };
+    {
+        ShaderRecordingDevice device;
+        tgfx::PipelineCache cache(device);
+        tgfx::RenderContext2 ctx(device, cache);
+        ctx.begin_frame();
+        tgfx::RenderPassDesc pass;
+        pass.colors.resize(1);
+        tgfx::TextureDesc target;
+        target.usage = tgfx::TextureUsage::ColorAttachment;
+        pass.colors[0].texture = device.create_texture(target);
+        REQUIRE(ctx.begin_pass(pass));
+        termin::RenderItemDrawSubmitRequest submit{};
+        submit.device = &device;
+        submit.shader_handle = old_tasks.at(0).final_shader;
+        submit.shader = old_shader.get();
+        REQUIRE(termin::submit_render_item_draw(ctx, emitted, submit));
+        CHECK(device.bound == original.get());
+        submit.shader = nullptr;
+        device.bound = nullptr;
+        REQUIRE(termin::submit_render_item_draw(ctx, emitted, submit));
+        CHECK(device.bound == original.get());
+        ctx.end_pass();
+        ctx.end_frame();
+    }
+    captured.clear();
     const auto layout = tc_vertex_layout_pos_normal();
     const float vertices[3][6]{};
     const uint32_t indices[] = {0, 1, 2};
@@ -915,6 +986,9 @@ TEST_CASE("RenderItem task planner delegates final shader selection to the encod
 
     termin::RenderItemDrawEncoderDesc desc{};
     desc.encode = test_encoder;
+    auto candidate = termin::TcShader::adopt(tc_shader_create("encoder-candidate"));
+    auto selected = termin::TcShader::adopt(tc_shader_create("encoder-selected"));
+    desc.user_data = &selected;
     desc.plan_task_shader = selecting_test_shader_planner;
     desc.debug_name = "selecting_test_encoder";
     desc.capabilities.phase_mask = TC_PHASE_OPAQUE;
@@ -930,18 +1004,17 @@ TEST_CASE("RenderItem task planner delegates final shader selection to the encod
 
     termin::RenderItemTaskPlanningRequest request{};
     request.item = &item;
-    request.candidate_shader.index = 10u;
-    request.candidate_shader.generation = 3u;
+    request.candidate_shader = candidate.handle;
     request.contract = &contract;
 
     termin::RenderTaskList tasks;
     auto result = termin::plan_render_item_task(request, tasks);
     REQUIRE(result.accepted());
     const termin::RenderTask& task = tasks.at(result.task_index);
-    CHECK(task.final_shader.index == 11u);
-    CHECK(task.final_shader.generation == 3u);
+    CHECK(tc_shader_handle_eq(task.final_shader, selected.handle));
+    CHECK(task.final_shader_owner().is_pinned());
 
-    CHECK(termin::unregister_render_item_draw_encoder(test_kind, test_encoder, nullptr));
+    CHECK(termin::unregister_render_item_draw_encoder(test_kind, test_encoder, &selected));
 }
 
 TEST_CASE("RenderItem task shaders can be retained by pass draw-call caches") {
@@ -977,12 +1050,13 @@ TEST_CASE("RenderItem task shaders can be retained by pass draw-call caches") {
         auto result = termin::plan_render_item_task(request, tasks);
         REQUIRE(result.accepted());
         planned_handle = tasks.at(result.task_index).final_shader;
-        CHECK(tc_shader_is_valid(planned_handle));
+        CHECK(tasks.at(result.task_index).final_shader_owner().is_pinned());
         CHECK(tasks.at(result.task_index).shader_usage_count == 1u);
         CHECK(tc_shader_handle_eq(tasks.at(result.task_index).shader_usages[0], planned_handle));
-        cached_shader = termin::TcShader(planned_handle);
+        cached_shader = tasks.at(result.task_index).final_shader_owner();
     }
-    CHECK(tc_shader_is_valid(planned_handle));
+    CHECK(cached_shader.is_valid());
+    CHECK(cached_shader.fragment_source() == "void main() {}");
     cached_shader = termin::TcShader();
     CHECK(!tc_shader_is_valid(planned_handle));
 
@@ -1005,8 +1079,8 @@ TEST_CASE("RenderItem task planner rejects material input transform and output m
     termin::RenderItemTaskPlanningRequest request{};
     request.item = &item;
     request.contract = &contract;
-    request.candidate_shader.index = 1u;
-    request.candidate_shader.generation = 1u;
+    auto candidate = termin::TcShader::adopt(tc_shader_create("rejection-test-candidate"));
+    request.candidate_shader = candidate.handle;
     termin::RenderTaskList tasks;
 
     auto missing_phase = termin::plan_render_item_task(request, tasks);

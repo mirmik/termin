@@ -39,6 +39,7 @@ namespace termin {
     } // namespace
 
     TcShader get_skinned_shader_for_pass(const MaterialPipelinePassContract& pass_contract, TcShader original_shader) {
+        original_shader = original_shader.pinned();
         if (!original_shader.is_valid()) {
             return TcShader();
         }

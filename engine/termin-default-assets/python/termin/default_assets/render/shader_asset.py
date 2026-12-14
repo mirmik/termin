@@ -87,6 +87,7 @@ def update_material_shader(
         raise RuntimeError("Cannot update a material without loaded content")
     if expected_version is not None and current.version != expected_version:
         raise RuntimeError("Material changed before shader update")
+    program = program.pinned()
     canonical_phases = program.phases
     if not canonical_phases:
         raise ValueError("Program has no phases")
@@ -151,16 +152,22 @@ class ShaderAsset(DataAsset["TcShaderProgram"]):
         uuid: str | None = None,
     ):
         super().__init__(data=None, name=name, source_path=source_path, uuid=uuid)
-        resource = TcShaderProgram.declare(self.uuid, self._name)
-        if not resource.is_valid:
-            raise RuntimeError(f"failed to declare canonical shader program '{self._name}'")
-        self._data = resource
-        self._loaded = False
+        self._declare_program()
 
         if program is not None:
             if not self.publish_import_ir(program):
                 raise RuntimeError(f"failed to publish shader program '{self._name}'")
             self._loaded = True
+
+    def _declare_program(self) -> TcShaderProgram:
+        if self._data is None:
+            program = TcShaderProgram.declare(self.uuid, self._name)
+            if not program.is_valid:
+                raise RuntimeError(f"failed to declare canonical shader program '{self._name}'")
+            self._data = program
+        if self._data.uuid != self.uuid:
+            raise RuntimeError(f"Cannot change shader UUID from '{self._data.uuid}' to '{self.uuid}'")
+        return self._data
 
     @property
     def program(self) -> "TcShaderProgram | None":
@@ -194,35 +201,26 @@ class ShaderAsset(DataAsset["TcShaderProgram"]):
                 return None
         return candidate
 
-    def publish_import_ir(self, candidate: "ShaderMultyPhaseProgramm") -> bool:
+    def publish_import_ir(
+        self, candidate: "ShaderMultyPhaseProgramm", *, expected_version: int | None = None,
+    ) -> bool:
         """Publish a complete parsed candidate into the stable native identity."""
         from termin.materials import configure_shader_from_parsed
 
-        properties = [_property_descriptor(prop) for prop in candidate.material_properties]
-        phases = [_phase_descriptor(phase) for phase in candidate.phases]
-        source_path = str(self._source_path) if self._source_path else candidate.source_path
         try:
-            self._data.set_payload(
+            program = self._declare_program()
+            if expected_version is None:
+                expected_version = program.version
+            draft = program._begin_payload(
                 name=candidate.program or self._name,
-                source_path=source_path,
+                source_path=str(self._source_path) if self._source_path else candidate.source_path,
                 language=candidate.language,
                 features=_feature_flags(candidate.features),
-                properties=properties,
-                phases=phases,
+                properties=[_property_descriptor(prop) for prop in candidate.material_properties],
+                phases=[_phase_descriptor(phase) for phase in candidate.phases],
+                expected_version=expected_version,
             )
-            for parsed_phase in candidate.phases:
-                published_phase = self._data.find_phase(parsed_phase.phase_mark)
-                if published_phase is None:
-                    raise RuntimeError(
-                        f"published phase is missing: {parsed_phase.phase_mark}"
-                    )
-                configure_shader_from_parsed(
-                    published_phase["shader"],
-                    candidate,
-                    parsed_phase,
-                    f"{candidate.program or self._name}/{parsed_phase.phase_mark}",
-                    source_path,
-                )
+            configure_shader_from_parsed(draft, candidate)
         except Exception:
             log.error(f"[ShaderAsset] Failed to publish shader '{self._name}'", exc_info=True)
             return False
@@ -232,10 +230,15 @@ class ShaderAsset(DataAsset["TcShaderProgram"]):
         if not isinstance(content, str):
             log.error(f"[ShaderAsset] Shader '{self._name}' has non-text content")
             return None
+        destination = self._declare_program()
+        expected = destination.version
         candidate = self.parse_import_ir(content)
-        if candidate is None or not self.publish_import_ir(candidate):
+        if self._data is not destination:
+            log.error(f"[ShaderAsset] Shader '{self._name}' was replaced during import")
             return None
-        return self._data
+        if candidate is None or not self.publish_import_ir(candidate, expected_version=expected):
+            return None
+        return destination
 
     @classmethod
     def from_file(cls, path: str | Path, name: str | None = None) -> "ShaderAsset":

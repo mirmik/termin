@@ -454,16 +454,6 @@ namespace termin {
     // Rendering
     // ============================================================
 
-    void ImmediateRenderer::_ensure_shader(tgfx::IRenderDevice* device) {
-        _device = device;
-        // Engine VS+FS via the tc_shader registry — hash-based dedup keeps
-        // the compiled modules alive across RenderContext2 re-creations
-        // (happens on Play/Stop when a new game viewport spins up its own
-        // ctx2 and constructs a fresh ImmediateRenderer).
-        if (tc_shader_handle_is_invalid(_shader_handle)) {
-            _shader_handle = tgfx::register_builtin_shader_from_catalog(IMMEDIATE_ENGINE_SHADER_UUID);
-        }
-    }
 
     void ImmediateRenderer::_flush_buffers(tgfx::RenderContext2* ctx2,
                                            std::vector<float>& lines,
@@ -477,15 +467,9 @@ namespace termin {
         if (lines.empty() && tris.empty())
             return;
 
-        _ensure_shader(&ctx2->device());
-        tgfx::ShaderHandle imm_vs, imm_fs;
-        tc_shader* imm_raw = nullptr;
-        {
-            imm_raw = tc_shader_get(_shader_handle);
-            if (!imm_raw || !tc_shader_ensure_tgfx2(imm_raw, _device, &imm_vs, &imm_fs)) {
-                return;
-            }
-        }
+        Tgfx2ShaderView shader;
+        if (!builtin_shader_resolve_tgfx2(IMMEDIATE_ENGINE_SHADER_UUID, &_shader_handle, &ctx2->device(), &shader))
+            return;
 
         ctx2->set_depth_test(depth_test);
         ctx2->set_depth_write(depth_test);
@@ -494,8 +478,8 @@ namespace termin {
             ctx2->set_blend_func(tgfx::BlendFactor::SrcAlpha, tgfx::BlendFactor::OneMinusSrcAlpha);
         }
         ctx2->set_cull(tgfx::CullMode::None);
-        ctx2->bind_shader(imm_vs, imm_fs);
-        ctx2->use_shader_resource_layout(imm_raw);
+        ctx2->bind_shader(shader.vertex_shader, shader.fragment_shader);
+        ctx2->use_shader_resource_layout(shader.resolved_shader);
 
         // View-projection combined on CPU: shader only needs one matrix,
         // fits comfortably in 128-byte push constants. Double→float narrow

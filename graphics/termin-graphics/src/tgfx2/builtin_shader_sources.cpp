@@ -1,4 +1,5 @@
 #include "tgfx2/builtin_shader_sources.hpp"
+#include "tgfx/tgfx_shader_handle.hpp"
 
 #include <cstdlib>
 #include <cstring>
@@ -478,7 +479,10 @@ namespace tgfx {
             return tc_shader_handle_invalid();
         }
         const tc_shader_handle registered = tc_shader_find(uuid);
-        if (tc_shader_is_valid(registered)) {
+        // A concurrent importer may have declared the UUID without yet
+        // publishing its stages. Never hand a borrower an unowned record.
+        if (const auto data = termin::TcShaderRead::read(registered);
+            data && data->fragment_source && *data->fragment_source && tc_shader_retain_static(registered)) {
             return registered;
         }
 
@@ -580,7 +584,8 @@ namespace tgfx {
                                                    uuid,
                                                    shader_language,
                                                    artifact_policy};
-        tc_shader_handle handle = tc_shader_from_sources_desc(&shader_desc);
+        auto owner = termin::TcShader::adopt(tc_shader_from_sources_desc(&shader_desc));
+        const tc_shader_handle handle = owner.handle;
 
         if (tc_shader_handle_is_invalid(handle)) {
             tc::Log::error("[BuiltInShaderCatalog] Failed to register shader '%s' "
@@ -597,7 +602,7 @@ namespace tgfx {
         }
 
         {
-            tc_shader* shader = tc_shader_get(handle);
+            auto shader = owner.read();
             if (!shader) {
                 tc::Log::error("[BuiltInShaderCatalog] Registered shader '%s' but registry lookup returned null",
                                uuid ? uuid : "<null>");

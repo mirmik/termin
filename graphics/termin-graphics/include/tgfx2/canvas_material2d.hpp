@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,8 +30,10 @@ namespace tgfx {
     struct PreparedCanvasMaterial2D {
         const IRenderDevice* device = nullptr;
         termin::TcShader shader;
+        std::shared_ptr<const tc_shader> resolved_shader;
         termin::TcMaterialRead material;
         uint32_t shader_version = 0;
+        uint64_t artifact_revision = 0;
         ShaderHandle vertex;
         ShaderHandle fragment;
         std::string uniform_name;

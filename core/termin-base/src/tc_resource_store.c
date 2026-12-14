@@ -1,5 +1,5 @@
-#include <tcbase/tc_pool.h>
 #include <tcbase/tc_log.h>
+#include <tcbase/tc_pool.h>
 #include <tcbase/tc_registry_utils.h>
 #include <tcbase/tc_resource_store.h>
 #include <tcbase/tc_string.h>
@@ -50,6 +50,7 @@ typedef struct resource_record {
     resource_alias* aliases;
     const char* name;
     bool loading;
+    bool pinned;
     char uuid[TC_UUID_SIZE];
     uint32_t owners;
     tc_resource_snapshot* current;
@@ -231,11 +232,27 @@ bool tc_resource_store_unpublish(tc_resource_store* store, tc_handle h) {
     return removed;
 }
 
-static bool release_record(tc_resource_store* store, tc_handle h, bool request) {
+bool tc_resource_store_pin(tc_resource_store* store, tc_handle h) {
+    lock(&store->mutex);
+    resource_record* record = tc_pool_get(&store->records, h);
+    const bool live = record && tc_handle_eq(find_locked(store, record->uuid), h);
+    const bool ok = live && (record->pinned || retain_locked(record));
+    if (ok)
+        record->pinned = true;
+    unlock(&store->mutex);
+    if (live && !ok)
+        tc_log_error("[resource_store] owner count exhausted");
+    return ok;
+}
+
+typedef enum { OWNER_EXTERNAL, OWNER_REQUEST, OWNER_REGISTRY_PIN } owner_kind;
+
+static bool release_owner(tc_resource_store* store, tc_handle h, owner_kind owner) {
     tc_resource_snapshot* detached = NULL;
     bool retired = false;
+    const bool destroy_pin = owner == OWNER_REGISTRY_PIN;
     lock(&store->mutex);
-    if (request) {
+    if (owner == OWNER_REQUEST) {
         --store->requests;
         if (store->closed) {
             unlock_and_finish_if_closed(store);
@@ -244,8 +261,19 @@ static bool release_record(tc_resource_store* store, tc_handle h, bool request) 
     }
     resource_record* record = tc_pool_get(&store->records, h);
     if (!record) {
+        // Old snapshots can own dependency records from an earlier bootstrap.
+        // close already invalidated those owners. Never touch the new epoch.
+        const bool previous_epoch = h.generation && h.generation < store->records.initial_generation;
         unlock(&store->mutex);
-        tc_log_error("[resource_store] invalid release (%u,%u)", h.index, h.generation);
+        if (!previous_epoch && !destroy_pin)
+            tc_log_error("[resource_store] invalid release (%u,%u)", h.index, h.generation);
+        return false;
+    }
+    const bool only_pin = record->pinned && record->owners == 1;
+    if (destroy_pin != only_pin) {
+        unlock(&store->mutex);
+        if (!destroy_pin)
+            tc_log_error("[resource_store] cannot release registry pin as an external owner");
         return false;
     }
     if (--record->owners == 0) {
@@ -262,11 +290,15 @@ static bool release_record(tc_resource_store* store, tc_handle h, bool request) 
 }
 
 bool tc_resource_store_release(tc_resource_store* store, tc_handle h) {
-    return release_record(store, h, false);
+    return release_owner(store, h, OWNER_EXTERNAL);
 }
 
 void tc_resource_store_end_request(tc_resource_store* store, tc_handle h) {
-    release_record(store, h, true);
+    release_owner(store, h, OWNER_REQUEST);
+}
+
+bool tc_resource_store_destroy_pinned(tc_resource_store* store, tc_handle h) {
+    return release_owner(store, h, OWNER_REGISTRY_PIN);
 }
 
 bool tc_resource_store_publish(tc_resource_store* store, tc_handle h, uint64_t expected_version, void* payload) {
@@ -302,44 +334,114 @@ bool tc_resource_store_publish_and_read(tc_resource_store* store,
                                         const char* name,
                                         const tc_resource_snapshot** backlink,
                                         const tc_resource_snapshot** retained) {
-    if (retained)
-        *retained = NULL;
-    const char* interned = name ? tc_intern_string(name) : NULL;
-    if (name && !interned)
-        return false;
-    if (!payload || expected_version == UINT64_MAX) {
-        tc_log_error("[resource_store] missing payload or version exhausted");
+    if (!payload) {
+        tc_log_error("[resource_store] missing payload");
+        if (retained)
+            *retained = NULL;
         return false;
     }
-    tc_resource_snapshot* next = malloc(sizeof(*next));
-    if (!next) {
-        tc_log_error("[resource_store] snapshot allocation failed");
+    const tc_resource_publication item = {store, h, expected_version, payload, name, backlink, retained};
+    return tc_resource_store_publish_batch(&item, 1);
+}
+
+typedef struct publication_slot {
+    const tc_resource_publication* item;
+    const char* name;
+    tc_resource_snapshot* next;
+    tc_resource_snapshot* previous;
+    resource_record* record; // only valid under the locks
+} publication_slot;
+
+// Use a single lock order across stores, regardless of descriptor order.
+static int publication_order(const void* a, const void* b) {
+    const tc_resource_publication* x = ((const publication_slot*)a)->item;
+    const tc_resource_publication* y = ((const publication_slot*)b)->item;
+    if (x->store != y->store)
+        return (uintptr_t)x->store < (uintptr_t)y->store ? -1 : 1;
+    return (x->handle.index > y->handle.index) - (x->handle.index < y->handle.index);
+}
+
+bool tc_resource_store_publish_batch(const tc_resource_publication* items, size_t count) {
+    if (!items || count == 0)
+        return false;
+    for (size_t i = 0; i < count; ++i)
+        if (items[i].retained)
+            *items[i].retained = NULL;
+    publication_slot single = {0};
+    publication_slot* slots = count == 1 ? &single : calloc(count, sizeof(*slots));
+    if (!slots) {
+        tc_log_error("[resource_store] batch allocation failed");
         return false;
     }
-    *next = (tc_resource_snapshot){store, expected_version + 1, payload, 1, NULL};
-    lock(&store->mutex);
-    resource_record* record = tc_pool_get(&store->records, h);
-    if (!record || !tc_handle_eq(find_locked(store, record->uuid), h) ||
-        (record->current ? record->current->version : 0) != expected_version) {
-        unlock(&store->mutex);
-        free(next);
-        tc_log_warn("[resource_store] rejected stale publication (%u,%u)", h.index, h.generation);
-        return false;
+    bool ok = false;
+    for (size_t i = 0; i < count; ++i) {
+        const tc_resource_publication* item = &items[i];
+        slots[i].item = item;
+        if (!item->store || (!item->payload && (item->backlink || item->retained || item->name)) ||
+            (item->payload && item->expected_version == UINT64_MAX)) {
+            tc_log_error("[resource_store] invalid publication or version exhausted");
+            goto cleanup;
+        }
+        if (!item->payload)
+            continue;
+        if (item->name && !(slots[i].name = tc_intern_string(item->name)))
+            goto cleanup;
+        slots[i].next = malloc(sizeof(tc_resource_snapshot));
+        if (!slots[i].next) {
+            tc_log_error("[resource_store] snapshot allocation failed");
+            goto cleanup;
+        }
+        *slots[i].next = (tc_resource_snapshot){
+            item->store, item->expected_version + 1, item->payload, item->retained ? 2u : 1u, NULL};
     }
-    tc_resource_snapshot* previous = record->current;
-    if (backlink)
-        *backlink = next;
-    if (retained) {
-        ++next->refs;
-        *retained = next;
+    if (count > 1)
+        qsort(slots, count, sizeof(*slots), publication_order);
+    for (size_t i = 0; i < count; ++i)
+        if (i == 0 || slots[i - 1].item->store != slots[i].item->store)
+            lock(&slots[i].item->store->mutex);
+    for (size_t i = 0; i < count; ++i) {
+        const tc_resource_publication* item = slots[i].item;
+        resource_record* record = tc_pool_get(&item->store->records, item->handle);
+        if (!record || !tc_handle_eq(find_locked(item->store, record->uuid), item->handle) ||
+            tc_resource_snapshot_version(record->current) != item->expected_version ||
+            (i && publication_order(&slots[i - 1], &slots[i]) == 0))
+            goto unlock_all;
+        slots[i].record = record;
     }
-    if (interned)
-        record->name = interned;
-    record->current = next;
-    ++store->live_versions;
-    unlock(&store->mutex);
-    tc_resource_snapshot_release(previous);
-    return true;
+    for (size_t i = 0; i < count; ++i) {
+        publication_slot* slot = &slots[i];
+        if (!slot->next)
+            continue;
+        const tc_resource_publication* item = slot->item;
+        slot->previous = slot->record->current;
+        if (item->backlink)
+            *item->backlink = slot->next;
+        if (item->retained)
+            *item->retained = slot->next;
+        if (slot->name)
+            slot->record->name = slot->name;
+        slot->record->current = slot->next;
+        ++item->store->live_versions;
+    }
+    ok = true;
+unlock_all:
+    for (size_t i = count; i > 0; --i)
+        if (i == 1 || slots[i - 2].item->store != slots[i - 1].item->store)
+            unlock(&slots[i - 1].item->store->mutex);
+    if (!ok)
+        tc_log_warn("[resource_store] rejected stale or duplicate publication (%u,%u)",
+                    items[0].handle.index,
+                    items[0].handle.generation);
+cleanup:
+    for (size_t i = 0; i < count; ++i) {
+        if (ok)
+            tc_resource_snapshot_release(slots[i].previous);
+        else
+            free(slots[i].next);
+    }
+    if (count > 1)
+        free(slots);
+    return ok;
 }
 
 const tc_resource_snapshot* tc_resource_store_read(tc_resource_store* store, tc_handle h) {

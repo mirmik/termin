@@ -161,13 +161,13 @@ namespace termin::runtime::detail {
         return compute_runtime_std140_layout(declarations);
     }
 
-    void set_shader_material_ubo_layout_from_glsl(tc_shader* shader, const std::string& fragment_source) {
+    bool set_shader_material_ubo_layout_from_glsl(tc_shader* shader, const std::string& fragment_source) {
         if (!shader) {
-            return;
+            return false;
         }
         RuntimeMaterialUboLayout layout = infer_material_ubo_layout_from_glsl(fragment_source);
         if (layout.empty()) {
-            return;
+            return true;
         }
 
         std::vector<tc_material_ubo_entry> entries;
@@ -180,18 +180,19 @@ namespace termin::runtime::detail {
             dst.size = src.size;
             entries.push_back(dst);
         }
-        tc_shader_set_material_ubo_layout(
-            shader, entries.data(), static_cast<uint32_t>(entries.size()), layout.block_size);
+        if (!tc_shader_set_material_ubo_layout(
+                shader, entries.data(), static_cast<uint32_t>(entries.size()), layout.block_size))
+            return false;
         tc_log_info("RuntimePackageLoader: inferred material UBO layout for shader '%s' entries=%zu size=%u",
                     shader->name ? shader->name : shader->uuid,
                     entries.size(),
                     layout.block_size);
+        return true;
     }
 
-    bool set_shader_material_ubo_property_types(
-        tc_shader* shader,
-        const std::vector<std::pair<std::string, std::string>>& properties,
-        std::string& error) {
+    bool set_shader_material_ubo_property_types(tc_shader* shader,
+                                                const std::vector<std::pair<std::string, std::string>>& properties,
+                                                std::string& error) {
         if (!shader) {
             error = "cannot apply shader property metadata to a null shader";
             return false;

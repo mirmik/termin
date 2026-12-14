@@ -15,6 +15,7 @@
 #include "tgfx2/draw_list2d.hpp"
 #include "tgfx2/font_atlas.hpp"
 #include "tgfx2/handles.hpp"
+#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/path2d.hpp"
 #include "tgfx2/text2d_renderer.hpp"
 #include "tgfx2/tgfx2_api.h"
@@ -74,7 +75,8 @@ namespace tgfx {
         float projection_[16]{};
         tc_shader_handle solid_shader_handle_ = tc_shader_handle_invalid();
         tc_shader_handle texture_shader_handle_ = tc_shader_handle_invalid();
-        ShaderHandle solid_vs_{}, solid_fs_{}, texture_vs_{}, texture_fs_{};
+        termin::Tgfx2ShaderView solid_shader_;
+        termin::Tgfx2ShaderView texture_shader_;
         std::vector<ClipRect> clip_stack_;
         BatchMode batch_mode_ = BatchMode::None;
         termin::LinearColor batch_color_{};

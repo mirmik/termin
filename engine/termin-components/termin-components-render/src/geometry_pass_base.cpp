@@ -48,6 +48,8 @@ namespace termin {
             request.item = &item;
             request.material_phase = phase;
             request.candidate_shader = candidate_shader;
+            if (phase && tc_shader_handle_eq(phase->shader, candidate_shader))
+                request.candidate_shader_version = item.material_shader;
             request.contract = &contract;
             return plan_render_item_task(request, tasks).accepted();
         }
@@ -193,7 +195,7 @@ namespace termin {
                 }
                 const RenderTask& task = tasks.at(0);
                 for (uint32_t i = 0; i < task.shader_usage_count; ++i) {
-                    (*ctx->emit)(TcShader(task.shader_usages[i]));
+                    (*ctx->emit)(task.owned_shader_usages[i]);
                 }
             }
             return true;
@@ -307,7 +309,7 @@ namespace termin {
                 DrawCall dc;
                 dc.entity = ent;
                 dc.component = component;
-                dc.final_shader = TcShader(planned_shader.at(0).final_shader);
+                dc.final_shader = planned_shader.at(0).final_shader_owner();
                 dc.item_index = selected_index;
                 dc.geometry_id = item.geometry_id;
                 dc.pick_id = get_pick_id(ent);

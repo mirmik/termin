@@ -17,38 +17,16 @@ extern "C" {
 
 namespace tgfx::line_renderer {
 
-    bool ensure_shader_pair(IRenderDevice& device,
-                            tc_shader_handle& registry_handle,
-                            const char* uuid,
-                            const char* label,
-                            const char* owner_name,
-                            ShaderHandle& vertex_shader,
-                            ShaderHandle& fragment_shader) {
-        termin::Tgfx2ShaderView view;
+    bool ensure_shader(IRenderDevice& device,
+                       tc_shader_handle& registry_handle,
+                       const char* uuid,
+                       const char* label,
+                       const char* owner_name,
+                       termin::Tgfx2ShaderView& view) {
         if (!termin::builtin_shader_resolve_tgfx2(uuid, &registry_handle, &device, &view)) {
             tc::Log::error("[%s] failed to resolve %s shader", owner_name, label);
-            vertex_shader = {};
-            fragment_shader = {};
             return false;
         }
-        vertex_shader = view.vertex_shader;
-        fragment_shader = view.fragment_shader;
-        return true;
-    }
-
-    bool ensure_fragment_shader(IRenderDevice& device,
-                                tc_shader_handle& registry_handle,
-                                const char* uuid,
-                                const char* label,
-                                const char* owner_name,
-                                ShaderHandle& fragment_shader) {
-        termin::Tgfx2ShaderView view;
-        if (!termin::builtin_shader_resolve_tgfx2(uuid, &registry_handle, &device, &view)) {
-            tc::Log::error("[%s] failed to resolve %s shader", owner_name, label);
-            fragment_shader = {};
-            return false;
-        }
-        fragment_shader = view.fragment_shader;
         return true;
     }
 

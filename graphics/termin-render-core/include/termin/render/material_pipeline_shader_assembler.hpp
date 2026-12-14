@@ -13,7 +13,10 @@
 namespace termin {
 
     struct MaterialPipelineMaterialContract {
+        // Keep the originating owner for subsequent authoring operations.
+        // Assembly must use the exact read from which the interface was derived.
         TcShader shader;
+        TcShaderRead source_version;
         MaterialFragmentInterface required_fragment_input;
         std::vector<MaterialPipelineResourceDecl> resources;
     };
@@ -79,6 +82,8 @@ namespace termin {
 
         tc_shader_language language = TC_SHADER_LANGUAGE_SLANG;
         tc_shader_artifact_policy artifact_policy = TC_SHADER_ARTIFACT_REQUIRED;
+        // Even a static override (NONE) is derived from one exact source.
+        std::optional<tc_shader_variant_op> variant_op;
     };
 
     struct MaterialPipelineShaderAssemblyResult {

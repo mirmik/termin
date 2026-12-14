@@ -2,17 +2,13 @@
 
 #include "tgfx2/pixel_format_utils.hpp"
 #include "tgfx2/tc_mesh_bridge.hpp"
-#include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tc_texture_upload.hpp"
 
-#include <filesystem>
 #include <span>
-#include <string>
 
 #include <tcbase/tc_log.hpp>
 
 extern "C" {
-#include "tgfx/resources/tc_shader.h"
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
@@ -35,121 +31,7 @@ namespace tgfx {
             return static_cast<TextureUsage>(result);
         }
 
-        bool
-        read_text_file(const termin::ShaderArtifactResolver& resolver, const std::string& path, std::string& result) {
-            std::vector<std::uint8_t> bytes;
-            if (!resolver.read_artifact(path, bytes)) {
-                tc::Log::error("WebGpuRenderDevice: missing shader layout sidecar '%s'", path.c_str());
-                return false;
-            }
-            result.assign(bytes.begin(), bytes.end());
-            if (result.empty()) {
-                tc::Log::error("WebGpuRenderDevice: empty shader layout sidecar '%s'", path.c_str());
-                return false;
-            }
-            return true;
-        }
-
-        bool load_webgpu_stage(const termin::ShaderArtifactResolver& resolver,
-                               tc_shader* shader,
-                               ShaderStage stage,
-                               ShaderDesc& desc) {
-            std::vector<uint8_t> artifact;
-            if (!termin::tgfx2_load_or_compile_shader_artifact_for_backend(
-                    resolver, shader, BackendType::WebGPU, stage, artifact)) {
-                return false;
-            }
-            desc.source.assign(reinterpret_cast<const char*>(artifact.data()), artifact.size());
-
-            std::string artifact_path;
-            if (!termin::tgfx2_shader_artifact_path(
-                    resolver, shader->uuid, BackendType::WebGPU, stage, artifact_path)) {
-                return false;
-            }
-            return read_text_file(resolver, artifact_path + ".layout.json", desc.resource_layout_json);
-        }
-
     } // namespace
-
-    bool WebGpuRenderDevice::ensure_tc_shader(tc_shader* shader, ShaderHandle* out_vs, ShaderHandle* out_fs) {
-        if (!shader || !out_fs) {
-            tc::Log::error("WebGpuRenderDevice::ensure_tc_shader: invalid arguments");
-            return false;
-        }
-        const bool has_vs = shader->vertex_source && shader->vertex_source[0] != '\0';
-        const auto& resolver = shader_artifact_resolver();
-        const uint64_t resolver_revision = shader_artifact_revision();
-        tc_retirements_.observe(*this, *shader);
-        auto cached = tc_shader_cache_.find(shader->pool_index);
-        if (cached != tc_shader_cache_.end() && cached->second.version == shader->version &&
-            cached->second.resolver_revision == resolver_revision && cached->second.has_vs == has_vs &&
-            cached->second.fs && (!has_vs || cached->second.vs)) {
-            if (out_vs)
-                *out_vs = cached->second.vs;
-            *out_fs = cached->second.fs;
-            return true;
-        }
-        if (cached != tc_shader_cache_.end()) {
-            notify_shader_handles_replaced();
-            if (cached->second.vs)
-                destroy(cached->second.vs);
-            if (cached->second.fs)
-                destroy(cached->second.fs);
-            tc_shader_cache_.erase(cached);
-        }
-
-        ShaderHandle vs;
-        try {
-            if (has_vs) {
-                ShaderDesc desc;
-                desc.stage = ShaderStage::Vertex;
-                desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":vertex";
-                if (shader->vertex_entry && shader->vertex_entry[0])
-                    desc.entry_point = shader->vertex_entry;
-                if (!load_webgpu_stage(resolver, shader, desc.stage, desc))
-                    return false;
-                vs = create_shader(desc);
-            }
-
-            ShaderDesc desc;
-            desc.stage = ShaderStage::Fragment;
-            desc.debug_name = std::string(shader->name ? shader->name : shader->uuid) + ":fragment";
-            if (shader->fragment_entry && shader->fragment_entry[0])
-                desc.entry_point = shader->fragment_entry;
-            if (!load_webgpu_stage(resolver, shader, desc.stage, desc)) {
-                if (vs)
-                    destroy(vs);
-                return false;
-            }
-            ShaderHandle fs = create_shader(desc);
-            tc_shader_cache_.emplace(shader->pool_index,
-                                     CachedTcShaderEntry{vs, fs, shader->version, resolver_revision, has_vs});
-            if (out_vs)
-                *out_vs = vs;
-            *out_fs = fs;
-            return true;
-        } catch (const std::exception& error) {
-            if (vs)
-                destroy(vs);
-            tc::Log::error("WebGpuRenderDevice::ensure_tc_shader: failed for '%s': %s",
-                           shader->name ? shader->name : shader->uuid,
-                           error.what());
-            return false;
-        }
-    }
-
-    void WebGpuRenderDevice::invalidate_tc_shader_cache(uint32_t pool_index) {
-        shader_artifact_resolver().clear_failed_tc_shader_compilations(pool_index);
-        auto entry = tc_shader_cache_.find(pool_index);
-        if (entry == tc_shader_cache_.end())
-            return;
-        notify_shader_handles_replaced();
-        if (entry->second.vs)
-            destroy(entry->second.vs);
-        if (entry->second.fs)
-            destroy(entry->second.fs);
-        tc_shader_cache_.erase(entry);
-    }
 
     TextureHandle WebGpuRenderDevice::ensure_tc_texture(tc_texture* texture) {
         if (!texture)

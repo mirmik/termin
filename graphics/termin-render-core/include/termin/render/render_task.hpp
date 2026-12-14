@@ -37,6 +37,15 @@ namespace termin {
         RenderItemResourceBinding resources{};
         RenderTaskExtension* extension = nullptr;
 
+        const TcShader& final_shader_owner() const& {
+            for (uint32_t i = 0; i < shader_usage_count; ++i)
+                if (tc_shader_handle_eq(shader_usages[i], final_shader))
+                    return owned_shader_usages[i];
+            static const TcShader missing;
+            return missing;
+        }
+        TcShaderRead final_shader_read() const { return final_shader_owner().read(); }
+
     private:
         std::vector<RenderItemNamedUniformBinding> named_uniforms_;
         std::vector<RenderItemNamedTextureBinding> named_textures_;

@@ -24,6 +24,8 @@ namespace termin {
             tc_material_handle material{};
             tc_vertex_layout layout{};
             std::vector<size_t> phases;
+            // A merged draw can only represent one shader publication per phase.
+            std::vector<uint64_t> shaders;
             tc_phase_mask component_phases = 0;
             uint64_t layer = 0, flags = 0;
             int priority = 0;
@@ -44,6 +46,7 @@ namespace termin {
         }
         bool key_equal(const Key& a, const Key& b) {
             return a.chunk == b.chunk && tc_material_handle_eq(a.material, b.material) && a.phases == b.phases &&
+                   a.shaders == b.shaders &&
                    a.component_phases == b.component_phases && a.layer == b.layer && a.flags == b.flags &&
                    a.priority == b.priority && a.pickable == b.pickable && layout_equal(a.layout, b.layout);
         }
@@ -70,6 +73,8 @@ namespace termin {
             add(key.phases.size());
             for (size_t phase : key.phases)
                 add(phase);
+            for (uint64_t shader : key.shaders)
+                add(shader);
             add(key.layout.stride);
             add(key.layout.attrib_count);
             add(key.layout.use_shader_input_locations);
@@ -92,14 +97,12 @@ namespace termin {
             tc_mesh_handle mesh{};
             uint32_t mesh_version = 0, pick_id = 0;
             std::array<float, 16> model{};
-            std::vector<uint64_t> shaders;
         };
         bool signature_equal(const Signature& a, const Signature& b) {
             return a.namespace_id == b.namespace_id && a.object_id == b.object_id && a.generation == b.generation &&
                    a.component_id == b.component_id && a.geometry_id == b.geometry_id &&
                    tc_mesh_handle_eq(a.mesh, b.mesh) && a.mesh_version == b.mesh_version &&
-                   a.pick_id == b.pick_id && a.model == b.model &&
-                   a.shaders == b.shaders;
+                   a.pick_id == b.pick_id && a.model == b.model;
         }
         struct Member {
             size_t begin = 0, end = 0;
@@ -228,10 +231,8 @@ namespace termin {
                     if (phase.mark_state_valid[j] && phase.mark_states[j].blend)
                         return false;
                 key.phases.push_back(phase_item.material_phase_index);
-                const tc_shader* shader =
-                    tc_shader_handle_is_invalid(phase.shader) ? nullptr : tc_shader_get(phase.shader);
-                sig.shaders.push_back((uint64_t(phase.shader.generation) << 32) | phase.shader.index);
-                sig.shaders.push_back(shader ? shader->version : 0);
+                key.shaders.push_back((uint64_t(phase.shader.generation) << 32) | phase.shader.index);
+                key.shaders.push_back(phase_item.material_shader ? phase_item.material_shader->version : 0);
             }
             sig.namespace_id = item.source.namespace_id;
             sig.object_id = item.source.object_id;
@@ -428,7 +429,7 @@ namespace termin {
                     auto& key = impl_->candidate_key;
                     auto& signature = impl_->candidate_signature;
                     key.phases.clear();
-                    signature.shaders.clear();
+                    key.shaders.clear();
                     if (eligible(items, begin, end, key, signature)) {
                         ++stats.eligible_geometry;
                         const uint32_t version = items[begin].material_phase->owner_version->header.version;
