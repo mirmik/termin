@@ -1,7 +1,9 @@
 from __future__ import annotations
 from termin.gui_native import tc_ui_document_create, tc_ui_document_destroy
 
+import math
 from types import SimpleNamespace
+from uuid import uuid4
 
 import pytest
 
@@ -9,8 +11,10 @@ from termin.editor_core.foliage_layer_editor_extension import FoliageLayerEditor
 from termin.editor_native.component_extensions import NativeComponentExtensionContext
 from termin.editor_native.foliage_extension import project_native_foliage_extension
 from termin.editor_native.metrics import EDITOR_UI_METRICS
-from termin.geombase import SrgbColor
+from termin.foliage import FoliageInstance, TcFoliageData
+from termin.geombase import Quat, SrgbColor, Vec3
 from termin.gui_native import Rect
+from termin.scene import TcScene
 
 
 class _ComponentRef:
@@ -19,6 +23,76 @@ class _ComponentRef:
 
     def to_python(self) -> object:
         return self._component
+
+
+@pytest.fixture
+def brush(tmp_path):
+    scene = TcScene.create("brush")
+    layer = scene.create_entity("layer")
+    parent = scene.create_entity("parent")
+    layer.set_parent(parent)
+    handle = TcFoliageData.declare(str(uuid4()), "brush", str(tmp_path / "brush.tfoliage"))
+    assert handle.set_instances([])
+    component = SimpleNamespace(foliage_uuid=handle.uuid, scale_min=1.0, scale_max=1.0)
+    document = tc_ui_document_create()
+    context = NativeComponentExtensionContext(
+        engine=object(), document=document, request_render=lambda: None, resource_manager=object()
+    )
+    extension = FoliageLayerEditorExtension()
+    extension.attach(context, layer, _ComponentRef(component))
+
+    def click(mode, point, normal):
+        extension.set_mode(mode)
+        surface = SimpleNamespace(has_mesh_hit=True, mesh_point=point, mesh_normal=normal)
+        assert context.dispatch_viewport_click(SimpleNamespace(surface=surface))
+
+    try:
+        yield handle, parent.transform, layer.transform, click
+    finally:
+        extension.detach()
+        tc_ui_document_destroy(document)
+        scene.destroy()
+
+
+@pytest.mark.parametrize("scale", [1.0, 2.0])
+def test_erase_includes_world_boundary_and_preserves_outside_roots(brush, scale):
+    handle, _, layer, click = brush
+    layer.set_local_scale(Vec3(scale, 1, 1))
+    roots = []
+    for distance in (0.25, 0.5, 0.8):
+        root = FoliageInstance()
+        root.px = distance / scale
+        roots.append(root)
+    assert handle.set_instances(roots)
+    assert handle.save()
+    click("erase", Vec3(0, 0, 0), Vec3(0, 0, 1))
+    assert handle.reload()
+    assert [root.px for root in handle.instances] == pytest.approx([0.8 / scale])
+    version = handle.version
+    click("erase", Vec3(0, 0, 0), Vec3(0, 0, 1))
+    assert handle.version == version
+
+
+def test_brush_uses_full_parent_basis_for_roots_and_rotation_for_growth(brush):
+    handle, parent, layer, click = brush
+    parent.set_local_position(Vec3(4, -2, 1))
+    parent.set_local_scale(Vec3(2, 0.5, 1))
+    parent.set_local_rotation(Quat.from_axis_angle(Vec3(0, 1, 0), 0.3))
+    layer.set_local_rotation(Quat.from_axis_angle(Vec3(0, 0, 1), math.pi / 4))
+    center = Vec3(4, -2, 1)
+    normal = Vec3(1, 0, 1)
+    for offset in (Vec3(0, 0.4, 0), Vec3(0.8, 0, 0)):
+        click("paint", center + offset, normal)
+    assert handle.reload()
+    inside, outside = handle.instances
+    for root, point in ((inside, (4, -1.6, 1)), (outside, (4.8, -2, 1))):
+        world = layer.transform_point(Vec3(root.px, root.py, root.pz))
+        growth = layer.global_rotation.rotate(Vec3(root.nx, root.ny, root.nz))
+        assert tuple(world) == pytest.approx(point, abs=1e-6)
+        assert tuple(growth) == pytest.approx(tuple(normal / normal.norm()), abs=1e-6)
+    click("erase", center, normal)
+    assert handle.reload()
+    assert [root.px for root in handle.instances] == [outside.px]
 
 
 def _find(root, debug_name: str):

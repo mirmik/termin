@@ -10,6 +10,7 @@
 
 #include <termin/export.hpp>
 #include <termin/geom/aabb.hpp>
+#include <termin/geom/affine3.hpp>
 
 namespace termin {
 
@@ -66,6 +67,7 @@ namespace termin {
         bool add_instance(const FoliageInstance& instance);
         void remove_instance_at(size_t index);
         size_t remove_instances_in_radius(const Vec3f& center, float radius);
+        size_t remove_instances_in_world_radius(const Vec3& center, double radius, const Affine3d& layer_to_world);
         bool recompute_bounds();
         size_t instance_count() const;
         bool empty() const;

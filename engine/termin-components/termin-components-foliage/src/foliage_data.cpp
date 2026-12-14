@@ -78,8 +78,14 @@ namespace termin {
     }
 
     size_t FoliageData::remove_instances_in_radius(const Vec3f& center, float radius) {
-        if (!center.is_finite() || !std::isfinite(radius) || radius < 0.0f) {
-            tc_log_error("[FoliageData] rejected non-finite center or invalid removal radius");
+        return remove_instances_in_world_radius({center.x, center.y, center.z}, radius, Affine3d::identity());
+    }
+
+    size_t FoliageData::remove_instances_in_world_radius(const Vec3& center,
+                                                         double radius,
+                                                         const Affine3d& layer_to_world) {
+        if (!layer_to_world.is_finite() || !center.is_finite() || !std::isfinite(radius) || radius < 0.0) {
+            tc_log_error("[FoliageData] invalid layer transform, center or removal radius");
             return 0;
         }
         if (instances.empty()) {
@@ -93,17 +99,17 @@ namespace termin {
             return 0;
         }
         const size_t before = instances.size();
-        const float radius_sq = radius * radius;
+        const double radius_sq = radius * radius;
         if (!std::isfinite(radius_sq)) {
             tc_log_error("[FoliageData] removal radius is too large");
             return 0;
         }
-        instances.erase(std::remove_if(instances.begin(),
-                                       instances.end(),
-                                       [&](const FoliageInstance& instance) {
-                                           return (instance.position() - center).norm_squared() <= radius_sq;
-                                       }),
-                        instances.end());
+        const auto inside = [&](const FoliageInstance& instance) {
+            const Vec3 root = layer_to_world.transform_point({instance.px, instance.py, instance.pz});
+            const Vec3 delta = root - center;
+            return delta.dot(delta) <= radius_sq;
+        };
+        instances.erase(std::remove_if(instances.begin(), instances.end(), inside), instances.end());
 
         const size_t removed = before - instances.size();
         if (removed > 0) {

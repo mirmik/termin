@@ -12,6 +12,7 @@ from termin.base._geom_native import Vec3
 from termin.geombase import SrgbColor
 
 from termin.foliage import FoliageInstance, TcFoliageData
+from termin.scene import GeneralTransform3
 
 
 _COLOR_INSTANCE = (0.35, 1.00, 0.25, 1.00)
@@ -32,7 +33,6 @@ class FoliageBrushSnapshot:
 
 @dataclass
 class _BrushHit:
-    local_point: Vec3
     world_point: Vec3
     world_normal: Vec3
 
@@ -160,17 +160,18 @@ class FoliageLayerEditorExtension:
 
         world_point = surface.mesh_point
         world_normal = _normalized(surface.mesh_normal)
-        local_point = self._local_point_from_world(world_point)
-        local_normal = self._local_direction_from_world(world_normal)
-        if local_point is None or local_normal is None:
+        entity = self._entity
+        if entity is None or not entity.valid():
+            log.error("[FoliageLayerEditor] brush click ignored: layer entity is not available")
             return True
 
-        local_normal = _normalized(local_normal)
-        self._last_hit = _BrushHit(local_point, world_point, world_normal)
+        self._last_hit = _BrushHit(world_point, world_normal)
         if self._mode == "paint":
-            changed = self._paint(handle, world_point, world_normal, local_point, local_normal)
+            changed = self._paint(handle, entity.transform, world_point, world_normal)
         elif self._mode == "erase":
-            changed = self._erase(handle, world_point, world_normal, local_point)
+            removed = handle.remove_instances_in_world_radius(world_point, self._radius, entity.transform)
+            log.info(f"[FoliageLayerEditor] erased foliage count={removed} total={handle.instance_count}")
+            changed = removed > 0
         else:
             changed = False
 
@@ -183,24 +184,21 @@ class FoliageLayerEditorExtension:
     def _paint(
         self,
         handle: TcFoliageData,
+        layer: GeneralTransform3,
         world_point: Vec3,
         world_normal: Vec3,
-        local_point: Vec3,
-        local_normal: Vec3,
     ) -> bool:
+        # The renderer rotates the growth axis without stretching the prototype.
+        local_normal = layer.transform_direction_inverse(world_normal)
         world_tangent_a, world_tangent_b = _basis_from_normal(world_normal)
         rng = random.Random((handle.version + 1) * 1000003 + handle.instance_count)
         changed = False
-        for index in range(self._stamp_count):
-            if index == 0 and self._stamp_count == 1:
-                paint_local_point = local_point
-            else:
+        for _ in range(self._stamp_count):
+            paint_world_point = world_point
+            if self._stamp_count > 1:
                 ox, oy = _random_disk(rng, self._radius)
                 paint_world_point = world_point + world_tangent_a * ox + world_tangent_b * oy
-                converted = self._local_point_from_world(paint_world_point)
-                if converted is None:
-                    return changed
-                paint_local_point = converted
+            paint_local_point = layer.transform_point_inverse(paint_world_point)
             instance = FoliageInstance()
             instance.px = float(paint_local_point.x)
             instance.py = float(paint_local_point.y)
@@ -222,23 +220,6 @@ class FoliageLayerEditorExtension:
             f"count={self._stamp_count} total={handle.instance_count}"
         )
         return changed
-
-    def _erase(
-        self,
-        handle: TcFoliageData,
-        world_point: Vec3,
-        world_normal: Vec3,
-        local_point: Vec3,
-    ) -> bool:
-        local_radius = self._local_radius_from_world_radius(world_point, world_normal, local_point)
-        removed = handle.remove_instances_in_radius(
-            float(local_point.x),
-            float(local_point.y),
-            float(local_point.z),
-            float(local_radius),
-        )
-        log.info(f"[FoliageLayerEditor] erased foliage count={removed} total={handle.instance_count}")
-        return removed > 0
 
     def _random_scale(self, rng: random.Random) -> float:
         component = self._component
@@ -276,35 +257,6 @@ class FoliageLayerEditorExtension:
             return None
         handle.ensure_loaded()
         return handle
-
-    def _local_point_from_world(self, point: Vec3) -> Vec3 | None:
-        entity = self._entity
-        if entity is None or not entity.valid():
-            log.error("[FoliageLayerEditor] cannot convert point to local space: entity is not available")
-            return None
-        return entity.transform.transform_point_inverse(point)
-
-    def _local_direction_from_world(self, vector: Vec3) -> Vec3 | None:
-        entity = self._entity
-        if entity is None or not entity.valid():
-            log.error(
-                "[FoliageLayerEditor] cannot convert direction to local space: entity is not available"
-            )
-            return None
-        return entity.transform.transform_vector_inverse(vector)
-
-    def _local_radius_from_world_radius(
-        self,
-        world_point: Vec3,
-        world_normal: Vec3,
-        local_point: Vec3,
-    ) -> float:
-        tangent_a, tangent_b = _basis_from_normal(world_normal)
-        local_a = self._local_point_from_world(world_point + tangent_a * self._radius)
-        local_b = self._local_point_from_world(world_point + tangent_b * self._radius)
-        if local_a is None or local_b is None:
-            return self._radius
-        return max(_distance(local_point, local_a), _distance(local_point, local_b))
 
     def _world_point_from_local(self, point: Vec3) -> Vec3 | None:
         entity = self._entity
@@ -352,10 +304,6 @@ def _normalized(vector: Vec3) -> Vec3:
     if length < 0.000001:
         return Vec3(0.0, 0.0, 1.0)
     return vector / length
-
-
-def _distance(a: Vec3, b: Vec3) -> float:
-    return (a - b).norm()
 
 
 def _basis_from_normal(normal: Vec3) -> tuple[Vec3, Vec3]:

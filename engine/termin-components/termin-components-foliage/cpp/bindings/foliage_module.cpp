@@ -9,6 +9,7 @@
 #include <termin/foliage/foliage_data.hpp>
 #include <termin/foliage/foliage_data_registry.hpp>
 #include <termin/foliage/foliage_layer_component.hpp>
+#include <termin/geom/general_transform3.hpp>
 
 namespace nb = nanobind;
 using namespace termin;
@@ -107,6 +108,18 @@ NB_MODULE(_foliage_native, m) {
             FoliageData* data = handle.get();
             return data && data->set_instances(instances);
         }, nb::arg("instances"))
+        .def("remove_instances_in_world_radius",
+             [](TcFoliageData& handle, const Vec3& center, double radius, const GeneralTransform3& layer) -> size_t {
+                 if (!layer.valid()) {
+                     tc_log_error("[FoliageData] cannot erase with an invalid layer transform");
+                     return 0;
+                 }
+                 FoliageData* data = handle.ensure_loaded() ? handle.get() : nullptr;
+                 return data ? data->remove_instances_in_world_radius(center, radius, layer.global_affine()) : 0;
+             },
+             nb::arg("center"),
+             nb::arg("radius"),
+             nb::arg("layer"))
         .def("remove_instances_in_radius",
              &remove_instances_in_radius,
              nb::arg("x"),
