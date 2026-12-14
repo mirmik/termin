@@ -118,7 +118,8 @@ namespace tgfx {
                        float display_px,
                        FontAtlas* font,
                        std::optional<float> coverage_gamma = std::nullopt);
-        void draw_mesh_linear(std::span<const Text2DVertex> vertices,
+        // Returns false if the mesh cannot be submitted, including shader failure.
+        bool draw_mesh_linear(std::span<const Text2DVertex> vertices,
                               termin::LinearColor color,
                               float display_px,
                               FontAtlas* font,
