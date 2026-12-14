@@ -79,6 +79,7 @@ set(TERMIN_RENDER_SOURCES
     src/scene_render_services.cpp
     src/scene_render_execution.cpp
     src/shader_usage_collector.cpp
+    src/texture_upload_selection.cpp
 )
 
 

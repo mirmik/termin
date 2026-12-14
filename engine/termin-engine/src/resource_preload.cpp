@@ -84,6 +84,10 @@ struct tc_resource_preload {
     std::shared_ptr<PreloadState> state = std::make_shared<PreloadState>();
 };
 
+const termin::ResourceSet& termin::ResourcePreload::roots() const& {
+    return op_->state->roots;
+}
+
 tc_resource_preload* tc_preload_resources(const tc_resource_set* set) {
     if (!set) {
         tc_log(TC_LOG_ERROR, "[resources] Missing preload set");

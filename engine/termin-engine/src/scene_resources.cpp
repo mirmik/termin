@@ -72,6 +72,10 @@ struct tc_resource_set {
     }
 };
 
+std::span<const tc_graphics_resource> termin::ResourceSet::entries() const& {
+    return set_->entries;
+}
+
 tc_resource_set* tc_resource_set_new() {
     return new (std::nothrow) tc_resource_set;
 }

@@ -568,7 +568,7 @@ Nsight Systems 2025.3.2. Ни разгон, ни скорость линии п�
 ```bash
 g++ -std=c++20 -DTGFX2_HAS_VULKAN -Wall -Wextra -O2 -shared -fPIC -Isdk/include \
     docs/analysis/cold_relay_vulkan.cpp -Lsdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
-    -ltermin_base -ldl -o "$run/vulkan.so"
+    -ltermin_graphics -ltermin_base -ldl -o "$run/vulkan.so"
 pci=/sys/bus/pci/devices/0000:01:00.0
 for name in link1 idle1; do
     flags=()
@@ -674,3 +674,43 @@ timeout 150s xvfb-run -a sdk/bin/termin_python docs/analysis/cold_relay_upload.p
 timeout 150s xvfb-run -a sdk/bin/termin_python docs/analysis/cold_relay_upload.py \
     "$run/project" "$run/upload.so" "$run/queue.csv" --queue --mib 16 --verify
 ```
+
+### Сверка выбранных версий с первым кадром {#texture-selection}
+
+15 декабря, #4372. На AionShad с Vulkan NVIDIA и Xvfb запустили обычный
+переход MainMenu → ColdRelay и повторный вход через меню. В одном процессе
+сопоставили результат `collect_texture_uploads` и обращения первого кадра
+к `TcTextureCache::ensure`, включая попадания. Ключ состоит из индекса,
+поколения и версии изображения. Для совпавших ключей проверили также имя
+и суммарный размер уровней. Считаются только изображения с данными на CPU.
+В [выборке по версиям](cold_relay_texture_selection.csv) столбцы `selected`
+и `used` показывают принадлежность этим двум наборам.
+
+| Вход | Корни | Выбрано | Использовано | Лишние | Вне подбора |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Первый | 243 | 19 | 24 | 0 | 5 |
+| Повторный | 263 | 19 | 21 | 0 | 2 |
+
+В обоих случаях совпали все 19 ключей и 572 442 636 байт. При первом входе
+вне набора остались `portrait_arthur`, `jump`, `haste`, `eliminate` и `coin`
+(8 733 592 байта). При повторном входе первый кадр обратился также к
+`Snow contact cells` и `Snow boot relief` (349 524 байта). Обе текстуры
+создаёт код следов на снегу. При первом входе они появились во втором
+кадре. Это граница подбора из корней, без обхода всех ресурсов проекта.
+Проверка не охватывает геометрию и изображения, загружаемые в обход кеша.
+В этом прогоне очередь ещё не подключена к переходу.
+
+Используйте копию игры и сборку обеих библиотек из раздела
+[про Vulkan Present](#vulkan-present). Включайте запись ключей только для
+сверки состава, так как она добавляет работу в измеряемый кадр.
+
+```bash
+timeout 280s xvfb-run -a env PROBE_TEXTURE_SELECTION=1 LD_PRELOAD="$run/vulkan.so:$run/frames.so" \
+    sdk/bin/termin_python docs/analysis/cold_relay_frames.py "$run/project" "$run/auto.tree" \
+    --repeat > "$run/auto.log" 2>&1
+python3 docs/analysis/cold_relay_vulkan.py --selection "$run/auto.log" > "$run/selection.csv"
+```
+
+Отдельные прогоны с `--snow-only` и `--skip-resources` вместо `--repeat`
+дошли до 20-го кадра миссии без вызова автоматического подбора. При выходе
+Player записал отмены незавершённых фоновых загрузок как ошибки (#4362).

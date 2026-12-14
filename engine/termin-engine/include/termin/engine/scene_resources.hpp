@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <span>
 #include <stdexcept>
 #include <tcbase/tc_log.h>
 #include <termin/engine/scene_resources.h>
@@ -18,9 +19,15 @@ namespace termin {
             if (!owned)
                 throw std::runtime_error("Could not create resource set");
         }
-        tc_resource_set* get() const {
+        tc_resource_set* get() {
             return set_.get();
         }
+        const tc_resource_set* get() const {
+            return set_.get();
+        }
+        // Borrowed until mutation or destruction of the set.
+        TERMIN_ENGINE_API std::span<const tc_graphics_resource> entries() const&;
+        std::span<const tc_graphics_resource> entries() const&& = delete;
         size_t size() const {
             return tc_resource_set_size(get());
         }
@@ -60,6 +67,9 @@ namespace termin {
         tc_resource_preload* get() const {
             return op_.get();
         }
+        // Immutable snapshot taken before the first enqueue. Lives with this operation.
+        TERMIN_ENGINE_API const ResourceSet& roots() const&;
+        const ResourceSet& roots() const&& = delete;
         tc_resource_load_result status() const {
             return tc_resource_preload_status(get());
         }

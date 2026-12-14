@@ -7,10 +7,12 @@
 #include <termin/lighting/lightmap.hpp>
 #include <termin/lighting/sky_visibility.hpp>
 #include <termin/materials/shader_parser.hpp>
+#include <termin/render/texture_upload_selection.hpp>
 #include <tcbase/profiler_scope.hpp>
 #include <cstdio>
 #include <cstdlib>
 #include <dlfcn.h>
+#include <set>
 #include <unistd.h>
 
 namespace {
@@ -31,10 +33,37 @@ namespace {
         uint64_t images = 0, buffers = 0;
         unsigned copies = 0, uploads = 0;
     } frame;
+
+    const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
+    std::set<tgfx::TcTextureKey> used;
+
+    void log_image(const char* event, const tc_texture* source) {
+        const auto* levels = tc_texture_get_upload(source);
+        if (!levels)
+            return;
+        size_t bytes = 0;
+        for (uint32_t m = 0; m < levels->count; ++m)
+            bytes += levels->levels[m].size;
+        std::fprintf(stderr, "%s %u %u %u %zu %s\n", event, source->pool_index, source->pool_generation,
+                     source->version, bytes, source->name ? source->name : source->uuid);
+    }
 }
 
 // A pass may contain expensive CPU preparation before the first device call.
 namespace termin {
+    TextureUploadSelection collect_texture_uploads(std::span<const tc_graphics_resource> roots) {
+        static auto call = resolve<decltype(&collect_texture_uploads)>(
+            "_ZN6termin23collect_texture_uploadsESt4spanIK20tc_graphics_resourceLm18446744073709551615EE",
+            "libtermin_render.so");
+        auto selection = call(roots);
+        if (trace_selection) {
+            std::fprintf(stderr, "SELECTION %zu %zu\n", roots.size(), selection.size());
+            for (const auto& [key, read] : selection)
+                log_image("SELECTED", read.get());
+        }
+        return selection;
+    }
+
     bool LightmapTexture::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field) {
         static auto call = resolve<bool (*)(LightmapTexture*, tgfx::IRenderDevice&, const tc_sky_visibility*)>(
             "_ZN6termin15LightmapTexture7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibility",
@@ -86,6 +115,9 @@ namespace tgfx {
             "_ZN4tgfx14TcTextureCache6ensureERNS_13IRenderDeviceERNS_23TcDependencyRetirementsEPK10tc_texture");
         const auto before = frame.images;
         const auto handle = call(this, device, retirements, source);
+        if (trace_selection && source && handle &&
+            used.insert({source->pool_index, source->pool_generation, source->version}).second)
+            log_image("USED", source);
         if (source && frame.images != before)
             std::fprintf(stderr, "IMAGE %u %u %u %lu %s\n", handle.id, source->width, source->height,
                          frame.images - before, source->name ? source->name : source->uuid);
@@ -168,6 +200,7 @@ extern "C" VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* inf
     }
     std::fprintf(stderr, "TRANSFER %u %lu %u %lu\n", frame.uploads, frame.images, frame.copies, frame.buffers);
     frame = {};
+    used.clear();
     const tc::ProfilerScope scope("Probe present");
     return present(queue, info);
 }

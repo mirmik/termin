@@ -22,6 +22,8 @@ namespace tgfx {
         auto operator<=>(const TcTextureKey&) const = default;
     };
 
+    TGFX2_API TcTextureKey texture_image_key(const tc_texture& source);
+
     // The device owns the GPU handles. Callers hold the corresponding
     // published texture reads through recording. The cache never holds a read
     // itself, so the last CPU reader can signal retirement on any executor.

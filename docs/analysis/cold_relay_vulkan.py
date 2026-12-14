@@ -35,6 +35,42 @@ def sections(path):
     return frames
 
 
+def texture_selection(path):
+    """Compare the last automatic selection with cache use on each entry, including hits."""
+    selected = {}
+    used = {}
+    expected = None
+    in_mission = False
+    entry = 0
+    for line in path.read_text(errors="replace").splitlines():
+        if line.startswith("SELECTION "):
+            _, roots, count = line.split()
+            expected = int(count)
+            selected.clear()
+        elif line.startswith(("SELECTED ", "USED ")):
+            event, index, generation, version, size, name = line.split(maxsplit=5)
+            key = int(index), int(generation), int(version)
+            records = selected if event == "SELECTED" else used
+            records[key] = int(size), name
+        elif line.startswith("MARK "):
+            frame = ast.literal_eval(line[5:])
+            mission = frame["scene"].endswith("/ColdRelay.scene")
+            if mission and not in_mission:
+                entry += 1
+                if expected != len(selected) or not used:
+                    raise ValueError(f"{path}: missing selection or cache trace at frame {frame['i']}")
+                for key in sorted(selected.keys() | used.keys()):
+                    if key in selected and key in used and selected[key] != used[key]:
+                        raise ValueError(f"{path}: inconsistent size or name for image {key}")
+                    size, name = (selected[key] if key in selected else used[key])
+                    yield [path.stem, entry, frame["i"], roots, *key, size, int(key in selected), int(key in used), name]
+                expected = None
+            in_mission = mission
+            used.clear()
+    if not entry:
+        raise ValueError(f"{path}: no ColdRelay entry")
+
+
 def samples(path):
     frames = sections(path.with_suffix(".tree"))
     link = path.with_suffix(".link")
@@ -82,10 +118,16 @@ def samples(path):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--monitor", nargs=2, metavar=("PCI_DEVICE_DIR", "OUTPUT"), type=Path)
+    parser.add_argument("--selection", action="store_true", help="compare PROBE_TEXTURE_SELECTION records")
     parser.add_argument("args", nargs="+", help="Player command after --, or probe logs")
     options = parser.parse_args()
     if options.monitor:
         monitor(*options.monitor, options.args)
+    elif options.selection:
+        writer = csv.writer(sys.stdout, lineterminator="\n")
+        writer.writerow("run entry frame roots index generation version bytes selected used name".split())
+        for log in options.args:
+            writer.writerows(texture_selection(Path(log)))
     else:
         writer = csv.writer(sys.stdout, lineterminator="\n")
         writer.writerow("run entry frame index link_GT_s_x_width uploads texture_bytes copies buffer_bytes "

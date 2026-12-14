@@ -17,6 +17,10 @@
 #include <tcbase/tc_resource_store.h>
 
 namespace tgfx {
+    TcTextureKey texture_image_key(const tc_texture& source) {
+        return {source.pool_index, source.pool_generation, source.version};
+    }
+
     namespace {
         TextureUsage target_usage(uint32_t usage) {
             // Clears and blits may write the target even without a CPU upload.
@@ -38,10 +42,6 @@ namespace tgfx {
                 return true;
             tc_log_error("TcTextureCache: expected a retained texture version with a complete image descriptor");
             return false;
-        }
-
-        TcTextureKey image_key(const tc_texture& source) {
-            return {source.pool_index, source.pool_generation, source.version};
         }
 
         struct ImagePlan {
@@ -90,7 +90,7 @@ namespace tgfx {
 
         TextureHandle find(const tc_texture& source) {
             std::lock_guard lock(mutex);
-            auto it = entries.find(image_key(source));
+            auto it = entries.find(texture_image_key(source));
             return it == entries.end() ? TextureHandle{} : it->second;
         }
 
@@ -99,7 +99,7 @@ namespace tgfx {
             // Device calls (including destruction of a losing upload) stay outside the lock.
             retirements.observe(source);
             std::lock_guard lock(mutex);
-            auto [it, inserted] = entries.try_emplace(image_key(source), image);
+            auto [it, inserted] = entries.try_emplace(texture_image_key(source), image);
             if (inserted)
                 image = {};
             return it->second;
