@@ -77,8 +77,10 @@ TCBASE_API bool tc_resource_store_release(tc_resource_store* store, tc_handle ha
 TCBASE_API bool tc_resource_store_unpublish(tc_resource_store* store, tc_handle handle);
 
 // Compare with the version used to prepare the update (0 for first load).
-// Success transfers exclusive ownership of a fresh immutable payload to the
-// store. On failure it remains with the caller. Never pass a borrowed payload.
+// Success transfers exclusive ownership of a fresh payload to the store.
+// On failure it remains with the caller. Never pass a borrowed payload.
+// A snapshot pins lifetime. The resource API defines which parameters can
+// change in place and how callers synchronize access to them.
 TCBASE_API bool
 tc_resource_store_publish(tc_resource_store* store, tc_handle handle, uint64_t expected_version, void* payload);
 // Optional name update and non-owning backlink inside the candidate payload.

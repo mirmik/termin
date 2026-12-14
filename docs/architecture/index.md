@@ -21,6 +21,7 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
+| 14.12 | [Изменение параметров ресурсов во время работы](2026-12-14-resource-parameters.md) | [Ресурсы ядра](../canonical-c-layer-resource-storage.md) |
 | 14.08 | [Общий репозиторий и шесть районов](2026-08-14-district-monorepo.md) | [Карта районов](../districts/index.md) |
 | 15.03 | [Канонические имена и пути импорта](2026-03-15-canonical-naming.md) | [Имена пакетов Python](../python-package-naming.md) |
 | 21.08 | [Точность чисел и смысл координат](2026-08-21-numeric-types-and-precision.md) | [Векторы, позы и матрицы](../core/geometry.md) |
