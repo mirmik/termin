@@ -1,5 +1,6 @@
 #include <termin/lighting/shadow.hpp>
 #include <termin/render/execute_context.hpp>
+#include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
 #include <termin/render/standard_deferred_lighting_pass.hpp>
 #include <termin/tc_scene.hpp>
@@ -364,12 +365,20 @@ namespace {
         const std::array<uint8_t, 18> closed{};
         const tc_sky_visibility enclosed{closed.data(), 3, 3, 2, {-1, -1, 0}, 1.0f, 0, nullptr, nullptr};
         require(tc_scene_set_sky_visibility(scene.handle(), &enclosed), "Failed to attach a closed probe volume");
+        // A fullscreen-only view still carries the bake selected during collection.
+        termin::TcSceneRenderItemSource source(scene.handle());
+        termin::RenderItemSourceRequest request{};
+        request.layer_mask = 0;
+        termin::RenderItemSnapshot snapshot;
+        require(source.publish(snapshot, request), "Failed to capture deferred probes");
+        context.render_item_snapshot = &snapshot;
+        require(tc_scene_set_sky_visibility(scene.handle(), nullptr), "Failed to clear the probe volume");
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 1.0f);
         for (float metallic : {0.0f, 1.0f}) {
             render_lighting(metallic);
             check_pixels(pixels, metallic);
         }
-        require(tc_scene_set_sky_visibility(scene.handle(), nullptr), "Failed to clear the probe volume");
+        context.render_item_snapshot = nullptr; // Remaining checks run the standalone fullscreen pass.
 
         scene_services.lights = {};
         shadows.clear();
@@ -532,6 +541,7 @@ int main(int argc, char** argv) {
         result = 1;
     }
     tc_scene_pool_shutdown();
+    tc_baked_lighting_shutdown();
     tc_scene_ext_registry_shutdown();
     tc_shader_shutdown();
     return result;

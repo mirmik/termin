@@ -364,7 +364,7 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         const std::string pass_name = get_pass_name();
         const RenderItemTaskPlanningContract task_contract =
             gbuffer_task_contract(opaque_phase, shader_contract, pass_name.c_str());
-        const auto* sky = tc_scene_get_sky_visibility(scene);
+        const auto* sky = render_scene_sky_visibility(scene, snapshot);
         const bool has_lightmap = sky && sky->lightmap;
         if (!has_lightmap)
             lightmap_.destroy();

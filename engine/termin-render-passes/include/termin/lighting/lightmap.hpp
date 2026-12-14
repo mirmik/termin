@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include <termin/render_passes/export.h>
 #include <tgfx2/handles.hpp>
@@ -12,6 +13,10 @@ namespace tgfx {
 }
 
 namespace termin {
+
+    namespace detail {
+        template <class Params> struct LightingTexture;
+    }
 
     struct MaterialPipelinePassContract;
 
@@ -25,6 +30,9 @@ namespace termin {
     };
     static_assert(sizeof(LightmapParams) == 16);
 
+    // As with the sky grid, passes share a device image only while retained.
+    // Serialize prepare and destruction with device use. Parameter references
+    // last until replacement.
     class TERMIN_RENDER_PASSES_API LightmapTexture {
     public:
         LightmapTexture() = default;
@@ -35,16 +43,12 @@ namespace termin {
         bool prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field);
         void destroy();
 
-        tgfx::TextureHandle texture() const { return texture_; }
-        tgfx::SamplerHandle sampler() const { return sampler_; }
-        const LightmapParams& params() const { return params_; }
+        tgfx::TextureHandle texture() const;
+        tgfx::SamplerHandle sampler() const;
+        const LightmapParams& params() const;
 
     private:
-        tgfx::IRenderDevice* device_ = nullptr;
-        tgfx::TextureHandle texture_{};
-        tgfx::SamplerHandle sampler_{};
-        LightmapParams params_{};
-        uint64_t revision_ = 0;
+        std::shared_ptr<detail::LightingTexture<LightmapParams>> image_;
     };
 
 } // namespace termin

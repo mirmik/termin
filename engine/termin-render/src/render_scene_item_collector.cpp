@@ -5,8 +5,17 @@
 #include <tcbase/tc_log.hpp>
 #include <tcbase/profiler_scope.hpp>
 
+extern "C" {
+#include <core/tc_baked_lighting.h>
+#include <core/tc_scene_render_state.h>
+}
+
 namespace termin {
     namespace {
+
+        void release_scene_lighting(const void* read) {
+            tc_baked_lighting_read_release(static_cast<const tc_baked_lighting*>(read));
+        }
 
         const char* safe_pass_name(const RenderSceneItemCollectRequest& request) {
             return request.debug_pass_name ? request.debug_pass_name : "RenderSceneItemCollector";
@@ -62,6 +71,15 @@ namespace termin {
 
     } // namespace
 
+    const tc_sky_visibility* render_scene_sky_visibility(tc_scene_handle scene, const RenderItemSnapshot* snapshot) {
+        if (snapshot) {
+            const auto& captured = snapshot->storage().source_snapshot;
+            if (captured.get_deleter() == release_scene_lighting)
+                return captured ? tc_baked_lighting_field(static_cast<const tc_baked_lighting*>(captured.get())) : nullptr;
+        }
+        return tc_scene_get_sky_visibility(scene);
+    }
+
     bool collect_scene_materials(const RenderSceneItemCollectRequest& request, tc_material_sink& sink) {
         const tc::ProfilerScope scope("Material dependency enumeration");
         if (!tc_scene_handle_valid(request.scene) || !sink.emit) {
@@ -99,6 +117,10 @@ namespace termin {
             tc::Log::error("[%s] cannot collect scene RenderItems: scene is invalid", safe_pass_name(request));
             return false;
         }
+        // Freeze the same lighting revision used for per-instance lightmap
+        // geometry, even for an empty view or a fullscreen-only pipeline.
+        output.source_snapshot = RenderItemCollection::SourceSnapshot{
+            tc_scene_baked_lighting_read(request.scene), release_scene_lighting};
         if (request.layer_mask == 0)
             return true;
         CollectCallbackData data;

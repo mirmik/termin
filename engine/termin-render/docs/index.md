@@ -38,6 +38,28 @@
 `RenderEngine::execute_pipeline`. Выбор проходов и распределение ресурсов
 остаются общими с Graphics SDK.
 
+## Запечённое освещение
+
+`BakedLighting.load(path)` читает файл нативно, возвращает сильную ссылку
+на ресурс, `None` при отсутствии файла и возбуждает `ValueError` при ошибке
+чтения. Пробы, атлас и UV доступны нескольким сценам без копирования.
+
+```python
+from termin.render import BakedLighting, scene_render_state
+
+lighting = BakedLighting.load("Scenes/Room.scene.lighting")
+if lighting is not None:
+    scene_render_state(room).set_baked_lighting(lighting)
+    scene_render_state(preview).set_baked_lighting(lighting)
+```
+
+`state.baked_lighting` возвращает владельца записи. Его `version` показывает
+текущую версию ресурса. Сцена удерживает версию на момент подключения.
+После изменения файла повтори `load` и `set_baked_lighting` для каждой
+сцены, которую нужно обновить. При том же содержимом файла сохраняются
+версия и кеш временной геометрии. `state.clear_sky_visibility()` снимает
+привязку только с этой сцены.
+
 ## Карты освещения
 
 `scene_render_state(scene).set_sky_visibility(origin, spacing, values, sh=sh,
@@ -50,7 +72,7 @@ lightmap=pixels, lightmap_bindings=bindings)` устанавливает про�
 В `bindings` передайте по одной паре `(entity_uuid, uvs)` на экземпляр.
 UUID — непустая строка. Строки непрерывного массива `float32[N,2]` с
 координатами UV от 0 до 1 идут по углам треугольников в порядке рисования
-непустых секций. Сцена копирует эти данные. Установка не требует наличия
+непустых секций. При ручной установке отдельный ресурс копирует эти данные. Установка не требует наличия
 сущностей и загруженных мешей. При ошибке установки прежнее поле сохраняется.
 
 При сборе кадра `tc_scene_get_lightmap_mesh_for_geometry` находит UV по
@@ -63,7 +85,7 @@ UUID сущности и строит временный меш из удерж�
 
 Состояние атласа доступно через
 `has_lightmaps`. Вызов `set_sky_visibility` без атласа заменяет пробы и
-снимает карты, а `clear_sky_visibility()` освобождает все данные запекания.
+снимает карты, а `clear_sky_visibility()` снимает и пробы, и карты.
 
 ## Два перечисления материалов
 

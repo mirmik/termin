@@ -46,19 +46,14 @@ def _changes(geometry: Geometry, lighting: Lighting) -> dict:
 
 def apply_baked_lighting(scene, scene_path: str | Path) -> bool:
     """Install the sidecar without inspecting the scene. Input comparisons belong to the baker."""
-    from termin.render import scene_render_state
+    from termin.render import BakedLighting, scene_render_state
 
     path = lighting_path(scene_path)
     state = scene_render_state(scene)
     try:
-        lighting = Lighting.read(path)
-        if lighting:
-            atlas = lighting.lightmap
-            state.set_sky_visibility(
-                lighting.grid["origin"], lighting.grid["spacing"], lighting.values, lighting.indirect, sh=lighting.sh,
-                lightmap=atlas.pixels if atlas else None,
-                lightmap_bindings=list(atlas.layout.bindings(lighting.objects)) if atlas else None,
-            )
+        lighting = BakedLighting.load(path)
+        if lighting is not None:
+            state.set_baked_lighting(lighting)
             return True
     except (OSError, ValueError, RuntimeError, TypeError) as error:
         log.error(f"[BakeLighting] Cannot apply {path}: {error}")

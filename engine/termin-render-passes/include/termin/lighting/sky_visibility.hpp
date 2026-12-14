@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 
 #include <termin/render_passes/export.h>
 #include <tgfx2/handles.hpp>
@@ -13,6 +14,10 @@ namespace tgfx {
 
 namespace termin {
 
+    namespace detail {
+        template <class Params> struct LightingTexture;
+    }
+
     struct alignas(16) SkyVisibilityStd140 {
         float origin[3];
         float spacing;
@@ -23,8 +28,9 @@ namespace termin {
     };
     static_assert(sizeof(SkyVisibilityStd140) == 48);
 
-    // The scene owns the CPU samples. Each pass caches only the device-local
-    // representation and a process-unique revision, never a borrowed scene pointer.
+    // The caller retains the CPU samples through prepare. Passes share the
+    // uploaded image by device and nonzero revision. Serialize prepare and
+    // destruction with device use. Parameter references last until replacement.
     class TERMIN_RENDER_PASSES_API SkyVisibilityAtlas {
     public:
         SkyVisibilityAtlas() = default;
@@ -35,16 +41,12 @@ namespace termin {
         bool prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward_surface);
         void destroy();
 
-        tgfx::TextureHandle texture() const { return texture_; }
-        tgfx::SamplerHandle sampler() const { return sampler_; }
-        const SkyVisibilityStd140& params() const { return params_; }
+        tgfx::TextureHandle texture() const;
+        tgfx::SamplerHandle sampler() const;
+        const SkyVisibilityStd140& params() const;
 
     private:
-        tgfx::IRenderDevice* device_ = nullptr;
-        tgfx::TextureHandle texture_{};
-        tgfx::SamplerHandle sampler_{};
-        SkyVisibilityStd140 params_{};
-        uint64_t revision_ = 0;
+        std::shared_ptr<detail::LightingTexture<SkyVisibilityStd140>> image_;
         uint64_t warned_revision_ = 0;
     };
 

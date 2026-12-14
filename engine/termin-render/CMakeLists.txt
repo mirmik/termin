@@ -56,6 +56,8 @@ set(TERMIN_RENDER_SOURCES
     src/tc_light_capability.c
     src/tc_camera_capability.c
     src/tc_scene_drawable.c
+    src/tc_baked_lighting.cpp
+    src/tc_baked_lighting_file.cpp
     src/tc_scene_lightmaps.c
     src/tc_scene_render_mount.c
     src/tc_scene_render_state.c
@@ -120,6 +122,11 @@ target_link_libraries(termin_render PUBLIC
     termin_scene::termin_scene
     termin_lighting::termin_lighting
 )
+
+if(NOT TARGET ZLIB::ZLIB)
+    find_package(ZLIB REQUIRED)
+endif()
+target_link_libraries(termin_render PRIVATE ZLIB::ZLIB)
 
 if(UNIX AND NOT APPLE)
     target_link_libraries(termin_render PRIVATE m)
@@ -229,6 +236,10 @@ if(TERMIN_BUILD_TESTS)
     add_executable(
         termin_render_scene_item_snapshot_test
         tests/test_render_scene_item_snapshot.cpp)
+    find_package(Threads REQUIRED)
+    add_executable(termin_render_baked_lighting_test tests/test_baked_lighting.cpp)
+    target_link_libraries(termin_render_baked_lighting_test PRIVATE termin_render Threads::Threads)
+    add_test(NAME termin_render_baked_lighting_test COMMAND termin_render_baked_lighting_test)
     add_executable(termin_render_static_mesh_batch_test tests/test_static_mesh_batch.cpp)
     target_link_libraries(termin_render_static_mesh_batch_test PRIVATE termin_render)
     add_test(NAME termin_render_static_mesh_batch_test COMMAND termin_render_static_mesh_batch_test)
@@ -246,6 +257,7 @@ if(TERMIN_BUILD_TESTS)
         termin_render_project_surface_contract_test
         termin_render_scene_item_snapshot_test
         termin_render_static_mesh_batch_test
+        termin_render_baked_lighting_test
         PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 endif()

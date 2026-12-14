@@ -2,6 +2,7 @@
 #ifndef TC_SCENE_RENDER_STATE_H
 #define TC_SCENE_RENDER_STATE_H
 
+#include "core/tc_baked_lighting.h"
 #include "core/tc_entity_pool.h"
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_lighting.h"
@@ -15,38 +16,12 @@
 extern "C" {
 #endif
 
-// Derived lighting is owned by the scene, separate from the authored settings.
-// Sky visibility is UNORM8, x contiguous, then y, then z. Origin is the first probe.
-// Optional diffuse light, including Lambertian 1/pi before receiver albedo and
-// AO, is either a linear RGB triplet (indirect) or four linear RGB triplets
-// per probe (sh). The SH order is DC, X, Y, Z in world space. All components
-// must be finite. Only the directional X, Y, Z coefficients may be negative.
-typedef struct tc_sky_visibility {
-    const uint8_t* values;
-    uint32_t size_x, size_y, size_z;
-    float origin[3];
-    float spacing;
-    uint64_t revision;
-    const float* indirect;
-    const float* sh;
-    // Optional [height, width, 4] float32. Visibility, then full linear diffuse RGB.
-    const float* lightmap;
-    uint32_t lightmap_width, lightmap_height;
-} tc_sky_visibility;
-
-// The scene copies the UUID and float2 UVs in draw order of nonempty sections.
-// No live entity or mesh is needed to install a binding.
-typedef struct tc_lightmap_binding {
-    const char* entity_uuid;
-    const float* uvs;
-    size_t corner_count;
-} tc_lightmap_binding;
-
 typedef struct tc_scene_render_state {
     tc_scene_lighting lighting;
     tc_scene_skybox skybox;
     tc_srgb_color background_color;
-    tc_sky_visibility sky_visibility;
+    tc_baked_lighting_handle baked_lighting;
+    const tc_baked_lighting* baked_version;
     struct tc_scene_lightmaps* lightmaps;
 } tc_scene_render_state;
 
@@ -59,6 +34,13 @@ TC_API tc_scene_render_state* tc_scene_render_state_get(tc_scene_handle scene);
 
 // Ensure render-state extension is attached to scene.
 TC_API bool tc_scene_render_state_ensure(tc_scene_handle scene);
+
+// The scene owns the record and pins the version selected at attachment.
+// Reattach to pick up a reimport. The getter returns a weak record handle.
+// The read returns an independent snapshot, released by tc_baked_lighting_read_release.
+TC_API bool tc_scene_set_baked_lighting(tc_scene_handle scene, tc_baked_lighting_handle handle);
+TC_API tc_baked_lighting_handle tc_scene_get_baked_lighting(tc_scene_handle scene);
+TC_API const tc_baked_lighting* tc_scene_baked_lighting_read(tc_scene_handle scene);
 
 // Getter borrows until scene destruction or replacement. Setter copies the field
 // and assigns a process-wide revision. Pass NULL to detach a previous bake.

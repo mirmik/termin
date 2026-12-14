@@ -1,5 +1,7 @@
 #include <termin/lighting/sky_visibility.hpp>
 
+#include "lighting_texture.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -12,28 +14,35 @@
 
 namespace termin {
 
-    SkyVisibilityAtlas::~SkyVisibilityAtlas() {
-        destroy();
+    using SkyImage = detail::LightingTexture<SkyVisibilityStd140>;
+
+    SkyVisibilityAtlas::~SkyVisibilityAtlas() = default;
+
+    tgfx::TextureHandle SkyVisibilityAtlas::texture() const {
+        return image_ && !image_->lifetime.expired() ? image_->texture : tgfx::TextureHandle{};
+    }
+
+    tgfx::SamplerHandle SkyVisibilityAtlas::sampler() const {
+        return image_ && !image_->lifetime.expired() ? image_->sampler : tgfx::SamplerHandle{};
+    }
+
+    const SkyVisibilityStd140& SkyVisibilityAtlas::params() const {
+        static constexpr SkyVisibilityStd140 empty{};
+        return image_ ? image_->params : empty;
     }
 
     void SkyVisibilityAtlas::destroy() {
-        if (texture_) {
-            device_->destroy(texture_);
-        }
-        texture_ = {};
-        sampler_ = {}; // Borrowed from IRenderDevice::ensure_sampler.
-        params_ = {};
-        revision_ = 0;
+        image_.reset();
         warned_revision_ = 0;
-        device_ = nullptr;
     }
 
     bool SkyVisibilityAtlas::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward_surface) {
-        if (device_ != &device) {
+        if (image_ && !image_->belongs_to(device))
             destroy();
-            device_ = &device;
-        }
         const uint64_t revision = field ? field->revision : 0;
+        // The neutral texture is always the same. A hand-built field with
+        // revision zero has no identity and must never alias it or another field.
+        const bool shareable = !field || revision != 0;
         // A surface can become visible after another material has already
         // caused the pass to upload this grid.
         if (field && forward_surface && warned_revision_ != revision) {
@@ -44,8 +53,14 @@ namespace termin {
                 warned_revision_ = revision;
             }
         }
-        if (texture_ && revision == revision_) {
+        if (image_ && image_->cache && image_->revision == revision && shareable)
             return true;
+        auto cache = shareable ? device.get_or_create_cache<SkyImage::Cache>() : nullptr;
+        if (cache) {
+            if (auto held = cache->find(revision)) {
+                image_ = std::move(held);
+                return true;
+            }
         }
 
         // A neutral descriptor is still required by backends such as WebGPU
@@ -118,31 +133,10 @@ namespace termin {
             }
         }
 
-        tgfx::SamplerDesc linear;
-        linear.address_u = linear.address_v = tgfx::AddressMode::ClampToEdge;
-        sampler_ = device.ensure_sampler(linear);
-        if (!sampler_) {
-            tc::Log::error("[SkyVisibility] failed to obtain a linear sampler");
+        auto replacement = SkyImage::upload(device, revision, std::move(cache), params, desc, pixels);
+        if (!replacement)
             return false;
-        }
-        const auto replacement = device.create_texture(desc);
-        if (!replacement) {
-            tc::Log::error("[SkyVisibility] failed to create %u x %u atlas", desc.width, desc.height);
-            return false;
-        }
-        try {
-            device.upload_texture(replacement, pixels);
-        } catch (...) {
-            tc::Log::error("[SkyVisibility] failed to upload the atlas");
-            device.destroy(replacement);
-            throw;
-        }
-        if (texture_) {
-            device.destroy(texture_);
-        }
-        texture_ = replacement;
-        revision_ = revision;
-        params_ = params;
+        image_ = std::move(replacement);
         return true;
     }
 

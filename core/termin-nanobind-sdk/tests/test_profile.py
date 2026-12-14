@@ -31,7 +31,8 @@ def _repository_files(
     files: list[Path] = []
     for directory, child_directories, filenames in os.walk(REPO_ROOT):
         child_directories[:] = [
-            name for name in child_directories if name not in IGNORED_DIRECTORIES
+            name for name in child_directories
+            if name not in IGNORED_DIRECTORIES and not name.startswith(".termin-docs-build-")
         ]
         root = Path(directory)
         files.extend(
@@ -130,7 +131,7 @@ def test_embedded_entrypoint_requires_explicit_matching_registration(
     (graphics / "CMakeLists.txt").write_text(
         "nanobind_add_module(_extension NB_SHARED probe.cpp)\n", encoding="utf-8"
     )
-    for generated in ("sdk", "sdk-core", "sdk-graphics", "_site"):
+    for generated in ("sdk", "sdk-core", "sdk-graphics", "_site", ".termin-docs-build-fixture"):
         directory = tmp_path / generated
         directory.mkdir()
         (directory / "generated.cpp").write_text("NB_MODULE(_ignored, module) {}\n")

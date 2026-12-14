@@ -176,6 +176,7 @@ with open_authoring_project("Demo.terminproj") as project:
              sh=sh, lightmap=atlas).write(lighting_path(path))
     assert project.scene_manager.close_scene(builder.key)
     with (
+        patch.object(Lighting, "read", side_effect=AssertionError("runtime decoded lighting in Python")) as read,
         patch.object(Geometry, "collect") as geometry,
         patch.object(LightInputs, "collect") as lights,
         patch.object(mesh, "prepare_geometry", wraps=mesh.prepare_geometry) as load_mesh,
@@ -187,11 +188,13 @@ with open_authoring_project("Demo.terminproj") as project:
         state = scene_render_state(scene)
         assert apply_baked_lighting(scene, path)
         assert state.has_lightmaps and state.has_sky_visibility and state.has_directional_lighting
+        assert state.baked_lighting.is_valid
         assert not mesh.is_loaded and not material.is_loaded
         scene.remove_entity(receiver)
         scene.uuid = "replacement"
         assert apply_baked_lighting(scene, path)
         assert state.has_lightmaps and state.has_sky_visibility and state.has_directional_lighting
+        read.assert_not_called()
         geometry.assert_not_called()
         lights.assert_not_called()
         load_mesh.assert_not_called()

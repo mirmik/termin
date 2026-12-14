@@ -887,6 +887,58 @@ TEST_CASE("MeshRenderer keeps one material publication across a reload inside an
     tc_material_shutdown();
 }
 
+TEST_CASE("Scene snapshots distinguish a captured empty bake from a standalone pass") {
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
+    auto scene = termin::TcSceneRef::create("lighting-only");
+    const auto handle = scene.handle();
+    const auto baseline = tc_baked_lighting_count();
+    termin::TcSceneRenderItemSource source(handle);
+    termin::RenderItemSourceRequest request{};
+    request.layer_mask = 0;
+    termin::RenderItemSnapshot unlit;
+    REQUIRE(source.publish(unlit, request));
+    CHECK_EQ(unlit.item_count(), 0u);
+
+    uint8_t sample = 45;
+    const tc_sky_visibility field{&sample, 1, 1, 1, {0, 0, 0}, 1};
+    REQUIRE(tc_scene_set_sky_visibility(handle, &field));
+    CHECK(termin::render_scene_sky_visibility(handle, &unlit) == nullptr);
+    CHECK(termin::render_scene_sky_visibility(handle, nullptr) == tc_scene_get_sky_visibility(handle));
+
+    termin::RenderItemSnapshot lit;
+    REQUIRE(source.publish(lit, request));
+    const auto* first = termin::render_scene_sky_visibility(handle, &lit);
+    REQUIRE(first && first == tc_scene_get_sky_visibility(handle));
+    auto moved = std::move(lit);
+    sample = 91;
+    REQUIRE(tc_scene_set_sky_visibility(handle, &field));
+    CHECK_EQ(tc_baked_lighting_count(), baseline + 1); // The frame retains data, not the record.
+    CHECK(termin::render_scene_sky_visibility(handle, &moved) == first);
+    CHECK_EQ(first->values[0], 45u);
+    CHECK(termin::render_scene_sky_visibility(handle, &unlit) == nullptr);
+
+    // Reusing the same storage for a different source drops the tc_scene
+    // adapter tag as well as any retained data.
+    struct ManualSource final : termin::RenderItemSource {
+        const char* source_name() const noexcept override { return "manual"; }
+        bool collect_items(const termin::RenderItemSourceRequest&, termin::RenderItemCollection&,
+                           termin::RenderItemSnapshotCounters&) override { return true; }
+    } manual;
+    REQUIRE(manual.publish(unlit, {}));
+    CHECK(termin::render_scene_sky_visibility(handle, &unlit) == tc_scene_get_sky_visibility(handle));
+    REQUIRE(source.publish(unlit, request));
+    REQUIRE(tc_scene_set_sky_visibility(handle, nullptr));
+    const auto* second = termin::render_scene_sky_visibility(handle, &unlit);
+    REQUIRE(second);
+    CHECK_NEQ(second->revision, first->revision);
+    CHECK_EQ(second->values[0], 91u);
+    CHECK_EQ(tc_baked_lighting_count(), baseline);
+    scene.destroy();
+    CHECK_EQ(first->values[0], 45u);
+    CHECK_EQ(second->values[0], 91u);
+}
+
 TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each scene instance") {
     tc_scene_ext_registry_init();
     tc_scene_render_state_extension_init();
@@ -1031,6 +1083,9 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         termin::TcSceneRenderItemSource items(handle);
         termin::RenderItemSnapshot frame;
         REQUIRE(items.publish(frame, {}));
+        const auto* captured_light = termin::render_scene_sky_visibility(handle, &frame);
+        REQUIRE(captured_light && captured_light->lightmap && captured_light->sh);
+        CHECK_EQ(captured_light->revision, revision);
         const tc_mesh* captured = nullptr;
         for (const auto& item : frame.items()) {
             if ((item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED) && tc_mesh_handle_eq(item.payload.mesh.mesh_handle, a))
@@ -1069,6 +1124,8 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         const auto replacement = inspect(right_renderer, right_uv, 4);
         REQUIRE(tc_scene_set_sky_visibility(handle, nullptr));
         CHECK_FALSE(tc_mesh_is_valid(replacement));
+        CHECK(termin::render_scene_sky_visibility(handle, &frame) == captured_light);
+        CHECK_EQ(captured_light->lightmap[6], 100000.0f);
         inspect(right_renderer, nullptr, 0);
         REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 1));
         const auto last = inspect(right_renderer, right_uv, 4);
@@ -1084,6 +1141,8 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         CHECK_EQ(tc_mesh_count(), before);
         CHECK_EQ(first_x(captured), 0.0f);
         CHECK(tc_vertex_layout_find(&captured->layout, "lightmap_uv") != nullptr);
+        CHECK_EQ(captured_light->lightmap[6], 100000.0f);
+        CHECK_EQ(captured_light->sh[0], 0.25f);
     }
     tc_mesh_shutdown();
     tc_material_shutdown();

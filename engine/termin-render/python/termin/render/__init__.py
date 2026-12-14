@@ -4,6 +4,7 @@ from termin_nanobind.runtime import preload_sdk_libs
 preload_sdk_libs("termin_render")
 
 from termin.render._render_native import (
+    BakedLighting,
     DebugGeometryDrawer,
     DebugGeometryTypeRegistration,
     PhaseDrawCall,
@@ -55,6 +56,7 @@ from termin.render.viewport_config import (
 )
 
 __all__ = [
+    "BakedLighting",
     "DEFAULT_GEOMETRY_ID",
     "DebugGeometryDrawer",
     "DebugGeometryTypeRegistration",

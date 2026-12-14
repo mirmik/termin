@@ -124,6 +124,7 @@ void tc_init(void) {
 
     tc_audio_runtime_init();
     tc_mesh_init();
+    tc_baked_lighting_init();
     tc_texture_init();
     tc_shader_init();
     tc_shader_program_init();
@@ -167,6 +168,7 @@ void tc_shutdown(void) {
     tc_shader_program_shutdown();
     tc_shader_shutdown();
     tc_texture_shutdown();
+    tc_baked_lighting_shutdown();
     tc_mesh_shutdown();
     tc_audio_runtime_shutdown();
     tc_component_registry_cleanup();

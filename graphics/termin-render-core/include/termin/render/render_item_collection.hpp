@@ -44,6 +44,12 @@ namespace termin {
     // retains capacity between frame snapshots.
     struct RENDER_CORE_API RenderItemCollection {
         std::vector<tc_render_item> items;
+        // One adapter-owned read for the whole collection, independent of the
+        // item list (which batching can replace). The release function also
+        // identifies the adapter when it explicitly captured an empty value.
+        using SourceSnapshot = std::unique_ptr<const void, void (*)(const void*)>;
+        SourceSnapshot source_snapshot{nullptr, nullptr};
+
         // Source-adapter payloads whose concrete types remain outside render core.
         // RenderItems may reference these values through source.adapter_data. The
         // collection owns them for the complete immutable snapshot lifetime.
@@ -142,6 +148,7 @@ namespace termin {
             std::fill(texture_slots_.begin(), texture_slots_.end(), nullptr);
             texture_versions_.clear();
             adapter_payloads.clear();
+            source_snapshot = SourceSnapshot{nullptr, nullptr};
             active_line_batch_points = 0;
             active_text_batch_strings = 0;
             active_foliage_batch_strings = 0;

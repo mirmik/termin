@@ -125,6 +125,10 @@ if(TERMIN_BUILD_TESTS)
     target_link_libraries(termin_base_resource_test PRIVATE termin_base)
     add_test(NAME termin_base_resource_test COMMAND termin_base_resource_test)
 
+    add_executable(termin_base_sha256_test tests/test_sha256.cpp)
+    target_link_libraries(termin_base_sha256_test PRIVATE termin_base)
+    add_test(NAME termin_base_sha256_test COMMAND termin_base_sha256_test)
+
     add_executable(termin_base_resource_store_test tests/test_resource_store.cpp)
     target_include_directories(termin_base_resource_store_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard

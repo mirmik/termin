@@ -8,6 +8,7 @@
 #include <termin/lighting/lighting_ubo.hpp>
 #include <termin/render/camera_capability.hpp>
 #include <termin/render/execute_context.hpp>
+#include <termin/render/render_scene_item_collector.hpp>
 #include <termin/render/scene_render_services.hpp>
 #include <termin/render/shader_resource_apply.hpp>
 #include <tgfx2/builtin_shader_sources.hpp>
@@ -177,7 +178,7 @@ namespace termin {
             destroy();
             device_ = &device;
         }
-        if (!sky_visibility_.prepare(device, tc_scene_get_sky_visibility(scene), false)) {
+        if (!sky_visibility_.prepare(device, render_scene_sky_visibility(scene, ctx.render_item_snapshot), false)) {
             return;
         }
         LightingUBO lighting;

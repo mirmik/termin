@@ -6,6 +6,30 @@
 
 namespace {
 
+    void test_source_snapshot_lifetime() {
+        struct Probe {
+            mutable unsigned releases = 0;
+        } first, second;
+        const auto release = +[](const void* data) { ++static_cast<const Probe*>(data)->releases; };
+        using Read = termin::RenderItemCollection::SourceSnapshot;
+        termin::RenderItemCollection source, destination;
+        source.source_snapshot = Read{&first, release};
+        destination.source_snapshot = Read{&second, release};
+        destination = std::move(source);
+        assert(second.releases == 1 && first.releases == 0);
+        assert(destination.source_snapshot.get() == &first);
+        destination.clear();
+        destination.clear();
+        assert(first.releases == 1 && second.releases == 1);
+        assert(!destination.source_snapshot && !destination.source_snapshot.get_deleter());
+
+        destination.source_snapshot = Read{nullptr, release};
+        auto empty = std::move(destination);
+        assert(!empty.source_snapshot && empty.source_snapshot.get_deleter() == release);
+        empty.clear();
+        assert(!empty.source_snapshot.get_deleter());
+    }
+
     void test_mesh_capture() {
         tc_mesh_init();
         const auto h = tc_mesh_create("frame-mesh");
@@ -319,6 +343,7 @@ namespace {
 
 int main() {
     static_assert(std::is_standard_layout_v<tc_render_item_source>);
+    test_source_snapshot_lifetime();
     test_mesh_capture();
     test_material_capture();
     test_shader_capture();

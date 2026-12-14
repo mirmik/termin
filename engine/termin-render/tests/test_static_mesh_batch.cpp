@@ -12,6 +12,8 @@ extern "C" {
 #include <core/tc_drawable_capability.h>
 #include <core/tc_entity_pool.h>
 #include <core/tc_scene.h>
+#include <core/tc_scene_render_state.h>
+#include <termin_scene/internal/tc_scene_extension_registry.h>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_shader_registry.h>
 }
@@ -147,9 +149,18 @@ namespace {
         assert(cache.stats().rebuilt_batches == 1 && cache.stats().merged_geometry == 2);
         const auto original_mesh = original.item(0)->payload.mesh.mesh_handle;
         assert(termin::TcMesh(original_mesh).index_count() == 6);
+        // A warm batch reuses geometry, while lighting belongs to this frame.
+        const uint8_t sample = 78;
+        const tc_sky_visibility field{&sample, 1, 1, 1, {0, 0, 0}, 1};
+        assert(tc_scene_set_sky_visibility(scene, &field));
+        assert(!termin::render_scene_sky_visibility(scene, &original));
         auto warm = publish();
         assert(cache.stats().reused_batches == 1 && cache.stats().rebuilt_batches == 0);
         assert(tc_mesh_handle_eq(warm.item(0)->payload.mesh.mesh_handle, original_mesh));
+        const auto* captured = termin::render_scene_sky_visibility(scene, &warm);
+        assert(captured && captured == tc_scene_get_sky_visibility(scene));
+        assert(tc_scene_set_sky_visibility(scene, nullptr));
+        assert(termin::render_scene_sky_visibility(scene, &warm) == captured && captured->values[0] == sample);
 
         tc_entity_pool_set_visible(pool, second_id, false);
         check_drop();
@@ -231,6 +242,8 @@ namespace {
 } // namespace
 int main() {
     check_collision_index();
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
     tc_shader_init();
     tc_texture_init();
     tc_mesh_init();
@@ -577,6 +590,8 @@ int main() {
     tc_entity_pool_remove_component(pool, first_id, &first);
     tc_entity_pool_remove_component(pool, second_id, &second);
     tc_scene_free(scene);
+    tc_baked_lighting_shutdown();
+    tc_scene_ext_registry_shutdown();
     assert(tc_material_release(material));
     tc_material_shutdown();
     tc_texture_shutdown();

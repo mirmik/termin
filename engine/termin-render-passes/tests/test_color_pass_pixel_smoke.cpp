@@ -486,7 +486,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         tc_scene_set_ambient_srgb_color(scene.handle(), {1, 1, 1, 1}, 0.5f);
         std::array<uint8_t, 12> visibility{0, 0, 255, 0, 0, 255, 0, 0, 255, 0, 0, 255};
         tc_sky_visibility field{visibility.data(), 3, 2, 2, {-1, -0.5f, 0}, 1.0f, 0, nullptr, nullptr};
-        const bool sky_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
+        const bool sky_ok = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
                             render_scene("forward sky and emission", false, 1.0f);
         std::array<float, 36> indirect{};
         for (size_t i = 0; i < visibility.size(); ++i) {
@@ -495,7 +495,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
             indirect[i * 3 + 2] = 2.0f;
         }
         field.indirect = indirect.data();
-        const bool indirect_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
+        const bool indirect_ok = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
                                  render_scene("forward sky, indirect and emission", false, 1.0f, 0.125f, 0.375f);
         std::array<float, 12 * 12> sh{};
         for (size_t i = 0; i < visibility.size(); ++i) {
@@ -508,7 +508,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         }
         field.indirect = nullptr;
         field.sh = sh.data();
-        const bool directional_ok = tc_scene_set_sky_visibility(scene.handle(), &field) &&
+        const bool directional_ok = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
                                     render_scene("forward sky, SH and emission", false, 1.0f, 0.25f, 0.125f);
 
         // The red and green receivers share one source mesh and evaluator.
@@ -537,7 +537,9 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
             visibility[i] = 0;
         field.lightmap = nullptr;
         field.lightmap_width = field.lightmap_height = 0;
-        const bool removed = tc_scene_set_sky_visibility(scene.handle(), &field) && source.publish(snapshot, {}) &&
+        const bool removed = tc_scene_set_sky_visibility(scene.handle(), &field) &&
+                             render_scene("retained forward lightmap", false, 1.0f, 0.625f, 0.125f) &&
+                             source.publish(snapshot, {}) &&
                              render_scene("forward after lightmap removal", false, 1.0f, 0.25f, 0.125f);
         // The current resource now contains a degenerate triangle with no
         // normal or UV data. The already collected frame must still plan and
@@ -873,6 +875,7 @@ int main(int argc, char** argv) {
     const int result = run_smoke(argc > 0 ? argv[0] : nullptr);
 
     tc_scene_pool_shutdown();
+    tc_baked_lighting_shutdown();
     tc_scene_ext_registry_shutdown();
     tc_surface_contract_registry_clear();
     tc_material_shutdown();

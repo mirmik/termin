@@ -8,6 +8,7 @@
 #include <memory>
 #include <span>
 #include <stdexcept>
+#include <string>
 #include <tuple>
 #include <utility>
 
@@ -55,6 +56,7 @@ namespace tgfx {
         using SamplerKey = std::tuple<FilterMode, FilterMode, FilterMode, AddressMode, AddressMode, AddressMode,
                                       float, bool, CompareOp>;
         std::map<SamplerKey, SamplerHandle> sampler_cache_;
+        std::map<std::string, std::weak_ptr<void>> shared_caches_;
 
         termin::ShaderArtifactResolver shader_artifact_resolver_;
         bool shader_artifact_resolver_configured_ = false;
@@ -86,6 +88,20 @@ namespace tgfx {
         // not completed destruction; it never extends the device lifetime.
         std::weak_ptr<const void> lifetime_token() const noexcept {
             return lifetime_token_;
+        }
+
+        // Call on a local cache miss, serialized with other uses of the device.
+        // T::cache_key must be a unique, ABI-versioned name for T. Compare
+        // owned strings across shared libraries without RTTI or symbol addresses.
+        // Clients own the cache and must check lifetime_token before using a
+        // device pointer retained past teardown, including in destructors.
+        template <class T> std::shared_ptr<T> get_or_create_cache() {
+            auto& slot = shared_caches_[T::cache_key];
+            if (auto existing = slot.lock())
+                return std::static_pointer_cast<T>(existing);
+            auto cache = std::make_shared<T>();
+            slot = cache;
+            return cache;
         }
 
         void configure_shader_artifacts(const termin::ShaderArtifactResolver& resolver) {

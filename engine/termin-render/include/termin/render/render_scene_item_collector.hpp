@@ -13,6 +13,8 @@ extern "C" {
 #include <core/tc_scene_drawable.h>
 }
 
+struct tc_sky_visibility;
+
 namespace termin {
     class StaticMeshBatchCache;
 
@@ -33,6 +35,12 @@ namespace termin {
     // Shares scene filtering and collection context with the RenderItem adapter,
     // but never constructs RenderItems or copies geometry payloads.
     RENDER_API bool collect_scene_materials(const RenderSceneItemCollectRequest& request, tc_material_sink& sink);
+
+    // A tc_scene snapshot owns this field through execution, including a
+    // captured absence of lighting. Standalone passes without a scene capture
+    // borrow the current field until the scene's next lighting change.
+    RENDER_API const tc_sky_visibility* render_scene_sky_visibility(tc_scene_handle scene,
+                                                                   const RenderItemSnapshot* snapshot);
 
     class RENDER_API RenderSceneItemCollector {
     private:

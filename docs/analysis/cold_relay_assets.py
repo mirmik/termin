@@ -8,8 +8,9 @@ from functools import wraps
 import json
 from pathlib import Path
 import sys
-from threading import Event
+from threading import Barrier, Event
 from time import perf_counter
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from termin.bootstrap import bootstrap_player
@@ -20,7 +21,7 @@ from termin.default_assets.render.shader_asset import ShaderAsset
 from termin.default_assets.render.texture_asset import TextureAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.player import PlayerRuntime, bake_lighting
-from termin.render import configure_project_render_phases, scene_render_state
+from termin.render import BakedLighting, configure_project_render_phases, scene_render_state
 from termin.stdlib import sync_stdlib
 from termin_assets.data_asset import DataAsset
 
@@ -105,6 +106,10 @@ def measure(game, catalog, args):
         for cls, name in [(bake_lighting.Lighting, "read"), (bake_lighting.Geometry, "collect")]:
             wrapper = timed(vars(cls)[name].__func__, name)
             stack.enter_context(patch.object(cls, name, classmethod(wrapper)))
+        # Wrap the entry point imported by the player. Keep the native handle
+        # and scene attachment untouched, including on the worker path.
+        native = timed(BakedLighting.load, "BakedLighting.load")
+        stack.enter_context(patch("termin.render.BakedLighting", SimpleNamespace(load=native)))
         apply = timed(bake_lighting.apply_baked_lighting, "apply_baked_lighting")
         stack.enter_context(patch.object(bake_lighting, "apply_baked_lighting", apply))
         materialize = timed(game._materialize_runtime_scene, "materialize")
@@ -123,10 +128,10 @@ def measure(game, catalog, args):
             print("PROBE menu_reads", count)
         else:
             scene = materialize(args.scene, bind=False)
-    if scene is None or not scene_render_state(scene).has_sky_visibility:
+    if scene is None or scene_render_state(scene).baked_lighting is None:
         raise RuntimeError("Expected a readable lighting file")
-    if "collect" in timings:
-        raise RuntimeError("Scene loading collected bake inputs")
+    if "BakedLighting.load" not in timings or "read" in timings or "collect" in timings:
+        raise RuntimeError("Scene loading must use the native artifact reader without collecting bake inputs")
     for name, calls in timings.items():
         print("PROBE inclusive_ms", name, len(calls), round(sum(calls), 2))
     if args.save:
@@ -208,11 +213,61 @@ def replace_after_load(game, catalog, args):
         raise RuntimeError("Expected new geometry with the same lighting attached")
 
 
+def measure_sharing(args):
+    from termin.scene import TcScene
+
+    path = bake_lighting.lighting_path(args.project / args.scene)
+    readers = args.share
+    barrier = Barrier(readers)
+
+    def load():
+        barrier.wait(timeout=15)
+        result = BakedLighting.load(path)
+        if result is None:
+            raise RuntimeError(f"Missing file {path}")
+        return result
+
+    def memory():
+        with Path("/proc/self/status").open() as stream:
+            return {key: int(value.split()[0]) / 1024 for key, value in
+                    (line.split(":", 1) for line in stream) if key in {"VmRSS", "VmHWM"}}
+
+    def report(step, start, before):
+        elapsed = (perf_counter() - start) * 1000
+        after = memory()
+        print("PROBE", step, "ms", round(elapsed, 2), "rss_delta_MiB", round(after["VmRSS"] - before["VmRSS"], 2),
+              "peak_MiB", round(after["VmHWM"], 2))
+
+    with ExitStack() as stack:
+        scenes = []
+        for i in range(readers + 1):
+            scene = TcScene.create(f"lighting-{i}")
+            stack.callback(scene.destroy)
+            scenes.append(scene_render_state(scene))
+        before = memory()
+        start = perf_counter()
+        with ThreadPoolExecutor(readers) as pool:
+            jobs = [pool.submit(load) for _ in range(readers)]
+            for state, job in zip(scenes[:-1], jobs, strict=True):
+                state.set_baked_lighting(job.result())
+        report("cold", start, before)
+        before = memory()
+        start = perf_counter()
+        scenes[-1].set_baked_lighting(BakedLighting.load(path))
+        report("repeat", start, before)
+        versions = {(b.index, b.generation, b.version) for b in (state.baked_lighting for state in scenes)}
+        if len(versions) != 1 or not all(state.has_lightmaps for state in scenes):
+            raise RuntimeError("Expected one shared lighting resource with an atlas")
+        print("PROBE readers", readers, "shared", versions.pop())
+
+
 def run(game, args):
     catalog = initialize(game)
     menu = read(catalog, "MaterialAsset", MENU_MATERIAL)
     print("PROBE gil", sys._is_gil_enabled(), "menu_version", menu.version)
-    if args.replace:
+    if args.share:
+        measure_sharing(args)
+    elif args.replace:
         replace_after_load(game, catalog, args)
     elif args.block:
         collide(game, catalog, args)
@@ -231,6 +286,7 @@ if __name__ == "__main__":
     mode.add_argument("--replace", action="store_true", help="Change geometry after installing lighting")
     mode.add_argument("--save", type=Path, help="Write cold mesh and material requests to JSON")
     mode.add_argument("--preload", type=Path, help="Replay saved requests on one worker before loading")
+    mode.add_argument("--share", type=int, choices=[1, 4], help="Linux only, load one file into multiple scenes")
     mode.add_argument("--block", choices=["mesh", "material"])
     options = parser.parse_args()
     options.project = options.project.resolve()

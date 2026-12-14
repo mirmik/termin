@@ -1,6 +1,7 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/filesystem.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
@@ -10,6 +11,7 @@
 #include <stdexcept>
 
 #include <termin/geom/color.hpp>
+#include <termin/render/baked_lighting.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
 #include <termin/render/tc_scene_render_ext.hpp>
 #include <termin/tc_scene.hpp>
@@ -17,6 +19,7 @@
 #include <tgfx/tgfx_mesh_handle.hpp>
 
 extern "C" {
+#include "core/tc_baked_lighting.h"
 #include "core/tc_debug_geometry.h"
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_extension_ids.h"
@@ -30,6 +33,22 @@ namespace nb = nanobind;
 namespace termin {
 
     namespace {
+
+        std::optional<BakedLighting> load_baked_lighting(const std::filesystem::path& path) {
+            const auto utf8 = path.u8string();
+            bool missing = false;
+            tc_baked_lighting_handle handle;
+            {
+                nb::gil_scoped_release release;
+                handle = tc_baked_lighting_load_file(reinterpret_cast<const char*>(utf8.c_str()), &missing);
+            }
+            if (missing)
+                return std::nullopt;
+            auto lighting = BakedLighting::adopt(handle);
+            if (!lighting.valid())
+                throw nb::value_error("Cannot load baked lighting. See the native log for details.");
+            return lighting;
+        }
 
         class SceneRenderState {
         private:
@@ -138,12 +157,36 @@ namespace termin {
                          "Shadow rendering settings")
             .def("valid", &TcSceneLighting::valid, "Check if this lighting view is valid");
 
+        nb::class_<BakedLighting>(m, "BakedLighting", "Strong owner of a baked lighting resource.")
+            .def_static("load", &load_baked_lighting, nb::arg("path"),
+                        "Load a .lighting file. Return None if absent and raise ValueError on invalid data.")
+            .def_prop_ro("is_valid", &BakedLighting::valid)
+            .def_prop_ro("index", [](const BakedLighting& self) { return self.handle.index; })
+            .def_prop_ro("generation", [](const BakedLighting& self) { return self.handle.generation; })
+            .def_prop_ro("version", [](const BakedLighting& self) {
+                tc_resource_record_info info{};
+                return tc_baked_lighting_info(self.handle, &info) ? info.version : 0;
+            }, "Current resource version. A scene keeps its selected version until the next attachment.");
+
         using IndirectGrid = nb::ndarray<const float, nb::ndim<4>, nb::c_contig, nb::device::cpu>;
         using DirectionalGrid = nb::ndarray<const float, nb::ndim<5>, nb::c_contig, nb::device::cpu>;
         using Lightmap = nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
         using LightmapUVs = nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
         using LightmapBindings = std::vector<std::tuple<std::string, LightmapUVs>>;
         nb::class_<SceneRenderState>(m, "SceneRenderState")
+            .def("set_baked_lighting", [](SceneRenderState& self, const BakedLighting& lighting) {
+                if (!lighting.valid() || !tc_scene_set_baked_lighting(self.handle(), lighting.handle))
+                    throw nb::value_error("Cannot attach baked lighting to this scene");
+            }, nb::arg("lighting"), "Attach the current version of a baked lighting resource to this scene.")
+            .def_prop_ro("baked_lighting", [](const SceneRenderState& self) -> std::optional<BakedLighting> {
+                const auto weak = tc_scene_get_baked_lighting(self.handle());
+                if (tc_baked_lighting_handle_is_invalid(weak))
+                    return std::nullopt;
+                BakedLighting lighting(weak);
+                if (!lighting.valid())
+                    return std::nullopt;
+                return lighting;
+            }, "Retain the attached resource. Another scene can select its latest version independently.")
             .def("set_sky_visibility",
                  [](SceneRenderState& self, const std::array<float, 3>& origin, float spacing,
                     nb::ndarray<const uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu> values,

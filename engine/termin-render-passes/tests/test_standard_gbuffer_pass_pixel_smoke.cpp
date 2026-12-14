@@ -329,6 +329,12 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         std::vector<termin::TcShader> lightmap_usages;
         pass.collect_scene_shader_usages(
             scene.handle(), [&](termin::TcShader shader) { lightmap_usages.push_back(std::move(shader)); });
+        // The compiled draw still has lightmap UVs and owns the matching
+        // atlas even when the editor detaches the bake before execution.
+        if (!tc_scene_set_sky_visibility(scene.handle(), nullptr)) {
+            std::fprintf(stderr, "Failed to detach the captured G-buffer lightmap\n");
+            return 1;
+        }
         const auto hdr = create_color_target(*device);
         termin::StandardDeferredLightingPass resolve;
         resolve.shadow_res.clear();
@@ -409,6 +415,7 @@ int main() {
 
     tc_surface_contract_registry_clear();
     tc_scene_pool_shutdown();
+    tc_baked_lighting_shutdown();
     tc_scene_ext_registry_shutdown();
     tc_material_shutdown();
     tc_shader_shutdown();

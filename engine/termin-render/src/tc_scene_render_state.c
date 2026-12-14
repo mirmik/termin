@@ -5,7 +5,6 @@
 #include "tc_scene_lightmaps.h"
 #include "tc_value.h"
 #include <math.h>
-#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tcbase/tc_log.h>
@@ -124,6 +123,7 @@ static void* render_state_create(tc_scene_handle scene, void* type_userdata) {
     if (!state)
         return NULL;
 
+    state->baked_lighting = tc_baked_lighting_handle_invalid();
     tc_scene_lighting_init(&state->lighting);
     tc_scene_skybox_init(&state->skybox);
     state->background_color.r = 0.0f;
@@ -133,11 +133,10 @@ static void* render_state_create(tc_scene_handle scene, void* type_userdata) {
     return state;
 }
 
-static void release_sky_visibility(tc_sky_visibility* field) {
-    free((void*)field->values);
-    free((void*)field->indirect);
-    free((void*)field->sh);
-    free((void*)field->lightmap);
+static void release_bake(tc_scene_render_state* state) {
+    tc_scene_lightmaps_destroy(state->lightmaps);
+    tc_baked_lighting_read_release(state->baked_version);
+    tc_baked_lighting_release(state->baked_lighting);
 }
 
 static void render_state_destroy(void* ext, void* type_userdata) {
@@ -147,8 +146,7 @@ static void render_state_destroy(void* ext, void* type_userdata) {
 
     tc_scene_render_state* state = (tc_scene_render_state*)ext;
     tc_scene_skybox_free(&state->skybox);
-    release_sky_visibility(&state->sky_visibility);
-    tc_scene_lightmaps_destroy(state->lightmaps);
+    release_bake(state);
     free(state);
 }
 
@@ -346,121 +344,86 @@ bool tc_scene_render_state_ensure(tc_scene_handle scene) {
     return tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_RENDER_STATE);
 }
 
+tc_baked_lighting_handle tc_scene_get_baked_lighting(tc_scene_handle h) {
+    const tc_scene_render_state* state = tc_scene_render_state_get(h);
+    return state ? state->baked_lighting : tc_baked_lighting_handle_invalid();
+}
+
+const tc_baked_lighting* tc_scene_baked_lighting_read(tc_scene_handle h) {
+    const tc_scene_render_state* state = tc_scene_render_state_get(h);
+    return state ? tc_baked_lighting_read_retain(state->baked_version) : NULL;
+}
+
 const tc_sky_visibility* tc_scene_get_sky_visibility(tc_scene_handle h) {
     const tc_scene_render_state* state = tc_scene_render_state_get(h);
-    return state && state->sky_visibility.values ? &state->sky_visibility : NULL;
+    return state ? tc_baked_lighting_field(state->baked_version) : NULL;
+}
+
+// Consume an owned record and capture its current version. All scene mutation
+// is serial. Complete preparation before detaching the previous binding.
+static bool attach_bake(tc_scene_handle h, tc_baked_lighting_handle owned) {
+    const tc_baked_lighting* next = NULL;
+    struct tc_scene_lightmaps* maps = NULL;
+    if (!tc_scene_alive(h) || !tc_scene_render_state_ensure(h))
+        goto fail;
+    tc_scene_render_state* state = tc_scene_render_state_get(h);
+    if (!state)
+        goto fail;
+    if (!tc_baked_lighting_handle_is_invalid(owned)) {
+        next = tc_baked_lighting_read(owned);
+        if (!next)
+            goto fail;
+        if (next == state->baked_version) {
+            tc_baked_lighting_read_release(next);
+            tc_baked_lighting_release(owned);
+            return true;
+        }
+        size_t count;
+        const tc_lightmap_binding* bindings = tc_baked_lighting_bindings(next, &count);
+        if (count) {
+            maps = tc_scene_lightmaps_create(bindings, count);
+            if (!maps)
+                goto fail;
+        }
+    }
+
+    const tc_baked_lighting_handle previous = state->baked_lighting;
+    const tc_baked_lighting* previous_version = state->baked_version;
+    struct tc_scene_lightmaps* previous_maps = state->lightmaps;
+    state->baked_lighting = owned;
+    state->baked_version = next;
+    state->lightmaps = maps;
+    tc_scene_lightmaps_destroy(previous_maps);
+    tc_baked_lighting_read_release(previous_version);
+    tc_baked_lighting_release(previous);
+    tc_scene_request_render(h);
+    return true;
+
+fail:
+    tc_log(TC_LOG_ERROR, "Cannot attach baked lighting to scene");
+    tc_baked_lighting_read_release(next);
+    tc_baked_lighting_release(owned);
+    return false;
+}
+
+bool tc_scene_set_baked_lighting(tc_scene_handle h, tc_baked_lighting_handle handle) {
+    if (!tc_baked_lighting_acquire(handle)) {
+        tc_log(TC_LOG_ERROR, "Invalid baked lighting handle");
+        return false;
+    }
+    return attach_bake(h, handle);
 }
 
 bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* field) {
     return tc_scene_set_sky_visibility_with_lightmaps(h, field, NULL, 0);
 }
 
-static float* copy_lightmap(const tc_sky_visibility* field) {
-    if (!field->sh || !field->lightmap_width || !field->lightmap_height ||
-        field->lightmap_width > 4096 || field->lightmap_height > 4096) {
-        tc_log(TC_LOG_ERROR, "Lightmap requires SH probes and dimensions in [1, 4096]");
-        return NULL;
-    }
-    const size_t count = (size_t)field->lightmap_width * field->lightmap_height * 4;
-    for (size_t i = 0; i < count; ++i) {
-        const float value = field->lightmap[i];
-        if (!isfinite(value) || value < 0 || (i % 4 == 0 && value > 1)) {
-            tc_log(TC_LOG_ERROR, "Invalid lightmap value at pixel %zu, channel %zu", i / 4, i % 4);
-            return NULL;
-        }
-    }
-    float* pixels = malloc(count * sizeof(float));
-    if (!pixels) {
-        tc_log(TC_LOG_ERROR, "Cannot allocate scene lightmap");
-        return NULL;
-    }
-    memcpy(pixels, field->lightmap, count * sizeof(float));
-    return pixels;
-}
-
-bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h,
-                                                 const tc_sky_visibility* field,
-                                                 const tc_lightmap_binding* bindings,
-                                                 size_t binding_count) {
-    static atomic_uint_fast64_t next_revision = 1;
-    if (!tc_scene_alive(h) || !tc_scene_render_state_ensure(h)) {
-        tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: scene render state unavailable");
-        return false;
-    }
-    tc_scene_render_state* state = tc_scene_render_state_get(h);
-    tc_sky_visibility next = {0};
-    struct tc_scene_lightmaps* next_maps = NULL;
-    const bool has_map = field && field->lightmap;
-    if (has_map != (binding_count > 0) || (has_map && !bindings) ||
-        (!has_map && field && (field->lightmap_width || field->lightmap_height))) {
-        tc_log(TC_LOG_ERROR, "Lightmap atlas and nonempty bindings must be supplied together");
-        return false;
-    }
-    if (field) {
-        if (field->indirect && field->sh) {
-            tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: provide either indirect RGB or SH coefficients");
-            return false;
-        }
-        // The standard consumers tile the XY layers into a single 2D texture.
-        const uint32_t planes = field->sh ? 4u : 1u;
-        if (!field->values || !field->size_x || !field->size_y || !field->size_z ||
-            field->size_z > (4096u / field->size_x) * (4096u / field->size_y) / planes ||
-            !isfinite(field->spacing) || field->spacing <= 0 ||
-            !isfinite(field->origin[0]) || !isfinite(field->origin[1]) || !isfinite(field->origin[2])) {
-            tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: invalid grid dimensions, origin or spacing");
-            return false;
-        }
-        // The atlas limit bounds count by 4096^2 even on 32-bit platforms.
-        const size_t count = (size_t)field->size_x * field->size_y * field->size_z;
-        const size_t stride = planes * 3;
-        const float* input = field->sh ? field->sh : field->indirect;
-        if (input) {
-            for (size_t i = 0; i < count; ++i) {
-                for (size_t component = 0; component < stride; ++component) {
-                    const float value = input[i * stride + component];
-                    if (!isfinite(value) || (component < 3 && value < 0.0f)) {
-                        tc_log(TC_LOG_ERROR,
-                               "tc_scene_set_sky_visibility: invalid light at probe %zu, component %zu", i, component);
-                        return false;
-                    }
-                }
-            }
-        }
-        uint8_t* values = (uint8_t*)malloc(count);
-        float* samples = input ? (float*)malloc(count * stride * sizeof(float)) : NULL;
-        if (!values || (input && !samples)) {
-            free(samples);
-            free(values);
-            tc_log(TC_LOG_ERROR, "tc_scene_set_sky_visibility: cannot allocate probe grid");
-            return false;
-        }
-        memcpy(values, field->values, count);
-        if (samples)
-            memcpy(samples, input, count * stride * sizeof(float));
-        next = *field;
-        next.values = values;
-        next.indirect = field->indirect ? samples : NULL;
-        next.sh = field->sh ? samples : NULL;
-        if (has_map) {
-            next.lightmap = copy_lightmap(field);
-            if (next.lightmap)
-                next_maps = tc_scene_lightmaps_create(bindings, binding_count);
-            if (!next_maps) {
-                release_sky_visibility(&next);
-                return false;
-            }
-        }
-        next.revision = atomic_fetch_add_explicit(&next_revision, 1, memory_order_relaxed);
-    }
-    tc_sky_visibility previous = state->sky_visibility;
-    struct tc_scene_lightmaps* previous_maps = state->lightmaps;
-    state->sky_visibility = next;
-    state->lightmaps = next_maps;
-    release_sky_visibility(&previous);
-    tc_scene_lightmaps_destroy(previous_maps);
-    // The light collector also switches Baked sources in and out of the direct list.
-    tc_scene_request_render(h);
-    return true;
+bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h, const tc_sky_visibility* field,
+                                                const tc_lightmap_binding* bindings, size_t binding_count) {
+    if (!field && !binding_count)
+        return attach_bake(h, tc_baked_lighting_handle_invalid());
+    tc_baked_lighting_handle owned = tc_baked_lighting_create(field, bindings, binding_count);
+    return !tc_baked_lighting_handle_is_invalid(owned) && attach_bake(h, owned);
 }
 
 void tc_scene_set_background_srgb_color(tc_scene_handle h, tc_srgb_color color) {

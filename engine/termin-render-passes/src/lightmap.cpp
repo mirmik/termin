@@ -1,5 +1,7 @@
 #include <termin/lighting/lightmap.hpp>
 
+#include "lighting_texture.hpp"
+
 #include <algorithm>
 #include <span>
 #include <vector>
@@ -34,18 +36,25 @@ namespace termin {
         return base;
     }
 
-    LightmapTexture::~LightmapTexture() {
-        destroy();
+    using LightmapImage = detail::LightingTexture<LightmapParams>;
+
+    LightmapTexture::~LightmapTexture() = default;
+
+    tgfx::TextureHandle LightmapTexture::texture() const {
+        return image_ && !image_->lifetime.expired() ? image_->texture : tgfx::TextureHandle{};
+    }
+
+    tgfx::SamplerHandle LightmapTexture::sampler() const {
+        return image_ && !image_->lifetime.expired() ? image_->sampler : tgfx::SamplerHandle{};
+    }
+
+    const LightmapParams& LightmapTexture::params() const {
+        static constexpr LightmapParams empty{};
+        return image_ ? image_->params : empty;
     }
 
     void LightmapTexture::destroy() {
-        if (texture_)
-            device_->destroy(texture_);
-        device_ = nullptr;
-        texture_ = {};
-        sampler_ = {}; // Borrowed from the device.
-        params_ = {};
-        revision_ = 0;
+        image_.reset();
     }
 
     bool LightmapTexture::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field) {
@@ -53,8 +62,18 @@ namespace termin {
             destroy();
             return true;
         }
-        if (device_ == &device && texture_ && revision_ == field->revision)
+        if (image_ && !image_->belongs_to(device))
+            destroy();
+        const uint64_t revision = field->revision;
+        if (image_ && image_->cache && image_->revision == revision)
             return true;
+        auto cache = revision ? device.get_or_create_cache<LightmapImage::Cache>() : nullptr;
+        if (cache) {
+            if (auto held = cache->find(revision)) {
+                image_ = std::move(held);
+                return true;
+            }
+        }
 
         const auto limit = std::min(device.capabilities().max_texture_dimension_2d, 4096u);
         const auto width = field->lightmap_width;
@@ -81,37 +100,17 @@ namespace termin {
             }
         }
 
-        tgfx::SamplerDesc linear;
-        linear.address_u = linear.address_v = tgfx::AddressMode::ClampToEdge;
-        const auto sampler = device.ensure_sampler(linear);
-        if (!sampler) {
-            tc::Log::error("[Lightmap] cannot obtain a linear sampler");
-            return false;
-        }
         tgfx::TextureDesc desc;
         desc.width = width;
         desc.height = height;
         desc.format = tgfx::PixelFormat::RGBA16F;
         desc.usage = tgfx::TextureUsage::Sampled | tgfx::TextureUsage::CopyDst;
-        const auto replacement = device.create_texture(desc);
-        if (!replacement) {
-            tc::Log::error("[Lightmap] cannot create %u x %u atlas", width, height);
+        const std::span<const uint8_t> bytes(reinterpret_cast<const uint8_t*>(pixels.data()),
+                                             pixels.size() * sizeof(uint16_t));
+        auto replacement = LightmapImage::upload(device, revision, std::move(cache), params, desc, bytes);
+        if (!replacement)
             return false;
-        }
-        try {
-            device.upload_texture(replacement, std::span<const uint8_t>(
-                reinterpret_cast<const uint8_t*>(pixels.data()), pixels.size() * sizeof(uint16_t)));
-        } catch (...) {
-            tc::Log::error("[Lightmap] failed to upload the atlas");
-            device.destroy(replacement);
-            throw;
-        }
-        destroy();
-        device_ = &device;
-        texture_ = replacement;
-        sampler_ = sampler;
-        params_ = params;
-        revision_ = field->revision;
+        image_ = std::move(replacement);
         return true;
     }
 

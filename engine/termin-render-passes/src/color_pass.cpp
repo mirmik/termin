@@ -745,7 +745,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         sorted_draw_calls_.clear();
         sorted_draw_calls_.reserve(cached_draw_calls_.size());
         size_t source_draw_index = 0;
-        const auto* sky = tc_scene_get_sky_visibility(data.scene);
+        const auto* sky = render_scene_sky_visibility(data.scene, scene_items);
         std::optional<MaterialShaderVariantBatch> lightmapped_variants;
         auto lightmapped_planning = task_planning_contract;
         const bool has_lightmap = sky && sky->lightmap && task_shader_contract.surface_consumer;
