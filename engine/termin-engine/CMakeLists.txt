@@ -282,10 +282,7 @@ if(TERMIN_BUILD_TESTS)
             ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
             ${NB_DIR}/include
         )
-        target_link_libraries(termin_engine_python_world_controller_test PRIVATE
-            termin_engine
-            Python::Python
-        )
+        target_link_libraries(termin_engine_python_world_controller_test PRIVATE termin_engine)
         termin_nanobind_link_runtime(termin_engine_python_world_controller_test PRIVATE)
         target_compile_definitions(termin_engine_python_world_controller_test PRIVATE
             TERMIN_ENGINE_WORLD_CONTROLLER_TEST_MODULE_DIR="$<TARGET_FILE_DIR:_world_controller_test_native>"
@@ -296,8 +293,7 @@ if(TERMIN_BUILD_TESTS)
         )
         add_test(NAME termin_engine_python_world_controller_test
             COMMAND termin_engine_python_world_controller_test)
-        termin_add_test_labels(termin_engine_python_world_controller_test
-            "termin:capability:python-bindings")
+        termin_configure_embedded_python_test(termin_engine_python_world_controller_test)
     endif()
 
     add_library(termin_engine_cpp_hot_reload_test_module SHARED
