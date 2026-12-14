@@ -162,6 +162,12 @@ namespace termin {
                     throw std::runtime_error("no active phase in material draft");
                 return change(&edit->phases[edit->phase_count - 1]);
             }
+
+            bool set_uniform(const char* name, tc_uniform_type type, const void* value) {
+                return update([&](tc_material_phase* phase) {
+                    return tc_material_phase_set_uniform(phase, name, type, value);
+                });
+            }
         };
 
         void set_marks(tc_material_phase& phase, const std::vector<std::string>& marks) {
@@ -181,9 +187,7 @@ namespace termin {
 
         template <class Target>
         void write_uniform(Target& target, const char* name, tc_uniform_type type, const void* value) {
-            if (!target.update([&](tc_material_phase* phase) {
-                    return tc_material_phase_set_uniform(phase, name, type, value);
-                })) {
+            if (!target.set_uniform(name, type, value)) {
                 const char* kind = type == TC_UNIFORM_SRGB_COLOR ? "sRGB color uniform"
                                    : type == TC_UNIFORM_LINEAR_COLOR ? "linear color uniform"
                                                                      : "uniform";
@@ -1349,7 +1353,7 @@ namespace termin {
                 if (!held)
                     return std::nullopt;
                 return held;
-            }, "Retain the current immutable material version, loading it if necessary.")
+            }, "Retain the current publication, loading it if necessary. Uniforms remain live within it.")
             .def("read_phases", [](const TcMaterial& self, tc_phase_mask phase) {
                 return read_phases(self.read_loaded(), phase);
             }, nb::arg("phase") = 0, "Take read-only snapshots of all matching phases in one version.")

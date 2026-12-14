@@ -91,12 +91,15 @@ namespace {
         auto producer = owner.read();
         const auto* old_phase = producer.get_phase(1);
         assert(old_frame.item(0)->material_phase == old_phase);
+        assert(owner.set_uniform_float("strength", 4.5f));
+        assert(tc_material_phase_find_uniform(old_frame.item(0)->material_phase, "strength")->data.f == 4.5f);
 
         auto replacement = termin::TcMaterial::create("new");
         auto next = replacement.edit();
         assert(next.add_phase(tc_shader_handle_invalid(), "transparent", 1));
         assert(next.commit());
         assert(owner.replace_content(replacement, owner.version()));
+        assert(owner.set_uniform_float("strength", 6.0f));
         replacement = {};
 
         // An adapter emitting after replacement still owns the older version.
@@ -129,7 +132,7 @@ namespace {
         assert(old_frame.phase_item_indices(TC_PHASE_SHADOW).size() == 1);
         assert(termin::render_item_matches_phase(*old_frame.item(0), TC_PHASE_SHADOW));
         assert(old_phase->priority == 42 && old_phase->owner_phase_index == 1);
-        assert(tc_material_phase_find_uniform(old_phase, "strength")->data.f == strength);
+        assert(tc_material_phase_find_uniform(old_phase, "strength")->data.f == 4.5f);
         const auto* binding = tc_material_find_texture_source(old_phase->owner_version, "history");
         assert(binding && std::string(binding->source_name) == "Previous");
         assert(new_frame.item(0)->material_phase->priority == 1);

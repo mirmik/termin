@@ -297,15 +297,13 @@ namespace termin {
         }
 
         bool set_uniform_srgb_color(const char* name, SrgbColor value) {
-            auto draft = edit();
-            return draft && tc_material_set_srgb_color(draft.get(), name, {value.r, value.g, value.b, value.a}) &&
-                   draft.commit();
+            const tc_srgb_color color{value.r, value.g, value.b, value.a};
+            return set_uniform(name, TC_UNIFORM_SRGB_COLOR, &color);
         }
 
         bool set_uniform_linear_color(const char* name, LinearColor value) {
-            auto draft = edit();
-            return draft && tc_material_set_linear_color(draft.get(), name, {value.r, value.g, value.b, value.a}) &&
-                   draft.commit();
+            const tc_linear_color color{value.r, value.g, value.b, value.a};
+            return set_uniform(name, TC_UNIFORM_LINEAR_COLOR, &color);
         }
 
         std::optional<SrgbColor> uniform_srgb_color(const char* name) const {
@@ -323,9 +321,9 @@ namespace termin {
             return std::nullopt;
         }
 
+        // Live writes are visible to retained reads. Serialize with rendering and edits.
         bool set_uniform(const char* name, tc_uniform_type type, const void* value) {
-            auto draft = edit();
-            return draft && tc_material_set_uniform(draft.get(), name, type, value) && draft.commit();
+            return tc_material_set_uniform_in_place(handle, TC_MATERIAL_ALL_PHASES, name, type, value);
         }
         bool set_uniform_float(const char* name, float value) {
             return set_uniform(name, TC_UNIFORM_FLOAT, &value);

@@ -732,8 +732,11 @@ def test_python_render_item_pins_the_collected_phase_after_reload():
     frame_phase = item.phase
     assert frame_phase == material.read().get_phase(1)
     live.set_param("u_frame", 2.0)
+    assert item.phase.uniforms["u_frame"] == 2.0
+    material.set_params({"u_frame": 4.0})
+    assert live.uniforms["u_frame"] == 4.0
     material.clear_phases()
-    assert item.phase.uniforms["u_frame"] == 1.0
+    assert item.phase.uniforms["u_frame"] == 2.0
     with pytest.raises(RuntimeError, match="read-only"):
         frame_phase.set_param("u_frame", 3.0)
     with pytest.raises(RuntimeError, match="live material phase"):
@@ -743,7 +746,7 @@ def test_python_render_item_pins_the_collected_phase_after_reload():
     assert not TcMaterial.from_uuid(uuid).is_valid
     detached = RenderItem.mesh(TcMesh(), frame_phase)
     assert detached.phase.phase_mark == "shadow"
-    assert detached.phase.uniforms["u_frame"] == 1.0
+    assert detached.phase.uniforms["u_frame"] == 2.0
 
 
 def test_mesh_renderer_missing_slot_uses_effective_material_even_with_explicit_slot_zero():

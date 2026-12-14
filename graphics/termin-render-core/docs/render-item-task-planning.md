@@ -40,7 +40,9 @@ task-vector growth therefore cannot invalidate the planning result.
 ## Shader lifetime
 
 `RenderItemCollection::retain_material` pins the material phase and its shader
-as separate immutable versions. A producer can supply `item.material_shader`
+as separate versions. Material uniform values remain live within a version.
+Finish uniform writes before the renderer reads them.
+A producer can supply `item.material_shader`
 while it still owns a read. Otherwise the collection reads the phase's shader
 at emission. Sources that append handle-only items directly select their
 versions in `finish_collection`. Repeated items share one retained read per

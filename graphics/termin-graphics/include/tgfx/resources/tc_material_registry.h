@@ -31,11 +31,18 @@ TGFX_API bool tc_material_unpublish(tc_material_handle h);
 TGFX_API bool tc_material_is_loaded(tc_material_handle h);
 TGFX_API bool tc_material_ensure_loaded(tc_material_handle h);
 TGFX_API uint32_t tc_material_version(tc_material_handle h);
-// Each read retains an immutable version. Only read_loaded invokes a loader.
+// Each read retains a publication. Only read_loaded invokes a loader.
 TGFX_API const tc_material* tc_material_read(tc_material_handle h);
 TGFX_API const tc_material* tc_material_read_loaded(tc_material_handle h);
 TGFX_API const tc_material* tc_material_read_retain(const tc_material* version);
 TGFX_API void tc_material_read_release(const tc_material* version);
+
+// Uniforms are live within a publication. Existing reads see these writes.
+// Serialize writes with rendering, other reads/writes and edits (including
+// publication). No load, copy or version bump.
+#define TC_MATERIAL_ALL_PHASES SIZE_MAX
+TGFX_API bool tc_material_set_uniform_in_place(tc_material_handle h, size_t phase_index,
+                                               const char* name, tc_uniform_type type, const void* value);
 
 // Begin copies the current publication. For a first load use edit_empty(h, 0).
 // Commit compares against the captured version and consumes the edit on success

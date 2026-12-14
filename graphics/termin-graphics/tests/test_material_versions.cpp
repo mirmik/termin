@@ -168,6 +168,40 @@ TEST_CASE("material slots belong to a publication and retain each distinct depen
     CHECK(tc_texture_destroy(inspect_only));
 }
 
+TEST_CASE("uniform writes update the current material in place across all phases") {
+    Registries registries;
+    const auto shader = tc_shader_create("uniforms");
+    const auto texture = tc_texture_create("uniforms");
+    {
+        auto owner = TcMaterial::adopt(tc_material_declare("uniforms", "uniforms"));
+        CHECK(!owner.set_uniform_float("value", 2.f));
+        REQUIRE(publish(owner, 0, shader, texture, 2));
+        REQUIRE(tc_shader_release_handle(shader));
+        auto held = owner.read();
+        REQUIRE(matches(held, 1, 2));
+        REQUIRE(owner.set_uniform_float("value", 5.f));
+        REQUIRE(owner.set_uniform_srgb_color("tint", {0.5f, 0.f, 0.f, 1.f}));
+        auto current = owner.read();
+        CHECK(current.get() == held.get());
+        CHECK(owner.version() == 1);
+        for (size_t i = 0; i < 2; ++i) {
+            CHECK(tc_material_phase_find_uniform(held.get_phase(i), "value")->data.f == 5.f);
+            const auto* tint = tc_material_phase_find_uniform(held.get_phase(i), "tint");
+            REQUIRE(tint);
+            CHECK(tint->data.srgb_color.r == 0.5f);
+        }
+        const int v = 7;
+        REQUIRE(tc_material_set_uniform_in_place(owner.handle, 1, "local", TC_UNIFORM_INT, &v));
+        CHECK(!owner.set_uniform_float("local", 8.f));
+        CHECK(!tc_material_phase_find_uniform(held.get_phase(0), "local"));
+        CHECK(tc_material_phase_find_uniform(held.get_phase(1), "local")->data.i == v);
+        REQUIRE(tc_material_unpublish(owner.handle));
+        CHECK(!owner.set_uniform_float("value", 9.f));
+        CHECK(tc_material_phase_find_uniform(held.get_phase(0), "value")->data.f == 5.f);
+    }
+    CHECK(tc_texture_destroy(texture));
+}
+
 TEST_CASE("failed edits cannot change working data or leak candidate dependencies") {
     Registries registries;
     auto owner = TcMaterial::adopt(tc_material_declare("mat", "original"));

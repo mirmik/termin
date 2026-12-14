@@ -33,6 +33,17 @@ namespace termin {
             return held;
         }
 
+        bool set_uniform(const char* name, tc_uniform_type type, const void* value) const {
+            if (snapshot)
+                throw std::runtime_error("material snapshot is read-only");
+            if (tc_material_set_uniform_in_place(material.handle, index, name, type, value))
+                return true;
+            auto held = material.read();
+            if (!held.get_phase(index))
+                unavailable();
+            return false;
+        }
+
         template <class Update> bool update(Update&& change) const {
             if (snapshot)
                 throw std::runtime_error("material snapshot is read-only");

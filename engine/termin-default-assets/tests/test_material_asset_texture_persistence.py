@@ -484,18 +484,17 @@ def test_material_asset_reload_replaces_live_material_in_place(tmp_path) -> None
     assert tuple(saved_phase.uniforms["u_color"]) == pytest.approx([0.826, 0.8, 0.7, 1.0])
 
 
-def test_material_reload_keeps_a_concurrent_edit_during_dependency_resolution() -> None:
+def test_material_reload_keeps_a_concurrent_publication_during_dependency_resolution() -> None:
     DefaultResourceManager._reset_for_testing()
     rm = DefaultResourceManager.instance()
     _register_stdlib_shader(rm, "CookTorrancePBR")
     payload = {"uuid": str(uuid4()), "shader": "CookTorrancePBR"}
     material, _ = _parse_material_content(json.dumps(payload), name="Original")
-    live = material.default_phase()
     expected = material.version
     shader = rm.get_shader("CookTorrancePBR")
 
     def get_shader_with_interleaved_edit(_name):
-        live.set_param("u_concurrent", 42)
+        material.set_params({"u_concurrent": 42})
         return shader
 
     with patch.object(rm, "get_shader", side_effect=get_shader_with_interleaved_edit):

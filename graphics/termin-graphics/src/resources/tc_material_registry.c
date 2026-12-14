@@ -276,17 +276,41 @@ static tc_material* make_edit(const tc_resource_record_info* info, const tc_mate
     return mat;
 }
 
-tc_material* tc_material_edit_begin(tc_material_handle h) {
-    tc_resource_record_info info;
+static const tc_material* read_published(tc_material_handle h, tc_resource_record_info* info) {
     const tc_resource_snapshot* held;
-    if (!store || !tc_resource_store_read_info(store, h, &info, &held))
+    if (!store || !tc_resource_store_read_info(store, h, info, &held))
         return NULL;
-    if (!info.published || !held) {
+    if (!info->published || !held) {
         tc_resource_snapshot_release(held);
-        tc_log_error("tc_material_edit_begin: no published data for '%s'", info.uuid);
+        tc_log_error("tc_material: no published data for '%s'", info->uuid);
         return NULL;
     }
-    return make_edit(&info, tc_resource_snapshot_data(held));
+    return tc_resource_snapshot_data(held);
+}
+
+bool tc_material_set_uniform_in_place(tc_material_handle h, size_t phase_index,
+                                      const char* name, tc_uniform_type type, const void* value) {
+    tc_resource_record_info info;
+    tc_material* mat = (tc_material*)read_published(h, &info);
+    if (!mat)
+        return false;
+    bool ok;
+    if (phase_index == TC_MATERIAL_ALL_PHASES)
+        ok = tc_material_set_uniform(mat, name, type, value);
+    else if (phase_index < mat->phase_count)
+        ok = tc_material_phase_set_uniform(&mat->phases[phase_index], name, type, value);
+    else {
+        tc_log_error("tc_material_set_uniform_in_place: missing phase %zu for '%s'", phase_index, info.uuid);
+        ok = false;
+    }
+    tc_material_read_release(mat);
+    return ok;
+}
+
+tc_material* tc_material_edit_begin(tc_material_handle h) {
+    tc_resource_record_info info;
+    const tc_material* base = read_published(h, &info);
+    return base ? make_edit(&info, base) : NULL;
 }
 
 tc_material* tc_material_edit_empty(tc_material_handle h, uint32_t expected_version) {

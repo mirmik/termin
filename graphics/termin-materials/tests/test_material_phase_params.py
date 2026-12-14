@@ -132,7 +132,7 @@ def test_color_uniform_kind_cannot_change_in_place() -> None:
     assert stored.r == pytest.approx(0.1)
 
 
-def test_snapshot_is_immutable_and_outlives_live_slot_and_record() -> None:
+def test_read_sees_live_uniforms_and_outlives_slot_and_record() -> None:
     uuid = str(uuid4())
     material = TcMaterial.create("Snapshot", uuid)
     live = _add_phase(material)
@@ -144,9 +144,12 @@ def test_snapshot_is_immutable_and_outlives_live_slot_and_record() -> None:
     old_key = old.version_key
     shader_uuid = phase.shader.uuid
 
+    material.set_uniform_float("u_probe", 4.5)
+    assert phase.uniforms["u_probe"] == pytest.approx(4.5)
     live.set_param("u_probe", 7.5)
     assert live.uniforms["u_probe"] == pytest.approx(7.5)
-    assert old.uniforms["u_probe"] == pytest.approx(3.25)
+    assert old.uniforms["u_probe"] == pytest.approx(7.5)
+    assert material.read().version_key == old_key
     with pytest.raises(RuntimeError, match="read-only"):
         phase.set_param("u_probe", 9.0)
     material.clear_phases()
@@ -158,7 +161,7 @@ def test_snapshot_is_immutable_and_outlives_live_slot_and_record() -> None:
     replacement = TcMaterial.create("Reissued", uuid)
     assert replacement.read().version_key != old_key
     assert replacement.phase_count == 0
-    assert phase.uniforms["u_probe"] == pytest.approx(3.25)
+    assert phase.uniforms["u_probe"] == pytest.approx(7.5)
     assert phase.shader.is_valid and phase.shader.uuid == shader_uuid
 
 
@@ -237,7 +240,7 @@ def test_stale_draft_cannot_publish_or_overwrite_a_live_slot() -> None:
     draft.set_param("u_staged", 1.0)
     assert live.phase_mark == "opaque"
     assert "u_staged" not in live.uniforms
-    live.set_param("u_current", 2.0)
+    material.set_params({"u_current": 2.0})
     published = material.read()
     with pytest.raises(RuntimeError, match="publish"):
         draft.commit()
