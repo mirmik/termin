@@ -48,6 +48,7 @@ typedef struct tc_display_input_router {
     tc_input_manager base;
     tc_display_handle display;
     tc_viewport_handle active_viewport;
+    uint32_t pressed_buttons;
     tc_viewport_handle focused_viewport;
     double last_cursor_x;
     double last_cursor_y;
@@ -104,8 +105,10 @@ static inline tc_display_input_router* router_from(tc_input_manager* self) {
     return self ? (tc_display_input_router*)self->userdata : NULL;
 }
 
-static tc_viewport_handle router_viewport_at_cursor(tc_display_input_router* r) {
-    if (!tc_display_alive(r->display))
+static tc_viewport_handle router_mouse_viewport(tc_display_input_router* r) {
+    if (tc_viewport_handle_valid(r->active_viewport))
+        return r->active_viewport;
+    if (!r->has_cursor || !tc_display_alive(r->display))
         return TC_VIEWPORT_HANDLE_INVALID;
     return tc_display_viewport_at_screen(r->display, (float)r->last_cursor_x, (float)r->last_cursor_y);
 }
@@ -130,15 +133,22 @@ static void router_to_viewport_local(
     *local_y = display_y - (double)pixel_y;
 }
 
+static void router_focus(tc_display_input_router* r, tc_viewport_handle viewport) {
+    const tc_viewport_handle previous = r->focused_viewport;
+    if (tc_viewport_handle_eq(previous, viewport))
+        return;
+    r->focused_viewport = viewport;
+    tc_input_manager* manager = router_viewport_manager(r, previous);
+    if (manager)
+        tc_viewport_input_keyboard_focus_lost(manager);
+}
+
 static tc_viewport_handle router_keyboard_viewport(tc_display_input_router* r) {
-    tc_viewport_handle viewport = r->active_viewport;
-    if (!tc_viewport_handle_valid(viewport)) {
-        viewport = r->focused_viewport;
-    }
-    if (!tc_viewport_handle_valid(viewport) && tc_display_alive(r->display)) {
-        viewport = tc_display_get_first_viewport(r->display);
-    }
-    return viewport;
+    // Remember the default recipient too. It may have seen a key press
+    // before the first click and must be notified when focus moves away.
+    if (!tc_viewport_handle_valid(r->focused_viewport) && tc_display_alive(r->display))
+        r->focused_viewport = tc_display_get_first_viewport(r->display);
+    return r->focused_viewport;
 }
 
 static tc_pointer_capture*
@@ -200,6 +210,7 @@ void tc_display_input_router_detach_viewport(tc_input_manager* endpoint, tc_view
     bool had_input = false;
     if (tc_viewport_handle_eq(r->active_viewport, viewport)) {
         r->active_viewport = TC_VIEWPORT_HANDLE_INVALID;
+        r->pressed_buttons = 0;
         had_input = true;
     }
     if (tc_viewport_handle_eq(r->focused_viewport, viewport)) {
@@ -243,7 +254,8 @@ static void router_on_pointer(
             return;
         if (!router_capture_pointer(r, pointer_id, device, viewport))
             return;
-        r->focused_viewport = viewport;
+        if (!tc_viewport_handle_valid(r->active_viewport))
+            router_focus(r, viewport);
     }
 
     if (tc_viewport_handle_valid(viewport) && tc_viewport_alive(viewport)) {
@@ -266,18 +278,24 @@ static void router_on_mouse_button(tc_input_manager* self, int button, int actio
     if (!r)
         return;
 
-    tc_viewport_handle viewport = router_viewport_at_cursor(r);
-
-    // Track active/focused viewport
-    if (action == TC_INPUT_PRESS) {
-        r->active_viewport = viewport;
-        r->focused_viewport = viewport;
+    if (button < 0 || button >= 32) {
+        tc_log(TC_LOG_ERROR, "[tc_display_input_router] invalid mouse button %d", button);
+        return;
     }
-    if (action == TC_INPUT_RELEASE) {
-        if (tc_viewport_handle_valid(r->active_viewport)) {
-            viewport = r->active_viewport;
-        }
-        r->active_viewport = TC_VIEWPORT_HANDLE_INVALID;
+    const uint32_t bit = UINT32_C(1) << button;
+    const tc_viewport_handle viewport = router_mouse_viewport(r);
+    // All buttons share one mouse. Keep the same local coordinate system
+    // for the move preceding a button/wheel event and the event itself.
+    if (action == TC_INPUT_PRESS) {
+        if (!tc_viewport_handle_valid(viewport))
+            return;
+        r->active_viewport = viewport;
+        r->pressed_buttons |= bit;
+        router_focus(r, viewport);
+    } else if (action == TC_INPUT_RELEASE) {
+        r->pressed_buttons &= ~bit;
+        if (!r->pressed_buttons)
+            r->active_viewport = TC_VIEWPORT_HANDLE_INVALID;
     }
 
     // Forward to viewport's input manager
@@ -298,11 +316,7 @@ static void router_on_mouse_move(tc_input_manager* self, double x, double y) {
     r->last_cursor_y = y;
     r->has_cursor = true;
 
-    // Use active viewport during drag, otherwise find viewport at cursor
-    tc_viewport_handle viewport = r->active_viewport;
-    if (!tc_viewport_handle_valid(viewport)) {
-        viewport = router_viewport_at_cursor(r);
-    }
+    tc_viewport_handle viewport = router_mouse_viewport(r);
 
     // Forward to viewport's input manager
     if (tc_viewport_handle_valid(viewport) && tc_viewport_alive(viewport)) {
@@ -321,10 +335,7 @@ static void router_on_scroll(tc_input_manager* self, double x, double y, int mod
     if (!r)
         return;
 
-    tc_viewport_handle viewport = router_viewport_at_cursor(r);
-    if (!tc_viewport_handle_valid(viewport)) {
-        viewport = r->active_viewport;
-    }
+    tc_viewport_handle viewport = router_mouse_viewport(r);
 
     // Forward to viewport's input manager
     if (tc_viewport_handle_valid(viewport) && tc_viewport_alive(viewport)) {
@@ -390,6 +401,7 @@ static void router_on_focus_lost(tc_input_manager* self) {
     }
     r->pointer_captures = NULL;
     r->active_viewport = TC_VIEWPORT_HANDLE_INVALID;
+    r->pressed_buttons = 0;
     r->focused_viewport = TC_VIEWPORT_HANDLE_INVALID;
     r->has_cursor = false;
 

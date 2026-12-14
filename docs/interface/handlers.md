@@ -84,8 +84,9 @@ class EscapeHandler(InputComponent):
 ## Какие данные получает Python
 
 Классы событий доступны из `termin.input`, перечисления `Action`,
-`MouseButton`, `Mods` и `Key` — из `termin.base`. В полях события лежат
-числа. У каждого из пяти видов есть `viewport`, `source` и `handled`.
+`MouseButton`, `Mods` и `Key` — из `termin.base`. У каждого события
+есть `viewport` и `source`. У всех событий, кроме уведомления о потере
+фокуса, есть также `handled`.
 
 | Метод `InputComponent` | Тип события | Поля |
 | --- | --- | --- |
@@ -94,6 +95,8 @@ class EscapeHandler(InputComponent):
 | `on_scroll` | `ScrollEvent` | `x`, `y`, `xoffset`, `yoffset`, `mods` |
 | `on_key` | `KeyEvent` | `key`, `scancode`, `action`, `mods` |
 | `on_pointer` | `PointerEvent` | `device`, `pointer_id`, `phase`, `x`, `y`, `dx`, `dy`, `pressure` |
+| `on_text` | `TextEvent` | `text` — подтверждённая строка Python |
+| `on_focus_lost` | `InputFocusEvent` | Только общие поля `viewport` и `source` |
 
 В `action` значения 0, 1, 2 соответствуют отпусканию, нажатию и повтору.
 У мыши 0 — левая кнопка, 1 — правая, 2 — средняя. В `mods` биты
@@ -102,22 +105,23 @@ class EscapeHandler(InputComponent):
 0, 1, 2, 3 — `DOWN`, `MOVE`, `UP` и `CANCEL`. Это отдельный путь доставки.
 Обычный вызов `display.dispatch_pointer_move` создаёт `MouseMoveEvent`.
 
-## Возможности нативного обработчика
+## Текст и потеря фокуса
 
 В C обработчик присоединяется через `tc_input_capability_attach(c, &vtable)`.
 В C++ для наследника `termin::InputHandler` есть
-`install_input_vtable(tc_component*)`. Дополнительно к пяти видам событий
-таблица `tc_input_vtable` содержит `on_text` для подтверждённого текста
-UTF-8 и `on_focus_lost`. Подписку на потерю фокуса получают все
-подходящие обработчики. Обычная остановка по `handled` здесь не действует.
+`install_input_vtable(tc_component*)`. В Python те же события получает
+`InputComponent`. В `on_text` приходит уже подтверждённый текст ввода.
+В C и C++ строка `tc_text_event.text_utf8` заимствована на время вызова.
+Python получает собственную копию. Одна строка может содержать несколько
+символов. Промежуточный текст IME в это событие не входит.
 
-Нынешний мост `InputComponent` в Python не передаёт эти два вызова.
-Одно лишь определение одноимённых методов в подклассе ничего не изменит.
-Если компонент накапливает нажатые клавиши, за пределами окна может
-потеряться событие отпускания. На смене сцены полезно явно очищать
-множество удерживаемых клавиш, как это делает
+При потере фокуса все подходящие обработчики получают `on_focus_lost`.
+Прервать это уведомление через `handled` нельзя. Если компонент
+отслеживает нажатые клавиши, он должен очистить их и при потере фокуса,
+и при деактивации сцены, как это делает
 [PortalWalker](https://github.com/mirmik/termin/blob/master/test-projects/world-controller-scene-cycle/Scripts/scene_cycle/__init__.py).
-Смена фокуса окна при этом может пройти без смены сцены.
+При работе с несколькими областями состояние можно хранить отдельно
+для каждой и сбрасывать его по `event.viewport`.
 
 ## Состояние устройства
 

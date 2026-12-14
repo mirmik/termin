@@ -7,6 +7,7 @@
 #include "core/tc_input_scene.h"
 #include "core/tc_scene.h"
 #include "render/tc_viewport.h"
+#include "tc_display_input_router_internal.h"
 #include "tc_input_event.h"
 #include <tcbase/tc_log.h>
 
@@ -193,6 +194,7 @@ vim_on_pointer(tc_input_manager* self, uint64_t pointer_id, int device, int phas
         state->y = y;
     }
 
+    m->needs_focus_reset = true;
     tc_pointer_event event;
     const tc_pointer_event_init_info info = {
         .viewport = m->viewport,
@@ -221,6 +223,7 @@ vim_on_pointer(tc_input_manager* self, uint64_t pointer_id, int device, int phas
 
 static bool vim_dispatch_mouse_button(
     tc_viewport_input_manager* m, double x, double y, int button, int action, int mods, uint32_t click_count) {
+    m->needs_focus_reset = true;
     tc_mouse_button_event event;
     const tc_mouse_button_event_init_info info = {
         m->viewport, x, y, button, action, mods, click_count, TC_INPUT_SOURCE_RUNTIME};
@@ -243,6 +246,7 @@ static bool vim_dispatch_mouse_move(tc_viewport_input_manager* m, double x, doub
     m->last_cursor_y = y;
     m->has_cursor = true;
 
+    m->needs_focus_reset = true;
     tc_mouse_move_event event;
     tc_mouse_move_event_init_source(&event, m->viewport, x, y, dx, dy, TC_INPUT_SOURCE_RUNTIME);
     event.platform_services = vim_platform_services(m);
@@ -255,6 +259,7 @@ static bool vim_dispatch_mouse_move(tc_viewport_input_manager* m, double x, doub
 
 static bool vim_dispatch_scroll(
     tc_viewport_input_manager* m, double x, double y, double xoffset, double yoffset, int mods) {
+    m->needs_focus_reset = true;
     tc_scroll_event event;
     const tc_scroll_event_init_info info = {
         m->viewport, x, y, xoffset, yoffset, mods, TC_INPUT_SOURCE_RUNTIME};
@@ -268,6 +273,7 @@ static bool vim_dispatch_scroll(
 }
 
 static bool vim_dispatch_key(tc_viewport_input_manager* m, int key, int scancode, int action, int mods) {
+    m->needs_focus_reset = true;
     tc_key_event event;
     tc_key_event_init_source(&event, m->viewport, key, scancode, action, mods, TC_INPUT_SOURCE_RUNTIME);
     event.platform_services = vim_platform_services(m);
@@ -334,6 +340,7 @@ static void vim_on_text(tc_input_manager* self, const char* text_utf8) {
     if (!m || !tc_viewport_alive(m->viewport) || !text_utf8 || !text_utf8[0])
         return;
 
+    m->needs_focus_reset = true;
     tc_text_event event;
     tc_text_event_init_source(&event, m->viewport, text_utf8, TC_INPUT_SOURCE_RUNTIME);
     event.platform_services = vim_platform_services(m);
@@ -341,6 +348,16 @@ static void vim_on_text(tc_input_manager* self, const char* text_utf8) {
     if (!event.handled) {
         dispatch_to_scene(m->viewport, dispatch_text_cb, &event);
     }
+}
+
+static void vim_notify_focus_lost(tc_viewport_input_manager* m) {
+    m->needs_focus_reset = false;
+    m->has_cursor = false;
+    tc_input_focus_event event;
+    tc_input_focus_event_init_source(&event, m->viewport, TC_INPUT_SOURCE_RUNTIME);
+    event.platform_services = vim_platform_services(m);
+    dispatch_to_internal_entities(m->viewport, dispatch_focus_lost_cb, &event);
+    dispatch_to_scene(m->viewport, dispatch_focus_lost_cb, &event);
 }
 
 static void vim_on_focus_lost(tc_input_manager* self) {
@@ -355,12 +372,7 @@ static void vim_on_focus_lost(tc_input_manager* self) {
         state = next;
     }
 
-    tc_input_focus_event event;
-    tc_input_focus_event_init_source(&event, m->viewport, TC_INPUT_SOURCE_RUNTIME);
-    event.platform_services = vim_platform_services(m);
-    dispatch_to_internal_entities(m->viewport, dispatch_focus_lost_cb, &event);
-    dispatch_to_scene(m->viewport, dispatch_focus_lost_cb, &event);
-    m->has_cursor = false;
+    vim_notify_focus_lost(m);
 }
 
 static void vim_destroy(tc_input_manager* self) {
@@ -382,6 +394,13 @@ static const tc_input_manager_vtable g_vim_vtable = {
     .on_text = vim_on_text,
     .on_focus_lost = vim_on_focus_lost,
 };
+
+void tc_viewport_input_keyboard_focus_lost(tc_input_manager* manager) {
+    if (manager->vtable == &g_vim_vtable)
+        vim_notify_focus_lost(vim_from(manager));
+    else
+        tc_input_manager_on_focus_lost(manager);
+}
 
 static tc_viewport_input_manager* vim_attached(tc_viewport_handle viewport) {
     if (!tc_viewport_alive(viewport) || !tc_viewport_get_enabled(viewport))
@@ -445,7 +464,9 @@ void tc_viewport_input_manager_free(tc_viewport_input_manager* m) {
     if (!m)
         return;
 
-    vim_on_focus_lost(&m->base);
+    // Display detachment may already have notified the scene.
+    if (m->needs_focus_reset || m->pointer_states)
+        vim_on_focus_lost(&m->base);
 
     // Detach from viewport
     if (tc_viewport_alive(m->viewport)) {

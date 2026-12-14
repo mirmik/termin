@@ -230,79 +230,48 @@ namespace termin::bootstrap {
             }
         }
 
-        void py_input_cb_on_mouse_button(void* py_self, tc_mouse_button_event* event) {
-            PyGILState_STATE gstate = PyGILState_Ensure();
+        template <typename Event, typename Native>
+        void dispatch_python_input(void* py_self, Native* event, const char* method) {
+            nb::gil_scoped_acquire gil;
             try {
-                nb::handle self((PyObject*)py_self);
-                MouseButtonEvent cpp_event(*event);
-                nb::object py_event = nb::cast(cpp_event);
-                self.attr("on_mouse_button")(py_event);
-                event->handled = nb::cast<bool>(py_event.attr("handled"));
+                nb::handle self(static_cast<PyObject*>(py_self));
+                nb::object py_event = nb::cast(Event(*event));
+                self.attr(method)(py_event);
+                if constexpr (requires { event->handled; }) {
+                    event->handled = nb::cast<Event&>(py_event).handled;
+                }
             } catch (const std::exception& e) {
-                tc::Log::error(e, "InputHandler::on_mouse_button");
+                tc::Log::error(e, "InputHandler::%s", method);
                 PyErr_Print();
             }
-            PyGILState_Release(gstate);
         }
 
         void py_input_cb_on_pointer(void* py_self, tc_pointer_event* event) {
-            PyGILState_STATE gstate = PyGILState_Ensure();
-            try {
-                nb::handle self((PyObject*)py_self);
-                PointerEvent cpp_event(*event);
-                nb::object py_event = nb::cast(cpp_event);
-                self.attr("on_pointer")(py_event);
-                event->handled = nb::cast<bool>(py_event.attr("handled"));
-            } catch (const std::exception& e) {
-                tc::Log::error(e, "InputHandler::on_pointer");
-                PyErr_Print();
-            }
-            PyGILState_Release(gstate);
+            dispatch_python_input<PointerEvent>(py_self, event, "on_pointer");
+        }
+
+        void py_input_cb_on_mouse_button(void* py_self, tc_mouse_button_event* event) {
+            dispatch_python_input<MouseButtonEvent>(py_self, event, "on_mouse_button");
         }
 
         void py_input_cb_on_mouse_move(void* py_self, tc_mouse_move_event* event) {
-            PyGILState_STATE gstate = PyGILState_Ensure();
-            try {
-                nb::handle self((PyObject*)py_self);
-                MouseMoveEvent cpp_event(*event);
-                nb::object py_event = nb::cast(cpp_event);
-                self.attr("on_mouse_move")(py_event);
-                event->handled = nb::cast<bool>(py_event.attr("handled"));
-            } catch (const std::exception& e) {
-                tc::Log::error(e, "InputHandler::on_mouse_move");
-                PyErr_Print();
-            }
-            PyGILState_Release(gstate);
+            dispatch_python_input<MouseMoveEvent>(py_self, event, "on_mouse_move");
         }
 
         void py_input_cb_on_scroll(void* py_self, tc_scroll_event* event) {
-            PyGILState_STATE gstate = PyGILState_Ensure();
-            try {
-                nb::handle self((PyObject*)py_self);
-                ScrollEvent cpp_event(*event);
-                nb::object py_event = nb::cast(cpp_event);
-                self.attr("on_scroll")(py_event);
-                event->handled = nb::cast<bool>(py_event.attr("handled"));
-            } catch (const std::exception& e) {
-                tc::Log::error(e, "InputHandler::on_scroll");
-                PyErr_Print();
-            }
-            PyGILState_Release(gstate);
+            dispatch_python_input<ScrollEvent>(py_self, event, "on_scroll");
         }
 
         void py_input_cb_on_key(void* py_self, tc_key_event* event) {
-            PyGILState_STATE gstate = PyGILState_Ensure();
-            try {
-                nb::handle self((PyObject*)py_self);
-                KeyEvent cpp_event(*event);
-                nb::object py_event = nb::cast(cpp_event);
-                self.attr("on_key")(py_event);
-                event->handled = nb::cast<bool>(py_event.attr("handled"));
-            } catch (const std::exception& e) {
-                tc::Log::error(e, "InputHandler::on_key");
-                PyErr_Print();
-            }
-            PyGILState_Release(gstate);
+            dispatch_python_input<KeyEvent>(py_self, event, "on_key");
+        }
+
+        void py_input_cb_on_text(void* py_self, tc_text_event* event) {
+            dispatch_python_input<TextEvent>(py_self, event, "on_text");
+        }
+
+        void py_input_cb_on_focus_lost(void* py_self, tc_input_focus_event* event) {
+            dispatch_python_input<InputFocusEvent>(py_self, event, "on_focus_lost");
         }
 
     } // namespace
@@ -426,6 +395,8 @@ namespace termin::bootstrap {
             .on_mouse_move = py_input_cb_on_mouse_move,
             .on_scroll = py_input_cb_on_scroll,
             .on_key = py_input_cb_on_key,
+            .on_text = py_input_cb_on_text,
+            .on_focus_lost = py_input_cb_on_focus_lost,
         };
         tc_component_set_python_input_callbacks(&input_callbacks);
 

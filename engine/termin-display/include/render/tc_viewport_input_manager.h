@@ -27,6 +27,7 @@ struct tc_viewport_input_manager {
     double last_cursor_x;
     double last_cursor_y;
     bool has_cursor;
+    bool needs_focus_reset;
 
     // Private linked list of per-pointer positions used to compute deltas.
     void* pointer_states;

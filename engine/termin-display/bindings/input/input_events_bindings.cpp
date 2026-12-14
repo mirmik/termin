@@ -26,6 +26,16 @@ namespace termin {
         m.attr("POINTER_UP") = TC_POINTER_UP;
         m.attr("POINTER_CANCEL") = TC_POINTER_CANCEL;
 
+        nb::class_<TextEvent>(m, "TextEvent", "Committed Unicode text.")
+            .def_prop_ro("viewport", [](const TextEvent& self) { return TcViewport::from_handle(self.viewport); })
+            .def_ro("text", &TextEvent::text)
+            .def_ro("source", &TextEvent::source)
+            .def_rw("handled", &TextEvent::handled);
+
+        nb::class_<InputFocusEvent>(m, "InputFocusEvent", "Loss of input focus for one viewport.")
+            .def_prop_ro("viewport", [](const InputFocusEvent& self) { return TcViewport::from_handle(self.viewport); })
+            .def_ro("source", &InputFocusEvent::source);
+
         nb::class_<PointerEvent>(m, "PointerEvent", "Device-neutral pointer event.")
             .def(nb::init<>())
             .def_prop_rw(

@@ -102,6 +102,8 @@ namespace termin {
                 "dispatch_text",
                 [](TcDisplay& self, uint32_t codepoint) { return self.dispatch_text(codepoint); },
                 nb::arg("codepoint"))
+            .def("dispatch_text_utf8", &TcDisplay::dispatch_text_utf8, nb::arg("text"))
+            .def("dispatch_focus_lost", &TcDisplay::dispatch_focus_lost)
 
             // Properties
             .def_prop_rw("name", &TcDisplay::name, &TcDisplay::set_name, "Display name")
