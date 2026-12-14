@@ -6,7 +6,7 @@
 #include <utility>
 
 #ifdef _WIN32
-#include <process.h>
+#include "termin_windows_process.hpp"
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -197,12 +197,7 @@ namespace termin_cli::python_backend {
             throw std::runtime_error("cannot run empty command");
 #ifdef _WIN32
         (void)process_label;
-        std::vector<const char*> argv;
-        argv.reserve(args.size() + 1);
-        for (const std::string& arg : args)
-            argv.push_back(arg.c_str());
-        argv.push_back(nullptr);
-        int code = _spawnvp(_P_WAIT, args.front().c_str(), argv.data());
+        int code = spawn_wait(args, _spawnvp);
         if (code == -1)
             throw std::runtime_error("failed to run " + args.front());
         return code;

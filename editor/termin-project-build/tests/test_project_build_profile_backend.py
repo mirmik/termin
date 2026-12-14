@@ -125,13 +125,18 @@ def test_installed_builder_routes_capabilities_and_rejects_unknown_commands(
     assert "unknown command: not-a-command" in unknown.stderr
 
 
-def test_installed_builder_accepts_attached_values_and_literal_profile_name(tmp_path: Path) -> None:
+@pytest.mark.parametrize("executable", ["termin_builder", "termin"])
+def test_installed_builder_accepts_attached_values_and_literal_profile_name(
+    tmp_path: Path, executable: str,
+) -> None:
     project, _ = _write_project(tmp_path)
     profiles = project / "build profiles=custom.json"
     _write_profiles(profiles, {"--help": _desktop_profile()})
+    builder = _installed_termin_builder()
+    cli = builder.with_name(executable + builder.suffix)
     result = subprocess.run(
         [
-            str(_installed_termin_builder()), "profile", f"--project={project}",
+            str(cli), "profile", f"--project={project}",
             f"--profiles={profiles}", "--", "--help",
         ],
         check=True, capture_output=True, text=True,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shlex
@@ -15,8 +16,8 @@ class LauncherProject:
         self.root = root
         self.build_dir = root / "build"
         self.generator = generator
-        self.ccache_log = root / "ccache.log"
-        self.custom_log = root / "custom.log"
+        self.ccache_log = root / "ccache_calls"
+        self.custom_log = root / "custom_calls"
         self.ccache = self.make_launcher("ccache", self.ccache_log)
         self.custom = self.make_launcher("custom", self.custom_log)
         module = (
@@ -38,11 +39,14 @@ class LauncherProject:
         (root / "sample.cpp").write_text("int cxx_sample() { return 2; }\n")
 
     def make_launcher(self, name: str, log: Path) -> Path:
+        # Concurrent appends to one file can overwrite each other on Windows.
+        # Give each compiler invocation its own exclusively created record.
+        log.mkdir()
         script = self.root / f"{name}.py"
         script.write_text(
-            "import pathlib, subprocess, sys\n"
-            f"with pathlib.Path({str(log)!r}).open('a') as output:\n"
-            "    output.write(repr(sys.argv[1:]) + '\\n')\n"
+            "import json, subprocess, sys, tempfile\n"
+            f"with tempfile.NamedTemporaryFile('w', dir={str(log)!r}, delete=False) as output:\n"
+            "    json.dump(sys.argv[1:], output)\n"
             "raise SystemExit(subprocess.call(sys.argv[1:]))\n",
             encoding="utf-8",
         )
@@ -93,7 +97,14 @@ class LauncherProject:
         return values
 
     def invocations(self, log: Path) -> list[str]:
-        return log.read_text().splitlines() if log.exists() else []
+        sources = []
+        for record in log.iterdir():
+            args = json.loads(record.read_bytes())
+            names = (Path(arg).name for arg in args)
+            inputs = [name for name in names if name in ("sample.c", "sample.cpp")]
+            assert len(inputs) == 1, args
+            sources.append(inputs[0])
+        return sorted(sources)
 
 
 @pytest.fixture
@@ -117,9 +128,7 @@ def test_ccache_reconfiguration_really_disables_and_reenables_compilation(
     project.configure(True)
     project.build()
     first_calls = project.invocations(project.ccache_log)
-    assert len(first_calls) == 2
-    assert any("sample.c'" in call or 'sample.c"' in call for call in first_calls)
-    assert any("sample.cpp'" in call or 'sample.cpp"' in call for call in first_calls)
+    assert first_calls == ["sample.c", "sample.cpp"]
 
     options = ["-U_TERMIN_*_CCACHE_LAUNCHER"] if legacy_cache else []
     if disabled_by == "msvc":
@@ -132,7 +141,7 @@ def test_ccache_reconfiguration_really_disables_and_reenables_compilation(
 
     project.configure(True, "-DTEST_MSVC_POLICY=OFF")
     project.build()
-    assert len(project.invocations(project.ccache_log)) == 4
+    assert project.invocations(project.ccache_log) == sorted(first_calls * 2)
 
 
 @pytest.mark.parametrize("disabled_by", ["option", "msvc"])
@@ -147,10 +156,10 @@ def test_explicit_launcher_survives_replacing_owned_ccache(
     assert project.cache()["CMAKE_C_COMPILER_LAUNCHER"] == project.custom.as_posix()
     assert project.cache()["CMAKE_CXX_COMPILER_LAUNCHER"] == ""
     project.build()
-    assert len(project.invocations(project.custom_log)) == 1
+    assert project.invocations(project.custom_log) == ["sample.c"]
     assert project.invocations(project.ccache_log) == []
 
     project.configure(True, "-DTEST_MSVC_POLICY=OFF")
     project.build()
-    assert len(project.invocations(project.custom_log)) == 2
-    assert len(project.invocations(project.ccache_log)) == 1
+    assert project.invocations(project.custom_log) == ["sample.c", "sample.c"]
+    assert project.invocations(project.ccache_log) == ["sample.cpp"]
