@@ -1,3 +1,4 @@
+#include "embedded_python.hpp"
 #include "guard_main.h"
 
 GUARD_TEST_MAIN();
@@ -54,7 +55,7 @@ namespace {
 TEST_CASE("Python WorldController factory owns objects and contains lifecycle exceptions") {
     tc_runtime_type_registry_clear();
     REQUIRE_FALSE(Py_IsInitialized());
-    Py_Initialize();
+    REQUIRE(termin::test::initialize_python("termin_engine_python_world_controller_test"));
 
     {
         nb::module_ main = nb::module_::import_("__main__");
@@ -232,5 +233,5 @@ class StartFailureController:
         tc_runtime_type_registry_clear();
     }
 
-    Py_Finalize();
+    CHECK_EQ(termin::python_host::finalize(), 0);
 }

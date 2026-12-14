@@ -61,6 +61,14 @@ task test -- --full --python
 есть строка `Python bindings`. Выбор `--python` имеет смысл даже
 в присутствии готового `sdk/bin/termin_python`.
 
+Для `task test:cpp -- --python` сначала соберите SDK выбранного профиля
+командой `task build` с тем же `--profile`. Тесты Inspect и WorldController
+запускают встроенный CPython через `termin-python-host`. На Windows они
+ищут стандартную библиотеку в `<SDK>/python/Lib`, на Linux — в
+`<SDK>/lib/python3.14t` для ABI `cp314t`. CTest задаёт этим двум процессам
+заведомо неверные `PYTHONHOME` и `PYTHONPATH`, чтобы проверить изоляцию.
+Если в SDK отсутствует `encodings`, оба теста должны завершиться ошибкой.
+
 В общем прогоне неудача нативной части останавливает переход
 к Python. При выключенных биндингах пропускаются и pytest,
 и проверка отдельных программ. А вот падение одного набора pytest

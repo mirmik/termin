@@ -1,5 +1,22 @@
 include_guard(GLOBAL)
 
+# Embedded tests run from the build tree. Resolve their stdlib from the SDK
+# selected by the test profile, independently of the build frontend's Python.
+function(termin_configure_embedded_python_test target)
+    set(python_home "${CMAKE_INSTALL_PREFIX}")
+    if(WIN32)
+        string(APPEND python_home "/python")
+    endif()
+    target_link_libraries("${target}" PRIVATE Python::Python termin_python_host::termin_python_host)
+    target_include_directories("${target}" PRIVATE "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../tests/support")
+    target_compile_definitions("${target}" PRIVATE TERMIN_TEST_PYTHON_HOME="${python_home}")
+    # Exercise isolation even on hosts where CPython can discover a usable stdlib.
+    set_property(TEST "${target}" APPEND PROPERTY ENVIRONMENT
+        "PYTHONHOME=${CMAKE_CURRENT_BINARY_DIR}/__invalid_python_home__"
+        "PYTHONPATH=${CMAKE_CURRENT_BINARY_DIR}/__invalid_python_path__")
+    termin_add_test_labels("${target}" "termin:capability:python-bindings")
+endfunction()
+
 # C and C++ assertions are part of the native test contract.  CMake defines
 # NDEBUG for optimized configurations, so undo that definition on test-only
 # build targets after their ordinary configuration has been applied.  Keep the
