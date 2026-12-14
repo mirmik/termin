@@ -3,18 +3,21 @@
 GUARD_TEST_MAIN();
 
 #include "termin/materials/shader_parser.hpp"
+#include "termin/materials/slang_vertex_inputs.hpp"
 #include "termin/render/color_pass.hpp"
 #include "termin/render/skybox_pass.hpp"
 #include "tgfx2/builtin_shader_sources.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
 
 #include <array>
+#include <barrier>
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 extern "C" {
@@ -327,6 +330,43 @@ TEST_CASE("built-in shader catalog registration resolves vertex-fragment entry b
     tc_shader_shutdown();
     clear_builtin_root();
     std::filesystem::remove_all(root);
+}
+
+TEST_CASE("concurrent artifact-only catalog loads share the initial mesh contract") {
+    tc_shader_init();
+    std::barrier both_loading(2);
+    tgfx::set_builtin_shader_read_callback([&](std::string_view path, std::string& text) {
+        if (!path.ends_with("engine-shader-catalog.json"))
+            return false;
+        // Both readers have missed the registry before either can publish.
+        both_loading.arrive_and_wait();
+        text = R"({"version":1,"shaders":[{
+            "uuid":"catalog-no-source","name":"NoSource","language":"slang",
+            "stages":{
+                "vertex":{"path":"absent.vert.slang","entry":"vs",
+                          "inputs":[{"semantic":"position","type":"float3"}]},
+                "fragment":{"path":"absent.frag.slang","entry":"fs"}
+            }
+        }]})";
+        return true;
+    });
+    const auto load = [] { return tgfx::register_builtin_shader_from_catalog("catalog-no-source"); };
+    tc_shader_handle first{};
+    std::thread worker([&] { first = load(); });
+    const auto second = load();
+    worker.join();
+    tgfx::set_builtin_shader_read_callback({});
+
+    REQUIRE(!tc_shader_handle_is_invalid(first));
+    REQUIRE(tc_shader_handle_eq(first, second));
+    const auto shader = termin::TcShaderRead::read(first);
+    REQUIRE(shader.get() != nullptr);
+    CHECK(shader->version == 1);
+    tc_shader_contract_view contract{};
+    REQUIRE(tc_shader_get_contract_view(shader.get(), &contract));
+    REQUIRE(contract.vertex_input_count == 1);
+    CHECK(std::strcmp(contract.vertex_inputs[0].semantic, "position") == 0);
+    tc_shader_shutdown();
 }
 
 TEST_CASE("shader layout sidecar attaches reflected shader contract") {
@@ -725,7 +765,22 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
         CHECK((shader->fragment_source != nullptr) == expected.has_fragment);
 
         tc_shader_contract_view contract{};
-        CHECK(!tc_shader_get_contract_view(shader, &contract));
+        if (std::strcmp(expected.uuid, "termin-engine-voxel-display") == 0) {
+            REQUIRE(tc_shader_get_contract_view(shader, &contract));
+            CHECK(contract.resource_count == 0);
+            REQUIRE(shader->vertex_source != nullptr);
+            REQUIRE(shader->vertex_entry != nullptr);
+            const auto inputs = termin::slang_vertex_inputs(shader->vertex_source, shader->vertex_entry);
+            REQUIRE(inputs.size() == 4);
+            REQUIRE(contract.vertex_input_count == inputs.size());
+            for (size_t i = 0; i < inputs.size(); ++i) {
+                CHECK(std::strcmp(contract.vertex_inputs[i].semantic, inputs[i].semantic) == 0);
+                CHECK(contract.vertex_inputs[i].type == inputs[i].type);
+                CHECK(contract.vertex_inputs[i].required);
+            }
+        } else {
+            CHECK(!tc_shader_get_contract_view(shader, &contract));
+        }
         CHECK(!tc_shader_has_resource_layout(shader));
     }
 

@@ -94,6 +94,8 @@ def test_voxelizer_debug_draw_service_collects_enabled_layers(monkeypatch):
         component.GEOMETRY_SIMPLIFIED_CONTOURS,
     ]
     assert component.voxel_phase.params["u_color_below"].tolist() == [1.0, 1.0, 1.0, 1.0]
+    assert component.voxel_phase.params["u_color_surface"].tolist() == [1.0, 1.0, 1.0, 1.0]
+    assert component.voxel_phase.params["u_slice_axis_fill_percent"].tolist() == [0.0, 0.0, 1.0, 1.0]
     assert component.voxel_phase.params["u_bounds_min"].tolist() == [1.0, 2.0, 3.0, 0.0]
     assert component.voxel_phase.params["u_bounds_max"].tolist() == [4.0, 5.0, 6.0, 0.0]
 
@@ -109,6 +111,12 @@ def test_voxelizer_debug_draw_service_filters_phase_mask(monkeypatch):
         component.GEOMETRY_SIMPLIFIED_CONTOURS,
     ]
     assert component.voxel_phase.params == {}
+
+    component.show_sparse_boundary = True
+    component._debug_inner_contour_mesh = _Mesh()
+    draws = service.collect_render_items(component, 1 << 1)
+    assert [draw.geometry_id for draw in draws] == [component.GEOMETRY_INNER_CONTOUR]
+    assert component.transparent_phase.params["u_color_surface"].tolist() == [1.0, 1.0, 1.0, 0.5]
 
 
 def test_material_collection_selects_only_rendered_layers_without_render_items(monkeypatch):
@@ -167,7 +175,12 @@ def test_voxel_display_material_selection_matches_items(monkeypatch):
     assert component.collect_materials(context) == [component._material]
     assert opaque.params == {}
     assert transparent.params == {}
+    component.color_surface = (0.5, 0.0, 1.0, 0.75)
+    component.fill_percent = 28
+    component.slice_axis = (1, 0, -1)
     assert [item.phase for item in component.collect_render_items(context)] == [transparent]
+    np.testing.assert_allclose(transparent.params["u_color_surface"], [0.21404114, 0, 1, 0.75], atol=1e-6)
+    np.testing.assert_allclose(transparent.params["u_slice_axis_fill_percent"], [1, 0, -1, 0.28])
     assert component.collect_materials(RenderItemCollectContext(phase=1 << 16)) == []
 
     component._voxel_mesh = None
