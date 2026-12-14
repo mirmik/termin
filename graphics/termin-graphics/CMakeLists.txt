@@ -1303,7 +1303,7 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
 
     if(TGFX2_ENABLE_D3D11)
         add_executable(tgfx2_d3dimage_color_test tests/test_tgfx2_d3dimage_color.cpp)
-        target_link_libraries(tgfx2_d3dimage_color_test PRIVATE termin_graphics2)
+        target_link_libraries(tgfx2_d3dimage_color_test PRIVATE termin_graphics2 d3d9)
         termin_set_rpath_test(tgfx2_d3dimage_color_test)
         add_test(NAME tgfx2_d3dimage_color_test COMMAND tgfx2_d3dimage_color_test)
         set_tests_properties(tgfx2_d3dimage_color_test PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
