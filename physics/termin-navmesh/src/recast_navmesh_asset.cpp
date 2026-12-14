@@ -240,6 +240,8 @@ namespace termin {
             source.add_component(keeper);
         }
         keeper->navmesh_uuid = uuid;
-        keeper->invalidate_debug_mesh();
+        // Publishing a file can unblock a failed lazy load without changing
+        // the handle or tile version of an already declared resource.
+        keeper->retry_failed_debug_mesh_load();
     }
 } // namespace termin

@@ -8,17 +8,36 @@
 #include <tcbase/tc_log.hpp>
 #include <tgfx2/composition2d.hpp>
 
-#include "termin_visual_scene/tc_graphic_item.h"
+#include "termin_visual_scene/tc_visual_scene.h"
 
 namespace termin::visual::detail {
 
-    inline bool composition_clip(const tc_graphic_item& item, std::optional<tgfx::CompositionClip2D>& out_clip) {
+    struct Traversal2D {
+        tc_visual_scene_handle scene;
+        std::uint64_t revision;
+
+        explicit Traversal2D(tc_visual_scene_handle handle)
+            : scene(handle), revision(tc_visual_scene_order_revision(handle)) {}
+
+        bool unchanged() const {
+            if (tc_visual_scene_order_revision(scene) == revision)
+                return true;
+            tc::Log::error("TcVisualScene order changed during traversal callback");
+            return false;
+        }
+    };
+
+    inline bool composition_clip(const tc_graphic_item& item, std::optional<tgfx::CompositionClip2D>& out_clip,
+                                 const Traversal2D& traversal) {
         out_clip.reset();
         if (item.vtable == nullptr || item.vtable->composition_clip == nullptr) {
             return true;
         }
         tc_graphic_item_clip2d_view view{};
-        if (!item.vtable->composition_clip(&item, &view)) {
+        const bool has_clip = item.vtable->composition_clip(&item, &view);
+        if (!traversal.unchanged())
+            return false;
+        if (!has_clip) {
             return true;
         }
         if ((view.verb_count != 0 && view.verbs == nullptr) || (view.point_count != 0 && view.points == nullptr) ||
@@ -50,27 +69,27 @@ namespace termin::visual::detail {
 
     inline bool composition_layer(const tc_graphic_item& item,
                                   tgfx::CompositionLayer2D& out_layer,
-                                  bool include_presentation = true) {
+                                  const Traversal2D* traversal) {
         out_layer = {};
         out_layer.transform = item.local_transform;
-        if (!include_presentation) {
+        if (!traversal) {
             return true;
         }
         out_layer.opacity = item.opacity;
         out_layer.visible = item.visible;
-        return composition_clip(item, out_layer.clip);
+        return composition_clip(item, out_layer.clip, *traversal);
     }
 
     inline bool push_ancestry(tgfx::CompositionEvaluator2D& evaluator,
                               const tc_graphic_item& item,
-                              bool include_presentation = true) {
+                              const Traversal2D* traversal) {
         std::vector<const tc_graphic_item*> ancestry;
         for (const tc_graphic_item* cursor = &item; cursor != nullptr; cursor = cursor->parent) {
             ancestry.push_back(cursor);
         }
         for (auto iterator = ancestry.rbegin(); iterator != ancestry.rend(); ++iterator) {
             tgfx::CompositionLayer2D layer;
-            if (!composition_layer(**iterator, layer, include_presentation) || !evaluator.push(layer)) {
+            if (!composition_layer(**iterator, layer, traversal) || !evaluator.push(layer)) {
                 return false;
             }
         }

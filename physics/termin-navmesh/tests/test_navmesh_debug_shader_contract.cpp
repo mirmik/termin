@@ -4,6 +4,7 @@ GUARD_TEST_MAIN();
 
 #include <core/tc_scene_render_mount.h>
 #include <render/tc_render_category_flags.h>
+#include <tcbase/tc_resource.h>
 #include <termin/entity/unknown_component.hpp>
 #include <termin/navmesh/components_bootstrap.hpp>
 #include <termin/navmesh/detour_navmesh_asset_utils.hpp>
@@ -51,6 +52,99 @@ namespace {
             CHECK(tc_material_handle_eq(materials[i], collection.items[i].material));
         }
         return collection;
+    }
+
+    void check_keeper_cache(termin::NavMeshKeeperComponent& keeper,
+                            termin::RecastNavMeshBuilderComponent& builder,
+                            tc_navmesh_handle handle,
+                            const tc_navmesh_tile& stored) {
+        using namespace termin;
+        tc_render_item_collect_context context{};
+        context.phase = TC_PHASE_EDITOR_DEBUG;
+        context.render_category_mask = TC_RENDER_CATEGORY_DEBUG_GEOMETRY;
+        auto prepare_keeper = [&] {
+            keeper.prepare_render(RenderPrepareContext(keeper.entity().scene().handle()));
+            return check_materials_match_render_items(keeper, context);
+        };
+        auto extent_x = [](const RenderItemCollection& collection) {
+            REQUIRE_EQ(collection.items.size(), 1u);
+            const auto* mesh = collection.items.front().payload.mesh.geometry;
+            REQUIRE(mesh != nullptr);
+            tc_aabb bounds{};
+            REQUIRE(tc_mesh_get_submesh_bounds(mesh, 0, &bounds));
+            return bounds.max_point.x - bounds.min_point.x;
+        };
+        const auto original = prepare_keeper();
+        const double original_width = extent_x(original);
+        REQUIRE(original_width > 0);
+        REQUIRE(tc_navmesh_set_metadata(tc_navmesh_get(handle), "Renamed", nullptr, nullptr));
+        const auto renamed = prepare_keeper();
+        REQUIRE_EQ(renamed.items.size(), 1u);
+        CHECK(renamed.items.front().payload.mesh.geometry == original.items.front().payload.mesh.geometry);
+
+        tc_navmesh_clear_tiles(tc_navmesh_get(handle));
+        CHECK(enumerate_materials(keeper, context).empty());
+        CHECK(prepare_keeper().items.empty());
+        constexpr float wider_floor[] = {0, 0, 0, 0, 0, 8, 16, 0, 8, 16, 0, 0};
+        constexpr int triangles[] = {0, 1, 2, 0, 2, 3};
+        const auto wider_build = builder.build(wider_floor, 4, triangles, 2);
+        REQUIRE(wider_build.success);
+        auto wider_tile = builder.build_detour_tile_data(wider_build);
+        REQUIRE(wider_tile.success);
+        const tc_navmesh_tile wider{0, 0, 0, wider_tile.data.data(), wider_tile.data.size()};
+        REQUIRE(tc_navmesh_set_tiles(tc_navmesh_get(handle), &wider, 1));
+        CHECK(extent_x(prepare_keeper()) > original_width);
+
+        REQUIRE(tc_navmesh_destroy(handle));
+        CHECK(prepare_keeper().items.empty());
+        const auto late = tc_navmesh_create(keeper.navmesh_uuid.c_str());
+        REQUIRE(tc_navmesh_set_tiles(tc_navmesh_get(late), &stored, 1));
+        CHECK_EQ(extent_x(prepare_keeper()), original_width);
+
+        // Identical UUID and tile revision, but a different handle generation.
+        const auto previous_version = tc_navmesh_get(late)->tile_version;
+        REQUIRE(tc_navmesh_destroy(late));
+        const auto replacement = tc_navmesh_create(keeper.navmesh_uuid.c_str());
+        REQUIRE_FALSE(tc_navmesh_handle_eq(late, replacement));
+        REQUIRE(tc_navmesh_set_tiles(tc_navmesh_get(replacement), &wider, 1));
+        REQUIRE_EQ(tc_navmesh_get(replacement)->tile_version, previous_version);
+        CHECK(extent_x(prepare_keeper()) > original_width);
+
+        // Standalone collection may load a declared asset. Material discovery
+        // must never load it or expose a stale dependency.
+        REQUIRE(tc_navmesh_destroy(replacement));
+        const auto deferred = tc_navmesh_declare(keeper.navmesh_uuid.c_str(), "Deferred");
+        struct LoadProbe {
+            const tc_navmesh_tile& tile;
+            int attempts = 0;
+            bool available = true;
+            ~LoadProbe() { tc_resource_clear_loader(); }
+        } probe{stored};
+        tc_resource_set_loader([](const char* uuid, void* data) {
+            auto& loader = *static_cast<LoadProbe*>(data);
+            ++loader.attempts;
+            return loader.available && tc_navmesh_set_tiles(tc_navmesh_get(tc_navmesh_find(uuid)), &loader.tile, 1);
+        }, &probe);
+        CHECK(enumerate_materials(keeper, context).empty());
+        CHECK_EQ(probe.attempts, 0);
+        RenderItemCollection standalone;
+        REQUIRE(collect_drawable_render_items(keeper.tc_component_ptr(), context, standalone));
+        REQUIRE(tc_navmesh_is_loaded(deferred));
+        CHECK_EQ(extent_x(standalone), original_width);
+        CHECK_EQ(probe.attempts, 1);
+        CHECK_EQ(extent_x(prepare_keeper()), original_width);
+
+        // A failed load is cached until the resource changes. Publishing a tile
+        // on the same handle must recover without another call to the loader.
+        REQUIRE(tc_navmesh_destroy(deferred));
+        const auto pending = tc_navmesh_declare(keeper.navmesh_uuid.c_str(), "Pending");
+        probe.available = false;
+        CHECK(prepare_keeper().items.empty());
+        CHECK(prepare_keeper().items.empty());
+        CHECK_EQ(probe.attempts, 2);
+        REQUIRE(tc_navmesh_set_tiles(tc_navmesh_get(pending), &wider, 1));
+        CHECK(extent_x(prepare_keeper()) > original_width);
+        CHECK_EQ(probe.attempts, 2);
     }
 
     struct CountingOffMeshLink : termin::OffMeshLinkComponent {
@@ -301,15 +395,20 @@ TEST_CASE("NavMesh registry setting controls native overlays while preserving li
     check_visible(false);
     REQUIRE(tc_scene_debug_geometry_set_enabled(scene.handle(), type, true));
     check_visible(true);
+
+    check_keeper_cache(*keeper, *builder, handle, stored);
+
     link->enabled = false;
     CHECK(check_materials_match_render_items(*link, context).items.empty());
     link->enabled = true;
     context.phase = TC_PHASE_NONE;
     context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
-    const auto visible_snapshot = check_materials_match_render_items(*link, context);
-    REQUIRE_EQ(visible_snapshot.items.size(), 1u);
-    REQUIRE(visible_snapshot.items[0].material_phase != nullptr);
-    CHECK(visible_snapshot.items[0].material_phase->phase == TC_PHASE_EDITOR_DEBUG_TRANSPARENT);
+    {
+        const auto visible_snapshot = check_materials_match_render_items(*link, context);
+        REQUIRE_EQ(visible_snapshot.items.size(), 1u);
+        REQUIRE(visible_snapshot.items[0].material_phase != nullptr);
+        CHECK(visible_snapshot.items[0].material_phase->phase == TC_PHASE_EDITOR_DEBUG_TRANSPARENT);
+    }
 
     context.render_category_mask = 0;
     check_visible(false);

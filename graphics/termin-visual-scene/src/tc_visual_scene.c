@@ -7,10 +7,7 @@
 #include <tcbase/tc_pool.h>
 
 #include "tc_visual_scene_internal.h"
-
-typedef struct tc_graphic_item_slot {
-    tc_graphic_item* item;
-} tc_graphic_item_slot;
+#include "tc_visual_order.h"
 
 typedef struct tc_visual_scene_slot {
     tc_visual_scene* scene;
@@ -19,6 +16,7 @@ typedef struct tc_visual_scene_slot {
 struct tc_visual_scene {
     uint64_t id;
     tc_pool items;
+    tc_visual_order order;
     uint64_t next_stable_order;
     uint64_t order_revision;
     bool clearing;
@@ -79,23 +77,15 @@ static tc_graphic_item_handle public_handle(const tc_visual_scene* scene, tc_han
     return result;
 }
 
-static tc_graphic_item_slot* slot_for(tc_visual_scene* scene, tc_handle handle) {
-    return (tc_graphic_item_slot*)tc_pool_get(&scene->items, handle);
-}
-
-static const tc_graphic_item_slot* slot_for_const(const tc_visual_scene* scene, tc_handle handle) {
-    return (const tc_graphic_item_slot*)tc_pool_get((tc_pool*)&scene->items, handle);
-}
-
-static bool valid_handle(const tc_visual_scene* scene, tc_graphic_item_handle handle) {
-    if (scene == NULL || tc_graphic_item_handle_is_invalid(handle) || handle.scene_id != scene->id ||
-        !tc_pool_is_valid(&scene->items, local_handle(handle))) {
-        return false;
-    }
-    const tc_graphic_item_slot* slot = slot_for_const(scene, local_handle(handle));
-    return slot != NULL && slot->item != NULL && slot->item->scene == scene &&
-           slot->item->handle.scene_id == handle.scene_id && slot->item->handle.index == handle.index &&
-           slot->item->handle.generation == handle.generation;
+static tc_graphic_item* resolve_item(const tc_visual_scene* scene, tc_graphic_item_handle handle) {
+    if (scene == NULL || tc_graphic_item_handle_is_invalid(handle) || handle.scene_id != scene->id)
+        return NULL;
+    const tc_visual_slot* slot = tc_visual_slot_at(&scene->items, local_handle(handle));
+    tc_graphic_item* item = slot != NULL ? slot->item : NULL;
+    if (item == NULL || item->scene != scene || item->handle.scene_id != handle.scene_id ||
+        item->handle.index != handle.index || item->handle.generation != handle.generation)
+        return NULL;
+    return item;
 }
 
 static bool release_slot(tc_visual_scene* scene, tc_handle handle) {
@@ -121,11 +111,15 @@ static void destroy_object(tc_visual_scene* scene, tc_graphic_item* item) {
     tc_graphic_item_detach(item);
 
     const tc_handle handle = local_handle(item->handle);
-    tc_graphic_item_slot* slot = slot_for(scene, handle);
+    tc_visual_slot* slot = tc_visual_slot_at(&scene->items, handle);
     const tc_graphic_item_deleter deleter = item->deleter;
-    if (slot != NULL)
+    if (slot != NULL) {
+        tc_visual_order_unlink(&scene->order, &scene->items, slot);
         slot->item = NULL;
+    }
     release_slot(scene, handle);
+    // Destruction callbacks may query the surviving tree, even during clear.
+    tc_visual_scene_touch_order(scene);
 
     item->scene = NULL;
     item->handle = tc_graphic_item_handle_invalid();
@@ -161,11 +155,12 @@ tc_visual_scene_handle tc_visual_scene_create(void) {
         .allocate_low_indices_first = true,
         .name = "GraphicItem",
     };
-    if (!tc_pool_init_ex(&scene->items, sizeof(tc_graphic_item_slot), 16, &config)) {
+    if (!tc_pool_init_ex(&scene->items, sizeof(tc_visual_slot), 16, &config)) {
         tc_log_error("tc_visual_scene_create: pool initialization failed");
         free(scene);
         return tc_visual_scene_handle_invalid();
     }
+    scene->order = (tc_visual_order){TC_HANDLE_INVALID, TC_HANDLE_INVALID};
     scene->next_stable_order = 1;
     scene->order_revision = 1;
     const tc_handle local = tc_pool_alloc(&g_scene_pool);
@@ -243,7 +238,7 @@ tc_graphic_item_handle tc_visual_scene_adopt_item(tc_visual_scene_handle scene_h
         deleter(item);
         return tc_graphic_item_handle_invalid();
     }
-    tc_graphic_item_slot* slot = slot_for(scene, local);
+    tc_visual_slot* slot = tc_visual_slot_at(&scene->items, local);
     slot->item = item;
     item->deleter = deleter;
     item->scene = scene;
@@ -260,6 +255,7 @@ tc_graphic_item_handle tc_visual_scene_adopt_item(tc_visual_scene_handle scene_h
         deleter(item);
         return tc_graphic_item_handle_invalid();
     }
+    tc_visual_order_append(&scene->order, &scene->items, local, slot);
     tc_visual_scene_touch_order(scene);
     return item->handle;
 }
@@ -269,7 +265,8 @@ bool tc_visual_scene_replace_item(tc_visual_scene_handle scene_handle,
                                   tc_graphic_item* replacement,
                                   tc_graphic_item_deleter deleter) {
     tc_visual_scene* scene = resolve_scene(scene_handle);
-    if (!valid_handle(scene, handle) || replacement == NULL || deleter == NULL) {
+    tc_graphic_item* previous = resolve_item(scene, handle);
+    if (previous == NULL || replacement == NULL || deleter == NULL) {
         if (replacement != NULL && deleter != NULL && !tc_graphic_item_is_attached(replacement)) {
             deleter(replacement);
         }
@@ -286,8 +283,7 @@ bool tc_visual_scene_replace_item(tc_visual_scene_handle scene_handle,
         return false;
     }
 
-    tc_graphic_item_slot* slot = slot_for(scene, local_handle(handle));
-    tc_graphic_item* previous = slot->item;
+    tc_visual_slot* slot = tc_visual_slot_at(&scene->items, local_handle(handle));
     if (!link_runtime_type(replacement)) {
         deleter(replacement);
         return false;
@@ -319,6 +315,7 @@ bool tc_visual_scene_replace_item(tc_visual_scene_handle scene_handle,
         replacement->children[index]->parent = replacement;
     }
     slot->item = replacement;
+    tc_visual_scene_touch_order(scene);
 
     const tc_graphic_item_deleter previous_deleter = previous->deleter;
     previous->scene = NULL;
@@ -333,23 +330,18 @@ bool tc_visual_scene_replace_item(tc_visual_scene_handle scene_handle,
         previous->vtable->on_destroy(previous, scene);
     }
     previous_deleter(previous);
-    tc_visual_scene_touch_order(scene);
     return true;
 }
 
 tc_graphic_item* tc_visual_scene_resolve_item(tc_visual_scene_handle scene_handle, tc_graphic_item_handle handle) {
     tc_visual_scene* scene = resolve_scene(scene_handle);
-    if (!valid_handle(scene, handle))
-        return NULL;
-    return slot_for(scene, local_handle(handle))->item;
+    return resolve_item(scene, handle);
 }
 
 const tc_graphic_item* tc_visual_scene_resolve_item_const(tc_visual_scene_handle scene_handle,
                                                           tc_graphic_item_handle handle) {
     const tc_visual_scene* scene = resolve_scene(scene_handle);
-    if (!valid_handle(scene, handle))
-        return NULL;
-    return slot_for_const(scene, local_handle(handle))->item;
+    return resolve_item(scene, handle);
 }
 
 size_t tc_visual_scene_copy_items(tc_visual_scene_handle scene_handle, tc_graphic_item** out_items, size_t capacity) {
@@ -358,28 +350,14 @@ size_t tc_visual_scene_copy_items(tc_visual_scene_handle scene_handle, tc_graphi
         return 0;
     }
     const size_t count = tc_pool_count(&scene->items);
-    size_t written = 0;
-    uint64_t previous_order = 0;
-    while (written < capacity && written < count) {
-        const tc_graphic_item* next = NULL;
-        for (uint32_t index = 0; index < scene->items.capacity; ++index) {
-            if (scene->items.states[index] != TC_SLOT_OCCUPIED)
-                continue;
-            const tc_handle local = {
-                index,
-                scene->items.generations[index],
-            };
-            const tc_graphic_item_slot* slot = slot_for_const(scene, local);
-            const tc_graphic_item* candidate = slot != NULL ? slot->item : NULL;
-            if (candidate != NULL && candidate->stable_order > previous_order &&
-                (next == NULL || candidate->stable_order < next->stable_order)) {
-                next = candidate;
-            }
+    tc_handle cursor = scene->order.first;
+    for (size_t written = 0; written < capacity && written < count; ++written) {
+        tc_graphic_item* item = tc_visual_order_next(&scene->items, &cursor);
+        if (item == NULL) {
+            tc_log_error("tc_visual_scene_copy_items: inconsistent adoption order");
+            return written;
         }
-        if (next == NULL)
-            break;
-        out_items[written++] = (tc_graphic_item*)next;
-        previous_order = next->stable_order;
+        out_items[written] = item;
     }
     return count;
 }
@@ -392,38 +370,23 @@ size_t tc_visual_scene_copy_item_handles(tc_visual_scene_handle scene_handle,
         return 0;
     }
     const size_t count = tc_pool_count(&scene->items);
-    size_t written = 0;
-    uint64_t previous_order = 0;
-    while (written < capacity && written < count) {
-        const tc_graphic_item* next = NULL;
-        for (uint32_t index = 0; index < scene->items.capacity; ++index) {
-            if (scene->items.states[index] != TC_SLOT_OCCUPIED)
-                continue;
-            const tc_handle local = {
-                index,
-                scene->items.generations[index],
-            };
-            const tc_graphic_item_slot* slot = slot_for_const(scene, local);
-            const tc_graphic_item* candidate = slot != NULL ? slot->item : NULL;
-            if (candidate != NULL && candidate->stable_order > previous_order &&
-                (next == NULL || candidate->stable_order < next->stable_order)) {
-                next = candidate;
-            }
+    tc_handle cursor = scene->order.first;
+    for (size_t written = 0; written < capacity && written < count; ++written) {
+        tc_graphic_item* item = tc_visual_order_next(&scene->items, &cursor);
+        if (item == NULL) {
+            tc_log_error("tc_visual_scene_copy_item_handles: inconsistent adoption order");
+            return written;
         }
-        if (next == NULL)
-            break;
-        out_handles[written++] = next->handle;
-        previous_order = next->stable_order;
+        out_handles[written] = item->handle;
     }
     return count;
 }
 
 bool tc_visual_scene_destroy_item(tc_visual_scene_handle scene_handle, tc_graphic_item_handle handle) {
     tc_visual_scene* scene = resolve_scene(scene_handle);
-    tc_graphic_item* item = valid_handle(scene, handle) ? slot_for(scene, local_handle(handle))->item : NULL;
+    tc_graphic_item* item = resolve_item(scene, handle);
     if (item == NULL)
         return false;
-    tc_visual_scene_touch_order(scene);
     destroy_object(scene, item);
     return true;
 }
@@ -433,18 +396,15 @@ static void clear_scene(tc_visual_scene* scene) {
         return;
     scene->clearing = true;
     while (tc_pool_count(&scene->items) != 0) {
-        tc_graphic_item* item = NULL;
-        for (size_t index = 0; index < scene->items.capacity; ++index) {
-            tc_handle local = {(uint32_t)index, scene->items.generations[index]};
-            const tc_graphic_item_slot* slot = slot_for_const(scene, local);
-            if (slot != NULL && slot->item != NULL) {
-                item = slot->item;
-                break;
-            }
-        }
-        if (item == NULL)
+        tc_visual_slot* slot = tc_visual_slot_at(&scene->items, scene->order.first);
+        if (slot == NULL || slot->item == NULL) {
+            tc_log_error("tc_visual_scene_clear: inconsistent adoption order");
             break;
-        destroy_object(scene, item);
+        }
+        tc_graphic_item* root = slot->item;
+        while (root->parent != NULL)
+            root = root->parent;
+        destroy_object(scene, root);
     }
     scene->clearing = false;
 }

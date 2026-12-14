@@ -30,61 +30,59 @@ namespace termin::visual {
             return false;
         }
 
+        const detail::Traversal2D traversal(handle_);
+        if (!prepare_order_(traversal))
+            return false;
+
         tgfx::CompositionEvaluator2D composition;
         composition.begin_batch();
-        std::function<bool(tc_graphic_item&, bool)> visit;
-        visit = [&](tc_graphic_item& item, bool parent_enabled) -> bool {
-            const bool enabled = parent_enabled && item.enabled;
+        enum class Visit { Continue, Stop, Abort };
+        const auto visit = [&](const auto& self, const OrderedItem& ordered) -> Visit {
+            const auto& item = *ordered.item;
             tgfx::CompositionLayer2D layer;
-            if (!detail::composition_layer(item, layer) || !composition.push(layer)) {
-                return false;
-            }
+            if (!detail::composition_layer(item, layer, &traversal) || !composition.push(layer))
+                return Visit::Abort;
 
-            bool stopped = false;
-            if (enabled && composition.drawable() && composition.clips_contain(world_point)) {
+            Visit result = Visit::Continue;
+            if (item.enabled && composition.drawable() && composition.clips_contain(world_point)) {
                 if (!composition.state().invertible) {
                     tc::Log::error("graphic item '%s' has a singular world transform and is not hittable",
                                    tc_graphic_item_type_name(&item));
                 } else {
-                    auto children = sorted_children_(&item);
-                    for (auto iterator = children.rbegin(); iterator != children.rend(); ++iterator) {
-                        stopped = visit(**iterator, enabled);
-                        if (stopped) {
+                    for (auto it = ordered.children.rbegin(); it != ordered.children.rend(); ++it) {
+                        result = self(self, *it);
+                        if (result != Visit::Continue)
                             break;
-                        }
                     }
-
-                    if (!stopped) {
-                        termin::Vec2f local{};
-                        if (composition.map_point_from_world(world_point, local)) {
-                            const bool item_hit = item.vtable != nullptr && item.vtable->hit_test != nullptr &&
-                                                  item.vtable->hit_test(&item, local, 0.0f);
-                            stopped = visitor(item, local, item_hit);
-                        }
+                    termin::Vec2f local{};
+                    if (result == Visit::Continue && composition.map_point_from_world(world_point, local)) {
+                        const bool item_hit = item.vtable && item.vtable->hit_test &&
+                                              item.vtable->hit_test(&item, local, 0.0f);
+                        if (!traversal.unchanged())
+                            return Visit::Abort;
+                        if (visitor(item, local, item_hit))
+                            result = Visit::Stop;
+                        if (!traversal.unchanged())
+                            return Visit::Abort;
                     }
                 }
             }
-            if (!composition.active() || !composition.pop()) {
-                return false;
-            }
-            return stopped;
+            if (result == Visit::Abort || !composition.pop())
+                return Visit::Abort;
+            return result;
         };
 
-        auto roots = sorted_roots_();
-        for (auto iterator = roots.rbegin(); iterator != roots.rend(); ++iterator) {
-            if (visit(**iterator, true)) {
-                if (!composition.end_batch()) {
-                    return false;
-                }
-                return true;
-            }
-            if (!composition.active()) {
+        for (auto it = ordered_roots_.rbegin(); it != ordered_roots_.rend(); ++it) {
+            const auto result = visit(visit, *it);
+            if (result == Visit::Abort) {
+                if (composition.active())
+                    composition.abort_batch();
                 return false;
             }
+            if (result == Visit::Stop)
+                return composition.end_batch();
         }
-        if (!composition.end_batch()) {
-            return false;
-        }
+        composition.end_batch();
         return false;
     }
 
