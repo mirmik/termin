@@ -27,6 +27,7 @@
 | 09.08 | [Нативный импорт GLB и сохранение UUID](2026-08-09-native-cgltf-importer.md) | [От файла GLB до сцены](../assets/glb.md) |
 | 11.08 | [Как разделить деревья виджетов и рисунка](2026-08-11-shared-2d-composition-boundary.md) | [Визуальные сцены и выбор объекта](../render/visual-scene.md) |
 | 14.12 | [Владение ресурсом и версиями его данных](2026-12-14-resource-versions.md) | [Ресурсы ядра](../canonical-c-layer-resource-storage.md#resource-versions) |
+| 14.12 | [Кто выбирает ресурсы для входа в сцену](2026-12-14-scene-resource-preload.md) | [Поставщик и предзагрузка](../engine/world.md#native-preload) |
 
 [Архитектурные решения](../architecture/index.md) ·
 [Планы и миграции](../plans/index.md) · [Отчёты и измерения](../analysis/index.md)

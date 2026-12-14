@@ -93,6 +93,20 @@ namespace tc {
         // tc_value is a regular input value; failure is carried separately.
         std::function<bool(void*, tc_value, void*)> setter;
 
+        // Original typed value, before the kind codec. For Python fields the
+        // caller must hold the GIL for the entire lifetime of the result.
+        std::function<std::any(void*)> raw_getter;
+
+        template <typename C, typename T, typename Getter>
+        void set_typed_getter(Getter read) {
+            raw_getter = [read = std::move(read)](void* obj) -> std::any {
+                return T(read(static_cast<C*>(obj)));
+            };
+            getter = [read_raw = raw_getter, kind = kind, type = type_name, path = path](void* obj) {
+                return KindRegistryCpp::instance().serialize_field(kind, read_raw(obj), type, path);
+            };
+        }
+
         // Fill tc_field_info from this InspectFieldInfo
         void fill_c_info(tc_field_info* out) const {
             out->path = path.c_str();
@@ -336,10 +350,7 @@ namespace tc {
             const std::string kind = info.kind;
             const std::string type = type_name();
             const std::string path = info.path;
-            info.getter = [member, kind, type, path](void* obj) -> tc_value {
-                T value = static_cast<C*>(obj)->*member;
-                return KindRegistryCpp::instance().serialize_field(kind, std::any(value), type, path);
-            };
+            info.set_typed_getter<C, T>([member](C* obj) -> const T& { return obj->*member; });
             info.setter = [member, kind, type, path](void* obj, tc_value value, void* context) -> bool {
                 std::any decoded = KindRegistryCpp::instance().deserialize(kind, &value, context);
                 if (!decoded.has_value())
@@ -396,10 +407,7 @@ namespace tc {
             const std::string kind_copy = info.kind;
             const std::string type_copy = this->type_name();
             const std::string path_copy = info.path;
-            info.getter = [getter_fn = std::move(getter_fn), kind_copy, type_copy, path_copy](void* obj) {
-                T value = getter_fn(static_cast<C*>(obj));
-                return KindRegistryCpp::instance().serialize_field(kind_copy, std::any(value), type_copy, path_copy);
-            };
+            info.set_typed_getter<C, T>(std::move(getter_fn));
             info.setter = [setter_fn = std::move(setter_fn), kind_copy, type_copy, path_copy](
                               void* obj, tc_value value, void* context) -> bool {
                 std::any decoded = KindRegistryCpp::instance().deserialize(kind_copy, &value, context);
@@ -432,12 +440,7 @@ namespace tc {
                 inspect_accessor_field_spec(type_name, path, label, kind, std::forward<FlagArgs>(flag_args)...);
             InspectFieldInfo info = make_inspect_field_info(spec);
             const std::string kind_copy = info.kind;
-            const std::string type_copy = this->type_name();
-            const std::string path_copy = info.path;
-            info.getter = [getter_fn = std::move(getter_fn), kind_copy, type_copy, path_copy](void* obj) {
-                T value = getter_fn(static_cast<C*>(obj));
-                return KindRegistryCpp::instance().serialize_field(kind_copy, std::any(value), type_copy, path_copy);
-            };
+            info.set_typed_getter<C, T>(std::move(getter_fn));
             info.setter = [setter_fn = std::move(setter_fn),
                            kind_copy](void* obj, tc_value value, void* context) -> bool {
                 std::any decoded = KindRegistryCpp::instance().deserialize(kind_copy, &value, context);
@@ -454,11 +457,16 @@ namespace tc {
         }
 
         template <typename C, typename GetterFn, typename SetterFn>
-        bool add_serializable(const char* path, GetterFn getter_fn, SetterFn setter_fn) {
+        bool add_serializable(const char* path, GetterFn getter_fn, SetterFn setter_fn,
+                              const char* kind = "", std::function<std::any(C*)> read = {}) {
             InspectFieldInfo info;
             info.path = path;
             info.label = path;
             info.is_inspectable = false;
+            if (read) {
+                info.kind = kind;
+                info.raw_getter = [read = std::move(read)](void* obj) { return read(static_cast<C*>(obj)); };
+            }
             info.getter = [getter_fn = std::move(getter_fn)](void* obj) {
                 return getter_fn(static_cast<C*>(obj));
             };
@@ -482,12 +490,7 @@ namespace tc {
                 info.choices.push_back(EnumChoice{value, choice_label});
             }
             const std::string kind_copy = info.kind;
-            const std::string type_copy = this->type_name();
-            const std::string path_copy = info.path;
-            info.getter = [getter_fn = std::move(getter_fn), kind_copy, type_copy, path_copy](void* obj) {
-                T value = getter_fn(static_cast<C*>(obj));
-                return KindRegistryCpp::instance().serialize_field(kind_copy, std::any(value), type_copy, path_copy);
-            };
+            info.set_typed_getter<C, T>(std::move(getter_fn));
             info.setter = [setter_fn = std::move(setter_fn),
                            kind_copy](void* obj, tc_value value, void* context) -> bool {
                 std::any decoded = KindRegistryCpp::instance().deserialize(kind_copy, &value, context);
@@ -844,6 +847,7 @@ namespace tc {
         std::string kind_copy = kind_str;
         std::string type_copy = type_name;
         std::string path_copy = path;
+        info.raw_getter = [member](void* obj) -> std::any { return static_cast<C*>(obj)->*member; };
         info.getter = [member, kind_copy, type_copy, path_copy](void* obj) -> tc_value {
             T val = static_cast<C*>(obj)->*member;
             if constexpr (std::is_same_v<std::decay_t<T>, std::string>) {

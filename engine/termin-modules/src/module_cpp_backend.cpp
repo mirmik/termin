@@ -732,8 +732,6 @@ namespace termin_modules {
     }
 
     bool CppModuleBackend::needs_rebuild(const ModuleRecord& record, const ModuleEnvironment& environment) {
-        (void)environment;
-
         const auto config = std::dynamic_pointer_cast<CppModuleConfig>(record.spec.config);
         if (!config)
             return false;
@@ -743,6 +741,13 @@ namespace termin_modules {
             if (!std::filesystem::exists(config->artifact_path))
                 return true;
             const auto artifact_time = std::filesystem::last_write_time(config->artifact_path);
+            // Every native descriptor embeds TC_VERSION. A changed SDK can
+            // invalidate C++ layouts even when project sources are untouched.
+            if (!environment.sdk_prefix.empty() && !config->build_command.empty()) {
+                const auto version = environment.sdk_prefix / "include" / "tcbase" / "tc_version.h";
+                if (std::filesystem::exists(version) && std::filesystem::last_write_time(version) > artifact_time)
+                    return true;
+            }
             if (record.inputs_changed_at && *record.inputs_changed_at >= artifact_time)
                 return true;
             const std::filesystem::path module_dir = record.spec.descriptor_path.parent_path();
