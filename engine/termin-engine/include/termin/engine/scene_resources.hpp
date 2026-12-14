@@ -1,7 +1,9 @@
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <stdexcept>
+#include <tcbase/tc_log.h>
 #include <termin/engine/scene_resources.h>
 #include <tgfx/tgfx_resource_ref.hpp>
 
@@ -44,6 +46,57 @@ namespace termin {
         if (!result)
             throw std::runtime_error("Failed to collect scene resources");
         return ResourceSet(result);
+    }
+
+    class ResourcePreload {
+        std::unique_ptr<tc_resource_preload, decltype(&tc_resource_preload_free)> op_;
+
+    public:
+        explicit ResourcePreload(const ResourceSet& resources)
+            : op_(tc_preload_resources(resources.get()), tc_resource_preload_free) {
+            if (!op_)
+                throw std::runtime_error("Cannot start resource preload");
+        }
+        tc_resource_preload* get() const {
+            return op_.get();
+        }
+        tc_resource_load_result status() const {
+            return tc_resource_preload_status(get());
+        }
+        tc_resource_load_result wait() const {
+            return tc_resource_preload_wait(get());
+        }
+        const char* error() const {
+            return tc_resource_preload_error(get());
+        }
+        bool cancel() {
+            return tc_resource_preload_cancel(get());
+        }
+
+        using Completion = std::function<void(tc_resource_load_result)>;
+        void on_complete(Completion callback) {
+            if (!callback)
+                throw std::invalid_argument("Empty preload callback");
+            auto* fn = new Completion(std::move(callback));
+            if (!tc_resource_preload_on_complete(
+                    get(),
+                    [](tc_resource_load_result result, void* user) {
+                        std::unique_ptr<Completion> owned(static_cast<Completion*>(user));
+                        try {
+                            (*owned)(result);
+                        } catch (...) {
+                            tc_log(TC_LOG_ERROR, "[resources] Preload callback threw");
+                        }
+                    },
+                    fn)) {
+                delete fn;
+                throw std::logic_error("Preload already has a callback");
+            }
+        }
+    };
+
+    inline ResourcePreload preload_resources(const ResourceSet& resources) {
+        return ResourcePreload(resources);
     }
 
 } // namespace termin

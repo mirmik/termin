@@ -1,6 +1,7 @@
 #pragma once
 
 #include <any>
+#include <cstring>
 #include <string_view>
 #include <tgfx/resources/tc_graphics_resource.h>
 #include <tgfx/tgfx_material_handle.hpp>
@@ -18,6 +19,43 @@ namespace termin {
     }
     inline tc_graphics_resource resource_ref(const TcTexture& value) {
         return {TC_GRAPHICS_TEXTURE, value.handle};
+    }
+
+    inline tc_resource_load_result enqueue_resource(tc_graphics_resource ref, tc_resource_load_ticket** ticket) {
+        switch (ref.kind) {
+        case TC_GRAPHICS_MESH:
+            return tc_mesh_enqueue_load(ref.handle, ticket);
+        case TC_GRAPHICS_MATERIAL:
+            return tc_material_enqueue_load(ref.handle, ticket);
+        case TC_GRAPHICS_TEXTURE:
+            return tc_texture_enqueue_load(ref.handle, ticket);
+        }
+        return TC_LOAD_FAILED;
+    }
+
+    // Error reporting must not load a record or resolve its UUID again.
+    inline void resource_uuid(tc_graphics_resource ref, char (&uuid)[TC_UUID_SIZE]) {
+        uuid[0] = '\0';
+        switch (ref.kind) {
+        case TC_GRAPHICS_MESH: {
+            tc_mesh_info info{};
+            if (tc_mesh_get_info(ref.handle, &info))
+                std::memcpy(uuid, info.uuid, sizeof(uuid));
+            break;
+        }
+        case TC_GRAPHICS_MATERIAL: {
+            tc_material_info info{};
+            if (tc_material_get_info(ref.handle, &info))
+                std::memcpy(uuid, info.uuid, sizeof(uuid));
+            break;
+        }
+        case TC_GRAPHICS_TEXTURE: {
+            tc_texture_info info{};
+            if (tc_texture_get_info(ref.handle, &info))
+                std::memcpy(uuid, info.uuid, sizeof(uuid));
+            break;
+        }
+        }
     }
 
     struct GraphicsResourceAdapter {

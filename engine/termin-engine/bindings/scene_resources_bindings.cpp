@@ -75,6 +75,33 @@ namespace termin {
 
     void bind_scene_resources(nb::module_& m) {
         detail::install_python_resource_collector(collect_python);
+        nb::module_::import_("termin.base._base_native");
+        nb::class_<ResourcePreload>(m, "ResourcePreload")
+            .def_prop_ro("status", &ResourcePreload::status)
+            .def_prop_ro("error", &ResourcePreload::error)
+            .def("wait", &ResourcePreload::wait, nb::call_guard<nb::gil_scoped_release>())
+            .def("cancel", &ResourcePreload::cancel)
+            .def(
+                "on_complete",
+                [](ResourcePreload& op, nb::callable callback) {
+                    auto* fn = new nb::callable(std::move(callback));
+                    if (!tc_resource_preload_on_complete(
+                            op.get(),
+                            [](tc_resource_load_result result, void* user) {
+                                nb::gil_scoped_acquire gil;
+                                std::unique_ptr<nb::callable> owned(static_cast<nb::callable*>(user));
+                                try {
+                                    (*owned)(result);
+                                } catch (const std::exception& e) {
+                                    tc_log(TC_LOG_ERROR, "[resources] Python preload callback failed: %s", e.what());
+                                }
+                            },
+                            fn)) {
+                        delete fn;
+                        throw nb::value_error("Preload already has a callback");
+                    }
+                },
+                nb::arg("callback"));
         nb::class_<ResourceSet>(m, "ResourceSet")
             .def(nb::init<>())
             .def("__len__", &ResourceSet::size)
@@ -95,6 +122,7 @@ namespace termin {
                     snapshot.append(wrap(set.at(i)));
                 return snapshot.attr("__iter__")();
             });
+        m.def("preload_resources", &preload_resources, nb::arg("resources"));
         m.def(
             "collect_scene_resources",
             [](const TcSceneRef& scene) { return collect_scene_resources(scene.handle()); },

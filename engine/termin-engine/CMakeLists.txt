@@ -70,6 +70,7 @@ set(TERMIN_ENGINE_SOURCES
     src/render_frame_planner.cpp
     src/scene_manager.cpp
     src/scene_resources.cpp
+    src/resource_preload.cpp
     src/scene_light_collector.cpp
     src/tc_scene_render_ext.cpp
     src/render_target_context_builder.cpp

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <core/tc_scene.h>
+#include <tcbase/tc_resource_load.h>
 #include <termin/engine/termin_engine_api.hpp>
 #include <tgfx/resources/tc_graphics_resource.h>
 
@@ -20,6 +21,24 @@ TERMIN_ENGINE_API bool tc_resource_set_contains(const tc_resource_set* set, tc_g
 // Adding an existing record succeeds. Invalid or stale handles are rejected.
 TERMIN_ENGINE_API bool tc_resource_set_add(tc_resource_set* set, tc_graphics_resource ref);
 TERMIN_ENGINE_API bool tc_resource_set_remove(tc_resource_set* set, tc_graphics_resource ref);
+
+// Snapshot and enqueue independent roots. The operation retains the records
+// until free. No scene, rendering device, or frame pump is required.
+typedef struct tc_resource_preload tc_resource_preload;
+TERMIN_ENGINE_API tc_resource_preload* tc_preload_resources(const tc_resource_set* set);
+TERMIN_ENGINE_API tc_resource_load_result tc_resource_preload_status(const tc_resource_preload* op);
+// Borrowed until free. Empty while pending, after success or local cancellation.
+TERMIN_ENGINE_API const char* tc_resource_preload_error(const tc_resource_preload* op);
+// Never wait on a frame or inside a provider.
+TERMIN_ENGINE_API tc_resource_load_result tc_resource_preload_wait(const tc_resource_preload* op);
+// One optional wake callback per operation. On success it runs once, inline
+// if already finished, otherwise on the completing or cancelling thread.
+// The callback owns user after successful registration and must not block.
+TERMIN_ENGINE_API bool
+tc_resource_preload_on_complete(tc_resource_preload* op, tc_resource_load_completion_fn callback, void* user);
+// Cancel only this consumer. Free also cancels a pending observation.
+TERMIN_ENGINE_API bool tc_resource_preload_cancel(tc_resource_preload* op);
+TERMIN_ENGINE_API void tc_resource_preload_free(tc_resource_preload* op);
 
 // Returns an owned set or NULL on failure. Call with exclusive access to the
 // populated scene. Does not activate the scene, resolve dependencies or load.

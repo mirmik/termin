@@ -1,8 +1,10 @@
 #include "guard_main.h"
+#include <atomic>
 #include <termin/engine/scene_resources.hpp>
 #include <termin/entity/component_registry.hpp>
 #include <termin/tc_scene.hpp>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
+#include <thread>
 
 GUARD_TEST_MAIN();
 
@@ -113,4 +115,77 @@ TEST_CASE("Inspect traversal retains cold records by registry and generation wit
     }
     CHECK_FALSE(tc_mesh_is_valid(mesh.handle));
     CHECK(fixture.calls == 0);
+}
+
+TEST_CASE("preload snapshots the input, wakes idle observers once and only cancels one consumer") {
+    Fixture fixture;
+    ResourceSet roots;
+    auto empty = preload_resources(roots);
+    CHECK(empty.status() == TC_LOAD_LOADED);
+    CHECK_FALSE(empty.cancel());
+
+    auto material = TcMaterial::adopt(tc_material_declare("preload-shared", "shared"));
+    const auto key = resource_ref(material);
+    REQUIRE(roots.add(material));
+    {
+        auto missing = preload_resources(roots);
+        CHECK(missing.status() == TC_LOAD_NO_PROVIDER);
+        CHECK(std::strstr(missing.error(), "preload-shared") != nullptr);
+    }
+    struct Queue {
+        tc_resource_load_job* job = nullptr;
+        int submissions = 0;
+    } queue;
+    tc_resource_load_provider provider{};
+    provider.user = &queue;
+    provider.submit = [](tc_resource_load_job* job, void* data) {
+        auto& queue = *static_cast<Queue*>(data);
+        if (++queue.submissions != 1)
+            return false;
+        queue.job = job;
+        return true;
+    };
+    provider.prepare = [](const tc_resource_load_context* context, void*) -> void* {
+        return tc_material_edit_empty(context->handle, context->expected_version);
+    };
+    provider.commit = [](const tc_resource_load_context*, void* edit, void*) {
+        return tc_material_edit_commit(static_cast<tc_material*>(edit));
+    };
+    provider.discard = [](void* edit, void*) {
+        tc_material_edit_discard(static_cast<tc_material*>(edit));
+    };
+    REQUIRE(tc_material_register_loader(provider));
+    {
+        auto first = preload_resources(roots);
+        auto second = preload_resources(roots);
+        { auto abandoned = preload_resources(roots); }
+        REQUIRE(queue.job && queue.submissions == 1);
+        REQUIRE(roots.remove(material));
+        material = {};
+        int cancelled = 0;
+        first.on_complete([&](auto status) {
+            if (status == TC_LOAD_CANCELLED && first.status() == status)
+                ++cancelled;
+        });
+        CHECK(first.cancel());
+        CHECK_FALSE(first.cancel());
+        CHECK(first.wait() == TC_LOAD_CANCELLED);
+        CHECK(second.status() == TC_LOAD_PENDING);
+        std::atomic<int> signals{0};
+        second.on_complete([&](auto status) {
+            if (status == TC_LOAD_LOADED && second.status() == status)
+                ++signals;
+        });
+        std::thread worker(tc_resource_load_run, queue.job);
+        CHECK(second.wait() == TC_LOAD_LOADED);
+        worker.join();
+        CHECK(signals == 1 && cancelled == 1);
+        CHECK(tc_material_is_loaded(key.handle));
+        CHECK_FALSE(second.cancel());
+        CHECK(tc_resource_set_add(roots.get(), key));
+        auto ready = preload_resources(roots);
+        CHECK(ready.status() == TC_LOAD_LOADED && queue.submissions == 1);
+        CHECK(tc_resource_set_remove(roots.get(), key));
+    }
+    CHECK_FALSE(tc_material_is_valid(key.handle));
 }

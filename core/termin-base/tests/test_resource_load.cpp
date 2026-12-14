@@ -489,6 +489,41 @@ namespace {
     };
 } // namespace
 
+TEST_CASE("completion observers survive early ticket release, shutdown and late registration") {
+    struct Wake {
+        int calls = 0;
+        tc_resource_load_result result = TC_LOAD_PENDING;
+        static void signal(tc_resource_load_result status, void* data) {
+            tc_resource_load_unregister(0); // must run outside the coordinator lock
+            auto& wake = *static_cast<Wake*>(data);
+            ++wake.calls;
+            wake.result = status;
+        }
+    };
+    for (bool stop : {false, true}) {
+        Wake first, second, late;
+        Deferred task;
+        task.enqueue();
+        tc_resource_load_ticket* joined = nullptr;
+        REQUIRE(task.request(&joined) == TC_LOAD_PENDING);
+        REQUIRE(tc_resource_load_on_complete(joined, Wake::signal, &first));
+        tc_resource_load_release(joined);
+        REQUIRE(tc_resource_load_on_complete(task.ticket, Wake::signal, &second));
+        CHECK(!first.calls && !second.calls);
+        if (stop) {
+            tc_resource_load_stop();
+            CHECK(first.calls == 1 && second.calls == 1);
+        }
+        task.run();
+        REQUIRE(tc_resource_load_on_complete(task.ticket, Wake::signal, &late));
+        for (auto* wake : {&first, &second, &late}) {
+            CHECK(wake->calls == 1);
+            CHECK(wake->result == (stop ? TC_LOAD_CANCELLED : TC_LOAD_LOADED));
+        }
+        if (stop) REQUIRE(tc_resource_load_start());
+    }
+}
+
 TEST_CASE("a suspended job frees its executor for a queued dependency and shares one publication") {
     Deferred parent, child;
     parent.first = &child;
@@ -511,6 +546,28 @@ TEST_CASE("a suspended job frees its executor for a queued dependency and shares
     tc_resource_record_info info{};
     REQUIRE(tc_resource_store_info(parent.ptr, parent.ship, &info));
     CHECK(info.version == 1 && info.owners == 1);
+}
+
+TEST_CASE("registration racing the last publication cannot miss or duplicate a wake") {
+    for (int i = 0; i < 32; ++i) {
+        std::atomic<int> signals{0};
+        Deferred task;
+        task.enqueue();
+        std::barrier start(2);
+        std::thread worker([&] {
+            start.arrive_and_wait();
+            task.run();
+        });
+        start.arrive_and_wait();
+        const bool registered = tc_resource_load_on_complete(task.ticket, [](tc_resource_load_result result, void* data) {
+            if (result == TC_LOAD_LOADED)
+                ++*static_cast<std::atomic<int>*>(data);
+        }, &signals);
+        tc_resource_load_release(std::exchange(task.ticket, nullptr));
+        worker.join();
+        CHECK(registered);
+        CHECK(signals == 1);
+    }
 }
 
 TEST_CASE("deferred failure, cancellation and competing publication release state exactly once") {
