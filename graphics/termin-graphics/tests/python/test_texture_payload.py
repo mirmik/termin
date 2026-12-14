@@ -46,6 +46,115 @@ def test_short_update_does_not_damage_existing_texture():
     np.testing.assert_array_equal(texture.data, pixels)
 
 
+def test_identical_pixels_have_independent_records_by_default():
+    pixels = np.arange(16, dtype=np.uint8).reshape(2, 2, 4)
+    owner = TcTexture.from_data(pixels, 2, 2, name="first", source_path="first.png")
+    twin = TcTexture.from_data(pixels.copy(), 2, 2, name="first", source_path="first.png")
+    assert owner.uuid != twin.uuid and not owner._same_record(twin)
+    assert owner.set_clamp(True) and owner.set_mipmap(True)
+    previous = owner.pinned()
+    other = TcTexture.from_data(pixels.copy(), 2, 2, name="other", source_path="other.png")
+    assert owner.revision == previous.revision
+    assert owner.name == "first" and owner.source_path == "first.png"
+    assert owner.mipmap and owner.clamp
+    assert not twin.mipmap and not twin.clamp
+    assert not other._same_record(owner) and other.source_path == "other.png"
+    assert owner.set_data(np.zeros_like(pixels), 2, 2)
+    for unchanged in (other, twin, previous):
+        np.testing.assert_array_equal(unchanged.data, pixels)
+
+
+def test_opt_in_content_identity_and_explicit_uuid_reimport():
+    pixels = np.arange(12, dtype=np.uint8).reshape(2, 2, 3)
+    owner = TcTexture.from_data(pixels, 2, 2, 3, content_uuid=True)
+    original = owner.pinned()
+    shared = TcTexture.from_data(pixels.copy(), 2, 2, 3, content_uuid=True, name="shared", mipmap=True)
+    assert shared._same_record(owner)
+    assert owner.mipmap and owner.name == "shared" and not original.mipmap
+    srgb = TcTexture.from_data(pixels, 2, 2, 3, content_uuid=True, encoding=TextureEncoding.SRGB)
+    assert not srgb._same_record(owner)
+    replacement = TcTexture.from_data(np.zeros_like(pixels), 2, 2, 3, uuid=owner.uuid)
+    assert replacement._same_record(shared) and not owner.mipmap
+    assert not owner.data.any()
+    np.testing.assert_array_equal(original.data, pixels)
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        TcTexture.from_data(pixels, 2, 2, 3, uuid=owner.uuid, content_uuid=True)
+    assert not owner.data.any()
+
+
+def test_create_edit_and_fill_cpu_texture_without_loading_catalog_declarations():
+    uid = str(uuid4())
+    declared = tc_texture_declare(uid, "lazy")
+    assert not TcTexture.create(uid).is_valid
+    assert TcTexture.get_or_create(uid)._same_record(declared)
+    assert not tc_texture_is_loaded(declared) and not declared.revision
+
+    owner = TcTexture.create()
+    assert owner.is_valid and owner.data is None
+    assert owner.set_clamp(True) and owner.set_mipmap(True)
+    other = TcTexture.from_uuid(owner.uuid)
+    before = owner.pinned()
+    pixels = np.full((2, 3, 4), 71, np.uint8)
+    assert owner.set_data(pixels, 3, 2)
+    assert before.data is None
+    assert other.mipmap and other.clamp
+    np.testing.assert_array_equal(other.data, pixels)
+    assert not tc_texture_is_loaded(declared)
+
+    # A caller explicitly supplying pixels may fill a cold record directly.
+    assert declared.set_data(pixels, 3, 2)
+    assert tc_texture_is_loaded(declared) and declared.revision == 1
+    assert declared.name == "lazy"
+
+
+def test_set_data_replaces_only_pixels_and_preserves_a_pinned_reader():
+    pixels = np.arange(16, dtype=np.uint8).reshape(2, 2, 4)
+    owner = TcTexture.from_data(
+        pixels, 2, 2, flip_x=True, flip_y=False, transpose=True, name="probe", source_path="probe.png",
+        encoding=TextureEncoding.SRGB, mipmap=True,
+        filters=(TextureFilter.NEAREST, TextureFilter.LINEAR, TextureFilter.NEAREST),
+        wraps=(TextureAddress.CLAMP_TO_EDGE, TextureAddress.REPEAT, TextureAddress.MIRRORED_REPEAT),
+    )
+    other = TcTexture.from_uuid(owner.uuid)
+    before = other.pinned()
+    replacement = np.full((1, 3, 3), 91, np.uint8)
+    assert owner.set_data(replacement, 3, 1, 3)
+    for current in (owner, other):
+        assert current.version == before.version + 1 and current.revision == before.revision + 1
+        assert current.name == "probe" and current.source_path == "probe.png"
+        assert current.encoding == TextureEncoding.SRGB and current.mipmap
+        assert current.flip_x and not current.flip_y and current.transpose
+        assert (current.min_filter, current.mag_filter, current.mip_filter) == (
+            TextureFilter.NEAREST, TextureFilter.LINEAR, TextureFilter.NEAREST,
+        )
+        assert (current.address_u, current.address_v, current.address_w) == (
+            TextureAddress.CLAMP_TO_EDGE, TextureAddress.REPEAT, TextureAddress.MIRRORED_REPEAT,
+        )
+        np.testing.assert_array_equal(current.data, replacement)
+    np.testing.assert_array_equal(before.data, pixels)
+
+
+def test_set_data_rejections_preserve_current_and_pinned_pixels():
+    pixels = np.arange(16, dtype=np.uint8).reshape(2, 2, 4)
+    owner = TcTexture.from_data(pixels, 2, 2, encoding=TextureEncoding.SRGB)
+    before = owner.pinned()
+    for width, height, channels in ((0, 1, 4), (2, 2, 5), (1, 1, 4), (3, 2, 4)):
+        with pytest.raises(ValueError, match="buffer size"):
+            owner.set_data(pixels, width, height, channels)
+    for invalid in (pixels.astype(np.float32), pixels[:, ::-1]):
+        with pytest.raises(TypeError):
+            owner.set_data(invalid, 2, 2)
+    assert not owner.set_data(np.zeros(4, np.uint8), 2, 2, 1)  # R8 cannot be sRGB.
+    assert not before.set_data(np.zeros_like(pixels), 2, 2)
+    assert owner.revision == before.revision
+    np.testing.assert_array_equal(owner.data, pixels)
+    np.testing.assert_array_equal(before.data, pixels)
+    builtin = TcTexture.white_1x1()
+    revision = builtin.revision
+    assert not builtin.set_data(pixels, 2, 2)
+    assert builtin.revision == revision and builtin.width == 1
+
+
 def _texture_info(uuid):
     gc.collect()
     return [entry for entry in tc_texture_get_all_info() if entry["uuid"] == uuid]

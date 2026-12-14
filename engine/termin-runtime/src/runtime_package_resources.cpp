@@ -909,6 +909,21 @@ namespace termin::runtime {
             return false;
         }
 
+        bool read_phase_state(const nos::trent& item, tc_render_state& state) {
+            const auto* data = dict_get(item, "state");
+            if (!data || !data->is_dict())
+                return false;
+            state.polygon_mode = static_cast<uint8_t>(uint32_field(*data, "polygon_mode", 0));
+            state.cull = optional_bool_field(*data, "cull", true);
+            state.depth_test = optional_bool_field(*data, "depth_test", true);
+            state.depth_write = optional_bool_field(*data, "depth_write", true);
+            state.blend = optional_bool_field(*data, "blend", false);
+            state.blend_src = static_cast<uint8_t>(uint32_field(*data, "blend_src", 0));
+            state.blend_dst = static_cast<uint8_t>(uint32_field(*data, "blend_dst", 0));
+            state.depth_func = static_cast<uint8_t>(uint32_field(*data, "depth_func", 0));
+            return true;
+        }
+
         bool load_shader_program_resource(const nos::trent& entry,
                                           const nos::trent& spec,
                                           RuntimePackageResourceKeepalive& keepalive,
@@ -1048,25 +1063,31 @@ namespace termin::runtime {
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
                 }
-                const nos::trent* state = dict_get(item, "state");
-                if (!state || !state->is_dict()) {
+                tc_shader_program_phase_desc desc{};
+                if (!read_phase_state(item, desc.state)) {
                     error = "shader program phase requires render state";
                     tc_log_error("RuntimePackageLoader: %s", error.c_str());
                     return false;
                 }
-                tc_render_state render_state{};
-                render_state.polygon_mode = static_cast<uint8_t>(uint32_field(*state, "polygon_mode", 0));
-                render_state.cull = optional_bool_field(*state, "cull", true);
-                render_state.depth_test = optional_bool_field(*state, "depth_test", true);
-                render_state.depth_write = optional_bool_field(*state, "depth_write", true);
-                render_state.blend = optional_bool_field(*state, "blend", false);
-                render_state.blend_src = static_cast<uint8_t>(uint32_field(*state, "blend_src", 0));
-                render_state.blend_dst = static_cast<uint8_t>(uint32_field(*state, "blend_dst", 0));
-                render_state.depth_func = static_cast<uint8_t>(uint32_field(*state, "depth_func", 0));
-                tc_shader_program_phase_desc desc{};
                 desc.phase_mark = phase_marks.back().c_str();
                 desc.priority = static_cast<int32_t>(number_field(item, "priority", 0));
-                desc.state = render_state;
+                if (const auto* alternatives = dict_get(item, "alternatives")) {
+                    if (!alternatives->is_list()) {
+                        error = "shader phase alternatives must be a list";
+                        tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                        return false;
+                    }
+                    for (const auto& option : alternatives->as_list()) {
+                        tc_render_state state{};
+                        if (!option.is_dict() || !read_phase_state(option, state) ||
+                            !tc_phase_options_add(&desc.alternatives, string_field(option, "phase_mark").c_str(),
+                                                  static_cast<int32_t>(number_field(option, "priority", 0)), state)) {
+                            error = "invalid shader phase alternative in '" + uuid + "'";
+                            tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                            return false;
+                        }
+                    }
+                }
                 phases.push_back(desc);
                 phase_shader_uuids.push_back(shader_uuid);
             }
@@ -1184,7 +1205,15 @@ namespace termin::runtime {
                 if (auto source = program.read()) {
                     for (uint32_t i = 0; i < source->phase_count; ++i) {
                         if (tc_shader_handle_eq(source->phases[i].shader, shader.handle)) {
-                            phase->state = source->phases[i].state;
+                            const auto& original = source->phases[i];
+                            phase->options = original.options;
+                            if (!tc_material_phase_select_mark(phase, mark.c_str())) {
+                                error = "invalid phase mark '" + mark + "' in material '" + uuid + "'";
+                                tc_log_error("RuntimePackageLoader: %s", error.c_str());
+                                return false;
+                            }
+                            if (dict_get(phase_spec, "priority"))
+                                phase->priority = priority;
                             break;
                         }
                     }

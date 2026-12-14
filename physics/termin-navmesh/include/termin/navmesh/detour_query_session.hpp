@@ -70,6 +70,9 @@ namespace termin {
 
         bool load_single_tile_data(const unsigned char* data, int data_size, const std::string& asset_name = "");
         bool load_single_tile_data(const std::vector<unsigned char>& data, const std::string& asset_name = "");
+        void set_asset_name(const char* name) {
+            _asset_name = name ? name : "";
+        }
         void clear();
         bool is_ready() const;
 

@@ -164,10 +164,23 @@ typedef struct tc_material_texture_source {
 // Material phase
 // ============================================================================
 
-#define TC_PHASE_MARK_MAX 32
 #define TC_MATERIAL_MAX_TEXTURES 16
 #define TC_MATERIAL_MAX_UNIFORMS 32
 #define TC_MATERIAL_MAX_MARKS 8
+
+// One shader can be routed to several marks. The first is the default.
+typedef struct tc_phase_option {
+    char mark[TC_PHASE_MARK_MAX];
+    int32_t priority;
+    tc_render_state state;
+} tc_phase_option;
+
+typedef struct tc_phase_options {
+    tc_phase_option entries[TC_MATERIAL_MAX_MARKS];
+    size_t count;
+} tc_phase_options;
+
+TGFX_API bool tc_phase_options_add(tc_phase_options* options, const char* mark, int32_t priority, tc_render_state state);
 
 typedef struct tc_material_phase {
     // Canonical owner identity. Maintained by the material registry whenever
@@ -191,14 +204,11 @@ typedef struct tc_material_phase {
     tc_uniform_value uniforms[TC_MATERIAL_MAX_UNIFORMS];
     size_t uniform_count;
 
-    // Available phase marks (for user selection in inspector)
-    char available_marks[TC_MATERIAL_MAX_MARKS][TC_PHASE_MARK_MAX];
-    size_t available_mark_count;
-
-    // Per-mark render states (optional overrides)
-    tc_render_state mark_states[TC_MATERIAL_MAX_MARKS];
-    uint8_t mark_state_valid[TC_MATERIAL_MAX_MARKS]; // which mark_states are set
+    tc_phase_options options;
 } tc_material_phase;
+
+// For a phase with declared options, change routing, priority and state together.
+TGFX_API bool tc_material_phase_select_mark(tc_material_phase* phase, const char* mark);
 
 // ============================================================================
 // Material

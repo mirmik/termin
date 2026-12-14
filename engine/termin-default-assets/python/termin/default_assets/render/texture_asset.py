@@ -333,8 +333,10 @@ class TextureAsset(CatalogRenderAsset[TcTexture]):
         flip_x: bool = False,
         flip_y: bool = True,
         transpose: bool = False,
+        uuid: str = "",
+        content_uuid: bool = False,
     ) -> "TextureAsset":
-        """Create TextureAsset from numpy array."""
+        """Create an independent texture, or reimport by explicit or pixel-derived UUID."""
         height, width = data.shape[:2]
         channels = data.shape[2] if data.ndim == 3 else 1
 
@@ -347,6 +349,8 @@ class TextureAsset(CatalogRenderAsset[TcTexture]):
             flip_y=flip_y,
             transpose=transpose,
             name=name,
+            uuid=uuid,
+            content_uuid=content_uuid,
             wraps=(TextureAddress.CLAMP_TO_EDGE,) * 3,
             encoding=(
                 TextureEncoding.SRGB

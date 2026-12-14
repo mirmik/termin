@@ -46,9 +46,9 @@ namespace termin {
         _query_session.clear();
         _tile_blobs.clear();
         _loaded_navmesh_uuid.clear();
-        _loaded_asset_path.clear();
+        _loaded_version = 0;
         _loaded_navmesh_handle = tc_navmesh_handle_invalid();
-        _loaded_navmesh_version = 0;
+        _loaded_tile_version = 0;
         _load_failed = false;
     }
 
@@ -56,7 +56,7 @@ namespace termin {
         const tc_navmesh_handle handle = tc_navmesh_find(navmesh_uuid.c_str());
         const tc_navmesh* resource = tc_navmesh_get(handle);
         return _query_session.is_ready() && _loaded_navmesh_uuid == navmesh_uuid && resource && resource->is_loaded &&
-               tc_navmesh_handle_eq(handle, _loaded_navmesh_handle) && resource->version == _loaded_navmesh_version;
+               tc_navmesh_handle_eq(handle, _loaded_navmesh_handle) && resource->tile_version == _loaded_tile_version;
     }
 
     const DetourSurfaceSnapshot* DetourPathfindingWorldComponent::surface_snapshot() {
@@ -80,10 +80,15 @@ namespace termin {
             return false;
         }
         TcNavMesh navmesh = TcNavMesh::from_uuid(navmesh_uuid);
+        const auto* resource = navmesh.get();
         const bool same_resource = _loaded_navmesh_uuid == navmesh_uuid &&
                                    tc_navmesh_handle_eq(navmesh.handle, _loaded_navmesh_handle) &&
-                                   navmesh.version() == _loaded_navmesh_version;
-        if (same_resource && navmesh.is_loaded() && _query_session.is_ready()) {
+                                   (resource ? resource->tile_version : 0) == _loaded_tile_version;
+        if (same_resource && resource && resource->is_loaded && _query_session.is_ready()) {
+            if (resource->version != _loaded_version) {
+                _query_session.set_asset_name(resource->name);
+                _loaded_version = resource->version;
+            }
             sync_query_settings();
             return true;
         }
@@ -94,37 +99,37 @@ namespace termin {
         clear();
         _loaded_navmesh_uuid = navmesh_uuid;
         _loaded_navmesh_handle = navmesh.handle;
-        _loaded_navmesh_version = navmesh.version();
+        _loaded_tile_version = navmesh.tile_version();
 
         if (!navmesh.is_valid()) {
             tc_log_warn("[DetourPathfindingWorldComponent] navmesh not found for uuid=%s", navmesh_uuid.c_str());
             _load_failed = true;
             return false;
         }
-        _loaded_asset_path = navmesh.name();
-
         const bool loaded = load_detour_tile_blobs_from_navmesh(navmesh, _tile_blobs);
         // Lazy loading may itself replace the resource payload and bump its version.
-        _loaded_navmesh_version = navmesh.version();
+        _loaded_tile_version = navmesh.tile_version();
         if (!loaded) {
             _load_failed = true;
             return false;
         }
 
+        _loaded_version = navmesh.version();
+        const char* asset_name = navmesh.name();
         if (_tile_blobs.size() != 1) {
             tc_log_warn("[DetourPathfindingWorldComponent] multi-tile Detour assets are not supported yet: %s",
-                        _loaded_asset_path.c_str());
+                        asset_name);
             _load_failed = true;
             return false;
         }
 
         sync_query_settings();
-        if (!_query_session.load_single_tile_data(_tile_blobs[0], _loaded_asset_path)) {
+        if (!_query_session.load_single_tile_data(_tile_blobs[0], asset_name)) {
             _load_failed = true;
             return false;
         }
 
-        tc_log_info("[DetourPathfindingWorldComponent] loaded '%s'", _loaded_asset_path.c_str());
+        tc_log_info("[DetourPathfindingWorldComponent] loaded '%s'", asset_name);
         return true;
     }
 

@@ -91,6 +91,62 @@ def test_python_lifecycle_overrides_and_class_replacement_reindex_scene() -> Non
     )
 
 
+def test_component_profile_names_preserve_utf8_and_instance_suffixes() -> None:
+    _run_python(
+        """
+        import termin.bootstrap
+        from termin.base.profiler import Profiler
+        from termin.scene import PythonComponent, SceneMode, TcScene
+
+        termin.bootstrap.bootstrap_player()
+
+        # The next letter after the underscore straddles the 24-byte limit.
+        class ТестПрофиля_Компонент(PythonComponent):
+            def update(self, dt):
+                pass
+
+        scene = TcScene.create("component-profile-utf8")
+        scene.set_mode(SceneMode.PLAY)
+
+        def attach(name, source_id):
+            entity = scene.create_entity(name)
+            probe = ТестПрофиля_Компонент()
+            entity.add_component(probe)
+            # Registration normally assigns a UUID. An empty id selects the
+            # address suffix used for directly registered components.
+            probe.source_id = source_id
+            return probe
+
+        attach("1" + "я" * 11, "fd233b35-extra")
+        attach("ю" * 10, "4567890Ж")
+        attach("x" * 17 + "🌐", "123456界")
+        anonymous = [attach("2" + "ю" * 9, "") for _ in range(2)]
+
+        profiler = Profiler.instance()
+        profiler.enabled = True
+        profiler.clear_history()
+        profiler.begin_frame()
+        scene.update(0.01)
+        profiler.end_frame()
+        names = set(profiler.history[-1].sections["Update"].children)
+        assert "ТестПрофиля_ @ 1" + "я" * 9 + " [fd233b35]" in names
+        assert "ТестПрофиля_ @ " + "ю" * 10 + " [4567890]" in names
+        assert "ТестПрофиля_ @ " + "x" * 17 + " [123456]" in names
+        prefix = "ТестПрофиля_ @ 2" + "ю" * 7 + " ["
+        addresses = {
+            int(name[len(prefix):-1], 16)
+            for name in names if name.startswith(prefix) and name.endswith("]")
+        }
+        assert addresses == {probe._tc.c_ptr_int() for probe in anonymous}
+
+        profiler.clear_history()
+        profiler.enabled = False
+        scene.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
+
+
 def test_python_late_update_exception_is_logged() -> None:
     completed = _run_python(
         """

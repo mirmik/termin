@@ -137,6 +137,25 @@ namespace tgfx_bindings {
             return result;
         }
 
+        nb::dict program_phase_dict(const tc_shader_program_phase& phase) {
+            nb::dict result;
+            result["phase_mark"] = phase.phase_mark;
+            result["priority"] = phase.priority;
+            result["state"] = shader_program_render_state_to_dict(phase.state);
+            result["shader"] = TcShader::snapshot(phase.shader_version);
+            nb::list alternatives;
+            for (size_t i = 1; i < phase.options.count; ++i) {
+                const auto& option = phase.options.entries[i];
+                nb::dict entry;
+                entry["phase_mark"] = option.mark;
+                entry["priority"] = option.priority;
+                entry["state"] = shader_program_render_state_to_dict(option.state);
+                alternatives.append(entry);
+            }
+            result["alternatives"] = alternatives;
+            return result;
+        }
+
         tc_render_state shader_program_render_state_from_dict(const nb::dict& values) {
             tc_render_state result = tc_render_state_opaque();
             if (values.contains("polygon_mode")) {
@@ -349,12 +368,25 @@ namespace tgfx_bindings {
             for (size_t i = 0; i < phase_count; ++i) {
                 nb::dict item = nb::cast<nb::dict>(phase_values[i]);
                 phase_marks.push_back(nb::cast<std::string>(item["phase_mark"]));
+                if (!tc_phase_name_is_valid(phase_marks.back().data(), phase_marks.back().size()))
+                    throw nb::value_error(("invalid shader phase name (maximum " + std::to_string(TC_PHASE_MARK_MAX - 1) +
+                                           " ASCII characters)").c_str());
                 tc_shader_program_phase_desc desc{};
                 desc.phase_mark = phase_marks.back().c_str();
                 desc.priority = item.contains("priority") ? nb::cast<int32_t>(item["priority"]) : 0;
                 desc.state = item.contains("state")
                                  ? shader_program_render_state_from_dict(nb::cast<nb::dict>(item["state"]))
                                  : tc_render_state_opaque();
+                if (item.contains("alternatives")) {
+                    for (auto value : nb::cast<nb::list>(item["alternatives"])) {
+                        const auto option = nb::cast<nb::dict>(value);
+                        const auto mark = nb::cast<std::string>(option["phase_mark"]);
+                        const auto state = shader_program_render_state_from_dict(nb::cast<nb::dict>(option["state"]));
+                        if (mark.find('\0') != std::string::npos ||
+                            !tc_phase_options_add(&desc.alternatives, mark.c_str(), nb::cast<int>(option["priority"]), state))
+                            throw nb::value_error("invalid shader phase alternative");
+                    }
+                }
                 phases.push_back(desc);
             }
 
@@ -896,13 +928,7 @@ namespace tgfx_bindings {
                              if (!program)
                                  return result;
                              for (uint32_t i = 0; i < program->phase_count; ++i) {
-                                 const tc_shader_program_phase& phase = program->phases[i];
-                                 nb::dict item;
-                                 item["phase_mark"] = std::string(phase.phase_mark);
-                                 item["priority"] = phase.priority;
-                                 item["state"] = shader_program_render_state_to_dict(phase.state);
-                                 item["shader"] = TcShader::snapshot(phase.shader_version);
-                                 result.append(item);
+                                 result.append(program_phase_dict(program->phases[i]));
                              }
                              return result;
                          })
@@ -949,12 +975,7 @@ namespace tgfx_bindings {
                      const auto* phase = tc_shader_program_find_phase(program.get(), mark.c_str());
                      if (!phase)
                          return nb::none();
-                     nb::dict result;
-                     result["phase_mark"] = std::string(phase->phase_mark);
-                     result["priority"] = phase->priority;
-                     result["state"] = shader_program_render_state_to_dict(phase->state);
-                     result["shader"] = TcShader::snapshot(phase->shader_version);
-                     return result;
+                     return program_phase_dict(*phase);
                  })
             .def("__repr__", [](const TcShaderProgram& value) {
                 if (!value.is_valid())

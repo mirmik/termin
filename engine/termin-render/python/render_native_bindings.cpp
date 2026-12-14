@@ -1,6 +1,7 @@
 // render_native_bindings.cpp - Drawable capability Python bindings
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/string.h>
+#include <array>
 #include <tcbase/tc_log.hpp>
 #include <termin/render/debug_geometry.hpp>
 #include <termin/render/render_lifecycle.hpp>
@@ -259,14 +260,19 @@ NB_MODULE(_render_native, m) {
             if (nb::len(names) != TC_PHASE_PROJECT_CAPACITY) {
                 throw nb::value_error("project render phase registry has invalid size");
             }
-            tc_phase_clear_project_registry();
+            std::array<std::string, TC_PHASE_PROJECT_CAPACITY> storage;
+            std::array<const char*, TC_PHASE_PROJECT_CAPACITY> slots;
             for (uint32_t index = 0; index < TC_PHASE_PROJECT_CAPACITY; ++index) {
-                std::string name = nb::cast<std::string>(names[index]);
-                if (!tc_phase_set_project_name(index, name.c_str())) {
-                    tc_phase_clear_project_registry();
-                    throw nb::value_error("invalid project render phase registry");
-                }
+                auto& name = storage[index];
+                name = nb::cast<std::string>(names[index]);
+                if (!name.empty() && !tc_phase_name_is_valid(name.data(), name.size()))
+                    throw nb::value_error(("invalid render phase at index " + std::to_string(index) +
+                                           ": expected at most " + std::to_string(TC_PHASE_MARK_MAX - 1) +
+                                           " ASCII letters, digits or _.-").c_str());
+                slots[index] = name.c_str();
             }
+            if (!tc_phase_replace_project_names(slots.data(), slots.size()))
+                throw nb::value_error("duplicate or reserved project render phase name");
         },
         nb::arg("names"),
         "Replace the indexed project render phase registry");

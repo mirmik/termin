@@ -136,6 +136,9 @@ typedef struct tc_texture_desc {
     tc_sampler_desc sampler;
 } tc_texture_desc;
 
+// Exclusive creation, with the supplied pixels as the first publication.
+// A null or empty UUID allocates a fresh identity.
+TGFX_API tc_texture_handle tc_texture_create_with_data(const char* uuid, const tc_texture_desc* desc);
 TGFX_API bool tc_texture_publish(tc_texture_handle h, uint32_t expected_revision, const tc_texture_desc* desc);
 TGFX_API bool tc_texture_set_data(tc_texture_handle h,
                                   const tc_texture_pixel_data* pixels,

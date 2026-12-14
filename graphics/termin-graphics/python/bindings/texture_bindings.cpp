@@ -152,6 +152,16 @@ namespace tgfx_bindings {
                  "Check CPU pixel availability. GPU-first images require explicit device readback.")
 
             .def("set_mipmap", &TcTexture::set_mipmap, nb::arg("enable"), "Enable/disable mipmap generation on upload")
+            .def("set_data",
+                 [](TcTexture& self, PixelArray data, uint32_t width, uint32_t height, uint8_t channels) {
+                     if (self.is_pinned()) {
+                         tc_log_error("TcTexture::set_data: cannot edit a pinned texture");
+                         return false;
+                     }
+                     return self.set_data(checked_pixels(data, width, height, channels));
+                 },
+                 nb::arg("data").noconvert(), nb::arg("width"), nb::arg("height"), nb::arg("channels") = 4,
+                 "Replace CPU pixels, preserving texture settings. Requires contiguous uint8 data.")
             .def("set_clamp", &TcTexture::set_clamp, nb::arg("enable"), "Set all axes to clamp-to-edge or repeat")
             .def("set_filters",
                  &TcTexture::set_filters,
@@ -207,6 +217,8 @@ namespace tgfx_bindings {
                  "Replace pixels and sampling parameters together if the full revision still matches.")
 
             // Static factory methods
+            .def_static("create", &TcTexture::create, nb::arg("uuid") = "",
+                        "Create an editable CPU texture. Returns an invalid handle if the UUID is in use.")
             .def_static(
                 "from_data",
                 [](PixelArray data,
@@ -222,10 +234,13 @@ namespace tgfx_bindings {
                    tgfx::TextureEncoding encoding,
                    bool mipmap,
                    Filters filters,
-                   Wraps wraps) {
+                   Wraps wraps,
+                   bool content_uuid) {
+                    if (content_uuid && !uuid_hint.empty())
+                        throw nb::value_error("uuid and content_uuid are mutually exclusive");
                     auto texture = TcTexture::from_data(TcTextureCreateInfo{
                         checked_pixels(data, width, height, channels), TextureTransformFlags{flip_x, flip_y, transpose},
-                        name, source_path, uuid_hint, encoding, mipmap, sampler(filters, wraps)});
+                        name, source_path, uuid_hint, encoding, mipmap, sampler(filters, wraps), content_uuid});
                     if (!texture.is_valid())
                         throw std::runtime_error("failed to publish texture '" + name + "'");
                     return texture;
@@ -243,7 +258,10 @@ namespace tgfx_bindings {
                 nb::arg("encoding") = tgfx::TextureEncoding::Linear,
                 nb::arg("mipmap") = false,
                 nb::arg("filters") = linear,
-                nb::arg("wraps") = repeat)
+                nb::arg("wraps") = repeat,
+                nb::kw_only(),
+                nb::arg("content_uuid") = false,
+                "Create an independent texture, or reimport a shared record with uuid or content_uuid=True.")
 
             .def_static("white_1x1", &TcTexture::white_1x1)
             .def_static("white_1x1_srgb", &TcTexture::white_1x1_srgb)

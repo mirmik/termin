@@ -3,6 +3,7 @@
 #include "frame_cadence.hpp"
 #include "scene_load_worker.hpp"
 #include "world_context_internal.hpp"
+#include <tcbase/profiler_scope.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -1201,7 +1202,13 @@ namespace termin {
                 if (!frame_clock_active) cadence.reset();
                 {
                     EngineHostFrameScope frame(cadence.observe(now * 1000.0, target_fps > 0.0 ? 1000.0 / target_fps : 0.0));
-                    if (client.before_frame) client.before_frame(dt);
+                    // Both frontend callbacks contribute to the same UI row.
+                    // Keep the frame's choice stable across scene work.
+                    const bool include_ui = _profile_ui;
+                    if (client.before_frame) {
+                        const tc::ProfilerScope ui("UI", include_ui);
+                        client.before_frame(dt);
+                    }
                     // Frontend camera/input can invalidate the scene during
                     // before_frame. UI-only composition must not tick scenes.
                     scene_work = scene_manager.work_state();
@@ -1213,7 +1220,10 @@ namespace termin {
                         last_scene_update = now;
                         scene_clock_active = scene_work.continuous_update;
                     }
-                    if (client.after_frame) client.after_frame();
+                    if (client.after_frame) {
+                        const tc::ProfilerScope ui("UI", include_ui);
+                        client.after_frame();
+                    }
                 }
                 if (frame_completion) (*frame_completion)();
                 frame_clock_active = true;
@@ -1323,26 +1333,11 @@ namespace termin {
                     cadence.deadline_lateness_ms,
                     cadence.missed_intervals,
                 });
-                const bool profile = tc_profiler_enabled();
-
-                // Always wrap the UI callback in a section so the sub-sections
-                // the callback opens (Events, Render Compose, …) are nested
-                // under a single root instead of bubbling up as siblings of
-                // SceneManager Render. When profile_ui is off the wrap is
-                // *muted* — the section and everything inside it doesn't
-                // record; callees don't need to know about the flag.
-                if (profile) {
-                    if (_profile_ui)
-                        tc_profiler_begin_section("UI");
-                    else
-                        tc_profiler_begin_section_muted("UI");
-                }
                 if (loop_client.poll_events) {
+                    const tc::ProfilerScope ui("UI", _profile_ui);
                     engine_detail::EngineLoopPollScope poll_scope(*_loop_state);
                     loop_client.poll_events();
                 }
-                if (profile)
-                    tc_profiler_end_section();
 
                 // Check if should continue
                 if (loop_client.should_continue && !loop_client.should_continue()) {

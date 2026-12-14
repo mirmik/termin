@@ -216,10 +216,9 @@ namespace termin {
             return _target_fps.load();
         }
 
-        // When true, run() wraps the poll_events callback in a profiler "UI"
-        // section. When false, run() keeps the frame scope but records UI as a
-        // muted subtree, so cadence and active-frame timing still cover the whole
-        // loop while the section report stays comparable with non-UI hosts.
+        // Include frontend work in the UI subtree without changing frame timing.
+        // Frame-driven clients poll inside the frame. Planned clients poll outside
+        // it and contribute before_frame and after_frame to UI instead.
         void set_profile_ui(bool v) {
             _profile_ui = v;
         }

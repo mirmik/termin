@@ -149,18 +149,56 @@ namespace termin {
                 throw std::runtime_error("failed to publish material content");
         }
 
-        void set_marks(tc_material_phase& phase, const std::vector<std::string>& marks) {
-            phase.available_mark_count = std::min(marks.size(), (size_t)TC_MATERIAL_MAX_MARKS);
-            for (size_t i = 0; i < phase.available_mark_count; ++i)
-                detail::copy_c_string_truncated(phase.available_marks[i], marks[i].c_str());
+        using PhaseOption = std::tuple<std::string, int, tc_render_state>;
+
+        void require_phase_name(const std::string& mark) {
+            if (!tc_phase_name_is_valid(mark.data(), mark.size()))
+                throw nb::value_error(("invalid material phase name (maximum " + std::to_string(TC_PHASE_MARK_MAX - 1) +
+                                       " ASCII letters, digits or _.-)").c_str());
+        }
+
+        std::vector<PhaseOption> parsed_phase_options(const ShaderPhase& phase) {
+            std::vector<PhaseOption> options;
+            auto append = [&](const std::string& mark, const auto& settings) {
+                auto state = mark == "transparent" ? tc_render_state_transparent()
+                             : mark == "wireframe" ? tc_render_state_wireframe() : tc_render_state_opaque();
+                state.depth_write = settings.gl_depth_mask.value_or(state.depth_write);
+                state.depth_test = settings.gl_depth_test.value_or(state.depth_test);
+                state.blend = settings.gl_blend.value_or(state.blend);
+                state.cull = settings.gl_cull.value_or(state.cull);
+                options.emplace_back(mark, settings.priority, state);
+            };
+            append(phase.phase_mark, phase);
+            for (size_t i = 0; i < phase.available_marks.size(); ++i) {
+                const auto& mark = phase.available_marks[i];
+                if (i == 0 && mark == phase.phase_mark)
+                    continue;
+                auto settings = phase.mark_settings.find(mark);
+                if (settings != phase.mark_settings.end())
+                    append(mark, settings->second);
+                else
+                    append(mark, phase);
+            }
+            return options;
+        }
+
+        void set_options(tc_material_phase& phase, const std::vector<PhaseOption>& options, const std::string& mark) {
+            for (const auto& [name, priority, state] : options) {
+                if (name.find('\0') != std::string::npos ||
+                    !tc_phase_options_add(&phase.options, name.c_str(), priority, state))
+                    throw std::runtime_error("invalid material phase option '" + name + "'");
+            }
+            if (options.empty() || mark.find('\0') != std::string::npos ||
+                !tc_material_phase_select_mark(&phase, mark.c_str()))
+                throw std::runtime_error("unavailable material phase mark '" + mark + "'");
         }
 
         std::vector<std::string> get_marks(const TcMaterialPhaseRef& ref) {
             auto held = ref.read();
             const auto& phase = held->phases[ref.index];
             std::vector<std::string> result;
-            for (size_t i = 0; i < phase.available_mark_count; ++i)
-                result.emplace_back(phase.available_marks[i]);
+            for (size_t i = 0; i < phase.options.count; ++i)
+                result.emplace_back(phase.options.entries[i].mark);
             return result;
         }
 
@@ -249,7 +287,7 @@ namespace termin {
                 phase, name, *encoding == "srgb" ? TC_TEXTURE_ENCODING_SRGB : TC_TEXTURE_ENCODING_LINEAR);
         }
 
-        using MaterialPhaseInput = std::tuple<TcShader, std::string, int, tc_render_state, std::vector<std::string>>;
+        using MaterialPhaseInput = std::tuple<TcShader, std::string, std::vector<PhaseOption>>;
 
         void publish_material(const TcMaterial& material, uint32_t expected_version, const char* name,
                               const char* source_path, const char* shader_name, const char* program_uuid,
@@ -266,16 +304,16 @@ namespace termin {
             detail::copy_c_string_truncated(edit->shader_program_uuid, program_uuid);
             edit->shader_program_version = program_version;
 
-            for (const auto& [shader, mark, priority, state, marks] : phases) {
+            for (const auto& [shader, mark, options] : phases) {
+                require_phase_name(mark);
                 // Program phases supply snapshots. add_phase acquires their live
                 // shader records for the edit, which releases them on all exits.
                 if (!shader.is_valid() || tc_shader_handle_is_invalid(shader.handle))
                     throw std::runtime_error("cannot add a phase with an invalid shader");
-                auto* phase = edit.add_phase(shader, mark.c_str(), priority);
+                auto* phase = edit.add_phase(shader, mark.c_str());
                 if (!phase)
                     throw std::runtime_error("failed to add material phase '" + mark + "'");
-                phase->state = state;
-                set_marks(*phase, marks);
+                set_options(*phase, options, mark);
             }
             for (auto [key, value] : uniforms) {
                 const auto slot = nb::cast<std::string>(key);
@@ -855,14 +893,8 @@ namespace termin {
             TcTexture srgb_white_tex = TcTexture::white_1x1_srgb();
 
             for (const auto& shader_phase : program.phases) {
-                // Build render state
-                tc_render_state rs = tc_render_state_opaque();
-                rs.depth_write = shader_phase.gl_depth_mask.value_or(true);
-                rs.depth_test = shader_phase.gl_depth_test.value_or(true);
-                rs.blend = shader_phase.gl_blend.value_or(false);
-                rs.cull = shader_phase.gl_cull.value_or(true);
-
                 // Build shader name
+                require_phase_name(shader_phase.phase_mark);
                 std::string shader_name;
                 if (!program.program.empty()) {
                     shader_name = program.program;
@@ -886,15 +918,7 @@ namespace termin {
                     tc::Log::error("Failed to add phase '%s' to material", shader_phase.phase_mark.c_str());
                     throw std::runtime_error("failed to add parsed material phase");
                 }
-                phase->state = rs;
-
-                // Set available marks
-                phase->available_mark_count =
-                    std::min(shader_phase.available_marks.size(), (size_t)TC_MATERIAL_MAX_MARKS);
-                for (size_t i = 0; i < phase->available_mark_count; i++) {
-                    strncpy(phase->available_marks[i], shader_phase.available_marks[i].c_str(), TC_PHASE_MARK_MAX - 1);
-                    phase->available_marks[i][TC_PHASE_MARK_MAX - 1] = '\0';
-                }
+                set_options(*phase, parsed_phase_options(shader_phase), shader_phase.phase_mark);
 
                 std::vector<MaterialProperty> shader_uniforms = shader_phase.uniforms;
                 shader_uniforms.insert(shader_uniforms.end(),
@@ -1129,7 +1153,24 @@ namespace termin {
                  })
             .def("set_available_marks", [](const TcMaterialPhaseRef& ref, const std::vector<std::string>& marks) {
                 ref.update([&](tc_material_phase* phase) {
-                    set_marks(*phase, marks);
+                    tc_phase_options options{};
+                    for (const auto& mark : marks) {
+                        require_phase_name(mark);
+                        // Keep settings by name when a caller reorders or filters
+                        // the list. Only newly added marks inherit the live state.
+                        const tc_phase_option* previous = nullptr;
+                        for (size_t i = 0; i < phase->options.count; ++i) {
+                            if (mark == phase->options.entries[i].mark) {
+                                previous = &phase->options.entries[i];
+                                break;
+                            }
+                        }
+                        if (!tc_phase_options_add(&options, mark.c_str(),
+                                                  previous ? previous->priority : phase->priority,
+                                                  previous ? previous->state : phase->state))
+                            throw nb::value_error("invalid material phase mark");
+                    }
+                    phase->options = options;
                     return true;
                 });
             })
@@ -1137,14 +1178,11 @@ namespace termin {
             .def_prop_ro("available_marks", &get_marks)
             .def("set_phase_mark",
                  [](const TcMaterialPhaseRef& ref, const std::string& mark) {
-                     const tc_phase_mask phase = tc_phase_find(mark.c_str());
-                     if (phase == TC_PHASE_NONE)
-                         throw nb::value_error("phase is not present in the project registry");
-                     ref.update([&](tc_material_phase* p) {
-                         p->phase = phase;
-                         detail::copy_c_string_truncated(p->phase_mark, mark.c_str());
-                         return true;
-                     });
+                     require_phase_name(mark);
+                     if (!ref.update([&](tc_material_phase* p) {
+                             return tc_material_phase_select_mark(p, mark.c_str());
+                         }))
+                         throw nb::value_error("phase mark is not available for this phase");
                  },
                  nb::arg("mark"));
 
@@ -1227,6 +1265,7 @@ namespace termin {
                      std::string phase_mark = "opaque";
                      if (kwargs.contains("phase_mark")) {
                          phase_mark = nb::cast<std::string>(kwargs["phase_mark"]);
+                         require_phase_name(phase_mark);
                      }
 
                      int priority = 0;
@@ -1368,6 +1407,7 @@ namespace termin {
             .def(
                 "add_phase",
                 [](TcMaterial& self, TcShader& shader, const std::string& phase_mark, int priority) {
+                    require_phase_name(phase_mark);
                     if (!shader.is_valid()) {
                         tc::Log::error("Failed to add phase '%s' to material '%s': shader is invalid",
                                        phase_mark.c_str(),
@@ -1404,6 +1444,7 @@ namespace termin {
                    const std::string& vertex_entry,
                    const std::string& fragment_entry,
                    const std::string& geometry_entry) {
+                    require_phase_name(phase_mark);
                     if (!language.has_value()) {
                         tc::Log::error("TcMaterial.add_phase_from_sources requires an explicit shader language");
                         throw std::invalid_argument(
@@ -1541,7 +1582,13 @@ namespace termin {
             .def_prop_ro("texture_sources", [](const TcMaterial& self) {
                 return texture_sources(self.read_loaded());
             })
-            .def_prop_rw("active_phase_mark", &TcMaterial::active_phase_mark, &TcMaterial::set_active_phase_mark)
+            .def_prop_rw("active_phase_mark", &TcMaterial::active_phase_mark,
+                         [](TcMaterial& self, const std::string& mark) {
+                             if (!mark.empty())
+                                 require_phase_name(mark);
+                             if (!self.set_active_phase_mark(mark.c_str()))
+                                 throw std::runtime_error("failed to set active material phase");
+                         })
             .def_prop_ro("uniforms", [](const TcMaterial& self) {
                 auto held = self.read_loaded();
                 return held ? phase_uniforms(held->phases, held->phase_count) : nb::dict();
@@ -1568,6 +1615,7 @@ namespace termin {
                 return d;
             });
 
+        m.def("_parsed_phase_options", &parsed_phase_options);
         m.def("_publish_material", &publish_material,
               nb::arg("material"), nb::arg("expected_version"), nb::arg("name"), nb::arg("source_path"),
               nb::arg("shader_name"), nb::arg("program_uuid"), nb::arg("program_version"), nb::arg("phases"),

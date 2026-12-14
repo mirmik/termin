@@ -2,7 +2,7 @@
 
 #include <array>
 #include <bit>
-#include <cctype>
+#include <cstring>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -34,19 +34,6 @@ namespace {
         return value;
     }
 
-    bool valid_phase_name(std::string_view name) {
-        if (name.empty()) {
-            return false;
-        }
-        for (char ch : name) {
-            const unsigned char value = static_cast<unsigned char>(ch);
-            if (!(std::isalnum(value) || ch == '_' || ch == '-' || ch == '.')) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     tc_phase_mask find_locked(const PhaseRegistry& value, std::string_view name) {
         for (uint32_t index = 0; index < TC_PHASE_INDEX_COUNT; ++index) {
             if (!value.names[index].empty() && value.names[index] == name) {
@@ -58,6 +45,17 @@ namespace {
 
 } // namespace
 
+extern "C" bool tc_phase_name_is_valid(const char* name, size_t length) {
+    if (!name || length == 0 || length >= TC_PHASE_MARK_MAX)
+        return false;
+    for (char ch : std::string_view(name, length)) {
+        if (!(('a' <= ch && ch <= 'z') || ('A' <= ch && ch <= 'Z') || ('0' <= ch && ch <= '9') ||
+              ch == '_' || ch == '-' || ch == '.'))
+            return false;
+    }
+    return true;
+}
+
 extern "C" tc_phase_mask tc_phase_find(const char* name) {
     if (!name || name[0] == '\0') {
         return TC_PHASE_NONE;
@@ -67,7 +65,7 @@ extern "C" tc_phase_mask tc_phase_find(const char* name) {
     return find_locked(value, name);
 }
 
-extern "C" bool tc_phase_set_project_name(uint32_t project_index, const char* name) {
+static bool assign_project_name(PhaseRegistry& value, uint32_t project_index, const char* name) {
     if (project_index >= TC_PHASE_PROJECT_CAPACITY) {
         tc_log(TC_LOG_ERROR,
                "[PhaseRegistry] project phase index %u is outside [0, %u)",
@@ -76,15 +74,14 @@ extern "C" bool tc_phase_set_project_name(uint32_t project_index, const char* na
         return false;
     }
 
-    PhaseRegistry& value = registry();
-    std::lock_guard<std::mutex> lock(value.mutex);
     const uint32_t index = TC_PHASE_INDEX_USER_FIRST + project_index;
     if (!name || name[0] == '\0') {
         value.names[index].clear();
         return true;
     }
-    if (!valid_phase_name(name)) {
-        tc_log(TC_LOG_ERROR, "[PhaseRegistry] invalid project phase name '%s'", name);
+    if (!tc_phase_name_is_valid(name, std::strlen(name))) {
+        tc_log_error("[PhaseRegistry] invalid project phase %u '%s': expected at most %d ASCII letters, digits or _.-",
+                     project_index, name, TC_PHASE_MARK_MAX - 1);
         return false;
     }
     const tc_phase_mask existing = find_locked(value, name);
@@ -96,6 +93,29 @@ extern "C" bool tc_phase_set_project_name(uint32_t project_index, const char* na
         return false;
     }
     value.names[index] = name;
+    return true;
+}
+
+extern "C" bool tc_phase_set_project_name(uint32_t project_index, const char* name) {
+    PhaseRegistry& value = registry();
+    std::lock_guard<std::mutex> lock(value.mutex);
+    return assign_project_name(value, project_index, name);
+}
+
+extern "C" bool tc_phase_replace_project_names(const char* const* names, size_t count) {
+    if (!names || count != TC_PHASE_PROJECT_CAPACITY) {
+        tc_log_error("[PhaseRegistry] expected %d project slots", TC_PHASE_PROJECT_CAPACITY);
+        return false;
+    }
+    PhaseRegistry candidate;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!assign_project_name(candidate, i, names[i]))
+            return false;
+    }
+    PhaseRegistry& value = registry();
+    std::lock_guard<std::mutex> lock(value.mutex);
+    for (size_t i = TC_PHASE_INDEX_USER_FIRST; i < TC_PHASE_INDEX_COUNT; ++i)
+        value.names[i].swap(candidate.names[i]);
     return true;
 }
 

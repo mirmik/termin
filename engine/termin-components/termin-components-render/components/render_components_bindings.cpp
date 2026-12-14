@@ -43,6 +43,12 @@ namespace nb = nanobind;
 
 namespace termin {
 
+    static void validate_world_text_phase(const std::string& mark) {
+        if (!mark.empty() && !tc_phase_name_is_valid(mark.data(), mark.size()))
+            throw nb::value_error(("invalid text phase name (maximum " + std::to_string(TC_PHASE_MARK_MAX - 1) +
+                                   " ASCII characters)").c_str());
+    }
+
     template <typename T> void init_pass_from_python(T* self, const char* type_name) {
         self->link_to_type_registry(type_name);
         nb::object wrapper = nb::cast(self, nb::rv_policy::reference);
@@ -828,6 +834,7 @@ NB_MODULE(_components_render_native, m) {
                WorldTextOrientation orientation,
                const std::string& phase_mark,
                const std::string& font_path) {
+                validate_world_text_phase(phase_mark);
                 cxx_component_init<WorldTextComponent>(self);
                 auto* cpp = nb::inst_ptr<WorldTextComponent>(self);
                 cpp->set_text(text);
@@ -852,7 +859,11 @@ NB_MODULE(_components_render_native, m) {
         .def_prop_rw(
             "font_path", [](WorldTextComponent& self) { return self.font_path; }, &WorldTextComponent::set_font_path)
         .def_prop_rw(
-            "phase_mark", [](WorldTextComponent& self) { return self.phase_mark; }, &WorldTextComponent::set_phase_mark)
+            "phase_mark", [](WorldTextComponent& self) { return self.phase_mark; },
+            [](WorldTextComponent& self, const std::string& mark) {
+                validate_world_text_phase(mark);
+                self.set_phase_mark(mark);
+            })
         .def_prop_rw(
             "local_offset",
             [](WorldTextComponent& self) { return self.local_offset; },

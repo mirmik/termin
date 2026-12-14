@@ -67,12 +67,18 @@ def test_shader_program_spec_preserves_expected_texture_encoding() -> None:
                 "priority": 0,
                 "shader": shader,
                 "state": state,
+                "alternatives": [{
+                    "phase_mark": "transparent",
+                    "priority": 47,
+                    "state": dict(state, blend=True, depth_write=False),
+                }],
             }
         ],
     )
 
     spec = shader_program_to_spec(program)
 
+    assert spec["phases"][0]["alternatives"] == program.phases[0]["alternatives"]
     assert spec["source_path"] == "Assets/Program.shader"
     program.source_path = "/private/build/Assets/Program.shader"
     assert shader_program_to_spec(program)["source_path"] == "Program.shader"

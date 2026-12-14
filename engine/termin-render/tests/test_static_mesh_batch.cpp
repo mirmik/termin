@@ -370,7 +370,13 @@ int main() {
         assert(split_chunk.items.size() == 2);
         b.model_matrix[12] = 4;
         mat = tc_material_edit_begin(material);
-        mat->phases[0].state.blend = 1;
+        auto& options = mat->phases[0].options;
+        auto opaque_state = mat->phases[0].state;
+        auto transparent_state = opaque_state;
+        transparent_state.blend = 1;
+        assert(tc_phase_options_add(&options, "opaque", 0, opaque_state));
+        assert(tc_phase_options_add(&options, "transparent", 1000, transparent_state));
+        assert(tc_material_phase_select_mark(&mat->phases[0], "transparent"));
         assert(tc_material_edit_commit(mat));
         auto transparent = collect();
         assert(!first_snapshot.items[0].material_phase->state.blend);
@@ -380,7 +386,7 @@ int main() {
         mixed.items[0].material_phase = first_snapshot.items[0].material_phase;
         assert(transparent.items.size() == 2 && cache.stats().unsupported_geometry == 2);
         mat = tc_material_edit_begin(material);
-        mat->phases[0].state.blend = 0;
+        assert(tc_material_phase_select_mark(&mat->phases[0], "opaque"));
         assert(tc_material_edit_commit(mat));
         assert(cache.apply(mixed, scene, UINT64_MAX, UINT64_MAX));
         assert(mixed.items.size() == 2 && mixed.material_versions().size() == 2);

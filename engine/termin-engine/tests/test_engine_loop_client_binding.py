@@ -3,11 +3,27 @@ import weakref
 
 import pytest
 
+from termin.base.profiler import Profiler
 from termin.engine import EngineCore, EngineLoopClient, EngineLoopPlan
 
 
-def test_planned_python_loop_services_idle_without_frames() -> None:
+@pytest.fixture
+def profiler():
+    capture = Profiler.instance()
+    was_enabled = capture.enabled
+    capture.enabled = True
+    capture.clear_history()
+    try:
+        yield capture
+    finally:
+        capture.clear_history()
+        capture.enabled = was_enabled
+
+
+@pytest.mark.parametrize("include_ui", [False, True])
+def test_planned_python_loop_services_idle_without_frames(profiler, include_ui) -> None:
     engine = EngineCore()
+    engine.profile_ui = include_ui
     events = []
 
     def wait(deadline):
@@ -30,6 +46,74 @@ def test_planned_python_loop_services_idle_without_frames() -> None:
     assert events == [("poll", None), ("wait", None), ("wake", None), ("shutdown", None)]
     assert not engine.last_frame_rendered
     connection.detach()
+    assert not profiler.history
+
+
+@pytest.mark.parametrize("include_ui", [False, True])
+def test_frame_driven_ui_profiling_wraps_poll_only(profiler, include_ui) -> None:
+    engine = EngineCore()
+    engine.target_fps = 0.0
+    engine.profile_ui = include_ui
+
+    def poll():
+        with profiler.section("Events"):
+            engine.stop()
+
+    connection = engine.attach_loop_client(EngineLoopClient(
+        poll_events=poll, should_continue=lambda: True, on_shutdown=lambda: None,
+    ))
+    engine.run()
+    connection.detach()
+    frame, = profiler.history
+    assert "SceneManager Tick" in frame.sections
+    assert "Events" not in frame.sections
+    assert ("UI" in frame.sections) == include_ui
+    if include_ui:
+        assert frame.sections["UI"].call_count == 1
+        assert set(frame.sections["UI"].children) == {"Events"}
+
+
+@pytest.mark.parametrize("include_ui", [False, True])
+def test_planned_ui_profiling_excludes_poll_and_keeps_scene_at_root(profiler, include_ui) -> None:
+    engine = EngineCore()
+    engine.target_fps = 0.0
+    engine.profile_ui = include_ui
+    calls = []
+
+    def poll():
+        with profiler.section("Events"):
+            calls.append("poll")
+
+    def before(dt):
+        with profiler.section("Editor Camera"):
+            calls.append("before")
+            engine.scene_manager.request_render()
+            # A change made inside a frame takes effect on the next frame.
+            engine.profile_ui = not include_ui
+
+    def after():
+        with profiler.section("UI Compose"):
+            calls.append("after")
+            if len(calls) == 6:
+                engine.stop()
+
+    connection = engine.attach_loop_client(EngineLoopClient(
+        poll_events=poll, should_continue=lambda: len(calls) <= 6, on_shutdown=lambda: None,
+        plan_work=lambda now: EngineLoopPlan(frame_requested=True),
+        wait_until=lambda deadline: engine.stop(), wake=lambda: None,
+        before_frame=before, after_frame=after,
+    ))
+    engine.run()
+    connection.detach()
+    assert calls == ["poll", "before", "after"] * 2
+    assert len(profiler.history) == 2
+    for frame, visible in zip(profiler.history, (include_ui, not include_ui), strict=True):
+        assert {"SceneManager Tick", "SceneManager Render"} <= frame.sections.keys()
+        assert {"Events", "Editor Camera", "UI Compose"}.isdisjoint(frame.sections)
+        assert ("UI" in frame.sections) == visible
+        if visible:
+            assert frame.sections["UI"].call_count == 2
+            assert set(frame.sections["UI"].children) == {"Editor Camera", "UI Compose"}
 
 
 def test_python_engine_requires_an_attached_loop_client() -> None:

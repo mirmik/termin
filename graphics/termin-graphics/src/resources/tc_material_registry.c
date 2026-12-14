@@ -97,7 +97,7 @@ static bool retain_dependencies(const tc_material* mat, material_dependencies* r
     for (size_t i = 0; i < mat->phase_count; ++i) {
         const tc_material_phase* phase = &mat->phases[i];
         if (phase->texture_count > TC_MATERIAL_MAX_TEXTURES || phase->uniform_count > TC_MATERIAL_MAX_UNIFORMS ||
-            phase->available_mark_count > TC_MATERIAL_MAX_MARKS || !retain_shader(refs, phase->shader))
+            phase->options.count > TC_MATERIAL_MAX_MARKS || !retain_shader(refs, phase->shader))
             return false;
         for (size_t j = 0; j < phase->texture_count; ++j)
             if (!retain_texture(refs, phase->textures[j].texture))
@@ -620,6 +620,55 @@ void tc_material_foreach(tc_material_iter_fn callback, void* user_data) {
 // Phase operations
 // ============================================================================
 
+bool tc_phase_options_add(tc_phase_options* options, const char* mark, int32_t priority, tc_render_state state) {
+    if (!options || options->count >= TC_MATERIAL_MAX_MARKS) {
+        tc_log_error("tc_phase_options_add: invalid options or phase option capacity exceeded");
+        return false;
+    }
+    if (!mark || !tc_phase_name_is_valid(mark, strlen(mark))) {
+        tc_log_error("tc_phase_options_add: invalid phase name (maximum %d ASCII characters)", TC_PHASE_MARK_MAX - 1);
+        return false;
+    }
+    for (size_t i = 0; i < options->count; ++i) {
+        if (strcmp(options->entries[i].mark, mark) == 0) {
+            tc_log_error("tc_phase_options_add: duplicate mark '%s'", mark);
+            return false;
+        }
+    }
+    tc_phase_option* entry = &options->entries[options->count++];
+    memcpy(entry->mark, mark, strlen(mark) + 1);
+    entry->priority = priority;
+    entry->state = state;
+    return true;
+}
+
+bool tc_material_phase_select_mark(tc_material_phase* phase, const char* mark) {
+    if (!phase || !mark || !*mark || strlen(mark) >= TC_PHASE_MARK_MAX || phase->options.count > TC_MATERIAL_MAX_MARKS) {
+        tc_log_error("tc_material_phase_select_mark: invalid phase or mark");
+        return false;
+    }
+    const tc_phase_mask mask = tc_phase_find(mark);
+    if (mask == TC_PHASE_NONE) {
+        tc_log_error("tc_material_phase_select_mark: phase '%s' is not in the project registry", mark);
+        return false;
+    }
+    if (phase->options.count) {
+        size_t i = 0;
+        while (i < phase->options.count && strcmp(phase->options.entries[i].mark, mark) != 0)
+            ++i;
+        if (i == phase->options.count) {
+            tc_log_error("tc_material_phase_select_mark: mark '%s' is unavailable for phase '%s'",
+                         mark, phase->options.entries[0].mark);
+            return false;
+        }
+        phase->priority = phase->options.entries[i].priority;
+        phase->state = phase->options.entries[i].state;
+    }
+    phase->phase = mask;
+    memmove(phase->phase_mark, mark, strlen(mark) + 1);
+    return true;
+}
+
 tc_material_phase*
 tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* phase_mark, int priority) {
     if (!mat || mat->phase_count >= TC_MATERIAL_MAX_PHASES) {
@@ -627,6 +676,12 @@ tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* pha
     }
 
     const char* resolved_name = phase_mark ? phase_mark : "opaque";
+    const size_t length = strlen(resolved_name);
+    if (!tc_phase_name_is_valid(resolved_name, length)) {
+        tc_log_error("tc_material_add_phase: invalid phase '%s' (maximum %d ASCII characters)",
+                     resolved_name, TC_PHASE_MARK_MAX - 1);
+        return NULL;
+    }
     tc_phase_mask resolved_phase = tc_phase_find(resolved_name);
     if (resolved_phase == TC_PHASE_NONE) {
         tc_log(TC_LOG_ERROR, "tc_material_add_phase: phase '%s' is not present in the project registry", resolved_name);
@@ -651,7 +706,7 @@ tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* pha
     phase->state = tc_render_state_opaque();
     phase->priority = priority;
 
-    strncpy(phase->phase_mark, resolved_name, TC_PHASE_MARK_MAX - 1);
+    memcpy(phase->phase_mark, resolved_name, length + 1);
 
     mat->phase_count++;
 

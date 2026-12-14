@@ -53,6 +53,10 @@ def shader_material_interface_signature(program: Any | None) -> tuple[Any, ...]:
                 phase["phase_mark"],
                 phase["priority"],
                 tuple(sorted(state.items())),
+                tuple(
+                    (item["phase_mark"], item["priority"], tuple(sorted(item["state"].items())))
+                    for item in phase["alternatives"]
+                ),
                 shader.material_ubo_block_size,
                 shader.material_ubo_entry_count,
                 repr(shader.contract),

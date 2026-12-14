@@ -1,6 +1,22 @@
+import numpy as np
+
 from termin.render.texture_handle import get_normal_texture_handle, get_white_texture_handle
-from termin.render.texture import get_normal_texture, get_white_texture
+from termin.render.texture import Texture, get_normal_texture, get_white_texture
 from termin.graphics import TcTexture
+
+
+def test_texture_wrapper_is_independent_unless_sharing_is_requested() -> None:
+    pixels = np.arange(8, dtype=np.uint8).reshape(1, 2, 4)
+    a = Texture.from_data(pixels, 2, 1, "first.png")
+    b = Texture.from_data(pixels.copy(), 2, 1, "second.png")
+    assert a.asset.uuid != b.asset.uuid
+    assert a.texture_data.source_path == "first.png"
+    assert a.texture_data.set_clamp(True) and not b.texture_data.clamp
+    shared = Texture.from_data(pixels, 2, 1, uuid=b.asset.uuid)
+    assert shared.texture_data._same_record(b.texture_data)
+    by_content = Texture.from_data(pixels, 2, 1, content_uuid=True)
+    again = Texture.from_data(pixels.copy(), 2, 1, content_uuid=True)
+    assert by_content.texture_data._same_record(again.texture_data)
 
 
 def test_default_texture_helpers_return_tc_texture() -> None:
