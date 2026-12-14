@@ -169,6 +169,8 @@ class ProjectSettings:
     world_controller: ProjectWorldControllerSelection | None = None
     # Default scene for a source-project Player launch.
     entry_scene: str | None = None
+    # Opt in only for projects whose scene loaders can run alongside game updates.
+    background_scene_loading: bool = False
 
     def __post_init__(self) -> None:
         if self.entry_scene is not None:
@@ -194,6 +196,7 @@ class ProjectSettings:
             "render_sync_mode": self.render_sync_mode.value,
             "build_output_dir": self.build_output_dir,
             "entry_scene": self.entry_scene,
+            "background_scene_loading": self.background_scene_loading,
             "ignored_resource_paths": list(self.ignored_resource_paths),
             "render_phase_names": list(self.render_phase_names),
             "layer_names": list(self.layer_names),
@@ -244,6 +247,9 @@ class ProjectSettings:
             render_sync_mode=sync_mode,
             build_output_dir=build_output_dir,
             entry_scene=data.get("entry_scene"),
+            background_scene_loading=_bool_field(
+                data.get("background_scene_loading"), default=False, field_name="background_scene_loading"
+            ),
             ignored_resource_paths=ignored_resource_paths,
             render_phase_names=render_phase_names,
             layer_names=layer_names,

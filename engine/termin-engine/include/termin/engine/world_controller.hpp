@@ -14,8 +14,15 @@
 
 namespace termin {
 
-    enum class SceneLoadState { None, Queued, Loading, Ready, Failed, Cancelled };
-    enum class SceneTransitionState { None, Pending, Succeeded, Failed, Cancelled };
+    enum class SceneLoadState {
+        None = TC_SCENE_LOAD_NONE, Queued = TC_SCENE_LOAD_QUEUED, Loading = TC_SCENE_LOAD_LOADING,
+        Ready = TC_SCENE_LOAD_READY, Failed = TC_SCENE_LOAD_FAILED, Cancelled = TC_SCENE_LOAD_CANCELLED
+    };
+    enum class SceneTransitionState {
+        None = TC_SCENE_TRANSITION_NONE, Pending = TC_SCENE_TRANSITION_PENDING,
+        Succeeded = TC_SCENE_TRANSITION_SUCCEEDED, Failed = TC_SCENE_TRANSITION_FAILED,
+        Cancelled = TC_SCENE_TRANSITION_CANCELLED
+    };
 
     // Snapshot of the latest request in this session. Never exposes a private handle.
     struct SceneLoadStatus {

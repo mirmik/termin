@@ -77,6 +77,7 @@ class ProjectRuntimeSettings:
         default_factory=lambda: ("",) * ENTITY_CLASSIFICATION_NAME_COUNT
     )
     player_window: ProjectPlayerWindowSettings = field(default_factory=ProjectPlayerWindowSettings)
+    background_scene_loading: bool = False
 
     @staticmethod
     def from_dict(data: dict[str, object]) -> "ProjectRuntimeSettings":
@@ -96,6 +97,9 @@ class ProjectRuntimeSettings:
             layer_names=_classification_names(data.get("layer_names"), "layer_names"),
             flag_names=_classification_names(data.get("flag_names"), "flag_names"),
             player_window=ProjectPlayerWindowSettings.from_dict(data.get("player_window")),
+            background_scene_loading=_bool_field(
+                data.get("background_scene_loading"), default=False, field_name="background_scene_loading"
+            ),
         )
 
 

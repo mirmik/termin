@@ -160,6 +160,7 @@ class PlayerRuntime:
         self.fullscreen = window_settings.fullscreen
         self.vsync = window_settings.vsync
         runtime_settings = load_project_runtime_settings(self.project_path)
+        self._background_scene_loading = runtime_settings.background_scene_loading
         self.render_phase_names = runtime_settings.render_phase_names
         self.layer_names = runtime_settings.layer_names
         self.flag_names = runtime_settings.flag_names
@@ -539,7 +540,9 @@ class PlayerRuntime:
         if not self._engine.begin_session(controller):
             raise RuntimeError("EngineCore refused to start RuntimeSession")
         self._session_started = True
-        install_project_scene_provider(self._engine, self.project_path)
+        install_project_scene_provider(
+            self._engine, self.project_path, background=self._background_scene_loading,
+        )
 
     def _scan_project_assets(self):
         """Scan project directory for assets and register them."""
@@ -622,7 +625,10 @@ class PlayerRuntime:
             self._sync_surface_size()
 
         if self._mcp_executor is not None:
-            self._mcp_executor.process_pending()
+            # Diagnostic scripts can reload modules or inspect every component.
+            # Keep those calls out of the interval owned by the scene worker.
+            if not self._background_scene_loading or not self._scene_worker_busy():
+                self._mcp_executor.process_pending()
 
         if self._engine is not None:
             self._engine.tick_and_render(self.delta_time)
@@ -634,6 +640,12 @@ class PlayerRuntime:
         target_time = 1.0 / self.target_fps
         if frame_time < target_time:
             time.sleep(target_time - frame_time)
+
+    def _scene_worker_busy(self) -> bool:
+        from termin.engine import SceneLoadState, require_world_context
+
+        world = require_world_context(self.scene, "PlayerRuntime diagnostics")
+        return world.scene_load_status.state == SceneLoadState.LOADING
 
     def _present(self):
         """Present the display rendered by EngineCore."""
@@ -723,17 +735,6 @@ class PlayerRuntime:
             self._mcp_server = None
         self._mcp_executor = None
 
-        if self._prefab_reloads is not None:
-            self._prefab_reloads.close()
-            self._prefab_reloads = None
-
-        if self._pipeline_reload_binding is not None:
-            try:
-                self._pipeline_reload_binding.close()
-            except Exception as e:
-                log.error(f"[PlayerRuntime] Failed to close pipeline reload binding: {e}")
-            self._pipeline_reload_binding = None
-
         manager = None
         if self._engine is not None:
             try:
@@ -753,6 +754,18 @@ class PlayerRuntime:
             if not self._engine.end_session():
                 log.error("[PlayerRuntime] RuntimeSession shutdown reported lifecycle failures")
             self._session_started = False
+
+        if self._prefab_reloads is not None:
+            self._prefab_reloads.close()
+            self._prefab_reloads = None
+
+        if self._pipeline_reload_binding is not None:
+            try:
+                self._pipeline_reload_binding.close()
+            except Exception as e:
+                log.error(f"[PlayerRuntime] Failed to close pipeline reload binding: {e}")
+            self._pipeline_reload_binding = None
+
         self.scene = None
         self._viewport = None
         self._viewports = []

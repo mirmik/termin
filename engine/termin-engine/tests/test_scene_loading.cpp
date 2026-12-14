@@ -99,6 +99,48 @@ namespace {
     };
 }
 
+TEST_CASE("C scene request snapshots own both strings across retry and session destruction") {
+    const tc_scene_load_status* failed = nullptr;
+    {
+        Run run;
+        run.start();
+        run.observe_completion();
+        run.throw_on_load = true;
+        auto* context = run.world.native_handle();
+        REQUIRE(tc_world_context_preload_scene(context, "room"));
+        run.dispatch();
+        const auto* loading = tc_world_context_scene_load_status(context);
+        REQUIRE(loading != nullptr);
+        CHECK(loading->pending);
+        CHECK(loading->explicit_preload);
+        CHECK(loading->state == TC_SCENE_LOAD_LOADING);
+        CHECK(loading->transition == TC_SCENE_TRANSITION_NONE);
+        REQUIRE(tc_world_context_transition_to(context, "room"));
+        run.complete();
+        run.engine.tick(0);
+        failed = tc_world_context_scene_load_status(context);
+        REQUIRE(failed != nullptr);
+        CHECK_EQ(failed->id, loading->id);
+        CHECK(loading->state == TC_SCENE_LOAD_LOADING);
+        tc_scene_load_status_release(loading);
+        CHECK(tc_world_context_preload_scene(context, "another-room"));
+        CHECK(run.engine.end_session());
+        const auto* cancelled = tc_world_context_scene_load_status(context);
+        REQUIRE(cancelled != nullptr);
+        CHECK(cancelled->state == TC_SCENE_LOAD_CANCELLED);
+        CHECK(cancelled->id > failed->id);
+        tc_scene_load_status_release(cancelled);
+    }
+    CHECK_FALSE(failed->pending);
+    CHECK(failed->state == TC_SCENE_LOAD_FAILED);
+    CHECK(failed->transition == TC_SCENE_TRANSITION_FAILED);
+    CHECK_EQ(std::string(failed->identity), std::string("room"));
+    CHECK_EQ(std::string(failed->error), std::string("controlled provider failure"));
+    tc_scene_load_status_release(failed);
+    tc_scene_load_status_release(nullptr);
+    CHECK(tc_world_context_scene_load_status(nullptr) == nullptr);
+}
+
 TEST_CASE("Preload leaves the old world running and registers one coherent inactive binding") {
     Run run;
     run.start();

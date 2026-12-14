@@ -35,12 +35,39 @@ tc_world_context_controller(const tc_world_context* context);
 // Primary gameplay scene projection and deferred transition. A successful request
 // is either already satisfied or queued for the next EngineCore safe point; it
 // does not perform scene or rendering lifecycle work on the caller's stack.
-// A bound scene is resolved immediately. Otherwise RuntimeSession asks the
-// EngineCore-owned SceneManager elevation provider to materialize the RUNTIME
-// identity at the safe point before validating and committing the transition.
+// The session loader fills an absent scene before registration and activation.
 TERMIN_ENGINE_API tc_scene_handle tc_world_context_primary_scene(const tc_world_context* context);
 TERMIN_ENGINE_API bool tc_world_context_transition_to(tc_world_context* context,
                                                        const char* scene_identity);
+TERMIN_ENGINE_API bool tc_world_context_preload_scene(tc_world_context* context,
+                                                      const char* scene_identity);
+
+typedef enum tc_scene_load_state {
+    TC_SCENE_LOAD_NONE, TC_SCENE_LOAD_QUEUED, TC_SCENE_LOAD_LOADING,
+    TC_SCENE_LOAD_READY, TC_SCENE_LOAD_FAILED, TC_SCENE_LOAD_CANCELLED
+} tc_scene_load_state;
+
+typedef enum tc_scene_transition_state {
+    TC_SCENE_TRANSITION_NONE, TC_SCENE_TRANSITION_PENDING, TC_SCENE_TRANSITION_SUCCEEDED,
+    TC_SCENE_TRANSITION_FAILED, TC_SCENE_TRANSITION_CANCELLED
+} tc_scene_transition_state;
+
+typedef struct tc_scene_load_status {
+    uint64_t id;
+    const char* identity;
+    tc_scene_load_state state;
+    tc_scene_transition_state transition;
+    const char* error;
+    bool explicit_preload;
+    bool pending;
+} tc_scene_load_status;
+
+// Independent copy of the last request, including both strings. Remains
+// readable after a retry, session shutdown or release of the context.
+// Returns NULL for a missing context or allocation failure.
+TERMIN_ENGINE_API const tc_scene_load_status*
+tc_world_context_scene_load_status(const tc_world_context* context);
+TERMIN_ENGINE_API void tc_scene_load_status_release(const tc_scene_load_status* status);
 
 // Acquire a context through the transient scene extension. The caller owns one
 // reference and must release it. The require variants additionally log an

@@ -157,6 +157,15 @@ def test_render_sync_mode_runtime_binding_belongs_to_render_package() -> None:
         set_render_sync_mode(CRenderSyncMode.NONE)
 
 
+@pytest.mark.parametrize("value,expected", [(True, True), (False, False), ("false", False), (1, False), (None, False)])
+def test_background_scene_loading_requires_explicit_opt_in(value, expected):
+    data = {"background_scene_loading": value} if value is not None else {}
+    editor = ProjectSettings.from_dict(data)
+    assert editor.background_scene_loading is expected
+    assert ProjectRuntimeSettings.from_dict(data).background_scene_loading is expected
+    assert ProjectRuntimeSettings.from_dict(editor.to_dict()).background_scene_loading is expected
+
+
 def test_project_settings_normalizes_player_window() -> None:
     settings = ProjectSettings.from_dict(
         {

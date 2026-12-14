@@ -23,6 +23,21 @@ extern "C" {
 
 namespace {
     constexpr std::uint64_t kNoSceneToken = UINT64_C(0xFFFFFFFF00000000);
+
+    struct OwnedSceneLoadStatus final : tc_scene_load_status {
+        const termin::SceneLoadStatus snapshot;
+
+        explicit OwnedSceneLoadStatus(const tc_world_context* context)
+            : snapshot(termin::engine_detail::scene_request(context)) {
+            id = snapshot.id;
+            identity = snapshot.identity.c_str();
+            state = static_cast<tc_scene_load_state>(snapshot.state);
+            transition = static_cast<tc_scene_transition_state>(snapshot.transition);
+            error = snapshot.error.c_str();
+            explicit_preload = snapshot.explicit_preload;
+            pending = snapshot.pending();
+        }
+    };
 }
 
 struct tc_world_context {
@@ -239,6 +254,21 @@ extern "C" {
         return request_scene(context, scene_identity, false);
     }
 
+    bool tc_world_context_preload_scene(tc_world_context* context, const char* scene_identity) {
+        return request_scene(context, scene_identity, true);
+    }
+
+    const tc_scene_load_status* tc_world_context_scene_load_status(const tc_world_context* context) try {
+        return context ? new OwnedSceneLoadStatus(context) : nullptr;
+    } catch (...) {
+        tc_log_error("[WorldContext] Could not copy scene load status");
+        return nullptr;
+    }
+
+    void tc_scene_load_status_release(const tc_scene_load_status* status) {
+        delete static_cast<const OwnedSceneLoadStatus*>(status);
+    }
+
     tc_world_context* tc_world_context_acquire_from_scene(tc_scene_handle scene) {
         auto* extension = world_context_extension(scene);
         if (!extension || !extension->context || extension->generation == 0) {
@@ -381,7 +411,7 @@ namespace termin {
     }
 
     bool WorldContext::preload_scene(std::string_view identity) const {
-        return request_scene(_native, std::string(identity).c_str(), true);
+        return tc_world_context_preload_scene(_native, std::string(identity).c_str());
     }
 
     SceneLoadStatus WorldContext::scene_load_status() const {
@@ -576,7 +606,7 @@ namespace termin {
             cancel_request(context);
         }
 
-        SceneLoadStatus scene_request(tc_world_context* context) {
+        SceneLoadStatus scene_request(const tc_world_context* context) {
             if (!context) return {};
             std::lock_guard lock(context->scenes_mutex);
             return context->request;
