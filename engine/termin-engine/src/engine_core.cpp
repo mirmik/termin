@@ -5,7 +5,7 @@
 #include "scene_shader_preparation.hpp"
 #include <core/tc_scene_render_state.h>
 #include <termin/engine/scene_resources.hpp>
-#include <termin/render/texture_upload_selection.hpp>
+#include "scene_texture_preparation.hpp"
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
 
@@ -134,6 +134,7 @@ namespace termin {
             std::atomic<bool> running{false};
             bool polling = false;
             std::thread::id polling_thread;
+            SceneUploadPoller uploads;
         };
 
         static void wake_loop(const std::shared_ptr<EngineLoopState>& state) {
@@ -372,10 +373,14 @@ namespace termin {
                        (_engine._scene_loader && _engine._scene_loader->ready());
             }
 
+            bool has_texture_work() const {
+                return _preparing && _preparing->textures.pending();
+            }
+
             void process_primary_scene_request() {
                 auto* loader = _engine._scene_loader.get();
                 auto job = loader ? loader->take() : nullptr;
-                if (_preparing && !_preparing->ready()) return;
+                if (_preparing && !_preparing->ready() && !has_texture_work()) return;
                 // Keep the roots and, for new scenes, the private allocation
                 // alive through registration and the entire switch transaction.
                 auto prepared = std::move(_preparing);
@@ -437,8 +442,9 @@ namespace termin {
                         }
                     }
                     if (prepared) {
-                        if (prepared->extra && prepared->extra->done.load() && prepared->extra->failure)
-                            std::rethrow_exception(prepared->extra->failure);
+                        auto completed = prepared->extra && prepared->extra->done.load(std::memory_order_acquire)
+                            ? std::move(prepared->extra) : nullptr;
+                        if (completed && completed->failure) std::rethrow_exception(completed->failure);
                         auto result = prepared->resources.status();
                         if (result == TC_LOAD_CANCELLED) {
                             cancel_scene_request(_context, request.id);
@@ -448,9 +454,9 @@ namespace termin {
                             fail(prepared->resources.error());
                             return;
                         }
-                        if (prepared->extra && prepared->extra->publish) {
+                        if (completed && completed->publish) {
                             const tc::ProfilerScope scope("Scene resource publication", tc_profiler_enabled());
-                            prepared->extra->publish();
+                            completed->publish();
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during resource publication");
                         }
@@ -459,26 +465,26 @@ namespace termin {
                             work = plan_lightmaps(candidate, prepared->resources);
                             prepared->next = Preparation::Stage::Render;
                         }
+                        auto& rendering = _engine.rendering_manager;
+                        auto* engine = rendering.render_engine_if_created() ? rendering.render_engine() : nullptr;
+                        auto* device = engine ? engine->tgfx2_device() : nullptr;
+                        const auto roots = prepared->resources.roots().entries();
                         if (!work && prepared->next == Preparation::Stage::Render) {
                             prepared->next = Preparation::Stage::Done;
-                            auto& rendering = _engine.rendering_manager;
-                            auto* engine = rendering.render_engine_if_created() ? rendering.render_engine() : nullptr;
-                            auto* device = engine ? engine->tgfx2_device() : nullptr;
-                            if (device && device->texture_upload_queue()) {
-                                const tc::ProfilerScope scope("Scene texture selection", tc_profiler_enabled());
-                                prepared->textures = collect_texture_uploads(prepared->resources.roots().entries());
-                            }
+                            prepared->textures.select(device, roots);
                             work = _shaders.plan(rendering, candidate);
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during shader selection");
                         }
-                        if (work) {
-                            prepared->extra = loader->submit_resources(std::move(work));
+                        if (work) prepared->extra = loader->submit_resources(std::move(work));
+                        if (!prepared->textures.advance(device, _engine._loop_state->uploads, roots, !prepared->extra)) {
                             prepared->request = std::move(request);
                             prepared->job = std::move(job);
                             _preparing = std::move(prepared);
                             return;
                         }
+                        if (!valid_target(request, candidate, job.get()))
+                            throw std::runtime_error("target changed during texture preparation");
                     }
                     if (job) {
                         candidate = accept(key, *job);
@@ -504,7 +510,7 @@ namespace termin {
                 WorldContextSceneRequest request;
                 std::unique_ptr<SceneLoader::Job> job;
                 ResourcePreload resources;
-                TextureUploadSelection textures;
+                SceneTexturePreparation textures;
                 std::shared_ptr<SceneLoader::Extra> extra;
                 enum class Stage { Lightmaps, Render, Done };
                 Stage next = Stage::Done;
@@ -516,7 +522,7 @@ namespace termin {
                         if (!extra->done.load(std::memory_order_acquire)) return false;
                         if (extra->failure) return true;
                     }
-                    return status == TC_LOAD_LOADED;
+                    return status == TC_LOAD_LOADED && (extra || !textures.pending());
                 }
 
                 ~Preparation() {
@@ -1249,6 +1255,7 @@ namespace termin {
         }
         bool profile = tc_profiler_enabled();
 
+        _loop_state->uploads.poll();
         if (_runtime_session) {
             if (_session_operation != SessionOperation::Idle) {
                 tc_log(TC_LOG_ERROR,
@@ -1316,6 +1323,10 @@ namespace termin {
         double last_frame = now_seconds();
         double last_scene_update = last_frame;
         double next_frame = last_frame;
+        double next_upload = last_frame;
+        const auto upload_pending = [&] {
+            return _loop_state->uploads.pending() || (_runtime_session && _runtime_session->has_texture_work());
+        };
         double target_fps = _target_fps.load();
         bool frame_clock_active = false;
         bool scene_clock_active = false;
@@ -1335,7 +1346,8 @@ namespace termin {
                 throw std::invalid_argument("host work deadline must be finite or absent");
             }
             auto scene_work = scene_manager.work_state();
-            const bool runtime_pending = _runtime_session && _runtime_session->has_pending_work();
+            const bool upload_due = upload_pending() && now >= next_upload;
+            const bool runtime_pending = upload_due || (_runtime_session && _runtime_session->has_pending_work());
             const bool scene_demand = scene_work.continuous_update || scene_work.pending_update ||
                                       scene_work.render_requested || runtime_pending;
             const bool frame_demand = plan.frame_requested || plan.continuous_update || scene_demand;
@@ -1363,9 +1375,12 @@ namespace termin {
                     scene_work = scene_manager.work_state();
                     _last_frame_rendered = false;
                     if (scene_work.continuous_update || scene_work.pending_update || scene_work.render_requested ||
-                        (_runtime_session && _runtime_session->has_pending_work())) {
+                        upload_due || (_runtime_session && _runtime_session->has_pending_work())) {
                         const double scene_dt = scene_clock_active ? std::max(0.0, now - last_scene_update) : 0.0;
                         _last_frame_rendered = tick_and_render(scene_dt);
+                        // Capped loops already pace ticks. In uncapped on-demand
+                        // loops a pending fence alone must not trigger a busy loop.
+                        next_upload = target_fps > 0.0 ? now : now + 1.0 / 60.0;
                         last_scene_update = now;
                         scene_clock_active = scene_work.continuous_update;
                     }
@@ -1388,6 +1403,7 @@ namespace termin {
             if (plan.immediate_work) continue;
             auto deadline = plan.next_deadline;
             if (frame_demand && (!deadline || next_frame < *deadline)) deadline = next_frame;
+            if (!upload_due && upload_pending() && (!deadline || next_upload < *deadline)) deadline = next_upload;
             if (_loop_state->running.load()) client.wait_until(deadline);
         }
         _loop_state->running.store(false);
