@@ -36,11 +36,19 @@ Singular but finite transforms remain valid placement state: they can still be
 painted and inspected, while later hit-testing skips items whose world affine
 cannot map a ray into local space and records that diagnostic.
 
-Stable iteration currently has a cost independent of geometry.
-In [tc_visual_scene3d.c](../src/tc_visual_scene3d.c), both painting and
-hit testing rescan the slot pool to find each successive item. Allow for
-O(item count × pool capacity) slot visits when sizing an embedded tool.
+In [tc_visual_scene3d.c](../src/tc_visual_scene3d.c), live slots form a
+doubly linked list in adoption order. The links store local handles with
+generations and survive pool growth. Replacement keeps the slot in place.
+Removing an item unlinks its slot, and a new item reusing it joins the tail.
+Painting, hit testing and enumeration visit each live slot once, even in a
+sparse pool. This linear bound covers traversal. Checking ancestors,
+composing transforms and running item callbacks have additional costs.
 A single primitive can carry a distinct part token per triangle.
+
+The [3D C API test](../tests/test_scene3d_c_api.c) checks visit order and
+counts after slot reuse and replacement. It also reports time per hit test
+and paint for 128 to 2048 flat items with equal hit distances. Compare the
+growth across sizes on the same host. The test has no timing threshold.
 
 Hit testing is item-owned. A host constructs a world ray from its camera and
 viewport, then the scene visits every effectively visible and enabled

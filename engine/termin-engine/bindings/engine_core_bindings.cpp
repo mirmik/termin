@@ -138,8 +138,8 @@ namespace termin {
             .def_prop_rw("profile_ui",
                          &EngineCore::profile_ui,
                          &EngineCore::set_profile_ui,
-                         "When true, run() wraps poll_events in a 'UI' profiler section "
-                         "and the frame scope covers both UI and tick_and_render.")
+                         "Include frontend callbacks in the UI profiler subtree: poll_events for frame-driven "
+                         "clients, before_frame and after_frame for planned clients. Frame timing is unchanged.")
 
             .def(
                 "attach_loop_client",

@@ -15,10 +15,10 @@ namespace termin {
     class TERMIN_NAVMESH_COMPONENTS_API DetourPathfindingWorldComponent : public CxxComponent {
     private:
         mutable std::string _loaded_navmesh_uuid;
-        mutable std::string _loaded_asset_path;
+        std::uint32_t _loaded_version = 0;
         mutable bool _load_failed = false;
         tc_navmesh_handle _loaded_navmesh_handle = tc_navmesh_handle_invalid();
-        std::uint32_t _loaded_navmesh_version = 0;
+        std::uint32_t _loaded_tile_version = 0;
         std::vector<std::vector<unsigned char>> _tile_blobs;
         DetourQuerySession _query_session;
 
@@ -40,7 +40,7 @@ namespace termin {
         void clear();
         bool is_ready() const;
 
-        // Ensures resource version changes are reflected before exposing geometry.
+        // Ensures tile and handle generation changes are reflected before exposing geometry.
         const DetourSurfaceSnapshot* surface_snapshot();
         std::shared_ptr<const BakedSurfaceGraph> surface_graph();
         std::uint64_t generation() const {

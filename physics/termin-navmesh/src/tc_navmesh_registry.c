@@ -48,9 +48,9 @@ static void navmesh_free_data(tc_navmesh* navmesh) {
     navmesh->tile_count = 0;
 }
 
-static void navmesh_bump_version(tc_navmesh* navmesh) {
-    if (navmesh)
-        navmesh->version++;
+static void navmesh_tiles_changed(tc_navmesh* navmesh) {
+    navmesh->version++;
+    navmesh->tile_version++;
 }
 
 static void navmesh_init_slot(tc_navmesh* navmesh, tc_handle h, const char* uuid, bool loaded) {
@@ -255,12 +255,21 @@ bool tc_navmesh_set_metadata(tc_navmesh* navmesh,
                              const char* coordinate_system) {
     if (!navmesh)
         return false;
-    if (name && name[0] != '\0')
-        navmesh->name = tc_intern_string(name);
-    navmesh->agent_type = (agent_type && agent_type[0] != '\0') ? tc_intern_string(agent_type) : NULL;
-    navmesh->coordinate_system =
-        (coordinate_system && coordinate_system[0] != '\0') ? tc_intern_string(coordinate_system) : NULL;
-    navmesh_bump_version(navmesh);
+    // Empty names preserve the display name. Empty agent and coordinate fields clear them.
+    const char* next_name = name && *name ? tc_intern_string(name) : navmesh->name;
+    const char* next_agent = agent_type && *agent_type ? tc_intern_string(agent_type) : NULL;
+    const char* next_system = coordinate_system && *coordinate_system ? tc_intern_string(coordinate_system) : NULL;
+    if ((name && *name && !next_name) || (agent_type && *agent_type && !next_agent) ||
+        (coordinate_system && *coordinate_system && !next_system)) {
+        tc_log_error("tc_navmesh_set_metadata: failed to intern metadata for '%s'", navmesh->uuid);
+        return false;
+    }
+    if (navmesh->name == next_name && navmesh->agent_type == next_agent && navmesh->coordinate_system == next_system)
+        return true;
+    navmesh->name = next_name;
+    navmesh->agent_type = next_agent;
+    navmesh->coordinate_system = next_system;
+    navmesh->version++;
     return true;
 }
 
@@ -268,7 +277,7 @@ void tc_navmesh_clear_tiles(tc_navmesh* navmesh) {
     if (!navmesh)
         return;
     navmesh_free_data(navmesh);
-    navmesh_bump_version(navmesh);
+    navmesh_tiles_changed(navmesh);
 }
 
 bool tc_navmesh_set_tiles(tc_navmesh* navmesh, const tc_navmesh_tile* tiles, size_t tile_count) {
@@ -301,7 +310,7 @@ bool tc_navmesh_set_tiles(tc_navmesh* navmesh, const tc_navmesh_tile* tiles, siz
     navmesh->tiles = new_tiles;
     navmesh->tile_count = tile_count;
     navmesh->is_loaded = 1;
-    navmesh_bump_version(navmesh);
+    navmesh_tiles_changed(navmesh);
     return true;
 }
 

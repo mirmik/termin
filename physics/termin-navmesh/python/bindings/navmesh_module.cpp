@@ -158,6 +158,7 @@ namespace termin {
             .def_prop_ro("uuid", [](const TcNavMesh& self) { return std::string(self.uuid()); })
             .def_prop_ro("name", [](const TcNavMesh& self) { return std::string(self.name()); })
             .def_prop_ro("version", &TcNavMesh::version)
+            .def_prop_ro("tile_version", &TcNavMesh::tile_version)
             .def("ensure_loaded", &TcNavMesh::ensure_loaded)
             .def("serialize",
                  [](const TcNavMesh& self) {
