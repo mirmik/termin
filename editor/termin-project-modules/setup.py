@@ -20,9 +20,11 @@ setup(
     install_requires=[
         "termin-base",
         "termin-engine",
+        "termin-glb-adapters",
         "termin-modules",
         "termin-nanobind",
         "termin-project",
+        "termin-render",
         "termin-scene",
     ],
     zip_safe=False,

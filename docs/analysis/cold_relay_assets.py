@@ -2,14 +2,14 @@
 
 import argparse
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from functools import wraps
 import json
 from pathlib import Path
 import sys
 from threading import Barrier, Event
-from time import perf_counter
+from time import perf_counter, sleep
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -20,7 +20,9 @@ from termin.default_assets.render.resource_loading import LoadStatus, request
 from termin.default_assets.render.shader_asset import ShaderAsset
 from termin.default_assets.render.texture_asset import TextureAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
+from termin.engine import SceneKey, SceneRole, world_context
 from termin.player import PlayerRuntime, bake_lighting
+from termin.project_modules import runtime_scene
 from termin.render import BakedLighting, configure_project_render_phases, scene_render_state
 from termin.stdlib import sync_stdlib
 from termin_assets.data_asset import DataAsset
@@ -31,7 +33,7 @@ MESH = "4c0f57f3-03c9-56e7-8d9e-272e56fc1aba"
 SIBLING = "150fed35-6403-5024-9c9d-87218fbfa385"
 
 
-def initialize(game):
+def initialize(game, background):
     bootstrap_player()
     game._bootstrap_started = True
     configure_project_render_phases(game.render_phase_names)
@@ -45,9 +47,38 @@ def initialize(game):
     game._resource_manager = DefaultResourceManager.instance()
     game._register_components()
     game._scan_project_assets()
-    if game._materialize_runtime_scene(game.scene_name, bind=False) is None:
+    if not game._engine.begin_session():
+        raise RuntimeError("Cannot start diagnostic session")
+    game._session_started = True
+    runtime_scene.install_project_scene_provider(game._engine, game.project_path, background=background)
+    game.scene = game._engine.load_initial_scene(game.scene_name)
+    if game.scene is None:
         raise RuntimeError("Cannot load MainMenu")
     return game.resource_manager
+
+
+def load_mission(game, identity, menu=None):
+    world = world_context(game.scene)
+    if not world.preload_scene(identity):
+        raise RuntimeError("Cannot queue mission")
+    deadline = perf_counter() + 30
+    count = 0
+    while world.scene_load_status.pending:
+        game._engine.tick(0.0)
+        if not world.scene_load_status.pending:
+            break
+        if perf_counter() > deadline:
+            raise TimeoutError("Mission did not finish")
+        if menu is not None:
+            if menu.read() is None:
+                raise RuntimeError("Lost menu material")
+            count += 1
+        sleep(0.016)
+    if menu is not None:
+        print("PROBE menu_reads", count)
+    if world.scene_load_status.error:
+        raise RuntimeError(world.scene_load_status.error)
+    return game._engine.scene_manager.get_scene(SceneKey(identity, SceneRole.RUNTIME))
 
 
 def read(catalog, kind, uuid):
@@ -110,24 +141,11 @@ def measure(game, catalog, args):
         # and scene attachment untouched, including on the worker path.
         native = timed(BakedLighting.load, "BakedLighting.load")
         stack.enter_context(patch("termin.render.BakedLighting", SimpleNamespace(load=native)))
-        apply = timed(bake_lighting.apply_baked_lighting, "apply_baked_lighting")
-        stack.enter_context(patch.object(bake_lighting, "apply_baked_lighting", apply))
-        materialize = timed(game._materialize_runtime_scene, "materialize")
-        if args.worker:
-            # Only touch the already loaded menu material on the caller.
-            handle = catalog.get_asset_by_uuid(MENU_MATERIAL).cached_data
-            count = 0
-            with ThreadPoolExecutor(1) as pool:
-                future = pool.submit(materialize, args.scene, bind=False)
-                while not future.done():
-                    if handle.read() is None:
-                        raise RuntimeError("Lost menu material")
-                    count += 1
-                    wait([future], timeout=0.016)
-                scene = future.result()
-            print("PROBE menu_reads", count)
-        else:
-            scene = materialize(args.scene, bind=False)
+        apply = timed(runtime_scene.apply_baked_lighting, "apply_baked_lighting")
+        stack.enter_context(patch.object(runtime_scene, "apply_baked_lighting", apply))
+        materialize = timed(load_mission, "materialize")
+        menu = catalog.get_asset_by_uuid(MENU_MATERIAL).cached_data if args.worker else None
+        scene = materialize(game, args.scene, menu)
     if scene is None or scene_render_state(scene).baked_lighting is None:
         raise RuntimeError("Expected a readable lighting file")
     if "BakedLighting.load" not in timings or "read" in timings or "collect" in timings:
@@ -175,7 +193,7 @@ def collide(game, catalog, args):
                 raise RuntimeError("Second consumer failed to join the blocked load")
             print("PROBE same_ready", read(catalog, kind, uuid) is not None,
                   "menu_version", read(catalog, "MaterialAsset", MENU_MATERIAL).version)
-            scene = game._materialize_runtime_scene(args.scene, bind=False)
+            scene = load_mission(game, args.scene)
             print("PROBE accepted", scene is not None, "lighting",
                   scene is not None and scene_render_state(scene).has_sky_visibility)
             if (scene is None or not scene_render_state(scene).has_sky_visibility
@@ -198,7 +216,7 @@ def collide(game, catalog, args):
 def replace_after_load(game, catalog, args):
     from termin.mesh import TcMesh
 
-    scene = game._materialize_runtime_scene(args.scene, bind=False)
+    scene = load_mission(game, args.scene)
     state = scene_render_state(scene)
     print("PROBE first_lighting", state.has_sky_visibility)
     handle = catalog.get_asset_by_uuid(MESH).cached_data
@@ -262,7 +280,7 @@ def measure_sharing(args):
 
 
 def run(game, args):
-    catalog = initialize(game)
+    catalog = initialize(game, args.worker)
     menu = read(catalog, "MaterialAsset", MENU_MATERIAL)
     print("PROBE gil", sys._is_gil_enabled(), "menu_version", menu.version)
     if args.share:

@@ -10,12 +10,13 @@ from pathlib import Path
 import sys
 
 from termin.base import log
-from termin.player._lighting_artifact import Lighting, lighting_path, settings_for
+from termin.player._lighting_artifact import Lighting, settings_for
 from termin.player._lighting_lights import light_counts
 from termin.player._lighting_maps import prepare_layout
 from termin.player._lighting_scene import Geometry, probe_grid, trace_lighting
 from termin.player._lighting_surfaces import rasterize
 from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
+from termin.project_modules.runtime_scene import apply_baked_lighting, lighting_path
 
 __all__ = ["apply_baked_lighting", "bake_lighting", "baked_settings", "baked_summary", "lighting_path"]
 
@@ -42,24 +43,6 @@ def _changes(geometry: Geometry, lighting: Lighting) -> dict:
     changes["changed_lights"] = geometry.lights.changes(lighting.lights) if diffuse else []
     changes["sky_changed"] = geometry.sky is not None and lighting.sky is not None and geometry.sky != lighting.sky
     return changes
-
-
-def apply_baked_lighting(scene, scene_path: str | Path) -> bool:
-    """Install the sidecar without inspecting the scene. Input comparisons belong to the baker."""
-    from termin.render import BakedLighting, scene_render_state
-
-    path = lighting_path(scene_path)
-    state = scene_render_state(scene)
-    try:
-        lighting = BakedLighting.load(path)
-        if lighting is not None:
-            state.set_baked_lighting(lighting)
-            return True
-    except (OSError, ValueError, RuntimeError, TypeError) as error:
-        log.error(f"[BakeLighting] Cannot apply {path}: {error}")
-    if state.has_sky_visibility:
-        state.clear_sky_visibility()
-    return False
 
 
 def _source_digest(path: Path) -> bytes:

@@ -439,8 +439,20 @@ namespace termin {
             context->controller.store(nullptr, std::memory_order_release);
         }
 
-        bool SceneRegistration::commit(tc_scene_handle scene) const {
-            return manager.register_scene_impl(key, scene, previous_owner, false);
+        bool SceneRegistration::commit(tc_scene_handle scene, std::uint64_t generation) const {
+            return manager.register_scene_impl(key, scene, previous_owner, generation);
+        }
+
+        // Startup components may ask for their world during deserialization.
+        // The new scene is still private and has no catalog entry until registration.
+        bool attach_initial_world_context(tc_world_context* context, tc_scene_handle scene) {
+            if (!tc_world_context_is_valid(context) || !tc_scene_alive(scene) || tc_scene_can_attach(scene) ||
+                !tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_WORLD_CONTEXT)) return false;
+            auto* extension = world_context_extension(scene);
+            if (!extension || extension->context) return false;
+            extension->context = tc_world_context_retain(context);
+            extension->generation = context->generation;
+            return true;
         }
 
         bool bind_world_context_scene(tc_world_context* context,
@@ -489,7 +501,7 @@ namespace termin {
             // never invokes observers and can still fail allocating the manager entry.
             const auto entry = context->scenes.emplace(identity, token).first;
             try {
-                if (registration && !registration->commit(scene)) {
+                if (registration && !registration->commit(scene, context->generation)) {
                     context->scenes.erase(entry);
                     return false;
                 }

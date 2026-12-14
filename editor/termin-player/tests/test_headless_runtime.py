@@ -8,11 +8,8 @@ from pathlib import Path
 import pytest
 
 import termin.project_modules.runtime as modules_runtime
-from termin.player.headless import (
-    HeadlessRuntime,
-    HeadlessRuntimeError,
-    _prepare_headless_scene_data,
-)
+from termin.project_modules import runtime_scene
+from termin.player.headless import HeadlessRuntime, HeadlessRuntimeError
 from termin.player.project_runtime_support import (
     ProjectRuntimeSupportError,
     load_project_modules,
@@ -674,8 +671,21 @@ def test_headless_runtime_rejects_invalid_world_controller_selection_cleanly(
     assert not runtime._session_started
 
 
-def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(tmp_path: Path) -> None:
+def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from termin.engine import require_world_context, scene as engine_scene
+
+    installations = []
+    install = runtime_scene.install_project_scene_provider
+
+    def capture_provider(engine, path, **options):
+        assert engine.has_runtime_session
+        assert not engine.runtime_scenes()
+        installations.append((path, options))
+        install(engine, path, **options)
+
+    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", capture_provider)
 
     (tmp_path / "Main.scene").write_text(
         json.dumps({"scene": {"entities": []}}),
@@ -698,30 +708,50 @@ def test_headless_runtime_rotates_primary_scenes_without_rendering_frames(tmp_pa
         runtime.initialize()
         engine = runtime._engine
         second_key = engine_scene.SceneKey("Secondary.scene", engine_scene.SceneRole.RUNTIME)
-        context = require_world_context(runtime.scene, "headless transition test")
+        first = runtime.scene
+        assert len(engine.runtime_scenes()) == 1
+        context = require_world_context(first, "headless transition test")
 
         assert context.transition_to("Secondary.scene")
         assert engine.scene_manager.get_scene(second_key) is None
-        assert engine.tick(0.0)
+        runtime.step(0.0)
         second = engine.scene_manager.get_scene(second_key)
         assert second is not None
         assert context.primary_scene.name == "Secondary.scene"
+        assert runtime.scene_name == "Secondary.scene"
+        assert engine.scene_manager.key_of(runtime.scene) == second_key
+        assert len(engine.runtime_scenes()) == 2
         main_key = engine_scene.SceneKey("Main.scene", engine_scene.SceneRole.RUNTIME)
         assert engine.scene_manager.get_mode(main_key) == engine_scene.SceneMode.INACTIVE
         assert engine.scene_manager.get_mode(second_key) == engine_scene.SceneMode.PLAY
-        assert not engine.render_topology.is_attached(runtime.scene)
+        assert not engine.render_topology.is_attached(first)
         assert engine.render_topology.is_attached(second)
         assert list(engine.render_topology.viewports(second)) == []
         assert list(engine.render_topology.render_targets(second)) == []
 
         assert context.transition_to("Main.scene")
-        assert engine.tick(0.0)
+        runtime.step(0.0)
         assert context.primary_scene.name == "Main.scene"
+        assert runtime.scene_name == "Main.scene"
+        assert engine.scene_manager.key_of(runtime.scene) == main_key
+        assert first.is_alive()
+        assert len(engine.runtime_scenes()) == 2
+        assert installations == [
+            (tmp_path, {
+                "extensions": runtime.scene_extensions,
+                "headless": True,
+                "include_render_resources": False,
+            }),
+        ]
         assert engine.scene_manager.get_mode(second_key) == engine_scene.SceneMode.INACTIVE
         assert engine.render_topology.is_attached(runtime.scene)
         assert not engine.render_topology.is_attached(second)
     finally:
         runtime.shutdown()
+
+    assert runtime.scene is None
+    assert not first.is_alive()
+    assert not second.is_alive()
 
 
 def test_headless_runtime_ticks_scene_without_render_device_or_frames(tmp_path: Path) -> None:
@@ -910,7 +940,7 @@ def test_headless_render_resource_opt_in_preserves_render_components() -> None:
         }
     }
 
-    filtered, ignored_extensions, ignored_components = _prepare_headless_scene_data(
+    filtered, ignored_extensions, ignored_components = runtime_scene._prepare_headless_scene_data(
         document["scene"],
         include_render_resources=True,
     )
@@ -1021,8 +1051,11 @@ def test_headless_runtime_rejects_missing_scene(tmp_path: Path) -> None:
         manage_bootstrap=False,
     )
 
-    with pytest.raises(HeadlessRuntimeError, match="Scene not found"):
+    with pytest.raises(HeadlessRuntimeError, match=r"Missing\.scene"):
         runtime.initialize()
+    assert runtime.scene is None
+    assert runtime._engine is None
+    assert not runtime._session_started
 
 
 def test_failed_project_module_load_is_closed_before_the_host_rejects_startup(

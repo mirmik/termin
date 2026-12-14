@@ -61,7 +61,7 @@ namespace {
                 }
                 signal_completion = true;
                 if (throw_on_load) throw std::runtime_error("controlled provider failure");
-            }));
+            }, EngineCore::SceneLoadExecution::Background));
             if (active) {
                 vtable.update = [](tc_component* c, float) { ++*static_cast<int*>(c->body); };
                 tc_component_init(&component, &vtable);
@@ -379,4 +379,71 @@ TEST_CASE("An idle planned loop waits during loading and consumes a completion s
     CHECK_FALSE(tc_scene_handle_valid(run.world.primary_scene()));
     REQUIRE(run.engine.end_session());
     CHECK_FALSE(blocked_tick.load());
+}
+
+TEST_CASE("Initial scene is private but can reach its world and survives a rejected duplicate") {
+    EngineCore engine;
+    REQUIRE(engine.begin_session());
+    int fills = 0;
+    tc_scene_handle partial = TC_SCENE_HANDLE_INVALID;
+    auto fill = [&](const SceneKey& key, tc_scene_handle scene, std::stop_token) {
+        ++fills;
+        CHECK(key == menu);
+        CHECK_FALSE(tc_scene_can_attach(scene));
+        CHECK_FALSE(engine.scene_manager.has_scene(key));
+        CHECK(engine.runtime_scenes().empty());
+        auto world = WorldContext::from_scene(scene);
+        CHECK(world.valid());
+        CHECK(world.scene_identities().empty());
+        CHECK_FALSE(engine.end_session());
+        CHECK_FALSE(tc_scene_handle_valid(engine.load_initial_scene("recursive")));
+        if (fills == 1) {
+            partial = scene;
+            throw std::runtime_error("controlled startup failure");
+        }
+    };
+    REQUIRE(engine.set_scene_load_provider(fill, EngineCore::SceneLoadExecution::Inline));
+    CHECK_FALSE(tc_scene_handle_valid(engine.load_initial_scene(menu.identity)));
+    CHECK_FALSE(tc_scene_alive(partial));
+    CHECK_FALSE(engine.scene_manager.has_scene(menu));
+    auto initial = engine.load_initial_scene(menu.identity);
+    REQUIRE(tc_scene_alive(initial));
+    CHECK_FALSE(tc_scene_handle_valid(engine.load_initial_scene(menu.identity)));
+    CHECK_EQ(fills, 2);
+    CHECK(tc_scene_handle_eq(engine.scene_manager.get_scene(menu), initial));
+    CHECK_FALSE(engine.unbind_runtime_scene(initial));
+    REQUIRE(engine.end_session());
+    CHECK_FALSE(tc_scene_alive(initial));
+    REQUIRE(engine.begin_session());
+    CHECK_FALSE(tc_scene_handle_valid(engine.load_initial_scene(menu.identity)));
+    CHECK_EQ(fills, 2);
+    CHECK(engine.end_session());
+}
+
+TEST_CASE("Session close cannot claim a new registration made by an observer") {
+    EngineCore engine;
+    auto& manager = engine.scene_manager;
+    REQUIRE(engine.begin_session());
+    REQUIRE(engine.set_scene_load_provider([](const SceneKey&, tc_scene_handle, std::stop_token) {},
+                                           EngineCore::SceneLoadExecution::Inline));
+    auto initial = engine.load_initial_scene(menu.identity);
+    REQUIRE(tc_scene_alive(initial));
+    auto world = WorldContext::from_scene(initial);
+    REQUIRE(world.preload_scene(room.identity));
+    engine.tick(0);
+    const auto loaded = manager.get_scene(room);
+    REQUIRE(tc_scene_alive(loaded));
+    manager.set_on_before_scene_close([&](const SceneKey& key) {
+        if (key == room) {
+            CHECK(manager.unregister_scene(menu));
+            CHECK(manager.register_scene(menu, initial));
+        }
+    });
+    REQUIRE(engine.end_session());
+    manager.set_on_before_scene_close({});
+    CHECK_FALSE(tc_scene_alive(loaded));
+    CHECK(tc_scene_alive(initial));
+    CHECK(tc_scene_handle_eq(manager.get_scene(menu), initial));
+    CHECK_FALSE(WorldContext::from_scene(initial).valid());
+    CHECK(engine.shutdown());
 }

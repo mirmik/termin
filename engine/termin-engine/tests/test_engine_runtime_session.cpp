@@ -526,20 +526,20 @@ TEST_CASE("Render-free EngineCore ticks rotate primary worlds without a graphics
     CHECK(engine.shutdown());
 }
 
-TEST_CASE("RuntimeSession elevates and binds an unresolved runtime identity at the safe point") {
+TEST_CASE("RuntimeSession loads and binds an unresolved runtime identity at the safe point") {
     termin::EngineCore engine;
     termin::TcSceneRef entry(engine.scene_manager.create_scene(
         termin::SceneKey{"Scenes/Entry.scene", termin::SceneRole::Runtime}));
     REQUIRE(entry.valid());
     tc_scene_handle elevated = TC_SCENE_HANDLE_INVALID;
-    engine.scene_manager.set_scene_elevator([&](const termin::SceneKey& key) {
+    REQUIRE(engine.begin_session());
+    REQUIRE(engine.set_scene_load_provider([&](const termin::SceneKey& key, tc_scene_handle scene, std::stop_token) {
         CHECK_EQ(key.identity, std::string("Scenes/Lazy.scene"));
         CHECK(key.role == termin::SceneRole::Runtime);
-        elevated = engine.scene_manager.create_scene(key);
-        return tc_scene_handle_valid(elevated);
-    });
-
-    REQUIRE(engine.begin_session());
+        elevated = scene;
+        CHECK_FALSE(engine.scene_manager.has_scene(key));
+        CHECK_FALSE(termin::WorldContext::from_scene(scene).valid());
+    }, termin::EngineCore::SceneLoadExecution::Inline));
     REQUIRE(engine.bind_runtime_scene(entry.handle()));
     termin::WorldContext context = termin::WorldContext::require_from_scene(
         entry.handle(), "lazy runtime transition test");
@@ -555,6 +555,8 @@ TEST_CASE("RuntimeSession elevates and binds an unresolved runtime identity at t
     const std::vector<std::string> identities{"Scenes/Entry.scene", "Scenes/Lazy.scene"};
     CHECK(context.scene_identities() == identities);
     CHECK(engine.end_session());
+    CHECK_FALSE(tc_scene_alive(elevated));
+    CHECK(entry.is_alive());
     CHECK(engine.shutdown());
 }
 

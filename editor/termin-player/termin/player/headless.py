@@ -15,12 +15,6 @@ from termin.player.project_runtime_support import (
     register_project_runtime_resources,
     scan_project_assets,
 )
-from termin.scene.scene_file import read_scene_data
-
-_RENDER_SCENE_EXTENSION_KEYS = frozenset({"render_mount", "render_state"})
-_RENDER_ONLY_COMPONENT_TYPES = frozenset(
-    {"CameraComponent", "LightComponent", "MeshRenderer", "SpriteRenderer2D", "SpriteAnimator2D"}
-)
 
 
 class HeadlessRuntimeError(RuntimeError):
@@ -86,6 +80,7 @@ class HeadlessRuntime:
                 self.scene_extensions = _default_headless_scene_extensions()
             _validate_headless_scene_extensions(self.scene_extensions)
             from termin.engine import EngineCore
+            from termin.project_modules.runtime_scene import install_project_scene_provider
 
             self._engine = EngineCore()
             log.info(f"[HeadlessRuntime] Initializing project: {self.project_path}")
@@ -107,7 +102,13 @@ class HeadlessRuntime:
             if not self._engine.begin_session(controller):
                 raise HeadlessRuntimeError("EngineCore refused to start RuntimeSession")
             self._session_started = True
-            self._engine.scene_manager.set_scene_elevator(self._elevate_scene)
+            install_project_scene_provider(
+                self._engine,
+                self.project_path,
+                extensions=self.scene_extensions,
+                headless=True,
+                include_render_resources=self.include_render_resources,
+            )
             if self.load_assets:
                 scan_project_assets(
                     self.project_path,
@@ -115,7 +116,9 @@ class HeadlessRuntime:
                     include_render_resources=self.include_render_resources,
                 )
 
-            self.scene = self._load_scene()
+            self.scene = self._engine.load_initial_scene(self.scene_name)
+            if self.scene is None:
+                raise HeadlessRuntimeError(f"Failed to load initial scene: {self.scene_name}")
             self._activate_primary_scene()
             self.initialized = True
             log.info(f"[HeadlessRuntime] Scene loaded: {self.scene_name}")
@@ -134,6 +137,7 @@ class HeadlessRuntime:
         if self._engine is None:
             raise HeadlessRuntimeError("Headless runtime has no EngineCore")
         self._engine.tick(float(dt))
+        self._reconcile_primary_scene()
         self.frames += 1
         self.simulated_time += float(dt)
 
@@ -161,12 +165,8 @@ class HeadlessRuntime:
             if not self._engine.end_session():
                 log.error("[HeadlessRuntime] RuntimeSession shutdown reported lifecycle failures")
             self._session_started = False
-            self._engine.scene_manager.set_scene_elevator(None)
 
         if self._engine is not None:
-            from termin.engine import SceneRole
-
-            self._engine.scene_manager.close_scenes(SceneRole.RUNTIME)
             if not self._engine.shutdown():
                 log.error("[HeadlessRuntime] EngineCore shutdown reported lifecycle failures")
         self.scene = None
@@ -230,110 +230,6 @@ class HeadlessRuntime:
             exit_code=self.exit_code,
         )
 
-    def _load_scene(self):
-        return self._materialize_scene(self.scene_name, bind=True)
-
-    def _elevate_scene(self, key) -> bool:
-        from termin.base import log
-        from termin.engine import SceneRole
-
-        if key.role != SceneRole.RUNTIME:
-            log.error(
-                f"[HeadlessRuntime] Refusing to elevate non-runtime scene '{key.identity}'"
-            )
-            return False
-        try:
-            self._materialize_scene(key.identity, bind=False)
-            return True
-        except Exception as error:
-            log.error(
-                f"[HeadlessRuntime] Failed to elevate runtime scene "
-                f"'{key.identity}': {error}"
-            )
-            return False
-
-    def _materialize_scene(self, identity: str, *, bind: bool):
-        scene_path = self.project_path / identity
-        from termin.project.scene_paths import project_scene_identity
-
-        try:
-            canonical_identity = project_scene_identity(self.project_path, scene_path)
-        except ValueError as error:
-            raise HeadlessRuntimeError(
-                f"Invalid runtime scene identity '{identity}': {error}"
-            ) from error
-        if canonical_identity != identity:
-            raise HeadlessRuntimeError(
-                f"Runtime scene identity '{identity}' resolves as '{canonical_identity}'"
-            )
-        if not scene_path.exists():
-            raise HeadlessRuntimeError(f"Scene not found: {scene_path}")
-
-        try:
-            data = read_scene_data(scene_path)
-        except (OSError, ValueError) as error:
-            raise HeadlessRuntimeError(f"Failed to read scene: {error}") from error
-
-        scene_data, ignored_extensions, ignored_components = _prepare_headless_scene_data(
-            data,
-            include_render_resources=self.include_render_resources,
-        )
-        if ignored_extensions:
-            from termin.base import log
-
-            log.info(
-                "[HeadlessRuntime] Ignoring render-only scene extensions: "
-                + ", ".join(ignored_extensions)
-            )
-        if ignored_components:
-            from termin.base import log
-
-            log.info(
-                "[HeadlessRuntime] Ignoring render-only scene components: "
-                + ", ".join(ignored_components)
-            )
-
-        if self._engine is None:
-            raise HeadlessRuntimeError("Headless runtime has no EngineCore")
-        from termin.engine import scene as engine_scene
-
-        scene_key = engine_scene.SceneKey(identity, engine_scene.SceneRole.RUNTIME)
-        scene = self._engine.scene_manager.create_scene(
-            scene_key,
-            list(self.scene_extensions),
-        )
-        if scene is None:
-            raise HeadlessRuntimeError(f"Failed to create scene: {identity}")
-        bound = False
-        try:
-            scene.uuid = scene_data.get("uuid", "")
-            if bind:
-                if not self._engine.bind_runtime_scene(scene):
-                    raise HeadlessRuntimeError(
-                        f"Failed to bind scene to RuntimeSession: {identity}"
-                    )
-                bound = True
-            scene.source_path = str(scene_path.resolve())
-            if scene_data:
-                from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
-
-                repair_glb_animation_player_clip_refs(scene_data)
-                scene.load_from_data(scene_data, context=None, update_settings=True)
-                from termin.project_modules.runtime import upgrade_scene_unknown_components
-
-                upgrade_scene_unknown_components(scene)
-                if self.include_render_resources:
-                    from termin.player.bake_lighting import apply_baked_lighting
-
-                    apply_baked_lighting(scene, scene_path)
-        except BaseException:
-            if scene.is_alive():
-                if bound:
-                    self._engine.unbind_runtime_scene(scene)
-                self._engine.scene_manager.close_scene(scene)
-            raise
-        return scene
-
     def _activate_primary_scene(self) -> None:
         from termin.engine import require_world_context
 
@@ -354,77 +250,22 @@ class HeadlessRuntime:
         ):
             raise HeadlessRuntimeError("RuntimeSession failed to activate the headless scene")
 
+    def _reconcile_primary_scene(self) -> None:
+        from termin.engine import SceneRole, require_world_context
 
-def _prepare_headless_scene_data(
-    data: dict,
-    *,
-    include_render_resources: bool,
-) -> tuple[dict, tuple[str, ...], tuple[str, ...]]:
-    scene_data = dict(data)
-    ignored_components: list[str] = []
-    if not include_render_resources:
-        entities = scene_data.get("entities")
-        if isinstance(entities, list):
-            scene_data["entities"] = [
-                _filter_headless_entity(entity, ignored_components)
-                for entity in entities
-            ]
+        primary = require_world_context(self.scene, "HeadlessRuntime after tick").primary_scene
+        if primary is None:
+            raise HeadlessRuntimeError("RuntimeSession has no primary scene after tick")
+        current = self.scene.scene_handle()
+        target = primary.scene_handle()
+        if current.index == target.index and current.generation == target.generation:
+            return
 
-    extensions = scene_data.get("extensions")
-    if not isinstance(extensions, dict):
-        return scene_data, (), tuple(sorted(set(ignored_components)))
-
-    headless_extensions = dict(extensions)
-    ignored_extensions = tuple(
-        sorted(_RENDER_SCENE_EXTENSION_KEYS.intersection(headless_extensions))
-    )
-    for key in ignored_extensions:
-        del headless_extensions[key]
-
-    if headless_extensions:
-        scene_data["extensions"] = headless_extensions
-    else:
-        scene_data.pop("extensions", None)
-    return scene_data, ignored_extensions, tuple(sorted(set(ignored_components)))
-
-
-def _uses_entity_mesh(component: object) -> bool:
-    if not isinstance(component, dict) or component.get("type") != "ColliderComponent":
-        return False
-    data = component.get("data")
-    return (
-        isinstance(data, dict)
-        and data.get("collider_type") == "ConvexHull"
-        and data.get("convex_hull_mesh_source") == "MeshComponent"
-    )
-
-
-def _filter_headless_entity(entity: object, ignored_components: list[str]) -> object:
-    if not isinstance(entity, dict):
-        return entity
-
-    filtered = dict(entity)
-    components = entity.get("components")
-    if isinstance(components, list):
-        # A hull reads the sibling's CPU geometry and local mesh offset.
-        # Determine this before filtering so component order is immaterial.
-        needs_mesh = any(_uses_entity_mesh(component) for component in components)
-        retained_components = []
-        for component in components:
-            component_type = component.get("type") if isinstance(component, dict) else None
-            if component_type in _RENDER_ONLY_COMPONENT_TYPES or (component_type == "MeshComponent" and not needs_mesh):
-                ignored_components.append(component_type)
-                continue
-            retained_components.append(component)
-        filtered["components"] = retained_components
-
-    children = entity.get("children")
-    if isinstance(children, list):
-        filtered["children"] = [
-            _filter_headless_entity(child, ignored_components)
-            for child in children
-        ]
-    return filtered
+        key = self._engine.scene_manager.key_of(primary)
+        if key is None or key.role != SceneRole.RUNTIME:
+            raise HeadlessRuntimeError("RuntimeSession published an unmanaged runtime scene")
+        self.scene = primary
+        self.scene_name = key.identity
 
 
 def _validate_headless_scene_extensions(scene_extensions: Sequence[int]) -> None:

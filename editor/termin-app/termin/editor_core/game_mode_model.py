@@ -23,27 +23,22 @@ class _GameModeSession:
         *,
         editor_scene_key: SceneKey,
         editor_mode,
-        runtime_scene,
         context,
-        preexisting_runtime_handles: frozenset[tuple[int, int]],
         saved_tree_expanded_uuids: list[str] | None,
     ) -> None:
         self.editor_scene_key = editor_scene_key
         self.editor_mode = editor_mode
-        self.runtime_scene = runtime_scene
         self.context = context
         self.stop_requested = False
         self.primary_scene = None
-        self.preexisting_runtime_handles = preexisting_runtime_handles
         self.saved_tree_expanded_uuids = saved_tree_expanded_uuids
 
 
 class GameModeModel:
     """Own editor composition around one EngineCore world run.
 
-    EngineCore/RuntimeSession own the gameplay primary association and render
-    transaction. This model owns runtime scenes created during the Play session
-    and the editor presentation that observes the committed primary scene.
+    EngineCore owns the runtime copy and scenes loaded for the session.
+    The editor presents the committed primary and restores authoring on Stop.
     """
 
     def __init__(
@@ -78,8 +73,9 @@ class GameModeModel:
         session = self._game_session
         if session is None:
             return None
-        scene = session.primary_scene or session.runtime_scene
-        key = self._scene_manager.key_of(scene)
+        if session.primary_scene is None:
+            return session.editor_scene_key.identity
+        key = self._scene_manager.key_of(session.primary_scene)
         if key is None:
             log.error("[GameModeModel] Presented gameplay scene is not registered")
             return None
@@ -239,12 +235,8 @@ class GameModeModel:
             )
             return
 
-        preexisting_runtime_handles = frozenset(
-            self._scene_handle_identity(entry.scene)
-            for entry in self._scene_manager.scene_entries()
-            if entry.key.role == SceneRole.RUNTIME
-        )
-
+        editor_mode = self._scene_manager.get_mode(editor_scene_key)
+        runtime_scene_key = _runtime_key(editor_scene_name)
         try:
             controller = self._create_controller_for_play()
         except Exception:
@@ -253,51 +245,40 @@ class GameModeModel:
         if not self._engine.begin_session(controller):
             log.error("[GameModeModel] EngineCore refused to begin RuntimeSession")
             return
-        self._scene_manager.set_scene_elevator(self._elevate_runtime_scene)
 
-        from termin.engine import require_world_context
-        from termin.engine import scene as engine_scene
-
-        saved_tree_expanded_uuids = None
-        if self._scene_tree_controller is not None:
-            saved_tree_expanded_uuids = self._scene_tree_controller.get_expanded_entity_uuids()
-
-        editor_mode = self._scene_manager.get_mode(editor_scene_key)
-        runtime_scene_key = _runtime_key(editor_scene_name)
-        runtime_scene = None
-        runtime_bound = False
         editor_render_detached = False
         try:
+            from termin.engine import require_world_context
+            from termin.engine import scene as engine_scene
+            from termin.project_modules.runtime_scene import (
+                copy_initial_scene,
+                install_project_scene_provider,
+            )
+
+            project_path = self._get_project_path()
+            if project_path:
+                install_project_scene_provider(self._engine, project_path)
+
+            saved_tree_expanded_uuids = None
+            if self._scene_tree_controller is not None:
+                saved_tree_expanded_uuids = self._scene_tree_controller.get_expanded_entity_uuids()
+
             self._render_scene_session.sync_scene_render_state(editor_scene_key)
-            runtime_scene = self._scene_manager.copy_scene(
-                editor_scene_key,
-                runtime_scene_key,
-                preserve_source_path=True,
+            runtime_scene = copy_initial_scene(
+                self._engine, editor_scene, runtime_scene_key.identity
             )
             if runtime_scene is None:
                 raise RuntimeError(f"failed to copy editor scene '{editor_scene_name}'")
-            if runtime_scene.source_path:
-                from termin.player.bake_lighting import apply_baked_lighting
-
-                apply_baked_lighting(runtime_scene, runtime_scene.source_path)
-            if not self._engine.bind_runtime_scene(runtime_scene):
-                raise RuntimeError(f"failed to bind runtime scene '{editor_scene_name}'")
-            runtime_bound = True
 
             self._render_scene_session.detach(editor_scene_key, save_state=False)
             editor_render_detached = True
             context = require_world_context(runtime_scene, "Editor Play")
             if not context.transition_to(runtime_scene_key.identity):
                 raise RuntimeError(f"failed to request primary scene '{editor_scene_name}'")
-            self._scene_manager.set_mode(
-                editor_scene_key,
-                engine_scene.SceneMode.INACTIVE,
-            )
+            if not self._scene_manager.set_mode(editor_scene_key, engine_scene.SceneMode.INACTIVE):
+                raise RuntimeError(f"failed to deactivate editor scene '{editor_scene_name}'")
         except Exception:
             log.exception("[GameModeModel] Play setup failed; restoring editor state")
-            if runtime_bound and runtime_scene is not None:
-                if not self._engine.unbind_runtime_scene(runtime_scene):
-                    log.error("[GameModeModel] Failed to unbind rejected runtime copy")
             if editor_render_detached:
                 try:
                     self._render_scene_session.attach(editor_scene_key)
@@ -309,17 +290,12 @@ class GameModeModel:
                 log.exception("[GameModeModel] Failed to restore editor scene mode")
             if not self._engine.end_session():
                 log.error("[GameModeModel] RuntimeSession cleanup reported a failure")
-            if not self._engine.has_runtime_session:
-                self._scene_manager.set_scene_elevator(None)
-                self._close_play_owned_runtime_scenes(preexisting_runtime_handles)
             return
 
         self._game_session = _GameModeSession(
             editor_scene_key=editor_scene_key,
             editor_mode=editor_mode,
-            runtime_scene=runtime_scene,
             context=context,
-            preexisting_runtime_handles=preexisting_runtime_handles,
             saved_tree_expanded_uuids=saved_tree_expanded_uuids,
         )
         self.state_changed.emit(self)
@@ -349,8 +325,11 @@ class GameModeModel:
             editor_presented = True
             self._render_scene_session.attach(editor_scene_key)
             editor_render_attached = True
+            ended_cleanly = self._engine.end_session()
+            if self._engine.has_runtime_session:
+                raise RuntimeError("EngineCore refused to end RuntimeSession")
         except Exception:
-            log.exception("[GameModeModel] Stop could not release editor presentation")
+            log.exception("[GameModeModel] Stop failed; restoring gameplay presentation")
             if editor_render_attached:
                 try:
                     self._render_scene_session.detach(
@@ -371,20 +350,6 @@ class GameModeModel:
                     log.exception("[GameModeModel] Failed to restore gameplay editor presentation")
             return
 
-        ended_cleanly = self._engine.end_session()
-        if self._engine.has_runtime_session:
-            log.error("[GameModeModel] EngineCore refused to end RuntimeSession")
-            try:
-                self._render_scene_session.detach(
-                    editor_scene_key,
-                    save_state=False,
-                )
-            except Exception:
-                log.exception(
-                    "[GameModeModel] Failed to undo editor render restore after rejected Stop"
-                )
-            return
-        self._scene_manager.set_scene_elevator(None)
         if not ended_cleanly:
             log.error("[GameModeModel] RuntimeSession ended with lifecycle failures")
 
@@ -393,7 +358,6 @@ class GameModeModel:
         except Exception:
             log.exception("[GameModeModel] Failed to reconcile editor rendering after Stop")
 
-        self._close_play_owned_runtime_scenes(session.preexisting_runtime_handles)
         self._scene_manager.set_mode(editor_scene_key, session.editor_mode)
 
         self._game_session = None
@@ -426,83 +390,3 @@ class GameModeModel:
         if key is None:
             raise RuntimeError(f"scene '{scene.name}' is not registered")
         return key
-
-    def _close_play_owned_runtime_scenes(
-        self,
-        preexisting_runtime_handles: frozenset[tuple[int, int]],
-    ) -> None:
-        for entry in self._scene_manager.scene_entries():
-            if entry.key.role != SceneRole.RUNTIME:
-                continue
-            if self._scene_handle_identity(entry.scene) in preexisting_runtime_handles:
-                continue
-            if not self._scene_manager.close_scene(entry.key):
-                log.error(
-                    "[GameModeModel] Failed to close Play-owned runtime scene "
-                    f"'{entry.key.identity}'"
-                )
-
-    def _elevate_runtime_scene(self, key: SceneKey) -> bool:
-        if key.role != SceneRole.RUNTIME:
-            log.error(
-                f"[GameModeModel] Refusing to elevate non-runtime scene '{key.identity}'"
-            )
-            return False
-        project_path = self._get_project_path()
-        if not project_path:
-            log.error(
-                f"[GameModeModel] Cannot elevate runtime scene '{key.identity}' "
-                "without an open project"
-            )
-            return False
-
-        from pathlib import Path
-
-        from termin.engine import default_scene_extensions
-        from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
-        from termin.project.scene_paths import project_scene_identity
-        from termin.project_modules.runtime import upgrade_scene_unknown_components
-        from termin.scene.scene_file import read_scene_data
-
-        scene_path = Path(project_path) / key.identity
-        scene = None
-        try:
-            canonical_identity = project_scene_identity(project_path, scene_path)
-            if canonical_identity != key.identity:
-                raise ValueError(
-                    f"requested identity resolves as '{canonical_identity}'"
-                )
-            scene_data = read_scene_data(scene_path)
-            repair_glb_animation_player_clip_refs(scene_data)
-
-            scene = self._scene_manager.create_scene(
-                key,
-                default_scene_extensions(),
-            )
-            if scene is None:
-                raise RuntimeError("SceneManager refused runtime scene creation")
-            scene.uuid = scene_data.get("uuid", "")
-            scene.source_path = str(scene_path.resolve())
-            scene.load_from_data(scene_data, context=None, update_settings=True)
-            upgrade_scene_unknown_components(scene)
-            from termin.player.bake_lighting import apply_baked_lighting
-
-            apply_baked_lighting(scene, scene_path)
-            log.info(f"[GameModeModel] Elevated runtime scene '{key.identity}'")
-            return True
-        except Exception:
-            log.exception(
-                f"[GameModeModel] Failed to elevate runtime scene '{key.identity}'"
-            )
-            if scene is not None and scene.is_alive():
-                if not self._scene_manager.close_scene(key):
-                    log.error(
-                        f"[GameModeModel] Failed to close rejected runtime scene "
-                        f"'{key.identity}'"
-                    )
-            return False
-
-    @staticmethod
-    def _scene_handle_identity(scene) -> tuple[int, int]:
-        handle = scene.scene_handle()
-        return handle.index, handle.generation

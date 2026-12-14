@@ -350,6 +350,28 @@ namespace termin::python {
     } // namespace
 
     void bind_world_controller(nb::module_& module) {
+        nb::enum_<SceneLoadState>(module, "SceneLoadState")
+            .value("NONE", SceneLoadState::None)
+            .value("QUEUED", SceneLoadState::Queued)
+            .value("LOADING", SceneLoadState::Loading)
+            .value("READY", SceneLoadState::Ready)
+            .value("FAILED", SceneLoadState::Failed)
+            .value("CANCELLED", SceneLoadState::Cancelled);
+        nb::enum_<SceneTransitionState>(module, "SceneTransitionState")
+            .value("NONE", SceneTransitionState::None)
+            .value("PENDING", SceneTransitionState::Pending)
+            .value("SUCCEEDED", SceneTransitionState::Succeeded)
+            .value("FAILED", SceneTransitionState::Failed)
+            .value("CANCELLED", SceneTransitionState::Cancelled);
+        nb::class_<SceneLoadStatus>(module, "SceneLoadStatus")
+            .def_ro("id", &SceneLoadStatus::id)
+            .def_ro("identity", &SceneLoadStatus::identity)
+            .def_ro("state", &SceneLoadStatus::state)
+            .def_ro("transition", &SceneLoadStatus::transition)
+            .def_ro("explicit_preload", &SceneLoadStatus::explicit_preload)
+            .def_ro("error", &SceneLoadStatus::error)
+            .def_prop_ro("pending", &SceneLoadStatus::pending);
+
         nb::class_<WorldContext>(module, "WorldContext")
             .def_prop_ro("valid", &WorldContext::valid)
             .def_prop_ro(
@@ -378,12 +400,18 @@ namespace termin::python {
                 },
                 "Immutable sorted identities of runtime scenes bound to this session.")
             .def(
+                "preload_scene", [](const WorldContext& context, const std::string& identity) {
+                    return context.preload_scene(identity);
+                }, nb::arg("scene_identity"), "Load a scene without switching the primary.")
+            .def_prop_ro("scene_load_status", &WorldContext::scene_load_status,
+                         "Snapshot of the most recent request. Check pending before reading the outcome.")
+            .def(
                 "transition_to",
                 [](const WorldContext& context, const std::string& scene_identity) {
                     return context.transition_to(scene_identity);
                 },
                 nb::arg("scene_identity"),
-                "Queue a transition to one inactive scene from this session's catalog.")
+                "Request a transition, loading the scene if needed. True means accepted.")
             .def("__bool__", &WorldContext::valid)
             .def("__eq__", [](const WorldContext& self, const WorldContext& other) { return self == other; });
 

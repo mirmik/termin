@@ -16,6 +16,7 @@ import numpy as np
 from termin.player._lighting_scene import probe_grid, union_bounds
 from termin.player._lighting_lights import light_counts
 from termin.player._lighting_maps import Lightmap
+from termin.project_modules.runtime_scene import lighting_path as lighting_path
 
 
 _SKY_ONLY = b"TERMIN-LIGHTING 1\n"
@@ -25,10 +26,6 @@ _MAPPED_RAW = b"TERMIN-LIGHTING 4\n"
 _MAPPED = b"TERMIN-LIGHTING 5\n"
 _HEADER_LIMIT = 16 * 1024 * 1024
 _SAMPLES = {"preview": 32, "final": 256}
-
-
-def lighting_path(scene_path: str | Path) -> Path:
-    return Path(scene_path).with_suffix(".scene.lighting")
 
 
 def _read_payload(stream, magic: bytes, path: Path) -> bytes:

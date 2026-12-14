@@ -11,7 +11,6 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -75,12 +74,14 @@ namespace termin {
         using AfterRenderCallback = std::function<void()>;
         using BeforeSceneCloseCallback = std::function<void(const SceneKey&)>;
         using BeforeSceneDestroyGuard = std::function<void(tc_scene_handle)>;
-        using SceneElevationCallback = std::function<bool(const SceneKey&)>;
 
     protected:
         struct SceneRecord {
             tc_scene_handle handle = TC_SCENE_HANDLE_INVALID;
             std::string path;
+            // Zero for external registrations. Unregister ends this ownership,
+            // even if the same live handle is later registered again.
+            std::uint64_t session_generation = 0;
             bool closing = false;
         };
 
@@ -92,8 +93,6 @@ namespace termin {
         AfterRenderCallback _on_after_render;
         BeforeSceneCloseCallback _on_before_scene_close;
         BeforeSceneDestroyGuard _before_scene_destroy_guard;
-        SceneElevationCallback _scene_elevator;
-        std::unordered_set<SceneKey, SceneKeyHash> _elevating_scenes;
         EntityClassificationRegistry _entity_classification;
         std::shared_ptr<std::function<void()>> _work_changed;
 
@@ -104,7 +103,8 @@ namespace termin {
         void shutdown();
         const SceneKey* registered_key(tc_scene_handle scene) const noexcept;
         bool register_scene_impl(const SceneKey& key, tc_scene_handle scene, void* previous_owner,
-                                 bool notify = true);
+                                 std::uint64_t session_generation = 0);
+        bool belongs_to_session(tc_scene_handle scene, std::uint64_t generation) const noexcept;
 
     public:
         SceneManager();
@@ -127,7 +127,6 @@ namespace termin {
         bool rekey_scene(const SceneKey& source, const SceneKey& destination);
 
         tc_scene_handle get_scene(const SceneKey& key) const;
-        tc_scene_handle elevate_scene(const SceneKey& key);
         bool has_scene(const SceneKey& key) const;
         bool is_registered(tc_scene_handle scene) const noexcept;
         std::optional<SceneKey> key_of(tc_scene_handle scene) const;
@@ -165,7 +164,6 @@ namespace termin {
         void set_on_after_render(AfterRenderCallback callback);
         void set_on_before_scene_close(BeforeSceneCloseCallback callback);
         void set_before_scene_destroy_guard(BeforeSceneDestroyGuard guard);
-        void set_scene_elevator(SceneElevationCallback callback);
         void invoke_after_render();
         void invoke_before_scene_close(const SceneKey& key);
     };

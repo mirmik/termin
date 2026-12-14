@@ -1,10 +1,13 @@
 import json
+from threading import Event
+from time import monotonic, sleep
 
 import pytest
 
 from termin.bootstrap import bootstrap_player, shutdown_player
-from termin.engine import EngineCore, SceneKey, SceneRole, world_context
-from termin.player.runtime import PlayerRuntime, populate_runtime_scene, read_runtime_scene_document
+from termin.engine import EngineCore, SceneKey, SceneLoadState, SceneRole, SceneTransitionState, world_context
+from termin.project_modules import runtime_scene
+from termin.project_modules.runtime_scene import populate_runtime_scene, read_runtime_scene_document
 from termin.scene import SceneMode, TcScene
 
 
@@ -17,12 +20,13 @@ def room(tmp_path):
 
 
 @pytest.fixture
-def player(room):
+def engine(room):
     bootstrap_player()
     engine = EngineCore()
     try:
         assert engine.begin_session()
-        yield PlayerRuntime(room.parent, room.name, engine=engine)
+        runtime_scene.install_project_scene_provider(engine, room.parent)
+        yield engine
     finally:
         engine.scene_manager.set_on_before_scene_close(None)
         if engine.has_runtime_session:
@@ -32,17 +36,19 @@ def player(room):
 
 
 @pytest.mark.parametrize("identity", ["../Room.scene", "./Room.scene", "Invalid.scene", "Missing.scene"])
-def test_document_errors_precede_manager_access(room, identity):
+def test_document_errors_leave_no_registered_scene(engine, room, identity):
     (room.parent / "Invalid.scene").write_text('{"scene":{"entities":false}}', encoding="utf-8")
-    player = PlayerRuntime(room.parent, identity, engine=object())
+    closed = []
+    engine.scene_manager.set_on_before_scene_close(closed.append)
     with pytest.raises((OSError, ValueError)):
         read_runtime_scene_document(room.parent, identity)
-    assert player._materialize_runtime_scene(identity, bind=True) is None
-    assert not player._owned_runtime_identities
+    assert engine.load_initial_scene(identity) is None
+    assert not engine.scene_manager.scene_entries()
+    assert not engine.runtime_scenes()
+    assert not closed
 
 
-def test_populate_standalone_scene_leaves_registration_and_binding_to_owner(player, room):
-    engine = player._engine
+def test_populate_standalone_scene_leaves_registration_and_binding_to_owner(engine, room):
     manager = engine.scene_manager
     live_key = SceneKey("Current.scene", SceneRole.RUNTIME)
     live = manager.create_scene(live_key)
@@ -62,7 +68,7 @@ def test_populate_standalone_scene_leaves_registration_and_binding_to_owner(play
         assert not manager.is_registered(scene)
         assert not manager.has_scene(key)
         assert not world_context(scene).valid
-        assert not player._owned_runtime_identities
+        assert not engine.runtime_scenes()
         assert live.get_mode() == SceneMode.PLAY
         assert context.valid and world_context(live) == context
 
@@ -76,7 +82,7 @@ def test_populate_standalone_scene_leaves_registration_and_binding_to_owner(play
             scene.destroy()
 
 
-def test_populate_rejects_active_or_destroyed_scene_before_mutation(player, room):
+def test_populate_rejects_active_or_destroyed_scene_before_mutation(engine, room):
     document = read_runtime_scene_document(room.parent, room.name)
     scene = TcScene.create("Current")
     try:
@@ -92,45 +98,58 @@ def test_populate_rejects_active_or_destroyed_scene_before_mutation(player, room
         populate_runtime_scene(scene, document)
 
 
-@pytest.mark.parametrize("bind", [True, False])
-def test_sync_load_registers_before_population_and_only_binds_startup(player, room, bind, monkeypatch):
+@pytest.mark.parametrize("startup", [True, False])
+def test_provider_registers_only_after_population_and_exposes_startup_context(engine, room, startup, monkeypatch):
     from termin.glb_adapters import scene_animation_repair
-    from termin.player import bake_lighting
     from termin.project_modules import runtime as project_modules
 
-    manager = player._engine.scene_manager
+    manager = engine.scene_manager
     key = SceneKey(room.name, SceneRole.RUNTIME)
     events = []
+    if not startup:
+        live_key = SceneKey("Current.scene", SceneRole.RUNTIME)
+        live = manager.create_scene(live_key)
+        assert engine.bind_runtime_scene(live)
+        context = world_context(live)
 
     def repair(data):
-        scene = manager.get_scene(key)
-        events.append(("repair", world_context(scene).valid, scene.entity_count()))
+        events.append(("repair", manager.has_scene(key)))
         data["entities"][0]["name"] = "Repaired"
 
     def upgrade(scene):
-        events.append(("upgrade", scene.find_entity_by_name("Repaired").uuid))
+        events.append(("upgrade", scene.find_entity_by_name("Repaired").uuid, world_context(scene).valid))
         return 1
 
     def light(scene, path):
-        events.append(("light", scene.uuid, path, set(player._owned_runtime_identities)))
+        events.append(("light", scene.uuid, path, manager.is_registered(scene), engine.runtime_scenes()))
         return False
 
     monkeypatch.setattr(scene_animation_repair, "repair_glb_animation_player_clip_refs", repair)
     monkeypatch.setattr(project_modules, "upgrade_scene_unknown_components", upgrade)
-    monkeypatch.setattr(bake_lighting, "apply_baked_lighting", light)
-    scene = player._materialize_runtime_scene(room.name, bind=bind)
+    monkeypatch.setattr(runtime_scene, "apply_baked_lighting", light)
+    if startup:
+        scene = engine.load_initial_scene(room.name)
+    else:
+        assert context.preload_scene(room.name)
+        assert not manager.has_scene(key)
+        engine.tick(0.0)
+        scene = manager.get_scene(key)
+        assert context.primary_scene is None
     assert scene is not None
-    assert events == [("repair", bind, 0), ("upgrade", "lamp-24"), ("light", "room-42", room, set())]
+    assert events == [
+        ("repair", False),
+        ("upgrade", "lamp-24", startup),
+        ("light", "room-42", room, False, []),
+    ]
     assert manager.key_of(scene) == key
+    assert manager.get_scene_path(key) == str(room)
     assert scene.get_mode() == SceneMode.INACTIVE
-    assert world_context(scene).valid == bind
-    assert player._owned_runtime_identities == {room.name}
+    assert world_context(scene).valid
+    assert [manager.key_of(item) for item in engine.runtime_scenes()] == [key]
 
 
-def test_late_failure_leaves_partial_scene_for_owner_and_sync_owner_closes_once(player, room, monkeypatch):
-    from termin.player import bake_lighting
-
-    manager = player._engine.scene_manager
+def test_late_failure_destroys_only_provider_scene_without_registration_and_allows_retry(engine, room, monkeypatch):
+    manager = engine.scene_manager
     key = SceneKey(room.name, SceneRole.RUNTIME)
     closed = []
     loaded = []
@@ -139,11 +158,8 @@ def test_late_failure_leaves_partial_scene_for_owner_and_sync_owner_closes_once(
         loaded.append(scene)
         raise RuntimeError("lighting failed")
 
-    def before_close(closing_key):
-        closed.append((closing_key, world_context(loaded[-1]).valid))
-
-    monkeypatch.setattr(bake_lighting, "apply_baked_lighting", fail)
-    manager.set_on_before_scene_close(before_close)
+    monkeypatch.setattr(runtime_scene, "apply_baked_lighting", fail)
+    manager.set_on_before_scene_close(closed.append)
     standalone = TcScene.create(room.name)
     try:
         with pytest.raises(RuntimeError, match="lighting failed"):
@@ -154,20 +170,181 @@ def test_late_failure_leaves_partial_scene_for_owner_and_sync_owner_closes_once(
     finally:
         standalone.destroy()
 
-    assert player._materialize_runtime_scene(room.name, bind=True) is None
-    assert closed == [(key, False)]
+    assert engine.load_initial_scene(room.name) is None
+    assert not closed
     assert not loaded[-1].is_alive()
     assert not manager.has_scene(key)
-    assert not player._owned_runtime_identities
+    assert not engine.runtime_scenes()
+
+    monkeypatch.setattr(runtime_scene, "apply_baked_lighting", lambda scene, path: False)
+    retry = engine.load_initial_scene(room.name)
+    assert retry is not None and world_context(retry).valid
+    assert retry.find_entity_by_name("Lamp").uuid == "lamp-24"
+    assert engine.end_session()
+    assert closed == [key]
+    assert not retry.is_alive()
 
 
-def test_refused_binding_closes_empty_scene_once(player, room):
-    manager = player._engine.scene_manager
-    assert player._engine.end_session()
+def test_initial_load_without_a_session_never_registers_a_scene(engine, room):
+    manager = engine.scene_manager
+    assert engine.end_session()
     closed = []
-    manager.set_on_before_scene_close(lambda key: closed.append((key, manager.get_scene(key).entity_count())))
+    manager.set_on_before_scene_close(closed.append)
     key = SceneKey(room.name, SceneRole.RUNTIME)
-    assert player._materialize_runtime_scene(room.name, bind=True) is None
-    assert closed == [(key, 0)]
+    assert engine.load_initial_scene(room.name) is None
+    assert not closed
     assert not manager.has_scene(key)
-    assert not player._owned_runtime_identities
+    assert not engine.runtime_scenes()
+
+
+def test_session_ends_only_its_own_scenes_and_preserves_external_bindings_for_their_owner(engine, room):
+    manager = engine.scene_manager
+    owned = engine.load_initial_scene(room.name)
+    assert owned is not None
+    key = manager.key_of(owned)
+    external = manager.create_scene(SceneKey("Borrowed.scene", SceneRole.RUNTIME))
+    assert engine.bind_runtime_scene(external)
+    authoring = manager.create_scene(SceneKey(room.name, SceneRole.AUTHORING))
+    assert [manager.key_of(scene) for scene in engine.runtime_scenes()] == [key]
+
+    closed = []
+    manager.set_on_before_scene_close(closed.append)
+    assert engine.end_session()
+    assert closed == [key]
+    assert not owned.is_alive()
+    assert not engine.runtime_scenes()
+    assert external.is_alive() and manager.is_registered(external)
+    assert not world_context(external).valid
+    assert authoring.is_alive() and manager.is_registered(authoring)
+
+
+def _finish_request(engine, world):
+    deadline = monotonic() + 10
+    while world.scene_load_status.pending:
+        engine.tick(0.0)
+        if monotonic() >= deadline:
+            pytest.fail("Scene request timed out")
+        sleep(0.001)
+    return world.scene_load_status
+
+
+def test_background_project_load_prepares_one_private_scene_and_joins_transition(engine, room, monkeypatch):
+    assert engine.end_session()
+    assert engine.begin_session()
+    runtime_scene.install_project_scene_provider(engine, room.parent, background=True)
+    menu = engine.load_initial_scene("menu", lambda identity, scene, cancelled: None)
+    world = world_context(menu)
+    assert world.transition_to("menu")
+    engine.tick(0.0)
+    entered, resume = Event(), Event()
+    read = runtime_scene.read_runtime_scene_document
+    calls = []
+
+    def paused(root, identity):
+        calls.append(identity)
+        entered.set()
+        if not resume.wait(10):
+            raise TimeoutError("Provider was not released")
+        return read(root, identity)
+
+    monkeypatch.setattr(runtime_scene, "read_runtime_scene_document", paused)
+    try:
+        assert world.preload_scene(room.name)
+        queued = world.scene_load_status
+        assert queued.state == SceneLoadState.QUEUED
+        engine.tick(0.0)
+        assert entered.wait(10)
+        assert world.transition_to(room.name)
+        for _ in range(4):
+            engine.tick(0.01)
+            assert world.primary_scene.equal(menu)
+            assert world.scene_load_status.state == SceneLoadState.LOADING
+            assert world.scene_load_status.id == queued.id
+            assert world.scene_identities == ("menu",)
+            assert not engine.scene_manager.has_scene(SceneKey(room.name, SceneRole.RUNTIME))
+    finally:
+        resume.set()
+    done = _finish_request(engine, world)
+    assert done.state == SceneLoadState.READY and done.transition == SceneTransitionState.SUCCEEDED
+    assert done.id == queued.id and done.explicit_preload
+    assert queued.state == SceneLoadState.QUEUED
+    assert calls == [room.name]
+    loaded = world.primary_scene
+    assert loaded.find_entity_by_name("Lamp").uuid == "lamp-24"
+    assert engine.end_session()
+    assert not menu.is_alive() and not loaded.is_alive()
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_provider_failure_retry_and_external_reuse_of_loaded_scene_key(engine, room, background):
+    assert engine.end_session()
+    assert engine.begin_session()
+    runtime_scene.install_project_scene_provider(engine, room.parent, background=background)
+    menu = engine.load_initial_scene(room.name)
+    world = world_context(menu)
+    missing = room.parent / "Next.scene"
+    key = SceneKey(missing.name, SceneRole.RUNTIME)
+    assert world.preload_scene(missing.name)
+    failed = _finish_request(engine, world)
+    assert failed.state == SceneLoadState.FAILED and missing.name in failed.error
+    assert not engine.scene_manager.has_scene(key)
+    missing.write_text('{"scene":{"uuid":"retry","entities":[]}}')
+    assert world.preload_scene(missing.name)
+    done = _finish_request(engine, world)
+    assert done.id != failed.id and done.state == SceneLoadState.READY
+    loaded = engine.scene_manager.get_scene(key)
+    assert loaded.uuid == "retry"
+    assert engine.scene_manager.close_scene(loaded)
+    replacement = engine.scene_manager.create_scene(key)
+    assert engine.end_session()
+    assert not menu.is_alive() and not loaded.is_alive()
+    assert replacement.is_alive() and engine.scene_manager.is_registered(replacement)
+
+
+@pytest.mark.parametrize("shutdown", [False, True])
+def test_end_session_wakes_python_provider_before_disposing_partial_scene(engine, shutdown):
+    assert engine.end_session()
+    assert engine.begin_session()
+    started, acknowledged = Event(), Event()
+    observed = []
+
+    def populate(identity, scene, cancelled):
+        observed.append(scene)
+        started.set()
+        deadline = monotonic() + 10
+        while not cancelled():
+            if monotonic() > deadline:
+                raise TimeoutError("Provider did not observe cancellation")
+            sleep(0.001)
+        acknowledged.set()
+
+    assert engine.set_scene_load_provider(populate, background=True)
+    assert not engine.set_scene_load_provider(populate)
+    menu = engine.load_initial_scene("menu", lambda identity, scene, cancelled: None)
+    world = world_context(menu)
+    assert world.transition_to("other")
+    engine.tick(0.0)
+    assert started.wait(10)
+    if shutdown:
+        # The final release of this callback needs the interpreter attached
+        # again, even when shutdown had to wait for a Python worker.
+        engine.rendering_manager.set_display_factory(lambda name: None)
+        assert engine.shutdown()
+    else:
+        assert engine.end_session()
+    assert acknowledged.is_set()
+    assert world.scene_load_status.state == SceneLoadState.CANCELLED
+    assert not observed[0].is_alive()
+    assert not engine.scene_manager.scene_entries()
+
+
+def test_unregister_transfers_ownership_even_if_same_handle_returns(engine, room):
+    manager = engine.scene_manager
+    scene = engine.load_initial_scene(room.name)
+    key = manager.key_of(scene)
+    assert manager.unregister_scene(key)
+    assert manager.register_scene(key, scene.scene_handle())
+    assert not engine.runtime_scenes()
+    assert engine.end_session()
+    assert scene.is_alive() and manager.is_registered(scene)
+    assert not world_context(scene).valid

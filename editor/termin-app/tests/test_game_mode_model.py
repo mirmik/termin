@@ -606,6 +606,30 @@ def test_failed_play_setup_ends_session_and_restores_authoring_scene():
         _stop_and_shutdown(engine, model)
 
 
+def test_scene_provider_setup_failure_ends_session_before_copy(tmp_path, monkeypatch):
+    from termin.project_modules import runtime_scene
+
+    engine, editor_scene, connector, render_session, model = _new_game_mode_fixture(tmp_path)
+    calls = []
+
+    def reject_provider(current_engine, project_path):
+        calls.append((current_engine.has_runtime_session, project_path))
+        raise RuntimeError("injected scene provider failure")
+
+    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", reject_provider)
+    try:
+        assert not model.set_game_mode(True)
+        assert calls == [(True, str(tmp_path))]
+        assert not engine.has_runtime_session
+        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
+        assert engine.scene_manager.get_scene(_authoring_key("Editor")).equal(editor_scene)
+        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
+        assert connector.events == []
+        assert render_session.events == []
+    finally:
+        _stop_and_shutdown(engine, model)
+
+
 def test_failed_play_name_collision_preserves_preexisting_runtime_scene():
     engine, editor_scene, connector, render_session, model = (
         _new_game_mode_fixture()
@@ -665,8 +689,6 @@ def test_game_mode_model_observes_rotation_without_host_transition_binding():
     engine, _editor_scene, connector, render_session, model = (
         _new_game_mode_fixture()
     )
-    secondary = None
-
     try:
         model.toggle_game_mode()
         engine.tick_and_render(0.0)
@@ -689,17 +711,16 @@ def test_game_mode_model_observes_rotation_without_host_transition_binding():
 
         model.toggle_game_mode()
         assert not context.valid
-        assert not engine.scene_manager.has_scene(_runtime_key("Secondary"))
+        # Binding a caller-created scene for gameplay does not transfer ownership.
+        assert engine.scene_manager.get_scene(_runtime_key("Secondary")).equal(secondary)
+        assert engine.scene_manager.get_mode(_runtime_key("Secondary")) == SceneMode.INACTIVE
+        assert not engine.rendering_manager.topology.is_attached(secondary)
+        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
     finally:
         _stop_and_shutdown(engine, model)
-        if (
-            secondary is not None
-            and engine.scene_manager.has_scene(_runtime_key("Secondary"))
-        ):
-            engine.scene_manager.close_scene(_runtime_key("Secondary"))
 
 
-def test_game_mode_model_elevates_runtime_scene_from_project_filesystem(tmp_path):
+def test_game_mode_model_loads_project_scene_in_transition_tick(tmp_path):
     secondary_path = tmp_path / "Secondary.scene"
     secondary_path.write_text(
         json.dumps({"version": "1.0", "scene": {"entities": []}}),
@@ -726,8 +747,37 @@ def test_game_mode_model_elevates_runtime_scene_from_project_filesystem(tmp_path
         assert connector.attached_scene_name == "Secondary.scene"
         assert render_session.events[-1] == ("reconcile", "Secondary.scene")
 
-        model.toggle_game_mode()
+        render_session.fail_next("attach", "Editor")
+        assert not model.set_game_mode(False)
+        assert engine.has_runtime_session
+        assert model.is_game_ready
+        assert connector.attached_scene_name == "Secondary.scene"
+        assert context.primary_scene.equal(secondary)
+        assert engine.rendering_manager.topology.is_attached(secondary)
+
+        assert model.set_game_mode(False)
+        assert not context.valid
+        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
         assert engine.scene_manager.get_scene(_runtime_key("Secondary.scene")) is None
+    finally:
+        _stop_and_shutdown(engine, model)
+
+
+def test_stop_preserves_unbound_runtime_scene_created_during_play():
+    engine, _editor_scene, _connector, _render_session, model = _new_game_mode_fixture()
+    key = _runtime_key("ForeignRuntime")
+    try:
+        assert model.set_game_mode(True)
+        engine.tick_and_render(0.0)
+        model.refresh_primary_scene()
+        foreign = engine.scene_manager.create_scene(key, [])
+        assert foreign is not None
+        assert engine.scene_manager.set_mode(key, SceneMode.STOP)
+        assert model.set_game_mode(False)
+
+        assert engine.scene_manager.get_scene(key).equal(foreign)
+        assert engine.scene_manager.get_mode(key) == SceneMode.STOP
+        assert not engine.scene_manager.has_scene(_runtime_key("Editor"))
     finally:
         _stop_and_shutdown(engine, model)
 
@@ -753,9 +803,9 @@ def test_stop_preserves_runtime_scene_that_predates_play_session():
         _stop_and_shutdown(engine, model)
 
 
-def test_game_mode_model_supports_repeated_play_stop_cycles():
+def test_game_mode_model_supports_repeated_play_stop_cycles(tmp_path):
     engine, _editor_scene, connector, render_session, model = (
-        _new_game_mode_fixture()
+        _new_game_mode_fixture(tmp_path)
     )
 
     try:
@@ -904,9 +954,16 @@ def test_editor_scene_attachment_leaves_lifecycle_notifications_to_scene_mode(
         scene_manager.close_all_scenes()
 
 
-def test_play_copy_retains_scene_file_provenance(tmp_path):
+def test_play_copy_retains_unsaved_changes_and_scene_file_provenance(tmp_path, monkeypatch):
+    from termin.project_modules import runtime_scene
+
+    def unexpected_provider(_engine, _project_path):
+        raise AssertionError("Play without a project must not install a file provider")
+
+    monkeypatch.setattr(runtime_scene, "install_project_scene_provider", unexpected_provider)
     engine, editor_scene, _connector, _render_session, model = _new_game_mode_fixture()
     editor_scene.uuid = "saved-editor-scene"
+    unsaved = editor_scene.create_entity("Only in authoring memory")
     scene_path = str(tmp_path / "Scenes" / "Main.scene")
     engine.scene_manager.set_scene_path(_authoring_key("Editor"), scene_path)
     try:
@@ -916,9 +973,14 @@ def test_play_copy_retains_scene_file_provenance(tmp_path):
         assert runtime is not None
         assert runtime.source_path == scene_path
         assert runtime.uuid == editor_scene.uuid
+        runtime_entity = runtime.get_entity(unsaved.uuid)
+        assert runtime_entity is not None
+        assert runtime_entity.name == unsaved.name
+        runtime_entity.name = "Changed during Play"
         assert engine.scene_manager.get_scene_path(_runtime_key("Editor")) == scene_path
         model.toggle_game_mode()
         assert editor_scene.is_alive()
+        assert unsaved.name == "Only in authoring memory"
         assert editor_scene.source_path == scene_path
         assert engine.scene_manager.get_scene_path(_authoring_key("Editor")) == scene_path
     finally:

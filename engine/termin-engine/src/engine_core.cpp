@@ -169,11 +169,6 @@ namespace termin {
         };
 
         class RuntimeSession {
-            struct BoundScene {
-                std::string identity;
-                tc_scene_handle scene = TC_SCENE_HANDLE_INVALID;
-            };
-
         public:
             RuntimeSession(EngineCore& engine, WorldControllerInstance controller)
                 : _engine(engine),
@@ -227,16 +222,14 @@ namespace termin {
                     return false;
                 }
                 stop_scene_requests(_context);
-                _engine._scene_loader.reset(); // cancel and join without holding engine or world locks
+                if (_engine._scene_loader) _engine._scene_loader->stop();
                 bool clean = true;
                 release_primary_scene();
-                // Detach can wake an observer that closes another scene.
-                while (!_bound_scenes.empty()) {
-                    const auto scene = _bound_scenes.back().scene;
-                    _bound_scenes.pop_back();
-                    if (!unbind_world_context_scene(_context, scene)) {
-                        clean = false;
-                    }
+                // Detach and controller callbacks may close or replace another scene.
+                // Keep exact handles until after the controller's stop and destruction.
+                auto scenes = std::move(_bound_scenes);
+                for (auto it = scenes.rbegin(); it != scenes.rend(); ++it) {
+                    if (!unbind_world_context_scene(_context, *it)) clean = false;
                 }
                 if (_controller) {
                     char message[1024] = {};
@@ -255,6 +248,21 @@ namespace termin {
                         clean = false;
                     }
                 }
+                for (auto it = scenes.rbegin(); it != scenes.rend(); ++it) {
+                    const auto scene = *it;
+                    // Closing one instance may close another or reuse its key.
+                    // Never infer ownership from a name or from the runtime role.
+                    if (owns(scene)) {
+                        try {
+                            if (!_engine.scene_manager.close_scene(scene)) clean = false;
+                        } catch (...) {
+                            tc_log_error("[RuntimeSession] Failed to close owned scene (%u,%u)",
+                                         scene.index, scene.generation);
+                            clean = false;
+                        }
+                    }
+                }
+                _engine._scene_loader.reset();
                 _active = false;
                 return clean;
             }
@@ -266,17 +274,16 @@ namespace termin {
                     return false;
                 }
                 const auto existing = std::find_if(
-                    _bound_scenes.begin(), _bound_scenes.end(), [scene](const BoundScene& bound) {
-                        return tc_scene_handle_eq(bound.scene, scene);
+                    _bound_scenes.begin(), _bound_scenes.end(), [scene](tc_scene_handle bound) {
+                        return tc_scene_handle_eq(bound, scene);
                     });
                 if (existing != _bound_scenes.end()) {
                     return true;
                 }
                 try {
-                    BoundScene bound{key.identity, scene};
                     _bound_scenes.reserve(_bound_scenes.size() + 1);
                     if (!bind_world_context_scene(_context, key.identity, scene, registration)) return false;
-                    _bound_scenes.push_back(std::move(bound));
+                    _bound_scenes.push_back(scene);
                     return true;
                 } catch (...) {
                     tc_log_error("[RuntimeSession] Could not bind scene '%s'", key.identity.c_str());
@@ -286,11 +293,15 @@ namespace termin {
 
             bool unbind_scene(tc_scene_handle scene) {
                 const auto existing = std::find_if(
-                    _bound_scenes.begin(), _bound_scenes.end(), [scene](const BoundScene& bound) {
-                        return tc_scene_handle_eq(bound.scene, scene);
+                    _bound_scenes.begin(), _bound_scenes.end(), [scene](tc_scene_handle bound) {
+                        return tc_scene_handle_eq(bound, scene);
                     });
                 if (existing == _bound_scenes.end()) {
                     tc_log(TC_LOG_ERROR, "[RuntimeSession] Scene is not bound to this session");
+                    return false;
+                }
+                if (owns(scene)) {
+                    tc_log_error("[RuntimeSession] Close a session-owned scene through its manager");
                     return false;
                 }
                 if (tc_scene_handle_eq(tc_world_context_primary_scene(_context), scene)) {
@@ -305,8 +316,8 @@ namespace termin {
 
             void on_scene_destroying(tc_scene_handle scene) noexcept {
                 const auto existing = std::find_if(
-                    _bound_scenes.begin(), _bound_scenes.end(), [scene](const BoundScene& bound) {
-                        return tc_scene_handle_eq(bound.scene, scene);
+                    _bound_scenes.begin(), _bound_scenes.end(), [scene](tc_scene_handle bound) {
+                        return tc_scene_handle_eq(bound, scene);
                     });
                 if (existing == _bound_scenes.end()) {
                     return;
@@ -318,12 +329,44 @@ namespace termin {
                 }
             }
 
+            bool owns(tc_scene_handle scene) const noexcept {
+                return _engine.scene_manager.belongs_to_session(scene, tc_world_context_generation(_context));
+            }
+
+            std::vector<tc_scene_handle> owned_scenes() const {
+                std::vector<tc_scene_handle> scenes;
+                for (auto scene : _bound_scenes)
+                    if (owns(scene)) scenes.push_back(scene);
+                return scenes;
+            }
+
+            // The same handoff commits startup, inline and worker loads. Failure
+            // leaves the job solely responsible for destroying its pool allocation.
+            tc_scene_handle accept(const SceneKey& key, SceneLoader::Job& job) {
+                const auto scene = job.scene;
+                if (job.failure) std::rethrow_exception(job.failure);
+                if (!tc_scene_alive(scene) || tc_scene_can_attach(scene) ||
+                    tc_scene_get_mode(scene) != TC_SCENE_MODE_INACTIVE || _engine.scene_manager.has_scene(key))
+                    throw std::runtime_error("invalid loaded scene or occupied runtime key");
+                const SceneRegistration registration{_engine.scene_manager, key, &job};
+                if (!bind_scene(key, scene, &registration))
+                    throw std::runtime_error("registration or world binding failed");
+                job.scene = TC_SCENE_HANDLE_INVALID;
+                return scene;
+            }
+
+            bool can_load_initial() const {
+                return _bound_scenes.empty() && scene_request(_context).state != SceneLoadState::Loading;
+            }
+
             bool has_pending_work() const {
-                return world_context_has_pending_request(_context) || (_engine._scene_loader && _engine._scene_loader->ready());
+                return world_context_has_pending_request(_context) ||
+                       (_engine._scene_loader && _engine._scene_loader->ready());
             }
 
             void process_primary_scene_request() {
-                auto result = _engine._scene_loader ? _engine._scene_loader->take() : nullptr;
+                auto* loader = _engine._scene_loader.get();
+                auto result = loader ? loader->take() : nullptr;
                 const auto request = result ? std::move(result->request) : take_world_context_primary_request(_context);
                 if (!request.id) return;
                 tc_scene_handle candidate = request.scene;
@@ -335,7 +378,7 @@ namespace termin {
                     const bool discard = registered_here && !status.explicit_preload &&
                                          !tc_scene_handle_eq(tc_world_context_primary_scene(_context), candidate);
                     finish_scene_request(_context, request.id, reason, discard);
-                    if (discard && scene_is_registered_runtime(request.identity, candidate))
+                    if (discard && owns(candidate) && scene_is_registered_runtime(request.identity, candidate))
                         _engine.scene_manager.close_scene(candidate);
                 };
                 try {
@@ -350,35 +393,30 @@ namespace termin {
                             tc_log_error("[RuntimeSession] Discarding obsolete load '%s'", key.identity.c_str());
                             return;
                         }
-                        if (result->failure) std::rethrow_exception(result->failure);
-                        if (!tc_scene_alive(candidate) || tc_scene_can_attach(candidate) ||
-                            tc_scene_get_mode(candidate) != TC_SCENE_MODE_INACTIVE || manager.has_scene(key)) {
-                            fail("invalid candidate or occupied runtime key at registration");
-                            return;
-                        }
-                        const SceneRegistration registration{manager, key, result.get()};
-                        if (!bind_scene(key, candidate, &registration)) {
-                            fail("registration or world binding failed");
-                            return;
-                        }
-                        result->scene = TC_SCENE_HANDLE_INVALID; // Manager owns it now.
+                        candidate = accept(key, *result);
                         registered_here = true;
                     } else if (!tc_scene_handle_valid(candidate)) {
                         candidate = manager.get_scene(key);
-                        if (!tc_scene_handle_valid(candidate) && _engine._scene_loader) {
-                            auto job = std::make_unique<SceneLoadWorker::Job>(
+                        if (tc_scene_handle_valid(candidate)) {
+                            if (!bind_scene(key, candidate)) {
+                                fail("world binding failed");
+                                return;
+                            }
+                        } else {
+                            if (!loader) {
+                                fail("no scene load provider for this session");
+                                return;
+                            }
+                            auto job = std::make_unique<SceneLoader::Job>(
                                 request, tc_world_context_generation(_context));
                             if (!tc_scene_alive(job->scene)) {
                                 fail("could not allocate scene for loading");
                                 return;
                             }
-                            _engine._scene_loader->submit(std::move(job));
-                            return;
-                        }
-                        if (!tc_scene_handle_valid(candidate)) candidate = manager.elevate_scene(key);
-                        if (!tc_scene_alive(candidate) || !bind_scene(key, candidate)) {
-                            fail("elevation or world binding failed");
-                            return;
+                            job = loader->submit(key, std::move(job));
+                            if (!job) return;
+                            candidate = accept(key, *job);
+                            registered_here = true;
                         }
                     }
                     if (!scene_is_candidate_identity(request.identity, candidate)) {
@@ -490,8 +528,8 @@ namespace termin {
 
             bool scene_is_bound(tc_scene_handle scene) const noexcept {
                 const auto existing = std::find_if(
-                    _bound_scenes.begin(), _bound_scenes.end(), [scene](const BoundScene& bound) {
-                        return tc_scene_handle_eq(bound.scene, scene);
+                    _bound_scenes.begin(), _bound_scenes.end(), [scene](tc_scene_handle bound) {
+                        return tc_scene_handle_eq(bound, scene);
                     });
                 if (existing == _bound_scenes.end()) {
                     return false;
@@ -597,7 +635,7 @@ namespace termin {
             EngineCore& _engine;
             WorldControllerInstance _controller;
             tc_world_context* _context = nullptr;
-            std::vector<BoundScene> _bound_scenes;
+            std::vector<tc_scene_handle> _bound_scenes;
             bool _active = false;
         };
 
@@ -885,7 +923,8 @@ namespace termin {
                _loop_state->polling_thread == std::this_thread::get_id();
     }
 
-    bool EngineCore::set_scene_load_provider(SceneLoadProvider provider) {
+    bool EngineCore::set_scene_load_provider(SceneLoadProvider provider, SceneLoadExecution execution,
+                                             std::vector<tc_scene_ext_type_id> extensions, SceneWorkerJoin join) {
         if (!_runtime_session || _session_operation != SessionOperation::Idle || !session_mutation_is_safe()) {
             tc_log_error("[EngineCore] Installing a scene load provider requires an active, idle session");
             return false;
@@ -895,16 +934,52 @@ namespace termin {
             return false;
         }
         try {
-            _scene_loader = std::make_unique<engine_detail::SceneLoadWorker>(
-                std::move(provider), [weak = std::weak_ptr(_loop_state)] {
+            _scene_loader = std::make_unique<engine_detail::SceneLoader>(
+                std::move(provider), execution, std::move(extensions), join,
+                [weak = std::weak_ptr(_loop_state)] {
                     if (auto state = weak.lock()) engine_detail::wake_loop(state);
                 });
             engine_detail::enable_scene_preload(_runtime_session->context());
             return true;
         } catch (...) {
-            tc_log_error("[EngineCore] Failed to start the scene load worker");
+            _scene_loader.reset();
+            tc_log_error("[EngineCore] Cannot install the scene load provider");
             return false;
         }
+    }
+
+    tc_scene_handle EngineCore::load_initial_scene(const std::string& identity, SceneLoadProvider populate) {
+        if (!_runtime_session || _session_operation != SessionOperation::Idle || !session_mutation_is_safe()) {
+            tc_log_error("[EngineCore] Loading the initial scene requires an active, idle session");
+            return TC_SCENE_HANDLE_INVALID;
+        }
+        _session_operation = SessionOperation::LoadingInitial;
+        tc_scene_handle scene = TC_SCENE_HANDLE_INVALID;
+        try {
+            const SceneKey key{identity, SceneRole::Runtime};
+            if ((!populate && !_scene_loader) || identity.empty() ||
+                !_runtime_session->can_load_initial() || scene_manager.has_scene(key))
+                throw std::runtime_error("initial scene requires a provider, a free key and an empty session");
+            auto* context = _runtime_session->context();
+            engine_detail::SceneLoader::Job job({0, identity}, tc_world_context_generation(context));
+            if (!engine_detail::attach_initial_world_context(context, job.scene))
+                throw std::runtime_error("cannot provide the initial WorldContext");
+            if (populate) populate(key, job.scene, {});
+            else _scene_loader->populate(key, job.scene);
+            scene = _runtime_session->accept(key, job);
+            scene_manager.notify_work_changed();
+            if (!_runtime_session->owns(scene)) scene = TC_SCENE_HANDLE_INVALID;
+        } catch (const std::exception& e) {
+            tc_log_error("[EngineCore] Failed to load initial scene '%s': %s", identity.c_str(), e.what());
+        } catch (...) {
+            tc_log_error("[EngineCore] Unknown failure loading initial scene '%s'", identity.c_str());
+        }
+        _session_operation = SessionOperation::Idle;
+        return scene;
+    }
+
+    std::vector<tc_scene_handle> EngineCore::runtime_scenes() const {
+        return _runtime_session ? _runtime_session->owned_scenes() : std::vector<tc_scene_handle>{};
     }
 
     bool EngineCore::bind_runtime_scene(tc_scene_handle scene) {

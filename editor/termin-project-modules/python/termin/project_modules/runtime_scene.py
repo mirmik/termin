@@ -1,0 +1,211 @@
+"""Source-project scene population shared by all gameplay hosts."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from termin.base import log
+
+if TYPE_CHECKING:
+    from termin.engine import EngineCore
+    from termin.scene import TcScene as Scene
+
+
+def lighting_path(scene_path: str | Path) -> Path:
+    return Path(scene_path).with_suffix(".scene.lighting")
+
+
+def apply_baked_lighting(scene, scene_path: str | Path) -> bool:
+    """Install the sidecar without inspecting the scene. Input comparisons belong to the baker."""
+    from termin.render import BakedLighting, scene_render_state
+
+    path = lighting_path(scene_path)
+    state = scene_render_state(scene)
+    try:
+        lighting = BakedLighting.load(path)
+        if lighting is not None:
+            state.set_baked_lighting(lighting)
+            return True
+    except (OSError, ValueError, RuntimeError, TypeError) as error:
+        log.error(f"[BakeLighting] Cannot apply {path}: {error}")
+    if state.has_sky_visibility:
+        state.clear_sky_visibility()
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class RuntimeSceneDocument:
+    """Source path and checked JSON graph for one load, including in-place GLB repairs."""
+
+    path: Path
+    data: dict[str, Any]
+
+
+def read_runtime_scene_document(project_path: Path, identity: str) -> RuntimeSceneDocument:
+    """Check a canonical project identity and read its graph without consulting a scene registry."""
+    from termin.project.scene_paths import project_scene_identity
+    from termin.scene.scene_file import read_scene_data
+
+    canonical = project_scene_identity(project_path, identity)
+    if canonical != identity:
+        raise ValueError(f"runtime scene identity {identity!r} resolves as {canonical!r}")
+    path = project_path.resolve() / canonical
+    return RuntimeSceneDocument(path, read_scene_data(path))
+
+
+def populate_runtime_scene(
+    scene: Scene, document: RuntimeSceneDocument, *,
+    headless: bool = False, include_render_resources: bool = True,
+    cancelled: Callable[[], bool] = lambda: False,
+) -> None:
+    """Fill an exclusively held inactive scene. Its owner handles cleanup on failure."""
+    from termin.scene import SceneMode
+
+    if not scene.is_alive() or scene.get_mode() != SceneMode.INACTIVE:
+        raise ValueError("runtime scene must be alive and INACTIVE before loading")
+    data = document.data
+    if headless:
+        data, extensions, components = _prepare_headless_scene_data(
+            data, include_render_resources=include_render_resources,
+        )
+        if extensions:
+            log.info("[RuntimeScene] Ignoring render-only scene extensions: " + ", ".join(extensions))
+        if components:
+            log.info("[RuntimeScene] Ignoring render-only scene components: " + ", ".join(components))
+    scene.uuid = data.get("uuid", "")
+    scene.source_path = str(document.path)
+    if not data or cancelled():
+        return
+
+    from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
+    from termin.project_modules.runtime import upgrade_scene_unknown_components
+
+    repair_glb_animation_player_clip_refs(data)
+    if cancelled():
+        return
+    scene.load_from_data(data, context=None, update_settings=True)
+    if cancelled():
+        return
+    upgraded = upgrade_scene_unknown_components(scene)
+    if upgraded:
+        log.info(f"[RuntimeScene] Upgraded {upgraded} unknown component(s)")
+    if include_render_resources and not cancelled():
+        apply_baked_lighting(scene, document.path)
+
+
+def install_project_scene_provider(
+    engine: EngineCore, project_path: str | Path, *,
+    extensions: Sequence[int] | None = None, headless: bool = False,
+    include_render_resources: bool = True, background: bool = False,
+) -> None:
+    """Install a session provider that retains only immutable project configuration."""
+    from termin.engine import default_scene_extensions
+
+    root = Path(project_path).resolve()
+    selected = default_scene_extensions() if extensions is None else list(extensions)
+
+    def populate(identity: str, scene: Scene, cancelled: Callable[[], bool]) -> None:
+        if cancelled():
+            return
+        document = read_runtime_scene_document(root, identity)
+        if not cancelled():
+            populate_runtime_scene(
+                scene, document, headless=headless, include_render_resources=include_render_resources,
+                cancelled=cancelled,
+            )
+
+    if not engine.set_scene_load_provider(populate, selected, background=background):
+        raise RuntimeError("EngineCore refused the project scene provider")
+
+
+def copy_initial_scene(engine: EngineCore, source: Scene, identity: str) -> Scene | None:
+    """Start Play from the open document, including edits that have not been saved."""
+    def populate(_identity: str, scene: Scene, _cancelled: Callable[[], bool]) -> None:
+        scene.uuid = source.uuid
+        scene.source_path = source.source_path
+        scene.load_from_data(source.serialize(), context=None, update_settings=True)
+        if scene.source_path:
+            apply_baked_lighting(scene, scene.source_path)
+
+    return engine.load_initial_scene(identity, populate)
+
+
+_RENDER_SCENE_EXTENSION_KEYS = frozenset({"render_mount", "render_state"})
+_RENDER_ONLY_COMPONENT_TYPES = frozenset(
+    {"CameraComponent", "LightComponent", "MeshRenderer", "SpriteRenderer2D", "SpriteAnimator2D"}
+)
+
+
+def _prepare_headless_scene_data(
+    data: dict,
+    *,
+    include_render_resources: bool,
+) -> tuple[dict, tuple[str, ...], tuple[str, ...]]:
+    scene_data = dict(data)
+    ignored_components: list[str] = []
+    if not include_render_resources:
+        entities = scene_data.get("entities")
+        if isinstance(entities, list):
+            scene_data["entities"] = [
+                _filter_headless_entity(entity, ignored_components)
+                for entity in entities
+            ]
+
+    extensions = scene_data.get("extensions")
+    if not isinstance(extensions, dict):
+        return scene_data, (), tuple(sorted(set(ignored_components)))
+
+    headless_extensions = dict(extensions)
+    ignored_extensions = tuple(
+        sorted(_RENDER_SCENE_EXTENSION_KEYS.intersection(headless_extensions))
+    )
+    for key in ignored_extensions:
+        del headless_extensions[key]
+
+    if headless_extensions:
+        scene_data["extensions"] = headless_extensions
+    else:
+        scene_data.pop("extensions", None)
+    return scene_data, ignored_extensions, tuple(sorted(set(ignored_components)))
+
+
+def _uses_entity_mesh(component: object) -> bool:
+    if not isinstance(component, dict) or component.get("type") != "ColliderComponent":
+        return False
+    data = component.get("data")
+    return (
+        isinstance(data, dict)
+        and data.get("collider_type") == "ConvexHull"
+        and data.get("convex_hull_mesh_source") == "MeshComponent"
+    )
+
+
+def _filter_headless_entity(entity: object, ignored_components: list[str]) -> object:
+    if not isinstance(entity, dict):
+        return entity
+
+    filtered = dict(entity)
+    components = entity.get("components")
+    if isinstance(components, list):
+        # A hull reads the sibling's CPU geometry and local mesh offset.
+        # Determine this before filtering so component order is immaterial.
+        needs_mesh = any(_uses_entity_mesh(component) for component in components)
+        retained_components = []
+        for component in components:
+            component_type = component.get("type") if isinstance(component, dict) else None
+            if component_type in _RENDER_ONLY_COMPONENT_TYPES or (component_type == "MeshComponent" and not needs_mesh):
+                ignored_components.append(component_type)
+                continue
+            retained_components.append(component)
+        filtered["components"] = retained_components
+
+    children = entity.get("children")
+    if isinstance(children, list):
+        filtered["children"] = [
+            _filter_headless_entity(child, ignored_components)
+            for child in children
+        ]
+    return filtered

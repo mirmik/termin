@@ -2,6 +2,10 @@
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/function.h>
 #include <nanobind/stl/optional.h>
+#include <nanobind/stl/string.h>
+#include <nanobind/stl/vector.h>
+
+#include <stdexcept>
 
 #include <utility>
 
@@ -11,6 +15,35 @@
 namespace nb = nanobind;
 
 namespace termin {
+
+    namespace {
+        using Populate = std::function<void(std::string, TcSceneRef, std::function<bool()>)>;
+
+        void join_scene_worker(std::jthread& worker) {
+            // The provider may still need Python to return. Scene destruction,
+            // callbacks and disposal of the provider all require the caller's
+            // interpreter state again after this wait.
+            if (PyThreadState_GetUnchecked()) {
+                nb::gil_scoped_release release;
+                worker.join();
+            } else {
+                worker.join();
+            }
+        }
+
+        EngineCore::SceneLoadProvider scene_provider(Populate callback) {
+            if (!callback) return {};
+            return [callback = std::move(callback)](const SceneKey& key, tc_scene_handle scene, std::stop_token stop) {
+                nb::gil_scoped_acquire guard;
+                try {
+                    callback(key.identity, TcSceneRef(scene), [stop] { return stop.stop_requested(); });
+                } catch (const nb::python_error& error) {
+                    // Destroy Python exception state on the calling interpreter thread.
+                    throw std::runtime_error(error.what());
+                }
+            };
+        }
+    }
 
     void bind_engine_core(nb::module_& m) {
         m.def(
@@ -152,7 +185,34 @@ namespace termin {
                 nb::arg("controller") = nb::none(),
                 "Begin one supervised world run and consume an optional controller owner.")
 
-            .def("end_session", &EngineCore::end_session, "End and release the active world run.")
+            .def("end_session", &EngineCore::end_session,
+                 "Cancel outstanding work and release this session's scenes and provider.")
+
+            .def("set_scene_load_provider",
+                 [](EngineCore& self, Populate provider, std::vector<tc_scene_ext_type_id> extensions,
+                    bool background) {
+                     using Execution = EngineCore::SceneLoadExecution;
+                     return self.set_scene_load_provider(scene_provider(std::move(provider)),
+                                                         background ? Execution::Background : Execution::Inline,
+                                                         std::move(extensions), join_scene_worker);
+                 },
+                 nb::arg("provider"), nb::arg("extensions") = std::vector<tc_scene_ext_type_id>{},
+                 nb::kw_only(), nb::arg("background") = false,
+                 "Install populate(identity, scene, cancelled) for this session. Raise on failure.")
+
+            .def("load_initial_scene",
+                 [](EngineCore& self, const std::string& identity, Populate populate) -> nb::object {
+                     auto scene = self.load_initial_scene(identity, scene_provider(std::move(populate)));
+                     return tc_scene_alive(scene) ? nb::cast(TcSceneRef(scene)) : nb::none();
+                 },
+                 nb::arg("identity"), nb::arg("populate").none() = nb::none(),
+                 "Fill and bind the initial scene synchronously. An optional provider is used only once.")
+
+            .def("runtime_scenes", [](const EngineCore& self) {
+                nb::list scenes;
+                for (auto scene : self.runtime_scenes()) scenes.append(TcSceneRef(scene));
+                return scenes;
+            }, "Scenes loaded and owned by this session, excluding external bindings.")
 
             .def(
                 "bind_runtime_scene",

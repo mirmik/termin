@@ -121,9 +121,10 @@ load project modules and publish controller types
 create the selected WorldController instance, or null
 create RuntimeSession inside EngineCore and transfer ownership
 create WorldContext and call WorldController.start(context), if present
-create and register an empty runtime scene
+allocate a private runtime scene
 bind the scene's transient WorldContext extension
 deserialize the scene while that context is already available
+register the completed scene in SceneManager and the world catalog
 prepare gameplay rendering
 publish the scene as primary and activate it
 run the first component start/update tick
@@ -136,10 +137,10 @@ callback.
 Shutdown first rejects new requests, deactivates and detaches the primary
 gameplay scene while the controller is still alive, unbinds every scene
 context, calls
-`WorldController.stop()`, destroys the controller, and finally removes the
-session. Physical scene destruction remains the responsibility of
-`SceneManager` and the scene's actual owner. Module unload happens only after
-the session and all project-owned scene/component instances have been released.
+`WorldController.stop()`, destroys the controller, and closes the scenes
+loaded by this session through `SceneManager`. Externally bound scenes
+remain with their owners. Module unload follows release of the session and
+all project-owned scene and component instances.
 
 `EngineCore::shutdown()` is the final backstop and must end an active session
 before closing scenes and rendering resources.
@@ -180,20 +181,17 @@ without extending controller or module lifetime beyond the session. The
 projection never hands lifecycle authority or ownership to scene code.
 `transition_to` records one identity intent; manager mutation remains at the
 `EngineCore` safe point described below. A scene already bound to the exact
-session is used directly. Otherwise `RuntimeSession` asks the EngineCore-owned
-`SceneManager` elevation callback to materialize `SceneKey(identity, RUNTIME)`
-from the current host's content source, binds the result, and then enters the
-same transition transaction. Project code therefore navigates without
+session is used directly. For a missing room, `EngineCore` delegates a private scene to its
+configured loader. `RuntimeSession` accepts the filled scene, registers
+it under `SceneKey(identity, RUNTIME)` and binds it before the transition. Project code therefore navigates without
 borrowing `EngineCore`, `SceneManager`, or scene objects. The identity and role
 are revalidated when the intent commits, so a stale registry entry is rejected.
 
-Elevation is an execution-host boundary, not a build-profile boundary. Editor
-Play and source `termin play` resolve canonical project-relative scene
-identities from the project filesystem. A packaged host resolves them from its
-runtime content catalog, independently of the physical package layout. Build
-profiles define export closure only and never select or constrain scenes for
-Editor Play or source execution. `SceneManager::get_scene()` remains a pure
-registry lookup; only explicit `elevate_scene()` may invoke the host callback.
+Editor Play, headless and source `termin play` share a project provider.
+They resolve canonical project-relative scene identities from the project
+filesystem. Packaged projects have a separate runtime content catalog.
+Build profiles define export closure only. `SceneManager::get_scene()`
+remains a pure registry lookup.
 
 The context is not a string-to-pointer service dictionary. It may internally
 retain an engine-owned link, so exposing additional `EngineCore` facilities in
@@ -250,14 +248,10 @@ simulation entry point before optional rendering:
 5. Publish the candidate as the new primary scene.
 6. Activate it before the frame's scene tick.
 
-The first version rotates only already materialized scenes. Physical loading,
-reloading, retaining, and destruction are separate `SceneManager`/source-owner
-operations. If `SceneManager` needs a better scene loading API, it is extended
-directly rather than hidden behind a session-owned provider abstraction.
-
-There is no staged state spanning frames and no public transition object.
-Preparation and commit run consecutively at one engine safe point with local
-rollback bookkeeping. Hosts do not pump transitions from `poll_events()`.
+Loading can span frames when the engine uses a background provider.
+Once the requested scene is ready, preparation and switching run at one
+engine safe point with local rollback bookkeeping. Hosts observe the result
+through `WorldContext`. See the [loading contract](2026-12-14-scene-loading.md).
 
 The primary gameplay scene is only one session-owned association. Auxiliary,
 editor, overlay, or additive scene/render attachments are not implicitly
@@ -278,9 +272,9 @@ Editor Play is a composition adapter, not a transition participant:
 
 1. Resolve project settings, prepare modules and create the optional controller.
 2. Transfer it into a new `EngineCore` runtime session.
-3. Create the runtime copy of the authoring scene.
-4. Bind that copy to the session and activate it through the engine's ordinary
-   primary-scene operation.
+3. Install the project provider and ask the engine to load the initial scene
+   from the unsaved authoring document.
+4. Request activation through the engine's ordinary primary-scene operation.
 5. Observe the published primary scene for hierarchy/viewport presentation.
 
 Editor observers live in the editor session and are never stored inside

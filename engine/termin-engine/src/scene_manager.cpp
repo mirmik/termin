@@ -2,7 +2,6 @@
 #include <termin_scene/internal/tc_scene_ownership.h>
 
 #include <filesystem>
-#include <exception>
 #include <fstream>
 #include <sstream>
 
@@ -138,7 +137,7 @@ namespace termin {
     }
 
     bool SceneManager::register_scene_impl(const SceneKey& key, tc_scene_handle scene, void* previous_owner,
-                                           bool notify) {
+                                           std::uint64_t session_generation) {
         if (_shutting_down) {
             tc_log_error("[SceneManager] register_scene: cannot register '%s' during shutdown", key.identity.c_str());
             return false;
@@ -164,7 +163,8 @@ namespace termin {
         }
         // Allocate first. From insertion to ownership transfer there are no external
         // calls, so rollback cannot expose a binding or emit a spurious wake.
-        auto entry = _scenes.emplace(key, SceneRecord{scene, {}}).first;
+        const char* path = tc_scene_get_source_path(scene);
+        auto entry = _scenes.emplace(key, SceneRecord{scene, path ? path : "", session_generation}).first;
         if (!tc_scene_register_owner(scene, previous_owner, this, [](void* owner) {
                 static_cast<SceneManager*>(owner)->notify_work_changed();
             })) {
@@ -172,7 +172,8 @@ namespace termin {
             tc_log_error("[SceneManager] failed to take ownership of '%s'", key.identity.c_str());
             return false;
         }
-        if (notify) notify_work_changed();
+        // A session notifies observers only after the world binding commits.
+        if (!session_generation) notify_work_changed();
         return true;
     }
 
@@ -233,65 +234,6 @@ namespace termin {
         return it != _scenes.end() ? it->second.handle : TC_SCENE_HANDLE_INVALID;
     }
 
-    tc_scene_handle SceneManager::elevate_scene(const SceneKey& key) {
-        const tc_scene_handle existing = get_scene(key);
-        if (tc_scene_alive(existing)) {
-            return existing;
-        }
-        if (key.identity.empty()) {
-            tc_log(TC_LOG_ERROR, "[SceneManager] elevate_scene: empty scene identity");
-            return TC_SCENE_HANDLE_INVALID;
-        }
-        if (!_scene_elevator) {
-            tc_log(TC_LOG_ERROR,
-                   "[SceneManager] elevate_scene: no provider can materialize scene '%s' (%s)",
-                   key.identity.c_str(),
-                   role_name(key.role));
-            return TC_SCENE_HANDLE_INVALID;
-        }
-        if (!_elevating_scenes.emplace(key).second) {
-            tc_log(TC_LOG_ERROR,
-                   "[SceneManager] elevate_scene: recursive elevation of scene '%s' (%s)",
-                   key.identity.c_str(),
-                   role_name(key.role));
-            return TC_SCENE_HANDLE_INVALID;
-        }
-
-        bool provided = false;
-        try {
-            provided = _scene_elevator(key);
-        } catch (const std::exception& error) {
-            tc_log(TC_LOG_ERROR,
-                   "[SceneManager] elevate_scene: provider failed for scene '%s' (%s): %s",
-                   key.identity.c_str(),
-                   role_name(key.role),
-                   error.what());
-        } catch (...) {
-            tc_log(TC_LOG_ERROR,
-                   "[SceneManager] elevate_scene: provider failed for scene '%s' (%s) with an unknown exception",
-                   key.identity.c_str(),
-                   role_name(key.role));
-        }
-        _elevating_scenes.erase(key);
-        if (!provided) {
-            tc_log(TC_LOG_ERROR,
-                   "[SceneManager] elevate_scene: provider could not materialize scene '%s' (%s)",
-                   key.identity.c_str(),
-                   role_name(key.role));
-            return TC_SCENE_HANDLE_INVALID;
-        }
-
-        const tc_scene_handle materialized = get_scene(key);
-        if (!tc_scene_alive(materialized)) {
-            tc_log(TC_LOG_ERROR,
-                   "[SceneManager] elevate_scene: provider reported success without registering scene '%s' (%s)",
-                   key.identity.c_str(),
-                   role_name(key.role));
-            return TC_SCENE_HANDLE_INVALID;
-        }
-        return materialized;
-    }
-
     bool SceneManager::has_scene(const SceneKey& key) const { return _scenes.contains(key); }
 
     const SceneKey* SceneManager::registered_key(tc_scene_handle scene) const noexcept {
@@ -300,6 +242,14 @@ namespace termin {
             if (tc_scene_handle_eq(scene, record.handle)) return &key;
         }
         return nullptr;
+    }
+
+    bool SceneManager::belongs_to_session(tc_scene_handle scene, std::uint64_t generation) const noexcept {
+        if (!tc_scene_alive(scene) || !generation) return false;
+        for (const auto& [key, record] : _scenes) {
+            if (tc_scene_handle_eq(scene, record.handle)) return record.session_generation == generation;
+        }
+        return false;
     }
 
     bool SceneManager::is_registered(tc_scene_handle scene) const noexcept {
@@ -514,9 +464,6 @@ namespace termin {
     }
     void SceneManager::set_before_scene_destroy_guard(BeforeSceneDestroyGuard guard) {
         _before_scene_destroy_guard = std::move(guard);
-    }
-    void SceneManager::set_scene_elevator(SceneElevationCallback callback) {
-        _scene_elevator = std::move(callback);
     }
     void SceneManager::invoke_after_render() { if (_on_after_render) _on_after_render(); }
     void SceneManager::invoke_before_scene_close(const SceneKey& key) {

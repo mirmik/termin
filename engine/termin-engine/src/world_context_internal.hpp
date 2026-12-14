@@ -16,7 +16,7 @@ namespace termin {
             SceneManager& manager;
             const SceneKey& key;
             void* previous_owner;
-            bool commit(tc_scene_handle scene) const;
+            bool commit(tc_scene_handle scene, std::uint64_t generation) const;
         };
 
         tc_world_context* create_world_context(tc_world_controller_instance* controller) noexcept;
@@ -27,6 +27,7 @@ namespace termin {
             tc_scene_handle scene = TC_SCENE_HANDLE_INVALID;
         };
 
+        bool attach_initial_world_context(tc_world_context* context, tc_scene_handle scene);
         bool bind_world_context_scene(tc_world_context* context,
                                       const std::string& identity,
                                       tc_scene_handle scene,

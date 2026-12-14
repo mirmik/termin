@@ -15,6 +15,7 @@
 #include <memory>
 #include <optional>
 #include <stop_token>
+#include <thread>
 
 namespace termin {
 
@@ -22,7 +23,7 @@ namespace termin {
         struct EngineLoopState;
         struct EngineFrameCompletionState;
         class RuntimeSession;
-        class SceneLoadWorker;
+        class SceneLoader;
     } // namespace engine_detail
 
     // All deadlines use the host monotonic clock in seconds. A service deadline
@@ -179,7 +180,7 @@ namespace termin {
         std::shared_ptr<engine_detail::EngineLoopState> _loop_state;
         std::shared_ptr<engine_detail::EngineFrameCompletionState> _frame_completion_state;
         friend class engine_detail::RuntimeSession;
-        std::unique_ptr<engine_detail::SceneLoadWorker> _scene_loader;
+        std::unique_ptr<engine_detail::SceneLoader> _scene_loader;
         std::unique_ptr<engine_detail::RuntimeSession> _runtime_session;
         std::atomic<double> _target_fps{60.0};
         bool _profile_ui = false;
@@ -189,6 +190,7 @@ namespace termin {
             Idle,
             Beginning,
             Ending,
+            LoadingInitial,
             SwitchingPrimary,
         };
         SessionOperation _session_operation = SessionOperation::Idle;
@@ -267,7 +269,18 @@ namespace termin {
         // Opt in once per active session. Fill only the borrowed private scene,
         // throw on failure, and cooperate with cancellation during end_session.
         using SceneLoadProvider = std::function<void(const SceneKey&, tc_scene_handle, std::stop_token)>;
-        bool set_scene_load_provider(SceneLoadProvider provider);
+        enum class SceneLoadExecution { Inline, Background };
+        // A language host can drop its interpreter lock strictly around join().
+        // Cancellation is requested before this call, cleanup follows on return.
+        using SceneWorkerJoin = void (*)(std::jthread&);
+        bool set_scene_load_provider(SceneLoadProvider provider, SceneLoadExecution execution,
+                                     std::vector<tc_scene_ext_type_id> extensions = {},
+                                     SceneWorkerJoin join = nullptr);
+        // The initial scene is filled synchronously with a WorldContext. A one-shot
+        // provider can supply an unsaved document without replacing the file loader.
+        tc_scene_handle load_initial_scene(const std::string& identity, SceneLoadProvider populate = {});
+        // Only instances created by this session. Manually bound scenes stay external.
+        std::vector<tc_scene_handle> runtime_scenes() const;
         bool bind_runtime_scene(tc_scene_handle scene);
         bool unbind_runtime_scene(tc_scene_handle scene);
         bool has_runtime_session() const noexcept {

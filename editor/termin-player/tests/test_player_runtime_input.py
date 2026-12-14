@@ -118,7 +118,7 @@ def test_player_runtime_tracks_runtime_session_primary_viewports(monkeypatch):
     assert runtime._viewports == viewports
 
 
-def test_player_runtime_reconciles_elevated_primary_scene(monkeypatch):
+def test_player_runtime_reconciles_new_primary_scene(monkeypatch):
     import termin.engine
 
     runtime = PlayerRuntime(".", "Main.scene")

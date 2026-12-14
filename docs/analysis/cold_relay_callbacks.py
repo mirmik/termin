@@ -11,7 +11,7 @@ from pathlib import Path
 
 from termin.engine import SceneKey, SceneMode, SceneRole, create_scene, scene as engine_scene, scene_ext_attached_names
 from termin.player import PlayerRuntime
-from termin.player.runtime import populate_runtime_scene, read_runtime_scene_document
+from termin.project_modules.runtime_scene import populate_runtime_scene, read_runtime_scene_document
 from termin.stdlib import sync_stdlib
 
 MENU = "Scenes/MainMenu.scene"

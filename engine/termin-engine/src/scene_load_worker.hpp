@@ -1,6 +1,7 @@
 #pragma once
 
 #include <termin/engine/engine_core.hpp>
+#include <core/tc_scene_extension.h>
 #include <termin_scene/internal/tc_scene_ownership.h>
 #include "world_context_internal.hpp"
 
@@ -14,7 +15,7 @@ namespace termin::engine_detail {
 
     // One session, one outstanding request. Both mailboxes carry the same
     // allocation, including on failure. Only the consumer destroys the scene.
-    class SceneLoadWorker {
+    class SceneLoader {
     public:
         struct Job {
             WorldContextSceneRequest request;
@@ -38,13 +39,43 @@ namespace termin::engine_detail {
             }
         };
 
-        SceneLoadWorker(EngineCore::SceneLoadProvider provider, std::function<void()> wake)
-            : _provider(std::move(provider)), _wake(std::move(wake)),
-              _thread([this](std::stop_token stop) { run(stop); }) {}
+        SceneLoader(EngineCore::SceneLoadProvider provider, EngineCore::SceneLoadExecution execution,
+                    std::vector<tc_scene_ext_type_id> extensions, EngineCore::SceneWorkerJoin join,
+                    std::function<void()> wake)
+            : _provider(std::move(provider)), _extensions(std::move(extensions)),
+              _wake(std::move(wake)), _join(join) {
+            if (execution == EngineCore::SceneLoadExecution::Background)
+                _thread = std::jthread([this](std::stop_token stop) { run(stop); });
+        }
 
-        // jthread is the last member, so cancellation and join precede
-        // disposal of either mailbox and the provider's captured services.
-        void submit(std::unique_ptr<Job> job) {
+        void populate(const SceneKey& key, tc_scene_handle scene, std::stop_token stop = {}) const {
+            for (auto type : _extensions) {
+                if (!tc_scene_ext_attach(scene, type))
+                    throw std::runtime_error("cannot attach scene extension " + std::to_string(type));
+            }
+            _provider(key, scene, stop);
+        }
+
+        // The provider (and its captured services) remains alive until the
+        // engine has closed the session's registered scenes.
+        void stop() {
+            if (!_thread.joinable()) return;
+            _thread.request_stop();
+            if (_join) _join(_thread);
+            else _thread.join();
+            _input.reset();
+            _output.reset();
+        }
+
+        ~SceneLoader() { stop(); }
+
+        // Inline loads return the same job for immediate acceptance. Background
+        // loads transfer it to the worker until take() returns it on a later tick.
+        std::unique_ptr<Job> submit(const SceneKey& key, std::unique_ptr<Job> job) {
+            if (!_thread.joinable()) {
+                populate(key, job->scene);
+                return job;
+            }
             {
                 std::lock_guard lock(_mutex);
                 if (_busy) throw std::logic_error("another scene load is in progress");
@@ -52,14 +83,17 @@ namespace termin::engine_detail {
                 _input = std::move(job);
             }
             _available.notify_one();
+            return nullptr;
         }
 
         bool ready() const {
+            if (!_thread.joinable()) return false;
             std::lock_guard lock(_mutex);
             return bool(_output);
         }
 
         std::unique_ptr<Job> take() {
+            if (!_thread.joinable()) return nullptr;
             std::lock_guard lock(_mutex);
             if (_output) _busy = false;
             return std::move(_output);
@@ -77,7 +111,7 @@ namespace termin::engine_detail {
                 }
                 try {
                     const SceneKey key(job->request.identity, SceneRole::Runtime);
-                    _provider(key, job->scene, stop);
+                    populate(key, job->scene, stop);
                 } catch (...) {
                     job->failure = std::current_exception();
                 }
@@ -95,7 +129,9 @@ namespace termin::engine_detail {
         }
 
         EngineCore::SceneLoadProvider _provider;
+        std::vector<tc_scene_ext_type_id> _extensions;
         std::function<void()> _wake;
+        EngineCore::SceneWorkerJoin _join;
         mutable std::mutex _mutex;
         std::condition_variable_any _available;
         bool _busy = false;
