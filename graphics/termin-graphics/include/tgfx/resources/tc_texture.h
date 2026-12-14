@@ -127,7 +127,7 @@ typedef struct tc_texture {
     uint8_t flip_x;          // transform flag
     uint8_t flip_y;          // transform flag (default true for OpenGL)
     uint8_t transpose;       // transform flag
-    uint8_t mipmap;          // generate mipmaps on upload
+    uint8_t mipmap;          // prepare all mip levels before CPU image publication
     tc_sampler_desc sampler; // authoritative sampling state, independent of image version
     uint8_t storage_kind;    // tc_texture_storage_kind, default = CPU_FIRST
     uint32_t usage;          // tc_texture_usage_flags bitset, default = SAMPLED
@@ -161,8 +161,7 @@ typedef struct tc_texture_pixel_data {
 TGFX_API bool tc_texture_validate_pixel_data(const tc_texture_pixel_data* pixels, tc_texture_format* out_format);
 
 // Calculate the base-mip CPU payload size in bytes. tc_texture represents a
-// single-layer 2D image; generated mip levels and GPU-only texture storage do
-// not have a CPU payload here.
+// single-layer 2D image. This excludes normalized and generated upload bytes.
 static inline size_t tc_texture_data_size(const tc_texture* tex) {
     if (!tex)
         return 0;

@@ -3,7 +3,7 @@
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/pixel_format_utils.hpp"
 #include "tgfx2/tc_dependency_retirements.hpp"
-#include "tgfx2/tc_texture_upload.hpp"
+#include "tgfx/resources/tc_texture_registry.h"
 
 #include <map>
 #include <mutex>
@@ -68,7 +68,7 @@ namespace tgfx {
             desc.height = source->height;
             desc.sample_count = 1;
             desc.mip_levels = 1;
-            TcTextureUpload upload;
+            const tc_texture_upload* upload = nullptr;
             if (tc_texture_is_gpu_first(source)) {
                 if (source->mipmap) {
                     tc_log_error("TcTextureCache: GPU-first image '%s' has no source mip chain", source->uuid);
@@ -83,10 +83,14 @@ namespace tgfx {
                 }
                 desc.usage = target_usage(source->usage);
             } else {
-                if (!prepare_tc_texture_upload(source, upload))
+                upload = tc_texture_get_upload(source);
+                if (!upload || !upload->count) {
+                    tc_log_error("TcTextureCache: missing prepared image for '%s'", source->uuid);
                     return {};
-                desc.format = upload.format;
-                desc.mip_levels = static_cast<uint32_t>(upload.levels.size());
+                }
+                desc.format = pixel_format_for_tc_texture(upload->format,
+                                                          static_cast<tc_texture_encoding>(source->encoding));
+                desc.mip_levels = upload->count;
                 desc.usage = TextureUsage::Sampled | TextureUsage::CopySrc | TextureUsage::CopyDst;
             }
 
@@ -95,8 +99,10 @@ namespace tgfx {
                 tc_log_error("TcTextureCache: failed to create image for '%s'", source->uuid);
                 return {};
             }
-            for (uint32_t mip = 0; mip < upload.levels.size(); ++mip)
-                device.upload_texture(image.handle, upload.levels[mip], mip);
+            for (uint32_t mip = 0; upload && mip < upload->count; ++mip) {
+                const auto& level = upload->levels[mip];
+                device.upload_texture(image.handle, {level.data, level.size}, mip);
+            }
 
             // The caller's read prevents retirement until observation and
             // publication have both finished. Samplers bind independently.

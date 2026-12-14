@@ -202,33 +202,27 @@ class TextureAsset(CatalogRenderAsset[TcTexture]):
 
     # --- Content parsing ---
 
-    def _texture_from_decoded(
+    def _prepare_decoded(
         self, decoded, source_path: str, destination: TcTexture, expected_revision: int, settings: TextureSpec,
-    ) -> TcTexture:
+    ):
         native_filter = TextureFilter.NEAREST if settings.filter == "nearest" else TextureFilter.LINEAR
         address = TextureAddress.CLAMP_TO_EDGE if settings.wrap == "clamp" else TextureAddress.REPEAT
         data = decoded.to_numpy(copy=False)
-        # Reimporters may decode concurrently. Only the successful publication
-        # can advance the asset metadata or replace its sampling parameters.
-        with self._publication_lock:
-            if self._data is not destination or not destination.publish(
-                expected_revision, data,
-                width=decoded.width,
-                height=decoded.height,
-                channels=decoded.channels,
-                flip_x=settings.flip_x,
-                flip_y=settings.flip_y,
-                transpose=settings.transpose,
-                name=self._name,
-                source_path=source_path,
-                encoding=TextureEncoding.SRGB if settings.encoding == "srgb" else TextureEncoding.LINEAR,
-                mipmap=settings.mipmaps,
-                filters=(native_filter,) * 3,
-                wraps=(address,) * 3,
-            ):
-                raise RuntimeError(f"Rejected stale or invalid publication for texture '{self.uuid}'")
-            self._spec = settings
-            return destination
+        return destination.prepare(
+            expected_revision, data,
+            width=decoded.width,
+            height=decoded.height,
+            channels=decoded.channels,
+            flip_x=settings.flip_x,
+            flip_y=settings.flip_y,
+            transpose=settings.transpose,
+            name=self._name,
+            source_path=source_path,
+            encoding=TextureEncoding.SRGB if settings.encoding == "srgb" else TextureEncoding.LINEAR,
+            mipmap=settings.mipmaps,
+            filters=(native_filter,) * 3,
+            wraps=(address,) * 3,
+        )
 
     def _load_from_file(self, settings: TextureSpec | None = None, *, has_uuid: bool = False) -> bool:
         """Select the destination before file I/O, including the first lazy load."""
@@ -283,16 +277,21 @@ class TextureAsset(CatalogRenderAsset[TcTexture]):
         source = str(path) if path else ""
         decoded = decode_rgba8_file(path) if content is None else decode_rgba8(content, source or self._name)
 
+        selected = settings or previous
+        draft = self._prepare_decoded(decoded, source, destination, expected, selected)
+
         def publish() -> TcTexture | None:
             with self._publication_lock:
                 if self._spec is not previous or self._source_path != path:
                     raise RuntimeError(f"Texture import settings changed during decode for '{self.uuid}'")
-                result = self._texture_from_decoded(decoded, source, destination, expected, settings or previous)
+                if self._data is not destination or not draft.commit():
+                    raise RuntimeError(f"Rejected stale or invalid publication for texture '{self.uuid}'")
+                self._spec = selected
                 if accept:
                     self._has_uuid_in_spec |= has_uuid
-                    if not self._accept_loaded_data(result):
+                    if not self._accept_loaded_data(destination):
                         return None
-                return result
+                return destination
 
         return publish
 
@@ -306,8 +305,6 @@ class TextureAsset(CatalogRenderAsset[TcTexture]):
         uuid: str | None = None,
     ) -> "TextureAsset":
         """Create TextureAsset from image file."""
-        from termin.image import decode_rgba8_file
-
         path = Path(path)
         texture_name = name or path.stem
         asset = cls(
@@ -316,11 +313,8 @@ class TextureAsset(CatalogRenderAsset[TcTexture]):
             source_path=path,
             uuid=uuid,
         )
-        destination = asset.declare_runtime_texture()
-        expected = destination.revision
-        spec = TextureSpec.for_texture_file(path)
-        decoded = decode_rgba8_file(path)
-        asset.texture_data = asset._texture_from_decoded(decoded, str(path), destination, expected, spec)
+        publish = asset._prepare_image(None, TextureSpec.for_texture_file(path))
+        asset.texture_data = publish()
         return asset
 
     @classmethod

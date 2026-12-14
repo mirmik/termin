@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <tc_profiler.h>
+#include <tgfx/resources/tc_texture_registry.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -12,6 +13,26 @@ static double timestamp(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec + 1e-9 * t.tv_nsec;
+}
+
+// Record work at image preparation, including preparations that never
+// reach an upload. The Python host may load the SDK with local visibility.
+bool tc_texture_build_levels(const tc_texture* source, tc_texture_upload* upload) {
+    void* library = dlopen("libtermin_graphics.so.0", RTLD_LAZY | RTLD_NOLOAD);
+    bool (*build)(const tc_texture*, tc_texture_upload*) =
+        library ? dlsym(library, "tc_texture_build_levels") : NULL;
+    if (!build) {
+        fprintf(stderr, "Cannot resolve tc_texture_build_levels: %s\n", dlerror());
+        abort();
+    }
+    const double start = timestamp();
+    const bool ok = build(source, upload);
+    const double end = timestamp();
+    if (source->mipmap)
+        fprintf(stderr, "LEVELS %d %d %.9f %.9f %u %zu %s\n", getpid(), gettid(), start, end,
+                ok ? upload->count : 0, ok ? upload->extra_bytes : 0, source->name ? source->name : source->uuid);
+    dlclose(library);
+    return ok;
 }
 
 // The Linux shader bridge uses system() and waits for termin_shaderc.

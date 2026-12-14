@@ -136,6 +136,31 @@ typedef struct tc_texture_desc {
     tc_sampler_desc sampler;
 } tc_texture_desc;
 
+// A CPU image owns upload-ready levels. Borrow them only while holding its
+// read. Level zero aliases the original bytes unless RGB expansion is needed.
+typedef struct tc_texture_level {
+    const uint8_t* data;
+    size_t size;
+} tc_texture_level;
+
+typedef struct tc_texture_upload {
+    const tc_texture_level* levels;
+    uint32_t count;
+    tc_texture_format format;
+    size_t extra_bytes; // Expanded base (if any) and generated levels.
+} tc_texture_upload;
+
+TGFX_API const tc_texture_upload* tc_texture_get_upload(const tc_texture* read);
+
+// Preparation copies the inputs and filters pixels without publishing. The
+// caller owns the draft until commit (consumes even on conflict) or discard.
+// Commit targets exactly the record generation and revision used by prepare.
+typedef struct tc_texture_draft tc_texture_draft;
+TGFX_API tc_texture_draft* tc_texture_prepare(tc_texture_handle h, uint32_t expected_revision,
+                                               const tc_texture_desc* desc);
+TGFX_API bool tc_texture_commit(tc_texture_draft* draft);
+TGFX_API void tc_texture_discard(tc_texture_draft* draft);
+
 // Exclusive creation, with the supplied pixels as the first publication.
 // A null or empty UUID allocates a fresh identity.
 TGFX_API tc_texture_handle tc_texture_create_with_data(const char* uuid, const tc_texture_desc* desc);
