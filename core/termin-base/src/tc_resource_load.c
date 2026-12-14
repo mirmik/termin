@@ -1,0 +1,302 @@
+#include <tcbase/tc_log.h>
+#include <tcbase/tc_resource_load.h>
+
+#ifdef _WIN32
+#include <windows.h>
+static SRWLOCK mutex = SRWLOCK_INIT;
+static CONDITION_VARIABLE changed = CONDITION_VARIABLE_INIT;
+static void lock(void) {
+    AcquireSRWLockExclusive(&mutex);
+}
+static void unlock(void) {
+    ReleaseSRWLockExclusive(&mutex);
+}
+static void wait_for_change(void) {
+    SleepConditionVariableSRW(&changed, &mutex, INFINITE, 0);
+}
+static void notify_all(void) {
+    WakeAllConditionVariable(&changed);
+}
+#else
+#include <pthread.h>
+static pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
+static void lock(void) {
+    pthread_mutex_lock(&mutex);
+}
+static void unlock(void) {
+    pthread_mutex_unlock(&mutex);
+}
+static void wait_for_change(void) {
+    pthread_cond_wait(&changed, &mutex);
+}
+static void notify_all(void) {
+    pthread_cond_broadcast(&changed);
+}
+#endif
+
+typedef struct registration {
+    struct registration* next;
+    tc_resource_store* store;
+    tc_resource_load_provider provider;
+    uint64_t token;
+    size_t refs; // registry plus leaders, never joiners
+} registration;
+
+struct tc_resource_load_ticket {
+    struct tc_resource_load_ticket* next;
+    registration* owner; // only while linked
+    tc_handle handle;
+    size_t refs; // one leader and zero or more independent observers
+    tc_resource_load_result result;
+    bool committing;
+};
+
+// Only active calls are indexed. There is no coordinator state per idle asset.
+static registration* providers;
+static tc_resource_load_ticket* active;
+static uint64_t next_token = 1;
+static size_t live_providers;
+static bool stopped;
+
+static registration* find_provider(tc_resource_store* store) {
+    for (registration* p = providers; p; p = p->next) {
+        if (p->store == store)
+            return p;
+    }
+    return NULL;
+}
+
+uint64_t tc_resource_load_register(tc_resource_store* store, tc_resource_load_provider provider) {
+    if (!store || !provider.prepare || !provider.discard) {
+        tc_log_error("[resource_load] store, prepare and discard required");
+        return 0;
+    }
+    registration* p = malloc(sizeof(*p));
+    if (!p) {
+        tc_log_error("[resource_load] provider allocation failed");
+        return 0;
+    }
+    lock();
+    if (stopped || !next_token || find_provider(store)) {
+        unlock();
+        free(p);
+        tc_log_error("[resource_load] registration rejected (stopped, duplicate store or token exhausted)");
+        return 0;
+    }
+    uint64_t token = next_token++;
+    *p = (registration){providers, store, provider, token, 1};
+    providers = p;
+    ++live_providers;
+    unlock();
+    return token;
+}
+
+static void release_provider(registration* p) {
+    lock();
+    bool last = --p->refs == 0;
+    unlock();
+    if (last) {
+        if (p->provider.release_user)
+            p->provider.release_user(p->provider.user);
+        free(p);
+        lock();
+        --live_providers;
+        unlock();
+    }
+}
+
+static void cancel_locked(registration* owner) {
+    for (tc_resource_load_ticket* t = active; t; t = t->next) {
+        if ((!owner || t->owner == owner) && !t->committing)
+            t->result = TC_LOAD_CANCELLED;
+    }
+    notify_all();
+}
+
+bool tc_resource_load_unregister(uint64_t token) {
+    lock();
+    registration** link = &providers;
+    while (*link && (*link)->token != token)
+        link = &(*link)->next;
+    registration* p = *link;
+    if (p) {
+        *link = p->next;
+        cancel_locked(p);
+    }
+    unlock();
+    if (!p)
+        return false;
+    release_provider(p);
+    return true;
+}
+
+void tc_resource_load_stop(void) {
+    lock();
+    stopped = true;
+    registration* detached = providers;
+    providers = NULL;
+    cancel_locked(NULL);
+    unlock();
+    while (detached) {
+        registration* next = detached->next;
+        release_provider(detached);
+        detached = next;
+    }
+}
+
+bool tc_resource_load_start(void) {
+    lock();
+    bool ready = !stopped || !live_providers;
+    if (ready)
+        stopped = false;
+    unlock();
+    if (!ready)
+        tc_log_error("[resource_load] previous provider calls have not finished");
+    return ready;
+}
+
+tc_resource_load_result tc_resource_load_poll(const tc_resource_load_ticket* ticket) {
+    if (!ticket)
+        return TC_LOAD_FAILED;
+    lock();
+    tc_resource_load_result result = ticket->result;
+    unlock();
+    return result;
+}
+
+tc_resource_load_result tc_resource_load_wait(const tc_resource_load_ticket* ticket) {
+    if (!ticket)
+        return TC_LOAD_FAILED;
+    lock();
+    while (ticket->result == TC_LOAD_PENDING)
+        wait_for_change();
+    tc_resource_load_result result = ticket->result;
+    unlock();
+    return result;
+}
+
+void tc_resource_load_release(tc_resource_load_ticket* ticket) {
+    if (!ticket)
+        return;
+    lock();
+    bool last = --ticket->refs == 0;
+    unlock();
+    if (last)
+        free(ticket);
+}
+
+// Under the coordinator lock, inspect the store only via its metadata copy.
+// It runs no callbacks. Serializing this check with removal of completed
+// calls prevents a late joiner from starting a second cold load.
+static tc_resource_load_result select_request(tc_resource_load_context* context,
+                                              tc_resource_load_mode mode,
+                                              tc_resource_load_ticket** pending,
+                                              tc_resource_record_info* info,
+                                              tc_resource_load_ticket** leader) {
+    if (stopped)
+        return TC_LOAD_CANCELLED;
+    if (!tc_resource_store_info(context->store, context->handle, info) || !info->published)
+        return TC_LOAD_CANCELLED;
+    if (mode == TC_LOAD_ENSURE && info->version)
+        return TC_LOAD_LOADED;
+    for (const tc_resource_load_context* p = context->parent; p; p = p->parent) {
+        if (p->store == context->store && tc_handle_eq(p->handle, context->handle))
+            return TC_LOAD_REENTRANT;
+    }
+    for (tc_resource_load_ticket* t = active; t; t = t->next) {
+        if (t->owner->store == context->store && tc_handle_eq(t->handle, context->handle) &&
+            t->result == TC_LOAD_PENDING) {
+            if (pending) {
+                if (t->refs == SIZE_MAX)
+                    return TC_LOAD_FAILED;
+                ++t->refs;
+                *pending = t;
+            }
+            return TC_LOAD_PENDING;
+        }
+    }
+    registration* owner = find_provider(context->store);
+    if (!owner)
+        return TC_LOAD_NO_PROVIDER;
+    tc_resource_load_ticket* t = calloc(1, sizeof(*t));
+    if (!t)
+        return TC_LOAD_FAILED;
+    ++owner->refs;
+    *t = (tc_resource_load_ticket){active, owner, context->handle, 1, TC_LOAD_PENDING, false};
+    active = t;
+    *leader = t;
+    context->ticket = t;
+    context->uuid = info->uuid;
+    context->expected_version = info->version;
+    return TC_LOAD_PENDING;
+}
+
+static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc_resource_load_context* context) {
+    const tc_resource_load_provider* provider = &t->owner->provider;
+    void* candidate = provider->prepare(context, provider->user);
+
+    // Decide between cancellation and commit exactly once. Publication can
+    // release an old snapshot and reenter the coordinator via its disposer.
+    lock();
+    bool commit = candidate && t->result == TC_LOAD_PENDING;
+    t->committing = commit;
+    unlock();
+    bool published =
+        commit && tc_resource_store_publish(context->store, context->handle, context->expected_version, candidate);
+    lock();
+    if (t->result == TC_LOAD_PENDING)
+        t->result = published ? TC_LOAD_LOADED : TC_LOAD_FAILED;
+    tc_resource_load_result result = t->result;
+    tc_resource_load_ticket** link = &active;
+    while (*link != t)
+        link = &(*link)->next;
+    *link = t->next;
+    t->next = NULL;
+    notify_all();
+    unlock();
+
+    if (candidate && !published)
+        provider->discard(candidate, provider->user);
+    return result;
+}
+
+tc_resource_load_result tc_resource_load_request(tc_resource_store* store,
+                                                 tc_handle handle,
+                                                 tc_resource_load_mode mode,
+                                                 const tc_resource_load_context* parent,
+                                                 tc_resource_load_ticket** pending) {
+    if (pending)
+        *pending = NULL;
+    if (!store || (mode != TC_LOAD_ENSURE && mode != TC_LOAD_RELOAD)) {
+        tc_log_error("[resource_load] invalid store or load mode");
+        return TC_LOAD_FAILED;
+    }
+    if (!tc_resource_store_acquire(store, handle)) {
+        tc_log_warn("[resource_load] expired declaration (%u,%u)", handle.index, handle.generation);
+        return TC_LOAD_CANCELLED;
+    }
+
+    tc_resource_load_context context = {.store = store, .handle = handle, .parent = parent};
+    tc_resource_record_info info = {0};
+    tc_resource_load_ticket* leader = NULL;
+    lock();
+    tc_resource_load_result result = select_request(&context, mode, pending, &info, &leader);
+    unlock();
+    if (leader)
+        result = run_provider(leader, &context);
+
+    if (result == TC_LOAD_REENTRANT)
+        tc_log_error("[resource_load] dependency cycle: '%s' requested '%s' again", parent->uuid, info.uuid);
+    else if (result == TC_LOAD_NO_PROVIDER)
+        tc_log_warn("[resource_load] no provider for '%s'", info.uuid);
+    else if (result == TC_LOAD_FAILED)
+        tc_log_error("[resource_load] %s failed for '%s'", leader ? "load" : "request allocation", info.uuid);
+
+    tc_resource_store_release(store, handle);
+    if (leader) {
+        release_provider(leader->owner);
+        tc_resource_load_release(leader);
+    }
+    return result;
+}

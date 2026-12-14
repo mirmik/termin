@@ -17,6 +17,7 @@ set(TERMIN_BASE_SOURCES
     src/tc_pool.c
     src/tc_event.c
     src/tc_resource.c
+    src/tc_resource_load.c
     src/tc_resource_map.c
     src/tc_resource_store.c
     src/tc_string.c
@@ -127,7 +128,15 @@ if(TERMIN_BUILD_TESTS)
     )
     target_link_libraries(termin_base_resource_store_test PRIVATE termin_base Threads::Threads)
     add_test(NAME termin_base_resource_store_test COMMAND termin_base_resource_store_test)
-    set_tests_properties(termin_base_resource_test termin_base_resource_store_test PROPERTIES TIMEOUT 30)
+
+    add_executable(termin_base_resource_load_test tests/test_resource_load.cpp)
+    target_include_directories(termin_base_resource_load_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard
+    )
+    target_link_libraries(termin_base_resource_load_test PRIVATE termin_base Threads::Threads)
+    add_test(NAME termin_base_resource_load_test COMMAND termin_base_resource_load_test)
+    set_tests_properties(termin_base_resource_test termin_base_resource_store_test termin_base_resource_load_test
+        PROPERTIES TIMEOUT 30)
 
     add_executable(termin_base_pool_test tests/test_tc_pool.c)
     set_target_properties(termin_base_pool_test PROPERTIES LINKER_LANGUAGE CXX)
