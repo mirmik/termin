@@ -294,11 +294,12 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 
         bool plan_color_item_shader(const tc_render_item& item,
                                     const tc_material_phase* phase,
-                                    const MaterialPipelinePassContract& shader_contract,
+                                    MaterialShaderVariantBatch& variants,
                                     const char* debug_pass_name,
                                     RenderTaskList& tasks) {
             RenderItemTaskPlanningContract contract =
-                color_task_planning_contract(phase ? phase->phase : TC_PHASE_NONE, shader_contract, debug_pass_name);
+                color_task_planning_contract(phase ? phase->phase : TC_PHASE_NONE, variants.contract(), debug_pass_name);
+            contract.shader_variants = &variants;
             RenderItemTaskPlanningRequest request{};
             request.item = &item;
             request.material_phase = phase;
@@ -400,10 +401,10 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
     namespace {
 
         struct CollectShaderUsagesData {
+            MaterialShaderVariantBatch variants;
+            std::optional<MaterialShaderVariantBatch> lightmapped;
             const char* phase_mark = nullptr;
             tc_phase_mask phase = TC_PHASE_NONE;
-            MaterialPipelinePassContract pass_contract;
-            std::optional<MaterialPipelinePassContract> lightmapped_contract;
             const std::function<void(TcShader)>* emit = nullptr;
         };
 
@@ -419,19 +420,32 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 return true;
             }
 
+            if (auto* surfaces = dynamic_cast<StaticSurfaceUsageProvider*>(CxxComponent::from_tc(tc))) {
+                surfaces->collect_static_surfaces([&](tc_material_handle handle, bool lightmapped) {
+                    const auto material = TcMaterialRead::read(handle);
+                    const auto* phase = material ? material.find_phase(data->phase_mark) : nullptr;
+                    if (!phase || (lightmapped && !data->lightmapped))
+                        return;
+                    const TcShader source(phase->shader);
+                    if (!source.has_surface_producer() ||
+                        !material_pipeline_pass_accepts_shader(data->variants.contract(), source))
+                        return;
+                    auto& batch = lightmapped ? *data->lightmapped : data->variants;
+                    const auto shader = batch.resolve(source, VertexTransformKind::StaticMesh, "ColorPass/ShaderUsage");
+                    if (shader.is_valid())
+                        (*data->emit)(shader);
+                });
+            }
             if (!tc_phase_mask_contains(tc_component_phase_mask(tc), data->phase)) {
                 return true;
             }
 
-            RenderContext render_context;
-            render_context.phase = data->phase;
-            render_context.pass_contract = data->pass_contract;
             tc_render_item_collect_context item_context{};
             item_context.phase = data->phase;
             item_context.layer_mask = UINT64_MAX;
             item_context.render_category_mask = UINT64_MAX;
             item_context.debug_pass_name = "ColorPass/ShaderUsage";
-            item_context.pass_contract = &data->pass_contract;
+            item_context.pass_contract = &data->variants.contract();
 
             RenderItemCollection items;
             if (!collect_drawable_render_items(tc, item_context, items)) {
@@ -440,14 +454,13 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 
             for (const tc_render_item& item : items.items) {
                 const tc_material_phase* phase = item.material_phase;
-                if (!phase || !color_routes_shader(data->pass_contract, item.material_shader)) {
+                if (!phase || !color_routes_shader(data->variants.contract(), item.material_shader)) {
                     continue;
                 }
 
                 RenderTaskList tasks;
-                const auto& contract = data->lightmapped_contract && uses_lightmap(item)
-                    ? *data->lightmapped_contract : data->pass_contract;
-                if (!plan_color_item_shader(item, phase, contract, "ColorPass/ShaderUsage", tasks)) {
+                auto& variants = data->lightmapped && uses_lightmap(item) ? *data->lightmapped : data->variants;
+                if (!plan_color_item_shader(item, phase, variants, "ColorPass/ShaderUsage", tasks)) {
                     continue;
                 }
                 // Runtime packages need every executable shader which the pass can
@@ -539,7 +552,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             return;
         }
 
-        CollectShaderUsagesData data;
+        CollectShaderUsagesData data{MaterialShaderVariantBatch(material_pass_contract()), std::nullopt};
         data.phase_mark = phase_mark.c_str();
         data.phase = tc_phase_find(phase_mark.c_str());
         if (data.phase == TC_PHASE_NONE) {
@@ -547,10 +560,9 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 "[ColorPass] pass '%s' requests unregistered phase '%s'", get_pass_name().c_str(), phase_mark.c_str());
             return;
         }
-        data.pass_contract = material_pass_contract();
         const auto* sky = tc_scene_get_sky_visibility(scene);
-        if (sky && sky->lightmap && data.pass_contract.surface_consumer)
-            data.lightmapped_contract = lightmapped_surface_contract(data.pass_contract);
+        if (sky && sky->lightmap && data.variants.contract().surface_consumer)
+            data.lightmapped.emplace(lightmapped_surface_contract(data.variants.contract()));
         data.emit = &emit;
 
         tc_scene_foreach_drawable(scene, collect_color_drawable_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);

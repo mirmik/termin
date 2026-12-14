@@ -131,12 +131,14 @@ namespace termin {
             return;
         }
 
+        // The pass binds its own program before submitting item variants.
+        emit(TcShader(base_shader));
         struct UsageContext {
         public:
             const GeometryPassBase* pass = nullptr;
             const std::function<void(TcShader)>* emit = nullptr;
             tc_shader_handle base_shader = tc_shader_handle_invalid();
-            MaterialPipelinePassContract pass_contract;
+            MaterialShaderVariantBatch variants;
             tc_phase_mask phase = TC_PHASE_NONE;
             std::string pass_name;
         };
@@ -161,7 +163,7 @@ namespace termin {
             item_context.layer_mask = UINT64_MAX;
             item_context.render_category_mask = UINT64_MAX;
             item_context.debug_pass_name = ctx->pass_name.c_str();
-            item_context.pass_contract = &ctx->pass_contract;
+            item_context.pass_contract = &ctx->variants.contract();
 
             RenderItemCollection items;
             if (!collect_drawable_render_items(c, item_context, items)) {
@@ -188,9 +190,9 @@ namespace termin {
                                                    : nullptr,
                                                original_shader,
                                                ctx->phase,
-                                               ctx->pass_contract,
+                                               ctx->variants.contract(),
                                                ctx->pass_name.c_str(),
-                                               tasks)) {
+                                               tasks, &ctx->variants)) {
                     continue;
                 }
                 const RenderTask& task = tasks.at(0);
@@ -201,7 +203,8 @@ namespace termin {
             return true;
         };
 
-        UsageContext context{this, &emit, base_shader, shader_pass_contract(), collect_phase, get_pass_name()};
+        UsageContext context{this, &emit, base_shader, MaterialShaderVariantBatch(shader_pass_contract()),
+                             collect_phase, get_pass_name()};
 
         tc_scene_foreach_drawable(scene, callback, &context, TC_SCENE_FILTER_NONE, 0);
         if (const auto batch_shader = batched_geometry_shader()) {

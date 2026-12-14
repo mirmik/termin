@@ -13,11 +13,12 @@
 #include <termin/export.hpp>
 #include <termin/render/execute_context.hpp>
 #include <termin/render/frame_pass.hpp>
+#include <termin/render/scene_shader_usage_provider.hpp>
 #include <tgfx/tgfx_material_handle.hpp>
 
 namespace termin {
 
-    class ENTITY_API MaterialPass : public CxxFramePass {
+    class ENTITY_API MaterialPass : public CxxFramePass, public SceneShaderUsageProvider {
     public:
         TcMaterial material;
         std::string output_res = "color";
@@ -53,6 +54,7 @@ namespace termin {
         void remove_resource(const std::string& resource_name);
 
         void execute(ExecuteContext& ctx) override;
+        void collect_scene_shader_usages(tc_scene_handle, const std::function<void(TcShader)>& emit) const override;
         std::set<const char*> compute_reads() const override;
         std::set<const char*> compute_writes() const override;
         bool set_graph_resource_input(const std::string& socket_name, const std::string& resource_name) override;

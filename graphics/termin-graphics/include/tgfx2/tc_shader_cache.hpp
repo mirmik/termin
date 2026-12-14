@@ -1,17 +1,28 @@
 #pragma once
 
 #include "tgfx2/handles.hpp"
+#include "tgfx2/shader_artifact_target.hpp"
 #include "tgfx2/tgfx2_api.h"
 
 #include <compare>
 #include <cstdint>
 #include <memory>
+#include <stop_token>
 
 struct tc_shader;
+namespace termin {
+    class ShaderArtifactResolver;
+}
 
 namespace tgfx {
     class IRenderDevice;
     class TcDependencyRetirements;
+
+    // Populate the file cache from a retained version without accessing a
+    // device. Reflection is applied only to a private copy, just as in ensure().
+    TGFX2_API bool prepare_shader_artifacts(const termin::ShaderArtifactResolver& resolver,
+                                           BackendType backend, ShaderArtifactTarget target,
+                                           const tc_shader* source, std::stop_token stop = {});
 
     struct TcShaderKey {
         uint32_t index = 0;

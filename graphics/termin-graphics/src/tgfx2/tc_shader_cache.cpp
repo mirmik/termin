@@ -33,8 +33,8 @@ namespace tgfx {
             }
         };
 
-        bool prepare_stage(IRenderDevice& device, tc_shader* shader, ShaderStage stage, ShaderDesc& desc) {
-            const BackendType backend = device.backend_type();
+        bool prepare_stage(const termin::ShaderArtifactResolver& resolver, BackendType backend,
+                           ShaderArtifactTarget target, tc_shader* shader, ShaderStage stage, ShaderDesc& desc) {
             const bool vertex = stage == ShaderStage::Vertex;
             const char* entry = vertex ? shader->vertex_entry : shader->fragment_entry;
             desc.stage = stage;
@@ -46,8 +46,7 @@ namespace tgfx {
             termin::ShaderArtifactLoadStatus status;
             std::string* layout = backend == BackendType::WebGPU ? &desc.resource_layout_json : nullptr;
             if (!termin::tgfx2_load_or_compile_shader_artifact_for_target(
-                    device.shader_artifact_resolver(), shader, device.shader_artifact_target(),
-                    stage, desc.bytecode, &status, layout)) {
+                    resolver, shader, target, stage, desc.bytecode, &status, layout)) {
                 if ((backend == BackendType::OpenGL || backend == BackendType::Vulkan) &&
                     !tc_shader_requires_artifacts(shader) && shader->language == TC_SHADER_LANGUAGE_GLSL) {
                     desc.bytecode.clear();
@@ -56,7 +55,7 @@ namespace tgfx {
                 }
                 if (status != termin::ShaderArtifactLoadStatus::CachedFailure)
                     tc_log_error("TcShaderCache: failed to load or compile '%s' target=%s",
-                                 desc.debug_name.c_str(), shader_artifact_target_name(device.shader_artifact_target()));
+                                 desc.debug_name.c_str(), shader_artifact_target_name(target));
                 return false;
             }
             if (backend == BackendType::WebGPU && desc.resource_layout_json.empty()) {
@@ -70,6 +69,20 @@ namespace tgfx {
             return true;
         }
     } // namespace
+
+    bool prepare_shader_artifacts(const termin::ShaderArtifactResolver& resolver, BackendType backend,
+                                  ShaderArtifactTarget target, const tc_shader* source, std::stop_token stop) {
+        if (stop.stop_requested() || !tc_shader_require_executable(source, "prepare_shader_artifacts"))
+            return false;
+        std::unique_ptr<tc_shader, decltype(&tc_shader_free_clone)> copy(tc_shader_clone(source), tc_shader_free_clone);
+        if (!copy)
+            return false;
+        ShaderDesc vs, fs;
+        if (source->vertex_source && source->vertex_source[0] &&
+            !prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Vertex, vs))
+            return false;
+        return !stop.stop_requested() && prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Fragment, fs);
+    }
 
     struct TcShaderCache::Impl {
         std::mutex mutex;
@@ -115,8 +128,11 @@ namespace tgfx {
             }
             const bool has_vs = source->vertex_source && source->vertex_source[0];
             ShaderDesc vs, fs;
-            if ((has_vs && !prepare_stage(device, copy.get(), ShaderStage::Vertex, vs)) ||
-                !prepare_stage(device, copy.get(), ShaderStage::Fragment, fs))
+            const auto& resolver = device.shader_artifact_resolver();
+            const auto target = device.shader_artifact_target();
+            const auto backend = device.backend_type();
+            if ((has_vs && !prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Vertex, vs)) ||
+                !prepare_stage(resolver, backend, target, copy.get(), ShaderStage::Fragment, fs))
                 return false;
             if (tc_shader_has_resource_layout(copy.get()) && !tc_shader_sync_reflected_contract_resources(copy.get())) {
                 tc_log_error("TcShaderCache: cannot synchronize reflected contract for '%s'", source->uuid);

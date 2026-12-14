@@ -8,6 +8,7 @@
 #include "render_target_context_builder.hpp"
 #include "rendering_manager_utils.hpp"
 #include "scene_light_collector.hpp"
+#include "scene_shader_preparation.hpp"
 #include "termin/viewport/tc_viewport_handle.hpp"
 #include <termin/entity/entity.hpp>
 #include <termin/tc_scene.hpp>
@@ -690,13 +691,7 @@ namespace termin {
                 }
             }
 
-            tc_pipeline_handle pipeline = TC_PIPELINE_HANDLE_INVALID;
-            if (rtc->pipeline_uuid && rtc->pipeline_uuid[0] != '\0') {
-                pipeline = create_pipeline(rtc->pipeline_uuid);
-            }
-            if (!tc_pipeline_handle_valid(pipeline) && rtc->pipeline_name && rtc->pipeline_name[0] != '\0') {
-                pipeline = create_pipeline(rtc->pipeline_name);
-            }
+            const auto pipeline = engine_detail::create_target_pipeline(*this, *rtc);
             if (tc_pipeline_handle_valid(pipeline)) {
                 tc_render_target_set_pipeline(rt, pipeline);
             }
