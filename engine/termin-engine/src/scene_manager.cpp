@@ -139,7 +139,8 @@ namespace termin {
         return register_scene_impl(key, candidate.handle(), &candidate);
     }
 
-    bool SceneManager::register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate) {
+    bool SceneManager::register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate,
+                                           bool notify) {
         if (_shutting_down) {
             tc_log_error("[SceneManager] register_scene: cannot register '%s' during shutdown", key.identity.c_str());
             return false;
@@ -178,7 +179,7 @@ namespace termin {
         tc_scene_set_work_callback(scene, [](void* owner) {
             static_cast<SceneManager*>(owner)->notify_work_changed();
         }, this);
-        notify_work_changed();
+        if (notify) notify_work_changed();
         return true;
     }
 
@@ -300,20 +301,20 @@ namespace termin {
 
     bool SceneManager::has_scene(const SceneKey& key) const { return _scenes.contains(key); }
 
-    bool SceneManager::is_registered(tc_scene_handle scene) const noexcept {
-        if (!tc_scene_alive(scene)) return false;
+    const SceneKey* SceneManager::registered_key(tc_scene_handle scene) const noexcept {
+        if (!tc_scene_alive(scene)) return nullptr;
         for (const auto& [key, record] : _scenes) {
-            (void)key;
-            if (tc_scene_handle_eq(scene, record.handle)) return true;
+            if (tc_scene_handle_eq(scene, record.handle)) return &key;
         }
-        return false;
+        return nullptr;
+    }
+
+    bool SceneManager::is_registered(tc_scene_handle scene) const noexcept {
+        return registered_key(scene) != nullptr;
     }
 
     std::optional<SceneKey> SceneManager::key_of(tc_scene_handle scene) const {
-        if (!tc_scene_alive(scene)) return std::nullopt;
-        for (const auto& [key, record] : _scenes) {
-            if (tc_scene_handle_eq(scene, record.handle)) return key;
-        }
+        if (const auto* key = registered_key(scene)) return *key;
         return std::nullopt;
     }
 
@@ -427,8 +428,20 @@ namespace termin {
         return result;
     }
 
-    void SceneManager::set_work_callback(std::function<void()> callback) { _work_changed = std::move(callback); }
-    void SceneManager::notify_work_changed() { if (_work_changed) _work_changed(); }
+    void SceneManager::set_work_callback(std::function<void()> callback) {
+        _work_changed = callback ? std::make_shared<std::function<void()>>(std::move(callback)) : nullptr;
+    }
+
+    void SceneManager::notify_work_changed() {
+        // Observers run after commit. Never unwind a scene lifecycle operation
+        // through a C callback, even when the observer replaces itself.
+        try {
+            const auto callback = _work_changed;
+            if (callback) (*callback)();
+        } catch (...) {
+            tc_log_error("[SceneManager] Work notification failed");
+        }
+    }
 
     bool SceneManager::tick(double dt) {
         const bool profile = tc_profiler_enabled();

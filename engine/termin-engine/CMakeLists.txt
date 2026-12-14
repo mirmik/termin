@@ -240,6 +240,7 @@ if(TERMIN_BUILD_TESTS)
 
     add_executable(termin_engine_runtime_session_test
         tests/test_engine_runtime_session.cpp
+        tests/test_scene_loading.cpp
     )
     target_include_directories(termin_engine_runtime_session_test PRIVATE
         ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard

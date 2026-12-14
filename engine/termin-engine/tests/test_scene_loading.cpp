@@ -1,0 +1,375 @@
+#include "guard_main.h"
+
+#include <termin/engine/engine_core.hpp>
+#include <termin_scene/internal/tc_scene_candidate.h>
+#include <core/tc_scene_render_mount.h>
+#include <tc_viewport_config.h>
+
+#include <atomic>
+#include <chrono>
+#include <semaphore>
+#include <stdexcept>
+
+namespace {
+    using namespace termin;
+    using namespace std::chrono_literals;
+
+    const SceneKey menu{"menu", SceneRole::Runtime};
+    const SceneKey room{"room", SceneRole::Runtime};
+
+    // No test assertion or shared service runs on the worker. A semaphore
+    // transfers the test observations, never access to the private scene.
+    struct Run {
+        std::binary_semaphore entered{0};
+        std::counting_semaphore<> resume{0};
+        std::binary_semaphore posted{0};
+        std::atomic<bool> signal_completion{false};
+        std::atomic<bool> cancelled{false};
+        std::atomic<int> calls{0};
+        tc_scene_handle seen = TC_SCENE_HANDLE_INVALID;
+        tc_entity_id door = TC_ENTITY_ID_INVALID;
+        bool throw_on_load = false;
+        bool invalid_load = false;
+        int updates = 0;
+        tc_component_vtable vtable{};
+        tc_component component{};
+        EngineCore engine;
+        WorldContext world;
+        tc_scene_handle first = TC_SCENE_HANDLE_INVALID;
+        EngineLoopClientConnection connection;
+
+        void start(bool active = true) {
+            tc_scene_render_mount_extension_init();
+            REQUIRE(engine.begin_session());
+            first = engine.scene_manager.create_scene(menu);
+            REQUIRE(engine.bind_runtime_scene(first));
+            world = WorldContext::from_scene(first);
+            REQUIRE(engine.set_scene_load_provider([this](const SceneKey& key, tc_scene_handle h, std::stop_token stop) {
+                ++calls;
+                seen = h;
+                invalid_load = key != room || !tc_scene_alive(h) || tc_scene_pool_is_published(h) ||
+                               tc_scene_get_mode(h) != TC_SCENE_MODE_INACTIVE || tc_scene_entity_count(h) != 0;
+                // Use a supplied UUID and the scene-local event bus only.
+                door = tc_entity_pool_alloc_with_uuid(tc_scene_entity_pool(h), "Door", "door-uuid");
+                tc_scene_set_time_scale(h, 7.0);
+                tc_scene_request_render(h);
+                std::stop_callback unblock(stop, [this] { resume.release(); });
+                entered.release();
+                resume.acquire();
+                if (stop.stop_requested()) {
+                    cancelled = true;
+                    return;
+                }
+                signal_completion = true;
+                if (throw_on_load) throw std::runtime_error("controlled provider failure");
+            }));
+            if (active) {
+                vtable.update = [](tc_component* c, float) { ++*static_cast<int*>(c->body); };
+                tc_component_init(&component, &vtable);
+                component.body = &updates;
+                component._started = true;
+                tc_scene_register_component(first, &component);
+                REQUIRE(world.transition_to(menu.identity));
+                engine.tick(0);
+                REQUIRE(tc_scene_handle_eq(world.primary_scene(), first));
+            }
+            engine.set_target_fps(0);
+        }
+
+        void observe_completion() {
+            connection = engine.attach_loop_client(EngineLoopClient{
+                .poll_events = [] {}, .should_continue = [] { return false; }, .on_shutdown = [] {},
+                .plan_work = [](double) { return EngineLoopPlan{}; },
+                .wait_until = [](std::optional<double>) {},
+                .wake = [this] { if (signal_completion.exchange(false)) posted.release(); },
+            });
+        }
+
+        void dispatch() {
+            CHECK(world.scene_load_status().state == SceneLoadState::Queued);
+            engine.tick(0.01);
+            REQUIRE(entered.try_acquire_for(5s));
+            CHECK_FALSE(invalid_load);
+            CHECK(world.scene_load_status().state == SceneLoadState::Loading);
+        }
+
+        void complete() {
+            resume.release();
+            REQUIRE(posted.try_acquire_for(5s));
+        }
+    };
+}
+
+TEST_CASE("Private preload leaves the old world running and publishes one coherent inactive binding") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    auto& manager = run.engine.scene_manager;
+    REQUIRE(run.world.preload_scene(room.identity));
+    CHECK_EQ(run.calls.load(), 0);
+    run.dispatch();
+    const auto request = run.world.scene_load_status();
+    CHECK(run.world.preload_scene(room.identity));
+    CHECK_FALSE(run.world.transition_to("different"));
+    const int before = run.updates;
+    for (int i = 0; i < 4; ++i) {
+        CHECK(run.engine.tick_and_render(0.01));
+        CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+        CHECK_FALSE(manager.has_scene(room));
+        CHECK_EQ(tc_scene_pool_count(), 1u);
+        CHECK_EQ(tc_scene_pool_live_count(), 2u);
+        CHECK(run.world.scene_identities() == std::vector<std::string>{"menu"});
+    }
+    CHECK_EQ(run.updates, before + 4);
+    run.complete();
+    CHECK_FALSE(manager.has_scene(room));
+    bool coherent = false;
+    manager.set_work_callback([&] {
+        const auto h = manager.get_scene(room);
+        coherent = tc_scene_pool_is_published(h) && WorldContext::from_scene(h) == run.world &&
+                   run.world.scene_load_status().state == SceneLoadState::Ready &&
+                   tc_scene_get_mode(h) == TC_SCENE_MODE_INACTIVE;
+        manager.set_work_callback({});
+        throw std::runtime_error("observer after commit");
+    });
+    CHECK(run.engine.tick(0.01));
+    CHECK(coherent);
+    const auto h = manager.get_scene(room);
+    CHECK(tc_scene_handle_eq(h, run.seen));
+    CHECK_EQ(tc_scene_time_scale(h), 7.0);
+    REQUIRE(tc_entity_id_valid(run.door));
+    CHECK(tc_entity_id_eq(tc_entity_pool_find_by_uuid(tc_scene_entity_pool(h), "door-uuid"), run.door));
+    CHECK_FALSE(run.engine.render_topology.is_attached(h));
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    CHECK_EQ(run.world.scene_load_status().id, request.id);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::None);
+    CHECK(run.world.preload_scene(room.identity));
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+    REQUIRE(run.world.transition_to(room.identity));
+    run.engine.tick(0);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), h));
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Succeeded);
+    CHECK_EQ(run.calls.load(), 1);
+}
+
+TEST_CASE("Joining a preload before acceptance switches exactly once and preserves STOP") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    tc_scene_set_mode(run.first, TC_SCENE_MODE_STOP);
+    REQUIRE(run.world.preload_scene(room.identity));
+    run.dispatch();
+    const auto id = run.world.scene_load_status().id;
+    REQUIRE(run.world.transition_to(room.identity));
+    run.complete();
+    REQUIRE(run.world.transition_to(room.identity));
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Pending);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    run.engine.tick(0);
+    const auto h = run.engine.scene_manager.get_scene(room);
+    REQUIRE(tc_scene_handle_eq(run.world.primary_scene(), h));
+    CHECK_EQ(run.world.scene_load_status().id, id);
+    CHECK(tc_scene_get_mode(h) == TC_SCENE_MODE_STOP);
+    CHECK(tc_scene_get_mode(run.first) == TC_SCENE_MODE_INACTIVE);
+    const auto revision = tc_scene_render_revision(h);
+    for (int i = 0; i < 3; ++i) run.engine.tick(0);
+    CHECK_EQ(tc_scene_render_revision(h), revision);
+    CHECK_EQ(run.calls.load(), 1);
+}
+
+TEST_CASE("Provider failure releases just the candidate and a cold transition can retry") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    run.throw_on_load = true;
+    REQUIRE(run.world.transition_to(room.identity));
+    run.dispatch();
+    run.complete();
+    run.engine.tick(0);
+    const auto failed = run.world.scene_load_status();
+    CHECK(failed.state == SceneLoadState::Failed);
+    CHECK(failed.transition == SceneTransitionState::Failed);
+    CHECK_EQ(failed.error, std::string("controlled provider failure"));
+    CHECK_FALSE(tc_scene_alive(run.seen));
+    CHECK_EQ(tc_scene_pool_live_count(), 1u);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    run.throw_on_load = false;
+    REQUIRE(run.world.transition_to(room.identity));
+    CHECK(run.world.scene_load_status().id > failed.id);
+    run.dispatch();
+    run.complete();
+    run.engine.tick(0);
+    CHECK(run.world.scene_load_status().transition == SceneTransitionState::Succeeded);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.seen));
+    CHECK_EQ(run.calls.load(), 2);
+}
+
+TEST_CASE("A competing registration survives return of a stale load") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    REQUIRE(run.world.transition_to(room.identity));
+    run.dispatch();
+    auto other = run.engine.scene_manager.create_scene(room);
+    REQUIRE(run.engine.bind_runtime_scene(other));
+    run.complete();
+    run.engine.tick(0);
+    CHECK_FALSE(tc_scene_alive(run.seen));
+    CHECK(tc_scene_handle_eq(run.engine.scene_manager.get_scene(room), other));
+    CHECK(WorldContext::from_scene(other) == run.world);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Failed);
+    CHECK_EQ(tc_scene_pool_live_count(), 2u);
+}
+
+TEST_CASE("A world binding conflict rolls back a private publication without a manager wake") {
+    Run run;
+    run.start();
+    run.observe_completion();
+    REQUIRE(run.world.transition_to(room.identity));
+    run.dispatch();
+    auto& manager = run.engine.scene_manager;
+    const auto competing = manager.create_scene(room);
+    REQUIRE(run.engine.bind_runtime_scene(competing));
+    REQUIRE(manager.unregister_scene(room));
+    run.complete();
+    int wakes = 0;
+    manager.set_work_callback([&] { ++wakes; });
+    run.engine.tick(0);
+    manager.set_work_callback({});
+    CHECK_EQ(wakes, 0);
+    CHECK_FALSE(manager.has_scene(room));
+    CHECK_FALSE(tc_scene_alive(run.seen));
+    CHECK(WorldContext::from_scene(competing) == run.world);
+    CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Failed);
+    REQUIRE(run.engine.unbind_runtime_scene(competing));
+    tc_scene_free(competing);
+}
+
+TEST_CASE("Render preparation failure retains explicit preloads and removes only transition-owned rooms") {
+    for (bool preload : {false, true}) {
+        Run run;
+        run.start();
+        run.observe_completion();
+        if (preload) REQUIRE(run.world.preload_scene(room.identity));
+        REQUIRE(run.world.transition_to(room.identity));
+        run.dispatch();
+        run.complete();
+        auto& manager = run.engine.scene_manager;
+        run.engine.rendering_manager.set_display_factory(
+            [](const std::string&) { return TC_DISPLAY_HANDLE_INVALID; });
+        // Configure a failing output on the consuming side, after the world
+        // binding and before activation. No rendering calls from the provider.
+        manager.set_work_callback([&] {
+            manager.set_work_callback({});
+            tc_viewport_config viewport;
+            tc_viewport_config_init(&viewport);
+            viewport.name = "Broken";
+            viewport.display_name = "Unavailable";
+            viewport.enabled = true;
+            tc_scene_add_viewport_config(manager.get_scene(room), &viewport);
+        });
+        run.engine.tick(0);
+        const auto status = run.world.scene_load_status();
+        CHECK(status.transition == SceneTransitionState::Failed);
+        CHECK_FALSE(status.error.empty());
+        CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
+        CHECK(tc_scene_get_mode(run.first) == TC_SCENE_MODE_PLAY);
+        CHECK_EQ(manager.has_scene(room), preload);
+        CHECK_EQ(tc_scene_alive(run.seen), preload);
+        if (preload) {
+            REQUIRE(status.state == SceneLoadState::Ready);
+            CHECK(tc_scene_get_mode(run.seen) == TC_SCENE_MODE_INACTIVE);
+            tc_scene_clear_viewport_configs(run.seen);
+            REQUIRE(run.world.transition_to(room.identity));
+            run.engine.tick(0);
+            CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.seen));
+            CHECK_EQ(run.calls.load(), 1);
+        } else {
+            CHECK(status.state == SceneLoadState::Failed);
+            CHECK_EQ(tc_scene_pool_live_count(), 1u);
+        }
+    }
+}
+
+TEST_CASE("Session end cancels a queued, running or already posted job before unbinding") {
+    for (int phase = 0; phase < 3; ++phase) {
+        Run run;
+        run.start();
+        run.observe_completion();
+        REQUIRE(run.world.transition_to(room.identity));
+        if (phase > 0) run.dispatch();
+        if (phase > 1) run.complete();
+        REQUIRE(run.engine.end_session());
+        CHECK_EQ(run.calls.load(), phase == 0 ? 0 : 1);
+        CHECK_EQ(run.cancelled.load(), phase == 1);
+        CHECK_FALSE(run.world.valid());
+        CHECK(run.world.scene_load_status().state == SceneLoadState::Cancelled);
+        CHECK(run.world.scene_load_status().transition == SceneTransitionState::Cancelled);
+        CHECK_FALSE(tc_scene_alive(run.seen));
+        CHECK_EQ(tc_scene_pool_live_count(), 1u);
+        REQUIRE(run.engine.begin_session());
+        REQUIRE(run.engine.bind_runtime_scene(run.first));
+        run.engine.tick(0);
+        CHECK_FALSE(run.engine.scene_manager.has_scene(room));
+        CHECK_FALSE(tc_scene_handle_valid(WorldContext::from_scene(run.first).primary_scene()));
+    }
+}
+
+TEST_CASE("An idle planned loop waits during loading and consumes a completion signalled before sleep") {
+    Run run;
+    run.start(false);
+    int waits = 0, frames = 0, polls = 0;
+    bool timed_out = false;
+    std::binary_semaphore notified{0};
+    std::binary_semaphore wake_sent{0};
+    std::binary_semaphore accepted{0};
+    std::atomic<bool> blocked_tick{false};
+    auto connection = run.engine.attach_loop_client(EngineLoopClient{
+        .poll_events = [&] { if (++polls > 6) run.engine.stop(); },
+        .should_continue = [] { return true; }, .on_shutdown = [] {},
+        .plan_work = [](double) { return EngineLoopPlan{}; },
+        .wait_until = [&](std::optional<double> deadline) {
+            ++waits;
+            CHECK_FALSE(deadline.has_value());
+            if (waits != 1 || !run.entered.try_acquire_for(5s)) {
+                timed_out = true;
+                run.engine.stop();
+                return;
+            }
+            run.resume.release();
+            // The producer has posted the wake between planning and sleeping.
+            if (!wake_sent.try_acquire_for(5s) || !notified.try_acquire_for(5s)) {
+                timed_out = true;
+                run.engine.stop();
+            }
+        },
+        .wake = [&] {
+            if (run.signal_completion.exchange(false)) {
+                notified.release();
+                wake_sent.release();
+                // The consumer must be able to take the result while the
+                // producer is still inside wake(), without joining the worker.
+                if (!accepted.try_acquire_for(5s)) blocked_tick = true;
+            }
+        },
+        .after_frame = [&] {
+            ++frames;
+            if (run.world.scene_load_status().state == SceneLoadState::Ready) {
+                accepted.release();
+                run.engine.stop();
+            }
+        },
+    });
+    REQUIRE(run.world.preload_scene(room.identity));
+    run.engine.run();
+    CHECK_FALSE(timed_out);
+    CHECK_EQ(waits, 1);
+    CHECK_EQ(frames, 2);
+    CHECK_EQ(run.calls.load(), 1);
+    CHECK(tc_scene_alive(run.engine.scene_manager.get_scene(room)));
+    CHECK_FALSE(tc_scene_handle_valid(run.world.primary_scene()));
+    REQUIRE(run.engine.end_session());
+    CHECK_FALSE(blocked_tick.load());
+}

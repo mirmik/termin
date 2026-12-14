@@ -14,6 +14,24 @@
 
 namespace termin {
 
+    enum class SceneLoadState { None, Queued, Loading, Ready, Failed, Cancelled };
+    enum class SceneTransitionState { None, Pending, Succeeded, Failed, Cancelled };
+
+    // Snapshot of the latest request in this session. Never exposes a private handle.
+    struct SceneLoadStatus {
+        std::uint64_t id = 0;
+        std::string identity;
+        SceneLoadState state = SceneLoadState::None;
+        SceneTransitionState transition = SceneTransitionState::None;
+        std::string error;
+        bool explicit_preload = false;
+
+        bool pending() const noexcept {
+            return state == SceneLoadState::Queued || state == SceneLoadState::Loading ||
+                   transition == SceneTransitionState::Pending;
+        }
+    };
+
     class EngineCore;
     class WorldControllerRef;
 
@@ -48,6 +66,8 @@ namespace termin {
         std::optional<WorldControllerRef> controller() const noexcept;
         tc_scene_handle primary_scene() const noexcept;
         std::vector<std::string> scene_identities() const;
+        bool preload_scene(std::string_view scene_identity) const;
+        SceneLoadStatus scene_load_status() const;
         bool transition_to(std::string_view scene_identity) const;
 
         tc_world_context* native_handle() const noexcept {

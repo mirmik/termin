@@ -4,24 +4,43 @@
 #include <functional>
 #include <vector>
 
-#include <termin/engine/world_context.h>
+#include <termin/engine/world_controller.hpp>
 
 namespace termin {
+    class SceneManager;
+    class SceneCandidate;
+    struct SceneKey;
     namespace engine_detail {
+
+        // The only operation allowed between catalog insertion and commit.
+        struct ScenePublication {
+            SceneManager& manager;
+            const SceneKey& key;
+            SceneCandidate& owner;
+            bool commit() const;
+        };
 
         tc_world_context* create_world_context(tc_world_controller_instance* controller) noexcept;
         void invalidate_world_context(tc_world_context* context) noexcept;
         struct WorldContextSceneRequest {
+            std::uint64_t id = 0;
             std::string identity;
             tc_scene_handle scene = TC_SCENE_HANDLE_INVALID;
         };
 
         bool bind_world_context_scene(tc_world_context* context,
                                       const std::string& identity,
-                                      tc_scene_handle scene) noexcept;
+                                      tc_scene_handle scene,
+                                      const ScenePublication* publication = nullptr);
+        void enable_scene_preload(tc_world_context* context);
+        void stop_scene_requests(tc_world_context* context);
+        SceneLoadStatus scene_request(tc_world_context* context);
+        bool scene_request_ready(tc_world_context* context, std::uint64_t id);
+        void finish_scene_request(tc_world_context* context, std::uint64_t id, const char* error = nullptr,
+                                  bool discarded = false);
         bool unbind_world_context_scene(tc_world_context* context, tc_scene_handle scene) noexcept;
         std::vector<std::string> world_context_scene_identities(const tc_world_context* context);
-        WorldContextSceneRequest take_world_context_primary_request(tc_world_context* context) noexcept;
+        WorldContextSceneRequest take_world_context_primary_request(tc_world_context* context);
         bool world_context_has_pending_request(const tc_world_context* context) noexcept;
         void set_world_context_work_callback(tc_world_context* context, std::function<void()> callback);
         bool publish_world_context_primary_scene(tc_world_context* context,

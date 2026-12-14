@@ -1,6 +1,8 @@
 #include <termin/engine/world_controller.hpp>
 
 #include "world_context_internal.hpp"
+#include <termin/scene/internal/scene_candidate.hpp>
+#include <termin/scene/scene_manager.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -32,9 +34,10 @@ struct tc_world_context {
     std::atomic<std::uint64_t> primary_scene{kNoSceneToken};
     mutable std::mutex scenes_mutex;
     std::unordered_map<std::string, std::uint64_t> scenes;
-    bool has_pending_primary_scene = false;
-    std::uint64_t pending_primary_scene = kNoSceneToken;
-    std::string pending_primary_identity;
+    termin::SceneLoadStatus request;
+    std::uint64_t requested_scene = kNoSceneToken;
+    bool accepting_requests = true;
+    bool preload_enabled = false;
     std::function<void()> work_callback;
 
     tc_world_context(std::uint64_t generation_value,
@@ -182,64 +185,59 @@ extern "C" {
         return tc_scene_alive(scene) ? scene : TC_SCENE_HANDLE_INVALID;
     }
 
-    bool tc_world_context_transition_to(tc_world_context* context, const char* scene_identity) {
-        if (!tc_world_context_is_valid(context)) {
-            tc_log(TC_LOG_ERROR, "[WorldContext] Cannot transition through an inactive context");
+    static bool request_scene(tc_world_context* context, const char* identity, bool preload) try {
+        using namespace termin;
+        if (!tc_world_context_is_valid(context) || !identity || !*identity) {
+            tc_log_error("[WorldContext] Scene request requires an active context and non-empty identity");
             return false;
         }
-        if (!scene_identity || !scene_identity[0]) {
-            tc_log(TC_LOG_ERROR, "[WorldContext] Scene transition requires a non-empty identity");
-            return false;
-        }
-
         std::unique_lock lock(context->scenes_mutex);
-        const auto catalog_entry = context->scenes.find(scene_identity);
-        const tc_scene_handle scene = catalog_entry == context->scenes.end()
-                                          ? TC_SCENE_HANDLE_INVALID
-                                          : scene_from_token(catalog_entry->second);
-        const std::uint64_t token = scene_token(scene);
-        if (context->has_pending_primary_scene) {
-            if (context->pending_primary_identity == scene_identity) {
-                return true;
-            }
-            tc_log(TC_LOG_ERROR, "[WorldContext] Another primary scene request is already pending");
+        if (!context->accepting_requests || (preload && !context->preload_enabled)) {
+            tc_log_error("[WorldContext] Scene request unavailable for '%s'", identity);
             return false;
         }
-        if (tc_scene_handle_valid(scene)) {
-            if (!tc_scene_alive(scene)) {
-                tc_log(TC_LOG_ERROR,
-                       "[WorldContext] Bound scene '%s' is no longer alive",
-                       scene_identity);
+        auto& current = context->request;
+        if (current.pending()) {
+            if (current.identity != identity) {
+                tc_log_error("[WorldContext] Another scene request is already pending");
                 return false;
             }
-            if (!scene_is_bound_to_context(context, scene)) {
-                tc_log(TC_LOG_ERROR,
-                       "[WorldContext] Primary scene request target is not bound to this RuntimeSession");
-                return false;
-            }
-            if (context->primary_scene.load(std::memory_order_acquire) == token) {
-                return true;
-            }
-            if (tc_scene_get_mode(scene) != TC_SCENE_MODE_INACTIVE) {
-                tc_log(TC_LOG_ERROR, "[WorldContext] Primary scene request target must be inactive");
-                return false;
-            }
+            if (preload) current.explicit_preload = true;
+            else current.transition = SceneTransitionState::Pending;
+            return true;
         }
 
-        context->has_pending_primary_scene = true;
-        context->pending_primary_scene = token;
-        context->pending_primary_identity = scene_identity;
-        if (!tc_world_context_is_valid(context)) {
-            context->has_pending_primary_scene = false;
-            context->pending_primary_scene = kNoSceneToken;
-            context->pending_primary_identity.clear();
-            tc_log(TC_LOG_ERROR, "[WorldContext] RuntimeSession ended while queuing a primary scene request");
+        const auto entry = context->scenes.find(identity);
+        const auto token = entry == context->scenes.end() ? kNoSceneToken : entry->second;
+        const auto scene = scene_from_token(token);
+        const bool bound = tc_scene_handle_valid(scene);
+        const bool primary = bound && context->primary_scene.load(std::memory_order_acquire) == token;
+        if (bound && (!tc_scene_alive(scene) || !scene_is_bound_to_context(context, scene) ||
+                      (!primary && tc_scene_get_mode(scene) != TC_SCENE_MODE_INACTIVE))) {
+            tc_log_error("[WorldContext] Invalid or active scene request target '%s'", identity);
             return false;
         }
+        const bool ready = bound && (preload || primary);
         const auto wake = context->work_callback;
+        current = SceneLoadStatus{current.id + 1, identity,
+                                  ready ? SceneLoadState::Ready : SceneLoadState::Queued,
+                                  preload ? SceneTransitionState::None :
+                                      (primary ? SceneTransitionState::Succeeded : SceneTransitionState::Pending),
+                                  {}, preload};
+        context->requested_scene = token;
         lock.unlock();
-        if (wake) wake();
+        if (!ready && wake) {
+            try { wake(); }
+            catch (...) { tc_log_error("[WorldContext] Failed to wake the loop for a queued scene request"); }
+        }
         return true;
+    } catch (...) {
+        tc_log_error("[WorldContext] Failed to queue scene request");
+        return false;
+    }
+
+    bool tc_world_context_transition_to(tc_world_context* context, const char* scene_identity) {
+        return request_scene(context, scene_identity, false);
     }
 
     tc_world_context* tc_world_context_acquire_from_scene(tc_scene_handle scene) {
@@ -383,6 +381,14 @@ namespace termin {
         return engine_detail::world_context_scene_identities(_native);
     }
 
+    bool WorldContext::preload_scene(std::string_view identity) const {
+        return request_scene(_native, std::string(identity).c_str(), true);
+    }
+
+    SceneLoadStatus WorldContext::scene_load_status() const {
+        return engine_detail::scene_request(_native);
+    }
+
     bool WorldContext::transition_to(std::string_view scene_identity) const {
         const std::string owned_identity(scene_identity);
         return tc_world_context_transition_to(_native, owned_identity.c_str());
@@ -426,9 +432,7 @@ namespace termin {
             context->active.store(false, std::memory_order_release);
             {
                 std::lock_guard lock(context->scenes_mutex);
-                context->has_pending_primary_scene = false;
-                context->pending_primary_scene = kNoSceneToken;
-                context->pending_primary_identity.clear();
+                context->accepting_requests = false;
                 context->scenes.clear();
                 context->work_callback = {};
             }
@@ -436,77 +440,69 @@ namespace termin {
             context->controller.store(nullptr, std::memory_order_release);
         }
 
+        bool ScenePublication::commit() const {
+            return manager.register_scene_impl(key, owner.handle(), &owner, false);
+        }
+
         bool bind_world_context_scene(tc_world_context* context,
                                       const std::string& identity,
-                                      tc_scene_handle scene) noexcept {
+                                      tc_scene_handle scene,
+                                      const ScenePublication* publication) {
             if (!tc_world_context_is_valid(context)) {
                 tc_log(TC_LOG_ERROR, "[WorldContext] Cannot bind a scene to an inactive context");
                 return false;
             }
-            if (!tc_scene_pool_is_published(scene)) {
-                tc_log(TC_LOG_ERROR, "[WorldContext] Cannot bind an invalid or unpublished scene");
+            const bool published = tc_scene_pool_is_published(scene);
+            if (!tc_scene_alive(scene) || (publication ? published : !published) ||
+                (publication && (!tc_scene_handle_eq(publication->owner.handle(), scene) ||
+                                 publication->key.identity != identity))) {
+                tc_log_error("[WorldContext] Scene lifetime or publication state does not match the binding");
                 return false;
             }
             if (identity.empty()) {
                 tc_log(TC_LOG_ERROR, "[WorldContext] Cannot bind a scene with an empty identity");
                 return false;
             }
-            const std::uint64_t token = scene_token(scene);
-            std::lock_guard lock(context->scenes_mutex);
-            const auto same_identity = context->scenes.find(identity);
-            bool catalog_already_bound = false;
-            if (same_identity != context->scenes.end()) {
-                if (same_identity->second == token) {
-                    catalog_already_bound = true;
-                } else {
-                    tc_log(TC_LOG_ERROR,
-                           "[WorldContext] Runtime scene identity '%s' is already bound",
-                           identity.c_str());
-                    return false;
-                }
-            }
-            if (!catalog_already_bound) {
-                const auto same_scene = std::find_if(
-                    context->scenes.begin(), context->scenes.end(), [token](const auto& entry) {
-                        return entry.second == token;
-                    });
-                if (same_scene != context->scenes.end()) {
-                    tc_log(TC_LOG_ERROR,
-                           "[WorldContext] Scene is already bound as '%s'",
-                           same_scene->first.c_str());
-                    return false;
-                }
-            }
+            // Extension construction may notify an ordinary scene's observers.
+            // A private scene has no work callback. Never hold the catalog lock here.
             if (!tc_world_context_scene_extension_init() ||
                 !tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_WORLD_CONTEXT)) {
-                tc_log(TC_LOG_ERROR, "[WorldContext] Failed to attach the transient scene extension");
+                tc_log_error("[WorldContext] Failed to attach the transient scene extension");
+                return false;
+            }
+            auto* extension = world_context_extension(scene);
+            if (!extension || !tc_world_context_is_valid(context)) return false;
+            if (extension->context && !scene_is_bound_to_context(context, scene) &&
+                tc_world_context_generation_is_valid(extension->context, extension->generation)) {
+                tc_log_error("[WorldContext] Scene is already bound to another live RuntimeSession");
                 return false;
             }
 
-            auto* extension = world_context_extension(scene);
-            if (!extension) {
-                tc_log(TC_LOG_ERROR, "[WorldContext] Attached scene extension is unavailable");
-                return false;
-            }
-            if (extension->context == context && extension->generation == context->generation) {
-                if (!catalog_already_bound) {
-                    context->scenes.emplace(identity, token);
+            const auto token = scene_token(scene);
+            std::lock_guard lock(context->scenes_mutex);
+            for (const auto& [key, value] : context->scenes) {
+                if (key == identity || value == token) {
+                    if (key == identity && value == token && !publication) return true;
+                    tc_log_error("[WorldContext] Runtime scene binding conflict for '%s'", identity.c_str());
+                    return false;
                 }
-                return true;
             }
-            if (extension->context &&
-                tc_world_context_generation_is_valid(extension->context, extension->generation)) {
-                tc_log(TC_LOG_ERROR, "[WorldContext] Scene is already bound to another live RuntimeSession");
-                return false;
+
+            // Reserve the catalog entry first. The private commit is internal,
+            // never invokes observers and can still fail allocating the manager entry.
+            const auto entry = context->scenes.emplace(identity, token).first;
+            try {
+                if (publication && !publication->commit()) {
+                    context->scenes.erase(entry);
+                    return false;
+                }
+            } catch (...) {
+                context->scenes.erase(entry);
+                throw;
             }
-            if (extension->context) {
-                tc_world_context_release(extension->context);
-            }
+            if (extension->context) tc_world_context_release(extension->context);
             extension->context = tc_world_context_retain(context);
             extension->generation = context->generation;
-            if (!catalog_already_bound) {
-                context->scenes.emplace(identity, token);
-            }
             return true;
         }
 
@@ -552,10 +548,35 @@ namespace termin {
             return identities;
         }
 
+        void enable_scene_preload(tc_world_context* context) {
+            std::lock_guard lock(context->scenes_mutex);
+            context->preload_enabled = true;
+        }
+
+        static void cancel_request(tc_world_context* context) {
+            auto& request = context->request;
+            if (!request.pending()) return;
+            request.state = SceneLoadState::Cancelled;
+            if (request.transition == SceneTransitionState::Pending)
+                request.transition = SceneTransitionState::Cancelled;
+        }
+
+        void stop_scene_requests(tc_world_context* context) {
+            std::lock_guard lock(context->scenes_mutex);
+            context->accepting_requests = false;
+            cancel_request(context);
+        }
+
+        SceneLoadStatus scene_request(tc_world_context* context) {
+            if (!context) return {};
+            std::lock_guard lock(context->scenes_mutex);
+            return context->request;
+        }
+
         bool world_context_has_pending_request(const tc_world_context* context) noexcept {
             if (!context) return false;
             std::lock_guard lock(context->scenes_mutex);
-            return context->has_pending_primary_scene;
+            return context->request.state == SceneLoadState::Queued;
         }
 
         void set_world_context_work_callback(tc_world_context* context, std::function<void()> callback) {
@@ -564,21 +585,31 @@ namespace termin {
             context->work_callback = std::move(callback);
         }
 
-        WorldContextSceneRequest take_world_context_primary_request(tc_world_context* context) noexcept {
-            if (!tc_world_context_is_valid(context)) {
-                return {};
-            }
+        WorldContextSceneRequest take_world_context_primary_request(tc_world_context* context) {
             std::lock_guard lock(context->scenes_mutex);
-            if (!context->has_pending_primary_scene) {
-                return {};
-            }
-            WorldContextSceneRequest request{
-                std::move(context->pending_primary_identity),
-                scene_from_token(context->pending_primary_scene)};
-            context->has_pending_primary_scene = false;
-            context->pending_primary_scene = kNoSceneToken;
-            context->pending_primary_identity.clear();
-            return request;
+            auto& request = context->request;
+            if (request.state != SceneLoadState::Queued) return {};
+            WorldContextSceneRequest result{request.id, request.identity, scene_from_token(context->requested_scene)};
+            request.state = SceneLoadState::Loading;
+            return result;
+        }
+
+        bool scene_request_ready(tc_world_context* context, std::uint64_t id) {
+            std::lock_guard lock(context->scenes_mutex);
+            auto& request = context->request;
+            if (request.id != id || request.state != SceneLoadState::Loading) return false;
+            request.state = SceneLoadState::Ready;
+            return request.transition == SceneTransitionState::Pending;
+        }
+
+        void finish_scene_request(tc_world_context* context, std::uint64_t id, const char* error, bool discarded) {
+            std::lock_guard lock(context->scenes_mutex);
+            auto& request = context->request;
+            if (request.id != id || !request.pending()) return;
+            if (discarded || request.state != SceneLoadState::Ready) request.state = SceneLoadState::Failed;
+            if (request.transition == SceneTransitionState::Pending)
+                request.transition = error ? SceneTransitionState::Failed : SceneTransitionState::Succeeded;
+            if (error) request.error = error;
         }
 
         bool publish_world_context_primary_scene(tc_world_context* context,
@@ -605,11 +636,8 @@ namespace termin {
                 return;
             }
             std::lock_guard lock(context->scenes_mutex);
-            if (context->has_pending_primary_scene && context->pending_primary_scene == token) {
-                context->has_pending_primary_scene = false;
-                context->pending_primary_scene = kNoSceneToken;
-                context->pending_primary_identity.clear();
-            }
+            if (context->request.state == SceneLoadState::Queued && context->requested_scene == token)
+                cancel_request(context);
             std::uint64_t expected = token;
             context->primary_scene.compare_exchange_strong(
                 expected, kNoSceneToken, std::memory_order_acq_rel, std::memory_order_acquire);

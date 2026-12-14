@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -23,6 +24,10 @@ extern "C" {
 namespace termin {
 
     class SceneCandidate;
+    namespace engine_detail {
+        class RuntimeSession;
+        struct ScenePublication;
+    }
 
     // Owner-scoped continuous activity. Safe to release after scene destruction.
     class TERMIN_ENGINE_API SceneUpdateRequest {
@@ -91,12 +96,16 @@ namespace termin {
         SceneElevationCallback _scene_elevator;
         std::unordered_set<SceneKey, SceneKeyHash> _elevating_scenes;
         EntityClassificationRegistry _entity_classification;
-        std::function<void()> _work_changed;
+        std::shared_ptr<std::function<void()>> _work_changed;
 
     private:
         friend class EngineCore;
+        friend class engine_detail::RuntimeSession;
+        friend struct engine_detail::ScenePublication;
         void shutdown();
-        bool register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate);
+        const SceneKey* registered_key(tc_scene_handle scene) const noexcept;
+        bool register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate,
+                                 bool notify = true);
 
     public:
         SceneManager();

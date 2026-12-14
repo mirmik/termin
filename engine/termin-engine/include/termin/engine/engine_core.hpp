@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stop_token>
 
 namespace termin {
 
@@ -21,6 +22,7 @@ namespace termin {
         struct EngineLoopState;
         struct EngineFrameCompletionState;
         class RuntimeSession;
+        class SceneLoadWorker;
     } // namespace engine_detail
 
     // All deadlines use the host monotonic clock in seconds. A service deadline
@@ -43,6 +45,8 @@ namespace termin {
         // the explicit frame-driven contract (player and legacy external hosts).
         std::function<EngineLoopPlan(double)> plan_work;
         std::function<void(std::optional<double>)> wait_until;
+        // May be invoked from a producer. Signal a persistent event even
+        // before wait_until starts. Do not call back into the engine here.
         std::function<void()> wake;
         std::function<void(double)> before_frame;
         std::function<void()> after_frame;
@@ -174,6 +178,8 @@ namespace termin {
     private:
         std::shared_ptr<engine_detail::EngineLoopState> _loop_state;
         std::shared_ptr<engine_detail::EngineFrameCompletionState> _frame_completion_state;
+        friend class engine_detail::RuntimeSession;
+        std::unique_ptr<engine_detail::SceneLoadWorker> _scene_loader;
         std::unique_ptr<engine_detail::RuntimeSession> _runtime_session;
         std::atomic<double> _target_fps{60.0};
         bool _profile_ui = false;
@@ -257,6 +263,11 @@ namespace termin {
         bool begin_session();
         bool begin_session(WorldControllerInstance&& controller);
         bool end_session();
+
+        // Opt in once per active session. Fill only the borrowed private scene,
+        // throw on failure, and cooperate with cancellation during end_session.
+        using SceneLoadProvider = std::function<void(const SceneKey&, tc_scene_handle, std::stop_token)>;
+        bool set_scene_load_provider(SceneLoadProvider provider);
         bool bind_runtime_scene(tc_scene_handle scene);
         bool unbind_runtime_scene(tc_scene_handle scene);
         bool has_runtime_session() const noexcept {
