@@ -128,6 +128,19 @@ int main() {
     }
     try {
         require(device != nullptr, "D3D11 device is unavailable");
+        // D3D11 can work in a non-interactive session where D3D9Ex is unavailable.
+        // Probe independently so a broken bridge still fails the test.
+        Microsoft::WRL::ComPtr<IDirect3D9Ex> d3d9;
+        const HRESULT hr = Direct3DCreate9Ex(D3D_SDK_VERSION, d3d9.GetAddressOf());
+        if (hr == D3DERR_NOTAVAILABLE) {
+            std::fprintf(stderr, "D3DImage color test unavailable: Direct3DCreate9Ex returned "
+                                 "D3DERR_NOTAVAILABLE (0x%08lX) in this session\n",
+                         static_cast<unsigned long>(hr));
+            return 77;
+        }
+        require_hr(hr, "Direct3DCreate9Ex");
+        d3d9.Reset();
+
         InteropClaim claim(*device);
         std::unique_ptr<void, decltype(&tgfx2_interop_destroy_d3d11_d3dimage_bridge)> bridge(
             tgfx2_interop_create_d3d11_d3dimage_bridge(4, 3), tgfx2_interop_destroy_d3d11_d3dimage_bridge);

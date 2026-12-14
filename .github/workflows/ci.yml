@@ -180,10 +180,14 @@ jobs:
         with:
           python-version: "3.14"
 
-      - name: Setup .NET
+      # The isolated WPF consumer restores and runs both target frameworks.
+      # Install the 3.1 reference packs and Desktop runtime alongside .NET 8.
+      - name: Setup .NET for Graphics consumers
         uses: actions/setup-dotnet@v5
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: |
+            3.1.426
+            8.0.x
 
       - name: Build and test Graphics NuGet candidate
         shell: pwsh
