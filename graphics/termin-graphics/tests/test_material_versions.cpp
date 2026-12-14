@@ -16,7 +16,6 @@ namespace {
             tc_material_init();
         }
         ~Registries() {
-            tc_resource_clear_loader();
             tc_material_shutdown();
             tc_texture_shutdown();
             tc_shader_shutdown();
@@ -356,20 +355,31 @@ TEST_CASE("material loader may grow the pool, fail and retry without reviving an
     CHECK(std::string(loader.target.name()) == "pending");
     CHECK(!loader.target.edit());
     CHECK(!loader.target.is_loaded());
-    tc_resource_set_loader(
-        +[](const char* uuid, void* context) {
-            auto& state = *static_cast<Loader*>(context);
-            ++state.calls;
-            state.reentered |= bool(state.target.read_loaded());
-            std::vector<TcMaterial> growth;
-            for (unsigned i = 0; i < 128; ++i)
-                growth.emplace_back(TcMaterial::create("other"));
-            if (state.calls == 1 || std::strcmp(uuid, "target"))
-                return false;
-            auto draft = state.target.edit_empty(0);
-            return draft && draft.add_phase(tc_shader_handle_invalid(), "opaque") && draft.commit();
-        },
-        &loader);
+    tc_resource_load_provider provider{};
+    provider.user = &loader;
+    provider.prepare = [](const tc_resource_load_context* context, void* user) -> void* {
+        auto& state = *static_cast<Loader*>(user);
+        ++state.calls;
+        state.reentered |= bool(state.target.read_loaded());
+        std::vector<TcMaterial> growth;
+        for (unsigned i = 0; i < 128; ++i)
+            growth.emplace_back(TcMaterial::create("other"));
+        if (state.calls == 1 || std::strcmp(context->uuid, "target"))
+            return nullptr;
+        auto* draft = tc_material_edit_empty(context->handle, static_cast<uint32_t>(context->expected_version));
+        if (draft && !tc_material_add_phase(draft, tc_shader_handle_invalid(), "opaque", 0)) {
+            tc_material_edit_discard(draft);
+            return nullptr;
+        }
+        return draft;
+    };
+    provider.discard = [](void* draft, void*) { tc_material_edit_discard(static_cast<tc_material*>(draft)); };
+    CHECK_FALSE(tc_material_register_loader(provider));
+    provider.commit = [](const tc_resource_load_context*, void* draft, void*) {
+        return tc_material_edit_commit(static_cast<tc_material*>(draft));
+    };
+    const auto token = tc_material_register_loader(provider);
+    REQUIRE(token);
     CHECK(!loader.target.ensure_loaded());
     CHECK(!loader.target.is_loaded());
     CHECK(loader.target.ensure_loaded());
@@ -384,6 +394,52 @@ TEST_CASE("material loader may grow the pool, fail and retry without reviving an
     CHECK(loader.target.version() == 0);
     CHECK(loader.target.ensure_loaded());
     CHECK(loader.calls == 3);
+    CHECK(tc_resource_load_unregister(token));
+}
+
+TEST_CASE("material frame reads queue once and a retained publication can be copied after retirement") {
+    Registries registries;
+    struct Loader {
+        tc_resource_load_job* queued = nullptr;
+        int calls = 0;
+        int submissions = 0;
+    } loader;
+    tc_resource_load_provider provider{};
+    provider.user = &loader;
+    provider.prepare = [](const tc_resource_load_context* context, void* user) -> void* {
+        ++static_cast<Loader*>(user)->calls;
+        return tc_material_edit_empty(context->handle, static_cast<uint32_t>(context->expected_version));
+    };
+    provider.discard = [](void* draft, void*) { tc_material_edit_discard(static_cast<tc_material*>(draft)); };
+    provider.commit = [](const tc_resource_load_context*, void* draft, void*) {
+        return tc_material_edit_commit(static_cast<tc_material*>(draft));
+    };
+    provider.submit = [](tc_resource_load_job* job, void* user) {
+        auto& state = *static_cast<Loader*>(user);
+        ++state.submissions;
+        state.queued = job;
+        return true;
+    };
+    const auto token = tc_material_register_loader(provider);
+    REQUIRE(token);
+    auto material = TcMaterial::adopt(tc_material_declare("frame-material", "Original"));
+    CHECK_FALSE(material.read_for_frame());
+    CHECK_FALSE(TcMaterialRead::read_for_frame(material.handle));
+    CHECK_FALSE(material.read_loaded());
+    REQUIRE(loader.queued);
+    CHECK(loader.submissions == 1);
+    CHECK(loader.calls == 0);
+    tc_resource_load_run(loader.queued);
+    auto held = material.read_for_frame();
+    REQUIRE(held);
+    const auto old = material.handle;
+    material = {};
+    CHECK(!tc_material_is_valid(old));
+    auto copy = TcMaterial::adopt(tc_material_copy_version(held.get(), nullptr));
+    REQUIRE(copy.is_loaded());
+    CHECK(std::string(copy.name()) == "Original_copy");
+    CHECK(loader.calls == 1);
+    CHECK(tc_resource_load_unregister(token));
 }
 
 GUARD_TEST_MAIN();

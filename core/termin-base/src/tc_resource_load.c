@@ -45,6 +45,16 @@ typedef struct registration {
     size_t refs; // registry plus leaders, never joiners
 } registration;
 
+typedef struct continuation {
+    tc_resource_load_ticket* dependency;
+    tc_resource_load_resume_fn resume;
+    void (*release)(void*);
+    void* state;
+    tc_resource_load_mode mode;
+    uint64_t expected;
+    char uuid[TC_UUID_SIZE];
+} continuation;
+
 struct tc_resource_load_ticket {
     struct tc_resource_load_ticket* next;
     registration* owner; // only while linked
@@ -52,6 +62,8 @@ struct tc_resource_load_ticket {
     size_t refs; // one leader and zero or more independent observers
     tc_resource_load_result result;
     bool committing;
+    continuation* after;
+    bool suspended; // no provider call on the stack, safe to resume
 };
 
 struct tc_resource_load_job {
@@ -66,6 +78,7 @@ static tc_resource_load_ticket* active;
 static uint64_t next_token = 1;
 static size_t live_providers;
 static bool stopped;
+static void drain_ready(bool allow_resume);
 
 static registration* find_provider(tc_resource_store* store) {
     for (registration* p = providers; p; p = p->next) {
@@ -135,6 +148,7 @@ bool tc_resource_load_unregister(uint64_t token) {
     unlock();
     if (!p)
         return false;
+    drain_ready(false);
     release_provider(p);
     return true;
 }
@@ -146,6 +160,7 @@ void tc_resource_load_stop(void) {
     providers = NULL;
     cancel_locked(NULL);
     unlock();
+    drain_ready(false);
     while (detached) {
         registration* next = detached->next;
         release_provider(detached);
@@ -206,7 +221,7 @@ static tc_resource_load_result select_request(tc_resource_load_context* context,
         return TC_LOAD_CANCELLED;
     if (!tc_resource_store_info(context->store, context->handle, info) || !info->published)
         return TC_LOAD_CANCELLED;
-    if (mode == TC_LOAD_ENSURE && info->version)
+    if (mode == TC_LOAD_ENSURE && info->resident)
         return TC_LOAD_LOADED;
     for (const tc_resource_load_context* p = context->parent; p; p = p->parent) {
         if (p->store == context->store && tc_handle_eq(p->handle, context->handle))
@@ -231,7 +246,8 @@ static tc_resource_load_result select_request(tc_resource_load_context* context,
     if (!t)
         return TC_LOAD_FAILED;
     ++owner->refs;
-    *t = (tc_resource_load_ticket){active, owner, context->handle, 1, TC_LOAD_PENDING, false};
+    *t = (tc_resource_load_ticket){
+        .next = active, .owner = owner, .handle = context->handle, .refs = 1, .result = TC_LOAD_PENDING};
     active = t;
     *leader = t;
     context->ticket = t;
@@ -240,16 +256,76 @@ static tc_resource_load_result select_request(tc_resource_load_context* context,
     return TC_LOAD_PENDING;
 }
 
-static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc_resource_load_context* context) {
-    const tc_resource_load_provider* provider = &t->owner->provider;
-    void* candidate = tc_resource_load_poll(t) == TC_LOAD_PENDING ? provider->prepare(context, provider->user) : NULL;
-
-    // Decide between cancellation and commit exactly once. Publication can
-    // release an old snapshot and reenter the coordinator via its disposer.
+bool tc_resource_load_defer(const tc_resource_load_context* context, tc_resource_load_ticket* dependency,
+                            tc_resource_load_resume_fn resume, void (*release_state)(void*), void* state) {
+    if (!context || !context->ticket || !dependency || !resume || !release_state)
+        return false;
+    continuation* next = malloc(sizeof(*next));
+    if (!next) {
+        tc_log_error("[resource_load] continuation allocation failed");
+        return false;
+    }
+    *next = (continuation){.dependency = dependency, .resume = resume, .release = release_state,
+                           .state = state, .expected = context->expected_version, .mode = context->mode};
+    strncpy(next->uuid, context->uuid, sizeof(next->uuid) - 1);
     lock();
-    bool commit = candidate && t->result == TC_LOAD_PENDING;
+    tc_resource_load_ticket* t = (tc_resource_load_ticket*)context->ticket;
+    // The parent path catches recursion on one call stack. These edges also
+    // catch independently started roots trying to suspend on one another.
+    bool cycle = false;
+    for (const tc_resource_load_ticket* p = dependency; p; p = p->after ? p->after->dependency : NULL) {
+        if (p == t) {
+            cycle = true;
+            break;
+        }
+    }
+    bool ok = !cycle && !t->after && !t->committing && t->result == TC_LOAD_PENDING &&
+              dependency->refs < SIZE_MAX;
+    if (ok) {
+        ++dependency->refs;
+        t->after = next;
+    }
+    unlock();
+    if (!ok) {
+        free(next);
+        if (cycle)
+            tc_log_error("[resource_load] deferred dependency cycle at '%s'", context->uuid);
+    }
+    return ok;
+}
+
+static void release_continuation(continuation* next) {
+    if (!next)
+        return;
+    next->release(next->state);
+    tc_resource_load_release(next->dependency);
+    free(next);
+}
+
+static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc_resource_load_context* context,
+                                            continuation* resume) {
+    const tc_resource_load_provider* provider = &t->owner->provider;
+    void* candidate = NULL;
+    if (tc_resource_load_poll(t) == TC_LOAD_PENDING) {
+        candidate = resume ? resume->resume(context, resume->state) : provider->prepare(context, provider->user);
+    }
+
+    release_continuation(resume);
+
+    // Until prepare has returned even a completed dependency cannot resume
+    // this operation. The caller drains ready continuations after this handoff.
+    lock();
+    if (t->after && !candidate && t->result == TC_LOAD_PENDING) {
+        t->suspended = true;
+        unlock();
+        return TC_LOAD_PENDING;
+    }
+    continuation* abandoned = t->after;
+    t->after = NULL;
+    bool commit = !abandoned && candidate && t->result == TC_LOAD_PENDING;
     t->committing = commit;
     unlock();
+    release_continuation(abandoned);
     bool published = false;
     if (commit) {
         published = provider->commit
@@ -273,8 +349,10 @@ static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc
     return result;
 }
 
-static tc_resource_load_result finish(tc_resource_load_ticket* leader, const tc_resource_load_context* context) {
-    tc_resource_load_result result = run_provider(leader, context);
+static void advance(tc_resource_load_ticket* leader, const tc_resource_load_context* context, continuation* resume) {
+    tc_resource_load_result result = run_provider(leader, context, resume);
+    if (result == TC_LOAD_PENDING)
+        return; // the suspended call retains its leader and registration
     if (result == TC_LOAD_FAILED)
         tc_log_error("[resource_load] load failed for '%s'", context->uuid);
     else if (result == TC_LOAD_CANCELLED)
@@ -282,11 +360,62 @@ static tc_resource_load_result finish(tc_resource_load_ticket* leader, const tc_
     tc_resource_store_end_request(context->store, context->handle);
     release_provider(leader->owner);
     tc_resource_load_release(leader);
+}
+
+// No recursive chain of completion callbacks, no worker blocked waiting
+// for work that may be queued behind itself. Claim one call at a time.
+static void drain_ready(bool allow_resume) {
+    for (;;) {
+        lock();
+        tc_resource_load_ticket* t = active;
+        for (; t; t = t->next) {
+            if (!t->suspended)
+                continue;
+            if (t->result != TC_LOAD_PENDING)
+                break;
+            tc_resource_load_result dependency = t->after->dependency->result;
+            if (dependency != TC_LOAD_PENDING && (allow_resume || dependency != TC_LOAD_LOADED))
+                break;
+        }
+        if (!t) {
+            unlock();
+            return;
+        }
+        continuation* next = t->after;
+        t->after = NULL;
+        t->suspended = false;
+        tc_resource_load_result status = next->dependency->result;
+        if (t->result == TC_LOAD_PENDING && status != TC_LOAD_LOADED)
+            t->result = status;
+        char uuid[TC_UUID_SIZE];
+        memcpy(uuid, next->uuid, sizeof(uuid));
+        tc_resource_load_context context = {.store = t->owner->store, .handle = t->handle,
+            .uuid = uuid, .expected_version = next->expected, .ticket = t, .mode = next->mode};
+        unlock();
+        advance(t, &context, next);
+    }
+}
+
+static tc_resource_load_result finish(tc_resource_load_ticket* leader, const tc_resource_load_context* context,
+                                      tc_resource_load_ticket** pending) {
+    lock();
+    ++leader->refs; // independent observer, including while another caller resumes us
+    // Rejecting a frame submission or cancelling a job may propagate errors,
+    // but must never pick up unrelated successful preparations on the caller.
+    bool allow_resume = leader->result == TC_LOAD_PENDING;
+    unlock();
+    advance(leader, context, NULL);
+    drain_ready(allow_resume);
+    tc_resource_load_result result = tc_resource_load_poll(leader);
+    if (result == TC_LOAD_PENDING && pending)
+        *pending = leader;
+    else
+        tc_resource_load_release(leader);
     return result;
 }
 
 void tc_resource_load_run(tc_resource_load_job* job) {
-    finish(job->leader, &job->context);
+    finish(job->leader, &job->context, NULL);
     free(job);
 }
 
@@ -309,7 +438,7 @@ static tc_resource_load_result enqueue(tc_resource_load_ticket* leader, const tc
         if (leader->result == TC_LOAD_PENDING)
             leader->result = TC_LOAD_FAILED;
         unlock();
-        return finish(leader, context);
+        return finish(leader, context, pending);
     }
     job->leader = leader;
     job->context = *context;
@@ -347,14 +476,14 @@ static tc_resource_load_result request(tc_resource_store* store,
         return TC_LOAD_CANCELLED;
     }
 
-    tc_resource_load_context context = {.store = store, .handle = handle, .parent = parent};
+    tc_resource_load_context context = {.store = store, .handle = handle, .parent = parent, .mode = mode};
     tc_resource_record_info info = {0};
     tc_resource_load_ticket* leader = NULL;
     lock();
     tc_resource_load_result result = select_request(&context, mode, pending, &info, &leader);
     unlock();
     if (leader)
-        return deferred ? enqueue(leader, &context, pending) : finish(leader, &context);
+        return deferred ? enqueue(leader, &context, pending) : finish(leader, &context, pending);
 
     if (result == TC_LOAD_REENTRANT)
         tc_log_error("[resource_load] dependency cycle: '%s' requested '%s' again", parent->uuid, info.uuid);

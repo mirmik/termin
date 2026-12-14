@@ -268,7 +268,7 @@ struct VertexInput {
             if (!collect_all_phases && !accepts_phase(context.phase, cast_shadow)) {
                 return true;
             }
-            const auto raw = material.read_loaded();
+            const auto raw = material.read_for_frame();
             if (!raw) {
                 return true;
             }
@@ -296,7 +296,9 @@ struct VertexInput {
                 }
             }
             if (cast_shadow && (collect_all_phases || context.phase == TC_PHASE_SHADOW) && !found_shadow_phase) {
-                const auto fallback = shadow_fallback_material.read_loaded();
+                const auto fallback = shadow_fallback_material.read_for_frame();
+                if (!fallback && shadow_fallback_material.is_valid())
+                    return true;
                 if (!emit_phase(find_phase(fallback.get(), TC_PHASE_SHADOW),
                                 shadow_fallback_material.handle)) {
                     return false;
@@ -603,7 +605,7 @@ struct VertexInput {
     tc_phase_mask LineRenderer::get_phase_mask() const {
         tc_phase_mask mask = TC_PHASE_NONE;
         TcMaterial mat = effective_material();
-        const auto raw = mat.read_loaded();
+        const auto raw = mat.read_for_frame();
         if (!raw)
             return mask;
         for (size_t i = 0; i < raw->phase_count; ++i) {

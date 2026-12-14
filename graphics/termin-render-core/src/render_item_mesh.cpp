@@ -50,9 +50,8 @@ namespace termin {
 
             auto mesh = read_render_item_mesh(item.payload.mesh);
             if (!mesh) {
-                const char* reason =
-                    tc_mesh_is_valid(mesh_handle) ? "mesh geometry is unavailable" : "mesh handle is stale or invalid";
-                tc::Log::error("[%s] skip RenderItem mesh draw for '%s': %s", pass, name, reason);
+                if (!tc_mesh_is_valid(mesh_handle))
+                    tc::Log::error("[%s] skip RenderItem mesh draw for '%s': mesh handle is stale or invalid", pass, name);
                 return false;
             }
             if (mesh->submesh_count == 0) {

@@ -15,6 +15,9 @@ from unittest.mock import patch
 from termin.bootstrap import bootstrap_player
 from termin.default_assets.mesh.asset import MeshAsset
 from termin.default_assets.render.material_asset import MaterialAsset
+from termin.default_assets.render.resource_loading import LoadStatus, request
+from termin.default_assets.render.shader_asset import ShaderAsset
+from termin.default_assets.render.texture_asset import TextureAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.player import PlayerRuntime, bake_lighting
 from termin.render import configure_project_render_phases, scene_render_state
@@ -77,6 +80,17 @@ def measure(game, catalog, args):
             return result
         return wrapper
 
+    original = MaterialAsset.prepare_load
+
+    def timed_material(asset, *a, **kw):
+        start = perf_counter()
+        publication = yield from original(asset, *a, **kw)
+        elapsed = (perf_counter() - start) * 1000
+        timings["MaterialAsset"].append(elapsed)
+        requests.append(("MaterialAsset", asset.uuid))
+        print("PROBE prepare MaterialAsset", asset.uuid, asset.name, round(elapsed, 2))
+        return publication
+
     if args.preload:
         manifest = json.loads(args.preload.read_text())
         with ThreadPoolExecutor(1) as pool:
@@ -85,6 +99,9 @@ def measure(game, catalog, args):
     with ExitStack() as stack:
         stack.enter_context(patch.object(DataAsset, "_load", timed(DataAsset._load)))
         stack.enter_context(patch.object(MeshAsset, "prepare_geometry", timed(MeshAsset.prepare_geometry)))
+        stack.enter_context(patch.object(MaterialAsset, "prepare_load", timed_material))
+        for cls in (ShaderAsset, TextureAsset):
+            stack.enter_context(patch.object(cls, "prepare_load", timed(cls.prepare_load, cls.__name__)))
         for cls, name in [(bake_lighting.Lighting, "read"), (bake_lighting.Geometry, "collect")]:
             wrapper = timed(vars(cls)[name].__func__, name)
             stack.enter_context(patch.object(cls, name, classmethod(wrapper)))
@@ -93,7 +110,6 @@ def measure(game, catalog, args):
         materialize = timed(game._materialize_runtime_scene, "materialize")
         if args.worker:
             # Only touch the already loaded menu material on the caller.
-            # SceneManager is shared and the new scene is visible during this experiment.
             handle = catalog.get_asset_by_uuid(MENU_MATERIAL).cached_data
             count = 0
             with ThreadPoolExecutor(1) as pool:
@@ -119,7 +135,7 @@ def collide(game, catalog, args):
     mesh = args.block == "mesh"
     kind, uuid = ("MeshAsset", MESH) if mesh else ("MaterialAsset", MATERIAL)
     cls, method, target = ((MeshAsset, "prepare_geometry", MESH) if mesh
-                           else (MaterialAsset, "_parse_content", MATERIAL))
+                           else (MaterialAsset, "prepare_load", MATERIAL))
     original = vars(cls)[method]
     entered, release, expired = Event(), Event(), Event()
 
@@ -142,10 +158,14 @@ def collide(game, catalog, args):
                 from termin.mesh import MeshLoadRequest
 
                 observer = MeshLoadRequest(catalog.get_asset_by_uuid(MESH).cached_data)
-                print("PROBE request", observer.status)
                 sibling = catalog.get_asset_by_uuid(SIBLING)
                 print("PROBE parent_loaded", sibling.embedded_parent.is_loaded,
                       "sibling_ready", sibling.cached_data.mesh is not None)
+            else:
+                observer = request(catalog.get_asset_by_uuid(MATERIAL))
+            print("PROBE request", observer.status)
+            if observer.status != LoadStatus.PENDING:
+                raise RuntimeError("Second consumer failed to join the blocked load")
             print("PROBE same_ready", read(catalog, kind, uuid) is not None,
                   "menu_version", read(catalog, "MaterialAsset", MENU_MATERIAL).version)
             scene = game._materialize_runtime_scene(args.scene, bind=False)
@@ -155,8 +175,10 @@ def collide(game, catalog, args):
             release.set()
         if future.result() is None or expired.is_set() or read(catalog, kind, uuid) is None:
             raise RuntimeError("Worker failed or published no data")
+    print("PROBE request_after", observer.status)
+    if observer.status != LoadStatus.LOADED:
+        raise RuntimeError("Joined request did not complete")
     if mesh:
-        print("PROBE request_after", observer.status)
         print("PROBE sibling_after", sibling.cached_data.mesh is not None)
     if scene is not None:
         print("PROBE after", scene_render_state(scene).has_sky_visibility)

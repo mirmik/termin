@@ -1130,9 +1130,11 @@ struct TextureBridgeLoadProbe {
     bool stable_after_growth = false;
 };
 
-static bool load_bridge_texture(const char* uuid, void* user_data) {
+using BridgePixel = std::array<uint8_t, 4>;
+
+static void* prepare_bridge_texture(const tc_resource_load_context* context, void* user_data) {
     auto& probe = *static_cast<TextureBridgeLoadProbe*>(user_data);
-    const std::string stable_uuid(uuid);
+    const std::string stable_uuid(context->uuid);
     const auto previous_count = tc_texture_count();
     std::array<termin::TcTexture, 64> growth;
     for (auto& owner : growth)
@@ -1141,14 +1143,21 @@ static bool load_bridge_texture(const char* uuid, void* user_data) {
                                 tc_texture_handle_eq(tc_texture_find(stable_uuid.c_str()), probe.handle);
     if (probe.replace) {
         if (!tc_texture_unpublish(probe.handle) || !tc_texture_release_handle(probe.handle))
-            return false;
+            return nullptr;
         probe.handle = tc_texture_declare(stable_uuid.c_str(), "replacement");
     }
-    if (!probe.success)
+    return probe.success ? new BridgePixel{17, 99, 231, 255} : nullptr;
+}
+
+static bool commit_bridge_texture(const tc_resource_load_context* context, void* candidate, void*) {
+    auto* pixel = static_cast<BridgePixel*>(candidate);
+    tc_texture_desc desc{};
+    desc.pixels = {pixel->data(), pixel->size(), 1, 1, 4};
+    desc.sampler = tc_sampler_desc_default();
+    if (!tc_texture_publish(context->handle, static_cast<uint32_t>(context->expected_version), &desc))
         return false;
-    const uint8_t pixel[] = {17, 99, 231, 255};
-    const tc_texture_pixel_data pixels{pixel, sizeof(pixel), 1, 1, 4};
-    return tc_texture_set_data(probe.handle, &pixels, nullptr, nullptr);
+    delete pixel;
+    return true;
 }
 
 static bool verify_texture_bridge_loading(tgfx::IRenderDevice& device) {
@@ -1156,11 +1165,16 @@ static bool verify_texture_bridge_loading(tgfx::IRenderDevice& device) {
         for (const bool success : {false, true}) {
             tc_texture_init();
             TextureBridgeLoadProbe probe{tc_texture_declare("vulkan-lazy-texture", "deferred"), success, replace};
-            tc_resource_set_loader(load_bridge_texture, &probe);
+            tc_resource_load_provider provider{};
+            provider.user = &probe;
+            provider.prepare = prepare_bridge_texture;
+            provider.commit = commit_bridge_texture;
+            provider.discard = [](void* candidate, void*) { delete static_cast<BridgePixel*>(candidate); };
+            const auto token = tc_texture_register_loader(provider);
             auto read = termin::TcTextureRead::read_loaded(probe.handle);
             const auto gpu = read ? device.ensure_tc_texture(read.get()) : tgfx::TextureHandle{};
-            tc_resource_clear_loader();
-            bool valid = probe.stable_after_growth && static_cast<bool>(gpu) == (success && !replace);
+            bool valid = tc_resource_load_unregister(token) && probe.stable_after_growth &&
+                         static_cast<bool>(gpu) == (success && !replace);
             if (gpu) {
                 const auto desc = device.texture_desc(gpu);
                 valid = valid && desc.width == 1 && desc.height == 1;

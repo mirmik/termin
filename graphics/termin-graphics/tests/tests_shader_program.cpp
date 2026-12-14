@@ -207,7 +207,7 @@ TEST_CASE("shader program stale dereference is logged while validity probes stay
     CHECK_EQ(std::string(infos[0].uuid), "stale-program");
     CHECK_EQ(std::string(infos[0].name), "Stale Program");
     CHECK_EQ(infos[0].ref_count, 1u);
-    CHECK(infos[0].is_loaded != 0);
+    CHECK_EQ(infos[0].is_loaded, 0);
     free(infos);
 
     REQUIRE(tc_shader_program_release(handle));
@@ -224,5 +224,77 @@ TEST_CASE("shader program stale dereference is logged while validity probes stay
     CHECK(stale_log_message.find("generation=") != std::string::npos);
 
     tc_log_set_callback(nullptr);
+    tc_shader_program_shutdown();
+}
+
+TEST_CASE("a shader declaration is cold until a typed provider commits even a zero-phase payload") {
+    struct Loader {
+        int calls = 0;
+        int releases = 0;
+        tc_resource_load_job* queued = nullptr;
+        tc_shader_program_handle next = tc_shader_program_handle_invalid();
+    } loader;
+    auto program = TcShaderProgram::declare("cold-program", "Declaration");
+    auto placeholder = program.read();
+    REQUIRE(placeholder);
+    CHECK_EQ(placeholder->header.version, 1u);
+    CHECK_FALSE(placeholder->header.is_loaded);
+    CHECK_EQ(tc_shader_program_request_load(program.handle, TC_LOAD_ENSURE, nullptr, nullptr), TC_LOAD_NO_PROVIDER);
+    tc_resource_load_provider provider{};
+    provider.user = &loader;
+    provider.prepare = [](const tc_resource_load_context* context, void* user) -> void* {
+        ++static_cast<Loader*>(user)->calls;
+        tc_shader_program_payload_desc payload{};
+        payload.name = "Authored";
+        return tc_shader_program_edit_begin(context->handle, static_cast<uint32_t>(context->expected_version), &payload);
+    };
+    provider.discard = [](void* candidate, void*) {
+        tc_shader_program_edit_discard(static_cast<tc_shader_program_edit*>(candidate));
+    };
+    provider.commit = [](const tc_resource_load_context*, void* candidate, void*) {
+        return tc_shader_program_edit_commit(static_cast<tc_shader_program_edit*>(candidate));
+    };
+    provider.release_user = [](void* user) {
+        auto& state = *static_cast<Loader*>(user);
+        ++state.releases;
+        state.next = tc_shader_program_declare("cold-program", "Next");
+    };
+    provider.submit = [](tc_resource_load_job* job, void* user) {
+        static_cast<Loader*>(user)->queued = job;
+        return true;
+    };
+    const auto token = tc_shader_program_register_loader(provider);
+    REQUIRE(token);
+    tc_resource_load_ticket* pending = nullptr;
+    REQUIRE(tc_shader_program_enqueue_load(program.handle, &pending) == TC_LOAD_PENDING);
+    REQUIRE(pending);
+    REQUIRE(loader.queued);
+    CHECK_EQ(loader.calls, 0);
+    CHECK_EQ(tc_shader_program_request_load(program.handle, TC_LOAD_ENSURE, nullptr, nullptr), TC_LOAD_PENDING);
+    tc_resource_load_run(loader.queued);
+    CHECK_EQ(tc_resource_load_poll(pending), TC_LOAD_LOADED);
+    tc_resource_load_release(pending);
+    auto loaded = program.read();
+    REQUIRE(loaded);
+    CHECK_EQ(loaded->header.version, 2u);
+    CHECK(loaded->header.is_loaded);
+    CHECK_EQ(loaded->phase_count, 0u);
+    CHECK_EQ(std::string(loaded->header.name), "Authored");
+    CHECK_EQ(std::string(placeholder->header.name), "Declaration");
+    CHECK_EQ(tc_shader_program_request_load(program.handle, TC_LOAD_ENSURE, nullptr, nullptr), TC_LOAD_LOADED);
+    CHECK_EQ(loader.calls, 1);
+    CHECK_EQ(tc_shader_program_request_load(program.handle, TC_LOAD_RELOAD, nullptr, nullptr), TC_LOAD_LOADED);
+    CHECK_EQ(loader.calls, 2);
+    const auto previous = program.handle;
+    program = {};
+    tc_shader_program_shutdown();
+    CHECK_EQ(loader.releases, 1);
+    CHECK_FALSE(tc_resource_load_unregister(token));
+    CHECK(tc_shader_program_handle_is_invalid(loader.next));
+    auto next = TcShaderProgram::declare("cold-program", "Next");
+    REQUIRE(next.is_valid());
+    CHECK_FALSE(tc_handle_eq(previous, next.handle));
+    CHECK_EQ(tc_shader_program_request_load(next.handle, TC_LOAD_ENSURE, nullptr, nullptr), TC_LOAD_NO_PROVIDER);
+    next = {};
     tc_shader_program_shutdown();
 }

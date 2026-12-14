@@ -199,7 +199,9 @@ namespace termin {
         if (w <= 0 || h <= 0)
             return;
 
-        const auto mat = material.read_loaded();
+        const auto mat = material.read_for_frame();
+        if (!mat && material.is_valid())
+            return;
         if (!mat || mat->phase_count == 0) {
             tc::Log::error("[MaterialPass] '%s': material not set or has no phases", get_pass_name().c_str());
             return;
@@ -265,7 +267,8 @@ namespace termin {
         for (const auto& [uniform_name, res_name] : texture_resources)
             prepare_graph_input(res_name, uniform_name);
         const MaterialPhaseTextureReads textures(parameters.phase());
-        if (!prepare_material_pipeline_resources(*ctx2, device, shader_binding.shader, &parameters.phase(),
+        if (textures.pending() ||
+            !prepare_material_pipeline_resources(*ctx2, device, shader_binding.shader, &parameters.phase(),
                                                  material_resources, textures.captured())) {
             ctx2->end_pass();
             return;

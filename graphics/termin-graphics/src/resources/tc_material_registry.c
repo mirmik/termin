@@ -13,6 +13,7 @@
 #include <tcbase/tc_string.h>
 
 static _Atomic(tc_resource_store*) store;
+static uint64_t loader_token;
 static tc_pool_generation_epoch epoch;
 static uint64_t next_uuid = 1;
 
@@ -119,6 +120,13 @@ void tc_material_init(void) {
     if (store)
         return;
     enter_bootstrap();
+    // An unregister callback must not initialize a new pool before close
+    // has advanced the generation epoch of the detached one.
+    if (!store && loader_token) {
+        leave_bootstrap();
+        tc_log_error("tc_material_init: loader teardown in progress");
+        return;
+    }
     if (!store)
         store = tc_resource_store_create(&epoch, dispose_material);
     leave_bootstrap();
@@ -126,7 +134,34 @@ void tc_material_init(void) {
 
 void tc_material_shutdown(void) {
     tc_resource_store* closing = atomic_exchange(&store, NULL);
+    if (!closing)
+        return;
+    if (loader_token)
+        tc_resource_load_unregister(loader_token);
+    loader_token = 0;
     tc_resource_store_close(closing);
+}
+
+uint64_t tc_material_register_loader(tc_resource_load_provider provider) {
+    if (!provider.commit) {
+        tc_log_error("tc_material_register_loader: typed commit is required");
+        return 0;
+    }
+    tc_material_init();
+    const uint64_t token = tc_resource_load_register(store, provider);
+    if (token)
+        loader_token = token;
+    return token;
+}
+
+tc_resource_load_result tc_material_request_load(tc_material_handle h, tc_resource_load_mode mode,
+                                                 const tc_resource_load_context* parent,
+                                                 tc_resource_load_ticket** pending) {
+    return tc_resource_load_request(store, h, mode, parent, pending);
+}
+
+tc_resource_load_result tc_material_enqueue_load(tc_material_handle h, tc_resource_load_ticket** pending) {
+    return tc_resource_load_enqueue(store, h, pending);
 }
 
 tc_material_handle tc_material_find(const char* uuid) {
@@ -205,28 +240,17 @@ void tc_material_read_release(const tc_material* version) {
 }
 
 const tc_material* tc_material_read_loaded(tc_material_handle h) {
-    const tc_material* mat = tc_material_read(h);
-    if (mat || !store)
-        return mat;
-    char uuid[TC_UUID_SIZE];
-    if (!tc_resource_store_begin_load(store, h, uuid)) {
-        tc_resource_record_info info;
-        if (tc_resource_store_info(store, h, &info)) {
-            if (info.version)
-                return tc_material_read(h);
-            tc_log_error("tc_material_read_loaded: %s '%s'",
-                         info.loading ? "load already in progress for" : "unpublished material",
-                         info.uuid);
-        }
-        return NULL;
-    }
-    const bool success = tc_resource_request_load(uuid);
-    const bool ready = store && tc_resource_store_end_load(store, h);
-    if (!success || !ready) {
-        tc_log_error("tc_material_read_loaded: loader failed or lost identity for '%s'", uuid);
-        return NULL;
-    }
-    return tc_material_read(h);
+    const tc_material* held = tc_material_read(h);
+    if (held || !store || tc_handle_is_invalid(h))
+        return held;
+    return tc_material_request_load(h, TC_LOAD_ENSURE, NULL, NULL) == TC_LOAD_LOADED ? tc_material_read(h) : NULL;
+}
+
+const tc_material* tc_material_read_for_frame(tc_material_handle h) {
+    const tc_material* held = tc_material_read(h);
+    if (held || !store || tc_handle_is_invalid(h))
+        return held;
+    return tc_material_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_material_read(h) : NULL;
 }
 
 bool tc_material_ensure_loaded(tc_material_handle h) {
@@ -512,9 +536,14 @@ bool tc_material_replace_content(tc_material_handle dst, uint32_t expected_versi
 
 tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid) {
     const tc_material* source = tc_material_read_loaded(src);
+    tc_material_handle h = tc_material_copy_version(source, new_uuid);
+    tc_material_read_release(source);
+    return h;
+}
+
+tc_material_handle tc_material_copy_version(const tc_material* source, const char* new_uuid) {
     if (!source || !source->header.name) {
-        tc_material_read_release(source);
-        tc_log_error("tc_material_copy: source must be loaded and named");
+        tc_log_error("tc_material_copy_version: source must be loaded and named");
         return TC_HANDLE_INVALID;
     }
     char name[256];
@@ -524,7 +553,6 @@ tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid
         tc_material_release(h);
         h = TC_HANDLE_INVALID;
     }
-    tc_material_read_release(source);
     return h;
 }
 

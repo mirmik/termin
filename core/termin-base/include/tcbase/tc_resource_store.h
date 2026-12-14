@@ -32,7 +32,7 @@ typedef struct tc_resource_record_info {
     uint64_t version;
     uint32_t owners;
     bool published;
-    bool loading;
+    bool resident; // current version contains content beyond any initial placeholder
 } tc_resource_record_info;
 
 TCBASE_API bool tc_resource_store_info(tc_resource_store* store, tc_handle h, tc_resource_record_info* out);
@@ -55,10 +55,9 @@ TCBASE_API tc_handle tc_resource_store_declare_named(tc_resource_store* store,
                                                      bool exclusive);
 // Update catalog metadata only while this exact declaration is still empty.
 TCBASE_API bool tc_resource_store_name_declaration(tc_resource_store* store, tc_handle h, const char* name);
-// Claim the synchronous first load only for a published, empty, idle record.
-// Finish clears the claim and checks identity, publication and resident data.
-TCBASE_API bool tc_resource_store_begin_load(tc_resource_store* store, tc_handle h, char uuid[TC_UUID_SIZE]);
-TCBASE_API bool tc_resource_store_end_load(tc_resource_store* store, tc_handle h);
+// During typed store initialization only. A store that publishes a placeholder
+// at declaration time can exclude that version from ENSURE. Default is zero.
+TCBASE_API void tc_resource_store_set_placeholder_version(tc_resource_store* store, uint64_t version);
 
 // Declare returns one strong reference even when the UUID already exists.
 // Find is a weak lookup. Acquire validates and retains in one operation.

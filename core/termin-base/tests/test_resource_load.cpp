@@ -4,6 +4,7 @@
 #include <barrier>
 #include <cstring>
 #include <thread>
+#include <utility>
 
 #include "guard_main.h"
 
@@ -412,4 +413,210 @@ TEST_CASE("stop cancels waiters without a frame, drains providers and allows a n
     tc_resource_load_release(ticket);
 }
 
+namespace {
+    // One manually dispatched queue entry per store. The tests choose the
+    // execution order, including completion while prepare is still on stack.
+    struct Deferred : Store {
+        tc_resource_load_job* job = nullptr;
+        tc_resource_load_ticket* ticket = nullptr;
+        Deferred* first = nullptr;
+        Deferred* second = nullptr;
+        int prepares = 0, resumes = 0, releases = 0, discarded = 0;
+        bool fail = false, finish_inside = false, rejected = false;
+        uint64_t expected = 0;
+        tc_resource_load_mode mode = TC_LOAD_ENSURE;
+        uint64_t token = tc_resource_load_register(ptr, {prepare, discard, nullptr, this, nullptr, submit});
+
+        ~Deferred() {
+            if (job)
+                tc_resource_load_cancel(job);
+            tc_resource_load_unregister(token);
+            tc_resource_load_release(ticket);
+        }
+
+        static bool submit(tc_resource_load_job* job, void* user) {
+            auto& p = *static_cast<Deferred*>(user);
+            if (p.job)
+                return false;
+            p.job = job;
+            return true;
+        }
+        void enqueue() {
+            REQUIRE(tc_resource_load_enqueue(ptr, ship, &ticket) == TC_LOAD_PENDING);
+            REQUIRE(job && ticket);
+        }
+        void run() {
+            tc_resource_load_run(std::exchange(job, nullptr));
+        }
+        static void discard(void* data, void* user) {
+            ++static_cast<Deferred*>(user)->discarded;
+            dispose(data);
+        }
+        static void release(void* state) {
+            ++static_cast<Deferred*>(state)->releases;
+            tc_resource_load_unregister(0); // cleanup may reenter the coordinator
+        }
+        void* suspend(const tc_resource_load_context* context, Deferred& dependency) {
+            rejected = !tc_resource_load_defer(context, dependency.ticket, resume, release, this);
+            if (!rejected && finish_inside) {
+                const int before = resumes, released = releases;
+                std::thread worker([&] { dependency.run(); });
+                worker.join();
+                CHECK(resumes == before);
+                CHECK(releases == released);
+            }
+            return nullptr;
+        }
+        static void* prepare(const tc_resource_load_context* context, void* user) {
+            auto& p = *static_cast<Deferred*>(user);
+            ++p.prepares;
+            p.mode = context->mode;
+            if (p.first)
+                return p.suspend(context, *p.first);
+            return p.fail ? nullptr : new int(21);
+        }
+        static void* resume(const tc_resource_load_context* context, void* state) {
+            auto& p = *static_cast<Deferred*>(state);
+            ++p.resumes;
+            p.expected = context->expected_version;
+            CHECK(context->mode == p.mode);
+            CHECK(context->store == p.ptr && tc_handle_eq(context->handle, p.ship));
+            CHECK(std::strcmp(context->uuid, "ship") == 0);
+            if (p.resumes == 1 && p.second)
+                return p.suspend(context, *p.second);
+            return new int(p.first->value() * 2);
+        }
+    };
+} // namespace
+
+TEST_CASE("a suspended job frees its executor for a queued dependency and shares one publication") {
+    Deferred parent, child;
+    parent.first = &child;
+    parent.enqueue();
+    child.enqueue();
+    parent.run();
+    REQUIRE(tc_resource_load_poll(parent.ticket) == TC_LOAD_PENDING);
+    CHECK(parent.value() == 0 && child.prepares == 0);
+    tc_resource_load_ticket* joined = nullptr;
+    REQUIRE(parent.request(&joined) == TC_LOAD_PENDING);
+    CHECK(joined == parent.ticket);
+    tc_resource_load_release(std::exchange(child.ticket, nullptr));
+    child.run();
+    CHECK(tc_resource_load_poll(parent.ticket) == TC_LOAD_LOADED);
+    CHECK(tc_resource_load_poll(joined) == TC_LOAD_LOADED);
+    tc_resource_load_release(joined);
+    CHECK(parent.prepares == 1 && child.prepares == 1);
+    CHECK(parent.resumes == 1 && parent.releases == 1);
+    CHECK(parent.value() == 42 && parent.expected == 0);
+    tc_resource_record_info info{};
+    REQUIRE(tc_resource_store_info(parent.ptr, parent.ship, &info));
+    CHECK(info.version == 1 && info.owners == 1);
+}
+
+TEST_CASE("deferred failure, cancellation and competing publication release state exactly once") {
+    enum Outcome { failure, cancel, stop, stale };
+    for (auto outcome : {failure, cancel, stop, stale}) {
+        Deferred parent, child;
+        parent.first = &child;
+        child.enqueue();
+        REQUIRE(parent.request(&parent.ticket) == TC_LOAD_PENDING);
+        REQUIRE(parent.ticket);
+        if (outcome == stop) {
+            tc_resource_load_stop();
+            CHECK(parent.releases == 1 && parent.resumes == 0);
+            CHECK(tc_resource_load_poll(parent.ticket) == TC_LOAD_CANCELLED);
+            CHECK(!tc_resource_load_start());
+            child.run();
+            CHECK(tc_resource_load_start());
+        } else if (outcome == cancel) {
+            tc_resource_load_cancel(std::exchange(child.job, nullptr));
+        } else {
+            child.fail = outcome == failure;
+            if (outcome == stale)
+                REQUIRE(tc_resource_store_publish(parent.ptr, parent.ship, 0, new int(9)));
+            child.run();
+        }
+        const auto result = outcome == stop || outcome == cancel ? TC_LOAD_CANCELLED : TC_LOAD_FAILED;
+        CHECK(tc_resource_load_poll(parent.ticket) == result);
+        CHECK(parent.releases == 1 && parent.resumes == (outcome == stale ? 1 : 0));
+        CHECK(parent.discarded == parent.resumes && parent.expected == 0);
+        CHECK(parent.value() == (outcome == stale ? 9 : 0));
+    }
+}
+
+TEST_CASE("two independent tickets cannot suspend on each other") {
+    Deferred a, b;
+    a.first = &b;
+    b.first = &a;
+    a.enqueue();
+    b.enqueue();
+    a.run();
+    REQUIRE(tc_resource_load_poll(a.ticket) == TC_LOAD_PENDING);
+    b.run();
+    CHECK(!a.rejected && b.rejected);
+    CHECK(tc_resource_load_poll(a.ticket) == TC_LOAD_FAILED);
+    CHECK(tc_resource_load_poll(b.ticket) == TC_LOAD_FAILED);
+    CHECK(a.resumes == 0 && b.resumes == 0);
+    CHECK(a.releases == 1 && b.releases == 0); // rejected defer never took ownership
+}
+
+TEST_CASE("dependencies finishing inside prepare and resume preserve the original request mode and version") {
+    Deferred parent, first, second;
+    REQUIRE(tc_resource_store_publish(parent.ptr, parent.ship, 0, new int(7)));
+    parent.first = &first;
+    parent.second = &second;
+    parent.finish_inside = true;
+    first.enqueue();
+    second.enqueue();
+    CHECK(parent.request(&parent.ticket, TC_LOAD_RELOAD) == TC_LOAD_LOADED);
+    CHECK(!parent.ticket && parent.prepares == 1);
+    CHECK(parent.resumes == 2 && parent.releases == 2);
+    CHECK(parent.mode == TC_LOAD_RELOAD && first.mode == TC_LOAD_ENSURE && second.mode == TC_LOAD_ENSURE);
+    CHECK(parent.expected == 1 && parent.value() == 42);
+}
+
 GUARD_TEST_MAIN();
+
+TEST_CASE("a failed frame submission cannot run an unrelated ready continuation") {
+    Deferred parent, child;
+    Store frame;
+    Probe no_executor;
+    auto token = no_executor.install(frame);
+    REQUIRE(token);
+    REQUIRE(tc_resource_load_unregister(child.token));
+    struct Dispatch {
+        Deferred& child;
+        Deferred& parent;
+        Store& frame;
+        int resumes = -1;
+    } state{child, parent, frame};
+
+    // Detach inside an admitted commit. The provider finalizer runs after
+    // the child becomes ready and before its executor drains continuations.
+    tc_resource_load_provider provider{};
+    provider.user = &state;
+    provider.prepare = [](const tc_resource_load_context*, void*) -> void* { return new int(21); };
+    provider.discard = [](void* data, void*) { dispose(data); };
+    provider.submit = [](tc_resource_load_job* job, void* user) {
+        return Deferred::submit(job, &static_cast<Dispatch*>(user)->child);
+    };
+    provider.commit = [](const tc_resource_load_context* context, void* data, void* user) {
+        auto& child = static_cast<Dispatch*>(user)->child;
+        CHECK(tc_resource_load_unregister(child.token));
+        return tc_resource_store_publish(child.ptr, child.ship, context->expected_version, data);
+    };
+    provider.release_user = [](void* user) {
+        auto& state = *static_cast<Dispatch*>(user);
+        CHECK(tc_resource_load_enqueue(state.frame.ptr, state.frame.ship, nullptr) == TC_LOAD_FAILED);
+        state.resumes = state.parent.resumes;
+    };
+    child.token = tc_resource_load_register(child.ptr, provider);
+    REQUIRE(child.token);
+    parent.first = &child;
+    child.enqueue();
+    REQUIRE(parent.request(&parent.ticket) == TC_LOAD_PENDING);
+    child.run();
+    CHECK(state.resumes == 0);
+    CHECK(parent.resumes == 1 && parent.value() == 42);
+    CHECK(tc_resource_load_unregister(token));
+}

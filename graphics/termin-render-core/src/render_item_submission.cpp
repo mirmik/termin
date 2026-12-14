@@ -242,7 +242,12 @@ namespace termin {
                 out_detail = "mesh item has no stable mesh handle";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
-            if (!request.item->payload.mesh.geometry && !tc_mesh_is_valid(mesh_handle)) {
+            const auto mesh = read_render_item_mesh(request.item->payload.mesh);
+            if (!mesh) {
+                if (!request.item->payload.mesh.geometry && tc_mesh_is_valid(mesh_handle)) {
+                    out_detail = "mesh geometry is pending";
+                    return RenderItemTaskRejection::ResourcePending;
+                }
                 out_detail = "mesh handle is stale or invalid";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
@@ -278,13 +283,6 @@ namespace termin {
                 override_request.pass_contract = *request.contract->shader_contract;
                 override_request.debug_context = debug_context;
                 planned = assemble_material_shader_override(override_request);
-            }
-
-            const auto mesh = read_render_item_mesh(request.item->payload.mesh);
-            if (!mesh) {
-                out_detail =
-                    tc_mesh_is_valid(mesh_handle) ? "mesh geometry is unavailable" : "mesh handle is stale or invalid";
-                return RenderItemTaskRejection::ShaderPlanningRejected;
             }
 
             if (out_plan.vertex_transform_kind == VertexTransformKind::SkinnedMesh &&
@@ -489,6 +487,8 @@ namespace termin {
             return "mesh_vertex_input_mismatch";
         case RenderItemTaskRejection::ShaderPlanningRejected:
             return "shader_planning_rejected";
+        case RenderItemTaskRejection::ResourcePending:
+            return "resource_pending";
         }
         return "unknown";
     }
@@ -529,7 +529,8 @@ namespace termin {
             // The mesh planner emits this resource-specific diagnostic through a
             // versioned once-only key. Repeating the generic rejection here would
             // restore the per-frame spam that the early contract check prevents.
-            if (result.rejection == RenderItemTaskRejection::MeshVertexInputMismatch) {
+            if (result.rejection == RenderItemTaskRejection::MeshVertexInputMismatch ||
+                result.rejection == RenderItemTaskRejection::ResourcePending) {
                 return;
             }
             const char* pass_name =

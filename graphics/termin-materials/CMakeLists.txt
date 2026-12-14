@@ -126,6 +126,7 @@ if(TERMIN_BUILD_PYTHON)
 
     nanobind_add_module(_materials_native NB_SHARED
         python/bindings/material_bindings.cpp
+        python/bindings/resource_load.cpp
         python/bindings/materials_bindings.cpp
     )
     target_link_libraries(_materials_native PRIVATE termin_materials)

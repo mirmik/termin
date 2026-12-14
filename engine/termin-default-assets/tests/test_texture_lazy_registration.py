@@ -8,6 +8,7 @@ from uuid import uuid4
 import numpy as np
 
 from termin.image import decode_rgba8_file, encode_png_rgba8, write_png_rgba8_file
+from termin.default_assets.render.resource_loading import LoadStatus, request
 from termin.default_assets.render.texture_asset import TextureAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin_assets import PreLoadResult, set_resource_manager_factory
@@ -102,6 +103,64 @@ def test_catalog_unpublishes_only_its_generation_and_keeps_builtin_pins(tmp_path
     assert fresh.cached_data is None
     assert not TcTexture.from_uuid(uuid).is_valid
     assert TcTexture.white_1x1()._same_record(builtin)
+
+
+def test_catalog_texture_load_and_reload_use_one_decoder_and_reject_sampler_edits(tmp_path: Path):
+    source = tmp_path / "coordinated.png"
+    write_png_rgba8_file(source, np.full((2, 1, 4), 71, np.uint8))
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    uuid = str(uuid4())
+    spec = PreLoadResult(resource_type="texture", path=str(source), content=None, uuid=uuid, spec_data={"uuid": uuid})
+    try:
+        assert manager.register_file(spec)
+        asset = manager.get_texture_asset_by_uuid(uuid)
+        record = asset.cached_data
+        entered, release = Event(), Event()
+
+        def decode(path):
+            image = decode_rgba8_file(path)
+            entered.set()
+            assert release.wait(10)
+            return image
+
+        with patch("termin.image.decode_rgba8_file", side_effect=decode) as decoder, ThreadPoolExecutor(1) as pool:
+            loading = pool.submit(asset.ensure_loaded)
+            try:
+                assert entered.wait(5)
+                pending = request(asset)
+                assert pending.status == LoadStatus.PENDING
+                assert asset.data is None and asset.texture_data is None
+                assert not asset._load() and not tc_texture_ensure_loaded(record)
+                assert decoder.call_count == 1
+            finally:
+                release.set()
+            assert loading.result(timeout=5) and pending.wait() == LoadStatus.LOADED
+            assert asset.texture_data is record and record.revision == 1
+            previous = record.pinned()
+            write_png_rgba8_file(source, np.full((2, 1, 4), 90, np.uint8))
+            entered.clear()
+            release.clear()
+            reloading = pool.submit(manager.reload_file, spec)
+            try:
+                assert entered.wait(5)
+                assert request(asset, reload=True).status == LoadStatus.PENDING
+                assert asset.data is record and record.revision == previous.revision
+                assert record.set_filters(TextureFilter.NEAREST, TextureFilter.NEAREST, TextureFilter.NEAREST)
+            finally:
+                release.set()
+            assert not reloading.result(timeout=5)
+            assert decoder.call_count == 2
+        assert asset.is_loaded and asset.version == 0
+        assert record.min_filter == TextureFilter.NEAREST
+        assert record.revision == previous.revision + 1
+        np.testing.assert_array_equal(record.data, previous.data)
+        assert manager.reload_file(spec)
+        assert asset.version == 1 and record.revision == previous.revision + 2
+        assert record.data[0, 0, 0] == 90
+    finally:
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
 
 
 def test_sampler_change_during_file_decode_rejects_stale_reload(tmp_path: Path):

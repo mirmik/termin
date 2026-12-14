@@ -2,21 +2,23 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from threading import RLock
 from typing import TYPE_CHECKING
 
-from termin_assets import DataAsset
 from termin.base import log
 from termin.graphics import TcTexture, TextureAddress, TextureEncoding, TextureFilter, tc_texture_is_loaded
 
+from termin.default_assets.render import resource_loading
+from termin.default_assets.render.catalog_asset import CatalogRenderAsset
 from termin.default_assets.render.texture_spec import TextureSpec, validate_texture_encoding
 
 if TYPE_CHECKING:
     import numpy as np
 
 
-class TextureAsset(DataAsset[TcTexture]):
+class TextureAsset(CatalogRenderAsset[TcTexture]):
     """
     Asset for texture image data.
 
@@ -45,7 +47,6 @@ class TextureAsset(DataAsset[TcTexture]):
         super().__init__(data=texture_data, name=name, source_path=source_path, uuid=uuid)
         if texture_data is not None:
             self._loaded = tc_texture_is_loaded(texture_data)
-        self._unpublished = False
         self._publication_lock = RLock()
         if encoding is None and texture_data is not None and texture_data.is_valid:
             encoding = (
@@ -81,12 +82,10 @@ class TextureAsset(DataAsset[TcTexture]):
                 log.warn(f"[TextureAsset] Already unpublished texture '{self.uuid}'")
             self.unload()
 
-    # --- Convenience property ---
-
     @property
     def texture_data(self) -> TcTexture | None:
         """Texture data (lazy-loaded)."""
-        return self._data if self.ensure_loaded() else None
+        return self.data
 
     @texture_data.setter
     def texture_data(self, value: TcTexture | None) -> None:
@@ -174,6 +173,10 @@ class TextureAsset(DataAsset[TcTexture]):
         candidate = TextureSpec.from_mapping(data)
         if data.get("uuid", self.uuid) != self.uuid:
             raise ValueError(f"Cannot change texture UUID '{self.uuid}' during reload")
+        if candidate == self._spec and ("uuid" not in data or self._has_uuid_in_spec):
+            return self.reload()
+        # An explicit settings edit cannot join a load with different options.
+        # Keep its revision and settings checks independent of ordinary reloads.
         if not self._load_from_file(candidate, has_uuid="uuid" in data):
             return False
         self._bump_version()
@@ -246,35 +249,52 @@ class TextureAsset(DataAsset[TcTexture]):
 
     def _load_image(self, content: bytes | None, settings: TextureSpec | None, has_uuid: bool) -> bool:
         try:
-            return self._decode_and_publish(content, settings, accept=True, has_uuid=has_uuid) is not None
+            publish = self._prepare_image(content, settings, accept=True, has_uuid=has_uuid)
+            return publish() is not None
         except Exception:
             log.error(f"[TextureAsset] Failed to load {self._source_path or self.name}", exc_info=True)
             return False
 
     def _parse_content(self, content: bytes) -> TcTexture | None:
-        return self._decode_and_publish(content, None)
+        return self._prepare_image(content, None)()
 
-    def _decode_and_publish(
+    def prepare_load(self, context, manager) -> Callable[[], bool]:
+        """Decode privately. The coordinator decides whether publication may start."""
+        publish = self._prepare_image(None, None, accept=True, expected_revision=context.expected_version)
+        return lambda: publish() is not None
+
+    def _prepare_image(
         self, content: bytes | None, settings: TextureSpec | None, *, accept: bool = False, has_uuid: bool = False,
-    ) -> TcTexture | None:
+        expected_revision: int | None = None,
+    ) -> Callable[[], TcTexture | None]:
         from termin.image import decode_rgba8, decode_rgba8_file
 
         with self._publication_lock:
-            destination = self.declare_runtime_texture()
-            expected = destination.revision
+            # A provider may only prepare the record matched by the request.
+            # Standalone imports can allocate their destination on first use.
+            destination = self.declare_runtime_texture() if expected_revision is None else self._data
+            if destination is None:
+                raise RuntimeError(f"No declaration for texture '{self.uuid}'")
+            expected = destination.revision if expected_revision is None else expected_revision
             path = self._source_path
             previous = self._spec
+        if content is None and path is None:
+            raise ValueError(f"No source file for texture '{self.uuid}'")
         source = str(path) if path else ""
         decoded = decode_rgba8_file(path) if content is None else decode_rgba8(content, source or self._name)
-        with self._publication_lock:
-            if self._spec is not previous or self._source_path != path:
-                raise RuntimeError(f"Texture import settings changed during decode for '{self.uuid}'")
-            result = self._texture_from_decoded(decoded, source, destination, expected, settings or previous)
-            if accept:
-                self._has_uuid_in_spec |= has_uuid
-                if not self._accept_loaded_data(result):
-                    return None
-            return result
+
+        def publish() -> TcTexture | None:
+            with self._publication_lock:
+                if self._spec is not previous or self._source_path != path:
+                    raise RuntimeError(f"Texture import settings changed during decode for '{self.uuid}'")
+                result = self._texture_from_decoded(decoded, source, destination, expected, settings or previous)
+                if accept:
+                    self._has_uuid_in_spec |= has_uuid
+                    if not self._accept_loaded_data(result):
+                        return None
+                return result
+
+        return publish
 
     # --- Factory methods ---
 
@@ -351,3 +371,6 @@ class TextureAsset(DataAsset[TcTexture]):
             name="__white_1x1__",
             encoding="linear",
         )
+
+
+resource_loading.register_loader("texture", TextureAsset)

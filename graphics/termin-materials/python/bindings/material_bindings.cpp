@@ -4,11 +4,12 @@
 #include <cstring>
 #include <initializer_list>
 #include <memory>
-#include <type_traits>
+#include <tuple>
 #include <nanobind/nanobind.h>
 #include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/string.h>
+#include <nanobind/stl/tuple.h>
 #include <nanobind/stl/vector.h>
 #include <tcbase/tc_log.hpp>
 #include <termin/geom/color.hpp>
@@ -146,39 +147,6 @@ namespace termin {
                 throw std::runtime_error("failed to publish material content");
         }
 
-        // Import uses one private edit for every phase and every parameter.
-        // Setters address its last appended phase; no borrowed pointer is
-        // exposed to Python, including when a script keeps a completed draft.
-        struct MaterialDraft {
-            TcMaterial owner;
-            TcMaterialEdit edit;
-            std::vector<TcTexture> textures;
-
-            MaterialDraft(const TcMaterial& destination, uint32_t expected, const char* name,
-                          const char* path, const char* shader, const char* program, uint32_t program_version)
-                : owner(destination), edit(owner.edit_empty(expected)) {
-                if (!edit)
-                    throw std::runtime_error("cannot prepare material edit");
-                edit->header.name = tc_intern_string(name);
-                edit->source_path = path && *path ? tc_intern_string(path) : nullptr;
-                detail::copy_c_string_truncated(edit->shader_name, shader);
-                detail::copy_c_string_truncated(edit->shader_program_uuid, program);
-                edit->shader_program_version = program_version;
-            }
-
-            template <class Update> bool update(Update&& change) {
-                if (!edit || !edit->phase_count)
-                    throw std::runtime_error("no active phase in material draft");
-                return change(&edit->phases[edit->phase_count - 1]);
-            }
-
-            bool set_uniform(const char* name, tc_uniform_type type, const void* value) {
-                return update([&](tc_material_phase* phase) {
-                    return tc_material_phase_set_uniform(phase, name, type, value);
-                });
-            }
-        };
-
         void set_marks(tc_material_phase& phase, const std::vector<std::string>& marks) {
             phase.available_mark_count = std::min(marks.size(), (size_t)TC_MATERIAL_MAX_MARKS);
             for (size_t i = 0; i < phase.available_mark_count; ++i)
@@ -194,8 +162,7 @@ namespace termin {
             return result;
         }
 
-        template <class Target>
-        void write_uniform(Target& target, const char* name, tc_uniform_type type, const void* value) {
+        void write_uniform(const TcMaterialPhaseRef& target, const char* name, tc_uniform_type type, const void* value) {
             if (!target.set_uniform(name, type, value)) {
                 const char* kind = type == TC_UNIFORM_SRGB_COLOR ? "sRGB color uniform"
                                    : type == TC_UNIFORM_LINEAR_COLOR ? "linear color uniform"
@@ -254,6 +221,91 @@ namespace termin {
             } else {
                 throw nb::type_error("unsupported material parameter type");
             }
+        }
+
+        bool declare_texture(tc_material_phase* phase, const char* name, const std::optional<std::string>& encoding) {
+            if (std::strlen(name) >= TC_UNIFORM_NAME_MAX)
+                throw nb::value_error("texture slot name exceeds fixed capacity");
+            if (!encoding)
+                return tc_material_phase_declare_texture_slot(phase, name);
+            if (*encoding != "srgb" && *encoding != "linear")
+                throw nb::value_error("texture slot encoding must be 'srgb' or 'linear'");
+            return tc_material_phase_declare_texture(
+                phase, name, *encoding == "srgb" ? TC_TEXTURE_ENCODING_SRGB : TC_TEXTURE_ENCODING_LINEAR);
+        }
+
+        using MaterialPhaseInput = std::tuple<TcShader, std::string, int, tc_render_state, std::vector<std::string>>;
+
+        void publish_material(const TcMaterial& material, uint32_t expected_version, const char* name,
+                              const char* source_path, const char* shader_name, const char* program_uuid,
+                              uint32_t program_version, const std::vector<MaterialPhaseInput>& phases,
+                              nb::dict uniforms, nb::dict textures, nb::dict sources,
+                              std::optional<nb::dict> texture_slots) try {
+            auto edit = material.edit_empty(expected_version);
+            if (!edit)
+                throw std::runtime_error("cannot publish material to a stale or invalid destination");
+            // Commit copies both strings while the call arguments are still alive.
+            edit->header.name = name;
+            edit->source_path = *source_path ? source_path : nullptr;
+            detail::copy_c_string_truncated(edit->shader_name, shader_name);
+            detail::copy_c_string_truncated(edit->shader_program_uuid, program_uuid);
+            edit->shader_program_version = program_version;
+
+            for (const auto& [shader, mark, priority, state, marks] : phases) {
+                // Program phases supply snapshots. add_phase acquires their live
+                // shader records for the edit, which releases them on all exits.
+                if (!shader.is_valid() || tc_shader_handle_is_invalid(shader.handle))
+                    throw std::runtime_error("cannot add a phase with an invalid shader");
+                auto* phase = edit.add_phase(shader, mark.c_str(), priority);
+                if (!phase)
+                    throw std::runtime_error("failed to add material phase '" + mark + "'");
+                phase->state = state;
+                set_marks(*phase, marks);
+            }
+            for (auto [key, value] : uniforms) {
+                const auto slot = nb::cast<std::string>(key);
+                visit_param(slot, value, [&](tc_uniform_type type, const void* data, size_t) {
+                    if (!tc_material_set_uniform(edit.get(), slot.c_str(), type, data))
+                        throw std::runtime_error("failed to set uniform '" + slot + "'");
+                });
+            }
+            if (texture_slots) {
+                for (auto [key, value] : *texture_slots) {
+                    const auto slot = nb::cast<std::string>(key);
+                    const auto encoding = nb::cast<std::optional<std::string>>(value);
+                    for (size_t i = 0; i < edit->phase_count; ++i)
+                        if (!declare_texture(edit.get_phase(i), slot.c_str(), encoding))
+                            throw std::runtime_error("failed to declare texture slot '" + slot + "'");
+                }
+            }
+            // Phase setters borrow texture handles until commit retains the
+            // distinct records. Import also permits user-defined texture slots.
+            std::vector<TcTexture> owners;
+            owners.reserve(nb::len(textures));
+            for (auto [key, value] : textures) {
+                const auto slot = nb::cast<std::string>(key);
+                const auto& texture = owners.emplace_back(nb::cast<const TcTexture&>(value));
+                require_texture_record(texture);
+                if (!texture.is_valid() || slot.size() >= TC_UNIFORM_NAME_MAX || !edit->phase_count)
+                    throw std::invalid_argument("failed to bind texture '" + slot + "'");
+                for (size_t i = 0; i < edit->phase_count; ++i)
+                    if (!tc_material_phase_set_texture(edit.get_phase(i), slot.c_str(), texture.handle))
+                        throw std::invalid_argument("failed to bind texture '" + slot + "'");
+            }
+            for (auto [key, value] : sources) {
+                const auto slot = nb::cast<std::string>(key);
+                const auto source = nb::cast<nb::dict>(value);
+                const auto kind = nb::cast<std::string>(source["kind"]);
+                const auto target = nb::cast<std::string>(source["target"]);
+                const auto channel = nb::cast<std::string>(source["channel"]);
+                if (!tc_material_set_texture_source(edit.get(), slot.c_str(), kind.c_str(), target.c_str(),
+                                                    channel.c_str()))
+                    throw std::runtime_error("failed to set texture source for '" + slot + "'");
+            }
+            commit_or_throw(edit);
+        } catch (const std::exception& error) {
+            tc::Log::error("Cannot publish material '%s': %s", name, error.what());
+            throw;
         }
 
         nb::list read_phases(const TcMaterialRead& held, tc_phase_mask phase) {
@@ -318,7 +370,8 @@ namespace termin {
             return read_phases(held, phase);
         }
 
-        template <class Target> void bind_phase_writes(nb::class_<Target>& cls) {
+        void bind_phase_writes(nb::class_<TcMaterialPhaseRef>& cls) {
+            using Target = TcMaterialPhaseRef;
             cls.def("set_uniform_float", [](Target& target, const char* name, float v) {
                     write_uniform(target, name, TC_UNIFORM_FLOAT, &v);
                 })
@@ -347,25 +400,14 @@ namespace termin {
                 })
                 .def("set_texture", [](Target& target, const char* name, const TcTexture& tex) {
                     require_texture_record(tex);
-                    const bool applied = target.update([&](tc_material_phase* phase) {
+                    return target.update([&](tc_material_phase* phase) {
                         return tc_material_phase_set_texture(phase, name, tex.handle);
                     });
-                    // A private draft can outlive the caller's texture wrapper.
-                    if constexpr (std::is_same_v<Target, MaterialDraft>) {
-                        if (applied)
-                            target.textures.push_back(tex);
-                    }
-                    return applied;
                 })
                 .def("declare_texture",
                      [](Target& target, const char* name, const std::optional<std::string>& encoding) {
-                         if (encoding && *encoding != "srgb" && *encoding != "linear")
-                             throw nb::value_error("texture slot encoding must be 'srgb' or 'linear'");
                          if (!target.update([&](tc_material_phase* phase) {
-                                 if (!encoding)
-                                     return tc_material_phase_declare_texture_slot(phase, name);
-                                 return tc_material_phase_declare_texture(
-                                     phase, name, *encoding == "srgb" ? TC_TEXTURE_ENCODING_SRGB : TC_TEXTURE_ENCODING_LINEAR);
+                                 return declare_texture(phase, name, encoding);
                              }))
                              throw std::runtime_error("failed to declare texture slot '" + std::string(name) + "'");
                      },
@@ -1164,33 +1206,6 @@ namespace termin {
                 return phase_textures(held->phases, held->phase_count);
             });
 
-        nb::class_<MaterialDraft> draft_class(m, "_MaterialDraft");
-        bind_phase_writes(draft_class);
-        draft_class
-            .def(nb::init<const TcMaterial&, uint32_t, const char*, const char*, const char*, const char*, uint32_t>(),
-                 nb::arg("material"), nb::arg("expected_version"), nb::arg("name"), nb::arg("source_path"),
-                 nb::arg("shader_name"), nb::arg("program_uuid"), nb::arg("program_version"))
-            .def("add_phase", [](MaterialDraft& draft, const TcShader& shader, const char* mark,
-                                 int priority, const tc_render_state& state, const std::vector<std::string>& marks) {
-                if (!shader.is_valid())
-                    throw std::runtime_error("cannot add a phase with an invalid shader");
-                auto* phase = draft.edit.add_phase(shader, mark, priority);
-                if (!phase)
-                    throw std::runtime_error("failed to add material phase");
-                phase->state = state;
-                set_marks(*phase, marks);
-            })
-            .def("set_texture_source", [](MaterialDraft& draft, const char* name, const char* kind,
-                                          const char* target, const char* channel) {
-                if (!tc_material_set_texture_source(draft.edit.get(), name, kind, target, channel))
-                    throw std::runtime_error("failed to set texture source for '" + std::string(name) + "'");
-            })
-            .def("commit", [](MaterialDraft& draft) {
-                commit_or_throw(draft.edit);
-                draft.textures.clear();
-                draft.owner = TcMaterial{};
-            });
-
         nb::class_<TcMaterial>(m, "TcMaterial")
             .def(nb::init<>())
             // kwargs constructor for Material API compatibility
@@ -1611,6 +1626,13 @@ namespace termin {
                 d["type"] = "uuid";
                 return d;
             });
+
+        m.def("_publish_material", &publish_material,
+              nb::arg("material"), nb::arg("expected_version"), nb::arg("name"), nb::arg("source_path"),
+              nb::arg("shader_name"), nb::arg("program_uuid"), nb::arg("program_version"), nb::arg("phases"),
+              nb::arg("uniforms"), nb::arg("textures"), nb::arg("sources"),
+              nb::kw_only(), nb::arg("texture_slots") = nb::none(),
+              "Publish all phases and their shared parameter values if the material version still matches.");
 
         m.def("create_material_from_parsed",
               &create_material_from_parsed_py,

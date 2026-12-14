@@ -640,6 +640,86 @@ TEST_CASE("MeshRenderer migrates legacy Color override arrays to schema-declared
     tc_material_shutdown();
 }
 
+TEST_CASE("MeshRenderer waits for a complete base version before creating a frame override") {
+    tc_material_init();
+    tc_mesh_init();
+    {
+        struct Queue {
+            tc_resource_load_job* job = nullptr;
+            int submissions = 0;
+            int preparations = 0;
+        } queue;
+        tc_resource_load_provider provider{};
+        provider.user = &queue;
+        provider.submit = [](tc_resource_load_job* job, void* user) {
+            auto& state = *static_cast<Queue*>(user);
+            ++state.submissions;
+            if (state.job)
+                return false;
+            state.job = job;
+            return true;
+        };
+        provider.prepare = [](const tc_resource_load_context* context, void* user) -> void* {
+            ++static_cast<Queue*>(user)->preparations;
+            auto* edit = tc_material_edit_empty(context->handle, static_cast<uint32_t>(context->expected_version));
+            if (!edit || !tc_material_add_phase(edit, tc_shader_handle_invalid(), "opaque", 17)) {
+                tc_material_edit_discard(edit);
+                return nullptr;
+            }
+            return edit;
+        };
+        provider.commit = [](const tc_resource_load_context*, void* candidate, void*) {
+            return tc_material_edit_commit(static_cast<tc_material*>(candidate));
+        };
+        provider.discard = [](void* candidate, void*) { tc_material_edit_discard(static_cast<tc_material*>(candidate)); };
+        const auto token = tc_material_register_loader(provider);
+        REQUIRE(token);
+
+        auto base = termin::TcMaterial::adopt(tc_material_declare("pending-frame-override", "base"));
+        auto scene = termin::TcSceneRef::create("pending-frame-material");
+        auto entity = scene.create_entity("mesh");
+        auto* geometry = new termin::MeshComponent();
+        geometry->set_mesh(make_two_submesh_mesh());
+        entity.add_component(geometry);
+        auto* renderer = new CountingMeshRenderer();
+        renderer->set_material(base);
+        renderer->set_material_slot(1, base);
+        renderer->set_override_material(true);
+        entity.add_component(renderer);
+
+        tc_render_item_collect_context context{};
+        context.phase = TC_PHASE_OPAQUE;
+        context.flags = TC_RENDER_ITEM_COLLECT_FLAG_ALLOW_MISSING_MATERIAL_PHASE;
+        termin::RenderItemCollection collection;
+        CHECK_FALSE(renderer->get_phase_mask() & TC_PHASE_OPAQUE);
+        CHECK(enumerate_materials(*renderer, context).empty());
+        REQUIRE(termin::collect_drawable_render_items(renderer->tc_component_ptr(), context, collection));
+        CHECK(collection.items.empty());
+        CHECK_FALSE(renderer->_overridden_material.is_valid());
+        CHECK_FALSE(base.is_loaded());
+        CHECK_EQ(renderer->preparations, 0u);
+        CHECK_EQ(queue.submissions, 1);
+        CHECK_EQ(queue.preparations, 0);
+        REQUIRE(queue.job);
+        tc_resource_load_run(queue.job);
+        CHECK(tc_resource_load_unregister(token));
+
+        REQUIRE(termin::collect_drawable_render_items(renderer->tc_component_ptr(), context, collection));
+        CHECK_EQ(queue.preparations, 1);
+        REQUIRE_EQ(collection.items.size(), 2u);
+        CHECK(tc_material_handle_eq(collection.items[0].material, renderer->_overridden_material.handle));
+        CHECK_FALSE(tc_material_handle_eq(collection.items[0].material, base.handle));
+        CHECK(tc_material_handle_eq(collection.items[1].material, base.handle));
+        for (const auto& item : collection.items) {
+            REQUIRE(item.material_phase);
+            CHECK_EQ(item.material_phase->priority, 17);
+        }
+        scene.destroy();
+    }
+    tc_mesh_shutdown();
+    tc_material_shutdown();
+}
+
 TEST_CASE("MeshRenderer emits mesh render items through drawable protocol") {
     tc_material_init();
     tc_mesh_init();

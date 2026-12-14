@@ -243,35 +243,33 @@ namespace termin {
     }
 
     TcMaterial MeshRenderer::get_material() const {
-        return TcMaterial(active_material_handle());
+        return TcMaterial(active_material_handle(MaterialAccess::Synchronous));
     }
 
-    tc_material_handle MeshRenderer::active_material_handle() const {
-        if (_override_material) {
-            const_cast<MeshRenderer*>(this)->ensure_override_material_ready();
-        }
-        if (_override_material && _overridden_material.is_valid()) {
-            return _overridden_material.handle;
-        }
-        return material.handle;
+    tc_material_handle MeshRenderer::active_material_handle(MaterialAccess access) const {
+        if (!_override_material)
+            return material.handle;
+        const_cast<MeshRenderer*>(this)->ensure_override_material_ready(access);
+        // Never substitute the base material while its override is pending.
+        return _overridden_material.handle;
     }
 
     TcMaterial MeshRenderer::get_material_for_slot(size_t slot) const {
-        return TcMaterial(material_handle_for_slot(slot));
+        return TcMaterial(material_handle_for_slot(slot, MaterialAccess::Synchronous));
     }
 
-    tc_material_handle MeshRenderer::material_handle_for_slot(size_t slot) const {
+    tc_material_handle MeshRenderer::material_handle_for_slot(size_t slot, MaterialAccess access) const {
         if (slot < materials.size() && materials[slot].is_valid()) {
             return materials[slot].handle;
         }
         if (slot == 0) {
-            return active_material_handle();
+            return active_material_handle(access);
         }
 
         tc::Log::warn("[MeshRenderer] Missing material slot %zu for renderer on entity '%s'; using renderer material",
                       slot,
                       entity().valid() && entity().name() ? entity().name() : "<no-entity>");
-        return active_material_handle();
+        return active_material_handle(access);
     }
 
     TcMaterial MeshRenderer::get_material_for_submesh(size_t submesh_index) const {
@@ -317,32 +315,28 @@ namespace termin {
 
     TcMaterial MeshRenderer::get_overridden_material() const {
         if (_override_material) {
-            const_cast<MeshRenderer*>(this)->ensure_override_material_ready();
-            return _overridden_material;
+            return get_material();
         }
         return TcMaterial();
     }
 
-    void MeshRenderer::ensure_override_material_ready() {
-        if (!_override_material || _overridden_material.is_valid()) {
-            return;
-        }
-        try_create_override_material();
+    void MeshRenderer::try_create_override_material() {
+        ensure_override_material_ready(MaterialAccess::Synchronous);
     }
 
-    void MeshRenderer::try_create_override_material() {
-        if (_overridden_material.is_valid()) {
+    void MeshRenderer::ensure_override_material_ready(MaterialAccess access) {
+        if (_overridden_material.is_valid() || !material.is_valid())
             return;
-        }
-        if (!material.is_valid()) {
+        const auto source = access == MaterialAccess::Frame ? material.read_for_frame() : material.read_loaded();
+        if (!source)
             return;
-        }
-
-        _overridden_material = TcMaterial::copy(material);
+        _overridden_material = TcMaterial::adopt(tc_material_copy_version(source.get(), nullptr));
         if (_overridden_material.is_valid()) {
-            std::string override_name = std::string(material.name()) + "_override";
+            std::string override_name = std::string(source->header.name) + "_override";
             _overridden_material.set_name(override_name.c_str());
             apply_pending_override_data();
+            if (_pending_override_data.type != TC_VALUE_NIL)
+                _overridden_material = {}; // Publication failed. Retry with all overrides on a later visit.
         }
     }
 
@@ -598,10 +592,10 @@ namespace termin {
         if (!visible_in_camera)
             return cast_shadow ? TC_PHASE_SHADOW : TC_PHASE_NONE;
         const auto mesh = TcMeshRead::for_frame(current_mesh_handle());
-        const auto base = TcMaterialRead::read_loaded(active_material_handle());
+        const auto base = TcMaterialRead::read_for_frame(active_material_handle(MaterialAccess::Frame));
         tc_phase_mask mask = phase_mask_for_geometry(mesh.get(), base.get());
         for (const auto& slot : materials) {
-            const auto selected = slot.read_loaded();
+            const auto selected = slot.read_for_frame();
             if (selected)
                 mask |= phase_mask_for_geometry(nullptr, selected.get());
         }
@@ -685,14 +679,14 @@ namespace termin {
         TcMaterialRead primary;
         std::vector<TcMaterialRead> others;
         auto select_material = [&](size_t slot) -> const tc_material* {
-            const auto selected = material_handle_for_slot(slot);
+            const auto selected = material_handle_for_slot(slot, MaterialAccess::Frame);
             if (primary && tc_material_handle_eq(primary->self_handle, selected))
                 return primary.get();
             for (const auto& read : others) {
                 if (tc_material_handle_eq(read->self_handle, selected))
                     return read.get();
             }
-            auto read = TcMaterialRead::read_loaded(selected);
+            auto read = TcMaterialRead::read_for_frame(selected);
             if (!read)
                 return nullptr;
             if (!primary) {

@@ -172,18 +172,25 @@ static void dispose_mesh(void* payload) {
 
 void tc_mesh_init(void) {
     mesh_lock(&bootstrap_mutex);
+    // An unregister callback must not initialize a new pool before close
+    // has advanced the generation epoch of the detached one.
+    if (!store && loader_token) {
+        mesh_unlock(&bootstrap_mutex);
+        tc_log_error("tc_mesh_init: loader teardown in progress");
+        return;
+    }
     if (!store)
         store = tc_resource_store_create(&epoch, dispose_mesh);
     mesh_unlock(&bootstrap_mutex);
 }
 
 void tc_mesh_shutdown(void) {
-    tc_resource_store* closing = store;
-    store = NULL;
-    uint64_t token = loader_token;
+    tc_resource_store* closing = atomic_exchange(&store, NULL);
+    if (!closing)
+        return;
+    if (loader_token)
+        tc_resource_load_unregister(loader_token);
     loader_token = 0;
-    if (token)
-        tc_resource_load_unregister(token);
     tc_resource_store_close(closing);
 }
 

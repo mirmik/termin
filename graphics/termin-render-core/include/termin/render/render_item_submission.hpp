@@ -126,6 +126,7 @@ namespace termin {
         PassVertexTransformUnsupported,
         MeshVertexInputMismatch,
         ShaderPlanningRejected,
+        ResourcePending,
     };
 
     struct RenderItemTaskShaderPlan {

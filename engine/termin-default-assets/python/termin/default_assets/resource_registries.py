@@ -76,7 +76,23 @@ class DefaultAssetRegistryFactoryMixin:
     def _create_shader_registry(self):
         """Create AssetRegistry for shader programs."""
         from termin_assets import AssetRegistry
+        from termin.base import log
+        from termin.default_assets.render.shader_asset import ShaderAsset
         from termin.graphics import TcShaderProgram
+
+        class ShaderRegistry(AssetRegistry[ShaderAsset, TcShaderProgram]):
+            def register(self, name, asset, source_path=None, uuid=None):
+                program = asset.cached_data
+                if program is None or not program.is_valid or program.is_pinned or program.uuid != (uuid or asset.uuid):
+                    log.error(f"[ShaderRegistry] Invalid program declaration for shader '{asset.uuid}'")
+                    raise ValueError(f"Invalid program declaration for shader '{asset.uuid}'")
+                super().register(name, asset, source_path, uuid)
+
+            def unregister_by_uuid(self, uuid):
+                asset = super().unregister_by_uuid(uuid)
+                if asset is not None:
+                    asset.unpublish()
+                return asset
 
         def data_from_asset(asset):
             return asset.program
@@ -89,12 +105,8 @@ class DefaultAssetRegistryFactoryMixin:
                 return None
             return asset if asset.cached_data._same_record(data) else None
 
-        def get_asset_class():
-            from termin.default_assets.render.shader_asset import ShaderAsset
-            return ShaderAsset
-
-        return AssetRegistry(
-            asset_class=get_asset_class,
+        return ShaderRegistry(
+            asset_class=ShaderAsset,
             asset_store=self._asset_store,
             data_from_asset=data_from_asset,
             data_to_asset=data_to_asset,

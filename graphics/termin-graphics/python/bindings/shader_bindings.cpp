@@ -780,7 +780,14 @@ namespace tgfx_bindings {
             .def_static("declare", &TcShaderProgram::declare, nb::arg("uuid"), nb::arg("name"))
             .def_static("find", &TcShaderProgram::find, nb::arg("uuid"))
             .def_prop_ro("is_valid", &TcShaderProgram::is_valid)
+            .def_prop_ro("is_loaded", [](const TcShaderProgram& self) {
+                auto program = self.read();
+                return program && program->header.is_loaded;
+            })
             .def_prop_ro("is_pinned", &TcShaderProgram::is_pinned)
+            .def("_unpublish", [](const TcShaderProgram& self) {
+                return !self.is_pinned() && tc_shader_program_unpublish(self.handle);
+            })
             .def("pinned", &TcShaderProgram::pinned, "Retain one immutable program and its phase shaders.")
             .def("_same_record", [](const TcShaderProgram& self, const TcShaderProgram& other) {
                 return self.is_valid() && other.is_valid() && self.handle.index == other.handle.index &&

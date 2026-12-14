@@ -54,9 +54,10 @@ namespace termin::rendering_manager_detail {
             if (version->pool_index == handle.index && version->pool_generation == handle.generation)
                 return device.ensure_tc_texture(version.get());
         }
-        auto version = TcTextureRead::read_loaded(handle);
+        auto version = TcTextureRead::read_for_frame(handle);
         if (!version) {
-            tc_log_error("[RenderingManager] cannot read texture (%u,%u)", handle.index, handle.generation);
+            if (!tc_texture_is_valid(handle))
+                tc_log_error("[RenderingManager] stale texture (%u,%u)", handle.index, handle.generation);
             return {};
         }
         const auto image = device.ensure_tc_texture(version.get());
@@ -115,7 +116,7 @@ namespace termin::rendering_manager_detail {
             return;
         }
 
-        // A lazy loader can replace the whole parameter dictionary, including
+        // An upload callback can replace the whole parameter dictionary, including
         // keys and values. Select all inputs before calling out to it.
         std::vector<std::pair<std::string, std::string>> inputs;
         for (size_t i = 0; i < params->data.dict.count; i++) {

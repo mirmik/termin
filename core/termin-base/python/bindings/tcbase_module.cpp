@@ -7,6 +7,7 @@
 #include <tcbase/settings.h>
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_resource.h>
+#include <tcbase/tc_resource_load.hpp>
 #include <tcbase/tc_string.h>
 #include <utility>
 #include <vector>
@@ -359,6 +360,16 @@ NB_MODULE(_base_native, m) {
     bind_log(log_module);
     bind_intern_strings(m);
     bind_resource_loader(m);
+    nb::enum_<tc_resource_load_result>(m, "ResourceLoadStatus")
+        .value("LOADED", TC_LOAD_LOADED)
+        .value("PENDING", TC_LOAD_PENDING)
+        .value("FAILED", TC_LOAD_FAILED)
+        .value("REENTRANT", TC_LOAD_REENTRANT)
+        .value("NO_PROVIDER", TC_LOAD_NO_PROVIDER)
+        .value("CANCELLED", TC_LOAD_CANCELLED);
+    nb::class_<tc::load::Job>(m, "ResourceLoadJob")
+        .def("__call__", &tc::load::Job::run, nb::call_guard<nb::gil_scoped_release>())
+        .def("cancel", &tc::load::Job::cancel);
 
     // Profiler submodule — hierarchical CPU section timing backed by
     // tc_profiler. Lives here so non-termin standalone hosts and demos can

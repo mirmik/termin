@@ -2,6 +2,7 @@
 #pragma once
 
 #include "tgfx/resources/tc_material.h"
+#include <tcbase/tc_resource_load.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,15 @@ extern "C" {
 
 TGFX_API void tc_material_init(void);
 TGFX_API void tc_material_shutdown(void);
+
+// prepare builds a private candidate. commit must publish it against
+// context->expected_version and consume it only on success. Unregister with
+// tc_resource_load_unregister and join executors before registry teardown.
+TGFX_API uint64_t tc_material_register_loader(tc_resource_load_provider provider);
+TGFX_API tc_resource_load_result tc_material_request_load(tc_material_handle h, tc_resource_load_mode mode,
+                                                          const tc_resource_load_context* parent,
+                                                          tc_resource_load_ticket** pending);
+TGFX_API tc_resource_load_result tc_material_enqueue_load(tc_material_handle h, tc_resource_load_ticket** pending);
 
 // ============================================================================
 // Material operations (handle-based API)
@@ -31,9 +41,11 @@ TGFX_API bool tc_material_unpublish(tc_material_handle h);
 TGFX_API bool tc_material_is_loaded(tc_material_handle h);
 TGFX_API bool tc_material_ensure_loaded(tc_material_handle h);
 TGFX_API uint32_t tc_material_version(tc_material_handle h);
-// Each read retains a publication. Only read_loaded invokes a loader.
+// Each successful read retains one publication. read never loads. read_loaded
+// may prepare synchronously. read_for_frame queues cold work without waiting.
 TGFX_API const tc_material* tc_material_read(tc_material_handle h);
 TGFX_API const tc_material* tc_material_read_loaded(tc_material_handle h);
+TGFX_API const tc_material* tc_material_read_for_frame(tc_material_handle h);
 TGFX_API const tc_material* tc_material_read_retain(const tc_material* version);
 TGFX_API void tc_material_read_release(const tc_material* version);
 
@@ -117,6 +129,9 @@ TGFX_API void tc_material_foreach(tc_material_iter_fn callback, void* user_data)
 // ============================================================================
 
 TGFX_API tc_material_handle tc_material_copy(tc_material_handle src, const char* new_uuid);
+// Copy exactly the caller's retained publication, without loading or looking
+// up the source record. Success transfers one owner of the copy.
+TGFX_API tc_material_handle tc_material_copy_version(const tc_material* source, const char* new_uuid);
 
 // Replace authored content while preserving destination identity and ownership.
 // Capture expected_version before building the temporary source.

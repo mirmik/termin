@@ -33,6 +33,7 @@ typedef struct tc_resource_load_context {
     uint64_t expected_version;
     const struct tc_resource_load_context* parent;
     const tc_resource_load_ticket* ticket; // borrowed, poll for cancellation
+    tc_resource_load_mode mode; // original leader's request, including after a suspension
 } tc_resource_load_context;
 
 // Return a fresh store-compatible payload or NULL on failure. Only the
@@ -50,6 +51,18 @@ typedef struct tc_resource_load_provider {
     bool (*submit)(tc_resource_load_job* job, void* user);
 } tc_resource_load_provider;
 
+// A provider may suspend instead of blocking on a dependency. Call once during
+// prepare/resume, then return NULL. On success the coordinator retains dependency
+// and owns state. It calls resume once after a successful dependency (outside
+// locks, possibly on its executor), or propagates failure/cancellation, then
+// releases state exactly once. Resume receives a fresh context for the same
+// request and expected version. It may suspend again. Cycles are rejected.
+typedef void* (*tc_resource_load_resume_fn)(const tc_resource_load_context*, void* state);
+TCBASE_API bool tc_resource_load_defer(const tc_resource_load_context* context,
+                                       tc_resource_load_ticket* dependency,
+                                       tc_resource_load_resume_fn resume,
+                                       void (*release_state)(void*), void* state);
+
 // One registration per typed store. A nonzero token transfers ownership
 // of user to the coordinator. Old tokens cannot remove later registrations.
 TCBASE_API uint64_t tc_resource_load_register(tc_resource_store* store, tc_resource_load_provider provider);
@@ -57,7 +70,7 @@ TCBASE_API uint64_t tc_resource_load_register(tc_resource_store* store, tc_resou
 // finish. Keep callback code loaded until release_user has run.
 TCBASE_API bool tc_resource_load_unregister(uint64_t token);
 
-// The first caller runs prepare synchronously. A joiner gets PENDING and,
+// The first caller runs prepare synchronously. A joiner or suspended leader gets PENDING and,
 // if requested, one ticket reference. All other results set *pending to NULL.
 // The operation retains the record through completion. The caller must own
 // its own reference to use the record afterwards. Tickets retain only status.

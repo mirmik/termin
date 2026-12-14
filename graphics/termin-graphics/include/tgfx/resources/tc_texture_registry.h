@@ -2,6 +2,7 @@
 #pragma once
 
 #include "tgfx/resources/tc_texture.h"
+#include <tcbase/tc_resource_load.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -13,6 +14,15 @@ extern "C" {
 
 TGFX_API void tc_texture_init(void);
 TGFX_API void tc_texture_shutdown(void);
+
+// prepare builds a private candidate. commit must publish it against
+// context->expected_version and consume it only on success. Unregister with
+// tc_resource_load_unregister and join executors before registry teardown.
+TGFX_API uint64_t tc_texture_register_loader(tc_resource_load_provider provider);
+TGFX_API tc_resource_load_result tc_texture_request_load(tc_texture_handle h, tc_resource_load_mode mode,
+                                                         const tc_resource_load_context* parent,
+                                                         tc_resource_load_ticket** pending);
+TGFX_API tc_resource_load_result tc_texture_enqueue_load(tc_texture_handle h, tc_resource_load_ticket** pending);
 
 // ============================================================================
 // Texture operations (handle-based API)
@@ -41,10 +51,11 @@ TGFX_API bool tc_texture_is_loaded(tc_texture_handle h);
 TGFX_API bool tc_texture_ensure_loaded(tc_texture_handle h);
 TGFX_API bool tc_texture_is_valid(tc_texture_handle h);
 TGFX_API bool tc_texture_unpublish(tc_texture_handle h);
-// read never loads. read_loaded first resolves a cold declaration.
-// Both return one retained version or NULL. Retention requires a live read.
+// Each successful read retains one publication. read never loads. read_loaded
+// may prepare synchronously. read_for_frame queues cold work without waiting.
 TGFX_API const tc_texture* tc_texture_read(tc_texture_handle h);
 TGFX_API const tc_texture* tc_texture_read_loaded(tc_texture_handle h);
+TGFX_API const tc_texture* tc_texture_read_for_frame(tc_texture_handle h);
 TGFX_API const tc_texture* tc_texture_read_retain(const tc_texture* data);
 TGFX_API void tc_texture_read_release(const tc_texture* data);
 TGFX_API bool tc_texture_acquire(tc_texture_handle h);

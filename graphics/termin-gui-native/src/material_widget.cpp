@@ -39,7 +39,9 @@ namespace termin::gui_native {
         if (tc_material_handle_is_invalid(material_.handle) || bounds().width <= 0.0f || bounds().height <= 0.0f)
             return;
 
-        auto version = material_.read_loaded();
+        auto version = material_.read_for_frame();
+        if (!version && material_.is_valid())
+            return;
         const tc_material_phase* phase = version.default_phase();
         const auto source = phase ? TcShaderRead::read(phase->shader) : TcShaderRead{};
         if (!source) {
@@ -76,7 +78,10 @@ namespace termin::gui_native {
             ready.uniforms.assign(uniforms.begin(), uniforms.end());
         }
 
-        const auto textures = resolve_material_phase_textures(*phase, *shader, device);
+        const MaterialPhaseTextureReads capture(*phase);
+        if (capture.pending())
+            return;
+        const auto textures = resolve_material_phase_textures(*phase, *shader, device, nullptr, capture.captured());
         const auto* resources = tc_shader_resource_bindings(shader);
         for (uint32_t i = 0; i < tc_shader_resource_binding_count(shader); ++i) {
             const auto* resource = &resources[i];

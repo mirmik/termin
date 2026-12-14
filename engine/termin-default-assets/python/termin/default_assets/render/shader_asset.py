@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING
 
 from termin.base import log
-from termin_assets import DataAsset
 from termin.graphics import TcShaderProgram
+from termin.default_assets.render import resource_loading
+from termin.default_assets.render.catalog_asset import CatalogRenderAsset
 
 if TYPE_CHECKING:
     from termin.materials import ShaderMultyPhaseProgramm
@@ -73,13 +76,9 @@ def update_material_shader(
 ) -> None:
     """Rebuild a material from a canonical shader program."""
     from termin.default_assets.render.material_asset import (
-        _apply_canonical_property_defaults,
-        _apply_canonical_texture_defaults,
-        _canonical_render_state,
         _canonical_texture_properties,
-        _validate_canonical_texture_defaults,
+        _material_publication,
     )
-    from termin.materials._materials_native import _MaterialDraft
     from termin_assets import get_resource_manager
 
     current = material.read()
@@ -106,7 +105,6 @@ def update_material_shader(
         and texture.name not in builtin_defaults
     }
     properties = program.properties
-    _validate_canonical_texture_defaults(properties)
 
     rm = get_resource_manager()
     if rm is None:
@@ -118,28 +116,16 @@ def update_material_shader(
         raise RuntimeError(f"Invalid shader program: {shader_uuid}")
 
     slots = _canonical_texture_properties(properties)
-    draft = _MaterialDraft(
+    publish = _material_publication(
         material, current.version, current.name, current.source_path,
-        shader_name or program.name, program.uuid, program.version,
+        shader_name or program.name, program, [], old_uniforms,
+        {key: value for key, value in old_textures.items() if key in slots},
+        {key: ref for key, ref in current.texture_sources.items() if key in slots},
     )
-    available_marks = [item["phase_mark"] for item in canonical_phases]
-    for phase in canonical_phases:
-        draft.add_phase(
-            phase["shader"], phase["phase_mark"], phase["priority"],
-            _canonical_render_state(phase["state"]), available_marks,
-        )
-        _apply_canonical_property_defaults(draft, properties, old_uniforms)
-        _apply_canonical_texture_defaults(draft, properties)
-        for key, texture in old_textures.items():
-            if key in slots and not draft.set_texture(key, texture):
-                raise ValueError(f"failed to restore texture '{key}' after shader update")
-    for key, ref in current.texture_sources.items():
-        if key in slots:
-            draft.set_texture_source(key, ref["kind"], ref["target"], ref["channel"])
-    draft.commit()
+    publish()
 
 
-class ShaderAsset(DataAsset["TcShaderProgram"]):
+class ShaderAsset(CatalogRenderAsset["TcShaderProgram"]):
     """Catalog/import record strongly owning one canonical shader program."""
 
     _uses_binary = False
@@ -152,29 +138,39 @@ class ShaderAsset(DataAsset["TcShaderProgram"]):
         uuid: str | None = None,
     ):
         super().__init__(data=None, name=name, source_path=source_path, uuid=uuid)
+        self._publication_lock = RLock()
         self._declare_program()
 
-        if program is not None:
-            if not self.publish_import_ir(program):
-                raise RuntimeError(f"failed to publish shader program '{self._name}'")
-            self._loaded = True
+        if program is not None and not self.publish_import_ir(program):
+            raise RuntimeError(f"failed to publish shader program '{self._name}'")
 
     def _declare_program(self) -> TcShaderProgram:
-        if self._data is None:
-            program = TcShaderProgram.declare(self.uuid, self._name)
-            if not program.is_valid:
-                raise RuntimeError(f"failed to declare canonical shader program '{self._name}'")
-            self._data = program
-        if self._data.uuid != self.uuid:
-            raise RuntimeError(f"Cannot change shader UUID from '{self._data.uuid}' to '{self.uuid}'")
-        return self._data
+        with self._publication_lock:
+            if self._unpublished:
+                raise RuntimeError(f"Cannot redeclare an unpublished shader '{self.uuid}'")
+            if self._data is None:
+                program = TcShaderProgram.declare(self.uuid, self._name)
+                if not program.is_valid:
+                    raise RuntimeError(f"failed to declare canonical shader program '{self._name}'")
+                self._data = program
+                self._loaded = program.is_loaded
+            if self._data.uuid != self.uuid:
+                raise RuntimeError(f"Cannot change shader UUID from '{self._data.uuid}' to '{self.uuid}'")
+            return self._data
+
+    def unpublish(self) -> None:
+        """Release UUID membership while existing program readers keep their generation."""
+        with self._publication_lock:
+            self._unpublished = True
+            program = self._data
+            if program is not None and program.is_valid and not program._unpublish():
+                log.warn(f"[ShaderAsset] Already unpublished shader '{self.uuid}'")
+            self.unload()
 
     @property
     def program(self) -> "TcShaderProgram | None":
         """Canonical program handle; parsed source is never retained by the asset."""
-        if not self._loaded and not self._load():
-            return None
-        return self._data
+        return self.data
 
     @property
     def canonical_resource(self) -> "TcShaderProgram | None":
@@ -220,11 +216,47 @@ class ShaderAsset(DataAsset["TcShaderProgram"]):
                 phases=[_phase_descriptor(phase) for phase in candidate.phases],
                 expected_version=expected_version,
             )
-            configure_shader_from_parsed(draft, candidate)
+            with self._publication_lock:
+                if self._data is not program:
+                    raise RuntimeError(f"Shader '{self.uuid}' changed during import")
+                configure_shader_from_parsed(draft, candidate)
+                self._loaded = True
         except Exception:
             log.error(f"[ShaderAsset] Failed to publish shader '{self._name}'", exc_info=True)
             return False
         return True
+
+    def prepare_load(self, context, manager) -> Callable[[], bool]:
+        """Parse outside the publication step and retain only this request's target."""
+        return self._prepare_file(context.expected_version)
+
+    def _load_from_file(self) -> bool:
+        """A standalone source import also takes its version before reading the file."""
+        try:
+            publish = self._prepare_file(self._declare_program().version)
+            return publish()
+        except Exception:
+            log.error(f"[ShaderAsset] Failed to load shader '{self._source_path}'", exc_info=True)
+            return False
+
+    def _prepare_file(self, expected: int) -> Callable[[], bool]:
+        destination = self._data
+        path = self._source_path
+        if destination is None or path is None:
+            raise ValueError(f"No file-backed declaration for shader '{self.uuid}'")
+        candidate = self.parse_import_ir(self._read_file())
+        if candidate is None:
+            raise ValueError(f"Invalid shader source '{path}'")
+
+        def publish() -> bool:
+            with self._publication_lock:
+                if self._data is not destination or self._source_path != path:
+                    raise RuntimeError(f"Shader '{self.uuid}' changed during import")
+                if not self.publish_import_ir(candidate, expected_version=expected):
+                    return False
+                return self._accept_loaded_data(destination)
+
+        return publish
 
     def _parse_content(self, content: bytes | str) -> "TcShaderProgram | None":
         if not isinstance(content, str):
@@ -253,7 +285,7 @@ class ShaderAsset(DataAsset["TcShaderProgram"]):
             uuid=spec_data.get("uuid") if spec_data else None,
         )
         asset.parse_spec(spec_data)
-        if not asset.ensure_loaded():
+        if not asset._load_from_file():
             raise RuntimeError(f"failed to load shader asset from '{path}'")
         return asset
 
@@ -271,3 +303,6 @@ class ShaderAsset(DataAsset["TcShaderProgram"]):
             source_path=source_path,
             uuid=uuid,
         )
+
+
+resource_loading.register_loader("shader_program", ShaderAsset)

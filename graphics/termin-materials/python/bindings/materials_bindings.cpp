@@ -15,6 +15,7 @@ namespace termin {
     namespace nb = nanobind;
 
     void bind_tc_material(nb::module_& m);
+    void bind_resource_load(nb::module_& m);
 
     void bind_shader_parser(nb::module_& m) {
         // --- MaterialProperty (UniformProperty) ---
@@ -362,4 +363,5 @@ namespace termin {
 NB_MODULE(_materials_native, m) {
     termin::bind_shader_parser(m);
     termin::bind_tc_material(m);
+    termin::bind_resource_load(m);
 }

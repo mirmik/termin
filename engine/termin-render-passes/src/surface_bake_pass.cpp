@@ -286,7 +286,7 @@ VertexOutput vs_main(TerminMeshVertexInput input, uint vertex_id : SV_VertexID) 
         const auto held = material.read_loaded();
         const tc_material_phase* phase = bake_phase(held.get());
         // A multi-batch bake must see one image and sampler per authored slot.
-        const MaterialPhaseTextureReads textures(*phase);
+        const MaterialPhaseTextureReads textures(*phase, MaterialPhaseTextureReads::Access::Synchronous);
         const TcShader shader = impl_->shader_for(TcShader(phase->shader).pinned());
         // Bound both GPU attachments and expanded vertex data even for R=1.
         const uint32_t max_axis = std::min(2048u, impl_->device->capabilities().max_texture_dimension_2d) / resolution;

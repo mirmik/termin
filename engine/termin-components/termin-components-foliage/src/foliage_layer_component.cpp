@@ -240,6 +240,10 @@ namespace termin {
             }
             const auto prototype_mesh = read_render_item_mesh(request.item->payload.foliage_batch);
             if (!prototype_mesh) {
+                if (!request.item->payload.foliage_batch.geometry && tc_mesh_is_valid(prototype_mesh_handle)) {
+                    out_detail = "foliage prototype mesh is pending";
+                    return RenderItemTaskRejection::ResourcePending;
+                }
                 out_detail = "foliage prototype mesh handle is stale or invalid";
                 return RenderItemTaskRejection::ShaderPlanningRejected;
             }
@@ -441,7 +445,7 @@ namespace termin {
             return TC_PHASE_NONE;
         }
         const auto mesh = TcMeshRead::for_frame(prototype_mesh.handle);
-        const auto held = material.read_loaded();
+        const auto held = material.read_for_frame();
         return phase_mask_for_geometry(mesh.get(), held.get());
     }
 
@@ -476,11 +480,9 @@ namespace termin {
         if (!mesh || mesh->index_count == 0) {
             return true;
         }
-        const auto mat = material.read_loaded();
-        if (!mat) {
-            tc::Log::error("[FoliageLayerComponent] cannot emit foliage RenderItem: material is missing");
-            return false;
-        }
+        const auto mat = material.read_for_frame();
+        if (!mat)
+            return true;
 
         const tc_material_phase* phases[TC_MATERIAL_MAX_PHASES];
         size_t count = 0;
@@ -603,6 +605,8 @@ namespace termin {
         }
 
         const auto mesh = read_render_item_mesh(item.payload.foliage_batch);
+        if (!mesh && tc_mesh_is_valid(mesh_handle))
+            return false;
         if (!mesh || !mesh->indices || mesh->index_count == 0) {
             tc::Log::error("[FoliageLayerComponent] prototype mesh must be indexed for instanced foliage draw");
             return false;

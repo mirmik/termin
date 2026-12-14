@@ -33,11 +33,12 @@ namespace termin {
 
         void bind_mesh_component();
         TcMeshRead current_mesh_read() const;
-        tc_material_handle active_material_handle() const;
-        tc_material_handle material_handle_for_slot(size_t slot) const;
+        enum class MaterialAccess { Frame, Synchronous };
+        tc_material_handle active_material_handle(MaterialAccess access) const;
+        tc_material_handle material_handle_for_slot(size_t slot, MaterialAccess access) const;
         tc_phase_mask phase_mask_for_geometry(const tc_mesh* mesh, const tc_material* selected) const;
         tc_mesh_handle current_mesh_handle() const;
-        void ensure_override_material_ready();
+        void ensure_override_material_ready(MaterialAccess access);
         void apply_pending_override_data();
         bool allows_phase(tc_phase_mask phase) const {
             return phase == TC_PHASE_SHADOW ? cast_shadow : visible_in_camera;

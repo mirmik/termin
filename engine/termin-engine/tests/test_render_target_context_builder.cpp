@@ -16,7 +16,6 @@
 
 extern "C" {
 #include "render/tc_render_target.h"
-#include "tcbase/tc_resource.h"
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
@@ -252,22 +251,38 @@ TEST_CASE("Binding snapshots pipeline slots and material source names across cal
     termin::rendering_manager_detail::RenderTargetContextBuildRequest request{
         manager, &engine, xr, name, TC_ENTITY_HANDLE_INVALID, 100, 100, targets,
         providers, warnings, contexts, entities, name};
+    // Both file slots share one pending request. Rejecting that job must
+    // leave the target usable for a later explicit publication.
+    tc_resource_load_job* queued = nullptr;
+    tc_resource_load_provider provider{};
+    provider.user = &queued;
+    provider.prepare = [](const tc_resource_load_context*, void*) -> void* { return nullptr; };
+    provider.commit = [](const tc_resource_load_context*, void*, void*) { return false; };
+    provider.discard = [](void*, void*) {};
+    provider.submit = [](tc_resource_load_job* job, void* user) {
+        auto& pending = *static_cast<tc_resource_load_job**>(user);
+        if (pending)
+            return false;
+        pending = job;
+        return true;
+    };
+    const auto token = tc_texture_register_loader(provider);
+    REQUIRE(token);
+    CHECK(termin::rendering_manager_detail::bind_render_target_context_resources(request));
+    CHECK(context.external_textures.empty());
+    REQUIRE(queued);
+    tc_resource_load_cancel(queued);
+    CHECK(tc_resource_load_unregister(token));
+
+    const uint8_t bytes[] = {1, 2, 3, 4};
+    REQUIRE(file.set_data({bytes, sizeof(bytes), 1, 1, 4}));
     test_device->on_texture = [&](const tc_texture& texture) {
+        if (texture.pool_index == file.handle.index)
+            tc_render_target_set_pipeline_params(xr, nullptr);
         if (texture.pool_index == panel_color.index)
             tc_render_target_set_name(panel, "RenamedDuringUpload");
     };
-    struct Loader {
-        tc_render_target_handle target;
-        termin::TcTexture& file;
-    } loader{xr, file};
-    tc_resource_set_loader([](const char*, void* user) {
-        auto& state = *static_cast<Loader*>(user);
-        tc_render_target_set_pipeline_params(state.target, nullptr);
-        const uint8_t bytes[] = {1, 2, 3, 4};
-        return state.file.set_data({bytes, sizeof(bytes), 1, 1, 4});
-    }, &loader);
     const bool bound = termin::rendering_manager_detail::bind_render_target_context_resources(request);
-    tc_resource_clear_loader();
     REQUIRE(bound);
     CHECK(tc_render_target_get_pipeline_params(xr) == nullptr);
     CHECK(context.external_textures.at("FIRST") == tgfx::TextureHandle{file.handle.index + 100u});

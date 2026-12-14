@@ -729,6 +729,21 @@ int main() {
     // only edge from the consumer to FovTarget.
     const Param material_only_params[] = {{"file_tex", "file:test-texture"}};
     set_params(consumer, material_only_params, 1);
+    const auto pending = tc_material_declare("planner-pending-source", "pending");
+    dependency_producer.materials[0] = pending;
+    if (!execute_plan(planner, topology, recorder) || recorder.job_count != 1 ||
+        !find_target_job(recorder, consumer) || recorder.diagnostic_count != 0) {
+        std::fprintf(stderr, "cold material rejected a valid render job or introduced a speculative edge\n");
+        return 1;
+    }
+    if (!tc_material_replace_content(pending, 0, g_dependency_material) ||
+        !execute_plan(planner, topology, recorder) || recorder.job_count != 2 ||
+        target_job_index(recorder, producer) >= target_job_index(recorder, consumer)) {
+        std::fprintf(stderr, "next plan did not observe the newly resident material's dependency\n");
+        return 1;
+    }
+    dependency_producer.materials[0] = g_dependency_material;
+    tc_material_release(pending);
     if (!execute_plan(planner, topology, recorder) || recorder.job_count != 2 ||
         target_job_index(recorder, producer) >= target_job_index(recorder, consumer)) {
         std::fprintf(stderr, "material render-target source did not schedule its producer first\n");

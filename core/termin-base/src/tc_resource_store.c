@@ -49,7 +49,6 @@ typedef struct resource_alias {
 typedef struct resource_record {
     resource_alias* aliases;
     const char* name;
-    bool loading;
     bool pinned;
     char uuid[TC_UUID_SIZE];
     uint32_t owners;
@@ -71,6 +70,7 @@ struct tc_resource_store {
     tc_resource_free_fn dispose;
     size_t live_versions;
     size_t requests;
+    uint64_t placeholder_version;
     bool closed;
 };
 
@@ -548,7 +548,7 @@ bool tc_resource_store_read_info(tc_resource_store* store,
         out->owners = record->owners;
         out->version = tc_resource_snapshot_version(record->current);
         out->published = tc_handle_eq(find_locked(store, record->uuid), h);
-        out->loading = record->loading;
+        out->resident = out->version > store->placeholder_version;
     }
     unlock(&store->mutex);
     return found;
@@ -601,26 +601,9 @@ tc_handle* tc_resource_store_handles(tc_resource_store* store, size_t* count) {
     return handles;
 }
 
-bool tc_resource_store_begin_load(tc_resource_store* store, tc_handle h, char uuid[TC_UUID_SIZE]) {
-    lock(&store->mutex);
-    resource_record* record = tc_pool_get(&store->records, h);
-    bool ok = record && !record->current && !record->loading && tc_handle_eq(find_locked(store, record->uuid), h);
-    if (ok) {
-        record->loading = true;
-        memcpy(uuid, record->uuid, TC_UUID_SIZE);
-    }
-    unlock(&store->mutex);
-    return ok;
-}
-
-bool tc_resource_store_end_load(tc_resource_store* store, tc_handle h) {
-    lock(&store->mutex);
-    resource_record* record = tc_pool_get(&store->records, h);
-    bool ok = record && record->loading && record->current && tc_handle_eq(find_locked(store, record->uuid), h);
-    if (record)
-        record->loading = false;
-    unlock(&store->mutex);
-    return ok;
+void tc_resource_store_set_placeholder_version(tc_resource_store* store, uint64_t version) {
+    if (store)
+        store->placeholder_version = version;
 }
 
 void tc_resource_store_close(tc_resource_store* store) {

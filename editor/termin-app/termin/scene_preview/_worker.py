@@ -64,28 +64,59 @@ def _load_scene(engine, project: Path, identity: str, resource_manager, cleanup:
     return scene
 
 
-def _prepare_preview_geometry(scene) -> None:
-    """A one-shot capture cannot defer a cold mesh to a later frame."""
+def _prepare_preview_resources(scene) -> None:
+    """Finish cold resources before entering the one-shot frame."""
+    from termin.default_assets.render.resource_loading import LoadStatus, ResourceLoadRequest
     from termin.foliage import FoliageLayerComponent
-    from termin.mesh import MeshLoadRequest, MeshLoadStatus, tc_mesh_is_loaded
+    from termin.graphics import tc_texture_is_loaded
+    from termin.mesh import MeshLoadRequest, tc_mesh_is_loaded
     from termin.mesh.components import MeshComponent
+    from termin.render_components import MeshRenderer
 
-    def prepare(mesh, entity):
+    prepared = set()
+
+    def prepare_material(material, entity):
+        if not material.is_valid:
+            return
+        if not material.is_loaded:
+            status = ResourceLoadRequest(material).wait()
+            if status != LoadStatus.LOADED:
+                raise RuntimeError(f"Cannot prepare material '{material.uuid}' on '{entity.name}' for preview ({status})")
+            log.info(f"{_LOG_PREFIX} prepared type=MaterialAsset name='{material.name}' uuid='{material.uuid}' status=ok")
+        held = material.read()
+        if held.version_key in prepared:
+            return
+        for phase in held.phases:
+            for texture in phase.textures.values():
+                if texture.is_valid and not tc_texture_is_loaded(texture):
+                    status = ResourceLoadRequest(texture).wait()
+                    if status != LoadStatus.LOADED:
+                        raise RuntimeError(f"Cannot prepare texture '{texture.uuid}' on '{entity.name}' for preview ({status})")
+        prepared.add(held.version_key)
+
+    def prepare_mesh(mesh, entity):
         if mesh.is_valid and not tc_mesh_is_loaded(mesh):
             status = MeshLoadRequest(mesh).wait()
-            if status != MeshLoadStatus.LOADED:
+            if status != LoadStatus.LOADED:
                 raise RuntimeError(f"Cannot prepare mesh '{mesh.uuid}' on '{entity.name}' for preview ({status})")
 
     for entity in scene.get_all_entities():
         if not entity.enabled or not entity.visible:
             continue
         component = entity.get_component(MeshComponent)
-        renderer = entity.get_tc_component("MeshRenderer")
-        if component is not None and renderer and renderer.enabled:
-            prepare(component.get_mesh(), entity)
+        renderer = entity.get_component(MeshRenderer)
+        if component is not None and renderer is not None and renderer.enabled:
+            mesh = component.get_mesh()
+            prepare_mesh(mesh, entity)
+            if mesh.is_valid:
+                if renderer.override_material:
+                    prepare_material(renderer.get_base_material(), entity)
+                for index in range(len(mesh.mesh.submeshes)):
+                    prepare_material(renderer.get_material_for_submesh(index), entity)
         foliage = entity.get_component(FoliageLayerComponent)
         if foliage is not None and foliage.enabled and foliage.foliage_uuid:
-            prepare(foliage.prototype_mesh, entity)
+            prepare_mesh(foliage.prototype_mesh, entity)
+            prepare_material(foliage.material, entity)
 
 
 def _require_close_scene(scene_manager, key) -> None:
@@ -280,7 +311,7 @@ def _run_job(job: dict, workspace: Path) -> dict:
         cleanup.callback(manager.set_pipeline_factory, None)
         scene = _load_scene(engine, project, scene_identity, resource_manager, cleanup)
         if views:
-            _prepare_preview_geometry(scene)
+            _prepare_preview_resources(scene)
         renderer = _PreviewRenderer(manager, scene, tuple(views[0]["size"]), cleanup) if views else None
         layers = debug_geometry_types()
         for item in layers:

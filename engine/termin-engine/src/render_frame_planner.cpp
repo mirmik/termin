@@ -329,8 +329,10 @@ namespace termin::rendering_manager_detail {
 
         static bool emit_material_edge(tc_material_handle handle, void* user_data) {
             auto& context = *static_cast<MaterialEdgeContext*>(user_data);
-            auto material = TcMaterialRead::read_loaded(handle);
+            auto material = TcMaterialRead::read_for_frame(handle);
             if (!material) {
+                if (tc_material_is_valid(handle))
+                    return true; // Pending publication has no edges in this frame.
                 tc_log(TC_LOG_ERROR, "[RenderingManager] drawable enumerated a stale material handle");
                 context.valid = false;
                 return false;

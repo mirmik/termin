@@ -152,6 +152,10 @@ class DefaultAssetResourceMixin:
         from termin.materials import TcMaterial
 
         material = asset.cached_data
+        if material is None and (source_path is not None or asset.source_path is not None):
+            if uuid is not None:
+                asset._adopt_uuid(uuid)
+            material = asset.declare_runtime_material()
         if material is not None:
             if material.uuid != asset.uuid or (uuid is not None and uuid != material.uuid):
                 log.error(

@@ -422,7 +422,7 @@ namespace termin {
         return cache.store(&domain, hint, inputs, std::move(staging));
     }
 
-    MaterialPhaseTextureReads::MaterialPhaseTextureReads(const tc_material_phase& phase) {
+    MaterialPhaseTextureReads::MaterialPhaseTextureReads(const tc_material_phase& phase, Access access) {
         // Select all images before a reentrant upload can change another slot.
         // The visitor diagnoses malformed counts and missing required bindings.
         if (phase.texture_count > TC_MATERIAL_MAX_TEXTURES)
@@ -434,8 +434,12 @@ namespace termin {
             size_t first = 0;
             while (first < i && !tc_texture_handle_eq(phase.textures[first].texture, handle))
                 ++first;
-            if (first == i)
-                reads_[i] = TcTextureRead::read_loaded(handle);
+            if (first == i) {
+                reads_[i] = access == Access::Frame ? TcTextureRead::read_for_frame(handle)
+                                                   : TcTextureRead::read_loaded(handle);
+                if (!reads_[i] && access == Access::Frame && tc_texture_is_valid(handle))
+                    pending_ = true;
+            }
             captured_.slots[i] = first == i ? reads_[i].get() : captured_.slots[first];
         }
     }
@@ -531,8 +535,11 @@ namespace termin {
         if (phase.texture_count <= TC_MATERIAL_MAX_TEXTURES)
             result.reserve(phase.texture_count);
         std::optional<MaterialPhaseTextureReads> immediate;
-        if (!captured && phase.texture_count)
+        if (!captured && phase.texture_count) {
             captured = immediate.emplace(phase).captured();
+            if (immediate->pending())
+                return {};
+        }
         const auto append = [&](MaterialPhaseTextureBinding binding, const tc_texture* selected) {
             if (selected) {
                 binding.source = TcTextureRead::retain(selected);

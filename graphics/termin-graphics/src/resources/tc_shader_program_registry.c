@@ -7,8 +7,13 @@
 #include <tgfx/resources/tc_shader_program_registry.h>
 
 static _Atomic(tc_resource_store*) store;
+static uint64_t loader_token;
 static tc_pool_generation_epoch epoch;
 static registry_mutex bootstrap = REGISTRY_MUTEX_INITIALIZER;
+
+// Only declare_program may install the name-only first version. Later
+// explicit payloads are authored, including programs with zero phases.
+enum { PROGRAM_DECLARATION_VERSION = 1 };
 
 typedef struct phase_input {
     tc_shader* edit;
@@ -55,14 +60,51 @@ static void dispose_program(void* payload) {
 
 void tc_shader_program_init(void) {
     registry_lock(&bootstrap);
-    if (!store)
-        store = tc_resource_store_create(&epoch, dispose_program);
+    // An unregister callback must not initialize a new pool before close
+    // has advanced the generation epoch of the detached one.
+    if (!store && loader_token) {
+        registry_unlock(&bootstrap);
+        tc_log_error("tc_shader_program_init: loader teardown in progress");
+        return;
+    }
+    if (!store) {
+        tc_resource_store* created = tc_resource_store_create(&epoch, dispose_program);
+        if (created)
+            tc_resource_store_set_placeholder_version(created, PROGRAM_DECLARATION_VERSION);
+        store = created;
+    }
     registry_unlock(&bootstrap);
 }
 void tc_shader_program_shutdown(void) {
-    tc_resource_store* closing = store;
-    store = NULL;
+    tc_resource_store* closing = atomic_exchange(&store, NULL);
+    if (!closing)
+        return;
+    if (loader_token)
+        tc_resource_load_unregister(loader_token);
+    loader_token = 0;
     tc_resource_store_close(closing);
+}
+
+uint64_t tc_shader_program_register_loader(tc_resource_load_provider provider) {
+    if (!provider.commit) {
+        tc_log_error("tc_shader_program_register_loader: typed commit is required");
+        return 0;
+    }
+    tc_shader_program_init();
+    const uint64_t token = tc_resource_load_register(store, provider);
+    if (token)
+        loader_token = token;
+    return token;
+}
+
+tc_resource_load_result tc_shader_program_request_load(tc_shader_program_handle h, tc_resource_load_mode mode,
+                                                       const tc_resource_load_context* parent,
+                                                       tc_resource_load_ticket** pending) {
+    return tc_resource_load_request(store, h, mode, parent, pending);
+}
+
+tc_resource_load_result tc_shader_program_enqueue_load(tc_shader_program_handle h, tc_resource_load_ticket** pending) {
+    return tc_resource_load_enqueue(store, h, pending);
 }
 tc_shader_program_handle tc_shader_program_find(const char* uuid) {
     return store ? tc_resource_store_find(store, uuid) : TC_HANDLE_INVALID;
@@ -115,6 +157,9 @@ void tc_shader_program_read_release(const tc_shader_program* data) {
     if (data)
         tc_resource_snapshot_release(data->_snapshot);
 }
+static tc_shader_program_edit* begin_edit(tc_shader_program_handle h, uint32_t expected,
+                                          const tc_shader_program_payload_desc* desc);
+
 static tc_handle declare_program(const char* uuid, const char* name, bool exclusive) {
     if (!name || !*name) {
         tc_log_error("tc_shader_program: declaration name required");
@@ -127,9 +172,13 @@ static tc_handle declare_program(const char* uuid, const char* name, bool exclus
     if (tc_handle_is_invalid(h) || tc_shader_program_version(h))
         return h;
     const tc_shader_program_payload_desc empty = {.name = name};
-    if (!tc_shader_program_set_payload(h, 0, &empty) && !tc_shader_program_version(h)) {
-        tc_shader_program_release(h);
-        return TC_HANDLE_INVALID;
+    tc_shader_program_edit* initial = begin_edit(h, 0, &empty);
+    if (!tc_shader_program_edit_commit(initial)) {
+        tc_shader_program_edit_discard(initial);
+        if (!tc_shader_program_version(h)) {
+            tc_shader_program_release(h);
+            return TC_HANDLE_INVALID;
+        }
     }
     return h;
 }
@@ -352,6 +401,15 @@ static const char* append_string(char** cursor, const char* source) {
 tc_shader_program_edit* tc_shader_program_edit_begin(tc_shader_program_handle h,
                                                      uint32_t expected,
                                                      const tc_shader_program_payload_desc* desc) {
+    if (!expected) {
+        tc_log_error("tc_shader_program_edit_begin: program declaration not initialized");
+        return NULL;
+    }
+    return begin_edit(h, expected, desc);
+}
+
+static tc_shader_program_edit* begin_edit(tc_shader_program_handle h, uint32_t expected,
+                                          const tc_shader_program_payload_desc* desc) {
     tc_resource_record_info info;
     if (!store || !desc || !desc->name || !*desc->name || expected == UINT32_MAX ||
         !tc_resource_store_info(store, h, &info) || !info.published || info.version != expected) {
@@ -374,8 +432,8 @@ tc_shader_program_edit* tc_shader_program_edit_begin(tc_shader_program_handle h,
     d->self_handle = h;
     memcpy(d->header.uuid, info.uuid, sizeof(d->header.uuid));
     d->header.pool_index = h.index;
-    d->header.is_loaded = 1;
     d->header.version = expected + 1;
+    d->header.is_loaded = d->header.version > PROGRAM_DECLARATION_VERSION;
     char* cursor = (char*)(d + 1);
     d->header.name = append_string(&cursor, desc->name);
     d->source_path = append_string(&cursor, desc->source_path);

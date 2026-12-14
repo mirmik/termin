@@ -257,13 +257,22 @@ TEST_CASE("Mesh RenderItem planner distinguishes missing geometry from a stale m
     request.item = &item;
     request.contract = &contract;
 
-    tc_resource_set_loader([](const char*, void*) { return false; }, nullptr);
+    tc_resource_load_job* queued = nullptr;
+    const auto token = tc_mesh_register_loader({
+        [](const tc_resource_load_context*, tc_mesh_data_builder*, void*) { return false; },
+        [](tc_resource_load_job* job, void* user) {
+            *static_cast<tc_resource_load_job**>(user) = job;
+            return true;
+        }, nullptr, &queued});
+    REQUIRE(token);
     termin::RenderTaskList unavailable_tasks;
     const auto unavailable = termin::plan_render_item_task(request, unavailable_tasks);
-    tc_resource_clear_loader();
-    CHECK(unavailable.rejection == termin::RenderItemTaskRejection::ShaderPlanningRejected);
+    REQUIRE(queued);
+    tc_resource_load_cancel(queued);
+    CHECK(tc_resource_load_unregister(token));
+    CHECK(unavailable.rejection == termin::RenderItemTaskRejection::ResourcePending);
     REQUIRE(unavailable.detail != nullptr);
-    CHECK(std::strcmp(unavailable.detail, "mesh geometry is unavailable") == 0);
+    CHECK(std::strcmp(unavailable.detail, "mesh geometry is pending") == 0);
     CHECK(unavailable_tasks.empty());
     CHECK_FALSE(tc_mesh_is_loaded(mesh_handle));
 

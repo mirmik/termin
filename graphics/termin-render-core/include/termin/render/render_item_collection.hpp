@@ -23,7 +23,7 @@ namespace termin {
     // just a handle and keep the result until their operation is complete.
     inline TcMeshRead read_render_item_mesh(tc_mesh_handle handle, const tc_mesh* geometry) {
         if (!geometry)
-            return TcMeshRead::read_loaded(handle);
+            return TcMeshRead::for_frame(handle);
         if (!tc_mesh_handle_eq(handle, geometry->handle)) {
             tc_log_error("[RenderItem] mesh handle does not match the captured geometry");
             return {};
@@ -104,7 +104,8 @@ namespace termin {
                 return true;
             auto read = read_render_item_mesh(handle, geometry);
             if (!read) {
-                tc_log_error("[RenderItemCollection] cannot retain mesh (%u,%u)", handle.index, handle.generation);
+                if (geometry || !tc_mesh_is_valid(handle))
+                    tc_log_error("[RenderItemCollection] cannot retain mesh (%u,%u)", handle.index, handle.generation);
                 return false;
             }
             mesh_versions.push_back(std::move(read));

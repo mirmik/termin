@@ -1,6 +1,7 @@
 #pragma once
 
 #include <tgfx/resources/tc_shader_program.h>
+#include <tcbase/tc_resource_load.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -9,7 +10,18 @@ extern "C" {
 TGFX_API void tc_shader_program_init(void);
 TGFX_API void tc_shader_program_shutdown(void);
 
+// prepare builds a private candidate. commit must publish it against
+// context->expected_version and consume it only on success. Unregister with
+// tc_resource_load_unregister and join executors before registry teardown.
+TGFX_API uint64_t tc_shader_program_register_loader(tc_resource_load_provider provider);
+TGFX_API tc_resource_load_result tc_shader_program_request_load(tc_shader_program_handle h, tc_resource_load_mode mode,
+                                                                const tc_resource_load_context* parent,
+                                                                tc_resource_load_ticket** pending);
+TGFX_API tc_resource_load_result tc_shader_program_enqueue_load(tc_shader_program_handle h, tc_resource_load_ticket** pending);
+
 // create, declare and get_or_create return a strong owner. find is weak.
+// Version 1 contains the declaration name only. An explicit payload, even
+// one without phases, marks the program loaded starting at version 2.
 TGFX_API tc_shader_program_handle tc_shader_program_create(const char* uuid, const char* name);
 TGFX_API tc_shader_program_handle tc_shader_program_declare(const char* uuid, const char* name);
 TGFX_API tc_shader_program_handle tc_shader_program_get_or_create(const char* uuid, const char* name);

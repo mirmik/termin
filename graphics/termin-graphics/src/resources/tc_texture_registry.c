@@ -13,6 +13,7 @@
 #include <tcbase/tc_string.h>
 
 static _Atomic(tc_resource_store*) store;
+static uint64_t loader_token;
 static tc_pool_generation_epoch epoch;
 static registry_mutex bootstrap = REGISTRY_MUTEX_INITIALIZER;
 static uint64_t next_uuid = 1;
@@ -71,6 +72,13 @@ void tc_texture_registry_remove_destroy_hook(tc_texture_destroy_hook_fn cb, void
 
 void tc_texture_init(void) {
     registry_lock(&bootstrap);
+    // An unregister callback must not initialize a new pool before close
+    // has advanced the generation epoch of the detached one.
+    if (!store && loader_token) {
+        registry_unlock(&bootstrap);
+        tc_log_error("tc_texture_init: loader teardown in progress");
+        return;
+    }
     if (!store)
         store = tc_resource_store_create(&epoch, dispose_texture);
     registry_unlock(&bootstrap);
@@ -79,9 +87,35 @@ void tc_texture_init(void) {
 void tc_texture_shutdown(void) {
     // Bootstrap and teardown are externally serialized. Retained versions
     // (including their strings) may outlive this entire registry epoch.
-    tc_resource_store* closing = store;
-    store = NULL;
+    tc_resource_store* closing = atomic_exchange(&store, NULL);
+    if (!closing)
+        return;
+    if (loader_token)
+        tc_resource_load_unregister(loader_token);
+    loader_token = 0;
     tc_resource_store_close(closing);
+}
+
+uint64_t tc_texture_register_loader(tc_resource_load_provider provider) {
+    if (!provider.commit) {
+        tc_log_error("tc_texture_register_loader: typed commit is required");
+        return 0;
+    }
+    tc_texture_init();
+    const uint64_t token = tc_resource_load_register(store, provider);
+    if (token)
+        loader_token = token;
+    return token;
+}
+
+tc_resource_load_result tc_texture_request_load(tc_texture_handle h, tc_resource_load_mode mode,
+                                                const tc_resource_load_context* parent,
+                                                tc_resource_load_ticket** pending) {
+    return tc_resource_load_request(store, h, mode, parent, pending);
+}
+
+tc_resource_load_result tc_texture_enqueue_load(tc_texture_handle h, tc_resource_load_ticket** pending) {
+    return tc_resource_load_enqueue(store, h, pending);
 }
 
 tc_texture_handle tc_texture_find(const char* uuid) {
@@ -148,21 +182,17 @@ bool tc_texture_is_loaded(tc_texture_handle h) {
 }
 
 const tc_texture* tc_texture_read_loaded(tc_texture_handle h) {
-    const tc_texture* t = tc_texture_read(h);
-    if (t || !store || tc_handle_is_invalid(h))
-        return t;
-    char uuid[TC_UUID_SIZE];
-    if (!tc_resource_store_begin_load(store, h, uuid))
-        return tc_texture_read(h);
-    // The catalog callback must actually publish. It may re-enter, grow the
-    // registry, remove the owner or perform an externally serialized restart.
-    const bool success = tc_resource_request_load(uuid);
-    const bool loaded = store && tc_resource_store_end_load(store, h);
-    if (!success || !loaded) {
-        tc_log_error("tc_texture: loader did not complete a publication for '%s' (%u,%u)", uuid, h.index, h.generation);
-        return NULL;
-    }
-    return tc_texture_read(h);
+    const tc_texture* held = tc_texture_read(h);
+    if (held || !store || tc_handle_is_invalid(h))
+        return held;
+    return tc_texture_request_load(h, TC_LOAD_ENSURE, NULL, NULL) == TC_LOAD_LOADED ? tc_texture_read(h) : NULL;
+}
+
+const tc_texture* tc_texture_read_for_frame(tc_texture_handle h) {
+    const tc_texture* held = tc_texture_read(h);
+    if (held || !store || tc_handle_is_invalid(h))
+        return held;
+    return tc_texture_enqueue_load(h, NULL) == TC_LOAD_LOADED ? tc_texture_read(h) : NULL;
 }
 bool tc_texture_ensure_loaded(tc_texture_handle h) {
     const tc_texture* t = tc_texture_read_loaded(h);

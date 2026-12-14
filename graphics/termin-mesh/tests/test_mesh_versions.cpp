@@ -477,6 +477,24 @@ TEST_CASE("a queued frame miss owns one mesh, publishes the original buffers and
     tc_mesh_shutdown();
 }
 
+TEST_CASE("loader disposal cannot rebootstrap a mesh store before its generation epoch advances") {
+    auto old = tc_mesh_declare("bootstrap", "Before");
+    auto during = old;
+    auto prepare = [](const tc_resource_load_context*, tc_mesh_data_builder*, void*) { return false; };
+    auto release = [](void* user) {
+        *static_cast<tc_mesh_handle*>(user) = tc_mesh_declare("bootstrap", "During");
+    };
+    REQUIRE(tc_mesh_register_loader({prepare, nullptr, release, &during}));
+    tc_mesh_shutdown();
+    CHECK(tc_mesh_handle_is_invalid(during));
+    auto next = tc_mesh_declare("bootstrap", "After");
+    CHECK(tc_mesh_is_valid(next));
+    CHECK(!tc_mesh_is_valid(old));
+    CHECK(next.index == old.index && next.generation != old.generation);
+    CHECK(tc_mesh_release(next));
+    tc_mesh_shutdown();
+}
+
 TEST_CASE("primitive factories transfer one independent mesh with complete geometry") {
     tc_mesh_init();
     const auto layout = tc_vertex_layout_pos_normal_uv_tangent();

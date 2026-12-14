@@ -5,9 +5,10 @@ from uuid import uuid4
 import numpy as np
 import pytest
 
-from termin.geombase import LinearColor, Mat44, Mat44f, SrgbColor, Vec4
-from termin.materials import TcMaterial
-from termin.graphics import ShaderLanguage
+from termin.geombase import LinearColor, Mat44, Mat44f, SrgbColor, Vec2, Vec3, Vec4
+from termin.graphics import ShaderLanguage, TcShader, TcTexture
+from termin.materials import TcMaterial, TcRenderState
+from termin.materials._materials_native import _publish_material
 
 
 VERTEX = """
@@ -229,29 +230,126 @@ def test_parallel_readers_keep_old_phases_after_unpublish_and_reuse() -> None:
         assert readers[0].result() == readers[1].result()
 
 
-def test_stale_draft_cannot_publish_or_overwrite_a_live_slot() -> None:
-    from termin.materials import TcRenderState
-    from termin.materials._materials_native import _MaterialDraft
-
+def test_stale_publication_cannot_overwrite_a_live_slot() -> None:
     material = TcMaterial.create("Current", "")
     live = _add_phase(material)
-    draft = _MaterialDraft(material, material.version, "Staged", "", "", "", 0)
-    draft.add_phase(live.shader, "transparent", 1, TcRenderState.transparent(), [])
-    draft.set_param("u_staged", 1.0)
-    assert live.phase_mark == "opaque"
-    assert "u_staged" not in live.uniforms
+    expected = material.version
+    phases = [(live.shader, "transparent", 1, TcRenderState.transparent(), [])]
     material.set_params({"u_current": 2.0})
     published = material.read()
     with pytest.raises(RuntimeError, match="publish"):
-        draft.commit()
+        _publish_material(material, expected, "Staged", "", "", "", 0, phases, {"u_staged": 1.0}, {}, {})
     assert material.read().version_key == published.version_key
     assert material.name == "Current"
+    assert live.phase_mark == "opaque"
     assert live.uniforms == {"u_current": 2.0}
 
 
-def test_texture_and_parameters_publish_together_and_retain_previous_bindings() -> None:
-    from termin.graphics import TcTexture
+def _import_dependencies():
+    shader = TcShader.get_or_create(str(uuid4()))
+    assert shader.set_language(ShaderLanguage.GLSL)
+    assert shader.set_sources(VERTEX, FRAGMENT)
+    texture = TcTexture.from_data(np.array([[[1, 2, 3]]], dtype=np.uint8), 1, 1, 3, uuid=str(uuid4()))
+    return shader, texture
 
+
+def test_publish_material_retains_records_until_the_last_phase_reader_leaves() -> None:
+    material = TcMaterial.create("Pending", "")
+    expected = material.version
+    shader, texture = _import_dependencies()
+    shader_uuid, texture_uuid = shader.uuid, texture.uuid
+    marks = ["opaque", "transparent"]
+    program_uuid = str(uuid4())
+    matrix = Mat44f.zero()
+    matrix[2, 3] = 4.5
+    uniforms = {
+        "u_gain": 0.125, "u_count": 2, "u_transform": matrix,
+        "u_uv": Vec2(3.0, 4.0), "u_direction": Vec3(1.0, 0.5, 0.0), "u_vector": Vec4(0.0, 1.0, 2.0, 3.0),
+        "u_tint": SrgbColor(0.5, 0.25, 0.0, 1.0), "u_radiance": LinearColor(2.0, 1.0, 0.0, 1.0),
+    }
+    sources = {"u_panel": {"kind": "render_target", "target": "Panel", "channel": "depth"}}
+    assert _publish_material(
+        material, expected, "Imported", "file.material", "TestShader", program_uuid, 7,
+        [
+            (shader.pinned(), "opaque", 2, TcRenderState.opaque(), marks),
+            (shader.pinned(), "transparent", 3, TcRenderState.transparent(), marks),
+        ],
+        uniforms, {"u_albedo": texture, "u_custom": texture}, sources,
+        texture_slots={"u_albedo": "linear", "u_panel": None},
+    ) is None
+    del shader, texture
+    held = material.read()
+    assert held.version == expected + 1
+    assert (held.name, held.source_path, held.shader_name) == ("Imported", "file.material", "TestShader")
+    assert (held.shader_program_uuid, held.shader_program_version) == (program_uuid, 7)
+    assert held.texture_sources == sources
+    assert [phase.priority for phase in held.phases] == [2, 3]
+    assert [phase.state.blend for phase in held.phases] == [False, True]
+    for phase in held.phases:
+        assert phase.available_marks == marks
+        assert phase.texture_count == 3
+        assert phase.shader.uuid == shader_uuid
+        assert phase.textures["u_custom"].uuid == phase.textures["u_albedo"].uuid == texture_uuid
+        values = phase.uniforms
+        assert values["u_gain"] == 0.125 and values["u_count"] == 2
+        assert values["u_transform"][2, 3] == 4.5
+        assert values["u_uv"] == (3.0, 4.0)
+        assert values["u_direction"].y == 0.5 and values["u_vector"].w == 3
+        assert isinstance(values["u_tint"], SrgbColor)
+        assert isinstance(values["u_radiance"], LinearColor)
+    del phase
+    reader = held.get_phase(1)
+    _publish_material(material, held.version, "Unknown", "", "Missing", "", 0, [], {}, {}, {})
+    assert material.phase_count == 0 and material.shader_name == "Missing"
+    del material, held
+    assert reader.shader.is_valid and reader.textures["u_custom"].is_valid
+    del reader
+    assert not TcShader.from_uuid(shader_uuid).is_valid
+    assert not TcTexture.from_uuid(texture_uuid).is_valid
+
+
+def test_failed_import_releases_dependencies_and_preserves_every_live_field() -> None:
+    material = TcMaterial.create("Current", "")
+    live = _add_phase(material)
+    live.set_param("u_original", 5)
+    before = material.read()
+    shader, texture = _import_dependencies()
+    shader_uuid, texture_uuid = shader.uuid, texture.uuid
+    source = {"kind": "render_target", "target": "Panel", "channel": "color"}
+    with pytest.raises(RuntimeError, match="u_undeclared"):
+        _publish_material(
+            material, before.version, "Failed", "bad.material", "New", "", 0,
+            [(shader, "transparent", 1, TcRenderState.transparent(), [])],
+            {"u_pending": 1.5}, {"u_panel": texture}, {"u_panel": source, "u_undeclared": source},
+            texture_slots={"u_panel": "linear"},
+        )
+    del shader, texture
+    assert not TcShader.from_uuid(shader_uuid).is_valid
+    assert not TcTexture.from_uuid(texture_uuid).is_valid
+    assert material.read().version_key == before.version_key
+    assert material.name == "Current"
+    assert live.phase_mark == "opaque"
+    assert live.uniforms == {"u_original": 5}
+    assert material.textures == material.texture_sources == {}
+
+
+def test_import_rejects_pinned_textures_and_stale_shader_records() -> None:
+    material = TcMaterial.create("Live", "")
+    before = material.read()
+    shader, texture = _import_dependencies()
+    phases = [(shader.pinned(), "opaque", 0, TcRenderState.opaque(), [])]
+    with pytest.raises(ValueError, match="pinned"):
+        _publish_material(
+            material, before.version, "Invalid", "", "", "", 0, phases, {}, {"u_panel": texture.pinned()}, {}
+        )
+    del shader
+    assert phases[0][0].is_valid
+    with pytest.raises(RuntimeError, match="phase"):
+        _publish_material(material, before.version, "Invalid", "", "", "", 0, phases, {}, {}, {})
+    assert material.read().version_key == before.version_key
+
+
+def test_texture_and_parameters_publish_together_and_retain_previous_bindings() -> None:
     material = TcMaterial.create("Texture update", "")
     phase = _add_phase(material)
     phase.declare_texture("u_texture")
@@ -275,24 +373,18 @@ def test_texture_and_parameters_publish_together_and_retain_previous_bindings() 
     assert old.texture_sources["u_texture"]["channel"] == "depth"
 
 
-def test_competing_drafts_publish_exactly_one_complete_material() -> None:
-    from termin.materials import TcRenderState
-    from termin.materials._materials_native import _MaterialDraft
-
+def test_competing_imports_publish_exactly_one_complete_material() -> None:
     material = TcMaterial.create("Original", "")
     shader = _add_phase(material).shader
     expected = material.version
     ready = Barrier(3, timeout=10)
 
     def publish(epoch):
-        draft = _MaterialDraft(material, expected, f"Draft {epoch}", "", "", "", 0)
-        for mark in ("opaque", "transparent"):
-            draft.add_phase(shader, mark, 0, TcRenderState.opaque(), [])
-            draft.set_param("u_epoch", epoch)
+        phases = [(shader, mark, 0, TcRenderState.opaque(), []) for mark in ("opaque", "transparent")]
         ready.wait()
         ready.wait()
         try:
-            draft.commit()
+            _publish_material(material, expected, f"Import {epoch}", "", "", "", 0, phases, {"u_epoch": epoch}, {}, {})
         except RuntimeError as error:
             assert "publish" in str(error)
             return None
@@ -309,5 +401,5 @@ def test_competing_drafts_publish_exactly_one_complete_material() -> None:
     assert before.uniforms == {}
     result = material.read()
     assert result.version == expected + 1
-    assert result.name == f"Draft {winner}"
+    assert result.name == f"Import {winner}"
     assert [phase.uniforms["u_epoch"] for phase in result.phases] == [winner, winner]

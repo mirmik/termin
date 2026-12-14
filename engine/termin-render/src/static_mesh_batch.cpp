@@ -408,10 +408,13 @@ namespace termin {
         for (auto& item : collection.items) {
             if (item.kind != TC_RENDER_ITEM_KIND_MESH || !(item.flags & TC_RENDER_ITEM_FLAG_STATIC_BATCH_ELIGIBLE))
                 continue;
-            if (!item.payload.mesh.geometry)
-                collection.retain_mesh(item.payload.mesh);
-            if (!collection.retain_material(item))
-                return false;
+            if ((!item.payload.mesh.geometry && !collection.retain_mesh(item.payload.mesh)) ||
+                !collection.retain_material(item)) {
+                // A cold handle-only item must not invalidate unrelated batches
+                // or fall through to a material-free draw in this frame.
+                item = {};
+                item.kind = TC_RENDER_ITEM_KIND_INVALID;
+            }
         }
         const auto& items = collection.items;
         stats.cached_groups = found->groups.size();

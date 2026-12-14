@@ -51,6 +51,9 @@ namespace termin {
         static TcTextureRead read_loaded(tc_texture_handle h) {
             return TcTextureRead(tc_texture_read_loaded(h));
         }
+        static TcTextureRead read_for_frame(tc_texture_handle h) {
+            return TcTextureRead(tc_texture_read_for_frame(h));
+        }
         static TcTextureRead retain(const tc_texture* data) {
             return TcTextureRead(tc_texture_read_retain(data));
         }
@@ -117,6 +120,9 @@ namespace termin {
         }
         TcTextureRead read_loaded() const {
             return pinned_ ? pinned_ : TcTextureRead::read_loaded(handle);
+        }
+        TcTextureRead read_for_frame() const {
+            return pinned_ ? pinned_ : TcTextureRead::read_for_frame(handle);
         }
         bool is_pinned() const {
             return bool(pinned_);

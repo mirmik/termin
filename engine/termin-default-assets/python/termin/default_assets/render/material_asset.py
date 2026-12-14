@@ -20,16 +20,19 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from threading import RLock
 from typing import TYPE_CHECKING, Any, Dict
+from uuid import uuid4
 
-from termin_assets import DataAsset
+from termin.default_assets.render.catalog_asset import CatalogRenderAsset
+from termin.default_assets.render.resource_loading import register_loader
 from termin.base import log
 
 if TYPE_CHECKING:
     from termin.materials import TcMaterial
 
 
-class MaterialAsset(DataAsset["TcMaterial"]):
+class MaterialAsset(CatalogRenderAsset["TcMaterial"]):
     """
     Asset for material configuration.
 
@@ -49,32 +52,65 @@ class MaterialAsset(DataAsset["TcMaterial"]):
         uuid: str | None = None,
     ):
         super().__init__(data=material, name=name, source_path=source_path, uuid=uuid)
+        self._publication_lock = RLock()
         self._pending_content: str | None = None
-        self._unpublished = False
 
     def declare_runtime_material(self) -> "TcMaterial":
         from termin.materials import TcMaterial
 
-        if self._unpublished:
-            raise RuntimeError(f"Cannot redeclare an unpublished material asset '{self.uuid}'")
-        material = TcMaterial.declare(self.uuid, self.name)
-        if material.is_valid:
-            self._data = material
-            self._loaded = material.is_loaded
-        return material
+        with self._publication_lock:
+            if self._unpublished:
+                raise RuntimeError(f"Cannot redeclare an unpublished material asset '{self.uuid}'")
+            if self._data is not None and self._data.is_valid:
+                return self._data
+            material = TcMaterial.declare(self.uuid, self.name)
+            if material.is_valid:
+                self._data = material
+                self._loaded = material.is_loaded
+            return material
 
     def unpublish(self) -> None:
         """Detach this generation from the native UUID map when leaving the catalog."""
-        self._unpublished = True
-        self._pending_content = None
-        material = self._data
-        if material is not None and material.is_valid and not material._unpublish():
-            log.warn(f"[MaterialAsset] Already unpublished material '{self.uuid}'")
-        self.unload()
+        with self._publication_lock:
+            self._unpublished = True
+            self._pending_content = None
+            material = self._data
+            if material is not None and material.is_valid and not material._unpublish():
+                log.warn(f"[MaterialAsset] Already unpublished material '{self.uuid}'")
+            self.unload()
 
     def stage_source(self, content: str | None) -> None:
         """Retain the importer's document for the first load or a pending reload."""
-        self._pending_content = content
+        with self._publication_lock:
+            self._pending_content = content
+
+    def prepare_load(self, context, manager):
+        """Read once. The suspended generator owns any dependencies already resolved."""
+        target = self._data
+        expected = context.expected_version
+        with self._publication_lock:
+            staged = self._pending_content
+            self._pending_content = None
+            path = self._source_path
+        content = staged if staged is not None else self._read_file()
+        data = json.loads(content)
+        file_uuid = data.get("uuid")
+        if file_uuid and file_uuid != self.uuid:
+            raise ValueError(f"Cannot change material UUID from '{self.uuid}' to '{file_uuid}'")
+        publish = yield from _prepare_material(
+            manager, target, expected, data, self._name, str(path or ""),
+        )
+
+        def commit():
+            with self._publication_lock:
+                if (self._unpublished or self._data is not target or self._source_path != path
+                        or self._pending_content is not None):
+                    raise RuntimeError(f"Material source changed during load of '{self.uuid}'")
+                publish()
+                self._has_uuid_in_spec = bool(file_uuid)
+                return self._accept_loaded_data(target)
+
+        return commit
 
     def _load_from_file(self) -> bool:
         if self._unpublished:
@@ -87,7 +123,7 @@ class MaterialAsset(DataAsset["TcMaterial"]):
         return self._load_content(content)
 
     def reload(self) -> bool:
-        self._pending_content = None
+        self.stage_source(None)
         return super().reload()
 
     # --- Convenience property ---
@@ -248,35 +284,36 @@ def _build_render_state(shader_phase, phase_mark: str | None = None):
     return state
 
 
-def _apply_canonical_property_defaults(phase, properties: list[dict], uniforms: dict) -> None:
+def _property_values(properties: list[dict], uniforms: dict) -> dict:
     """Populate material values from the canonical program schema."""
     from termin.geombase import Mat44, Mat44f, Vec2, Vec3, Vec4
 
+    values = {}
+
     def apply_value(name: str, prop_type: str, value) -> None:
         if prop_type == "Float":
-            phase.set_uniform_float(name, float(value))
+            values[name] = float(value)
         elif prop_type in ("Int", "Bool"):
-            phase.set_uniform_int(name, int(value))
+            values[name] = int(value)
         elif prop_type == "Vec2":
             vector = value if isinstance(value, Vec2) else Vec2(*value[:2])
-            phase.set_uniform_vec2(name, vector)
+            values[name] = vector
         elif prop_type == "Vec3":
             vector = value if isinstance(value, Vec3) else Vec3(*value[:3])
-            phase.set_uniform_vec3(name, vector)
+            values[name] = vector
         elif prop_type == "Vec4":
             vector = value if isinstance(value, Vec4) else Vec4(*value[:4])
-            phase.set_uniform_vec4(name, vector)
+            values[name] = vector
         elif prop_type in ("SrgbColor", "LinearColor"):
             from termin.geombase import LinearColor, SrgbColor
             color_type = SrgbColor if prop_type == "SrgbColor" else LinearColor
-            setter = phase.set_uniform_srgb_color if prop_type == "SrgbColor" else phase.set_uniform_linear_color
             if isinstance(value, color_type):
                 color = value
             else:
                 if not isinstance(value, (list, tuple)) or len(value) != 4:
                     raise ValueError(f"Material uniform '{name}' ({prop_type}) requires exactly 4 components")
                 color = color_type(*value)
-            setter(name, color)
+            values[name] = color
         elif prop_type == "Mat4":
             if isinstance(value, (Mat44, Mat44f)):
                 matrix = value
@@ -291,7 +328,7 @@ def _apply_canonical_property_defaults(phase, properties: list[dict], uniforms: 
                 for column in range(4):
                     for row in range(4):
                         matrix[column, row] = float(value[column * 4 + row])
-            phase.set_param(name, matrix)
+            values[name] = matrix
 
     property_types = {prop["name"]: prop["property_type"] for prop in properties}
     for prop in properties:
@@ -304,20 +341,12 @@ def _apply_canonical_property_defaults(phase, properties: list[dict], uniforms: 
         prop_type = property_types.get(name)
         if prop_type is not None:
             apply_value(name, prop_type, value)
-        elif isinstance(value, Vec2):
-            phase.set_uniform_vec2(name, value)
-        elif isinstance(value, Vec3):
-            phase.set_uniform_vec3(name, value)
-        elif isinstance(value, Vec4):
-            phase.set_uniform_vec4(name, value)
-        elif isinstance(value, (Mat44, Mat44f)):
-            phase.set_param(name, value)
-        elif isinstance(value, float):
-            phase.set_uniform_float(name, value)
         elif isinstance(value, bool):
-            phase.set_uniform_int(name, 1 if value else 0)
-        elif isinstance(value, int):
-            phase.set_uniform_int(name, value)
+            values[name] = int(value)
+        elif isinstance(value, (Vec2, Vec3, Vec4, Mat44, Mat44f, float, int)):
+            values[name] = value
+
+    return values
 
 
 def _canonical_texture_properties(properties: list[dict]) -> dict[str, dict]:
@@ -348,35 +377,24 @@ def _validate_canonical_texture_defaults(properties: list[dict]) -> None:
             )
 
 
-def _declare_canonical_texture_slots(phase, properties: list[dict]) -> None:
-    _validate_canonical_texture_defaults(properties)
-    for prop in _canonical_texture_properties(properties).values():
-        expected_encoding = prop.get("expected_encoding")
-        phase.declare_texture(prop["name"], expected_encoding)
-
-
-def _apply_canonical_texture_defaults(phase, properties: list[dict]) -> None:
+def _texture_defaults(properties: list[dict]) -> tuple[dict, dict]:
     from termin.render.texture_handle import get_normal_texture_handle, get_white_texture_handle
 
-    _declare_canonical_texture_slots(phase, properties)
+    _validate_canonical_texture_defaults(properties)
+    slots = {}
+    textures = {}
     for prop in _canonical_texture_properties(properties).values():
+        name = prop["name"]
+        slots[name] = prop.get("expected_encoding")
         texture = (
             get_normal_texture_handle()
             if prop.get("default") == "normal"
-            else get_white_texture_handle(prop.get("expected_encoding") or "linear")
+            else get_white_texture_handle(slots[name] or "linear")
         )
-        if texture is not None and texture.is_valid:
-            if not phase.set_texture(prop["name"], texture):
-                raise ValueError(
-                    f"failed to apply default texture for '{prop['name']}'"
-                )
-        else:
-            log.error(
-                f"[MaterialAsset] Failed to get default texture for '{prop['name']}'"
-            )
-            raise RuntimeError(
-                f"failed to get default texture for '{prop['name']}'"
-            )
+        if texture is None or not texture.is_valid:
+            raise RuntimeError(f"Failed to get default texture for '{name}'")
+        textures[name] = texture
+    return slots, textures
 
 
 def _canonical_render_state(state_data: dict):
@@ -402,18 +420,11 @@ def _parse_material_content(
     destination: "TcMaterial | None" = None,
 ) -> tuple["TcMaterial", str | None]:
     """Capture one target generation before resolving any dependencies."""
-    from termin.materials._materials_native import _MaterialDraft
-    from termin.default_assets.render.texture_asset import TextureAsset
     from termin_assets import get_resource_manager
-    from termin.geombase import LinearColor, SrgbColor, Vec3, Vec4
     from termin.materials import TcMaterial
 
     data = json.loads(content)
-
-    shader_uuid = data.get("shader_uuid")
-    shader_name = data.get("shader", "BlinnPhong")
     file_uuid = data.get("uuid")
-    phase_marks = data.get("phase_marks", [])  # Per-phase mark overrides
 
     if destination is not None:
         mat = destination
@@ -422,29 +433,65 @@ def _parse_material_content(
     elif file_uuid:
         mat = TcMaterial.declare(file_uuid)
     else:
-        mat = TcMaterial.create(name or "material")
+        mat = TcMaterial.declare(str(uuid4()), name or "material")
     if not mat.is_valid:
         raise RuntimeError(f"Failed to declare material '{file_uuid}'")
+    from termin.default_assets.render.resource_loading import LoadStatus, is_catalog_asset, request
+    from termin.default_assets.render.shader_asset import ShaderAsset
+
     expected = mat.version
+    steps = _prepare_material(
+        get_resource_manager(), mat, expected, data, name, source_path, allow_unknown=not expected,
+    )
+    # Explicit content imports have no pending ticket of their own. An
+    # unavailable dependency must not turn into a placeholder publication.
+    record = None
+    while True:
+        try:
+            dependency = steps.send(record)
+        except StopIteration as done:
+            publish = done.value
+            break
+        if is_catalog_asset(dependency):
+            status = request(dependency).status
+            if status == LoadStatus.FAILED and isinstance(dependency, ShaderAsset) and not expected:
+                # The standalone editor import supports repairing a broken shader in place.
+                publish = _unknown_material(mat, expected, name, source_path, data.get("shader", "BlinnPhong"))
+                break
+            record = dependency.cached_data if status == LoadStatus.LOADED else None
+        else:
+            record = dependency.data
+        if record is None:
+            raise RuntimeError(f"Dependency '{dependency.uuid}' is not ready")
+    publish()
+    return mat, file_uuid
 
-    rm = get_resource_manager()
-    program = None
-    if rm is not None:
-        if shader_uuid:
-            program = rm.get_shader_by_uuid(shader_uuid)
-        if program is None:
-            program = rm.get_shader(shader_name)
 
-    if program is None:
-        # Keep a first declaration recoverable by a later shader import.
-        # An existing working version must survive a failed reload.
+def _unknown_material(mat, expected, name, source_path, shader_name):
+    from termin.materials._materials_native import _publish_material
+
+    return lambda: _publish_material(
+        mat, expected, name or "unknown", source_path or "", shader_name, "", 0, [], {}, {}, {},
+    )
+
+
+def _prepare_material(rm, mat, expected, data, name, source_path, *, allow_unknown=False):
+    from termin.default_assets.render.shader_asset import ShaderAsset
+    from termin.default_assets.render.texture_asset import TextureAsset
+    from termin.geombase import LinearColor, SrgbColor, Vec3, Vec4
+
+    shader_uuid = data.get("shader_uuid")
+    shader_name = data.get("shader", "BlinnPhong")
+    shader = rm.get_asset_by_uuid(shader_uuid) if shader_uuid and rm is not None else None
+    if not isinstance(shader, ShaderAsset):
+        shader = rm.get_shader_asset(shader_name) if rm is not None else None
+    if shader is None:
+        if not allow_unknown:
+            raise RuntimeError(f"Cannot resolve shader '{shader_name}' ({shader_uuid})")
         log.error(f"[MaterialAsset] Cannot resolve shader '{shader_name}' ({shader_uuid})")
-        if expected and mat.phase_count:
-            raise RuntimeError(f"Cannot replace material without shader '{shader_name}'")
-        draft = _MaterialDraft(mat, expected, name or "unknown", source_path or "", shader_name, "", 0)
-        draft.commit()
-        return mat, file_uuid
+        return _unknown_material(mat, expected, name, source_path, shader_name)
 
+    program = yield shader
     # Convert uniforms according to the shader schema. A four-component JSON
     # array is ambiguous on its own: retain the declared color semantic rather
     # than eagerly turning every such value into Vec4.
@@ -476,60 +523,45 @@ def _parse_material_content(
         else:
             uniforms[uname] = value
 
-    # Load textures by asset UUID
-    textures_data = data.get("textures", {})
     textures = {}
-    for uniform_name, tex_asset_uuid in textures_data.items():
-        asset = rm.get_asset_by_uuid(tex_asset_uuid)
-        if isinstance(asset, TextureAsset):
-            if asset.texture_data is None and not asset.ensure_loaded():
-                log.warning(f"[MaterialAsset] Texture asset failed to load by UUID: {tex_asset_uuid}")
-                continue
-            if asset.texture_data is None:
-                log.warning(f"[MaterialAsset] Texture asset loaded without data: {tex_asset_uuid}")
-                continue
-            textures[uniform_name] = asset.texture_data
-        else:
-            log.warning(f"[MaterialAsset] Texture asset not found by UUID: {tex_asset_uuid}")
+    for uniform_name, uuid in data.get("textures", {}).items():
+        asset = rm.get_asset_by_uuid(uuid)
+        if not isinstance(asset, TextureAsset):
+            raise RuntimeError(f"Cannot resolve texture '{uuid}' for '{uniform_name}'")
+        textures[uniform_name] = yield asset
 
-    if len(textures) != len(textures_data) and expected and mat.phase_count:
-        missing = sorted(textures_data.keys() - textures.keys())
-        raise RuntimeError(f"Cannot replace material with unresolved texture slots: {missing}")
-
-    # Symbolic non-asset texture references are retained by the material and
-    # resolved against the current render context at draw time. In particular,
-    # loading a material must not capture a render target from whichever scene
-    # happened to be alive first.
-    texture_refs = data.get("texture_refs", {})
-    normalized_texture_refs = {}
-    for uniform_name, ref in texture_refs.items():
-        normalized_texture_refs[uniform_name] = _validate_texture_ref(ref)
-
-    draft = _MaterialDraft(
-        mat, expected, name or "material", source_path or "", shader_name, program.uuid, program.version
+    sources = {key: _validate_texture_ref(ref) for key, ref in data.get("texture_refs", {}).items()}
+    return _material_publication(
+        mat, expected, name, source_path, shader_name, program, data.get("phase_marks", []),
+        uniforms, textures, sources,
     )
+
+
+def _material_publication(mat, expected, name, source_path, shader_name, program, phase_marks,
+                          uniforms, textures, sources):
+    """Prepare plain values and retained handles for one native transaction."""
+    from termin.materials._materials_native import _publish_material
+
     canonical_phases = program.phases
     if not canonical_phases:
         raise ValueError(f"Shader '{shader_name}' has no phases")
     available_marks = [item["phase_mark"] for item in canonical_phases]
+    phases = []
+    for i, phase in enumerate(canonical_phases):
+        mark = phase_marks[i] if i < len(phase_marks) and phase_marks[i] else phase["phase_mark"]
+        phases.append((phase["shader"], mark, phase["priority"], _canonical_render_state(phase["state"]), available_marks))
     properties = program.properties
-    for i, shader_phase in enumerate(canonical_phases):
-        mark = phase_marks[i] if i < len(phase_marks) and phase_marks[i] else shader_phase["phase_mark"]
-        draft.add_phase(
-            shader_phase["shader"], mark, shader_phase["priority"],
-            _canonical_render_state(shader_phase["state"]), available_marks,
+    values = _property_values(properties, uniforms)
+    slots, bindings = _texture_defaults(properties)
+    bindings.update(textures)
+
+    def publish():
+        _publish_material(
+            mat, expected, name or "material", source_path or "", shader_name, program.uuid, program.version,
+            phases, values, bindings, sources, texture_slots=slots,
         )
-        _apply_canonical_property_defaults(draft, properties, uniforms)
-        _apply_canonical_texture_defaults(draft, properties)
-        for tex_name, texture in textures.items():
-            if not texture.is_valid or not draft.set_texture(tex_name, texture):
-                raise ValueError(f"failed to bind texture '{tex_name}' in material '{name or 'material'}'")
 
-    for uniform_name, ref in normalized_texture_refs.items():
-        draft.set_texture_source(uniform_name, ref["kind"], ref["target"], ref["channel"])
-    draft.commit()
-
-    return mat, file_uuid
+    return publish
 
 
 def _load_material_file(path: str) -> tuple["TcMaterial", str | None]:
@@ -710,3 +742,6 @@ def _validate_texture_ref(ref: Dict[str, Any]) -> Dict[str, str]:
             f"render_target texture_ref '{target}' has unsupported channel '{channel}'"
         )
     return {"kind": kind, "target": target, "channel": channel}
+
+
+register_loader("material", MaterialAsset)

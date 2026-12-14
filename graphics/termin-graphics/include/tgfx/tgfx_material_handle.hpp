@@ -48,6 +48,9 @@ namespace termin {
         static TcMaterialRead read_loaded(tc_material_handle h) {
             return TcMaterialRead(tc_material_read_loaded(h));
         }
+        static TcMaterialRead read_for_frame(tc_material_handle h) {
+            return TcMaterialRead(tc_material_read_for_frame(h));
+        }
         static TcMaterialRead retain(const tc_material* data) {
             return TcMaterialRead(tc_material_read_retain(data));
         }
@@ -190,6 +193,9 @@ namespace termin {
         }
         [[nodiscard]] TcMaterialRead read_loaded() const {
             return TcMaterialRead::read_loaded(handle);
+        }
+        [[nodiscard]] TcMaterialRead read_for_frame() const {
+            return TcMaterialRead::read_for_frame(handle);
         }
         [[nodiscard]] TcMaterialEdit edit() const {
             return TcMaterialEdit(handle);

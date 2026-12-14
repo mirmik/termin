@@ -1,6 +1,7 @@
 #include "guard_main.h"
 #include "tgfx/tgfx_texture_handle.hpp"
 
+#include <array>
 #include <cstring>
 #include <limits>
 #include <string>
@@ -35,33 +36,37 @@ namespace {
         bool uuid_survived = false;
         tc_texture_handle replacement = tc_texture_handle_invalid();
         int calls = 0;
+        int discards = 0;
+        int submissions = 0;
+        tc_resource_load_job* queued = nullptr;
     };
 
-    bool load_texture_with_registry_mutation(const char* uuid, void* user_data) {
+    using TexturePixel = std::array<uint8_t, 3>;
+
+    void* prepare_texture(const tc_resource_load_context* context, void* user_data) {
         auto& probe = *static_cast<TextureLoadProbe*>(user_data);
         ++probe.calls;
+        const char* uuid = context->uuid;
         const std::string expected_uuid(uuid);
-        if (tc_texture_ensure_loaded(probe.handle))
-            return false; // reentrant cold lookup
+        if (tc_texture_request_load(probe.handle, TC_LOAD_RELOAD, context, nullptr) != TC_LOAD_REENTRANT)
+            return nullptr;
         const auto previous_count = tc_texture_count();
         switch (probe.action) {
-        case TextureLoadAction::Grow:
+        case TextureLoadAction::Grow: {
             // Force registry growth while the original record remains live.
-            for (int i = 0; i < 64; ++i)
-                tc_texture_create(nullptr);
+            std::array<TcTexture, 64> growth;
+            for (auto& owner : growth)
+                owner = TcTexture::adopt(tc_texture_create(nullptr));
             probe.stable_after_growth =
                 tc_texture_count() == previous_count + 64 && tc_texture_handle_eq(tc_texture_find(uuid), probe.handle);
-            if (probe.success) {
-                const uint8_t bytes[] = {7, 8, 9};
-                const tc_texture_pixel_data pixels{bytes, 3, 1, 1, 3};
-                if (!tc_texture_set_data(probe.handle, &pixels, nullptr, nullptr))
-                    return false;
-            }
             break;
+        }
         case TextureLoadAction::Destroy:
+            tc_texture_unpublish(probe.handle);
             tc_texture_release_handle(probe.handle);
             break;
         case TextureLoadAction::Replace:
+            tc_texture_unpublish(probe.handle);
             tc_texture_release_handle(probe.handle);
             probe.replacement = tc_texture_declare(expected_uuid.c_str(), "replacement");
             break;
@@ -77,16 +82,42 @@ namespace {
         // Access the callback argument after growth/destruction: it must be
         // a stable copy, not the UUID embedded in the old pool allocation.
         probe.uuid_survived = expected_uuid == uuid;
-        return probe.success;
+        return probe.success ? new TexturePixel{7, 8, 9} : nullptr;
+    }
+
+    bool commit_texture(const tc_resource_load_context* context, void* candidate, void*) {
+        auto* pixel = static_cast<TexturePixel*>(candidate);
+        tc_texture_desc desc{};
+        desc.pixels = {pixel->data(), pixel->size(), 1, 1, 3};
+        desc.sampler = tc_sampler_desc_default();
+        if (!tc_texture_publish(context->handle, static_cast<uint32_t>(context->expected_version), &desc))
+            return false;
+        delete pixel;
+        return true;
     }
 
     struct TextureLoaderScope {
+        uint64_t token;
         explicit TextureLoaderScope(TextureLoadProbe& probe) {
-            tc_texture_init();
-            tc_resource_set_loader(load_texture_with_registry_mutation, &probe);
+            tc_resource_load_provider provider{};
+            provider.user = &probe;
+            provider.prepare = prepare_texture;
+            provider.commit = commit_texture;
+            provider.discard = [](void* candidate, void* user) {
+                ++static_cast<TextureLoadProbe*>(user)->discards;
+                delete static_cast<TexturePixel*>(candidate);
+            };
+            provider.submit = [](tc_resource_load_job* job, void* user) {
+                auto& state = *static_cast<TextureLoadProbe*>(user);
+                ++state.submissions;
+                state.queued = job;
+                return true;
+            };
+            token = tc_texture_register_loader(provider);
+            REQUIRE(token != 0);
         }
         ~TextureLoaderScope() {
-            tc_resource_clear_loader();
+            tc_resource_load_unregister(token);
             tc_texture_shutdown();
         }
     };
@@ -127,6 +158,7 @@ TEST_CASE("tc_texture lazy loading keeps records stable across registry growth")
             CHECK(tc_texture_ensure_loaded(probe.handle));
             CHECK_EQ(probe.calls, 1);
         }
+        tc_texture_release_handle(probe.handle);
     }
 }
 
@@ -144,15 +176,50 @@ TEST_CASE("tc_texture lazy loading rejects destroyed or replaced resource identi
             CHECK_FALSE(tc_texture_ensure_loaded(probe.handle));
             CHECK(probe.uuid_survived);
             CHECK_EQ(probe.calls, 1);
+            CHECK_EQ(probe.discards, int(success));
             if (!tc_texture_handle_is_invalid(probe.replacement)) {
                 CHECK_FALSE(tc_texture_handle_eq(probe.handle, probe.replacement));
-                CHECK_EQ(probe.handle.index, probe.replacement.index);
+                // Requests retain their record until completion. Only a
+                // shutdown can reuse the slot while prepare is running.
+                CHECK_EQ(probe.handle.index == probe.replacement.index, action == TextureLoadAction::Rebootstrap);
                 CHECK_FALSE(tc_texture_is_loaded(probe.replacement));
+                tc_texture_release_handle(probe.replacement);
             }
-            if (action == TextureLoadAction::Unpublish)
+            if (action == TextureLoadAction::Unpublish) {
                 CHECK_FALSE(tc_texture_is_loaded(probe.handle));
+                tc_texture_release_handle(probe.handle);
+            }
         }
     }
+}
+
+TEST_CASE("texture frame reads submit once, join a cold request and preserve pinned selections") {
+    TextureLoadProbe probe{};
+    TextureLoaderScope scope(probe);
+    auto texture = TcTexture::adopt(tc_texture_declare("frame-texture", "frame"));
+    probe.handle = texture.handle;
+    CHECK_FALSE(texture.read_for_frame());
+    CHECK_FALSE(TcTextureRead::read_for_frame(texture.handle));
+    CHECK_FALSE(texture.read_loaded());
+    REQUIRE(probe.queued);
+    CHECK_EQ(probe.submissions, 1);
+    CHECK_EQ(probe.calls, 0);
+    tc_resource_load_ticket* pending = nullptr;
+    CHECK_EQ(tc_texture_enqueue_load(texture.handle, &pending), TC_LOAD_PENDING);
+    REQUIRE(pending);
+    tc_resource_load_run(probe.queued);
+    CHECK_EQ(tc_resource_load_poll(pending), TC_LOAD_LOADED);
+    tc_resource_load_release(pending);
+    auto first = texture.read_for_frame();
+    REQUIRE(first);
+    auto pinned = texture.pinned();
+    REQUIRE(tc_texture_request_load(texture.handle, TC_LOAD_RELOAD, nullptr, nullptr) == TC_LOAD_LOADED);
+    auto current = texture.read_for_frame();
+    auto saved = pinned.read_for_frame();
+    REQUIRE(current);
+    CHECK_EQ(saved.get(), first.get());
+    CHECK_EQ(current->revision, first->revision + 1);
+    CHECK_EQ(probe.calls, 2);
 }
 
 TEST_CASE("tc_texture retirement hook can reenter and grow the registry") {

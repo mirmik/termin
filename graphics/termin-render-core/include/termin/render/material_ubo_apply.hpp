@@ -45,9 +45,12 @@ namespace termin {
     class RENDER_CORE_API MaterialPhaseTextureReads {
         TcTextureRead reads_[TC_MATERIAL_MAX_TEXTURES];
         tc_render_item_textures captured_{};
+        bool pending_ = false;
 
     public:
-        explicit MaterialPhaseTextureReads(const tc_material_phase& phase);
+        enum class Access { Frame, Synchronous };
+        explicit MaterialPhaseTextureReads(const tc_material_phase& phase, Access access = Access::Frame);
+        bool pending() const { return pending_; }
         MaterialPhaseTextureReads(const MaterialPhaseTextureReads&) = delete;
         MaterialPhaseTextureReads& operator=(const MaterialPhaseTextureReads&) = delete;
         const tc_render_item_textures* captured() const& { return &captured_; }

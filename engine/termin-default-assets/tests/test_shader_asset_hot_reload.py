@@ -278,12 +278,15 @@ def test_stale_shader_import_cannot_replace_newer_program_or_phase() -> None:
         configure_shader_from_parsed(draft, parse_shader_text(_shader_source("float4(0.5)")))
 
 
+@pytest.mark.parametrize("standalone", [False, True])
 def test_shader_reload_recovers_material_after_initial_shader_parse_failure(
-    tmp_path: Path,
+    tmp_path: Path, standalone: bool,
 ) -> None:
     from termin.default_assets.render.material_asset import MaterialAsset
+    from termin.default_assets.render.material_plugin import MaterialImportPlugin
     from termin.default_assets.render.shader_plugin import ShaderImportPlugin
     from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.materials._materials_native import tc_material_get_all_info
 
     DefaultResourceManager._reset_for_testing()
     rm = DefaultResourceManager.instance()
@@ -306,14 +309,20 @@ def test_shader_reload_recovers_material_after_initial_shader_parse_failure(
         '"shader_uuid": "recoverable-shader"}\n',
         encoding="utf-8",
     )
-    material_asset = MaterialAsset.from_file(
-        material_path,
-        name="RecoverableMaterial",
-    )
-    rm.register_material_asset("RecoverableMaterial", material_asset)
-    material = material_asset.material
-    assert material is not None
-    assert material.phase_count == 0
+    if standalone:
+        material_asset = MaterialAsset.from_file(material_path, name="RecoverableMaterial")
+        rm.register_material_asset("RecoverableMaterial", material_asset)
+        assert material_asset.material.phase_count == 0
+    else:
+        assert rm.register_file(MaterialImportPlugin().preload(str(material_path)))
+        material_asset = rm.get_material_asset_by_uuid("recoverable-material")
+        assert material_asset.material is None
+        assert not material_asset.is_loaded and not material_asset.cached_data.is_loaded
+    material = material_asset.cached_data
+    version = material.version
+    assert version == int(standalone)
+    info = next(item for item in tc_material_get_all_info() if item["uuid"] == material_asset.uuid)
+    assert info["phase_count"] == 0 and info["version"] == version
 
     shader_path.write_text(
         _shader_source("float4(0.0, 1.0, 0.0, 1.0)").replace(
@@ -329,7 +338,8 @@ def test_shader_reload_recovers_material_after_initial_shader_parse_failure(
     program = rm.get_shader("Recoverable")
     assert program is not None
     assert program.uuid == "recoverable-shader"
-    assert material.phase_count == 1
+    assert material_asset.material is material
+    assert material.phase_count == 1 and material.version == version + 1
     assert material.default_phase().shader.is_valid
     assert material.shader_program_uuid == program.uuid
     assert material.shader_program_version == program.version
@@ -473,16 +483,101 @@ def test_shader_asset_releases_program_without_invalidating_live_handles(tmp_pat
 
     removed = rm.unregister_runtime_asset_by_uuid("shader", external.uuid)
     assert removed is not None
-    del removed
-    gc.collect()
+    assert removed.cached_data is None
+    assert not removed.ensure_loaded() and not removed.reload()
     assert external.is_valid
-    assert termin.graphics.TcShaderProgram.find("shader-lifetime-program").is_valid
+    assert not termin.graphics.TcShaderProgram.find("shader-lifetime-program").is_valid
 
+    shader_path.write_text(_shader_source("float4(0.25)"), encoding="utf-8")
+    assert rm.register_file(result)
+    replacement = rm.get_shader("Lifetime")
+    assert replacement is not None and not replacement._same_record(external)
+    assert "float4(0.25)" in replacement.find_phase("opaque")["shader"].fragment_source
+    assert external.version == retained.version
+    assert "float4(1.0, 1.0, 1.0, 1.0)" in external.find_phase("opaque")["shader"].fragment_source
+
+    rm.clear_runtime_state()
+    assert not termin.graphics.TcShaderProgram.find("shader-lifetime-program").is_valid
+    del removed
     del external
     gc.collect()
-    assert not termin.graphics.TcShaderProgram.find("shader-lifetime-program").is_valid
     assert retained.is_valid
     assert "float4(1.0, 1.0, 1.0, 1.0)" in retained.find_phase("opaque")["shader"].fragment_source
+
+
+def test_shader_catalog_coordinates_initial_load_and_cancels_prepared_reload(tmp_path: Path, monkeypatch) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from uuid import uuid4
+
+    from termin.default_assets.render.resource_loading import LoadStatus, request
+    from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin_assets import PreLoadResult, set_resource_manager_factory
+
+    manager = DefaultResourceManager()
+    set_resource_manager_factory(lambda: manager)
+    path = tmp_path / "Coordinated.shader"
+    uuid = str(uuid4())
+    path.write_text(_shader_source("float4(0.25)"), encoding="utf-8")
+    spec = PreLoadResult(resource_type="shader", path=str(path), content=None, uuid=uuid, spec_data={"uuid": uuid})
+    try:
+        assert manager.register_file(spec)
+        asset = manager.get_shader_asset("Coordinated")
+        record = asset.cached_data
+        assert record.version == 1 and not asset.is_loaded
+        prepared, release = Event(), Event()
+        versions = []
+        prepare_load = asset.prepare_load
+
+        def prepare(context, catalog):
+            versions.append(context.expected_version)
+            publish = prepare_load(context, catalog)
+            prepared.set()
+            assert release.wait(10)
+            return publish
+
+        monkeypatch.setattr(asset, "prepare_load", prepare)
+        with ThreadPoolExecutor(1) as pool:
+            loading = pool.submit(manager.get_shader_by_uuid, uuid)
+            try:
+                assert prepared.wait(5)
+                pending = request(asset)
+                assert pending.status == LoadStatus.PENDING
+                assert record.version == 1 and not asset.is_loaded
+                assert asset.data is None and asset.program is None and not asset.ensure_loaded()
+                assert versions == [1]
+            finally:
+                release.set()
+            assert loading.result(timeout=5) is record
+            assert pending.wait() == LoadStatus.LOADED
+            assert asset.program is record and record.version == 2
+            previous = record.pinned()
+            path.write_text(_shader_source("float4(0.75)"), encoding="utf-8")
+            prepared.clear()
+            release.clear()
+            reloading = pool.submit(manager.reload_file, spec)
+            try:
+                assert prepared.wait(5)
+                pending = request(asset, reload=True)
+                assert pending.status == LoadStatus.PENDING
+                assert asset.program is record and record.version == previous.version
+                assert versions == [1, 2]
+                set_resource_manager_factory(None)
+                assert pending.status == LoadStatus.CANCELLED
+                assert not asset.reload()
+            finally:
+                release.set()
+            assert not reloading.result(timeout=5)
+        assert asset.is_loaded and asset.version == 0
+        assert record.version == previous.version
+        assert "float4(0.25)" in record.find_phase("opaque")["shader"].fragment_source
+        set_resource_manager_factory(lambda: manager)
+        assert manager.reload_file(spec)
+        assert record.version == previous.version + 1 and asset.version == 1
+        assert "float4(0.75)" in record.find_phase("opaque")["shader"].fragment_source
+    finally:
+        set_resource_manager_factory(None)
+        manager.clear_runtime_state()
 
 
 def test_shader_refresh_uses_uuid_with_ambiguous_material_names() -> None:

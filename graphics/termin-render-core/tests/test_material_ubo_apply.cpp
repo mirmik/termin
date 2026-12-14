@@ -23,7 +23,7 @@ GUARD_TEST_MAIN();
 #include "render_execution_recording_device.hpp"
 
 extern "C" {
-#include <tcbase/tc_resource.h>
+#include <tcbase/tc_resource_load.h>
 #include <tgfx/resources/tc_texture_registry.h>
 }
 
@@ -95,10 +95,7 @@ namespace {
 namespace {
     struct MaterialTextureRegistry {
         MaterialTextureRegistry() { tc_texture_init(); }
-        ~MaterialTextureRegistry() {
-            tc_resource_clear_loader();
-            tc_texture_shutdown();
-        }
+        ~MaterialTextureRegistry() { tc_texture_shutdown(); }
     };
 
     class MaterialTextureDevice : public termin::test::ExecutionRecordingDevice {
@@ -148,9 +145,22 @@ namespace {
     struct MaterialTextureLoader {
         tc_texture_handle handle = tc_texture_handle_invalid();
         bool grew_with_stable_record = false;
+        tc_resource_load_job* queued = nullptr;
+        unsigned submissions = 0;
+        unsigned preparations = 0;
 
-        static bool load(const char*, void* user) {
+        static bool submit(tc_resource_load_job* job, void* user) {
             auto& loader = *static_cast<MaterialTextureLoader*>(user);
+            ++loader.submissions;
+            if (loader.queued)
+                return false;
+            loader.queued = job;
+            return true;
+        }
+
+        static void* prepare(const tc_resource_load_context*, void* user) {
+            auto& loader = *static_cast<MaterialTextureLoader*>(user);
+            ++loader.preparations;
             const auto before = tc_texture_count();
             std::vector<termin::TcTexture> growth;
             for (int i = 0; i < 64; ++i)
@@ -160,9 +170,21 @@ namespace {
             desc.sampler = tc_sampler_desc_default();
             desc.sampler.address_u = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
             desc.sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
-            const uint8_t pixel[] = {255, 255, 255, 255};
+            static constexpr uint8_t pixel[] = {255, 255, 255, 255};
             desc.pixels = {pixel, sizeof(pixel), 1, 1, 4};
-            return tc_texture_publish(loader.handle, 0, &desc);
+            return new tc_texture_desc(desc);
+        }
+
+        static void discard(void* candidate, void*) {
+            delete static_cast<tc_texture_desc*>(candidate);
+        }
+
+        static bool commit(const tc_resource_load_context* context, void* candidate, void* user) {
+            if (!tc_texture_publish(context->handle, static_cast<uint32_t>(context->expected_version),
+                                    static_cast<tc_texture_desc*>(candidate)))
+                return false;
+            discard(candidate, user);
+            return true;
         }
     };
 }
@@ -360,14 +382,36 @@ TEST_CASE("a required texture failure stops render item submission but unused sl
     CHECK(termin::bind_render_item_common_resources(context, &shader, request));
 }
 
-TEST_CASE("texture binding keeps one loaded version through registry growth and reentrant final release") {
+TEST_CASE("frame texture captures queue once and survive registry growth and reentrant final release") {
     MaterialTextureRegistry registry;
     MaterialTextureLoader loader;
     loader.handle = tc_texture_declare("material-lazy-sampler", "lazy sampler");
-    tc_resource_set_loader(MaterialTextureLoader::load, &loader);
+    const auto token = tc_texture_register_loader({MaterialTextureLoader::prepare, MaterialTextureLoader::discard,
+        nullptr, &loader, MaterialTextureLoader::commit, MaterialTextureLoader::submit});
+    REQUIRE(token);
+    tc_material_phase phase{};
+    REQUIRE(tc_material_phase_set_texture(&phase, "image", loader.handle));
+    REQUIRE(tc_material_phase_set_texture(&phase, "duplicate", loader.handle));
+    termin::RenderItemCollection collection;
+    tc_render_item item{};
+    item.material_phase = &phase;
+    const termin::MaterialPhaseTextureReads pending(phase);
+    CHECK(pending.pending());
+    CHECK_FALSE(collection.retain_material(item));
+    CHECK(collection.texture_versions().empty());
+    CHECK_EQ(loader.submissions, 1u);
+    CHECK_EQ(loader.preparations, 0u);
+    REQUIRE(loader.queued);
+    tc_resource_load_run(loader.queued);
+    CHECK(tc_resource_load_unregister(token));
+    CHECK_EQ(loader.preparations, 1u);
+    REQUIRE(collection.retain_material(item));
+    REQUIRE(item.material_textures);
+    CHECK(item.material_textures->slots[0] == item.material_textures->slots[1]);
     MaterialTextureDevice device;
-    const auto selected = termin::TcTextureRead::read_loaded(loader.handle);
+    const auto selected = termin::TcTextureRead::read_for_frame(loader.handle);
     REQUIRE(selected);
+    CHECK(selected.get() == item.material_textures->slots[0]);
     const auto binding = termin::resolve_tc_texture_binding(device, *selected.get());
     REQUIRE(loader.grew_with_stable_record);
     CHECK(static_cast<bool>(binding.texture));

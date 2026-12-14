@@ -9,7 +9,7 @@ from termin.geombase import LinearColor, SrgbColor, Vec4
 from termin.image import write_png_rgba8_file
 from termin.materials import SurfaceContractRegistry
 from termin.default_assets.render.material_asset import (
-    _apply_canonical_texture_defaults,
+    _texture_defaults,
     _parse_material_content,
     _save_material_file,
 )
@@ -29,8 +29,11 @@ def _register_stdlib_shader(rm: DefaultResourceManager, name: str) -> None:
 
 
 def test_scene_material_reference_can_precede_the_project_catalog(tmp_path) -> None:
+    from threading import Event, get_ident
+
     from termin.bootstrap import bootstrap_player
     from termin.default_assets.render.material_plugin import MaterialImportPlugin
+    from termin.default_assets.render.resource_loading import LoadStatus, request
     from termin.materials import TcMaterial
     from termin.render_components import MeshRenderer
     from termin.scene import TcScene
@@ -65,11 +68,32 @@ def test_scene_material_reference_can_precede_the_project_catalog(tmp_path) -> N
         assert manager.get_material("Ground").uuid == uuid
         assert manager.get_material_by_uuid(uuid).name == "Ground"
         assert not asset.is_loaded and not material.is_loaded
-        with patch.object(asset, "ensure_loaded", wraps=asset.ensure_loaded) as load:
-            assert renderer.phase_mask
-            assert material.phase_count > 0
-            assert material.shader_name == "CookTorrancePBR"
-            load.assert_called_once_with()
+        entered, release = Event(), Event()
+        prepare_load = asset.prepare_load
+        workers = []
+
+        def prepare(context, catalog):
+            workers.append(get_ident())
+            entered.set()
+            assert release.wait(10)
+            return prepare_load(context, catalog)
+
+        with patch.object(asset, "prepare_load", side_effect=prepare) as load:
+            try:
+                _ = renderer.phase_mask
+                assert entered.wait(5)
+                pending = request(asset)
+                assert pending.status == LoadStatus.PENDING
+                _ = renderer.phase_mask
+                assert not asset.is_loaded and not material.is_loaded
+                assert workers[0] != get_ident()
+            finally:
+                release.set()
+            assert pending.wait() == LoadStatus.LOADED
+            load.assert_called_once()
+        assert renderer.phase_mask
+        assert material.phase_count > 0
+        assert material.shader_name == "CookTorrancePBR"
 
         phase = material.default_phase()
         mark = phase.phase_mark
@@ -82,22 +106,7 @@ def test_scene_material_reference_can_precede_the_project_catalog(tmp_path) -> N
 
 
 def test_unconstrained_texture_default_keeps_its_native_encoding() -> None:
-    class PhaseProbe:
-        def __init__(self) -> None:
-            self.declarations = []
-            self.textures = {}
-
-        def declare_texture(self, name, expected_encoding) -> None:
-            self.declarations.append((name, expected_encoding))
-
-        def set_texture(self, name, texture) -> bool:
-            self.textures[name] = texture
-            return True
-
-    phase = PhaseProbe()
-
-    _apply_canonical_texture_defaults(
-        phase,
+    slots, textures = _texture_defaults(
         [
             {
                 "name": "u_input",
@@ -108,8 +117,8 @@ def test_unconstrained_texture_default_keeps_its_native_encoding() -> None:
         ],
     )
 
-    assert phase.declarations == [("u_input", None)]
-    assert phase.textures["u_input"].encoding == TextureEncoding.LINEAR
+    assert slots == {"u_input": None}
+    assert textures["u_input"].encoding == TextureEncoding.LINEAR
 
 
 def test_material_save_matches_texture_asset_by_uuid_without_loaded_asset_data(tmp_path) -> None:
@@ -527,14 +536,14 @@ def test_material_reload_keeps_a_concurrent_publication_during_dependency_resolu
     payload = {"uuid": str(uuid4()), "shader": "CookTorrancePBR"}
     material, _ = _parse_material_content(json.dumps(payload), name="Original")
     expected = material.version
-    shader = rm.get_shader("CookTorrancePBR")
+    shader = rm.get_shader_asset("CookTorrancePBR")
 
     def get_shader_with_interleaved_edit(_name):
         material.set_params({"u_concurrent": 42})
         return shader
 
-    with patch.object(rm, "get_shader", side_effect=get_shader_with_interleaved_edit):
-        with pytest.raises(RuntimeError, match="prepare material edit"):
+    with patch.object(rm, "get_shader_asset", side_effect=get_shader_with_interleaved_edit):
+        with pytest.raises(RuntimeError, match="stale or invalid destination"):
             _parse_material_content(json.dumps(payload), name="Stale")
     assert material.version == expected + 1
     assert material.name == "Original"

@@ -55,8 +55,10 @@ namespace termin {
     bool RenderItemCollection::retain_texture(tc_texture_handle handle, const tc_texture*& version) {
         TcTextureRead read;
         if (!version)
-            read = TcTextureRead::read_loaded(handle);
+            read = TcTextureRead::read_for_frame(handle);
         const tc_texture* selected = version ? version : read.get();
+        if (!selected && tc_texture_is_valid(handle))
+            return false; // Pending image. Skip this item, retry on a subsequent frame.
         if (!selected || selected->pool_index != handle.index || selected->pool_generation != handle.generation ||
             !retain_version(texture_slots_, texture_versions_, selected, std::move(read))) {
             tc::Log::error("[RenderItem] cannot retain texture (%u,%u)", handle.index, handle.generation);
@@ -120,7 +122,7 @@ namespace termin {
                 }
             } else {
                 // Multiple uniforms may name the same record. Choose it just
-                // once, even if loading another slot reenters the importer.
+                // once, even if another publication arrives during capture.
                 for (size_t j = 0; j < i; ++j)
                     if (tc_texture_handle_eq(phase.textures[j].texture, h)) {
                         selected = textures.slots[j];
@@ -161,7 +163,9 @@ namespace termin {
                 item.material_textures = nullptr;
                 return true;
             }
-            read = TcMaterialRead::read_loaded(item.material);
+            read = TcMaterialRead::read_for_frame(item.material);
+            if (!read && tc_material_is_valid(item.material))
+                return false;
             phase = read.get_phase(item.material_phase_index);
             if (!phase) {
                 tc::Log::error("[RenderItem] unavailable material (%u,%u) phase %zu",
@@ -212,30 +216,28 @@ namespace termin {
             auto& item = storage_.items[item_index];
             // Adapters that emit a borrowed version pin it at emission. A
             // handle-only source selects its version at snapshot publication.
+            bool ready = true;
             if (item.kind == TC_RENDER_ITEM_KIND_MESH) {
                 auto& mesh = item.payload.mesh;
-                if (!mesh.geometry && tc_mesh_is_valid(mesh.mesh_handle) && !storage_.retain_mesh(mesh))
-                    mesh.mesh_handle = tc_mesh_handle_invalid();
+                if (!mesh.geometry && tc_mesh_is_valid(mesh.mesh_handle))
+                    ready = storage_.retain_mesh(mesh);
             } else if (item.kind == TC_RENDER_ITEM_KIND_FOLIAGE_BATCH) {
                 auto& foliage = item.payload.foliage_batch;
-                if (!foliage.geometry && tc_mesh_is_valid(foliage.prototype_mesh_handle) &&
-                    !storage_.retain_mesh(foliage))
-                    foliage.prototype_mesh_handle = tc_mesh_handle_invalid();
-            } else if (item.kind == TC_RENDER_ITEM_KIND_WORLD_QUAD && !storage_.retain_world_quad(item.payload.world_quad)) {
+                if (!foliage.geometry && tc_mesh_is_valid(foliage.prototype_mesh_handle))
+                    ready = storage_.retain_mesh(foliage);
+            } else if (item.kind == TC_RENDER_ITEM_KIND_WORLD_QUAD) {
+                ready = storage_.retain_world_quad(item.payload.world_quad);
+            }
+            if (!ready || !storage_.retain_material(item)) {
+                // In particular, do not draw pending resources through a
+                // pass which accepts geometry without an authored phase.
+                item = {};
                 item.kind = TC_RENDER_ITEM_KIND_INVALID;
-                item.payload.world_quad.texture = nullptr;
+                item.material = tc_material_handle_invalid();
+                item.material_phase_index = SIZE_MAX;
                 continue;
             }
             update_render_item_world_bounds(item);
-            if (!storage_.retain_material(item)) {
-                item.material_phase = nullptr;
-                item.material_shader = nullptr;
-                item.material_textures = nullptr;
-                item.material = tc_material_handle_invalid();
-                item.material_phase_index = SIZE_MAX;
-                item.flags &= ~TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;
-                continue;
-            }
             const tc_material_phase* phase = item.material_phase;
             if (!phase || !tc_phase_is_single(phase->phase)) {
                 continue;
