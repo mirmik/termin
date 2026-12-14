@@ -153,10 +153,9 @@ public partial class MainWindow : Window
             if (!existing)
             {
                 var shader = TerminCore.Tgfx2RegisterBuiltinShader("termin-engine-line-default");
-                using var edit = new MaterialEdit(material);
-                if (shader.Index == uint.MaxValue || !edit.AddPhase(shader) ||
-                    !edit.SetLinearColor("u_color", new TcLinearColor(0.7f, 0.5f, 0.3f, 1.0f)) || !edit.Commit())
-                    throw new InvalidOperationException("SceneApp could not publish the solid-color material.");
+                if (shader.Index == uint.MaxValue || !material.AddPhase(shader) ||
+                    !material.SetLinearColor("u_color", new TcLinearColor(0.7f, 0.5f, 0.3f, 1.0f)))
+                    throw new InvalidOperationException("SceneApp could not configure the solid-color material.");
             }
             renderer.SetField("material", material);
             _defaultMaterial = material;

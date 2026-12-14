@@ -598,6 +598,18 @@ public static class TerminCore
     [return: MarshalAs(UnmanagedType.U1)]
     public static extern bool MaterialGetInfo(TcMaterialHandle handle, out TcMaterialInfo info);
 
+    /// <summary>Publish one phase. Use MaterialEdit for several structural changes at once.</summary>
+    public static bool MaterialAddPhase(TcMaterialHandle material, TcShaderHandle shader,
+        string phaseMark = "opaque", int priority = 0, bool transparent = false)
+    {
+        using var edit = new MaterialEdit(material);
+        return edit.AddPhase(shader, phaseMark, priority, transparent) && edit.Commit();
+    }
+
+    /// <summary>Update the shared material in place. The caller coordinates with rendering and edits.</summary>
+    public static bool MaterialSetLinearColor(TcMaterialHandle material, string name, TcLinearColor value)
+        => material.SetLinearColor(name, value);
+
     // ========================================================================
     // Component Registry
     // ========================================================================
