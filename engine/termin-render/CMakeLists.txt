@@ -87,6 +87,12 @@ else()
     add_library(termin_render STATIC ${TERMIN_RENDER_SOURCES})
 endif()
 
+if(MSVC)
+    set_source_files_properties(src/tc_scene_render_state.c PROPERTIES
+        COMPILE_OPTIONS "/experimental:c11atomics"
+    )
+endif()
+
 if(COMMAND termin_enable_unity_build_for)
     termin_enable_unity_build_for(termin_render)
 endif()

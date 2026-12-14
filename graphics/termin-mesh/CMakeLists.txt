@@ -38,6 +38,12 @@ add_library(tmesh::termin_mesh ALIAS termin_mesh)
 
 if(MSVC)
     target_compile_options(termin_mesh PRIVATE /wd4251 /wd4275)
+    set_source_files_properties(
+        src/resources/tc_mesh.c
+        src/resources/tc_mesh_registry.c
+        src/resources/tc_primitive_mesh.c
+        PROPERTIES COMPILE_OPTIONS "/experimental:c11atomics"
+    )
 endif()
 
 target_include_directories(termin_mesh PUBLIC
