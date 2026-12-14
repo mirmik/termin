@@ -817,8 +817,6 @@ namespace termin_modules {
     }
 
     bool CppModuleBackend::needs_rebuild(const ModuleRecord& record, const ModuleEnvironment& environment) {
-        (void)environment;
-
         const auto config = std::dynamic_pointer_cast<CppModuleConfig>(record.spec.config);
         if (!config)
             return false;
@@ -832,17 +830,24 @@ namespace termin_modules {
             const auto stamp = build_stamp(record, *config);
             if (!stamp.empty() && !std::filesystem::is_regular_file(stamp))
                 return true;
-            const auto artifact_time = std::filesystem::last_write_time(stamp.empty() ? config->artifact_path : stamp);
-            if (record.inputs_changed_at && *record.inputs_changed_at >= artifact_time)
+            const auto build_time = std::filesystem::last_write_time(stamp.empty() ? config->artifact_path : stamp);
+            // Every native descriptor embeds TC_VERSION. A changed SDK can
+            // invalidate C++ layouts even when project sources are untouched.
+            if (!environment.sdk_prefix.empty() && !config->build_command.empty()) {
+                const auto version = environment.sdk_prefix / "include" / "tcbase" / "tc_version.h";
+                if (std::filesystem::exists(version) && std::filesystem::last_write_time(version) > build_time)
+                    return true;
+            }
+            if (record.inputs_changed_at && *record.inputs_changed_at >= build_time)
                 return true;
             const std::filesystem::path module_dir = record.spec.descriptor_path.parent_path();
             if (!std::filesystem::exists(module_dir))
                 return true;
-            if (std::filesystem::last_write_time(record.spec.descriptor_path) > artifact_time) {
+            if (std::filesystem::last_write_time(record.spec.descriptor_path) > build_time) {
                 return true;
             }
             for (const std::filesystem::path& input : config->rebuild_inputs) {
-                if (path_is_newer_than(input, *config, artifact_time)) {
+                if (path_is_newer_than(input, *config, build_time)) {
                     return true;
                 }
             }
@@ -864,7 +869,7 @@ namespace termin_modules {
                 if (!entry.is_regular_file())
                     continue;
 
-                if (is_default_cpp_rebuild_input(entry.path()) && entry.last_write_time() > artifact_time &&
+                if (is_default_cpp_rebuild_input(entry.path()) && entry.last_write_time() > build_time &&
                     !is_generated_output(*config, entry.path())) {
                     return true;
                 }

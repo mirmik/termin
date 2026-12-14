@@ -20,7 +20,7 @@ from termin.default_assets.render.resource_loading import LoadStatus, request
 from termin.default_assets.render.shader_asset import ShaderAsset
 from termin.default_assets.render.texture_asset import TextureAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
-from termin.engine import SceneKey, SceneRole, world_context
+from termin.engine import SceneKey, SceneResourcePolicy, SceneRole, world_context
 from termin.player import PlayerRuntime, bake_lighting
 from termin.project_modules import runtime_scene
 from termin.render import BakedLighting, configure_project_render_phases, scene_render_state
@@ -33,7 +33,7 @@ MESH = "4c0f57f3-03c9-56e7-8d9e-272e56fc1aba"
 SIBLING = "150fed35-6403-5024-9c9d-87218fbfa385"
 
 
-def initialize(game, background):
+def initialize(game, background, *, modules=False):
     bootstrap_player()
     game._bootstrap_started = True
     configure_project_render_phases(game.render_phase_names)
@@ -47,6 +47,8 @@ def initialize(game, background):
     game._resource_manager = DefaultResourceManager.instance()
     game._register_components()
     game._scan_project_assets()
+    if modules:
+        game._project_modules_runtime = game._load_modules()
     if not game._engine.begin_session():
         raise RuntimeError("Cannot start diagnostic session")
     game._session_started = True
@@ -59,7 +61,8 @@ def initialize(game, background):
 
 def load_mission(game, identity, menu=None):
     world = world_context(game.scene)
-    if not world.preload_scene(identity):
+    # Isolate population from the independent collector and preload probes below.
+    if not world.preload_scene(identity, resources=SceneResourcePolicy.skip()):
         raise RuntimeError("Cannot queue mission")
     deadline = perf_counter() + 30
     count = 0
@@ -279,8 +282,101 @@ def measure_sharing(args):
         print("PROBE readers", readers, "shared", versions.pop())
 
 
+SNOW = {
+    "45aa9b10-29e6-5567-a13c-2e2d28671723": "FrostTrackedPlateau",
+    "ca9bfd14-602f-5e79-92ad-dd21cc53c7d0": "FrostTrackedTrail",
+}
+
+
+def select_snow(resources):
+    from termin.materials import TcMaterial
+
+    for item in resources:
+        if not isinstance(item, TcMaterial) or item.uuid not in SNOW:
+            resources.discard(item)
+    if len(resources) != 2:
+        raise RuntimeError("Expected two selected snow records")
+    return resources
+
+
+def collect_mission(game, args):
+    from collections import Counter
+    from termin.engine import SceneMode, collect_scene_resources, preload_resources
+    from termin.materials import TcMaterial
+
+    scene = load_mission(game, args.scene)
+    if scene is None or scene.get_mode() != SceneMode.INACTIVE:
+        raise RuntimeError("ColdRelay must still be inactive")
+    if not scene.count_components_of_type("SnowFootprints") or scene.count_components_of_type("UnknownComponent"):
+        raise RuntimeError("Missing game component types")
+    calls = Counter()
+    def profile(frame, event, arg):
+        if event == "call" and frame.f_code.co_name in {"prepare_load", "prepare_geometry", "_load", "start"}:
+            calls[frame.f_code.co_qualname] += 1
+
+    print("PROBE begin collection", flush=True)
+    sys.setprofile(profile)
+    try:
+        start = perf_counter()
+        resources = collect_scene_resources(scene)
+        ms = (perf_counter() - start) * 1000
+    finally:
+        sys.setprofile(None)
+        print("PROBE end collection", flush=True)
+    found = {item.uuid: item for item in resources if isinstance(item, TcMaterial) and item.uuid in SNOW}
+    print("PROBE resources", Counter(type(item).__name__ for item in resources), "ms", round(ms, 3))
+    print("PROBE snow", {SNOW[key]: value.is_loaded for key, value in found.items()}, "callbacks", calls)
+    if calls or scene.get_mode() != SceneMode.INACTIVE or found.keys() != SNOW.keys() or any(
+        value.is_loaded for value in found.values()
+    ):
+        raise RuntimeError("Expected both cold snow records and no provider or start calls")
+    if not (args.preload_snow or args.preload_all):
+        return
+    if args.preload_snow:
+        select_snow(resources)
+    woke = Event()
+    events = []
+
+    def signal(status):
+        events.append(status)
+        woke.set()
+
+    start = perf_counter()
+    op = preload_resources(resources)
+    submitted = perf_counter()
+    op.on_complete(signal)
+    if not woke.wait(60):
+        raise TimeoutError("Preload never woke the idle consumer")
+    elapsed = (perf_counter() - start) * 1000
+    print("PROBE preload", len(resources), op.status, "submit_ms", round((submitted - start) * 1000, 3),
+          "total_ms", round(elapsed, 2), "error", op.error, flush=True)
+    if events != [LoadStatus.LOADED] or op.status != LoadStatus.LOADED:
+        raise RuntimeError(f"Unexpected preload completion {events}: {op.error}")
+    if scene.get_mode() != SceneMode.INACTIVE or not all(item.is_loaded for item in found.values()):
+        raise RuntimeError("Expected resident snow materials on the inactive mission")
+    print("PROBE resident", {SNOW[key]: value.version for key, value in found.items()})
+    # SnowFootprints::apply makes this copy on first contact. Measure that
+    # particular operation before any second request can warm the records.
+    sys.setprofile(profile)
+    try:
+        start = perf_counter()
+        copies = [value.copy() for value in found.values()]
+        copy_ms = (perf_counter() - start) * 1000
+    finally:
+        sys.setprofile(None)
+    print("PROBE snow_copy_ms", round(copy_ms, 3), "callbacks", calls)
+    if calls or not all(item.is_loaded for item in copies):
+        raise RuntimeError("First snow copies must use the resident publications")
+    repeat = preload_resources(resources)
+    if repeat.status != LoadStatus.LOADED:
+        raise RuntimeError(f"Resident repeat returned {repeat.status}: {repeat.error}")
+
+
 def run(game, args):
-    catalog = initialize(game, args.worker)
+    inspect_scene = args.collect or args.preload_snow or args.preload_all
+    catalog = initialize(game, args.worker, modules=inspect_scene)
+    if inspect_scene:
+        return collect_mission(game, args)
     menu = read(catalog, "MaterialAsset", MENU_MATERIAL)
     print("PROBE gil", sys._is_gil_enabled(), "menu_version", menu.version)
     if args.share:
@@ -300,6 +396,9 @@ if __name__ == "__main__":
     parser.add_argument("--scene", default="Scenes/ColdRelay.scene",
                         help="Project-relative ColdRelay mission path with the original asset UUIDs")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--collect", action="store_true", help="Collect direct references without loading resources")
+    mode.add_argument("--preload-snow", action="store_true", help="Preload only the two snow materials and dependencies")
+    mode.add_argument("--preload-all", action="store_true", help="Preload all direct roots and their dependencies")
     mode.add_argument("--worker", action="store_true", help="Run materialization on one isolated worker")
     mode.add_argument("--replace", action="store_true", help="Change geometry after installing lighting")
     mode.add_argument("--save", type=Path, help="Write cold mesh and material requests to JSON")

@@ -80,6 +80,13 @@ TCBASE_API tc_resource_load_result tc_resource_load_request(tc_resource_store* s
                                                             const tc_resource_load_context* parent,
                                                             tc_resource_load_ticket** pending);
 TCBASE_API tc_resource_load_result tc_resource_load_poll(const tc_resource_load_ticket* ticket);
+// On success, invokes callback exactly once outside coordinator locks, inline
+// if already terminal or on the completing/cancelling thread. The observer
+// may release its ticket immediately. Keep user alive until callback and
+// only signal work there: never wait for the executor or touch a scene.
+typedef void (*tc_resource_load_completion_fn)(tc_resource_load_result result, void* user);
+TCBASE_API bool tc_resource_load_on_complete(tc_resource_load_ticket* ticket,
+                                            tc_resource_load_completion_fn callback, void* user);
 // Independent cold root. Reserves the operation before submitting it once.
 // The ticket contract is the same as request, including for the first caller.
 TCBASE_API tc_resource_load_result tc_resource_load_enqueue(tc_resource_store* store,

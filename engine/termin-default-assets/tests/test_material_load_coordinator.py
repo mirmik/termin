@@ -69,6 +69,89 @@ def gate(monkeypatch, asset):
     return entered, release, calls
 
 
+def test_preload_filters_direct_roots_but_two_materials_share_their_required_texture(catalog, monkeypatch):
+    from termin.engine import ResourceSet, preload_resources
+
+    _, _, texture, register = catalog
+    first, second = register("Floor"), register("Roof")
+    roots = ResourceSet()
+    roots.add(texture.cached_data)
+    roots.discard(texture.cached_data)
+    empty = preload_resources(roots)
+    assert empty.status == Status.LOADED and not texture.is_loaded
+    entered, release, calls = gate(monkeypatch, texture)
+    roots.add(first.cached_data)
+    roots.add(second.cached_data)
+    woke = Event()
+    events = []
+
+    def signal(status):
+        events.append(status)
+        woke.set()
+
+    try:
+        a = preload_resources(roots)
+        assert entered.wait(5)
+        b = preload_resources(roots)
+        roots.discard(second.cached_data)
+        del roots
+        assert a.status == b.status == Status.PENDING
+        a.on_complete(signal)
+        assert a.cancel() and not a.cancel()
+        assert a.wait() == Status.CANCELLED and events == [Status.CANCELLED]
+        woke.clear()
+        b.on_complete(signal)
+        assert not woke.is_set() and not b.error
+    finally:
+        release.set()
+    assert woke.wait(5) and b.status == b.wait() == Status.LOADED
+    assert events == [Status.CANCELLED, Status.LOADED] and len(calls) == 1
+    assert texture.cached_data.revision == 1
+    for asset in (first, second):
+        assert asset.cached_data.textures["u_albedo_texture"]._same_record(texture.cached_data)
+    ready = ResourceSet()
+    ready.add(texture.cached_data)
+    loaded = preload_resources(ready)
+    loaded.on_complete(events.append)
+    assert loaded.status == Status.LOADED and len(events) == 3 and len(calls) == 1
+    with pytest.raises(ValueError, match="already has a callback"):
+        loaded.on_complete(signal)
+
+
+def test_preload_reports_failed_root_and_retries_after_provider_shutdown(catalog, monkeypatch):
+    from termin.engine import ResourceSet, preload_resources
+
+    manager, _, texture, register = catalog
+    material = register("BrokenPreload")
+    roots = ResourceSet()
+    roots.add(material.cached_data)
+
+    def fail(context, manager):
+        raise ValueError("controlled decode failure")
+
+    with monkeypatch.context() as changes:
+        changes.setattr(texture, "prepare_load", fail)
+        failed = preload_resources(roots)
+        assert failed.wait() == Status.FAILED
+    assert material.uuid in failed.error and "tc_material" in failed.error
+    assert not material.is_loaded
+    entered, release, _ = gate(monkeypatch, texture)
+    try:
+        stopped = preload_resources(roots)
+        assert entered.wait(5)
+        set_resource_manager_factory(None)
+        assert stopped.status == Status.CANCELLED
+        assert material.uuid in stopped.error
+        missing = preload_resources(roots)
+        assert missing.status == Status.NO_PROVIDER and "provider" in missing.error
+    finally:
+        release.set()
+    set_resource_manager_factory(lambda: manager)
+    retry = preload_resources(roots)
+    assert retry.wait() == Status.LOADED and not retry.error
+    assert failed.status == Status.FAILED and stopped.status == Status.CANCELLED
+
+
 @pytest.mark.parametrize("kind", ["texture", "shader"])
 def test_two_materials_join_cold_dependency_without_blocking_or_reparsing(catalog, monkeypatch, kind):
     _, shader, texture, register = catalog

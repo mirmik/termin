@@ -18,6 +18,7 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
+| 14.12 | [Почему при входе в ColdRelay пропадает окно](2026-12-14-cold-relay-first-frames.md) | [Поставщик и предзагрузка](../engine/world.md#native-preload) |
 | 14.12 | [Что нужно знать об объекте, кроме его дескриптора](2026-12-14-pool-ownership.md) | [Владение ресурсами и версиями](../canonical-c-layer-resource-storage.md) |
 | 14.12 | [Что делают MainMenu и частная ColdRelay до активации](2026-12-14-cold-relay-callbacks.md) | [Открытые сцены и файлы](../engine/scene-manager.md) |
 | 14.12 | [Две сцены и один список экземпляров](2026-12-14-parallel-scenes.md) | [Реестр типов](../core/registry.md) |

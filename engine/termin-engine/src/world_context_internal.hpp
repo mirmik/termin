@@ -35,6 +35,8 @@ namespace termin {
         void enable_scene_preload(tc_world_context* context);
         void stop_scene_requests(tc_world_context* context);
         SceneLoadStatus scene_request(const tc_world_context* context);
+        SceneResourcePolicy scene_resource_policy(const tc_world_context* context);
+        void cancel_scene_request(tc_world_context* context, std::uint64_t id);
         bool scene_request_ready(tc_world_context* context, std::uint64_t id);
         void finish_scene_request(tc_world_context* context, std::uint64_t id, const char* error = nullptr,
                                   bool discarded = false);

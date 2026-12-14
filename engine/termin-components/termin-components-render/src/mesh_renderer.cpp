@@ -149,7 +149,8 @@ namespace termin {
                     [](MeshRenderer* self) -> tc_value { return serialize_mesh_renderer_material_slots(self); },
                     [](MeshRenderer* self, const tc_value* val) {
                         deserialize_mesh_renderer_material_slots(self, val);
-                    });
+                    },
+                    "list[tc_material]", &MeshRenderer::materials);
             }
             if (!inspect.find_field("MeshRenderer", "_overridden_material")) {
                 inspect.add_with_accessors<MeshRenderer, TcMaterial>(

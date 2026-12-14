@@ -1,4 +1,5 @@
 #include <termin/engine/world_controller.hpp>
+#include <termin/engine/scene_resources.hpp>
 
 #include "world_context_internal.hpp"
 #include <termin/scene/scene_manager.hpp>
@@ -40,6 +41,10 @@ namespace {
     };
 }
 
+struct tc_scene_resource_policy {
+    termin::SceneResourcePolicy value;
+};
+
 struct tc_world_context {
     std::atomic<std::uint32_t> references{1};
     const std::uint64_t generation;
@@ -49,6 +54,7 @@ struct tc_world_context {
     mutable std::mutex scenes_mutex;
     std::unordered_map<std::string, std::uint64_t> scenes;
     termin::SceneLoadStatus request;
+    termin::SceneResourcePolicy resources;
     std::uint64_t requested_scene = kNoSceneToken;
     bool accepting_requests = true;
     bool preload_enabled = false;
@@ -199,7 +205,8 @@ extern "C" {
         return tc_scene_alive(scene) ? scene : TC_SCENE_HANDLE_INVALID;
     }
 
-    static bool request_scene(tc_world_context* context, const char* identity, bool preload) try {
+    static bool request_scene(tc_world_context* context, const char* identity, bool preload,
+                              const termin::SceneResourcePolicy& resources = {}) try {
         using namespace termin;
         if (!tc_world_context_is_valid(context) || !identity || !*identity) {
             tc_log_error("[WorldContext] Scene request requires an active context and non-empty identity");
@@ -214,6 +221,10 @@ extern "C" {
         if (current.pending()) {
             if (current.identity != identity) {
                 tc_log_error("[WorldContext] Another scene request is already pending");
+                return false;
+            }
+            if (context->resources != resources) {
+                tc_log_error("[WorldContext] Conflicting resource policy for pending scene '%s'", identity);
                 return false;
             }
             if (preload) current.explicit_preload = true;
@@ -231,7 +242,7 @@ extern "C" {
             tc_log_error("[WorldContext] Invalid or active scene request target '%s'", identity);
             return false;
         }
-        const bool ready = bound && (preload || primary);
+        const bool ready = primary || (bound && preload && resources.skipped());
         const auto wake = context->work_callback;
         current = SceneLoadStatus{current.id + 1, identity,
                                   ready ? SceneLoadState::Ready : SceneLoadState::Queued,
@@ -239,6 +250,7 @@ extern "C" {
                                       (primary ? SceneTransitionState::Succeeded : SceneTransitionState::Pending),
                                   {}, preload};
         context->requested_scene = token;
+        if (!ready) context->resources = resources;
         lock.unlock();
         if (!ready && wake) {
             try { wake(); }
@@ -256,6 +268,47 @@ extern "C" {
 
     bool tc_world_context_preload_scene(tc_world_context* context, const char* scene_identity) {
         return request_scene(context, scene_identity, true);
+    }
+
+    tc_scene_resource_policy* tc_scene_resource_policy_skip() {
+        auto* policy = new (std::nothrow) tc_scene_resource_policy{termin::SceneResourcePolicy::skip()};
+        if (!policy) tc_log_error("[WorldContext] Cannot allocate skip policy");
+        return policy;
+    }
+
+    tc_scene_resource_policy* tc_scene_resource_policy_custom(
+        tc_scene_resource_selector select, void* user, void (*release)(void*)) try {
+        if (!select) throw std::invalid_argument("missing resource selector");
+        struct Owner {
+            void* data;
+            void (*release)(void*) = nullptr;
+            ~Owner() { if (release) release(data); }
+        };
+        auto owner = std::make_shared<Owner>();
+        owner->data = user;
+        auto policy = termin::SceneResourcePolicy::custom([select, owner](tc_scene_handle scene) {
+            return termin::ResourceSet(select(scene, owner->data));
+        });
+        auto* result = new tc_scene_resource_policy{std::move(policy)};
+        owner->release = release;
+        return result;
+    } catch (const std::exception& e) {
+        tc_log_error("[WorldContext] Cannot create resource policy: %s", e.what());
+        return nullptr;
+    }
+
+    void tc_scene_resource_policy_free(tc_scene_resource_policy* policy) {
+        delete policy;
+    }
+
+    bool tc_world_context_preload_scene_with_policy(
+        tc_world_context* context, const char* identity, const tc_scene_resource_policy* policy) {
+        return request_scene(context, identity, true, policy ? policy->value : termin::SceneResourcePolicy{});
+    }
+
+    bool tc_world_context_transition_to_with_policy(
+        tc_world_context* context, const char* identity, const tc_scene_resource_policy* policy) {
+        return request_scene(context, identity, false, policy ? policy->value : termin::SceneResourcePolicy{});
     }
 
     const tc_scene_load_status* tc_world_context_scene_load_status(const tc_world_context* context) try {
@@ -410,6 +463,32 @@ namespace termin {
         return engine_detail::world_context_scene_identities(_native);
     }
 
+    SceneResourcePolicy SceneResourcePolicy::skip() {
+        SceneResourcePolicy policy;
+        policy._skip = true;
+        return policy;
+    }
+
+    SceneResourcePolicy SceneResourcePolicy::custom(Selector selector) {
+        if (!selector) throw std::invalid_argument("Missing scene resource selector");
+        SceneResourcePolicy policy;
+        policy._selector = std::make_shared<const Selector>(std::move(selector));
+        return policy;
+    }
+
+    ResourceSet SceneResourcePolicy::select(tc_scene_handle scene) const {
+        if (_skip) return ResourceSet{};
+        return _selector ? (*_selector)(scene) : collect_scene_resources(scene);
+    }
+
+    bool WorldContext::preload_scene(std::string_view identity, const SceneResourcePolicy& resources) const {
+        return request_scene(_native, std::string(identity).c_str(), true, resources);
+    }
+
+    bool WorldContext::transition_to(std::string_view identity, const SceneResourcePolicy& resources) const {
+        return request_scene(_native, std::string(identity).c_str(), false, resources);
+    }
+
     bool WorldContext::preload_scene(std::string_view identity) const {
         return tc_world_context_preload_scene(_native, std::string(identity).c_str());
     }
@@ -458,6 +537,7 @@ namespace termin {
             if (!context) {
                 return;
             }
+            stop_scene_requests(context);
             context->active.store(false, std::memory_order_release);
             {
                 std::lock_guard lock(context->scenes_mutex);
@@ -600,10 +680,27 @@ namespace termin {
                 request.transition = SceneTransitionState::Cancelled;
         }
 
+        // The last policy reference may run project code (or acquire the
+        // Python GIL). Always destroy it after releasing scenes_mutex.
         void stop_scene_requests(tc_world_context* context) {
+            SceneResourcePolicy released;
             std::lock_guard lock(context->scenes_mutex);
             context->accepting_requests = false;
             cancel_request(context);
+            released = std::move(context->resources);
+        }
+
+        void cancel_scene_request(tc_world_context* context, std::uint64_t id) {
+            SceneResourcePolicy released;
+            std::lock_guard lock(context->scenes_mutex);
+            if (context->request.id != id) return;
+            cancel_request(context);
+            released = std::move(context->resources);
+        }
+
+        SceneResourcePolicy scene_resource_policy(const tc_world_context* context) {
+            std::lock_guard lock(context->scenes_mutex);
+            return context->resources;
         }
 
         SceneLoadStatus scene_request(const tc_world_context* context) {
@@ -634,20 +731,25 @@ namespace termin {
         }
 
         bool scene_request_ready(tc_world_context* context, std::uint64_t id) {
+            SceneResourcePolicy released;
             std::lock_guard lock(context->scenes_mutex);
             auto& request = context->request;
             if (request.id != id || request.state != SceneLoadState::Loading) return false;
             request.state = SceneLoadState::Ready;
-            return request.transition == SceneTransitionState::Pending;
+            if (request.transition == SceneTransitionState::Pending) return true;
+            released = std::move(context->resources);
+            return false;
         }
 
         void finish_scene_request(tc_world_context* context, std::uint64_t id, const char* error, bool discarded) {
+            SceneResourcePolicy released;
             std::lock_guard lock(context->scenes_mutex);
             auto& request = context->request;
             if (request.id != id || !request.pending()) return;
             if (discarded || request.state != SceneLoadState::Ready) request.state = SceneLoadState::Failed;
             if (request.transition == SceneTransitionState::Pending)
                 request.transition = error ? SceneTransitionState::Failed : SceneTransitionState::Succeeded;
+            released = std::move(context->resources);
             if (error) request.error = error;
         }
 
@@ -674,9 +776,13 @@ namespace termin {
             if (token == kNoSceneToken) {
                 return;
             }
+            SceneResourcePolicy released;
             std::lock_guard lock(context->scenes_mutex);
-            if (context->request.state == SceneLoadState::Queued && context->requested_scene == token)
+            if ((context->request.state == SceneLoadState::Queued ||
+                 context->request.state == SceneLoadState::Loading) && context->requested_scene == token) {
                 cancel_request(context);
+                released = std::move(context->resources);
+            }
             std::uint64_t expected = token;
             context->primary_scene.compare_exchange_strong(
                 expected, kNoSceneToken, std::memory_order_acq_rel, std::memory_order_acquire);

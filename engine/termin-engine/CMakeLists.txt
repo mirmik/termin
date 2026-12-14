@@ -69,6 +69,8 @@ set(TERMIN_ENGINE_SOURCES
     src/render_display_registry.cpp
     src/render_frame_planner.cpp
     src/scene_manager.cpp
+    src/scene_resources.cpp
+    src/resource_preload.cpp
     src/scene_light_collector.cpp
     src/tc_scene_render_ext.cpp
     src/render_target_context_builder.cpp
@@ -149,6 +151,7 @@ if(TERMIN_BUILD_PYTHON)
         python/engine_module.cpp
         bindings/engine_core_bindings.cpp
         bindings/scene_manager_bindings.cpp
+        bindings/scene_resources_bindings.cpp
         bindings/scene_render_ext_bindings.cpp
         bindings/rendering_manager_bindings.cpp
         bindings/term_modules_integration_bindings.cpp
@@ -250,6 +253,14 @@ if(TERMIN_BUILD_TESTS)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
     add_test(NAME termin_engine_runtime_session_test COMMAND termin_engine_runtime_session_test)
+
+    add_executable(termin_engine_scene_resources_test tests/test_scene_resources.cpp)
+    target_include_directories(termin_engine_scene_resources_test PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/../../termin-thirdparty/guard)
+    target_link_libraries(termin_engine_scene_resources_test PRIVATE termin_engine)
+    set_target_properties(termin_engine_scene_resources_test PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+    add_test(NAME termin_engine_scene_resources_test COMMAND termin_engine_scene_resources_test)
 
     if(TERMIN_BUILD_PYTHON)
         nanobind_add_module(_world_controller_test_native NB_SHARED

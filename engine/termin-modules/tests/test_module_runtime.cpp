@@ -279,6 +279,8 @@ namespace {
 
     void test_cpp_rebuild_ignores_generated_native_outputs() {
         TempDir tmp;
+        TempDir sdk;
+        const auto version = sdk.path / "include" / "tcbase" / "tc_version.h";
         const std::filesystem::path descriptor = tmp.path / "native.module";
         const std::filesystem::path artifact = tmp.path / "build" / "libnative.so";
         const std::filesystem::path source = tmp.path / "src" / "native.cpp";
@@ -290,6 +292,7 @@ namespace {
         write_text_file(descriptor,
                         "name: native\n"
                         "build:\n"
+                        "  command: build-native\n"
                         "  output: build/libnative.so\n"
                         "  inputs: [schema/native.idl]\n");
         write_text_file(source, "int native_value() { return 1; }\n");
@@ -307,11 +310,19 @@ namespace {
         std::filesystem::last_write_time(generated_extension, baseline + std::chrono::minutes(90));
 
         ModuleRuntime runtime;
-        runtime.set_environment(ModuleEnvironment{});
+        ModuleEnvironment environment;
+        environment.sdk_prefix = sdk.path;
+        runtime.set_environment(environment);
         runtime.register_backend(std::make_shared<CppModuleBackend>());
         expect(runtime.discover(tmp.path), runtime.last_error());
         expect(!runtime.needs_rebuild("native"),
                "generated native Python extension must not make a fresh C++ artifact stale");
+
+        write_text_file(version, "#define TC_VERSION_PATCH 12\n");
+        std::filesystem::last_write_time(version, baseline + std::chrono::hours(2));
+        expect(runtime.needs_rebuild("native"), "a newer SDK version header must invalidate a project binary");
+        std::filesystem::last_write_time(version, baseline);
+        expect(!runtime.needs_rebuild("native"), "a module already built against the SDK must stay fresh");
 
         std::filesystem::last_write_time(source, baseline + std::chrono::hours(2));
         expect(runtime.needs_rebuild("native"), "newer C++ source must make the module stale");
@@ -1709,6 +1720,24 @@ endif()
         CHECK(std::filesystem::is_regular_file(extra));
         CHECK(std::filesystem::last_write_time(artifact) == original_time);
         CHECK(std::filesystem::file_size(calls) == 2);
+    }
+    {
+        // The SDK header is an input to the whole build. An unchanged primary
+        // must not cause a loop, and a newer primary must not mask an SDK update.
+        TempDir sdk;
+        const auto version = sdk.path / "include" / "tcbase" / "tc_version.h";
+        write_text_file(version, "#define TC_VERSION_PATCH 12\n");
+        ModuleEnvironment environment;
+        environment.sdk_prefix = sdk.path;
+        ModuleRuntime runtime;
+        runtime.set_environment(environment);
+        start(runtime);
+        std::filesystem::last_write_time(version, baseline + std::chrono::hours(1));
+        CHECK(!runtime.needs_rebuild("shadow_test"));
+        std::filesystem::last_write_time(version, baseline + std::chrono::hours(3));
+        std::filesystem::last_write_time(artifact, baseline + std::chrono::hours(4));
+        CHECK(runtime.needs_rebuild("shadow_test"));
+        std::filesystem::last_write_time(artifact, original_time);
     }
     {
         ModuleRuntime runtime;

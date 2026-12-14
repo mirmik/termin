@@ -235,7 +235,7 @@ namespace tc {
             std::string path_copy = info.path;
             std::string kind_copy = info.kind;
 
-            info.getter = [path_copy, kind_copy, py_getter](void* obj) -> tc_value {
+            auto read = [path_copy, py_getter](void* obj) -> nb::object {
                 // obj is PyObject* for Python types
                 nb::object py_obj = nb::borrow<nb::object>(nb::handle(static_cast<PyObject*>(obj)));
 
@@ -253,6 +253,11 @@ namespace tc {
                     result = nb::getattr(result, path_copy.substr(start).c_str());
                 }
 
+                return result;
+            };
+            info.raw_getter = read;
+            info.getter = [read, kind_copy](void* obj) -> tc_value {
+                nb::object result = read(obj);
                 // Serialize through kind handler if available
                 ensure_list_handler(kind_copy);
                 auto& py_reg = KindRegistryPython::instance();

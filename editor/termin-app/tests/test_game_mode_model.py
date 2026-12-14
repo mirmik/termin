@@ -511,6 +511,29 @@ def test_game_mode_model_routes_play_pause_and_stop_through_engine_session():
         _stop_and_shutdown(engine, model)
 
 
+def test_failed_initial_resource_preparation_restores_authoring():
+    from termin.materials import TcMaterial
+    from termin.render_components import MeshRenderer
+
+    engine, editor_scene, connector, render_session, model = _new_game_mode_fixture()
+    try:
+        assert model.set_game_mode(True)
+        runtime = engine.scene_manager.get_scene(_runtime_key("Editor"))
+        cold = TcMaterial.declare("missing-play-resource", "missing")
+        runtime.create_entity("missing").add_component(MeshRenderer(material=cold))
+        model.refresh_primary_scene()
+        assert model.is_game_mode and not model.is_game_ready
+        engine.tick(0.0)
+        model.refresh_primary_scene()
+        assert not model.is_game_mode
+        assert not engine.has_runtime_session and not runtime.is_alive()
+        assert editor_scene.is_alive() and connector.attached_scene_name == "Editor"
+        assert engine.scene_manager.get_mode(_authoring_key("Editor")) == SceneMode.STOP
+        assert render_session.events[-1] == ("reconcile", "Editor")
+    finally:
+        _stop_and_shutdown(engine, model)
+
+
 def test_game_mode_model_blocks_play_when_code_prepare_fails():
     engine, _editor_scene, connector, render_session, _model = (
         _new_game_mode_fixture()

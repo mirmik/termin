@@ -42,6 +42,23 @@ TERMIN_ENGINE_API bool tc_world_context_transition_to(tc_world_context* context,
 TERMIN_ENGINE_API bool tc_world_context_preload_scene(tc_world_context* context,
                                                       const char* scene_identity);
 
+// NULL policy means automatic collection. A custom selector receives a
+// borrowed inactive scene and returns an owned set (NULL signals failure).
+// The caller owns the policy handle and may free it after submitting a
+// request. On successful creation, release(user) runs once after the last
+// copy is dropped. Keep the module loaded through session teardown.
+typedef struct tc_resource_set tc_resource_set;
+typedef struct tc_scene_resource_policy tc_scene_resource_policy;
+typedef tc_resource_set* (*tc_scene_resource_selector)(tc_scene_handle scene, void* user);
+TERMIN_ENGINE_API tc_scene_resource_policy* tc_scene_resource_policy_skip(void);
+TERMIN_ENGINE_API tc_scene_resource_policy* tc_scene_resource_policy_custom(
+    tc_scene_resource_selector select, void* user, void (*release)(void*));
+TERMIN_ENGINE_API void tc_scene_resource_policy_free(tc_scene_resource_policy* policy);
+TERMIN_ENGINE_API bool tc_world_context_preload_scene_with_policy(
+    tc_world_context* context, const char* identity, const tc_scene_resource_policy* policy);
+TERMIN_ENGINE_API bool tc_world_context_transition_to_with_policy(
+    tc_world_context* context, const char* identity, const tc_scene_resource_policy* policy);
+
 typedef enum tc_scene_load_state {
     TC_SCENE_LOAD_NONE, TC_SCENE_LOAD_QUEUED, TC_SCENE_LOAD_LOADING,
     TC_SCENE_LOAD_READY, TC_SCENE_LOAD_FAILED, TC_SCENE_LOAD_CANCELLED

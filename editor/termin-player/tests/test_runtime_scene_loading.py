@@ -348,3 +348,99 @@ def test_unregister_transfers_ownership_even_if_same_handle_returns(engine, room
     assert engine.end_session()
     assert scene.is_alive() and manager.is_registered(scene)
     assert not world_context(scene).valid
+
+
+@pytest.mark.parametrize("background", [False, True])
+def test_scene_policy_filters_graph_rejects_conflict_and_releases_selector(engine, room, background):
+    import gc
+    import weakref
+    from threading import get_ident
+
+    from termin.engine import SceneResourcePolicy, collect_scene_resources
+    from termin.materials import TcMaterial
+    from termin.render_components import MeshRenderer
+
+    assert engine.end_session()
+    assert engine.begin_session()
+    calls = []
+    failed = []
+    target = SceneKey(room.name, SceneRole.RUNTIME)
+    cold = TcMaterial.declare("missing-policy-material", "cold")
+
+    def populate(identity, scene, cancelled):
+        scene.create_entity("surface").add_component(MeshRenderer(material=cold))
+        calls.append(identity)
+
+    assert engine.set_scene_load_provider(populate, background=background)
+    menu = engine.load_initial_scene("menu", lambda *args: None)
+    world = world_context(menu)
+    assert world.transition_to("menu")
+    engine.tick(0)
+    assert world.preload_scene(room.name)
+    status = _finish_request(engine, world)
+    assert status.state == SceneLoadState.FAILED and cold.uuid in status.error
+    assert not engine.scene_manager.has_scene(target)
+    assert world.primary_scene.equal(menu)
+
+    def reject(scene):
+        failed.append(scene)
+        raise ValueError("project rejected these resources")
+
+    assert world.transition_to(room.name, resources=SceneResourcePolicy.custom(reject))
+    status = _finish_request(engine, world)
+    assert status.transition == SceneTransitionState.FAILED
+    assert "project rejected these resources" in status.error
+    assert not failed[0].is_alive() and world.primary_scene.equal(menu)
+
+    owner = get_ident()
+    selected = []
+
+    def choose(scene):
+        assert get_ident() == owner
+        assert scene.get_mode() == SceneMode.INACTIVE
+        assert not engine.scene_manager.has_scene(target)
+        assert world.primary_scene.equal(menu)
+        roots = collect_scene_resources(scene)
+        assert cold in roots
+        roots.discard(cold)
+        selected.append(roots)
+        return roots
+
+    weak = weakref.ref(choose)
+    policy = SceneResourcePolicy.custom(choose)
+    assert world.preload_scene(room.name, resources=policy)
+    request = world.scene_load_status.id
+    assert not world.transition_to(room.name)
+    assert not world.transition_to(room.name, resources=SceneResourcePolicy.custom(choose))
+    assert world.preload_scene(room.name, resources=policy)
+    assert world.scene_load_status.id == request
+    del policy, choose
+    gc.collect()
+    assert weak() is not None
+    status = _finish_request(engine, world)
+    assert status.state == SceneLoadState.READY and status.transition == SceneTransitionState.NONE
+    gc.collect()
+    assert weak() is None
+    assert len(selected) == 1 and len(selected[0]) == 0
+    loaded = engine.scene_manager.get_scene(target)
+    assert loaded.is_alive() and not cold.is_loaded
+    assert world.transition_to(room.name)
+    status = _finish_request(engine, world)
+    assert status.transition == SceneTransitionState.FAILED and cold.uuid in status.error
+    assert loaded.is_alive() and world.primary_scene.equal(menu)
+    assert world.transition_to(room.name, resources=SceneResourcePolicy.skip())
+    status = _finish_request(engine, world)
+    assert status.transition == SceneTransitionState.SUCCEEDED
+    assert world.primary_scene.equal(loaded) and not cold.is_loaded
+    assert calls == [room.name] * 3
+
+    def unused(scene):
+        raise AssertionError("A queued selector ran during shutdown")
+
+    weak = weakref.ref(unused)
+    assert world.transition_to("menu", resources=SceneResourcePolicy.custom(unused))
+    del unused
+    assert engine.end_session()
+    gc.collect()
+    assert weak() is None
+    assert world.scene_load_status.state == SceneLoadState.CANCELLED
