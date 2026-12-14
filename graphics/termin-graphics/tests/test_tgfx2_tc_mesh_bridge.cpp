@@ -32,6 +32,7 @@ namespace {
         std::vector<tgfx::TextureDesc> created_textures;
         std::vector<tgfx::TextureHandle> destroyed_textures;
         std::vector<uint8_t> uploaded_pixels;
+        std::vector<const uint8_t*> upload_sources;
         tgfx::TcTextureCache texture_cache;
         bool fail_texture = false;
         std::function<void()> before_upload;
@@ -121,6 +122,7 @@ namespace {
                 callback();
             }
             uploaded_pixels.push_back(data.front());
+            upload_sources.push_back(data.data());
         }
         void upload_texture_region(tgfx::TextureHandle,
                                    uint32_t,
@@ -547,6 +549,31 @@ TEST_CASE("Texture cache publishes only a completed upload and discards a duplic
     CHECK(device.destroyed_textures[1] == image);
 }
 
+TEST_CASE("device caches borrow the same normalized mip levels from a CPU image") {
+    FakeRenderDevice a, b;
+    auto owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    const uint8_t rgb[] = {0, 0, 0, 255, 255, 255, 0, 0, 0, 255, 255, 255};
+    REQUIRE(owner.set_data({rgb, sizeof(rgb), 4, 1, 3}));
+    REQUIRE(tc_texture_set_encoding(owner.handle, TC_TEXTURE_ENCODING_SRGB));
+    REQUIRE(owner.set_mipmap(true));
+    auto read = owner.read();
+    const auto* upload = tc_texture_get_upload(read.get());
+    REQUIRE(upload && upload->count == 3);
+    CHECK_EQ(upload->extra_bytes, 16u + 8u + 4u);
+    CHECK_EQ(upload->levels[0].data[3], 255u);
+    CHECK_EQ(upload->levels[1].data[0], 188u);
+    CHECK_EQ(upload->levels[2].data[3], 255u);
+    for (auto* device : {&a, &b}) {
+        REQUIRE(device->ensure_tc_texture(read.get()));
+        REQUIRE_EQ(device->created_textures.size(), 1u);
+        CHECK(device->created_textures[0].format == tgfx::PixelFormat::RGBA8_sRGB);
+        CHECK_EQ(device->created_textures[0].mip_levels, 3u);
+        REQUIRE_EQ(device->upload_sources.size(), 3u);
+        for (size_t i = 0; i < 3; ++i)
+            CHECK(device->upload_sources[i] == upload->levels[i].data);
+    }
+}
+
 TEST_CASE("GPU-first texture versions allocate disjoint attachments without CPU uploads") {
     FakeRenderDevice device;
     auto target = termin::TcTexture::adopt(tc_texture_create_transient());
@@ -554,6 +581,7 @@ TEST_CASE("GPU-first texture versions allocate disjoint attachments without CPU 
     REQUIRE(tc_texture_configure_target(target.handle, 21, 14, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR, usage));
     auto before = target.read();
     REQUIRE(before);
+    CHECK(tc_texture_get_upload(before.get()) == nullptr);
     auto first = device.ensure_tc_texture(before.get());
     REQUIRE(first);
     REQUIRE(tc_texture_configure_target(target.handle, 42, 28, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_SRGB, usage));

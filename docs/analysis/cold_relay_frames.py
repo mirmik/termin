@@ -88,8 +88,12 @@ class FrameProbe(MenuProbe):
             else:
                 self.launch(menu, world)
             self.wait_for_scene(world, MISSION)
+            if self.capture:
+                self.capture_frame(1)
             for _ in range(19):
                 self.frame()
+            if self.capture:
+                self.capture_frame(20)
             if self.repeat:
                 for target in (MENU, MISSION):
                     if not world.transition_to(target):
@@ -102,6 +106,12 @@ class FrameProbe(MenuProbe):
             if self.dump(os.fsencode(self.output)) != 0:
                 raise OSError(f"Cannot save {self.output}")
         self.request_quit()
+
+    def capture_frame(self, index):
+        # Readback synchronizes the device. Never use a capture run for timings.
+        width, height = self.display.framebuffer_size()
+        path = self.output.with_suffix(f".{index}.{width}x{height}.rgba")
+        path.write_bytes(self.pixels())
 
     def wait_for_scene(self, world, target):
         deadline = monotonic() + 60
@@ -118,6 +128,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("output", type=Path, help="Native profile file (unused for menu-only control)")
+    parser.add_argument("--capture", action="store_true", help="Save RGBA8 frames 1 and 20 beside the profile")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--repeat", action="store_true")
     mode.add_argument("--menu-stall", type=float, help="Seconds to pause before frame 55")
@@ -129,6 +140,7 @@ def main():
     game = FrameProbe(args.project, MENU, width=960, height=540, fullscreen=False)
     assert game._background_scene_loading
     game.repeat = args.repeat
+    game.capture = args.capture
     game.policy = None
     if args.skip_resources:
         game.policy = SceneResourcePolicy.skip()

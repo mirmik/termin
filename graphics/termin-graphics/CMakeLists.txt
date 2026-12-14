@@ -97,6 +97,9 @@ set(TGFX_C_SOURCES
 set(TGFX_CXX_SOURCES
     src/resources/tc_phase.cpp
     src/tgfx_texture_handle.cpp
+    # CPU-only format conversion and mip filtering belong to image publication.
+    src/tgfx2/pixel_format_utils.cpp
+    src/tgfx2/tc_texture_upload.cpp
 )
 if(TGFX2_ENABLE_OPENGL)
     list(APPEND TGFX_CXX_SOURCES src/tgfx_opengl_c_api.cpp)
@@ -177,7 +180,6 @@ set(TGFX2_SOURCES
     src/tgfx2/text2d_renderer.cpp
     src/tgfx2/text3d_renderer.cpp
     src/tgfx2/webgpu/webgpu_binding_layout.cpp
-    src/tgfx2/pixel_format_utils.cpp
     src/tgfx2/pipeline_cache.cpp
     src/tgfx2/render_context.cpp
     src/tgfx2/shader_artifact_resolver.cpp
@@ -190,7 +192,6 @@ set(TGFX2_SOURCES
     src/tgfx2/tc_shader_bridge.cpp
     src/tgfx2/tc_shader_cache.cpp
     src/tgfx2/tc_texture_cache.cpp
-    src/tgfx2/tc_texture_upload.cpp
     src/tgfx2/texture_pool.cpp
     src/tgfx2/vertex_layout.cpp
 )
