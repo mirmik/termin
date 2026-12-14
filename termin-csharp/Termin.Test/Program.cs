@@ -194,6 +194,8 @@ try
     if (TerminCore.MeshAcquire(mesh))
         throw new InvalidOperationException("A stale mesh handle acquired a new reference.");
 
+    CheckPrimitiveMeshes();
+
     const string shaderUuid = "csharp-shader-publication";
     var sources = new TcShaderSources
     {
@@ -304,6 +306,49 @@ finally
 }
 
 ManagedComponentTests.Run();
+
+static void CheckPrimitiveMeshes()
+{
+    static void CheckOwned(TcMeshHandle mesh, nuint vertices, nuint indices, string name)
+    {
+        if (mesh.Index == uint.MaxValue)
+            throw new InvalidOperationException($"Could not create {name}.");
+        try
+        {
+            if (!TerminCore.MeshGetInfo(mesh, out var info) || info.RefCount != 1 || info.IsLoaded == 0 ||
+                info.VertexCount != vertices || info.IndexCount != indices)
+                throw new InvalidOperationException($"Unexpected ownership or geometry for {name}.");
+        }
+        finally
+        {
+            TerminCore.MeshRelease(mesh);
+        }
+        if (TerminCore.MeshGetInfo(mesh, out _))
+            throw new InvalidOperationException($"{name} survived its only owner.");
+    }
+
+    CheckOwned(TerminCore.PrimitiveCube(2, 4, 6), 24, 36, "cube");
+    CheckOwned(TerminCore.PrimitiveSphere(2, 8, 4), 40, 192, "sphere");
+    CheckOwned(TerminCore.PrimitiveCylinder(2, 6, 8), 34, 96, "cylinder");
+    CheckOwned(TerminCore.PrimitiveCone(2, 6, 8), 18, 48, "cone");
+    CheckOwned(TerminCore.PrimitivePlane(2, 4, 3, 2), 12, 36, "plane");
+    if (TerminCore.PrimitiveCone(1, 0, 3).Index != uint.MaxValue)
+        throw new InvalidOperationException("A zero-height cone should return an invalid handle.");
+
+    foreach (var borrow in new Func<TcMeshHandle>[]
+    {
+        TerminCore.PrimitiveUnitCube, TerminCore.PrimitiveUnitSphere, TerminCore.PrimitiveUnitCylinder,
+        TerminCore.PrimitiveUnitCone, TerminCore.PrimitiveUnitPlane
+    })
+    {
+        var mesh = borrow();
+        if (!mesh.Equals(borrow()) || !TerminCore.MeshGetInfo(mesh, out var info) || info.RefCount != 1 ||
+            info.IsLoaded == 0 || !TerminCore.MeshAcquire(mesh))
+            throw new InvalidOperationException($"{borrow.Method.Name} did not borrow a cached mesh.");
+        if (!TerminCore.MeshRelease(mesh) || !TerminCore.MeshGetInfo(mesh, out info) || info.RefCount != 1)
+            throw new InvalidOperationException($"{borrow.Method.Name} lost its cache owner.");
+    }
+}
 
 static void CheckLiveUniforms(TcMaterialHandle material)
 {
