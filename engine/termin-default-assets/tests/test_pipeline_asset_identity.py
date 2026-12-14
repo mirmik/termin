@@ -3,6 +3,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from termin.default_assets.render.pipeline_plugin import PipelineImportPlugin
 from termin.default_assets.resource_manager import DefaultResourceManager
 
@@ -31,6 +33,41 @@ def test_pipeline_preload_uses_embedded_uuid_before_lazy_registration(tmp_path: 
         assert asset.uuid == "pipeline-uuid"
         assert manager.get_runtime_asset_by_uuid("pipeline", "pipeline-uuid") is asset
         assert not asset.is_loaded
+    finally:
+        manager.clear_runtime_state()
+
+
+@pytest.mark.parametrize(("group", "field"), [("nodes", "params"), ("passes", "data")])
+def test_pipeline_collects_cold_material_by_uuid_and_refreshes_metadata(tmp_path, group, field):
+    from termin.default_assets.render.material_plugin import MaterialImportPlugin
+    from termin.engine import ResourceSet
+
+    manager = DefaultResourceManager()
+    path = tmp_path / "post.pipeline"
+    plugin = PipelineImportPlugin()
+
+    def scan(uuid):
+        ref = {"uuid": uuid, "name": "other"}
+        entry = {"type": "MaterialPass", field: {"material": ref}}
+        path.write_text(json.dumps({"uuid": "post-uuid", group: [entry, entry]}))
+        return plugin.preload(str(path))
+
+    try:
+        for name in ("effect", "other"):
+            material = tmp_path / f"{name}.material"
+            material.write_text(json.dumps({"uuid": f"{name}-uuid"}))
+            manager.register_file(MaterialImportPlugin().preload(str(material)))
+        manager.register_file(scan("effect-uuid"))
+        asset = manager.get_pipeline_asset("post")
+        path.unlink()
+        roots = ResourceSet()
+        asset.collect_materials(manager, roots)
+        effect = manager.get_material_asset("effect")
+        assert len(roots) == 1 and effect.cached_data in roots
+        assert not effect.is_loaded and not asset.is_loaded
+        assert manager.reload_file(scan("missing-uuid"))
+        with pytest.raises(RuntimeError, match="missing-uuid"):
+            asset.collect_materials(manager, roots)
     finally:
         manager.clear_runtime_state()
 

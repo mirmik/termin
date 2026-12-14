@@ -96,6 +96,22 @@ def populate_runtime_scene(
         apply_baked_lighting(scene, document.path)
 
 
+def collect_pipeline_materials(scene: Scene, manager, resources) -> None:
+    """Match the render target lookup order without instantiating any passes."""
+    from termin.render import scene_render_mount
+
+    visited = set()
+    for target in scene_render_mount(scene).render_target_configs:
+        pipeline = None
+        if target.pipeline_uuid:
+            pipeline = manager.get_runtime_asset_by_uuid("pipeline", target.pipeline_uuid)
+        if pipeline is None and target.pipeline_name:
+            pipeline = manager.get_pipeline_asset(target.pipeline_name)
+        if pipeline is not None and pipeline.uuid not in visited:
+            visited.add(pipeline.uuid)
+            pipeline.collect_materials(manager, resources)
+
+
 def install_project_scene_provider(
     engine: EngineCore, project_path: str | Path, *,
     extensions: Sequence[int] | None = None, headless: bool = False,
@@ -103,6 +119,8 @@ def install_project_scene_provider(
 ) -> None:
     """Install a session provider that retains only immutable project configuration."""
     from termin.engine import default_scene_extensions
+    from termin.glb_adapters.scene_rigs import plan_scene_rigs
+    from termin_assets import get_resource_manager
 
     root = Path(project_path).resolve()
     selected = default_scene_extensions() if extensions is None else list(extensions)
@@ -117,7 +135,17 @@ def install_project_scene_provider(
                 cancelled=cancelled,
             )
 
-    if not engine.set_scene_load_provider(populate, selected, background=background):
+    def plan_resources(scene, additions):
+        manager = get_resource_manager()
+        if manager is None:
+            return None
+        if include_render_resources and not headless:
+            collect_pipeline_materials(scene, manager, additions)
+        return plan_scene_rigs(scene, manager)
+
+    if not engine.set_scene_load_provider(
+        populate, selected, background=background, plan_resources=plan_resources,
+    ):
         raise RuntimeError("EngineCore refused the project scene provider")
 
 

@@ -66,6 +66,9 @@ namespace {
 
     void bind_tc_skeleton(nb::module_& m) {
         nb::class_<termin::TcSkeleton>(m, "TcSkeleton")
+            .def("_same_record", [](const termin::TcSkeleton& self, const termin::TcSkeleton& other) {
+                return tc_skeleton_handle_eq(self.native_handle(), other.native_handle());
+            })
             .def(nb::init<>())
             .def_prop_ro("is_valid", &termin::TcSkeleton::is_valid)
             .def_prop_ro("uuid", [](const termin::TcSkeleton& s) { return std::string(s.uuid()); })

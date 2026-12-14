@@ -26,7 +26,7 @@ class _PipelineCandidate:
     pipeline: "RenderPipeline"
     pass_parameters: tuple[str, ...]
     targets: tuple[dict, ...]
-    material_names: frozenset[str]
+    material_refs: frozenset[tuple[str, str]]
     external_params: tuple[str, ...]
     source_format: str
     execution_model: str
@@ -121,7 +121,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         self._data = pipeline_template
         self._loaded = False
         self._source_format: str | None = None
-        self._material_names: frozenset[str] = frozenset()
+        self._material_refs: frozenset[tuple[str, str]] = frozenset()
         self._external_params: tuple[str, ...] = ()
         self._resource_manager = None
 
@@ -166,7 +166,19 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
     def uses_material_names(self, material_names: set[str]) -> bool:
         if not self._loaded:
             return False
-        return bool(self._material_names & material_names)
+        return any(name in material_names for _, name in self._material_refs)
+
+    def set_declared_materials(self, refs: frozenset[tuple[str, str]]) -> None:
+        if not self._loaded:
+            self._material_refs = refs
+
+    def collect_materials(self, manager, resources) -> None:
+        """Resolve declarations in this catalog, never open the pipeline or its materials."""
+        for uuid, name in self._material_refs:
+            asset = manager.get_material_asset_by_uuid(uuid) if uuid else manager.get_material_asset(name)
+            if asset is None or asset.cached_data is None:
+                raise RuntimeError(f"Pipeline '{self.name}' cannot resolve material '{uuid or name}'")
+            resources.add(asset.cached_data)
 
     def bind_resource_manager(self, resource_manager) -> None:
         """Bind the manager needed to deserialize Python-authored pass data."""
@@ -268,7 +280,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
                 pipeline=candidate.pipeline,
                 pass_parameters=candidate.pass_parameters,
                 targets=candidate.targets,
-                material_names=candidate.material_names,
+                material_refs=candidate.material_refs,
                 external_params=external_params,
                 source_format=candidate.source_format,
                 execution_model=candidate.execution_model,
@@ -287,7 +299,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         source_format: str,
     ) -> _PipelineCandidate | None:
         from termin_assets import get_resource_manager
-        from termin.default_assets.render.pipeline_dependencies import material_pass_materials
+        from termin.default_assets.render.pipeline_dependencies import material_pass_references
         targets = data.get("targets", [])
         execution_model = data.get("execution_model", "single_view")
         rm = self._resource_manager or get_resource_manager()
@@ -314,7 +326,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
             pipeline=pipeline,
             pass_parameters=_pass_parameters(pipeline),
             targets=tuple(dict(item) for item in targets),
-            material_names=frozenset(material_pass_materials(data)),
+            material_refs=material_pass_references(data),
             external_params=external_params,
             source_format=source_format,
             execution_model=execution_model,
@@ -327,13 +339,13 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         source_format: str,
     ) -> _PipelineCandidate:
         serialized = pipeline.serialize()
-        from termin.default_assets.render.pipeline_dependencies import material_pass_materials
+        from termin.default_assets.render.pipeline_dependencies import material_pass_references
 
         return _PipelineCandidate(
             pipeline=pipeline,
             pass_parameters=_pass_parameters(pipeline),
             targets=tuple(dict(item) for item in serialized.get("targets", [])),
-            material_names=frozenset(material_pass_materials(serialized)),
+            material_refs=material_pass_references(serialized),
             external_params=(),
             source_format=source_format,
             execution_model="single_view",
@@ -354,7 +366,7 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
             log.error(f"[PipelineAsset] Failed to publish pipeline '{self._name}'", exc_info=True)
             return False
         self._source_format = candidate.source_format
-        self._material_names = candidate.material_names
+        self._material_refs = candidate.material_refs
         self._external_params = candidate.external_params
         return True
 
@@ -397,7 +409,6 @@ class PipelineAsset(DataAsset["TcPipelineTemplate"]):
         """Keep the declared strong resource handle while discarding load state."""
         self._loaded = False
         self._source_format = None
-        self._material_names = frozenset()
         self._external_params = ()
 
     @classmethod
