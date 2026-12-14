@@ -12,7 +12,7 @@
 #include <string.h>
 #include <tcbase/tc_log.h>
 #include <tcbase/tc_types.h>
-#include <time.h>
+#include <tcbase/tc_uuid.h>
 
 // Reference counting is handled via vtable->retain/release
 
@@ -341,13 +341,6 @@ tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
     if (initial_capacity == 0)
         initial_capacity = 64;
 
-    // Seed random number generator once for UUID generation
-    static bool rand_seeded = false;
-    if (!rand_seeded) {
-        srand((unsigned int)time(NULL) ^ (unsigned int)clock());
-        rand_seeded = true;
-    }
-
     tc_entity_pool* pool = calloc(1, sizeof(*pool));
     if (!pool)
         goto allocation_failed;
@@ -450,35 +443,6 @@ void tc_entity_pool_destroy_owned(tc_entity_pool* pool) {
 // Allocation
 // ============================================================================
 
-static void generate_uuid(char uuid_buf[37]) {
-    unsigned char bytes[16];
-    for (int i = 0; i < 16; i++) {
-        bytes[i] = (unsigned char)(rand() & 0xFF);
-    }
-    // Set version (4) and variant (RFC 4122)
-    bytes[6] = (bytes[6] & 0x0F) | 0x40; // Version 4
-    bytes[8] = (bytes[8] & 0x3F) | 0x80; // Variant 1
-    snprintf(uuid_buf,
-             37,
-             "%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
-             bytes[0],
-             bytes[1],
-             bytes[2],
-             bytes[3],
-             bytes[4],
-             bytes[5],
-             bytes[6],
-             bytes[7],
-             bytes[8],
-             bytes[9],
-             bytes[10],
-             bytes[11],
-             bytes[12],
-             bytes[13],
-             bytes[14],
-             bytes[15]);
-}
-
 static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name, const char* uuid) {
     if (!pool) {
         tc_log_error("[tc_entity_pool_alloc_with_uuid] pool is null");
@@ -486,7 +450,8 @@ static tc_entity_id allocate_entity_slot(tc_entity_pool* pool, const char* name,
     }
     char generated[37];
     if (!uuid || !uuid[0]) {
-        generate_uuid(generated);
+        if (!tc_generate_uuid(generated))
+            return TC_ENTITY_ID_INVALID;
         uuid = generated;
     }
     if (tc_entity_id_valid(tc_entity_pool_find_by_uuid(pool, uuid))) {
@@ -1450,9 +1415,6 @@ static void tc_entity_pool_add_component_raw(tc_entity_pool* pool, tc_entity_id 
         return;
     }
 
-    tc_component_try_link_declared_type(c);
-    tc_component_ensure_source_id(c);
-
     // Set owner entity handle
     tc_entity_pool_handle pool_h = tc_entity_pool_registry_find(pool);
     c->owner = tc_entity_handle_make(pool_h, id);
@@ -1485,6 +1447,11 @@ static bool tc_entity_pool_add_component_with_requirements(
     }
 
     tc_component_try_link_declared_type(c);
+    if (!tc_component_ensure_source_id(c)) {
+        if (dependency_created)
+            tc_component_drop(c);
+        return false;
+    }
 
     const char* type_name = tc_component_type_name(c);
     if (type_name && string_array_contains(resolving_stack, type_name)) {
@@ -1609,7 +1576,8 @@ bool tc_entity_pool_replace_component_at_checked(
     }
 
     tc_component_try_link_declared_type(replacement);
-    tc_component_ensure_source_id(replacement);
+    if (!tc_component_ensure_source_id(replacement))
+        return false;
 
     const char* expected_type = tc_component_type_name(expected);
     const char* replacement_type = tc_component_type_name(replacement);

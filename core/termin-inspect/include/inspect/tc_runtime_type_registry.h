@@ -109,12 +109,19 @@ TC_API void tc_runtime_type_registry_foreach_type_with_facet(const char* facet_i
 TC_API void
 tc_runtime_type_registry_foreach_facet(const char* type_name, tc_runtime_type_facet_iter_fn callback, void* user_data);
 
+// With descriptors and bindings frozen, different owners may link/unlink
+// distinct instances of live types concurrently and query counts/get_info.
+// The owner controls the instance and its link. Only the registry may access
+// node pointers. Descriptor changes, unloading (including final unlink of a
+// tombstoned type) and clear require exclusive access to the registry.
 TC_API void tc_runtime_type_instance_link_init(tc_runtime_type_instance_link* link);
 TC_API bool
 tc_runtime_type_registry_link_instance(const char* type_name, tc_runtime_type_instance_link* link, void* instance);
 TC_API void tc_runtime_type_registry_unlink_instance(tc_runtime_type_instance_link* link);
 TC_API size_t tc_runtime_type_registry_instance_count(const char* type_name);
 TC_API bool tc_runtime_type_registry_instance_is_current(const tc_runtime_type_instance_link* link);
+// Raw, borrowed instances. Quiesce their owners before traversal. The
+// callback may unlink the current instance. No registry lock spans it.
 TC_API void tc_runtime_type_registry_foreach_instance(const char* type_name,
                                                       tc_runtime_type_instance_iter_fn callback,
                                                       void* user_data);

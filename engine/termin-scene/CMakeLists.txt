@@ -230,6 +230,12 @@ if(TERMIN_BUILD_TESTS)
     target_link_libraries(termin_scene_entity_list_kind_test PRIVATE termin_scene termin_inspect::termin_inspect)
     add_test(NAME termin_scene_entity_list_kind_test COMMAND termin_scene_entity_list_kind_test)
 
+    find_package(Threads REQUIRED)
+    add_executable(termin_scene_parallel_test tests/test_parallel_scenes.cpp)
+    target_link_libraries(termin_scene_parallel_test PRIVATE termin_scene termin_inspect::termin_inspect Threads::Threads)
+    add_test(NAME termin_scene_parallel_test COMMAND termin_scene_parallel_test)
+    set_tests_properties(termin_scene_parallel_test PROPERTIES TIMEOUT 30)
+
     add_executable(termin_scene_entity_clone_test tests/test_entity_clone.cpp)
     target_link_libraries(termin_scene_entity_clone_test PRIVATE termin_scene termin_inspect::termin_inspect)
     add_test(NAME termin_scene_entity_clone_test COMMAND termin_scene_entity_clone_test)
@@ -274,7 +280,7 @@ if(TERMIN_BUILD_TESTS)
     set_target_properties(
         termin_scene_data_structures_test termin_scene_archetype_test
         termin_scene_unknown_component_test termin_scene_entity_list_kind_test
-        termin_scene_entity_clone_test
+        termin_scene_entity_clone_test termin_scene_parallel_test
         termin_scene_component_capability_test
         termin_scene_lifecycle_test
         termin_scene_world_transform_cache_test

@@ -1,49 +1,48 @@
 #include <tcbase/tc_uuid.h>
-
-#include <stdbool.h>
-#include <stdlib.h>
+#include <tcbase/tc_log.h>
 
 #ifdef _WIN32
 #include <windows.h>
+#include <bcrypt.h>
+#elif defined(__linux__) && !defined(__ANDROID__)
+#include <errno.h>
+#include <sys/random.h>
 #else
-#include <sys/time.h>
-#include <unistd.h>
+#include <stdlib.h>
 #endif
 
-static bool g_random_seeded = false;
-
-static void tc_ensure_random_seeded(void) {
-    if (g_random_seeded) {
-        return;
-    }
-
+// Use the system source directly. Entity and component IDs must neither
+// reseed nor consume the application's rand() sequence.
+static bool uuid_bytes(uint8_t bytes[16]) {
 #ifdef _WIN32
-    LARGE_INTEGER counter;
-    QueryPerformanceCounter(&counter);
-    srand((unsigned int)(counter.QuadPart ^ GetCurrentProcessId()));
-#else
-    struct timeval tv;
-    gettimeofday(&tv, NULL);
-    srand((unsigned int)(tv.tv_sec ^ tv.tv_usec ^ getpid()));
-#endif
-
-    g_random_seeded = true;
-}
-
-static uint8_t tc_random_byte(void) {
-    return (uint8_t)(rand() & 0xFF);
-}
-
-void tc_generate_uuid(char* out) {
-    if (!out) {
-        return;
+    return BCryptGenRandom(NULL, bytes, 16, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
+#elif defined(__linux__) && !defined(__ANDROID__)
+    size_t filled = 0;
+    while (filled < 16) {
+        ssize_t n = getrandom(bytes + filled, 16 - filled, 0);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return false;
+        filled += (size_t)n;
     }
+    return true;
+#else
+    // Android (including API 26), Apple and BSD.
+    arc4random_buf(bytes, 16);
+    return true;
+#endif
+}
 
-    tc_ensure_random_seeded();
+bool tc_generate_uuid(char* out) {
+    if (!out)
+        return false;
 
     uint8_t bytes[16];
-    for (int i = 0; i < 16; i++) {
-        bytes[i] = tc_random_byte();
+    if (!uuid_bytes(bytes)) {
+        out[0] = '\0';
+        tc_log_error("[tc_generate_uuid] System random source failed");
+        return false;
     }
 
     bytes[6] = (bytes[6] & 0x0F) | 0x40;
@@ -82,6 +81,7 @@ void tc_generate_uuid(char* out) {
     }
 
     out[p] = '\0';
+    return true;
 }
 
 uint64_t tc_compute_runtime_id(const char* uuid) {

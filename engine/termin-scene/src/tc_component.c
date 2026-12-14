@@ -523,7 +523,8 @@ const char* tc_component_ensure_source_id(tc_component* c) {
         return "";
     if (!c->source_id || c->source_id[0] == '\0') {
         char uuid[64] = {0};
-        tc_generate_uuid(uuid);
+        if (!tc_generate_uuid(uuid))
+            return NULL;
         c->source_id = tc_intern_string(uuid);
     }
     return c->source_id;

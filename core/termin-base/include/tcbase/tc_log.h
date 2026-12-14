@@ -30,7 +30,8 @@ typedef struct {
     char message[TC_LOG_MESSAGE_CAPACITY];
 } tc_log_record;
 
-// Set callback for log interception
+// Configure the callback and level while producers are quiescent. The
+// callback runs synchronously on each producer and may be called concurrently.
 TCBASE_API void tc_log_set_callback(tc_log_callback callback);
 
 // Set minimum log level

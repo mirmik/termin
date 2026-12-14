@@ -15,6 +15,10 @@ namespace termin {
         }
 
         const char* source_id = tc_component_ensure_source_id(component);
+        if (!source_id) {
+            tc::Log::error("[Component] Cannot serialize '%s' without a stable source id", type);
+            return {};
+        }
         tc::trent record;
         if (component->kind == TC_CXX_COMPONENT) {
             // UnknownComponent::serialize() supplies the missing type and its original payload.

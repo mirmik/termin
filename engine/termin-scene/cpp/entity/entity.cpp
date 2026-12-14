@@ -10,6 +10,7 @@
 #include <limits>
 #include <numeric>
 #include <sstream>
+#include <stdexcept>
 #include <string_view>
 #include <tcbase/tc_log.hpp>
 #include <tcbase/tc_uuid.h>
@@ -144,7 +145,8 @@ namespace termin {
 
         std::string generate_entity_clone_uuid() {
             char uuid[64] = {};
-            tc_generate_uuid(uuid);
+            if (!tc_generate_uuid(uuid))
+                throw std::runtime_error("Cannot generate UUID for cloned entity");
             return std::string(uuid);
         }
 

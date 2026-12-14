@@ -490,7 +490,7 @@ namespace termin {
     bool SceneManager::write_json_file(const std::string& path, const std::string& json) {
         const std::filesystem::path filepath(path);
         char save_id[TC_UUID_SIZE];
-        tc_generate_uuid(save_id);
+        if (!tc_generate_uuid(save_id)) return false;
         const auto temp_path = filepath.parent_path() / (std::string(".termin-scene-") + save_id + ".tmp");
         std::ofstream file(temp_path);
         if (!file.is_open()) {

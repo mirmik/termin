@@ -18,6 +18,7 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
+| 14.12 | [Две сцены и один список экземпляров](2026-12-14-parallel-scenes.md) | [Реестр типов](../core/registry.md) |
 | 14.12 | [Что загружают ColdRelay и ColdRelayShift при проверке освещения](2026-12-14-cold-relay-assets.md) | [Владение ресурсами и версиями](../canonical-c-layer-resource-storage.md) |
 
 ## Один кадр CargoTerminal

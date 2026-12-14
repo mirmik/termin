@@ -101,7 +101,8 @@ target_include_directories(termin_inspect
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:include>
 )
-target_link_libraries(termin_inspect PUBLIC tcbase::termin_base)
+find_package(Threads REQUIRED)
+target_link_libraries(termin_inspect PUBLIC tcbase::termin_base PRIVATE Threads::Threads)
 
 if(TI_BUILD_PYTHON_BRIDGE)
     if(TI_BUILD_SHARED)

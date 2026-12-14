@@ -7,6 +7,22 @@
 #include <stdlib.h>
 #include <string.h>
 
+// The descriptor table is frozen while independent owners use its factories.
+// Intrusive insertion/removal also writes *other* owners' nodes. Protect the
+// links and count together, never calling a factory, destructor or observer
+// under this lock.
+#ifdef _WIN32
+#include <windows.h>
+static SRWLOCK instance_mutex = SRWLOCK_INIT;
+static void lock_instances(void) { AcquireSRWLockExclusive(&instance_mutex); }
+static void unlock_instances(void) { ReleaseSRWLockExclusive(&instance_mutex); }
+#else
+#include <pthread.h>
+static pthread_mutex_t instance_mutex = PTHREAD_MUTEX_INITIALIZER;
+static void lock_instances(void) { pthread_mutex_lock(&instance_mutex); }
+static void unlock_instances(void) { pthread_mutex_unlock(&instance_mutex); }
+#endif
+
 typedef struct tc_runtime_type_facet_record {
     void* payload;
     tc_runtime_type_facet_destroy_fn destroy;
@@ -859,11 +875,12 @@ bool tc_runtime_type_registry_link_instance(const char* type_name,
         return false;
     }
 
-    if (tc_dlist_is_linked(&link->node)) {
+    // type_name belongs to this instance. Its next/prev links may already
+    // be changing because a neighbour is being removed.
+    if (link->type_name)
         tc_runtime_type_registry_unlink_instance(link);
-    } else {
+    else
         tc_dlist_init_node(&link->node);
-    }
 
     tc_runtime_type_record* record = find_record(type_name);
     if (!record || record->tombstoned) {
@@ -874,8 +891,10 @@ bool tc_runtime_type_registry_link_instance(const char* type_name,
     link->type_name = record->name;
     link->generation = record->generation;
     link->instance = instance;
+    lock_instances();
     tc_dlist_add_tail(&link->node, &record->instances);
     record->instance_count++;
+    unlock_instances();
     return true;
 }
 
@@ -886,27 +905,34 @@ void tc_runtime_type_registry_unlink_instance(tc_runtime_type_instance_link* lin
 
     const char* type_name = link->type_name;
     tc_runtime_type_record* record = find_record(type_name);
-    if (record && tc_dlist_is_linked(&link->node)) {
+    lock_instances();
+    if (tc_dlist_is_linked(&link->node)) {
         tc_dlist_del(&link->node);
-        if (record->instance_count > 0) {
+        if (record && record->instance_count > 0)
             record->instance_count--;
-        }
-    } else if (tc_dlist_is_linked(&link->node)) {
-        tc_dlist_del(&link->node);
     }
+    unlock_instances();
 
     link->type_name = NULL;
     link->generation = 0;
     link->instance = NULL;
 
-    if (record) {
+    // Reclaiming a tombstone mutates the descriptor table and belongs to
+    // the serialized unload phase.
+    if (record && record->tombstoned)
         try_remove_tombstoned_record(record);
-    }
+}
+
+static size_t read_instance_count(const tc_runtime_type_record* record) {
+    lock_instances();
+    const size_t count = record->instance_count;
+    unlock_instances();
+    return count;
 }
 
 size_t tc_runtime_type_registry_instance_count(const char* type_name) {
     tc_runtime_type_record* record = find_record(type_name);
-    return record ? record->instance_count : 0;
+    return record ? read_instance_count(record) : 0;
 }
 
 bool tc_runtime_type_registry_instance_is_current(const tc_runtime_type_instance_link* link) {
@@ -994,7 +1020,7 @@ bool tc_runtime_type_registry_get_info(const char* type_name, tc_runtime_type_re
     out_info->parent = record->parent;
     out_info->generation = record->generation;
     out_info->facet_count = record->facets ? tc_resource_map_count(record->facets) : 0;
-    out_info->instance_count = record->instance_count;
+    out_info->instance_count = read_instance_count(record);
     out_info->tombstoned = record->tombstoned;
     return true;
 }
