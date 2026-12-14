@@ -1,0 +1,75 @@
+// Process-wide coordination for typed stores. No job queue or thread affinity.
+#pragma once
+
+#include <tcbase/tc_resource_store.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef enum tc_resource_load_result {
+    TC_LOAD_LOADED,
+    TC_LOAD_PENDING,
+    TC_LOAD_FAILED,
+    TC_LOAD_REENTRANT,
+    TC_LOAD_NO_PROVIDER,
+    TC_LOAD_CANCELLED
+} tc_resource_load_result;
+
+typedef enum tc_resource_load_mode {
+    TC_LOAD_ENSURE, // A resident version satisfies this request even during a reload.
+    TC_LOAD_RELOAD
+} tc_resource_load_mode;
+
+typedef struct tc_resource_load_ticket tc_resource_load_ticket;
+
+// Borrowed for the duration of prepare. A synchronous dependency (even on
+// another executor) passes this context as its parent. Independent roots pass NULL.
+typedef struct tc_resource_load_context {
+    tc_resource_store* store;
+    tc_handle handle;
+    const char* uuid; // canonical, including when the caller used an alias
+    uint64_t expected_version;
+    const struct tc_resource_load_context* parent;
+    const tc_resource_load_ticket* ticket; // borrowed, poll for cancellation
+} tc_resource_load_context;
+
+// Return a fresh store-compatible payload or NULL on failure. Only the
+// coordinator publishes it. discard handles an unaccepted candidate.
+typedef struct tc_resource_load_provider {
+    void* (*prepare)(const tc_resource_load_context* context, void* user);
+    void (*discard)(void* payload, void* user);
+    void (*release_user)(void* user); // optional, once after removal and the last call
+    void* user;
+} tc_resource_load_provider;
+
+// One registration per typed store. A nonzero token transfers ownership
+// of user to the coordinator. Old tokens cannot remove later registrations.
+TCBASE_API uint64_t tc_resource_load_register(tc_resource_store* store, tc_resource_load_provider provider);
+// Detach immediately and cancel preparations. A commit already admitted can
+// finish. Keep callback code loaded until release_user has run.
+TCBASE_API bool tc_resource_load_unregister(uint64_t token);
+
+// The first caller runs prepare synchronously. A joiner gets PENDING and,
+// if requested, one ticket reference. All other results set *pending to NULL.
+// The operation retains the record through completion. The caller must own
+// its own reference to use the record afterwards. Tickets retain only status.
+TCBASE_API tc_resource_load_result tc_resource_load_request(tc_resource_store* store,
+                                                            tc_handle handle,
+                                                            tc_resource_load_mode mode,
+                                                            const tc_resource_load_context* parent,
+                                                            tc_resource_load_ticket** pending);
+TCBASE_API tc_resource_load_result tc_resource_load_poll(const tc_resource_load_ticket* ticket);
+// Only for independent consumers. Never block a provider or the frame on a dependency.
+TCBASE_API tc_resource_load_result tc_resource_load_wait(const tc_resource_load_ticket* ticket);
+TCBASE_API void tc_resource_load_release(tc_resource_load_ticket* ticket);
+
+// Initially running. Stop detaches all providers and signals joiners without
+// waiting for prepare. Join request executors before closing their stores.
+// Restart is rejected while any detached provider is still in use.
+TCBASE_API void tc_resource_load_stop(void);
+TCBASE_API bool tc_resource_load_start(void);
+
+#ifdef __cplusplus
+}
+#endif
