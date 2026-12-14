@@ -48,27 +48,6 @@ namespace termin {
         if (!tc_texture_validate_pixel_data(&pixels, nullptr))
             return {};
 
-        // Compute UUID from content if not provided
-        char uuid_buf[40];
-        const char* final_uuid = nullptr;
-
-        if (!info.uuid_hint.empty()) {
-            final_uuid = info.uuid_hint.c_str();
-        } else {
-            // Compute content-based UUID
-            tc_texture_compute_uuid(pixels.data,
-                                    pixels.size_bytes,
-                                    pixels.width,
-                                    pixels.height,
-                                    pixels.channels,
-                                    tgfx::to_tc_texture_encoding(info.encoding),
-                                    uuid_buf);
-            final_uuid = uuid_buf;
-        }
-
-        TcTexture result = adopt(tc_texture_declare(final_uuid, nullptr));
-        if (!result.is_valid())
-            return {};
         const tc_texture_desc desc{pixels,
                                    info.name.empty() ? nullptr : info.name.c_str(),
                                    info.source_path.empty() ? nullptr : info.source_path.c_str(),
@@ -78,6 +57,28 @@ namespace termin {
                                    info.transform.transpose,
                                    info.mipmap,
                                    info.sampler};
+        if (info.uuid_hint.empty() && !info.content_uuid)
+            return adopt(tc_texture_create_with_data(nullptr, &desc));
+
+        char uuid_buf[40];
+        const char* final_uuid = info.uuid_hint.c_str();
+        if (info.content_uuid) {
+            if (!info.uuid_hint.empty()) {
+                tc::Log::error("TcTexture::from_data: uuid and content_uuid are mutually exclusive");
+                return {};
+            }
+            tc_texture_compute_uuid(pixels.data,
+                                    pixels.size_bytes,
+                                    pixels.width,
+                                    pixels.height,
+                                    pixels.channels,
+                                    desc.encoding,
+                                    uuid_buf);
+            final_uuid = uuid_buf;
+        }
+        TcTexture result = adopt(tc_texture_declare(final_uuid, nullptr));
+        if (!result.is_valid())
+            return {};
         if (!tc_texture_publish(result.handle, result.revision(), &desc)) {
             tc::Log::error("TcTexture::from_data: cannot publish texture '%s'", final_uuid);
             return {};

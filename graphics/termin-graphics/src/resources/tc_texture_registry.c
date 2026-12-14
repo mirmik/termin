@@ -337,7 +337,7 @@ tc_texture_handle tc_texture_declare(const char* uuid, const char* name) {
     return store ? tc_resource_store_declare_named(store, uuid, name, false) : TC_HANDLE_INVALID;
 }
 
-static tc_texture_handle create(const char* uuid, bool transient) {
+static tc_texture_handle create(const char* uuid, bool transient, const tc_texture_desc* desc) {
     tc_texture_init();
     if (!store)
         return TC_HANDLE_INVALID;
@@ -357,6 +357,12 @@ static tc_texture_handle create(const char* uuid, bool transient) {
     tc_handle h = tc_resource_store_declare_named(store, uuid, NULL, true);
     if (tc_handle_is_invalid(h))
         return h;
+    if (desc) {
+        if (tc_texture_publish(h, 0, desc))
+            return h;
+        tc_texture_release_handle(h);
+        return TC_HANDLE_INVALID;
+    }
     texture_update u;
     if (begin_update(h, &u)) {
         // A concurrent publication through find/declare must never turn
@@ -375,10 +381,17 @@ static tc_texture_handle create(const char* uuid, bool transient) {
     return TC_HANDLE_INVALID;
 }
 tc_texture_handle tc_texture_create(const char* uuid) {
-    return create(uuid, false);
+    return create(uuid, false, NULL);
+}
+tc_texture_handle tc_texture_create_with_data(const char* uuid, const tc_texture_desc* desc) {
+    if (!desc) {
+        tc_log_error("tc_texture_create_with_data: expected a texture description");
+        return TC_HANDLE_INVALID;
+    }
+    return create(uuid, false, desc);
 }
 tc_texture_handle tc_texture_create_transient(void) {
-    return create(NULL, true);
+    return create(NULL, true, NULL);
 }
 tc_texture_handle tc_texture_get_or_create(const char* uuid) {
     // A cold catalog declaration must remain cold until the loader publishes.

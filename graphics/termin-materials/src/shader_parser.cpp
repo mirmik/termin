@@ -1098,7 +1098,7 @@ ConstantBuffer<DrawData> draw_data;
         std::vector<std::string> declared_phases; // From @phases directive
         std::unordered_map<std::string, ShaderStage> shared_stages;
         std::vector<MaterialProperty> material_properties;
-        std::unordered_map<std::string, ShaderPhase> phase_settings; // Per-phase overrides
+        std::unordered_map<std::string, PhaseRenderSettings> phase_settings;
         std::optional<MaterialSurfaceProducer> shared_surface_producer;
 
         ShaderPhase* current_phase = nullptr;
@@ -1262,9 +1262,9 @@ ConstantBuffer<DrawData> draw_data;
                 }
                 current_settings_phase = parts[1];
                 // Initialize settings for this phase if not exists
-                if (phase_settings.find(current_settings_phase) == phase_settings.end()) {
-                    phase_settings[current_settings_phase] = ShaderPhase(current_settings_phase);
-                }
+                auto [it, inserted] = phase_settings.try_emplace(current_settings_phase);
+                if (inserted && current_settings_phase == "transparent")
+                    it->second.priority = 1000;
             } else if (directive == "@endsettings") {
                 current_settings_phase.clear();
             } else if (directive == "@phase") {
@@ -1438,7 +1438,7 @@ ConstantBuffer<DrawData> draw_data;
                 settings.gl_depth_mask = true;
                 settings.gl_blend = false;
                 settings.gl_cull = true;
-                settings.priority = 0;
+                settings.priority = mark == "transparent" ? 1000 : 0;
 
                 // Apply overrides from @settings
                 auto it = phase_settings.find(mark);
@@ -1452,13 +1452,7 @@ ConstantBuffer<DrawData> draw_data;
                         settings.gl_blend = overrides.gl_blend;
                     if (overrides.gl_cull.has_value())
                         settings.gl_cull = overrides.gl_cull;
-                    if (overrides.priority != 0)
-                        settings.priority = overrides.priority;
-                }
-
-                // Default priority for transparent
-                if (mark == "transparent" && settings.priority == 0) {
-                    settings.priority = 1000;
+                    settings.priority = overrides.priority;
                 }
 
                 phase.mark_settings[mark] = settings;

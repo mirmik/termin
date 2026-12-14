@@ -227,9 +227,8 @@ namespace termin {
                 const auto& phase = material->phases[phase_item.material_phase_index];
                 if (phase.state.blend || !phase.state.depth_write)
                     return false;
-                for (size_t j = 0; j < TC_MATERIAL_MAX_MARKS; ++j)
-                    if (phase.mark_state_valid[j] && phase.mark_states[j].blend)
-                        return false;
+                // Inactive options do not affect this publication. Selecting
+                // another mark publishes a new phase and rechecks eligibility.
                 key.phases.push_back(phase_item.material_phase_index);
                 key.shaders.push_back((uint64_t(phase.shader.generation) << 32) | phase.shader.index);
                 key.shaders.push_back(phase_item.material_shader ? phase_item.material_shader->version : 0);

@@ -47,8 +47,10 @@ def test_texture_spec_rejects_obsolete_and_unknown_encodings(tmp_path: Path) -> 
 def test_procedural_texture_encoding_is_explicit_and_part_of_identity() -> None:
     pixels = np.array([[[64, 128, 192, 255]]], dtype=np.uint8)
 
-    srgb = TextureAsset.from_data(pixels, encoding="srgb", name="encoded-srgb")
-    linear = TextureAsset.from_data(pixels, encoding="linear", name="encoded-linear")
+    srgb = TextureAsset.from_data(pixels, encoding="srgb", name="encoded-srgb", content_uuid=True)
+    linear = TextureAsset.from_data(pixels, encoding="linear", name="encoded-linear", content_uuid=True)
+    same = TextureAsset.from_data(pixels.copy(), encoding="linear", content_uuid=True)
+    assert linear.uuid == same.uuid
 
     assert srgb.encoding == "srgb"
     assert linear.encoding == "linear"

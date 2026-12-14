@@ -364,6 +364,21 @@ static bool build_phases(const tc_shader_program* program,
             release_phases(phases, i);
             return false;
         }
+        if (input->alternatives.count >= TC_MATERIAL_MAX_MARKS ||
+            !tc_phase_options_add(&output->options, input->phase_mark, input->priority, input->state)) {
+            tc_log_error("tc_shader_program_set_payload: invalid options for phase '%s'", input->phase_mark);
+            release_phases(phases, i);
+            return false;
+        }
+        for (size_t j = 0; j < input->alternatives.count; ++j) {
+            const tc_phase_option* option = &input->alternatives.entries[j];
+            if (!memchr(option->mark, 0, sizeof(option->mark)) ||
+                !tc_phase_options_add(&output->options, option->mark, option->priority, option->state)) {
+                tc_log_error("tc_shader_program_set_payload: invalid alternative for phase '%s'", input->phase_mark);
+                release_phases(phases, i);
+                return false;
+            }
+        }
         for (uint32_t j = 0; j < i; ++j) {
             if (strcmp(phases[j].phase_mark, output->phase_mark) == 0) {
                 tc_log_error("tc_shader_program_set_payload: duplicate phase '%s'", output->phase_mark);

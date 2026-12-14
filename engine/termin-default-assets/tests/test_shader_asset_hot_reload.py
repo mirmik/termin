@@ -80,6 +80,90 @@ FragmentOutput main(FragmentInput input)
 """
 
 
+def test_shared_phase_settings_survive_material_and_shader_reload(tmp_path: Path) -> None:
+    import json
+    from uuid import uuid4
+
+    from termin.default_assets.render.material_asset import MaterialAsset
+    from termin.default_assets.render.shader_asset import ShaderAsset, update_material_shader
+    from termin.default_assets.render.shader_plugin import ShaderImportPlugin
+    from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.materials import SurfaceContractRegistry, create_material_from_parsed, parse_shader_text
+    from termin.stdlib import stdlib_root
+
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    assert SurfaceContractRegistry.register_builtins()
+    source = (stdlib_root() / "shaders" / "CookTorrancePBR.shader").read_text(encoding="utf-8")
+    direct = create_material_from_parsed(parse_shader_text(source))
+    surface = direct.get_phase(1)
+    assert surface.phase_mark == "opaque"
+    assert not surface.state.blend and surface.state.depth_write
+    surface.set_available_marks(["transparent", "opaque"])
+    surface.set_phase_mark("transparent")
+    assert surface.state.blend and not surface.state.depth_write
+    assert surface.priority == 1000
+    surface.set_available_marks(["opaque", "transparent"])
+    surface.set_phase_mark("opaque")
+    assert not surface.state.blend and surface.state.depth_write
+    assert surface.priority == 0
+
+    plugin = ShaderImportPlugin()
+    shader_uuid = str(uuid4())
+    shader_path = tmp_path / "CookTorrancePBR.shader"
+    shader_path.write_text(source, encoding="utf-8")
+    shader_path.with_suffix(".shader.meta").write_text(json.dumps({"uuid": shader_uuid}), encoding="utf-8")
+    rm.register_file(plugin.preload(str(shader_path)))
+    material_path = tmp_path / "Glass.material"
+    payload = {
+        "uuid": str(uuid4()), "shader": "CookTorrancePBR", "shader_uuid": shader_uuid,
+        "phase_marks": ["", "transparent"],
+    }
+    material_path.write_text(json.dumps(payload), encoding="utf-8")
+    asset = MaterialAsset.from_file(material_path, name="Glass")
+    rm.register_material_asset("Glass", asset)
+    material = asset.material
+    shadow, surface = material.get_phase(0), material.get_phase(1)
+    assert shadow.available_marks == ["shadow"]
+    assert surface.available_marks == ["opaque", "transparent"]
+    assert surface.phase_mark == "transparent"
+    assert surface.state.blend and not surface.state.depth_write
+    assert surface.priority == 1000
+    version = material.version
+    with pytest.raises(ValueError):
+        shadow.set_phase_mark("transparent")
+    assert material.version == version
+    assert asset.save_to_file()
+    assert json.loads(material_path.read_text(encoding="utf-8"))["phase_marks"] == ["", "transparent"]
+    surface.set_phase_mark("opaque")
+    assert not surface.state.blend and surface.state.depth_write
+    assert surface.priority == 0
+    assert asset.reload()
+    assert surface.phase_mark == "transparent" and surface.state.blend
+    before = material.read()
+    changed = source.replace("@settings transparent", "@settings transparent\n@priority 0")
+    shader_path.write_text(changed.replace("@glCull true", "@glCull false", 1), encoding="utf-8")
+    rm.reload_file(plugin.preload(str(shader_path)))
+    assert surface.phase_mark == "transparent"
+    assert surface.priority == 0 and not surface.state.cull
+    assert before.get_phase(1).priority == 1000 and before.get_phase(1).state.cull
+    surface.set_phase_mark("opaque")
+    assert asset.save_to_file()
+    assert "phase_marks" not in json.loads(material_path.read_text(encoding="utf-8"))
+    material_path.write_text(json.dumps(dict(payload, phase_marks=["transparent", ""])), encoding="utf-8")
+    version = material.version
+    assert not asset.reload()
+    assert material.version == version and shadow.phase_mark == "shadow"
+
+    surface.set_phase_mark("transparent")
+    other = ShaderAsset.from_program(parse_shader_text(source), uuid=str(uuid4()))
+    update_material_shader(material, other.program, "Other", other.uuid)
+    assert surface.phase_mark == "opaque" and not surface.state.blend
+    surface.set_phase_mark("transparent")
+    assert surface.priority == 1000 and surface.state.cull
+    DefaultResourceManager._reset_for_testing()
+
+
 def test_shader_runtime_reload_updates_existing_phase_tc_shader(tmp_path: Path) -> None:
     import termin.graphics
     from termin.default_assets.render.shader_asset import make_phase_uuid

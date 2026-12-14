@@ -244,46 +244,6 @@ class MaterialAsset(CatalogRenderAsset["TcMaterial"]):
 
 # --- File I/O functions ---
 
-def _build_render_state(shader_phase, phase_mark: str | None = None):
-    """Build tc_render_state from shader phase flags."""
-    from termin.materials import TcRenderState
-
-    # Start with default based on phase mark
-    mark = phase_mark or shader_phase.phase_mark
-    if mark == "transparent":
-        state = TcRenderState.transparent()
-    elif mark == "wireframe":
-        state = TcRenderState.wireframe()
-    else:
-        state = TcRenderState.opaque()
-
-    # Check for per-mark settings first
-    if phase_mark:
-        mark_settings = shader_phase.mark_settings.get(phase_mark)
-        if mark_settings:
-            if mark_settings.gl_depth_mask is not None:
-                state.depth_write = 1 if mark_settings.gl_depth_mask else 0
-            if mark_settings.gl_depth_test is not None:
-                state.depth_test = 1 if mark_settings.gl_depth_test else 0
-            if mark_settings.gl_blend is not None:
-                state.blend = 1 if mark_settings.gl_blend else 0
-            if mark_settings.gl_cull is not None:
-                state.cull = 1 if mark_settings.gl_cull else 0
-            return state
-
-    # Apply phase-level overrides
-    if shader_phase.gl_depth_mask is not None:
-        state.depth_write = 1 if shader_phase.gl_depth_mask else 0
-    if shader_phase.gl_depth_test is not None:
-        state.depth_test = 1 if shader_phase.gl_depth_test else 0
-    if shader_phase.gl_blend is not None:
-        state.blend = 1 if shader_phase.gl_blend else 0
-    if shader_phase.gl_cull is not None:
-        state.cull = 1 if shader_phase.gl_cull else 0
-
-    return state
-
-
 def _property_values(properties: list[dict], uniforms: dict) -> dict:
     """Populate material values from the canonical program schema."""
     from termin.geombase import Mat44, Mat44f, Vec2, Vec3, Vec4
@@ -548,11 +508,18 @@ def _material_publication(mat, expected, name, source_path, shader_name, program
     canonical_phases = program.phases
     if not canonical_phases:
         raise ValueError(f"Shader '{shader_name}' has no phases")
-    available_marks = [item["phase_mark"] for item in canonical_phases]
+    if not isinstance(phase_marks, list) or not all(isinstance(mark, str) for mark in phase_marks):
+        raise ValueError("Material phase_marks must be a list of strings")
+    if len(phase_marks) > len(canonical_phases):
+        raise ValueError(f"Too many phase marks for shader '{shader_name}'")
     phases = []
     for i, phase in enumerate(canonical_phases):
         mark = phase_marks[i] if i < len(phase_marks) and phase_marks[i] else phase["phase_mark"]
-        phases.append((phase["shader"], mark, phase["priority"], _canonical_render_state(phase["state"]), available_marks))
+        options = [
+            (item["phase_mark"], item["priority"], _canonical_render_state(item["state"]))
+            for item in (phase, *phase["alternatives"])
+        ]
+        phases.append((phase["shader"], mark, options))
     properties = program.properties
     values = _property_values(properties, uniforms)
     slots, bindings = _texture_defaults(properties)

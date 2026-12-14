@@ -180,6 +180,21 @@ namespace termin_modules {
             return true;
         }
 
+        PyObject* python_string_list(const std::vector<std::string>& values) {
+            PyObject* list = PyList_New(static_cast<Py_ssize_t>(values.size()));
+            if (!list)
+                return nullptr;
+            for (size_t i = 0; i < values.size(); ++i) {
+                PyObject* item = PyUnicode_FromStringAndSize(values[i].data(), static_cast<Py_ssize_t>(values[i].size()));
+                if (!item) {
+                    Py_DECREF(list);
+                    return nullptr;
+                }
+                PyList_SET_ITEM(list, static_cast<Py_ssize_t>(i), item);
+            }
+            return list;
+        }
+
         bool register_module_packages(const std::string& module_id,
                                       const std::vector<std::string>& packages,
                                       std::string& error) {
@@ -188,21 +203,11 @@ namespace termin_modules {
                 error = "Failed to import termin_modules.module_context: " + fetch_python_error_string();
                 return false;
             }
-            PyObject* package_list = PyList_New(static_cast<Py_ssize_t>(packages.size()));
-            if (package_list == nullptr) {
+            PyObject* package_list = python_string_list(packages);
+            if (!package_list) {
                 Py_DECREF(context_module);
-                error = "Failed to allocate Python module package claims: " + fetch_python_error_string();
+                error = "Failed to encode Python module package claims: " + fetch_python_error_string();
                 return false;
-            }
-            for (size_t i = 0; i < packages.size(); ++i) {
-                PyObject* package = PyUnicode_FromString(packages[i].c_str());
-                if (package == nullptr) {
-                    Py_DECREF(package_list);
-                    Py_DECREF(context_module);
-                    error = "Failed to encode Python module package claim: " + fetch_python_error_string();
-                    return false;
-                }
-                PyList_SET_ITEM(package_list, static_cast<Py_ssize_t>(i), package);
             }
             PyObject* result =
                 PyObject_CallMethod(context_module, "register_module_packages", "sO", module_id.c_str(), package_list);
@@ -499,61 +504,6 @@ namespace termin_modules {
             return fallback;
         }
 
-        std::string requirement_name(const std::string& requirement) {
-            const std::string separators = "<>=!~";
-            const size_t pos = requirement.find_first_of(separators);
-            if (pos == std::string::npos) {
-                return requirement;
-            }
-            return requirement.substr(0, pos);
-        }
-
-        bool has_distribution(const std::string& requirement, bool& installed, std::string& error) {
-            installed = false;
-            error.clear();
-
-            PyObject* metadata_module = PyImport_ImportModule("importlib.metadata");
-            if (metadata_module == nullptr) {
-                error = fetch_python_error_string();
-                return false;
-            }
-
-            PyObject* distribution_fn = PyObject_GetAttrString(metadata_module, "distribution");
-            PyObject* package_not_found = PyObject_GetAttrString(metadata_module, "PackageNotFoundError");
-            if (distribution_fn == nullptr || package_not_found == nullptr) {
-                error = fetch_python_error_string();
-                Py_XDECREF(distribution_fn);
-                Py_XDECREF(package_not_found);
-                Py_DECREF(metadata_module);
-                return false;
-            }
-
-            const std::string dist_name = requirement_name(requirement);
-            PyObject* result = PyObject_CallFunction(distribution_fn, "s", dist_name.c_str());
-            if (result != nullptr) {
-                installed = true;
-                Py_DECREF(result);
-                Py_DECREF(distribution_fn);
-                Py_DECREF(package_not_found);
-                Py_DECREF(metadata_module);
-                return true;
-            }
-
-            if (PyErr_ExceptionMatches(package_not_found)) {
-                PyErr_Clear();
-                Py_DECREF(distribution_fn);
-                Py_DECREF(package_not_found);
-                Py_DECREF(metadata_module);
-                return true;
-            }
-
-            error = fetch_python_error_string();
-            Py_DECREF(distribution_fn);
-            Py_DECREF(package_not_found);
-            Py_DECREF(metadata_module);
-            return false;
-        }
-
         bool ensure_project_venv(const ModuleEnvironment& environment, std::string& diagnostics, std::string& error) {
             diagnostics.clear();
             error.clear();
@@ -689,100 +639,45 @@ namespace termin_modules {
             return true;
         }
 
-        bool install_requirements(const ModuleEnvironment& environment,
-                                  const std::vector<std::string>& requirements,
-                                  std::string& diagnostics,
-                                  std::string& error) {
-            diagnostics.clear();
-            error.clear();
-
-            if (requirements.empty()) {
-                return true;
-            }
-
-            std::string python_executable = environment.python_executable;
-            if (environment.use_project_venv) {
-                const std::filesystem::path python = venv_python_path(environment);
-                if (!std::filesystem::exists(python)) {
-                    error = "Project venv python is missing: " + python.string();
-                    return false;
-                }
-                python_executable = python.string();
-            }
-
-            if (python_executable.empty()) {
-                error = "Python requirements are missing, but python_executable is not configured";
-                return false;
-            }
-
-            std::string command = shell_quote(python_executable) + " -m pip install";
-            for (const std::string& requirement : requirements) {
-                command += " " + shell_quote(requirement);
-            }
-            command += " 2>&1";
-
-            if (!run_command_capture(command, diagnostics, error)) {
-                error = "pip install failed: " + summarize_command_output(diagnostics, error);
-                return false;
-            }
-
-            return true;
-        }
-
         bool ensure_requirements(const PythonModuleConfig& config,
                                  const ModuleEnvironment& environment,
                                  std::string& diagnostics,
                                  std::string& error) {
             diagnostics.clear();
             error.clear();
-
-            std::vector<std::string> missing;
-
-            for (const std::string& requirement : config.requirements) {
-                bool installed = false;
-                std::string requirement_error;
-                if (!has_distribution(requirement, installed, requirement_error)) {
-                    error = "Failed to inspect requirement '" + requirement + "': " + requirement_error;
-                    return false;
-                }
-                if (!installed) {
-                    missing.push_back(requirement);
-                }
-            }
-
-            if (missing.empty()) {
+            if (config.requirements.empty())
                 return true;
-            }
 
-            if (!environment.allow_python_package_install) {
-                error = "Missing Python requirements: ";
-                for (size_t i = 0; i < missing.size(); ++i) {
-                    if (i > 0) {
-                        error += ", ";
-                    }
-                    error += missing[i];
-                }
+            const std::string installer = environment.use_project_venv
+                                              ? venv_python_path(environment).string()
+                                              : environment.python_executable;
+            PyObject* module = PyImport_ImportModule("termin_modules._requirements");
+            if (!module) {
+                error = "Failed to import termin_modules._requirements: " + fetch_python_error_string();
                 return false;
             }
-
-            if (!install_requirements(environment, missing, diagnostics, error)) {
+            PyObject* requirements = python_string_list(config.requirements);
+            PyObject* result = nullptr;
+            if (requirements) {
+                result = PyObject_CallMethod(module,
+                                             "ensure_requirements",
+                                             "Oz",
+                                             requirements,
+                                             environment.allow_python_package_install ? installer.c_str() : nullptr);
+                Py_DECREF(requirements);
+            }
+            Py_DECREF(module);
+            const char* output = nullptr;
+            const char* failure = nullptr;
+            if (!result || !PyArg_ParseTuple(result, "ss", &output, &failure)) {
+                error = "Failed to check Python requirements: " + fetch_python_error_string();
+                Py_XDECREF(result);
                 return false;
             }
-
-            for (const std::string& requirement : missing) {
-                bool installed = false;
-                std::string requirement_error;
-                if (!has_distribution(requirement, installed, requirement_error)) {
-                    error = "Failed to re-check requirement '" + requirement + "': " + requirement_error;
-                    return false;
-                }
-                if (!installed) {
-                    error = "Requirement is still unavailable after install: " + requirement;
-                    return false;
-                }
-            }
-
-            return true;
+            diagnostics = output;
+            error = failure;
+            Py_DECREF(result);
+            return error.empty();
         }
 
     } // namespace
@@ -887,6 +782,7 @@ namespace termin_modules {
         if (!ensure_requirements(*config, environment, record.diagnostics, error)) {
             PyGILState_Release(gil);
             record.error_message = error;
+            tc::Log::error("Python module '%s': %s", record.spec.id.c_str(), error.c_str());
             return false;
         }
 

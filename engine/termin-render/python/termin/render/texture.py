@@ -123,6 +123,9 @@ class Texture:
         width: int,
         height: int,
         source_path: str | None = None,
+        *,
+        uuid: str = "",
+        content_uuid: bool = False,
     ) -> "Texture":
         """
         Create texture from raw RGBA data.
@@ -132,6 +135,8 @@ class Texture:
             width: Texture width in pixels.
             height: Texture height in pixels.
             source_path: Optional source path for identification.
+            uuid: Explicit identity to create or reimport. Omit for a fresh record.
+            content_uuid: Reimport under a pixel-derived identity instead of supplying a UUID.
 
         Returns:
             Texture instance with the provided data.
@@ -146,6 +151,8 @@ class Texture:
             transpose=False,
             name=source_path or "texture",
             source_path=source_path or "",
+            uuid=uuid,
+            content_uuid=content_uuid,
         )
         asset = TextureAsset(
             texture_data=texture_data,

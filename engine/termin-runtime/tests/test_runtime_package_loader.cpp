@@ -184,8 +184,12 @@ void main() {
             << "  \"phases\": [\n"
             << "    {\"phase_mark\": \"opaque\", \"priority\": 0, \"shader\": \"" << kShaderUuid
             << "\", \"state\": {\"polygon_mode\": 0, \"cull\": true, "
+               "\"depth_test\": true, \"depth_write\": true, \"blend\": false, "
+               "\"blend_src\": 1, \"blend_dst\": 0, \"depth_func\": 0}, "
+               "\"alternatives\": [{\"phase_mark\": \"transparent\", \"priority\": 47, "
+               "\"state\": {\"polygon_mode\": 0, \"cull\": true, "
                "\"depth_test\": true, \"depth_write\": false, \"blend\": true, "
-               "\"blend_src\": 2, \"blend_dst\": 3, \"depth_func\": 0}}\n"
+               "\"blend_src\": 2, \"blend_dst\": 3, \"depth_func\": 0}}]}\n"
             << "  ]\n"
             << "}\n";
         return out.str();
@@ -216,7 +220,7 @@ void main() {
             << "  \"name\": \"RuntimeLoaderTestMaterial\",\n"
             << "  \"shader_program\": \"" << kProgramUuid << "\",\n"
             << "  \"phases\": [\n"
-            << "    {\"shader\": \"" << kShaderUuid << "\", \"mark\": \"opaque\", \"priority\": 0}\n"
+            << "    {\"shader\": \"" << kShaderUuid << "\", \"mark\": \"transparent\"}\n"
             << "  ],\n"
             << "  \"uniforms\": {\n"
             << "    \"u_vec4\": [0.1, 0.2, 0.3, 0.4],\n"
@@ -701,8 +705,11 @@ TEST_CASE("RuntimePackageLoader applies material uniforms and builtin textures")
     REQUIRE(phase != nullptr);
     CHECK_FALSE(phase->state.depth_write);
     CHECK(phase->state.blend);
-    CHECK_EQ(phase->state.blend_src, held_program.get()->phases[0].state.blend_src);
-    CHECK_EQ(phase->state.blend_dst, held_program.get()->phases[0].state.blend_dst);
+    CHECK_FALSE(held_program->phases[0].state.blend);
+    CHECK_EQ(phase->options.count, 2u);
+    CHECK_EQ(phase->priority, 47);
+    CHECK_EQ(phase->state.blend_src, 2);
+    CHECK_EQ(phase->state.blend_dst, 3);
 
     termin::TcShader shader = termin::TcShader::from_uuid(kShaderUuid);
     REQUIRE(shader.is_valid());

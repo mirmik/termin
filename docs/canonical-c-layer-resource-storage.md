@@ -434,6 +434,10 @@ if (phase && tc_material_phase_set_uniform(phase, "u_roughness", TC_UNIFORM_FLOA
 копирует исходный массив повторно.
 
 `tc_texture_create` создаёт запись с начальной версией без пикселей.
+`tc_texture_create_with_data` создаёт новую запись сразу с пикселями.
+Обе функции отклоняют занятый UUID и выделяют отдельный идентификатор
+при передаче `NULL`. В C++ и Python [фабрика `from_data`](assets/textures.md)
+по умолчанию создаёт независимую текстуру.
 Для отложенной загрузки служат `tc_texture_declare` и
 `tc_texture_get_or_create`. Каждая успешная операция выдаёт одну сильную
 ссылку для `tc_texture_release_handle` или `TcTexture::adopt`.

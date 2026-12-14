@@ -52,23 +52,26 @@ def _property_descriptor(prop) -> dict:
 
 
 def _phase_descriptor(phase) -> dict:
-    from termin.default_assets.render.material_asset import _build_render_state
+    from termin.materials._materials_native import _parsed_phase_options
 
-    state = _build_render_state(phase, phase.phase_mark)
-    return {
-        "phase_mark": phase.phase_mark,
-        "priority": phase.priority,
-        "state": {
-            "polygon_mode": state.polygon_mode,
-            "cull": bool(state.cull),
-            "depth_test": bool(state.depth_test),
-            "depth_write": bool(state.depth_write),
-            "blend": bool(state.blend),
-            "blend_src": state.blend_src,
-            "blend_dst": state.blend_dst,
-            "depth_func": state.depth_func,
-        },
-    }
+    def option(mark, priority, state):
+        return {
+            "phase_mark": mark,
+            "priority": priority,
+            "state": {
+                "polygon_mode": state.polygon_mode,
+                "cull": bool(state.cull),
+                "depth_test": bool(state.depth_test),
+                "depth_write": bool(state.depth_write),
+                "blend": bool(state.blend),
+                "blend_src": state.blend_src,
+                "blend_dst": state.blend_dst,
+                "depth_func": state.depth_func,
+            },
+        }
+
+    primary, *alternatives = _parsed_phase_options(phase)
+    return {**option(*primary), "alternatives": [option(*item) for item in alternatives]}
 
 
 def update_material_shader(
@@ -116,9 +119,20 @@ def update_material_shader(
         raise RuntimeError(f"Invalid shader program: {shader_uuid}")
 
     slots = _canonical_texture_properties(properties)
+    phase_marks = []
+    if current.shader_program_uuid == program.uuid:
+        previous = {
+            phase.available_marks[0]: phase.phase_mark
+            for phase in current.phases if phase.available_marks
+        }
+        for phase in canonical_phases:
+            mark = previous.get(phase["phase_mark"])
+            allowed = {item["phase_mark"] for item in phase["alternatives"]}
+            phase_marks.append(mark if mark in allowed else "")
+
     publish = _material_publication(
         material, current.version, current.name, current.source_path,
-        shader_name or program.name, program, [], old_uniforms,
+        shader_name or program.name, program, phase_marks, old_uniforms,
         {key: value for key, value in old_textures.items() if key in slots},
         {key: ref for key, ref in current.texture_sources.items() if key in slots},
     )

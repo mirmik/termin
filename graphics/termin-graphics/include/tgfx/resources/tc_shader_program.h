@@ -40,6 +40,7 @@ typedef struct tc_shader_program_phase {
     tc_render_state state;
     tc_shader_handle shader;
     const tc_shader* shader_version; // held by this program version
+    tc_phase_options options;
 } tc_shader_program_phase;
 
 typedef struct tc_shader_program_property_desc {
@@ -60,6 +61,7 @@ typedef struct tc_shader_program_phase_desc {
     const char* phase_mark;
     int32_t priority;
     tc_render_state state;
+    tc_phase_options alternatives; // additional choices, excluding phase_mark
 } tc_shader_program_phase_desc;
 
 typedef struct tc_shader_program_payload_desc {

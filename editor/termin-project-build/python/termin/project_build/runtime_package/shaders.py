@@ -261,6 +261,7 @@ def shader_program_to_spec(program: Any) -> dict[str, Any]:
             {
                 "phase_mark": str(phase["phase_mark"]),
                 "priority": int(phase["priority"]),
+                "alternatives": phase["alternatives"],
                 "shader": shader.uuid,
                 "state": {
                     "polygon_mode": int(state["polygon_mode"]),

@@ -244,7 +244,7 @@ def test_stale_publication_cannot_overwrite_a_live_slot() -> None:
     material = TcMaterial.create("Current", "")
     live = _add_phase(material)
     expected = material.version
-    phases = [(live.shader, "transparent", 1, TcRenderState.transparent(), [])]
+    phases = [(live.shader, "transparent", [("transparent", 1, TcRenderState.transparent())])]
     material.set_params({"u_current": 2.0})
     published = material.read()
     with pytest.raises(RuntimeError, match="publish"):
@@ -269,6 +269,7 @@ def test_publish_material_retains_records_until_the_last_phase_reader_leaves() -
     shader, texture = _import_dependencies()
     shader_uuid, texture_uuid = shader.uuid, texture.uuid
     marks = ["opaque", "transparent"]
+    options = [("opaque", 2, TcRenderState.opaque()), ("transparent", 3, TcRenderState.transparent())]
     program_uuid = str(uuid4())
     matrix = Mat44f.zero()
     matrix[2, 3] = 4.5
@@ -281,8 +282,8 @@ def test_publish_material_retains_records_until_the_last_phase_reader_leaves() -
     assert _publish_material(
         material, expected, "Imported", "file.material", "TestShader", program_uuid, 7,
         [
-            (shader.pinned(), "opaque", 2, TcRenderState.opaque(), marks),
-            (shader.pinned(), "transparent", 3, TcRenderState.transparent(), marks),
+            (shader.pinned(), "opaque", options),
+            (shader.pinned(), "transparent", options),
         ],
         uniforms, {"u_albedo": texture, "u_custom": texture}, sources,
         texture_slots={"u_albedo": "linear", "u_panel": None},
@@ -329,7 +330,7 @@ def test_failed_import_releases_dependencies_and_preserves_every_live_field() ->
     with pytest.raises(RuntimeError, match="u_undeclared"):
         _publish_material(
             material, before.version, "Failed", "bad.material", "New", "", 0,
-            [(shader, "transparent", 1, TcRenderState.transparent(), [])],
+            [(shader, "transparent", [("transparent", 1, TcRenderState.transparent())])],
             {"u_pending": 1.5}, {"u_panel": texture}, {"u_panel": source, "u_undeclared": source},
             texture_slots={"u_panel": "linear"},
         )
@@ -347,7 +348,7 @@ def test_import_rejects_pinned_textures_and_stale_shader_records() -> None:
     material = TcMaterial.create("Live", "")
     before = material.read()
     shader, texture = _import_dependencies()
-    phases = [(shader.pinned(), "opaque", 0, TcRenderState.opaque(), [])]
+    phases = [(shader.pinned(), "opaque", [("opaque", 0, TcRenderState.opaque())])]
     with pytest.raises(ValueError, match="pinned"):
         _publish_material(
             material, before.version, "Invalid", "", "", "", 0, phases, {}, {"u_panel": texture.pinned()}, {}
@@ -390,7 +391,7 @@ def test_competing_imports_publish_exactly_one_complete_material() -> None:
     ready = Barrier(3, timeout=10)
 
     def publish(epoch):
-        phases = [(shader, mark, 0, TcRenderState.opaque(), []) for mark in ("opaque", "transparent")]
+        phases = [(shader, mark, [(mark, 0, TcRenderState.opaque())]) for mark in ("opaque", "transparent")]
         ready.wait()
         ready.wait()
         try:

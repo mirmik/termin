@@ -24,7 +24,7 @@ setup(
     python_requires=">=3.14",
     packages=["termin_modules"],
     package_dir={"termin_modules": "python/termin_modules"},
-    install_requires=["termin-base", "termin-nanobind"],
+    install_requires=["termin-base", "termin-nanobind", "packaging"],
     ext_modules=native_extensions_for_source(_DIR),
     cmdclass={"build": TerminCMakeBuild, "build_ext": BuildExt},
     zip_safe=False,

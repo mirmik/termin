@@ -574,6 +574,43 @@ TEST_CASE("texture wrapper preserves independent sampler axes and rejects wide i
     }
 }
 
+TEST_CASE("identical pixels create independent textures unless a UUID is requested") {
+    tc_texture_init();
+    {
+        const uint8_t pixel[] = {7, 8, 9, 255};
+        termin::TcTextureCreateInfo info;
+        info.pixels = {pixel, sizeof(pixel), 1, 1, 4};
+        info.name = "original";
+        info.source_path = "original.png";
+        auto first = TcTexture::from_data(info);
+        auto second = TcTexture::from_data(info);
+        REQUIRE(first.is_valid() && second.is_valid());
+        CHECK(first.revision() == 1 && second.revision() == 1);
+        CHECK(first.uuid() != second.uuid());
+        REQUIRE(first.set_clamp(true));
+        REQUIRE(first.set_mipmap(true));
+        const auto previous = first.pinned();
+        info.name = "replacement";
+        info.source_path = "replacement.png";
+        auto third = TcTexture::from_data(info);
+        REQUIRE(third.is_valid());
+        CHECK(first.clamp() && first.mipmap());
+        CHECK(first.source_path() == "original.png");
+        CHECK(!second.clamp() && !second.mipmap());
+        info.uuid_hint = first.uuid();
+        auto shared = TcTexture::from_data(info);
+        CHECK(tc_texture_handle_eq(first.handle, shared.handle));
+        CHECK(first.source_path() == "replacement.png");
+        CHECK(!first.clamp() && !first.mipmap());
+        CHECK(previous.source_path() == "original.png" && previous.clamp() && previous.mipmap());
+        CHECK(second.name() == "original");
+        info.content_uuid = true;
+        CHECK_FALSE(TcTexture::from_data(info).is_valid());
+    }
+    CHECK(tc_texture_count() == 0);
+    tc_texture_shutdown();
+}
+
 TEST_CASE("content texture identity includes transfer encoding") {
     tc_texture_init();
     const uint8_t pixel[4] = {128, 128, 128, 128};
@@ -582,12 +619,16 @@ TEST_CASE("content texture identity includes transfer encoding") {
     linear_info.pixels = {pixel, sizeof(pixel), 1, 1, 4};
     linear_info.name = "linear";
     linear_info.encoding = tgfx::TextureEncoding::Linear;
+    linear_info.content_uuid = true;
     termin::TcTexture linear = termin::TcTexture::from_data(linear_info);
+    auto shared = TcTexture::from_data(linear_info);
+    CHECK(tc_texture_handle_eq(linear.handle, shared.handle));
 
     termin::TcTextureCreateInfo srgb_info;
     srgb_info.pixels = {pixel, sizeof(pixel), 1, 1, 4};
     srgb_info.name = "srgb";
     srgb_info.encoding = tgfx::TextureEncoding::SRGB;
+    srgb_info.content_uuid = true;
     termin::TcTexture srgb = termin::TcTexture::from_data(srgb_info);
 
     REQUIRE(linear.is_valid());

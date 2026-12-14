@@ -36,6 +36,8 @@ namespace termin {
         tgfx::TextureEncoding encoding = tgfx::TextureEncoding::Linear;
         bool mipmap = false;
         tc_sampler_desc sampler = tc_sampler_desc_default();
+        // Opt into a full reimport under a pixel-derived UUID instead of a fresh record.
+        bool content_uuid = false;
     };
 
     class TcTextureRead {
@@ -202,7 +204,12 @@ namespace termin {
             return !pinned_ && tc_texture_set_transforms(handle, fx, fy, trans);
         }
 
-        // Create TcTexture from raw pixel data
+        // A new editable CPU texture. An existing UUID, even a cold declaration, is rejected.
+        static TcTexture create(const std::string& uuid = "") {
+            return adopt(tc_texture_create(uuid.c_str()));
+        }
+
+        // A fresh record by default. An explicit or content-based UUID republishes the complete description.
         static TcTexture from_data(const TcTextureCreateInfo& info);
 
         // Create 1x1 white texture

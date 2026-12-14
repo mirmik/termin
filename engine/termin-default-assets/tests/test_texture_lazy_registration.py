@@ -73,6 +73,30 @@ def test_texture_file_registration_declares_lazy_core_texture(tmp_path: Path) ->
         rm.clear_runtime_state()
 
 
+def test_identical_procedural_textures_unregister_independently():
+    pixels = np.full((2, 1, 4), 35, np.uint8)
+    first = TextureAsset.from_data(pixels, encoding="linear", name="first")
+    second = TextureAsset.from_data(pixels.copy(), encoding="linear", name="second")
+    assert first.uuid != second.uuid
+    manager = DefaultResourceManager()
+    try:
+        manager.register_texture_asset("first", first)
+        manager.register_texture_asset("second", second)
+        a = manager.get_texture_handle("first")
+        b = manager.get_texture_handle("second")
+        assert a.set_mipmap(True) and not b.mipmap
+        assert a.set_data(np.zeros_like(pixels), 1, 2)
+        manager.unregister_texture("first")
+        assert not TcTexture.from_uuid(first.uuid).is_valid
+        assert manager.get_texture_asset_by_uuid(second.uuid) is second
+        assert TcTexture.from_uuid(second.uuid)._same_record(b)
+        np.testing.assert_array_equal(b.data, pixels)
+        shared = TextureAsset.from_data(np.zeros_like(pixels), encoding="linear", uuid=second.uuid)
+        assert shared.texture_data._same_record(b) and not b.data.any()
+    finally:
+        manager.clear_runtime_state()
+
+
 def test_catalog_unpublishes_only_its_generation_and_keeps_builtin_pins(tmp_path: Path):
     uuid = str(uuid4())
     source = tmp_path / "source.png"
