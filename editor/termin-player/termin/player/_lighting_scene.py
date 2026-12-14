@@ -13,7 +13,7 @@ from termin.mesh.components import MeshComponent
 from termin.player._lighting_lights import LightInputs
 from termin.player._lighting_maps import Layout, Lightmap, SAMPLING_REVISION
 from termin.render_components import MeshRenderer
-from termin.player._lighting_surfaces import SurfaceBatch, SurfaceInputs, material_signature, sky_radiance, surface_batches
+from termin.player._lighting_surfaces import SurfaceBatch, SurfaceInputs, sky_radiance, surface_batches
 
 
 def _static_meshes(scene):
@@ -34,30 +34,6 @@ def _static_meshes(scene):
         if not np.isfinite(model).all():
             raise ValueError(f"{entity.name} ({entity.uuid}): non-finite world transform")
         yield entity, component, model, renderer
-
-
-def static_layout(scene, *, include_materials: bool = False) -> tuple:
-    """Cheap in-process change detector for editor events. No vertex data is read."""
-    layout = []
-    for entity, component, model, renderer in _static_meshes(scene):
-        mesh = component.mesh.mesh if include_materials else component.mesh
-        if mesh is None:
-            raise ValueError(f"{entity.name}: cannot load mesh geometry")
-        item = (entity.uuid, mesh.uuid, mesh.version, component.mesh_revision, model.tobytes())
-        if include_materials:
-            slots = {part.material_slot for part in mesh.submeshes if part.index_count} or {0}
-            item += tuple(material_signature(renderer.get_material_for_slot(slot), None) for slot in sorted(slots))
-        layout.append(item)
-    environment = (sky_radiance(scene), LightInputs.collect(scene).manifest) if include_materials else None
-    return environment, tuple(sorted(layout))
-
-
-def lightmap_bindings(scene, objects, layout: Layout):
-    """Resolve UUIDs against the live scene only after freshness checks have passed."""
-    receivers = {entity.uuid: (entity, component.mesh) for entity, component, _, _ in _static_meshes(scene)}
-    if receivers.keys() != objects.keys():
-        raise ValueError("the scene changed while resolving lightmap bindings")
-    return [(*receivers[uid], uv) for uid, uv in layout.bindings(objects)]
 
 
 def _triangles(mesh, model: np.ndarray):

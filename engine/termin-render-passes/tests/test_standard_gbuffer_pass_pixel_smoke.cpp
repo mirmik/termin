@@ -21,6 +21,7 @@
 #include <tgfx2/tc_shader_bridge.hpp>
 
 extern "C" {
+#include <core/tc_entity_pool.h>
 #include <core/tc_scene_pool.h>
 #include <core/tc_scene_render_state.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
@@ -318,7 +319,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         constexpr std::array<float, 16> atlas{1, 0, 0, 0,  1, 0, 0, 0,  0, 2, 0.5f, 4,  1, 0, 0, 0};
         constexpr std::array<float, 6> lightmap_uv{0.25f, 0.75f, 0.25f, 0.75f, 0.25f, 0.75f};
         const tc_sky_visibility field{sky.data(), 2, 2, 2, {-1, -1, -1}, 2, 0, nullptr, sh.data(), atlas.data(), 2, 2};
-        const tc_lightmap_binding binding{receiver, mesh.handle, lightmap_uv.data(), 3};
+        const tc_lightmap_binding binding{tc_entity_uuid(receiver), lightmap_uv.data(), 3};
         if (!tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1) ||
             !source.publish(snapshot, source_request)) {
             std::fprintf(stderr, "Failed to publish lightmapped triangle\n");

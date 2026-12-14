@@ -13,11 +13,11 @@ from termin.base import log
 from termin.player._lighting_artifact import Lighting, lighting_path, settings_for
 from termin.player._lighting_lights import light_counts
 from termin.player._lighting_maps import prepare_layout
-from termin.player._lighting_scene import Geometry, lightmap_bindings, probe_grid, static_layout, trace_lighting
+from termin.player._lighting_scene import Geometry, probe_grid, trace_lighting
 from termin.player._lighting_surfaces import rasterize
 from termin.player.authoring_cli import reserve_json_output, resolve_authoring_project
 
-__all__ = ["apply_baked_lighting", "bake_lighting", "baked_settings", "baked_summary", "lighting_path", "static_layout"]
+__all__ = ["apply_baked_lighting", "bake_lighting", "baked_settings", "baked_summary", "lighting_path"]
 
 
 def baked_summary(scene_path: str | Path) -> dict | None:
@@ -44,8 +44,8 @@ def _changes(geometry: Geometry, lighting: Lighting) -> dict:
     return changes
 
 
-def apply_baked_lighting(scene, scene_path: str | Path, *, diagnostics: dict | None = None) -> bool:
-    """Attach only matching lighting. No sidecar means the ordinary scene ambience."""
+def apply_baked_lighting(scene, scene_path: str | Path) -> bool:
+    """Install the sidecar without inspecting the scene. Input comparisons belong to the baker."""
     from termin.render import scene_render_state
 
     path = lighting_path(scene_path)
@@ -53,27 +53,13 @@ def apply_baked_lighting(scene, scene_path: str | Path, *, diagnostics: dict | N
     try:
         lighting = Lighting.read(path)
         if lighting:
-            if lighting.scene_uuid != scene.uuid:
-                raise ValueError("the bake belongs to another scene")
             atlas = lighting.lightmap
-            geometry = Geometry.collect(scene, keep_triangles=False, include_materials=lighting.sky is not None,
-                                        include_lightmaps=atlas is not None)
-            changes = _changes(geometry, lighting)
-            if diagnostics is not None:
-                diagnostics.update(changes)
-            changed = changes["changed_entities"] + changes["changed_lights"]
-            if changed or changes["sky_changed"]:
-                names = ", ".join(item["name"] for item in changed[:4])
-                log.warn(f"[BakeLighting] Stale lighting in {path}. Changed inputs: {names or 'sky'}")
-            else:
-                if atlas and atlas.needs_resampling:
-                    log.warn(f"[BakeLighting] Older lightmap sampling in {path}. Run termin bake-lighting to update it.")
-                state.set_sky_visibility(
-                    lighting.grid["origin"], lighting.grid["spacing"], lighting.values, lighting.indirect, sh=lighting.sh,
-                    lightmap=atlas.pixels if atlas else None,
-                    lightmap_bindings=lightmap_bindings(scene, lighting.objects, atlas.layout) if atlas else None,
-                )
-                return True
+            state.set_sky_visibility(
+                lighting.grid["origin"], lighting.grid["spacing"], lighting.values, lighting.indirect, sh=lighting.sh,
+                lightmap=atlas.pixels if atlas else None,
+                lightmap_bindings=list(atlas.layout.bindings(lighting.objects)) if atlas else None,
+            )
+            return True
     except (OSError, ValueError, RuntimeError, TypeError) as error:
         log.error(f"[BakeLighting] Cannot apply {path}: {error}")
     if state.has_sky_visibility:

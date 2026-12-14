@@ -124,7 +124,9 @@ def measure(game, catalog, args):
         else:
             scene = materialize(args.scene, bind=False)
     if scene is None or not scene_render_state(scene).has_sky_visibility:
-        raise RuntimeError("Expected a matching lighting file")
+        raise RuntimeError("Expected a readable lighting file")
+    if "collect" in timings:
+        raise RuntimeError("Scene loading collected bake inputs")
     for name, calls in timings.items():
         print("PROBE inclusive_ms", name, len(calls), round(sum(calls), 2))
     if args.save:
@@ -171,6 +173,9 @@ def collide(game, catalog, args):
             scene = game._materialize_runtime_scene(args.scene, bind=False)
             print("PROBE accepted", scene is not None, "lighting",
                   scene is not None and scene_render_state(scene).has_sky_visibility)
+            if (scene is None or not scene_render_state(scene).has_sky_visibility
+                    or observer.status != LoadStatus.PENDING):
+                raise RuntimeError("Lighting must attach while the resource is still pending")
         finally:
             release.set()
         if future.result() is None or expired.is_set() or read(catalog, kind, uuid) is None:
@@ -180,33 +185,27 @@ def collide(game, catalog, args):
         raise RuntimeError("Joined request did not complete")
     if mesh:
         print("PROBE sibling_after", sibling.cached_data.mesh is not None)
-    if scene is not None:
-        print("PROBE after", scene_render_state(scene).has_sky_visibility)
-        print("PROBE manual_retry", bake_lighting.apply_baked_lighting(scene, args.project / args.scene),
-              scene_render_state(scene).has_sky_visibility)
+    print("PROBE after", scene_render_state(scene).has_sky_visibility)
+    if not scene_render_state(scene).has_sky_visibility:
+        raise RuntimeError("Resource publication detached lighting")
 
 
-def replace_between_checks(game, catalog, args):
+def replace_after_load(game, catalog, args):
     from termin.mesh import TcMesh
 
-    bindings = bake_lighting.lightmap_bindings
-
-    def replace(*a, **kw):
-        handle = catalog.get_asset_by_uuid(MESH).cached_data
-        old = handle.mesh
-        vertices = old.get_vertices_buffer().copy().reshape(old.vertex_count, -1)
-        vertices[:, old.layout.find("position")["offset"] // 4] += 1
-        candidate = TcMesh.from_interleaved_with_submeshes(
-            vertices, old.vertex_count, old.get_indices_buffer(), old.layout, old.submeshes)
-        handle._replace_content(candidate, old.version)
-        print("PROBE replaced", old.version, handle.mesh.version)
-        return bindings(*a, **kw)
-
-    with patch.object(bake_lighting, "lightmap_bindings", replace):
-        scene = game._materialize_runtime_scene(args.scene, bind=False)
-    print("PROBE first_lighting", scene_render_state(scene).has_sky_visibility)
-    print("PROBE recheck", bake_lighting.apply_baked_lighting(scene, args.project / args.scene),
-          scene_render_state(scene).has_sky_visibility)
+    scene = game._materialize_runtime_scene(args.scene, bind=False)
+    state = scene_render_state(scene)
+    print("PROBE first_lighting", state.has_sky_visibility)
+    handle = catalog.get_asset_by_uuid(MESH).cached_data
+    old = handle.mesh
+    vertices = old.get_vertices_buffer().copy().reshape(old.vertex_count, -1)
+    vertices[:, old.layout.find("position")["offset"] // 4] += 1
+    candidate = TcMesh.from_interleaved_with_submeshes(
+        vertices, old.vertex_count, old.get_indices_buffer(), old.layout, old.submeshes)
+    handle._replace_content(candidate, old.version)
+    print("PROBE replaced", old.version, handle.mesh.version, "lighting", state.has_sky_visibility)
+    if old.version == handle.mesh.version or not state.has_sky_visibility:
+        raise RuntimeError("Expected new geometry with the same lighting attached")
 
 
 def run(game, args):
@@ -214,7 +213,7 @@ def run(game, args):
     menu = read(catalog, "MaterialAsset", MENU_MATERIAL)
     print("PROBE gil", sys._is_gil_enabled(), "menu_version", menu.version)
     if args.replace:
-        replace_between_checks(game, catalog, args)
+        replace_after_load(game, catalog, args)
     elif args.block:
         collide(game, catalog, args)
     else:
@@ -225,11 +224,11 @@ def run(game, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path, help="Disposable ChronoSquad project directory")
-    parser.add_argument("--scene", default="Scenes/ColdRelayShift.scene",
+    parser.add_argument("--scene", default="Scenes/ColdRelay.scene",
                         help="Project-relative ColdRelay mission path with the original asset UUIDs")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--worker", action="store_true", help="Run materialization on one isolated worker")
-    mode.add_argument("--replace", action="store_true", help="Change geometry before binding the lightmap")
+    mode.add_argument("--replace", action="store_true", help="Change geometry after installing lighting")
     mode.add_argument("--save", type=Path, help="Write cold mesh and material requests to JSON")
     mode.add_argument("--preload", type=Path, help="Replay saved requests on one worker before loading")
     mode.add_argument("--block", choices=["mesh", "material"])

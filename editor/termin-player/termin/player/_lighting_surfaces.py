@@ -71,16 +71,14 @@ class SurfaceInputs:
         return self._shaders[key]
 
 
-def _texture_signature(texture, inputs: SurfaceInputs | None):
-    if inputs and (not texture.is_valid or not tc_texture_ensure_loaded(texture)):
+def _texture_signature(texture, inputs: SurfaceInputs):
+    if not texture.is_valid or not tc_texture_ensure_loaded(texture):
         raise ValueError(f"cannot load texture {texture.name!r} for baked lighting")
     current = texture.pinned()
     if not current.is_valid:
-        if inputs:
-            raise ValueError(f"cannot read texture {texture.name!r} for baked lighting")
-        return (texture.uuid, texture._image_key)
+        raise ValueError(f"cannot read texture {texture.name!r} for baked lighting")
     texture = current
-    pixels = inputs.pixels(texture) if inputs else texture._image_key
+    pixels = inputs.pixels(texture)
     # Sampler state can change independently of the texture version.
     return (
         pixels, texture.width, texture.height, texture.channels, texture.encoding.name,
@@ -90,8 +88,7 @@ def _texture_signature(texture, inputs: SurfaceInputs | None):
     )
 
 
-def material_signature(material, inputs: SurfaceInputs | None) -> bytes:
-    """Use content on disk and cheap in-process stamps when watching live edits."""
+def material_signature(material, inputs: SurfaceInputs) -> bytes:
     if material is None or not material.is_valid:
         raise ValueError("missing material for diffuse baking")
     material = material.read()
@@ -104,13 +101,10 @@ def material_signature(material, inputs: SurfaceInputs | None) -> bytes:
     shader = phase.shader
     if not shader.is_valid:
         raise ValueError(f"{material.name!r} has no shader on its opaque phase")
-    if inputs is None:
-        source = (material.version, shader.uuid, shader.version)
-    else:
-        try:
-            source = inputs.shader(shader)
-        except ValueError as error:
-            raise ValueError(f"{material.name!r} ({shader.name}): {error}") from error
+    try:
+        source = inputs.shader(shader)
+    except ValueError as error:
+        raise ValueError(f"{material.name!r} ({shader.name}): {error}") from error
     textures = {name: _texture_signature(tex, inputs) for name, tex in phase.textures.items()}
     return hashlib.sha256(_encode((source, phase.uniforms, textures))).digest()
 

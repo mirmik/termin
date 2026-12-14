@@ -643,8 +643,8 @@ namespace termin {
         if (bake_static && (opaque || static_batching)) {
             auto& payload = item.payload.mesh;
             size_t section = payload.submesh_index;
-            const auto mapped = tc_scene_get_lightmap_mesh_version(
-                entity().handle(), payload.mesh_handle, payload.geometry->header.version, &section);
+            const auto mapped = tc_scene_get_lightmap_mesh_for_geometry(
+                entity().handle(), payload.geometry, &section);
             if (!tc_mesh_handle_is_invalid(mapped)) {
                 if (opaque) {
                     payload.mesh_handle = mapped;

@@ -1446,7 +1446,6 @@ def _compose_native_editor(
         scene_manager=engine.scene_manager,
         current_scene=current_scene,
         prefab_edit_controller=prefab_edit_controller,
-        undo_history=undo_history_controller,
         document=host.document,
         scene_menu=scene_menu,
         command=shell.bake_lighting_command,
@@ -1524,7 +1523,6 @@ def _compose_native_editor(
 
     def on_resource_reloaded(kind: str, name: str) -> None:
         _logger.info("Native editor reloaded %s resource: %s", kind, name)
-        lighting_bake.resource_changed(kind)
         window_manager.service_platform_events()
         request_shared_resource_render()
 

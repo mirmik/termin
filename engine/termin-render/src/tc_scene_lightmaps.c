@@ -7,9 +7,12 @@
 #include <tcbase/tc_log.h>
 #include <tgfx/resources/tc_mesh_registry.h>
 
-// Sorted by entity slot within one scene. Only the derived handle is owned.
+// Sorted by receiver UUID. The source key is weak. Only the cached derived
+// mesh is owned, alongside the serialized UVs used to rebuild it.
 typedef struct lightmap_instance {
-    tc_entity_handle entity;
+    char* entity_uuid;
+    float* uvs;
+    size_t corner_count;
     tc_mesh_handle source;
     uint32_t version;
     tc_mesh_handle derived;
@@ -102,26 +105,21 @@ static bool write_face_normals(tc_mesh_data_builder* builder) {
     return true;
 }
 
-static bool build_instance_from_geometry(lightmap_instance* dst, const tc_lightmap_binding* binding,
-                                         const tc_mesh* src) {
-    if (!src || !src->header.is_loaded || !src->vertices || !src->indices ||
+static bool build_instance_from_geometry(lightmap_instance* dst, const tc_mesh* src) {
+    if (!src->vertices || !src->indices ||
         !src->vertex_count || src->vertex_count > UINT32_MAX || src->index_count > UINT32_MAX ||
-        (src->submesh_count && !src->submeshes) || !binding->uvs || !binding->corner_count ||
-        binding->corner_count > UINT32_MAX || binding->corner_count > SIZE_MAX / sizeof(lightmap_corner)) {
-        tc_log(TC_LOG_ERROR, "Lightmap requires a loaded, indexed mesh and nonempty UVs");
+        (src->submesh_count && !src->submeshes)) {
+        tc_log(TC_LOG_WARN, "Lightmap requires an indexed mesh");
         return false;
     }
     tc_vertex_layout layout = src->layout;
     bool flat_normals;
     if (!lightmap_layout(&layout, &flat_normals) || src->vertex_count > SIZE_MAX / src->layout.stride) {
-        tc_log(TC_LOG_ERROR, "Cannot build standard lightmapped layout for mesh %s", src->header.uuid);
+        tc_log(TC_LOG_WARN, "Cannot build standard lightmapped layout for mesh %s", src->header.uuid);
         return false;
     }
     const tc_submesh implicit = {.index_count = (uint32_t)src->index_count, .draw_mode = src->draw_mode};
     const tc_submesh* sections = src->submesh_count ? src->submeshes : &implicit;
-    dst->entity = binding->entity;
-    dst->source = binding->mesh;
-    dst->version = src->header.version;
     dst->section_count = src->submesh_count ? src->submesh_count : 1;
     size_t total = 0;
     size_t nonempty = 0;
@@ -132,15 +130,16 @@ static bool build_instance_from_geometry(lightmap_instance* dst, const tc_lightm
         if (section->draw_mode != TC_DRAW_TRIANGLES || section->index_count % 3 ||
             section->first_index > src->index_count ||
             section->index_count > src->index_count - section->first_index ||
-            section->index_count > binding->corner_count - total) {
-            tc_log(TC_LOG_ERROR, "Invalid lightmap triangle range or missing UVs for section %zu", i);
+            section->index_count > dst->corner_count - total) {
+            tc_log(TC_LOG_WARN, "Incompatible lightmap for %s at section %zu", dst->entity_uuid, i);
             return false;
         }
         ++nonempty;
         total += section->index_count;
     }
-    if (total != binding->corner_count) {
-        tc_log(TC_LOG_ERROR, "Expected %zu lightmap UV pairs, received %zu", total, binding->corner_count);
+    if (total != dst->corner_count) {
+        tc_log(TC_LOG_WARN, "Lightmap for %s needs %zu UV pairs, received %zu",
+                   dst->entity_uuid, total, dst->corner_count);
         return false;
     }
 
@@ -157,10 +156,9 @@ static bool build_instance_from_geometry(lightmap_instance* dst, const tc_lightm
         const tc_submesh* section = sections + i;
         for (size_t j = 0; j < section->index_count; ++j, ++order) {
             const int64_t vertex = (int64_t)src->indices[section->first_index + j] + section->vertex_offset;
-            const float* uv = binding->uvs + 2 * order;
-            if (vertex < 0 || (uint64_t)vertex >= src->vertex_count ||
-                !(uv[0] >= 0 && uv[0] <= 1 && uv[1] >= 0 && uv[1] <= 1)) {
-                tc_log(TC_LOG_ERROR, "Invalid source vertex or lightmap UV at corner %zu", order);
+            const float* uv = dst->uvs + 2 * order;
+            if (vertex < 0 || (uint64_t)vertex >= src->vertex_count) {
+                tc_log(TC_LOG_ERROR, "Invalid source vertex at corner %zu", order);
                 free(corners);
                 return false;
             }
@@ -217,8 +215,7 @@ static bool build_instance_from_geometry(lightmap_instance* dst, const tc_lightm
         first += section->index_count;
     }
 
-    // Creating a slot can relocate the registry, so all source reads must
-    // finish first. The derived resource never appears in the asset catalog.
+    // The derived resource never appears in the asset catalog.
     const tc_mesh_handle handle = tc_mesh_create(NULL);
     if (tc_mesh_handle_is_invalid(handle) || !tc_mesh_data_builder_commit(handle, 0, &builder, "Lightmap instance") ||
         !tc_mesh_unpublish(handle)) {
@@ -232,17 +229,19 @@ static bool build_instance_from_geometry(lightmap_instance* dst, const tc_lightm
     return true;
 }
 
-static bool build_instance(lightmap_instance* dst, const tc_lightmap_binding* binding) {
-    const tc_mesh* src = tc_mesh_read(binding->mesh);
-    bool ok = build_instance_from_geometry(dst, binding, src);
-    tc_mesh_read_release(src);
-    return ok;
-}
-
 static int compare_instances(const void* lhs, const void* rhs) {
     const lightmap_instance* a = lhs;
     const lightmap_instance* b = rhs;
-    return (a->entity.id.index > b->entity.id.index) - (a->entity.id.index < b->entity.id.index);
+    return strcmp(a->entity_uuid, b->entity_uuid);
+}
+
+static void clear_geometry(lightmap_instance* instance) {
+    free(instance->section_map);
+    instance->section_map = NULL;
+    instance->section_count = 0;
+    if (!tc_mesh_handle_is_invalid(instance->derived))
+        tc_mesh_release(instance->derived);
+    instance->derived = tc_mesh_handle_invalid();
 }
 
 void tc_scene_lightmaps_destroy(struct tc_scene_lightmaps* maps) {
@@ -250,15 +249,36 @@ void tc_scene_lightmaps_destroy(struct tc_scene_lightmaps* maps) {
         return;
     for (size_t i = 0; i < maps->count; ++i) {
         lightmap_instance* instance = &maps->instances[i];
-        free(instance->section_map);
-        if (!tc_mesh_handle_is_invalid(instance->derived))
-            tc_mesh_release(instance->derived);
+        clear_geometry(instance);
+        free(instance->entity_uuid);
+        free(instance->uvs);
     }
     free(maps);
 }
 
-struct tc_scene_lightmaps* tc_scene_lightmaps_create(tc_scene_handle scene,
-                                                     const tc_lightmap_binding* bindings,
+static bool copy_binding(lightmap_instance* dst, const tc_lightmap_binding* binding) {
+    const size_t count = binding->corner_count;
+    if (!binding->entity_uuid || !*binding->entity_uuid || !binding->uvs || !count || count % 3 ||
+        count > UINT32_MAX || count > SIZE_MAX / sizeof(lightmap_corner))
+        return false;
+    for (size_t i = 0; i < 2 * count; ++i) {
+        const float uv = binding->uvs[i];
+        if (!(uv >= 0 && uv <= 1))
+            return false;
+    }
+
+    const size_t bytes = strlen(binding->entity_uuid) + 1;
+    dst->entity_uuid = malloc(bytes);
+    dst->uvs = malloc(2 * count * sizeof(float));
+    if (!dst->entity_uuid || !dst->uvs)
+        return false;
+    memcpy(dst->entity_uuid, binding->entity_uuid, bytes);
+    memcpy(dst->uvs, binding->uvs, 2 * count * sizeof(float));
+    dst->corner_count = count;
+    return true;
+}
+
+struct tc_scene_lightmaps* tc_scene_lightmaps_create(const tc_lightmap_binding* bindings,
                                                      size_t count) {
     struct tc_scene_lightmaps* maps = NULL;
     if (count && bindings && count <= (SIZE_MAX - sizeof(*maps)) / sizeof(lightmap_instance))
@@ -267,14 +287,12 @@ struct tc_scene_lightmaps* tc_scene_lightmaps_create(tc_scene_handle scene,
         tc_log(TC_LOG_ERROR, "Cannot allocate %zu lightmap bindings", count);
         return NULL;
     }
-    const tc_entity_pool* pool = tc_scene_entity_pool(scene);
     for (size_t i = 0; i < count; ++i) {
         lightmap_instance* instance = &maps->instances[maps->count++];
         instance->derived = tc_mesh_handle_invalid();
-        if (!tc_entity_handle_valid(bindings[i].entity) ||
-            tc_entity_pool_registry_get(bindings[i].entity.pool) != pool ||
-            !build_instance(instance, &bindings[i])) {
-            tc_log(TC_LOG_ERROR, "Invalid scene entity or geometry in lightmap binding %zu", i);
+        instance->source = tc_mesh_handle_invalid();
+        if (!copy_binding(instance, &bindings[i])) {
+            tc_log(TC_LOG_ERROR, "Cannot copy lightmap binding %zu (UUID or corner UVs)", i);
             tc_scene_lightmaps_destroy(maps);
             return NULL;
         }
@@ -282,7 +300,7 @@ struct tc_scene_lightmaps* tc_scene_lightmaps_create(tc_scene_handle scene,
     qsort(maps->instances, count, sizeof(lightmap_instance), compare_instances);
     for (size_t i = 1; i < count; ++i) {
         if (!compare_instances(&maps->instances[i - 1], &maps->instances[i])) {
-            tc_log(TC_LOG_ERROR, "Duplicate lightmap binding for entity %u", maps->instances[i].entity.id.index);
+            tc_log(TC_LOG_ERROR, "Duplicate lightmap binding for entity %s", maps->instances[i].entity_uuid);
             tc_scene_lightmaps_destroy(maps);
             return NULL;
         }
@@ -291,25 +309,43 @@ struct tc_scene_lightmaps* tc_scene_lightmaps_create(tc_scene_handle scene,
 }
 
 tc_mesh_handle tc_scene_get_lightmap_mesh(tc_entity_handle entity, tc_mesh_handle source, size_t* submesh_index) {
-    return tc_scene_get_lightmap_mesh_version(entity, source, tc_mesh_version(source), submesh_index);
+    const tc_mesh* geometry = tc_mesh_read(source);
+    tc_mesh_handle result = tc_scene_get_lightmap_mesh_for_geometry(entity, geometry, submesh_index);
+    tc_mesh_read_release(geometry);
+    return result;
 }
 
-tc_mesh_handle tc_scene_get_lightmap_mesh_version(tc_entity_handle entity, tc_mesh_handle source,
-                                                  uint32_t version, size_t* submesh_index) {
+static int compare_uuid(const void* key, const void* element) {
+    const lightmap_instance* instance = element;
+    return strcmp(key, instance->entity_uuid);
+}
+
+tc_mesh_handle tc_scene_get_lightmap_mesh_for_geometry(tc_entity_handle entity, const tc_mesh* geometry,
+                                                       size_t* submesh_index) {
     tc_entity_pool* pool = tc_entity_pool_registry_get(entity.pool);
-    if (!pool || !tc_entity_pool_alive(pool, entity.id) || !submesh_index)
+    if (!pool || !tc_entity_pool_alive(pool, entity.id) || !geometry || !geometry->header.is_loaded || !submesh_index)
         return tc_mesh_handle_invalid();
     const tc_scene_render_state* state = tc_scene_render_state_get(tc_entity_pool_get_scene(pool));
-    const struct tc_scene_lightmaps* maps = state ? state->lightmaps : NULL;
+    struct tc_scene_lightmaps* maps = state ? state->lightmaps : NULL;
     if (!maps)
         return tc_mesh_handle_invalid();
-    const lightmap_instance key = {.entity = entity};
-    const lightmap_instance* instance =
-        bsearch(&key, maps->instances, maps->count, sizeof(lightmap_instance), compare_instances);
-    if (!instance || !tc_entity_handle_eq(entity, instance->entity) || !tc_mesh_handle_eq(source, instance->source) ||
-        *submesh_index >= instance->section_count || !tc_mesh_is_valid(instance->derived))
+    const char* uuid = tc_entity_pool_uuid(pool, entity.id);
+    if (!uuid || !*uuid)
         return tc_mesh_handle_invalid();
-    if (version != instance->version)
+    lightmap_instance* instance = bsearch(uuid, maps->instances, maps->count, sizeof(lightmap_instance),
+                                          compare_uuid);
+    if (!instance)
+        return tc_mesh_handle_invalid();
+
+    // Cache incompatibility too. Retry when either the source or the bake changes.
+    if (!tc_mesh_handle_eq(instance->source, geometry->handle) || instance->version != geometry->header.version) {
+        clear_geometry(instance);
+        instance->source = geometry->handle;
+        instance->version = geometry->header.version;
+        if (!build_instance_from_geometry(instance, geometry))
+            clear_geometry(instance);
+    }
+    if (*submesh_index >= instance->section_count)
         return tc_mesh_handle_invalid();
     if (instance->section_map) {
         const size_t mapped = instance->section_map[*submesh_index];

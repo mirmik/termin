@@ -108,33 +108,94 @@ def test_bad_bake_inputs_and_corrupt_data_never_replace_the_last_good_result(sce
     assert artifact.read_bytes() == original
 
 
-def test_scene_reopen_apply_and_detach_on_live_edits(scene):
+def test_scene_reopen_keeps_saved_probes_until_the_file_is_missing_or_invalid(scene):
     _bake(scene)
     _run(scene.parents[1], "python", "-c", """
+from pathlib import Path
 from termin.engine import SceneKey, SceneRole
 from termin.geombase import Vec3
 from termin.player import open_authoring_project
-from termin.player.bake_lighting import apply_baked_lighting, static_layout
+from termin.player.bake_lighting import apply_baked_lighting, lighting_path
 from termin.render import scene_render_state
 
 with open_authoring_project("Probe.terminproj") as project:
     path = "Scenes/Probe.scene"
     scene = project.scene_manager.load_scene(SceneKey(path, SceneRole.AUTHORING), path)
     state = scene_render_state(scene)
-    assert not state.has_sky_visibility
     assert apply_baked_lighting(scene, path) and state.has_sky_visibility
-    layout = static_layout(scene)
     scene.find_entity_by_name("outdoor").transform.set_local_position(Vec3(1, 0, 0))
-    assert static_layout(scene) == layout
-    canopy = scene.find_entity_by_name("Canopy")
-    canopy.transform.set_local_position(Vec3(2, 0, 0))
-    assert static_layout(scene) != layout
-    assert not apply_baked_lighting(scene, path) and not state.has_sky_visibility
-    canopy.transform.set_local_position(Vec3(-3, 0, 0))
+    scene.find_entity_by_name("Canopy").transform.set_local_position(Vec3(2, 0, 0))
     assert apply_baked_lighting(scene, path) and state.has_sky_visibility
     assert not apply_baked_lighting(scene, "Other.scene") and not state.has_sky_visibility
     scene.uuid = "another-scene"
-    assert not apply_baked_lighting(scene, path) and not state.has_sky_visibility
+    assert apply_baked_lighting(scene, path) and state.has_sky_visibility
+    broken = Path("Broken.scene")
+    lighting_path(broken).write_bytes(lighting_path(path).read_bytes()[:-1])
+    assert not apply_baked_lighting(scene, broken) and not state.has_sky_visibility
+""")
+
+
+def test_attach_atlas_neither_collects_scene_inputs_nor_loads_receiver_assets(tmp_path):
+    # Build a tiny valid sidecar without a GPU, including UVs for a real, still-cold receiver.
+    (tmp_path / "Demo.terminproj").write_text('{"name":"Demo","version":1}', encoding="utf-8")
+    (tmp_path / "Receiver.obj").write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+    (tmp_path / "Receiver.obj.meta").write_text('{"uuid":"cold-mesh"}', encoding="utf-8")
+    (tmp_path / "Receiver.material").write_text(
+        '{"uuid":"cold-surface","shader":"CookTorrancePBR"}', encoding="utf-8",
+    )
+    _run(tmp_path, "python", "-c", """
+from unittest.mock import patch
+import numpy as np
+from termin.player import open_authoring_project
+from termin.player._lighting_artifact import Lighting, lighting_path, settings_for
+from termin.player._lighting_lights import LightInputs
+from termin.player._lighting_maps import Layout, Lightmap
+from termin.player._lighting_scene import Geometry, probe_grid
+from termin.player.bake_lighting import apply_baked_lighting
+from termin.player.scene_builder import SceneBuilder
+from termin.render import scene_render_state
+
+with open_authoring_project("Demo.terminproj") as project:
+    builder = SceneBuilder(project, "Scenes/Probe.scene", scene_uuid="probe")
+    receiver = builder.mesh("Receiver", mesh="cold-mesh", material="cold-surface", bake_static=True)
+    mesh = builder.asset("mesh", "cold-mesh")
+    material = builder.asset("material", "cold-surface")
+    assert not mesh.is_loaded and not material.is_loaded
+    bounds = {"min": [0, 0, 0], "max": [1, 1, 0]}
+    objects = {receiver.uuid: {
+        "name": "Receiver", "digest": "old-geometry", "surface_digest": "old-material",
+        "bounds": bounds, "triangles": 1, "sections": [[0, 0, 1]],
+    }}
+    grid = probe_grid(bounds, 1.0, directional=True)
+    sky = np.ones(grid["size"][::-1], np.uint8)
+    sh = np.ones((*sky.shape, 4, 3), np.float32)
+    layout = Layout(1, 1, 1, np.array([[[0, 0], [1, 0], [0, 1]]], np.float32))
+    atlas = Lightmap(layout, np.ones((1, 1, 4), np.float32), 1)
+    path = builder.save()
+    Lighting(builder.scene.uuid, settings_for("preview", 1.0, 1, 1.0), objects, grid, sky, (1, 1, 1),
+             sh=sh, lightmap=atlas).write(lighting_path(path))
+    assert project.scene_manager.close_scene(builder.key)
+    with (
+        patch.object(Geometry, "collect") as geometry,
+        patch.object(LightInputs, "collect") as lights,
+        patch.object(mesh, "prepare_geometry", wraps=mesh.prepare_geometry) as load_mesh,
+        patch.object(material, "prepare_load", wraps=material.prepare_load) as load_material,
+    ):
+        scene = project.scene_manager.load_scene(builder.key, str(path))
+        receiver = scene.find_entity_by_name("Receiver")
+        assert receiver.uuid in objects
+        state = scene_render_state(scene)
+        assert apply_baked_lighting(scene, path)
+        assert state.has_lightmaps and state.has_sky_visibility and state.has_directional_lighting
+        assert not mesh.is_loaded and not material.is_loaded
+        scene.remove_entity(receiver)
+        scene.uuid = "replacement"
+        assert apply_baked_lighting(scene, path)
+        assert state.has_lightmaps and state.has_sky_visibility and state.has_directional_lighting
+        geometry.assert_not_called()
+        lights.assert_not_called()
+        load_mesh.assert_not_called()
+        load_material.assert_not_called()
 """)
 
 
@@ -183,21 +244,21 @@ def test_rgb_bake_reuses_surfaces_and_tracks_actual_lighting_inputs(scene):
     _run(project, "python", "-c", """
 from termin.engine import SceneKey, SceneRole
 from termin.player import open_authoring_project
-from termin.player.bake_lighting import apply_baked_lighting, static_layout
+from termin.player.bake_lighting import apply_baked_lighting
 from termin.render import scene_render_state
+from termin.render_components import MeshRenderer
 
 with open_authoring_project("Probe.terminproj") as project:
     path = "Scenes/Probe.scene"
     scene = project.scene_manager.load_scene(SceneKey(path, SceneRole.AUTHORING), path)
     state = scene_render_state(scene)
     assert apply_baked_lighting(scene, path) and state.has_indirect_lighting
-    previous = static_layout(scene, include_materials=True)
     state.ambient_intensity = 0.2
-    assert previous != static_layout(scene, include_materials=True)
-    reason = {}
-    assert not apply_baked_lighting(scene, path, diagnostics=reason)
-    assert reason["sky_changed"] and not reason["changed_entities"]
-    assert not state.has_indirect_lighting and not state.has_sky_visibility
+    material = scene.find_entity_by_name("Floor").get_component(MeshRenderer).get_overridden_material()
+    material.set_uniform_float("u_emission_intensity", 0.0)
+    assert material.uniforms["u_emission_intensity"] == 0.0
+    assert apply_baked_lighting(scene, path)
+    assert state.has_indirect_lighting and state.has_sky_visibility
 """)
     roots["Sun"]["components"][0]["data"]["intensity"] = 3.0
     roots["indoor"]["pose"]["position"][0] = 4.0
@@ -259,7 +320,7 @@ def test_sun_modes_normals_and_live_edits(scene):
     _run(scene.parents[1], "python", "-c", """
 from termin.engine import SceneKey, SceneRole
 from termin.player import open_authoring_project
-from termin.player.bake_lighting import apply_baked_lighting, baked_summary, static_layout
+from termin.player.bake_lighting import apply_baked_lighting, baked_summary
 from termin.render import scene_render_state
 from termin.render_components import LightComponent
 
@@ -269,14 +330,8 @@ with open_authoring_project("Probe.terminproj") as project:
     state = scene_render_state(scene)
     assert baked_summary(path)["lights"] == {"mixed": 0, "baked": 1}
     assert apply_baked_lighting(scene, path) and state.has_directional_lighting
-    previous = static_layout(scene, include_materials=True)
     light = scene.find_entity_by_name("Sun").get_component(LightComponent)
     light.intensity *= 2
-    assert previous != static_layout(scene, include_materials=True)
-    changes = {}
-    assert not apply_baked_lighting(scene, path, diagnostics=changes)
-    assert changes["changed_lights"][0]["name"] == "Sun" and not state.has_directional_lighting
-    light.intensity /= 2
     assert apply_baked_lighting(scene, path) and state.has_directional_lighting
 """)
     source["bake_mode"] = "dynamic"
@@ -476,8 +531,10 @@ with open_authoring_project("Demo.terminproj") as project:
     scene.find_entity_by_name("Moving").transform.set_local_position(Vec3(1, 0, 2))
     assert apply_baked_lighting(scene, path) and state.has_lightmaps
     left.transform.set_local_position(Vec3(-3, 0, 0))
-    assert not apply_baked_lighting(scene, path)
-    assert not state.has_lightmaps and not state.has_directional_lighting
+    scene.remove_entity(right)
+    assert apply_baked_lighting(scene, path) and state.has_lightmaps and state.has_directional_lighting
+    assert not apply_baked_lighting(scene, "Missing.scene")
+    assert not state.has_lightmaps and not state.has_directional_lighting and not state.has_sky_visibility
 """)
     data = json.loads(original)
     roots = {item["name"]: item for item in data["scene"]["entities"]}
@@ -503,7 +560,7 @@ import numpy as np
 from termin.engine import SceneKey, SceneRole
 from termin.graphics import TcTexture, TextureEncoding, TextureFilter
 from termin.player import open_authoring_project
-from termin.player._lighting_scene import Geometry, static_layout
+from termin.player._lighting_scene import Geometry
 from termin.render_components import MeshRenderer
 
 with open_authoring_project("Probe.terminproj") as project:
@@ -526,11 +583,9 @@ with open_authoring_project("Probe.terminproj") as project:
 
     texture = set_pixels(128)
     first = signature()
-    before = static_layout(scene, include_materials=True)
     version = texture.version
     texture.set_filters(TextureFilter.NEAREST, TextureFilter.LINEAR, TextureFilter.LINEAR)
     assert texture.version == version
-    assert static_layout(scene, include_materials=True) != before
     assert signature()["surface_digest"] != first["surface_digest"]
     set_pixels(128)
     assert signature() == first

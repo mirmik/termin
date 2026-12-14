@@ -9,7 +9,6 @@
 #include <optional>
 #include <stdexcept>
 
-#include <termin/entity/entity.hpp>
 #include <termin/geom/color.hpp>
 #include <termin/render/tc_pipeline_template.hpp>
 #include <termin/render/tc_scene_render_ext.hpp>
@@ -143,7 +142,7 @@ namespace termin {
         using DirectionalGrid = nb::ndarray<const float, nb::ndim<5>, nb::c_contig, nb::device::cpu>;
         using Lightmap = nb::ndarray<const float, nb::ndim<3>, nb::c_contig, nb::device::cpu>;
         using LightmapUVs = nb::ndarray<const float, nb::ndim<2>, nb::c_contig, nb::device::cpu>;
-        using LightmapBindings = std::vector<std::tuple<Entity, TcMesh, LightmapUVs>>;
+        using LightmapBindings = std::vector<std::tuple<std::string, LightmapUVs>>;
         nb::class_<SceneRenderState>(m, "SceneRenderState")
             .def("set_sky_visibility",
                  [](SceneRenderState& self, const std::array<float, 3>& origin, float spacing,
@@ -169,10 +168,12 @@ namespace termin {
                              lightmap->shape(0) > 4096 || lightmap->shape(1) > 4096)
                              throw nb::value_error("lightmap must be [height, width, 4], at most 4096 x 4096");
                          bindings.reserve(lightmap_bindings->size());
-                         for (const auto& [entity, mesh, uvs] : *lightmap_bindings) {
+                         for (const auto& [uuid, uvs] : *lightmap_bindings) {
+                             if (uuid.find('\0') != std::string::npos)
+                                 throw nb::value_error("lightmap UUID contains a null character");
                              if (uvs.shape(1) != 2)
                                  throw nb::value_error("lightmap UVs must be [corner_count, 2]");
-                             bindings.push_back({entity.handle(), mesh.handle, uvs.data(), uvs.shape(0)});
+                             bindings.push_back({uuid.c_str(), uvs.data(), uvs.shape(0)});
                          }
                      }
                      tc_sky_visibility field{values.data(),
@@ -188,7 +189,7 @@ namespace termin {
                                                                       bindings.data(), bindings.size()))
                          throw nb::value_error("Cannot set sky grid. Check atlas dimensions, origin, spacing, "
                                                "finite coefficients, non-negative indirect RGB or SH DC, "
-                                               "lightmap values, scene entities and corner UVs.");
+                                               "lightmap values, receiver UUIDs and corner UVs.");
                  },
                  nb::arg("origin"), nb::arg("spacing"), nb::arg("values").noconvert(),
                  nb::arg("indirect").noconvert() = nb::none(),
@@ -198,7 +199,7 @@ namespace termin {
                  "Copy C-contiguous uint8 [z,y,x] sky visibility and optional float32 diffuse light (including 1/pi). "
                  "Supply either indirect [z,y,x,3] RGB or sh [z,y,x,4,3] RGB coefficients in DC,X,Y,Z order. "
                  "With SH, optionally supply lightmap float32 [h,w,4] (visibility and diffuse RGB) and "
-                 "lightmap_bindings [(Entity, TcMesh, float32[corner_count,2])], UVs in section draw order.")
+                 "lightmap_bindings [(entity_uuid, float32[corner_count,2])], UVs in section draw order.")
             .def("clear_sky_visibility", [](SceneRenderState& self) {
                 if (!tc_scene_set_sky_visibility(self.handle(), nullptr))
                     throw std::runtime_error("cannot clear scene sky visibility");

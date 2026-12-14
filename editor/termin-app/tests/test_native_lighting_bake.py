@@ -26,18 +26,14 @@ def session(tmp_path, monkeypatch):
     process.poll.return_value = None
     spawn = Mock(return_value=process)
     apply = Mock(return_value=True)
-    layout = Mock(return_value=("roof",))
     state = SimpleNamespace(
         has_sky_visibility=True, has_indirect_lighting=False, has_directional_lighting=False, has_lightmaps=False,
     )
-    settings = Mock(return_value=None)
     monkeypatch.setattr(model, "time", SimpleNamespace(monotonic=now))
     monkeypatch.setattr(model, "subprocess", SimpleNamespace(Popen=spawn, DEVNULL=-3))
     monkeypatch.setattr(model, "resolve_sdk_tool", lambda *_: tmp_path / "termin_python")
     monkeypatch.setattr(model, "apply_baked_lighting", apply)
-    monkeypatch.setattr(model, "static_layout", layout)
     monkeypatch.setattr(model, "scene_render_state", lambda _: state)
-    monkeypatch.setattr(model, "baked_settings", settings)
     controller = model.LightingBakeController(project, selected, Mock())
 
     def finish(status="baked", *, code=0, **extra):
@@ -53,7 +49,7 @@ def session(tmp_path, monkeypatch):
 
     yield SimpleNamespace(
         controller=controller, target=target, selected=selected, now=now, spawn=spawn,
-        process=process, apply=apply, layout=layout, finish=finish, state=state, settings=settings,
+        process=process, apply=apply, finish=finish, state=state,
     )
     controller.close()
 
@@ -144,7 +140,7 @@ def test_native_lighting_bake_uses_saved_scene_and_cli_settings(session, monkeyp
         assert "--check" not in session.spawn.call_args.args[0]
         assert session.spawn.call_args.args[0][-4:] == ["--bounces", "4", "--lightmap-density", "8.25"]
         session.finish()
-        session.apply.assert_called_once_with(session.target.scene, session.target.path, diagnostics={})
+        session.apply.assert_called_once_with(session.target.scene, session.target.path)
         session.state.has_lightmaps = False
         assert dialog.show()
         if density:
@@ -217,175 +213,92 @@ def test_lightmaps_require_bounces_and_allow_the_cli_to_select_them(session):
 def test_report_distinguishes_proposed_lightmap_from_saved_atlas():
     planned = {"size": [256, 128], "density": 8, "instances": 2, "sections": 4, "charts": 24, "texels": 4100}
     estimate = {"lightmap": {**planned, "texels": None}}
-    text = ui._report("No saved lighting", estimate, {})
+    text = ui._report("No saved lighting", estimate)
     assert "Estimated lightmap 256 × 128 at 8 texels/m" in text
     assert "None" not in text
     result = {"lightmap": planned}
-    text = ui._report("Check", result, {}, {"lightmap": {**planned, "density": 6}})
+    text = ui._report("Check", result, {"lightmap": {**planned, "density": 6}})
     assert "Lightmap 256 × 128 at 8 texels/m" in text
     assert "2 instances, 4,100 texels" in text
-    assert ui._report("Current", result, {}, result) == "Current"
+    assert ui._report("Current", result, result) == "Current"
 
 
-def test_bake_does_not_claim_success_for_unsaved_edits(session):
-    def stale(scene, path, *, diagnostics):
-        diagnostics.update(changed_entities=[{"name": "Roof", "change": "modified"}],
-                           affected_bounds={"min": [1, 0, 0], "max": [3, 5, 6]})
-        return False
+@pytest.mark.parametrize(("status", "code"), [("current", 0), ("stale", 1), ("missing", 1)])
+def test_check_reports_saved_inputs_without_reapplying_lighting(session, status, code):
+    controller = session.controller
+    session.state.has_indirect_lighting = session.state.has_directional_lighting = True
+    session.state.has_lightmaps = True
+    controller.scene_changed()
+    assert controller.start(check=True)
+    details = {}
+    if status == "stale":
+        details = dict(
+            changed_entities=[{"name": "Roof", "change": "modified", "reason": "surface"}],
+            changed_lights=[{"name": "Sun", "change": "removed"}],
+            sky_changed=True,
+            diagnostics=[{"message": "Inputs changed."}],
+        )
+    session.finish(status, code=code, **details)
+    assert status in controller.message
+    if status == "stale":
+        text = ui._report(controller.message, controller.result)
+        assert "Roof (surface changed)" in text and "Sun (removed)" in text
+        assert "Sky lighting changed." in text and text.count("Inputs changed.") == 1
+    assert controller.active_representation == "sh1" and controller.active_lightmaps
+    assert controller.next_deadline is None
+    session.apply.assert_not_called()
 
-    session.apply.side_effect = stale
-    assert session.controller.start()
-    session.finish("current")
-    assert "Save your changes" in session.controller.message
-    text = ui._report(session.controller.message, session.controller.result, session.controller.live_changes)
-    assert "Roof (modified)" in text and "[3, 5, 6]" in text
 
-
-def test_revalidate_on_static_edit_undo_and_save_as(session, tmp_path):
+def test_same_document_does_not_schedule_checks_and_save_as_selects_new_sidecar(session, tmp_path):
     controller = session.controller
     model.lighting_path(session.target.path).touch()
     controller.scene_changed()
+    session.state.has_indirect_lighting = True
+    controller.scene_changed()
     assert controller.next_deadline is None
-    session.layout.assert_called_with(session.target.scene, include_materials=False)
-    controller.resource_changed("material")
-    assert controller.next_deadline is None
-
-    def edit():
-        controller.scene_changed()
-        session.now.return_value = controller.next_deadline
-        controller.poll()
-        assert controller.next_deadline is None
-
-    edit()
-    session.apply.assert_not_called()  # No change to the selected geometry.
-    session.layout.return_value = ("moved roof",)
-    session.apply.return_value = False
-    edit()
-    assert "Static geometry changed" in controller.message
-    session.layout.return_value = ("roof",)
-    session.apply.return_value = True
-    edit()
-    assert "Restored" in controller.message
-    session.layout.side_effect = ValueError("Missing MeshComponent")
-    session.apply.return_value = False
-    edit()
-    assert "Static geometry changed" in controller.message
-    session.layout.side_effect = None
-    session.apply.return_value = True
-    edit()
-    assert "Restored" in controller.message
+    controller.poll()
+    assert controller.active_representation == "rgb"
+    session.apply.assert_not_called()
+    session.spawn.assert_not_called()
     new_path = tmp_path / "Copy.scene"
     session.selected.return_value = model.BakeTarget(session.target.scene, new_path)
     controller.scene_changed()
-    session.apply.assert_called_with(session.target.scene, new_path, diagnostics={})
-
-
-def test_surface_bake_tracks_material_and_sky_changes_until_undo(session):
-    controller = session.controller
-    model.lighting_path(session.target.path).touch()
-    session.state.has_indirect_lighting = True
     controller.scene_changed()
-    assert controller.active_representation == "rgb"
-    session.layout.assert_called_with(session.target.scene, include_materials=True)
-
-    def invalidate(scene, path, *, diagnostics):
-        session.state.has_sky_visibility = False
-        session.state.has_indirect_lighting = False
-        diagnostics.update(sky_changed=True)
-        return False
-
-    session.apply.side_effect = invalidate
-    session.layout.return_value = ("changed sky",)
-    controller.scene_changed()
-    session.now.return_value = controller.next_deadline
-    controller.poll()
-    assert "Sky lighting changed" in controller.message
-    assert "Sky lighting changed" in ui._report("", None, controller.live_changes)
-
-    # The field has been removed. Revalidate the same inputs until the
-    # scene matches again, with no extra reads of the sidecar for its mode.
-    session.apply.side_effect = None
-    session.layout.return_value = ("roof",)
-    for kind in ("material", "shader", "texture"):
-        controller.resource_changed(kind)
-        assert controller.next_deadline is not None
-    session.now.return_value = controller.next_deadline
-    controller.poll()
-    session.layout.assert_called_with(session.target.scene, include_materials=True)
-    assert "Restored" in controller.message
-    session.settings.assert_not_called()
+    session.apply.assert_called_once_with(session.target.scene, new_path)
+    assert controller.next_deadline is None
 
 
-def test_directional_bake_tracks_changed_lights_and_clears_diagnostics_on_undo(session):
+def test_check_does_not_swallow_external_artifact_update(session):
     controller = session.controller
-    model.lighting_path(session.target.path).touch()
-    session.state.has_indirect_lighting = session.state.has_directional_lighting = True
     controller.scene_changed()
-    assert controller.active_representation == "sh1"
-    controller.result = {"changed_lights": [{"name": "Old", "change": "removed"}]}
-
-    def apply(scene, path, *, diagnostics):
-        valid = session.layout.return_value == ("roof",)
-        if not valid:
-            diagnostics.update(changed_lights=[
-                {"name": "Lamp", "change": "removed"}, {"name": "Sun", "change": "modified"},
-                {"name": "Lamp 2", "change": "added"},
-            ])
-        session.state.has_sky_visibility = valid
-        session.state.has_indirect_lighting = session.state.has_directional_lighting = valid
-        return valid
-
-    def edit(layout):
-        session.layout.return_value = layout
-        controller.scene_changed()
-        session.now.return_value = controller.next_deadline
-        controller.poll()
-        session.layout.assert_called_with(session.target.scene, include_materials=True)
-        return ui._report(controller.message, controller.result, controller.live_changes)
-
-    session.apply.side_effect = apply
-    text = edit(("roof", "changed lights"))
-    assert controller.active_representation is None
-    assert "Mixed or baked lights changed" in text
-    assert "Lamp (removed)" in text and "Sun (modified)" in text and "Lamp 2 (added)" in text
-    assert "Old" not in text
-    text = edit(("roof",))
-    assert controller.active_representation == "sh1"
-    assert "Restored" in text and "Lamp" not in text and "Old" not in text
-    session.settings.assert_not_called()
+    assert controller.start(check=True)
+    artifact = model.lighting_path(session.target.path)
+    artifact.touch()
+    controller.artifact_changed(str(artifact))
+    session.finish("current")
+    session.apply.assert_called_once_with(session.target.scene, session.target.path)
 
 
-def test_fresh_surface_bake_reports_material_changes_without_reopening(session):
+@pytest.mark.parametrize("status", ["baked", "current"])
+def test_bake_attaches_once_despite_watcher_notification(session, status):
     controller = session.controller
-    assert controller.start(bounces=1)
-    model.lighting_path(session.target.path).touch()
-    session.finish(settings={"bounces": 1})
-    session.layout.assert_called_with(session.target.scene, include_materials=True)
-
-    def stale(scene, path, *, diagnostics):
-        diagnostics.update(changed_entities=[{"name": "Roof", "change": "modified", "reason": "surface"}])
-        return False
-
-    session.layout.return_value = ("blue roof",)
-    session.apply.side_effect = stale
-    controller.resource_changed("material")
-    session.now.return_value = controller.next_deadline
-    controller.poll()
-    assert "Static surfaces changed" in controller.message
-    assert "Roof (surface changed)" in ui._report(controller.message, controller.result, controller.live_changes)
-
-
-def test_stale_surface_bake_reads_saved_mode_once_on_open(session):
-    controller = session.controller
-    model.lighting_path(session.target.path).touch()
-    session.state.has_sky_visibility = False
-    session.settings.return_value = {"bounces": 2}
     controller.scene_changed()
-    controller.resource_changed("texture")
-    session.now.return_value = controller.next_deadline
-    controller.poll()
-    session.layout.assert_called_with(session.target.scene, include_materials=True)
-    session.settings.assert_called_once_with(session.target.path)
+    assert controller.start()
+    artifact = model.lighting_path(session.target.path)
+    artifact.touch()
+    controller.artifact_changed(str(artifact))
+    session.apply.assert_not_called()
+    session.finish(status)
+    controller.artifact_changed(str(artifact))
+    session.apply.assert_called_once_with(session.target.scene, session.target.path)
+    assert controller.next_deadline is None
+
+
+def test_failed_attachment_reports_a_file_error(session):
+    session.apply.return_value = False
+    assert session.controller.start()
+    session.finish()
+    assert "Cannot load baked lighting" in session.controller.message
 
 
 def test_agent_bake_in_another_process_reloads_only_the_matching_scene(session, tmp_path):
@@ -399,7 +312,7 @@ def test_agent_bake_in_another_process_reloads_only_the_matching_scene(session, 
     session.apply.assert_not_called()
     processor.on_file_added(str(artifact))
     processor.on_file_changed(str(artifact))  # Duplicate notification for the same file.
-    session.apply.assert_called_once_with(session.target.scene, session.target.path, diagnostics={})
+    session.apply.assert_called_once_with(session.target.scene, session.target.path)
     session.apply.return_value = False
     artifact.unlink()
     processor.on_file_removed(str(artifact))

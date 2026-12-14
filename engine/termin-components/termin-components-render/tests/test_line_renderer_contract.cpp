@@ -24,6 +24,7 @@ GUARD_TEST_MAIN();
 
 extern "C" {
 #include <core/tc_drawable_protocol.h>
+#include <core/tc_entity_pool.h>
 #include <core/tc_scene_render_state.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 #include <tgfx/resources/tc_material_registry.h>
@@ -895,7 +896,7 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         const auto material_owner = make_test_material("lightmap-instance", {"opaque", "shadow"});
         const auto material = material_owner.handle;
         auto source = termin::TcMesh::adopt(tc_mesh_create("lightmap-shared-geometry"));
-        const float vertices[][8] = {
+        float vertices[][8] = {
             {0, 0, 0, 0, 0, 1, 0, 0}, {1, 0, 0, 0, 0, 1, 1, 0},
             {1, 1, 0, 0, 0, 1, 1, 1}, {0, 1, 0, 0, 0, 1, 0, 1},
         };
@@ -936,9 +937,11 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         const float left_uv[] = {0, 0, 0.5f, 1, 0, 1, 0.25f, 0, 0.5f, 0, 0.5f, 1};
         const float right_uv[] = {0.5f, 0, 1, 1, 0.5f, 1, 0.5f, 0, 1, 0, 1, 1};
         const tc_lightmap_binding bindings[] = {
-            {right.handle(), source.handle, right_uv, 6}, {left.handle(), source.handle, left_uv, 6}};
+            {tc_entity_uuid(right.handle()), right_uv, 6}, {tc_entity_uuid(left.handle()), left_uv, 6}};
         const auto handle = scene.handle();
+        const auto before = tc_mesh_count();
         REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 2));
+        CHECK_EQ(tc_mesh_count(), before);
         const auto revision = tc_scene_get_sky_visibility(handle)->revision;
         atlas[6] = 0;
         CHECK_EQ(tc_scene_get_sky_visibility(handle)->lightmap[6], 100000.0f);
@@ -1002,8 +1005,16 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
             }
             return derived;
         };
+        // Dependency enumeration and non-baked draws require no transient mesh.
+        CHECK_EQ(enumerate_materials(*left_renderer, {}).size(), 4u);
+        left_renderer->bake_static = false;
+        inspect(left_renderer, nullptr, 0);
+        left_renderer->bake_static = true;
+        CHECK_EQ(tc_mesh_count(), before);
         const auto a = inspect(left_renderer, left_uv, 5);
+        CHECK_EQ(tc_mesh_count(), before + 1);
         const auto b = inspect(right_renderer, right_uv, 4);
+        CHECK_EQ(tc_mesh_count(), before + 2);
         CHECK_FALSE(tc_mesh_handle_eq(a, b));
         const auto original = source.read();
         REQUIRE(original.get() != nullptr);
@@ -1017,14 +1028,43 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         CHECK_EQ(tc_mesh_count(), live);
         CHECK_EQ(tc_scene_get_sky_visibility(handle)->revision, revision);
         CHECK(tc_mesh_handle_eq(a, inspect(left_renderer, left_uv, 5)));
-        left_renderer->bake_static = false;
-        inspect(left_renderer, nullptr, 0);
-        left_renderer->bake_static = true;
-        REQUIRE(tc_mesh_replace_content(source.handle, version, original.get()));
-        inspect(left_renderer, nullptr, 0);
-        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 1));
+        termin::TcSceneRenderItemSource items(handle);
+        termin::RenderItemSnapshot frame;
+        REQUIRE(items.publish(frame, {}));
+        const tc_mesh* captured = nullptr;
+        for (const auto& item : frame.items()) {
+            if ((item.flags & TC_RENDER_ITEM_FLAG_LIGHTMAPPED) && tc_mesh_handle_eq(item.payload.mesh.mesh_handle, a))
+                captured = item.payload.mesh.geometry;
+        }
+        REQUIRE(captured);
+        const auto first_x = [](const tc_mesh* mesh) {
+            const auto* data = static_cast<const char*>(mesh->vertices) + mesh->indices[0] * mesh->layout.stride;
+            float value;
+            std::memcpy(&value, data, sizeof(value));
+            return value;
+        };
+        CHECK_EQ(first_x(captured), 0.0f);
+
+        // A compatible reimport changes positions but retains the baked corner order.
+        vertices[0][0] = -2.0f;
+        REQUIRE(tc_mesh_set_data(source.handle, vertices, 4, &layout, indices, 6, "moved quad"));
+        REQUIRE(tc_mesh_set_submeshes(source.handle, sections, 2));
+        const auto moved = inspect(left_renderer, left_uv, 5);
+        CHECK_FALSE(tc_mesh_handle_eq(a, moved));
         CHECK_FALSE(tc_mesh_is_valid(a));
+        CHECK_EQ(tc_mesh_count(), live);
+        CHECK_EQ(tc_scene_get_sky_visibility(handle)->revision, revision);
+        CHECK_EQ(first_x(captured), 0.0f);
+        CHECK(tc_mesh_handle_eq(moved, inspect(left_renderer, left_uv, 5)));
+        REQUIRE(tc_mesh_replace_content(source.handle, source.version(), original.get()));
+        vertices[0][0] = 0.0f;
+        const auto restored = inspect(left_renderer, left_uv, 5);
+        CHECK_FALSE(tc_mesh_is_valid(moved));
+        CHECK_EQ(tc_mesh_count(), live);
+        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(handle, &field, bindings, 1));
+        CHECK_FALSE(tc_mesh_is_valid(restored));
         CHECK_FALSE(tc_mesh_is_valid(b));
+        CHECK_EQ(tc_mesh_count(), before);
         inspect(left_renderer, nullptr, 0);
         const auto replacement = inspect(right_renderer, right_uv, 4);
         REQUIRE(tc_scene_set_sky_visibility(handle, nullptr));
@@ -1034,14 +1074,124 @@ TEST_CASE("MeshRenderer keeps lightmap seams and section remapping local to each
         const auto last = inspect(right_renderer, right_uv, 4);
         scene.remove_entity(right);
         auto recycled = scene.create_entity("recycled");
+        REQUIRE_EQ(recycled.handle().id.index, right.handle().id.index);
+        CHECK_NEQ(recycled.handle().id.generation, right.handle().id.generation);
         size_t section = 0;
         CHECK(tc_mesh_handle_is_invalid(tc_scene_get_lightmap_mesh(right.handle(), source.handle, &section)));
         CHECK(tc_mesh_handle_is_invalid(tc_scene_get_lightmap_mesh(recycled.handle(), source.handle, &section)));
         scene.destroy();
         CHECK_FALSE(tc_mesh_is_valid(last));
+        CHECK_EQ(tc_mesh_count(), before);
+        CHECK_EQ(first_x(captured), 0.0f);
+        CHECK(tc_vertex_layout_find(&captured->layout, "lightmap_uv") != nullptr);
     }
     tc_mesh_shutdown();
     tc_material_shutdown();
+}
+
+TEST_CASE("Lightmap bindings can precede their receivers and recover independently after reimport") {
+    tc_scene_ext_registry_init();
+    tc_scene_render_state_extension_init();
+    tc_mesh_init();
+    const auto baseline = tc_mesh_count();
+    {
+        auto scene = termin::TcSceneRef::create("lazy-lightmaps");
+        auto stable = scene.create_entity("stable");
+        const uint8_t sky = 173;
+        const float sh[12] = {0.25f};
+        const float atlas[] = {1, 2, 3, 4};
+        const tc_sky_visibility field{&sky, 1, 1, 1, {0, 0, 0}, 1, 0, nullptr, sh, atlas, 1, 1};
+        constexpr char future_uuid[] = "27e2c40d-2a55-419a-82fb-051eaf719259";
+        char input_uuid[sizeof(future_uuid)];
+        std::memcpy(input_uuid, future_uuid, sizeof(future_uuid));
+        float uv[] = {0.25f, 0, 1, 0, 0, 1};
+        const tc_lightmap_binding bindings[] = {
+            {tc_entity_uuid(stable.handle()), uv, 3}, {input_uuid, uv, 3}};
+        REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, bindings, 2));
+        const auto revision = tc_scene_get_sky_visibility(scene.handle())->revision;
+        CHECK_EQ(tc_mesh_count(), baseline);
+        input_uuid[0] = 'a';
+        uv[0] = 0.75f;
+
+        auto receiver = scene.create_entity("late");
+        tc_entity_set_uuid(receiver.handle(), future_uuid);
+        auto source = termin::TcMesh::adopt(tc_mesh_declare("late-source", "late"));
+        size_t section = 0;
+        CHECK(tc_mesh_handle_is_invalid(tc_scene_get_lightmap_mesh(receiver.handle(), source.handle, &section)));
+        CHECK_FALSE(tc_mesh_is_loaded(source.handle));
+        CHECK_EQ(tc_mesh_count(), baseline + 1);
+
+        const auto layout = tc_vertex_layout_pos();
+        const uint32_t indices[] = {0, 1, 2, 0, 2, 3};
+        float vertices[][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}};
+        const auto publish = [&](tc_mesh_handle mesh, size_t count) {
+            REQUIRE(tc_mesh_set_data(mesh, vertices, 4, &layout, indices, count, "receiver"));
+        };
+        auto other = termin::TcMesh::adopt(tc_mesh_create("stable-source"));
+        publish(other.handle, 3);
+        const auto permanent = tc_scene_get_lightmap_mesh(stable.handle(), other.handle, &section);
+        REQUIRE(tc_mesh_is_valid(permanent));
+        const auto check_geometry = [](tc_mesh_handle derived, float x) {
+            const auto mesh = termin::TcMeshRead::read(derived);
+            REQUIRE(mesh);
+            const auto* attr = tc_vertex_layout_find(&mesh->layout, "lightmap_uv");
+            REQUIRE(attr);
+            const auto* data = static_cast<const char*>(mesh->vertices) + mesh->indices[0] * mesh->layout.stride;
+            const float expected_uv[] = {0.25f, 0};
+            CHECK_EQ(std::memcmp(data, &x, sizeof(x)), 0);
+            CHECK_EQ(std::memcmp(data + attr->offset, expected_uv, sizeof(expected_uv)), 0);
+        };
+        publish(source.handle, 3);
+        const auto first = tc_scene_get_lightmap_mesh(receiver.handle(), source.handle, &section);
+        check_geometry(first, 0.0f);
+        CHECK_EQ(tc_mesh_count(), baseline + 4);
+
+        // The cache owns only its derived record. Reusing the source slot
+        // with the same UUID and version still selects a different generation.
+        const auto old = source.read();
+        REQUIRE(old);
+        source = {};
+        REQUIRE_FALSE(tc_mesh_is_valid(old->handle));
+        source = termin::TcMesh::adopt(tc_mesh_declare("late-source", "late"));
+        REQUIRE_EQ(source.handle.index, old->handle.index);
+        REQUIRE_NEQ(source.handle.generation, old->handle.generation);
+        vertices[0][0] = -1;
+        publish(source.handle, 3);
+        REQUIRE_EQ(source.version(), old->header.version);
+        const auto next = tc_scene_get_lightmap_mesh(receiver.handle(), source.handle, &section);
+        check_geometry(next, -1.0f);
+        CHECK_FALSE(tc_mesh_is_valid(first));
+        CHECK_EQ(tc_mesh_count(), baseline + 4);
+
+        // The held input, not a fresh lookup at its old index, defines this draw.
+        check_geometry(tc_scene_get_lightmap_mesh_for_geometry(receiver.handle(), old.get(), &section), 0.0f);
+        check_geometry(tc_scene_get_lightmap_mesh(receiver.handle(), source.handle, &section), -1.0f);
+        CHECK_EQ(tc_mesh_count(), baseline + 4);
+
+        // Two triangles no longer fit the three baked corners. Neither the
+        // other instance nor the shared lighting data is discarded.
+        publish(source.handle, 6);
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            CHECK(tc_mesh_handle_is_invalid(tc_scene_get_lightmap_mesh(receiver.handle(), source.handle, &section)));
+            CHECK(tc_mesh_handle_eq(permanent, tc_scene_get_lightmap_mesh(stable.handle(), other.handle, &section)));
+            const auto* current = tc_scene_get_sky_visibility(scene.handle());
+            REQUIRE(current && current->values && current->sh && current->lightmap);
+            CHECK_EQ(current->revision, revision);
+            CHECK_EQ(current->values[0], sky);
+            CHECK_EQ(current->sh[0], sh[0]);
+            CHECK_EQ(current->lightmap[1], atlas[1]);
+        }
+        publish(source.handle, 3);
+        const auto recovered = tc_scene_get_lightmap_mesh(receiver.handle(), source.handle, &section);
+        check_geometry(recovered, -1.0f);
+        CHECK_EQ(tc_mesh_count(), baseline + 4);
+        scene.destroy();
+        CHECK_FALSE(tc_mesh_is_valid(recovered));
+        CHECK_FALSE(tc_mesh_is_valid(permanent));
+        CHECK_EQ(tc_mesh_count(), baseline + 2);
+    }
+    CHECK_EQ(tc_mesh_count(), baseline);
+    tc_mesh_shutdown();
 }
 
 TEST_CASE("Lightmap derives flat normals and missing material inputs without overwriting custom attributes") {
@@ -1062,7 +1212,7 @@ TEST_CASE("Lightmap derives flat normals and missing material inputs without ove
         const float atlas[] = {1, 1, 1, 1};
         const float uv[] = {0, 0, 1, 0, 0, 1, 0, 0, 1, 1, 1, 0};
         const tc_sky_visibility field{&sky, 1, 1, 1, {0, 0, 0}, 1, 0, nullptr, sh, atlas, 1, 1};
-        const tc_lightmap_binding binding{entity.handle(), source.handle, uv, 6};
+        const tc_lightmap_binding binding{tc_entity_uuid(entity.handle()), uv, 6};
         REQUIRE(tc_scene_set_sky_visibility_with_lightmaps(scene.handle(), &field, &binding, 1));
         size_t section = 0;
         const auto mesh = termin::TcMeshRead::read(tc_scene_get_lightmap_mesh(entity.handle(), source.handle, &section));

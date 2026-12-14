@@ -32,7 +32,7 @@ def _lightmap_text(lightmap: dict) -> str:
     return f'Lightmap {info}, {lightmap["texels"]:,} texels'
 
 
-def _report(message: str, result: dict | None, live_changes: dict, saved: dict | None = None) -> str:
+def _report(message: str, result: dict | None, saved: dict | None = None) -> str:
     lines = [message]
     result = result or {}
     saved = saved or {}
@@ -53,17 +53,15 @@ def _report(message: str, result: dict | None, live_changes: dict, saved: dict |
             point = [round(v, 3) for v in item["position"]]
             lines.append(f'{item["name"]}   {item["texels"]:,} recovered on triangle '
                          f'{item["section"]}/{item["triangle"]}, e.g. at {point} m.')
-    changed = any(live_changes.get(key) for key in ("changed_entities", "changed_lights", "sky_changed"))
-    changes = live_changes if changed else result
-    if changes.get("sky_changed") and "Sky lighting changed." not in message:
+    if result.get("sky_changed"):
         lines.append("Sky lighting changed.")
-    for light in changes.get("changed_lights", ()):
+    for light in result.get("changed_lights", ()):
         lines.append(f'Light   {light["name"]} ({light["change"]})')
-    bounds = changes.get("affected_bounds")
+    bounds = result.get("affected_bounds")
     if bounds:
         corners = [[round(v, 3) for v in bounds[key]] for key in ("min", "max")]
         lines.append(f"Affected area in metres, from {corners[0]} to {corners[1]}.")
-    for item in changes.get("changed_entities", ()):
+    for item in result.get("changed_entities", ()):
         description = "surface changed" if item.get("reason") == "surface" else item["change"]
         lines.append(f'{item["name"]} ({description})')
     for issue in result.get("diagnostics", ()):
@@ -202,8 +200,7 @@ class NativeLightingBakeDialog:
             self.report.text = "Open a project and save an authoring scene before baking."
         else:
             self.report.text = _report(
-                message or f"Check or bake {target.path.name}.", self.controller.result,
-                self.controller.live_changes, self._summary,
+                message or f"Check or bake {target.path.name}.", self.controller.result, self._summary,
             )
 
     def _updated(self, message: str) -> None:

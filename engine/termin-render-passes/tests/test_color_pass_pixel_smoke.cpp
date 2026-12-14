@@ -26,6 +26,7 @@
 #include <tgfx2/tc_shader_bridge.hpp>
 
 extern "C" {
+#include <core/tc_entity_pool.h>
 #include <core/tc_scene_pool.h>
 #include <core/tc_scene_render_state.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
@@ -516,7 +517,7 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
         constexpr std::array<float, 16> atlas{1, 0, 0, 0,  1, 0, 0, 0,  1, 0, 0, 0,  0, 1.25f, 8, 2};
         std::array<float, 12> uvs{};
         uvs.fill(0.75f);
-        const tc_lightmap_binding binding{static_receiver, mesh.handle, uvs.data(), 6};
+        const tc_lightmap_binding binding{tc_entity_uuid(static_receiver), uvs.data(), 6};
         for (size_t i = 0; i < visibility.size(); i += 3)
             visibility[i] = 255; // Nonzero sky on red makes double lighting visible.
         field.lightmap = atlas.data();

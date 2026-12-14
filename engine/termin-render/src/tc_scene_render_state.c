@@ -444,7 +444,7 @@ bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h,
         if (has_map) {
             next.lightmap = copy_lightmap(field);
             if (next.lightmap)
-                next_maps = tc_scene_lightmaps_create(h, bindings, binding_count);
+                next_maps = tc_scene_lightmaps_create(bindings, binding_count);
             if (!next_maps) {
                 release_sky_visibility(&next);
                 return false;

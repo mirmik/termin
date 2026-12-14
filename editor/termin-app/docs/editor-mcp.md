@@ -47,9 +47,9 @@ print(lighting_bake.start(quality="preview", spacing=0.5, bounces=2))
 `print(lighting_bake.running, lighting_bake.message, lighting_bake.result)`.
 Ожидание в цикле внутри скрипта заблокирует обработку завершения.
 Для проверки файла вызови `lighting_bake.start(check=True)`.
-В `lighting_bake.result` проверь поля `representation` и `lights`.
-`lighting_bake.live_changes` показывает расхождения с открытой сценой,
-включая `changed_lights` после несохранённых правок источников. Запуск из
+В `lighting_bake.result` проверь поля `representation`, `lights`,
+`changed_entities` и `changed_lights`. Проверка сравнивает сохранённые
+входы и оставляет освещение в кадре без изменений. Запекание из
 [CLI](https://mirmik.github.io/termin/render/bake-lighting/) тоже
 обновляет свет в открытом проекте.
 

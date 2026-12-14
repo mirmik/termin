@@ -37,7 +37,7 @@ def configure_native_scene_settings(
 
 
 def configure_native_lighting_bake(
-    *, project_file, project_stage, scene_manager, current_scene, prefab_edit_controller, undo_history,
+    *, project_file, project_stage, scene_manager, current_scene, prefab_edit_controller,
     document, scene_menu, command, viewport, request_render, present_output,
 ):
     from termin.engine import SceneRole
@@ -55,11 +55,6 @@ def configure_native_lighting_bake(
     controller = LightingBakeController(project_file, lighting_target, request_render)
     project_stage.own("lighting bake controller", controller, cleanup=controller.close)
     controller.changed.connect(present_output)
-    undo_history.changed.connect(controller.scene_changed)
-    project_stage.add_cleanup(
-        "lighting scene tracking",
-        lambda: undo_history.changed.disconnect(controller.scene_changed),
-    )
     dialog = NativeLightingBakeDialog(document, controller, viewport=viewport, request_render=request_render)
     project_stage.own("lighting bake dialog", dialog, cleanup=dialog.close)
     connect_scene_settings_command(scene_menu, command, dialog)

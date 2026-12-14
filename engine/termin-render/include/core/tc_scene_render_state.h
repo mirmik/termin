@@ -9,6 +9,7 @@
 #include "core/tc_scene_skybox.h"
 #include <geom/tc_color.h>
 #include <stdint.h>
+#include <tgfx/resources/tc_mesh.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -33,11 +34,10 @@ typedef struct tc_sky_visibility {
     uint32_t lightmap_width, lightmap_height;
 } tc_sky_visibility;
 
-// Input borrowed for one call. UVs are float2 per corner, in draw order of
-// all nonempty sections. The source mesh and its UV0 remain unchanged.
+// The scene copies the UUID and float2 UVs in draw order of nonempty sections.
+// No live entity or mesh is needed to install a binding.
 typedef struct tc_lightmap_binding {
-    tc_entity_handle entity;
-    tc_mesh_handle mesh;
+    const char* entity_uuid;
     const float* uvs;
     size_t corner_count;
 } tc_lightmap_binding;
@@ -64,15 +64,19 @@ TC_API bool tc_scene_render_state_ensure(tc_scene_handle scene);
 // and assigns a process-wide revision. Pass NULL to detach a previous bake.
 TC_API const tc_sky_visibility* tc_scene_get_sky_visibility(tc_scene_handle h);
 TC_API bool tc_scene_set_sky_visibility(tc_scene_handle h, const tc_sky_visibility* field);
-// Atomically replace probes, atlas and all instance meshes. Failure leaves the previous bake intact.
+// Atomically replace probes, atlas and UV bindings. Failure leaves the previous bake intact.
 TC_API bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h,
                                                        const tc_sky_visibility* field,
                                                        const tc_lightmap_binding* bindings,
                                                        size_t binding_count);
-// Borrowed render-only mesh. Invalid on a missing or stale binding. On success
-// the section index is remapped if the source included empty sections.
-TC_API tc_mesh_handle tc_scene_get_lightmap_mesh_version(tc_entity_handle entity, tc_mesh_handle source,
-                                                         uint32_t version, size_t* submesh_index);
+// During serial scene collection, resolve UVs for the exact geometry held by
+// the caller. A missing or incompatible binding leaves the section unchanged.
+// The derived mesh is borrowed until this receiver changes geometry or the
+// scene replaces the bake. Retain its data when emitting a frame item.
+TC_API tc_mesh_handle tc_scene_get_lightmap_mesh_for_geometry(tc_entity_handle entity,
+                                                              const tc_mesh* geometry,
+                                                              size_t* submesh_index);
+// Convenience for the current resident version. Does not initiate loading.
 TC_API tc_mesh_handle tc_scene_get_lightmap_mesh(tc_entity_handle entity,
                                                  tc_mesh_handle source,
                                                  size_t* submesh_index);
