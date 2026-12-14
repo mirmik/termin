@@ -1,0 +1,173 @@
+// Linux/x86-64 source Player probe for cold_relay_frames.py. This DSO is
+// specific to the C++ ABI of the local SDK. Never link it into the runtime.
+#include <tgfx2/vulkan/vulkan_render_device.hpp>
+#include <tgfx2/tc_texture_cache.hpp>
+#include <tgfx/resources/tc_texture_registry.h>
+#include <tgfx/resources/tc_mesh.h>
+#include <termin/lighting/lightmap.hpp>
+#include <termin/lighting/sky_visibility.hpp>
+#include <termin/materials/shader_parser.hpp>
+#include <tcbase/profiler_scope.hpp>
+#include <cstdio>
+#include <cstdlib>
+#include <dlfcn.h>
+#include <unistd.h>
+
+namespace {
+    template <class Function>
+    Function resolve(const char* name, const char* library = "libtermin_graphics2.so.0") {
+        // Python can load the SDK with local symbol visibility.
+        auto* handle = dlopen(library, RTLD_LAZY | RTLD_NOLOAD);
+        auto* entry = handle ? dlsym(handle, name) : nullptr;
+        if (!entry) {
+            std::fprintf(stderr, "Cannot resolve %s: %s\n", name, dlerror());
+            std::abort();
+        }
+        return reinterpret_cast<Function>(entry);
+    }
+
+    // The test Player uses one window and records on the main thread.
+    struct Transfers {
+        uint64_t images = 0, buffers = 0;
+        unsigned copies = 0, uploads = 0;
+    } frame;
+}
+
+// A pass may contain expensive CPU preparation before the first device call.
+namespace termin {
+    bool LightmapTexture::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field) {
+        static auto call = resolve<bool (*)(LightmapTexture*, tgfx::IRenderDevice&, const tc_sky_visibility*)>(
+            "_ZN6termin15LightmapTexture7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibility",
+            "libtermin_render_passes.so");
+        const tc::ProfilerScope scope("Probe lightmap");
+        return call(this, device, field);
+    }
+
+    bool SkyVisibilityAtlas::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward) {
+        static auto call = resolve<bool (*)(SkyVisibilityAtlas*, tgfx::IRenderDevice&, const tc_sky_visibility*, bool)>(
+            "_ZN6termin18SkyVisibilityAtlas7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibilityb",
+            "libtermin_render_passes.so");
+        const tc::ProfilerScope scope("Probe sky visibility");
+        return call(this, device, field, forward);
+    }
+
+    ShaderMultyPhaseProgramm parse_shader_text(const std::string& text) {
+        static auto call = resolve<decltype(&parse_shader_text)>(
+            "_ZN6termin17parse_shader_textERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+            "libtermin_materials.so");
+        if (gettid() != getpid())
+            return call(text);
+        const tc::ProfilerScope scope("Probe parse shader text");
+        return call(text);
+    }
+}
+
+extern "C" const tc_texture* tc_texture_read_loaded(tc_texture_handle handle) {
+    static auto call = resolve<decltype(&tc_texture_read_loaded)>("tc_texture_read_loaded", "libtermin_graphics.so.0");
+    if (gettid() != getpid())
+        return call(handle);
+    const tc::ProfilerScope scope("Probe read loaded texture");
+    return call(handle);
+}
+
+extern "C" bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc_aabb* bounds) {
+    static auto call = resolve<decltype(&tc_mesh_get_submesh_bounds)>("tc_mesh_get_submesh_bounds", "libtermin_mesh.so.0");
+    if (gettid() != getpid())
+        return call(mesh, index, bounds);
+    const tc::ProfilerScope scope("Probe submesh bounds");
+    return call(mesh, index, bounds);
+}
+
+namespace tgfx {
+    TextureHandle TcTextureCache::ensure(IRenderDevice& device, TcDependencyRetirements& retirements,
+                                         const tc_texture* source) {
+        static auto call = resolve<TextureHandle (*)(TcTextureCache*, IRenderDevice&, TcDependencyRetirements&,
+                                                      const tc_texture*)>(
+            "_ZN4tgfx14TcTextureCache6ensureERNS_13IRenderDeviceERNS_23TcDependencyRetirementsEPK10tc_texture");
+        const auto before = frame.images;
+        const auto handle = call(this, device, retirements, source);
+        if (source && frame.images != before)
+            std::fprintf(stderr, "IMAGE %u %u %u %lu %s\n", handle.id, source->width, source->height,
+                         frame.images - before, source->name ? source->name : source->uuid);
+        return handle;
+    }
+
+    void VulkanRenderDevice::upload_texture(TextureHandle handle, std::span<const uint8_t> data, uint32_t mip) {
+        static auto call = resolve<void (*)(VulkanRenderDevice*, TextureHandle, std::span<const uint8_t>, uint32_t)>(
+            "_ZN4tgfx18VulkanRenderDevice14upload_textureENS_13TextureHandleESt4spanIKhLm18446744073709551615EEj");
+        const tc::ProfilerScope scope("Probe upload texture");
+        call(this, handle, data, mip);
+        frame.images += data.size();
+        ++frame.uploads;
+        if (data.size() >= 4 * 1024 * 1024)
+            std::fprintf(stderr, "LARGE %u %u %zu\n", handle.id, mip, data.size());
+    }
+
+    void VulkanRenderDevice::upload_buffer(BufferHandle handle, std::span<const uint8_t> data, uint64_t offset) {
+        static auto call = resolve<void (*)(VulkanRenderDevice*, BufferHandle, std::span<const uint8_t>, uint64_t)>(
+            "_ZN4tgfx18VulkanRenderDevice13upload_bufferENS_12BufferHandleESt4spanIKhLm18446744073709551615EEm");
+        const tc::ProfilerScope scope("Probe upload buffer");
+        call(this, handle, data, offset);
+    }
+
+    TextureHandle VulkanRenderDevice::create_texture(const TextureDesc& desc) {
+        static auto call = resolve<TextureHandle (*)(VulkanRenderDevice*, const TextureDesc&)>(
+            "_ZN4tgfx18VulkanRenderDevice14create_textureERKNS_11TextureDescE");
+        const tc::ProfilerScope scope("Probe create texture");
+        const auto handle = call(this, desc);
+        if (desc.width >= 2048 || desc.height >= 2048)
+            std::fprintf(stderr, "EXTENT %u %u %u %u %u\n", handle.id, desc.width, desc.height,
+                         desc.mip_levels, unsigned(desc.format));
+        return handle;
+    }
+
+    BufferHandle VulkanRenderDevice::create_buffer(const BufferDesc& desc) {
+        static auto call = resolve<BufferHandle (*)(VulkanRenderDevice*, const BufferDesc&)>(
+            "_ZN4tgfx18VulkanRenderDevice13create_bufferERKNS_10BufferDescE");
+        const tc::ProfilerScope scope("Probe create buffer");
+        return call(this, desc);
+    }
+
+    PipelineHandle VulkanRenderDevice::create_pipeline(const PipelineDesc& desc) {
+        static auto call = resolve<PipelineHandle (*)(VulkanRenderDevice*, const PipelineDesc&)>(
+            "_ZN4tgfx18VulkanRenderDevice15create_pipelineERKNS_12PipelineDescE");
+        const tc::ProfilerScope scope("Probe create pipeline");
+        return call(this, desc);
+    }
+
+    void VulkanRenderDevice::drain_pending_destroy(PendingDestroyQueue& queue) {
+        static auto call = resolve<void (*)(VulkanRenderDevice*, PendingDestroyQueue&)>(
+            "_ZN4tgfx18VulkanRenderDevice21drain_pending_destroyERNS0_19PendingDestroyQueueE");
+        const tc::ProfilerScope scope("Probe drain pending destroy");
+        if (queue.vma_buffers.size() >= 10)
+            std::fprintf(stderr, "RETIRE %zu\n", queue.vma_buffers.size());
+        call(this, queue);
+    }
+}
+
+extern "C" void vkCmdCopyBuffer(VkCommandBuffer cmd, VkBuffer src, VkBuffer dst, uint32_t n,
+                                const VkBufferCopy* regions) {
+    static auto call = resolve<PFN_vkCmdCopyBuffer>("vkCmdCopyBuffer", "libvulkan.so.1");
+    call(cmd, src, dst, n, regions);
+    for (uint32_t i = 0; i < n; ++i)
+        frame.buffers += regions[i].size;
+    ++frame.copies;
+}
+
+extern "C" VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* info) {
+    static auto present = resolve<PFN_vkQueuePresentKHR>("vkQueuePresentKHR", "libvulkan.so.1");
+    static auto wait = resolve<PFN_vkQueueWaitIdle>("vkQueueWaitIdle", "libvulkan.so.1");
+    static const bool drain = std::getenv("PROBE_DRAIN_QUEUE") != nullptr;
+    if (drain) {
+        const tc::ProfilerScope scope("Probe queue idle");
+        const auto result = wait(queue);
+        if (result != VK_SUCCESS) {
+            std::fprintf(stderr, "vkQueueWaitIdle failed: %d\n", result);
+            return result;
+        }
+    }
+    std::fprintf(stderr, "TRANSFER %u %lu %u %lu\n", frame.uploads, frame.images, frame.copies, frame.buffers);
+    frame = {};
+    const tc::ProfilerScope scope("Probe present");
+    return present(queue, info);
+}
