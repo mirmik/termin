@@ -11,6 +11,7 @@
 #include <inspect/tc_runtime_type_registry.h>
 #include <tcbase/tc_log.hpp>
 #include <termin/engine/world_controller.hpp>
+#include <termin/engine/scene_resources.hpp>
 #include <termin/tc_scene.hpp>
 
 namespace termin::python {
@@ -372,6 +373,34 @@ namespace termin::python {
             .def_ro("error", &SceneLoadStatus::error)
             .def_prop_ro("pending", &SceneLoadStatus::pending);
 
+        nb::class_<SceneResourcePolicy>(module, "SceneResourcePolicy")
+            .def(nb::init<>())
+            .def_static("skip", &SceneResourcePolicy::skip)
+            .def_static("custom", [](nb::callable select) {
+                auto callback = std::shared_ptr<nb::callable>(
+                    new nb::callable(std::move(select)), [](nb::callable* value) {
+                        nb::gil_scoped_acquire gil;
+                        delete value;
+                    });
+                return SceneResourcePolicy::custom([callback](tc_scene_handle scene) {
+                    nb::gil_scoped_acquire gil;
+                    try {
+                        nb::object result = (*callback)(TcSceneRef(scene));
+                        if (!nb::isinstance<ResourceSet>(result))
+                            throw std::runtime_error("Scene resource selector must return a ResourceSet");
+                        // The caller can keep and edit its set after selection.
+                        const auto& selected = nb::cast<const ResourceSet&>(result);
+                        ResourceSet roots;
+                        for (size_t i = 0; i < selected.size(); ++i)
+                            if (!tc_resource_set_add(roots.get(), selected.at(i)))
+                                throw std::runtime_error("Cannot retain selected resource");
+                        return roots;
+                    } catch (const nb::python_error& e) {
+                        throw std::runtime_error(e.what());
+                    }
+                });
+            }, nb::arg("select"));
+
         nb::class_<WorldContext>(module, "WorldContext")
             .def_prop_ro("valid", &WorldContext::valid)
             .def_prop_ro(
@@ -400,17 +429,20 @@ namespace termin::python {
                 },
                 "Immutable sorted identities of runtime scenes bound to this session.")
             .def(
-                "preload_scene", [](const WorldContext& context, const std::string& identity) {
-                    return context.preload_scene(identity);
-                }, nb::arg("scene_identity"), "Load a scene without switching the primary.")
+                "preload_scene", [](const WorldContext& context, const std::string& identity,
+                                     const SceneResourcePolicy& resources) {
+                    return context.preload_scene(identity, resources);
+                }, nb::arg("scene_identity"), nb::arg("resources") = SceneResourcePolicy{},
+                "Load a scene without switching the primary.")
             .def_prop_ro("scene_load_status", &WorldContext::scene_load_status,
                          "Snapshot of the most recent request. Check pending before reading the outcome.")
             .def(
                 "transition_to",
-                [](const WorldContext& context, const std::string& scene_identity) {
-                    return context.transition_to(scene_identity);
+                [](const WorldContext& context, const std::string& scene_identity,
+                   const SceneResourcePolicy& resources) {
+                    return context.transition_to(scene_identity, resources);
                 },
-                nb::arg("scene_identity"),
+                nb::arg("scene_identity"), nb::arg("resources") = SceneResourcePolicy{},
                 "Request a transition, loading the scene if needed. True means accepted.")
             .def("__bool__", &WorldContext::valid)
             .def("__eq__", [](const WorldContext& self, const WorldContext& other) { return self == other; });

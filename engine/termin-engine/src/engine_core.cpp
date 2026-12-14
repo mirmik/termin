@@ -2,6 +2,7 @@
 #include "termin/engine/engine_core.hpp"
 #include "frame_cadence.hpp"
 #include "scene_load_worker.hpp"
+#include <termin/engine/scene_resources.hpp>
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
 
@@ -223,6 +224,7 @@ namespace termin {
                     return false;
                 }
                 stop_scene_requests(_context);
+                _preparing.reset();
                 if (_engine._scene_loader) _engine._scene_loader->stop();
                 bool clean = true;
                 release_primary_scene();
@@ -310,7 +312,7 @@ namespace termin {
                            "[RuntimeSession] Cannot unbind the primary scene; switch it or end the session first");
                     return false;
                 }
-                clear_world_context_scene_references(_context, scene);
+                forget_scene(scene);
                 _bound_scenes.erase(existing);
                 return unbind_world_context_scene(_context, scene);
             }
@@ -323,7 +325,7 @@ namespace termin {
                 if (existing == _bound_scenes.end()) {
                     return;
                 }
-                clear_world_context_scene_references(_context, scene);
+                forget_scene(scene);
                 _bound_scenes.erase(existing);
                 if (!unbind_world_context_scene(_context, scene)) {
                     tc_log(TC_LOG_ERROR, "[RuntimeSession] Failed to unbind a scene before destruction");
@@ -362,13 +364,19 @@ namespace termin {
 
             bool has_pending_work() const {
                 return world_context_has_pending_request(_context) ||
+                       (_preparing && _preparing->resources.status() != TC_LOAD_PENDING) ||
                        (_engine._scene_loader && _engine._scene_loader->ready());
             }
 
             void process_primary_scene_request() {
+                if (_preparing && _preparing->resources.status() == TC_LOAD_PENDING) return;
+                // Keep the roots and, for new scenes, the private allocation
+                // alive through registration and the entire switch transaction.
+                auto prepared = std::move(_preparing);
                 auto* loader = _engine._scene_loader.get();
-                auto result = loader ? loader->take() : nullptr;
-                const auto request = result ? std::move(result->request) : take_world_context_primary_request(_context);
+                auto job = prepared ? std::move(prepared->job) : (loader ? loader->take() : nullptr);
+                auto request = prepared ? std::move(prepared->request) :
+                               job ? std::move(job->request) : take_world_context_primary_request(_context);
                 if (!request.id) return;
                 tc_scene_handle candidate = request.scene;
                 bool registered_here = false;
@@ -385,44 +393,53 @@ namespace termin {
                 try {
                     const SceneKey key{request.identity, SceneRole::Runtime};
                     auto& manager = _engine.scene_manager;
-                    if (result) {
-                        candidate = result->scene;
-                        const auto status = scene_request(_context);
-                        if (!tc_world_context_generation_is_valid(_context, result->generation) ||
-                            status.id != request.id || status.identity != key.identity ||
-                            status.state != SceneLoadState::Loading) {
-                            tc_log_error("[RuntimeSession] Discarding obsolete load '%s'", key.identity.c_str());
-                            return;
-                        }
-                        candidate = accept(key, *result);
-                        registered_here = true;
-                    } else if (!tc_scene_handle_valid(candidate)) {
+                    if (!prepared && !job && !tc_scene_handle_valid(candidate)) {
                         candidate = manager.get_scene(key);
                         if (tc_scene_handle_valid(candidate)) {
-                            if (!bind_scene(key, candidate)) {
-                                fail("world binding failed");
-                                return;
-                            }
+                            if (!bind_scene(key, candidate))
+                                throw std::runtime_error("world binding failed");
+                            request.scene = candidate;
                         } else {
-                            if (!loader) {
-                                fail("no scene load provider for this session");
-                                return;
-                            }
-                            auto job = std::make_unique<SceneLoader::Job>(
-                                request, tc_world_context_generation(_context));
-                            if (!tc_scene_alive(job->scene)) {
-                                fail("could not allocate scene for loading");
-                                return;
-                            }
+                            if (!loader) throw std::runtime_error("no scene load provider for this session");
+                            job = std::make_unique<SceneLoader::Job>(request, tc_world_context_generation(_context));
+                            if (!tc_scene_alive(job->scene))
+                                throw std::runtime_error("could not allocate scene for loading");
                             job = loader->submit(key, std::move(job));
                             if (!job) return;
-                            candidate = accept(key, *job);
-                            registered_here = true;
                         }
                     }
-                    if (!scene_is_candidate_identity(request.identity, candidate)) {
-                        fail("target must be registered, bound and inactive");
-                        return;
+                    if (job) {
+                        if (job->failure) std::rethrow_exception(job->failure);
+                        candidate = job->scene;
+                    }
+                    if (!valid_target(request, candidate, job.get()))
+                        throw std::runtime_error("target changed or is no longer inactive");
+
+                    if (!prepared) {
+                        prepared = prepare_resources(request, candidate, job.get());
+                        if (prepared && prepared->resources.status() == TC_LOAD_PENDING) {
+                            prepared->resources.on_complete([weak = std::weak_ptr(_engine._loop_state)](auto) {
+                                if (auto state = weak.lock()) wake_loop(state);
+                            });
+                            prepared->job = std::move(job);
+                            _preparing = std::move(prepared);
+                            return;
+                        }
+                    }
+                    if (prepared) {
+                        auto result = prepared->resources.status();
+                        if (result == TC_LOAD_CANCELLED) {
+                            cancel_scene_request(_context, request.id);
+                            return;
+                        }
+                        if (result != TC_LOAD_LOADED) {
+                            fail(prepared->resources.error());
+                            return;
+                        }
+                    }
+                    if (job) {
+                        candidate = accept(key, *job);
+                        registered_here = true;
                     }
                     const bool transition = scene_request_ready(_context, request.id);
                     if (registered_here) manager.notify_work_changed();
@@ -440,6 +457,47 @@ namespace termin {
             }
 
         private:
+            struct Preparation {
+                WorldContextSceneRequest request;
+                std::unique_ptr<SceneLoader::Job> job;
+                ResourcePreload resources;
+
+                Preparation(const WorldContextSceneRequest& request, const ResourceSet& roots)
+                    : request(request), resources(roots) {}
+            };
+
+            std::unique_ptr<Preparation> prepare_resources(const WorldContextSceneRequest& request,
+                                                           tc_scene_handle candidate,
+                                                           const SceneLoader::Job* job) const {
+                const auto policy = scene_resource_policy(_context);
+                if (policy.skipped()) return {};
+                const tc::ProfilerScope scope("Scene resource selection and enqueue", tc_profiler_enabled());
+                auto roots = policy.select(candidate);
+                // A project selector may have closed a bound scene.
+                if (!valid_target(request, candidate, job))
+                    throw std::runtime_error("target changed during resource selection");
+                return std::make_unique<Preparation>(request, roots);
+            }
+
+            bool valid_target(const WorldContextSceneRequest& request, tc_scene_handle candidate,
+                              const SceneLoader::Job* job) const {
+                const auto status = scene_request(_context);
+                if (status.id != request.id || status.state != SceneLoadState::Loading) return false;
+                if (!job) return scene_is_candidate_identity(request.identity, candidate);
+                return tc_world_context_generation_is_valid(_context, job->generation) &&
+                       tc_scene_alive(candidate) && !tc_scene_can_attach(candidate) &&
+                       tc_scene_get_mode(candidate) == TC_SCENE_MODE_INACTIVE &&
+                       !_engine.scene_manager.has_scene(SceneKey{request.identity, SceneRole::Runtime});
+            }
+
+            void forget_scene(tc_scene_handle scene) {
+                clear_world_context_scene_references(_context, scene);
+                if (_preparing && tc_scene_handle_eq(_preparing->request.scene, scene)) {
+                    cancel_scene_request(_context, _preparing->request.id);
+                    _preparing.reset();
+                }
+            }
+
             bool switch_primary(const WorldContextSceneRequest& request, tc_scene_handle candidate) {
                 if (!scene_is_transition_candidate(request.identity, candidate)) {
                     tc_log(TC_LOG_ERROR,
@@ -582,7 +640,7 @@ namespace termin {
                 if (_engine.render_topology.is_attached(scene)) {
                     _engine.rendering_manager.detach_scene_full(scene);
                 }
-                clear_world_context_scene_references(_context, scene);
+                forget_scene(scene);
             }
 
             bool restore_previous_primary(tc_scene_handle previous, tc_scene_mode mode) noexcept {
@@ -637,6 +695,7 @@ namespace termin {
             WorldControllerInstance _controller;
             tc_world_context* _context = nullptr;
             std::vector<tc_scene_handle> _bound_scenes;
+            std::unique_ptr<Preparation> _preparing;
             bool _active = false;
         };
 

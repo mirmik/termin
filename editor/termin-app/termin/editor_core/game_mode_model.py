@@ -6,7 +6,7 @@ from collections.abc import Callable
 
 from termin.base import log
 from termin.editor_core.signal import Signal
-from termin.engine import SceneKey, SceneRole
+from termin.engine import SceneKey, SceneRole, SceneTransitionState
 
 
 def _authoring_key(identity: str) -> SceneKey:
@@ -175,6 +175,15 @@ class GameModeModel:
             return
         primary = session.context.primary_scene
         if primary is None:
+            # The authoring view was detached before the first safe point.
+            # Keep waiting during preparation, but restore it on terminal failure.
+            status = session.context.scene_load_status
+            if session.primary_scene is None and status.transition in (
+                SceneTransitionState.FAILED, SceneTransitionState.CANCELLED
+            ):
+                reason = status.error or status.transition.name
+                log.error(f"[GameModeModel] Cannot activate '{status.identity}': {reason}")
+                self.set_game_mode(False)
             return
         if session.primary_scene is not None and primary.equal(session.primary_scene):
             return

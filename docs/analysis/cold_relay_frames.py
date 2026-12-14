@@ -6,9 +6,10 @@ import os
 import sys
 from pathlib import Path
 from time import monotonic, sleep
+from unittest.mock import patch
 
 from termin.base.profiler import Profiler
-from termin.engine import world_context
+from termin.engine import SceneResourcePolicy, WorldContext, collect_scene_resources, world_context
 from termin.stdlib import sync_stdlib
 
 # The SDK interpreter runs in isolated mode without the script directory.
@@ -74,7 +75,18 @@ class FrameProbe(MenuProbe):
             menu.open_page("levels")
             menu.select_mission(next(i for i, m in enumerate(menu.missions) if m.scene == MISSION))
             self.frame()
-            self.launch(menu, world)
+            if self.policy is not None:
+                # Change only the policy on the menu's real transition request.
+                transition = WorldContext.transition_to
+
+                def request(context, identity):
+                    assert identity == MISSION
+                    return transition(context, identity, resources=self.policy)
+
+                with patch.object(WorldContext, "transition_to", request):
+                    self.launch(menu, world)
+            else:
+                self.launch(menu, world)
             self.wait_for_scene(world, MISSION)
             for _ in range(19):
                 self.frame()
@@ -109,11 +121,21 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--repeat", action="store_true")
     mode.add_argument("--menu-stall", type=float, help="Seconds to pause before frame 55")
+    policy = parser.add_mutually_exclusive_group()
+    policy.add_argument("--snow-only", action="store_true", help="Prepare just the two snow materials on first entry")
+    policy.add_argument("--skip-resources", action="store_true", help="Skip automatic preparation on first entry")
     args = parser.parse_args()
     sync_stdlib(args.project)
     game = FrameProbe(args.project, MENU, width=960, height=540, fullscreen=False)
     assert game._background_scene_loading
     game.repeat = args.repeat
+    game.policy = None
+    if args.skip_resources:
+        game.policy = SceneResourcePolicy.skip()
+    elif args.snow_only:
+        from cold_relay_assets import select_snow
+
+        game.policy = SceneResourcePolicy.custom(lambda scene: select_snow(collect_scene_resources(scene)))
     game.stall = args.menu_stall
     game.output = args.output
     if game.stall is None:

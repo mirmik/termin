@@ -231,12 +231,13 @@ class HeadlessRuntime:
         )
 
     def _activate_primary_scene(self) -> None:
-        from termin.engine import require_world_context
+        from termin.engine import SceneResourcePolicy, require_world_context
 
         if self._engine is None or self.scene is None:
             raise HeadlessRuntimeError("Cannot activate a headless scene without EngineCore")
         context = require_world_context(self.scene, "HeadlessRuntime initial scene")
-        if not context.transition_to(self.scene_name):
+        # Synchronous entry must publish the primary in a single warm-up tick.
+        if not context.transition_to(self.scene_name, resources=SceneResourcePolicy.skip()):
             raise HeadlessRuntimeError("RuntimeSession rejected the initial headless scene")
         self._engine.tick(0.0)
 

@@ -20,7 +20,7 @@ from termin.default_assets.render.resource_loading import LoadStatus, request
 from termin.default_assets.render.shader_asset import ShaderAsset
 from termin.default_assets.render.texture_asset import TextureAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
-from termin.engine import SceneKey, SceneRole, world_context
+from termin.engine import SceneKey, SceneResourcePolicy, SceneRole, world_context
 from termin.player import PlayerRuntime, bake_lighting
 from termin.project_modules import runtime_scene
 from termin.render import BakedLighting, configure_project_render_phases, scene_render_state
@@ -61,7 +61,8 @@ def initialize(game, background, *, modules=False):
 
 def load_mission(game, identity, menu=None):
     world = world_context(game.scene)
-    if not world.preload_scene(identity):
+    # Isolate population from the independent collector and preload probes below.
+    if not world.preload_scene(identity, resources=SceneResourcePolicy.skip()):
         raise RuntimeError("Cannot queue mission")
     deadline = perf_counter() + 30
     count = 0
@@ -281,6 +282,23 @@ def measure_sharing(args):
         print("PROBE readers", readers, "shared", versions.pop())
 
 
+SNOW = {
+    "45aa9b10-29e6-5567-a13c-2e2d28671723": "FrostTrackedPlateau",
+    "ca9bfd14-602f-5e79-92ad-dd21cc53c7d0": "FrostTrackedTrail",
+}
+
+
+def select_snow(resources):
+    from termin.materials import TcMaterial
+
+    for item in resources:
+        if not isinstance(item, TcMaterial) or item.uuid not in SNOW:
+            resources.discard(item)
+    if len(resources) != 2:
+        raise RuntimeError("Expected two selected snow records")
+    return resources
+
+
 def collect_mission(game, args):
     from collections import Counter
     from termin.engine import SceneMode, collect_scene_resources, preload_resources
@@ -289,10 +307,6 @@ def collect_mission(game, args):
     scene = load_mission(game, args.scene)
     if scene is None or scene.get_mode() != SceneMode.INACTIVE:
         raise RuntimeError("ColdRelay must still be inactive")
-    snow = {
-        "45aa9b10-29e6-5567-a13c-2e2d28671723": "FrostTrackedPlateau",
-        "ca9bfd14-602f-5e79-92ad-dd21cc53c7d0": "FrostTrackedTrail",
-    }
     if not scene.count_components_of_type("SnowFootprints") or scene.count_components_of_type("UnknownComponent"):
         raise RuntimeError("Missing game component types")
     calls = Counter()
@@ -309,21 +323,17 @@ def collect_mission(game, args):
     finally:
         sys.setprofile(None)
         print("PROBE end collection", flush=True)
-    found = {item.uuid: item for item in resources if isinstance(item, TcMaterial) and item.uuid in snow}
+    found = {item.uuid: item for item in resources if isinstance(item, TcMaterial) and item.uuid in SNOW}
     print("PROBE resources", Counter(type(item).__name__ for item in resources), "ms", round(ms, 3))
-    print("PROBE snow", {snow[key]: value.is_loaded for key, value in found.items()}, "callbacks", calls)
-    if calls or scene.get_mode() != SceneMode.INACTIVE or found.keys() != snow.keys() or any(
+    print("PROBE snow", {SNOW[key]: value.is_loaded for key, value in found.items()}, "callbacks", calls)
+    if calls or scene.get_mode() != SceneMode.INACTIVE or found.keys() != SNOW.keys() or any(
         value.is_loaded for value in found.values()
     ):
         raise RuntimeError("Expected both cold snow records and no provider or start calls")
     if not (args.preload_snow or args.preload_all):
         return
     if args.preload_snow:
-        for item in resources:
-            if not isinstance(item, TcMaterial) or item.uuid not in snow:
-                resources.discard(item)
-        if len(resources) != 2:
-            raise RuntimeError("Expected two selected snow records")
+        select_snow(resources)
     woke = Event()
     events = []
 
@@ -344,7 +354,7 @@ def collect_mission(game, args):
         raise RuntimeError(f"Unexpected preload completion {events}: {op.error}")
     if scene.get_mode() != SceneMode.INACTIVE or not all(item.is_loaded for item in found.values()):
         raise RuntimeError("Expected resident snow materials on the inactive mission")
-    print("PROBE resident", {snow[key]: value.version for key, value in found.items()})
+    print("PROBE resident", {SNOW[key]: value.version for key, value in found.items()})
     # SnowFootprints::apply makes this copy on first contact. Measure that
     # particular operation before any second request can warm the records.
     sys.setprofile(profile)
