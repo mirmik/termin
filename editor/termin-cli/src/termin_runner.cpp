@@ -108,7 +108,7 @@ namespace {
             << "  --fullscreen              Start in desktop fullscreen mode.\n"
             << "  --list-monitors           List available screens for play and exit (no project required).\n"
             << "  --monitor <index|name>    Request a screen for play (Wayland windowed placement is compositor-controlled).\n"
-            << "  --set-monitor <index|name> Save a user default for future play commands (no project required).\n"
+            << "  --set-monitor <index|name> Save by name for future play commands (index requires a connected display).\n"
             << "  --show-monitor            Show the saved default screen.\n"
             << "  --clear-monitor           Restore automatic screen selection.\n"
             << "  --mcp                     Enable player MCP diagnostics in windowed or fullscreen runs.\n"
