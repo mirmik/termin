@@ -5,7 +5,7 @@
 #include <vector>
 
 #if defined(_WIN32)
-#include <process.h>
+#include "termin_windows_process.hpp"
 #else
 #include <cerrno>
 #include <cstring>
@@ -257,21 +257,20 @@ namespace {
         storage.push_back(dispatch.executable);
         storage.insert(storage.end(), dispatch.args.begin(), dispatch.args.end());
 
-        std::vector<char*> argv;
-        argv.reserve(storage.size() + 1);
-        for (std::string& arg : storage) {
-            argv.push_back(arg.data());
-        }
-        argv.push_back(nullptr);
-
 #if defined(_WIN32)
-        int code = _spawnv(_P_WAIT, dispatch.executable.c_str(), argv.data());
+        int code = termin_cli::spawn_wait(storage, _spawnv);
         if (code == -1) {
             std::cerr << "termin: failed to run " << dispatch.executable << "\n";
             return 127;
         }
         return code;
 #else
+        std::vector<char*> argv;
+        argv.reserve(storage.size() + 1);
+        for (std::string& arg : storage) {
+            argv.push_back(arg.data());
+        }
+        argv.push_back(nullptr);
         execv(dispatch.executable.c_str(), argv.data());
         std::cerr << "termin: failed to exec " << dispatch.executable << ": " << std::strerror(errno) << "\n";
         return 127;
