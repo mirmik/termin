@@ -1,16 +1,36 @@
 #include <assert.h>
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 #include "termin_visual_scene/tc_visual_annotation3d.h"
 #include "termin_visual_scene/tc_visual_scene3d.h"
+
+typedef struct traversal_probe {
+    tc_visual_scene3d_handle scene;
+    tc_visual_item3d_handle* expected;
+    size_t count;
+    size_t visits;
+    bool clear_on_last;
+    bool aborted;
+} traversal_probe;
+
+static void record_visit(traversal_probe* probe, tc_visual_item3d_handle handle) {
+    assert(probe->visits < probe->count);
+    assert(tc_visual_item3d_handle_eq(handle, probe->expected[probe->visits]));
+    ++probe->visits;
+    if (probe->clear_on_last && probe->visits == probe->count)
+        tc_visual_scene3d_clear(probe->scene);
+}
 
 typedef struct test_item3d {
     tc_visual_item3d item;
     int* deletes;
     double hit_distance;
     uint64_t hit_part;
+    traversal_probe* probe;
 } test_item3d;
 
 static void delete_item(tc_visual_item3d* item) {
@@ -27,12 +47,20 @@ hit_item(const tc_visual_item3d* item, const tc_visual_hit_test_context3d* conte
         return false;
     out->distance = value->hit_distance;
     out->part = value->hit_part;
+    if (value->probe)
+        record_visit(value->probe, item->handle);
     return true;
+}
+
+static bool paint_item(const tc_visual_item3d* item, tc_visual_item_paint_context3d* context) {
+    (void)item;
+    return tc_visual_item_paint_context3d_submit(context, "test.visit", NULL, 0);
 }
 
 static const tc_visual_item3d_vtable item_vtable = {
     .type_name = "termin.visual.test.CItem3D",
     .hit_test = hit_item,
+    .paint = paint_item,
 };
 
 static test_item3d* make_item(int* deletes) {
@@ -65,6 +93,102 @@ static bool collect_annotations(const tc_visual_draw_submission3d* submission, v
 static bool end_batch(void* data) {
     (void)data;
     return true;
+}
+
+static bool begin_probe(const tc_visual_view3d* view, void* data) {
+    (void)view;
+    traversal_probe* probe = data;
+    probe->visits = 0;
+    probe->aborted = false;
+    return true;
+}
+
+static bool submit_probe(const tc_visual_draw_submission3d* submission, void* data) {
+    record_visit(data, submission->item);
+    return true;
+}
+
+static void abort_probe(void* data) {
+    ((traversal_probe*)data)->aborted = true;
+}
+
+static tc_visual_item3d* make_probe_item(traversal_probe* probe, int* deletes) {
+    test_item3d* value = make_item(deletes);
+    value->hit_distance = 1.0; // Every candidate ties with the first survivor.
+    value->probe = probe;
+    return &value->item;
+}
+
+static void test_traversal(size_t count) {
+    int deletes = 0;
+    tc_visual_scene3d_handle scene = tc_visual_scene3d_create();
+    tc_visual_item3d_handle* expected = calloc(count, sizeof(*expected));
+    assert(expected);
+    traversal_probe probe = {.scene = scene, .expected = expected, .count = count};
+    tc_visual_draw_sink3d sink = {begin_probe, submit_probe, end_batch, abort_probe, &probe};
+    const tc_visual_view3d view = {.viewport_width = 32, .viewport_height = 32};
+    const tc_ray3 ray = {.direction = {1, 0, 0}};
+    tc_visual_hit_result3d hit;
+    for (size_t i = 0; i < count; ++i) {
+        expected[i] = tc_visual_scene3d_adopt_item(scene, make_probe_item(&probe, &deletes), delete_item);
+        assert(!tc_visual_item3d_handle_is_invalid(expected[i]));
+    }
+
+    // Recycle a slot at each list boundary and in the middle. Reusing the
+    // lowest slot must not move its new owner ahead of surviving items.
+    const size_t removals[] = {count - 1, count / 2, 0};
+    for (size_t i = 0; i < 3; ++i) {
+        const size_t index = removals[i];
+        const tc_visual_item3d_handle old = expected[index];
+        assert(tc_visual_scene3d_destroy_item(scene, old));
+        memmove(expected + index, expected + index + 1, (count - index - 1) * sizeof(*expected));
+        expected[count - 1] = tc_visual_scene3d_adopt_item(scene, make_probe_item(&probe, &deletes), delete_item);
+        assert(expected[count - 1].index == old.index && expected[count - 1].generation != old.generation);
+        assert(!tc_visual_item3d_is_valid(scene, old));
+    }
+    assert(tc_visual_scene3d_replace_item(scene, expected[0], make_probe_item(&probe, &deletes), delete_item));
+    tc_visual_item3d* first[2];
+    assert(tc_visual_scene3d_copy_items(scene, first, 2) == count);
+    for (size_t i = 0; i < 2; ++i)
+        assert(tc_visual_item3d_handle_eq(first[i]->handle, expected[i]));
+    tc_visual_item3d_handle* handles = calloc(count, sizeof(*handles));
+    assert(handles && tc_visual_scene3d_copy_item_handles(scene, handles, count) == count);
+    for (size_t i = 0; i < count; ++i)
+        assert(tc_visual_item3d_handle_eq(handles[i], expected[i]));
+    free(handles);
+
+    // Report scaling for both paths without imposing a machine-specific time limit.
+    const int repeats = 16;
+    const clock_t start = clock();
+    for (int i = 0; i < repeats; ++i) {
+        probe.visits = 0;
+        assert(tc_visual_scene3d_hit_test(scene, ray, &hit));
+        assert(probe.visits == count && tc_visual_item3d_handle_eq(hit.item, expected[0]));
+    }
+    const clock_t middle = clock();
+    for (int i = 0; i < repeats; ++i) {
+        assert(tc_visual_scene3d_paint(scene, &view, &sink));
+        assert(probe.visits == count && !probe.aborted);
+    }
+    const clock_t finish = clock();
+    const double scale = 1e6 / CLOCKS_PER_SEC / repeats;
+    printf("VisualScene3D: %zu items, hit_test %.2f us, paint %.2f us\n",
+           count, (middle - start) * scale, (finish - middle) * scale);
+
+    // Clearing a flat scene from the final callback must still abort the
+    // traversal, even though no further slot lookup would catch the change.
+    probe.clear_on_last = true;
+    probe.visits = 0;
+    assert(!tc_visual_scene3d_hit_test(scene, ray, &hit));
+    assert(tc_visual_item3d_handle_is_invalid(hit.item));
+    assert(tc_visual_scene3d_item_count(scene) == 0);
+    probe.count = 1;
+    expected[0] = tc_visual_scene3d_adopt_item(scene, make_probe_item(&probe, &deletes), delete_item);
+    assert(!tc_visual_scene3d_paint(scene, &view, &sink) && probe.aborted);
+    assert(tc_visual_scene3d_item_count(scene) == 0);
+    assert(deletes == (int)count + 5);
+    tc_visual_scene3d_destroy(scene);
+    free(expected);
 }
 
 static bool collect_mixed_annotations(const tc_visual_draw_submission3d* submission, void* data) {
@@ -127,6 +251,8 @@ static void test_annotations(void) {
 
 int main(void) {
     test_annotations();
+    for (size_t count = 128; count <= 2048; count *= 2)
+        test_traversal(count);
     int deletes = 0;
     tc_visual_scene3d_handle scene = tc_visual_scene3d_create();
     assert(tc_visual_scene3d_is_valid(scene));

@@ -102,6 +102,11 @@ namespace termin {
             return navmesh ? navmesh->version : 0;
         }
 
+        uint32_t tile_version() const {
+            tc_navmesh* navmesh = get();
+            return navmesh ? navmesh->tile_version : 0;
+        }
+
         tc_value serialize_to_value() const {
             tc_value d = tc_value_dict_new();
             if (!is_valid()) {

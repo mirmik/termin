@@ -39,7 +39,8 @@ struct tc_navmesh {
     const char* name;
     const char* agent_type;
     const char* coordinate_system;
-    uint32_t version;
+    uint32_t version;      // Any metadata change or tile publication.
+    uint32_t tile_version; // Replacement or removal of Detour data within this handle generation.
     uint32_t ref_count;
     uint32_t pool_index;
     uint8_t is_loaded;

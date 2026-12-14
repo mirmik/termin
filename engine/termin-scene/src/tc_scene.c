@@ -908,19 +908,44 @@ bool tc_component_set_lifecycle_priority(tc_component* c, tc_component_lifecycle
 // Update Loop
 // ============================================================================
 
+// A printf string precision counts bytes. If the first excluded byte is a
+// continuation, omit the entire code point that crosses the boundary.
+static int profile_utf8_prefix(const char* text, int limit) {
+    int n = 0;
+    while (n < limit && text[n])
+        ++n;
+    while (n > 0 && ((unsigned char)text[n] & 0xc0) == 0x80)
+        --n;
+    return n;
+}
+
 static void component_profile_name(const tc_component* component, char out_name[TC_PROFILER_MAX_NAME_LEN]) {
     const char* type_name = tc_component_type_name(component);
     const char* entity_name = tc_entity_handle_valid(component->owner) ? tc_entity_name(component->owner) : "detached";
+    if (!entity_name)
+        entity_name = "detached";
 
-    if (component->source_id && component->source_id[0] != '\0') {
-        snprintf(
-            out_name, TC_PROFILER_MAX_NAME_LEN, "%.24s @ %.20s [%.8s]", type_name, entity_name, component->source_id);
-        return;
+    const int type_len = profile_utf8_prefix(type_name, 24);
+    const char* id = component->source_id;
+    char address[TC_PROFILER_MAX_NAME_LEN];
+    int id_len;
+    int entity_limit = 20;
+    if (id && id[0]) {
+        id_len = profile_utf8_prefix(id, 8);
+    } else {
+        // Keep directly registered components distinct even without a source id.
+        id_len = snprintf(address, sizeof(address), "%p", (const void*)component);
+        id = address;
+        entity_limit = 16;
     }
 
-    // Directly registered components are allowed to have neither an owner nor
-    // an authoring source id. Keep those instances distinct in a live capture.
-    snprintf(out_name, TC_PROFILER_MAX_NAME_LEN, "%.24s @ %.16s [%p]", type_name, entity_name, (const void*)component);
+    // Reserve delimiters, the complete identifier and the terminating NUL.
+    const int remaining = TC_PROFILER_MAX_NAME_LEN - (int)sizeof(" @  []") - type_len - id_len;
+    if (entity_limit > remaining)
+        entity_limit = remaining;
+    const int entity_len = profile_utf8_prefix(entity_name, entity_limit);
+    snprintf(out_name, TC_PROFILER_MAX_NAME_LEN, "%.*s @ %.*s [%.*s]", type_len, type_name, entity_len, entity_name,
+             id_len, id);
 }
 
 static void profile_component_begin(const tc_component* component) {

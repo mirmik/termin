@@ -368,6 +368,9 @@ namespace tgfx_bindings {
             for (size_t i = 0; i < phase_count; ++i) {
                 nb::dict item = nb::cast<nb::dict>(phase_values[i]);
                 phase_marks.push_back(nb::cast<std::string>(item["phase_mark"]));
+                if (!tc_phase_name_is_valid(phase_marks.back().data(), phase_marks.back().size()))
+                    throw nb::value_error(("invalid shader phase name (maximum " + std::to_string(TC_PHASE_MARK_MAX - 1) +
+                                           " ASCII characters)").c_str());
                 tc_shader_program_phase_desc desc{};
                 desc.phase_mark = phase_marks.back().c_str();
                 desc.priority = item.contains("priority") ? nb::cast<int32_t>(item["priority"]) : 0;

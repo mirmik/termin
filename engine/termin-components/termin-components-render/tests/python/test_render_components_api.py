@@ -989,6 +989,33 @@ def test_world_text_component_hides_empty_text_from_draw_contract():
         configure_project_render_phases([""] * 48)
 
 
+def test_long_phase_names_never_route_world_text_to_a_shared_prefix():
+    mark = "pier." + "a" * 26
+    configure_project_render_phases([mark] + [""] * 47)
+    try:
+        text = WorldTextComponent(text="Pier", phase_mark=mark)
+        assert text.phase_mark == mark
+        assert text.phase_mask == (1 << 16) | RENDER_PHASE_ID
+        for invalid in (mark + "b", mark + "c", "opaque\x00extra"):
+            with pytest.raises(ValueError, match="31"):
+                configure_project_render_phases(["replacement"] + [""] * 46 + [invalid])
+            assert find_render_phase("replacement") == 0
+            assert find_render_phase(mark) == 1 << 16
+            with pytest.raises(ValueError, match="31"):
+                WorldTextComponent(text="Pier", phase_mark=invalid)
+            with pytest.raises(ValueError, match="31"):
+                text.phase_mark = invalid
+            assert text.phase_mark == mark
+            assert text.phase_mask == (1 << 16) | RENDER_PHASE_ID
+        with pytest.raises(ValueError):
+            configure_project_render_phases(["duplicate"] * 48)
+        assert find_render_phase(mark) == 1 << 16
+        text.phase_mark = ""
+        assert text.phase_mark == "transparent"
+    finally:
+        configure_project_render_phases([""] * 48)
+
+
 def test_world_text_component_is_inspectable():
     from termin.inspect import InspectRegistry
     from termin.scene import Entity
@@ -1023,6 +1050,11 @@ def test_world_text_component_is_inspectable():
     entity = Entity(name="world text")
     component = entity.add_component_by_name("WorldTextComponent")
     component.set_field("text", "Nf3")
+    component.set_field("phase_mark", "shadow")
+    component.set_field("phase_mark", "a" * 32)
+    assert component.get_field("phase_mark") == "shadow"
+    component.set_field("phase_mark", "")
+    assert component.get_field("phase_mark") == "transparent"
     component.set_field("anchor", "2")
     component.set_field("orientation", "1")
     component.set_field("plane_normal", [0.0, 0.0, 1.0])

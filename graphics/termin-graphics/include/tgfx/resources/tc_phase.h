@@ -41,6 +41,11 @@ enum tc_builtin_phase_index {
 #define TC_PHASE_EDITOR_DEBUG_TRANSPARENT (UINT64_C(1) << TC_PHASE_INDEX_EDITOR_DEBUG_TRANSPARENT)
 #define TC_PHASE_ALL UINT64_MAX
 #define TC_PHASE_PROJECT_CAPACITY (TC_PHASE_INDEX_COUNT - TC_PHASE_INDEX_USER_FIRST)
+// Storage includes the terminating NUL. Names use ASCII letters, digits, '_', '-' and '.'.
+#define TC_PHASE_MARK_MAX 32
+
+// Check a nonempty name before registration or copying into a phase field.
+TGFX_API bool tc_phase_name_is_valid(const char* name, size_t length);
 
 // Resolves an existing engine or project phase. Returns TC_PHASE_NONE when the
 // name is empty or has not been registered.
@@ -50,6 +55,9 @@ TGFX_API tc_phase_mask tc_phase_find(const char* name);
 // Names must be configured explicitly before assets/passes are loaded.
 // An empty name clears the slot. Duplicate, built-in, and invalid names fail.
 TGFX_API bool tc_phase_set_project_name(uint32_t project_index, const char* name);
+
+// Validate the full table before replacing any project slot.
+TGFX_API bool tc_phase_replace_project_names(const char* const* names, size_t count);
 
 // Returns the canonical name for a single-bit phase, or NULL for zero,
 // multi-bit masks, and unallocated project bits.

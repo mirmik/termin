@@ -621,8 +621,12 @@ void tc_material_foreach(tc_material_iter_fn callback, void* user_data) {
 // ============================================================================
 
 bool tc_phase_options_add(tc_phase_options* options, const char* mark, int32_t priority, tc_render_state state) {
-    if (!options || options->count >= TC_MATERIAL_MAX_MARKS || !mark || !*mark || strlen(mark) >= TC_PHASE_MARK_MAX) {
-        tc_log_error("tc_phase_options_add: invalid mark or phase option capacity exceeded");
+    if (!options || options->count >= TC_MATERIAL_MAX_MARKS) {
+        tc_log_error("tc_phase_options_add: invalid options or phase option capacity exceeded");
+        return false;
+    }
+    if (!mark || !tc_phase_name_is_valid(mark, strlen(mark))) {
+        tc_log_error("tc_phase_options_add: invalid phase name (maximum %d ASCII characters)", TC_PHASE_MARK_MAX - 1);
         return false;
     }
     for (size_t i = 0; i < options->count; ++i) {
@@ -672,6 +676,12 @@ tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* pha
     }
 
     const char* resolved_name = phase_mark ? phase_mark : "opaque";
+    const size_t length = strlen(resolved_name);
+    if (!tc_phase_name_is_valid(resolved_name, length)) {
+        tc_log_error("tc_material_add_phase: invalid phase '%s' (maximum %d ASCII characters)",
+                     resolved_name, TC_PHASE_MARK_MAX - 1);
+        return NULL;
+    }
     tc_phase_mask resolved_phase = tc_phase_find(resolved_name);
     if (resolved_phase == TC_PHASE_NONE) {
         tc_log(TC_LOG_ERROR, "tc_material_add_phase: phase '%s' is not present in the project registry", resolved_name);
@@ -696,7 +706,7 @@ tc_material_add_phase(tc_material* mat, tc_shader_handle shader, const char* pha
     phase->state = tc_render_state_opaque();
     phase->priority = priority;
 
-    strncpy(phase->phase_mark, resolved_name, TC_PHASE_MARK_MAX - 1);
+    memcpy(phase->phase_mark, resolved_name, length + 1);
 
     mat->phase_count++;
 

@@ -211,6 +211,57 @@ namespace {
         require(tc_navmesh_set_tiles(tc_navmesh_get(handle), &tile, 1), "resource tile update failed");
     }
 
+    void test_resource_metadata() {
+        tc_navmesh_init();
+        {
+            DetourPathfindingWorldComponent component;
+            component.navmesh_uuid = "surface-snapshot-metadata-test";
+            const auto handle = tc_navmesh_declare(component.navmesh_uuid.c_str(), "Floor");
+            auto data = make_tile();
+            set_resource(handle, data);
+            auto* resource = tc_navmesh_get(handle);
+            require(tc_navmesh_set_metadata(resource, "Floor", "Human", "z_up"), "metadata setup failed");
+            require(component.rebuild(), "cannot load metadata fixture");
+            const auto graph = component.surface_graph();
+            const auto generation = component.generation();
+            const auto tile_version = resource->tile_version;
+            const auto original = component.closest_point({5, 5, 0.3f});
+            require(graph && original.success, "metadata fixture must be queryable");
+
+            auto change = [&](const char* name, const char* agent, const char* system, bool changed) {
+                const auto version = resource->version;
+                require(tc_navmesh_set_metadata(resource, name, agent, system), "metadata update failed");
+                require(resource->version == version + (changed ? 1u : 0u), "incorrect resource version");
+                require(resource->tile_version == tile_version, "metadata changed tile version");
+                require(component.is_ready(), "metadata invalidated Detour readiness");
+                const auto point = component.closest_point({5, 5, 0.3f});
+                require(point.success && point.poly_ref == original.poly_ref, "metadata changed closest polygon");
+                require_point(point.point, original.point, "metadata moved closest point");
+                require(component.surface_graph() == graph, "metadata replaced the resource graph");
+                require(component.generation() == generation, "metadata caused a tile reload");
+            };
+            change("Floor", "Human", "z_up", false);
+            change("Renamed", "Human", "z_up", true);
+            require(tc_navmesh_handle_eq(handle, tc_navmesh_find_by_name("Renamed")), "new name was not published");
+            require(tc_navmesh_handle_is_invalid(tc_navmesh_find_by_name("Floor")), "old name still resolves");
+            change(nullptr, "Robot", "z_up", true);
+            require(std::string(resource->agent_type) == "Robot", "agent change was not published");
+            change("", "Robot", "recast_y_up", true);
+            require(std::string(resource->coordinate_system) == "recast_y_up", "coordinate change was not published");
+            change(nullptr, nullptr, "", true);
+            require(!resource->agent_type && !resource->coordinate_system, "empty fields must clear both labels");
+            change("Renamed", "", nullptr, false);
+
+            tc_navmesh_clear_tiles(resource);
+            require(resource->tile_version != tile_version && !component.is_ready(), "clear kept stale tile data");
+            require(!component.surface_graph(), "clear kept stale graph");
+            set_resource(handle, data);
+            require(component.closest_point({5, 5, 0.3f}).success, "restoring a tile must retry failed queries");
+            require(component.surface_graph() != graph, "restoring a tile kept the old graph");
+        }
+        tc_navmesh_shutdown();
+    }
+
     void test_resource_reload() {
         tc_navmesh_init();
         {
@@ -233,9 +284,11 @@ namespace {
             mesh = component.surface_snapshot();
             require(mesh != nullptr && mesh->generation > generation, "resource update must refresh snapshot");
             require_point(polygon(*mesh, 0).vertices[0], {0, 0, 2}, "same UUID reload kept stale geometry");
-            require(component.surface_graph() != initial_graph, "replacement raw tile must invalidate old graph");
+            const auto updated_graph = component.surface_graph();
+            require(updated_graph && updated_graph != initial_graph, "replacement raw tile must invalidate old graph");
             const auto updated = mesh->generation;
             const auto updated_version = tc_navmesh_get(handle)->version;
+            const auto updated_tile_version = tc_navmesh_get(handle)->tile_version;
             require(component.surface_snapshot()->generation == updated, "unchanged resource must retain generation");
 
             // Recycle the registry slot with the same UUID and same loaded version.
@@ -246,10 +299,13 @@ namespace {
             set_resource(replacement, data);
             set_resource(replacement, data);
             require(tc_navmesh_get(replacement)->version == updated_version, "replacement fixture version changed");
+            require(tc_navmesh_get(replacement)->tile_version == updated_tile_version,
+                    "replacement fixture tile version changed");
             require(!component.is_ready(), "replacement handle must invalidate readiness");
             mesh = component.surface_snapshot();
             require(mesh != nullptr && mesh->generation > updated, "handle replacement must refresh snapshot");
             require_point(polygon(*mesh, 0).vertices[0], {0, 0, 4}, "replacement resource kept stale geometry");
+            require(component.surface_graph() != updated_graph, "recycled handle kept the old graph");
             require(tc_navmesh_destroy(replacement), "replacement destroy failed");
             require(component.surface_snapshot() == nullptr, "destroyed resource must not expose old snapshot");
         }
@@ -299,6 +355,7 @@ namespace {
 
 int main() {
     test_snapshot();
+    test_resource_metadata();
     test_resource_reload();
     test_lazy_load_identity();
     return 0;
