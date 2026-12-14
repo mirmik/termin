@@ -802,7 +802,7 @@
       "required_capabilities": [
         "d3d11"
       ],
-      "reason": "Builds SceneApp without OpenGL and presents 30 frames from a display-owned D3D11 offscreen texture through WPF D3DImage with the debug layer enabled."
+      "reason": "Builds SceneApp without OpenGL, requests the D3D11 debug layer and checks cube coverage across a scene replacement during 30 WPF D3DImage presentations."
     },
     {
       "id": "android-apk-build-gate",
