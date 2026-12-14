@@ -135,28 +135,21 @@ class MaterialTextureSourceCatalog:
                         name,
                     )
                     return None
-                from termin.render.texture import Texture
-
-                texture = Texture.from_asset(asset)
-                return prepare_texture_preview_pixels(
-                    texture._image_data,
-                    asset.encoding,
-                )
-            if tag in ("rt_color", "rt_depth"):
-                from termin.graphics import TextureEncoding
-
+                texture = asset.texture_data
+            elif tag in ("rt_color", "rt_depth"):
                 texture = self.resolve_render_target(
                     name,
                     "depth" if tag == "rt_depth" else "color",
                 )
-                if texture is None:
-                    return None
-                encoding = (
-                    "srgb"
-                    if texture.encoding == TextureEncoding.SRGB
-                    else "linear"
-                )
-                return prepare_texture_preview_pixels(texture.data, encoding)
+            else:
+                return None
+            if texture is None:
+                return None
+            from termin.graphics import TextureEncoding
+
+            texture = texture.pinned()
+            encoding = "srgb" if texture.encoding == TextureEncoding.SRGB else "linear"
+            return prepare_texture_preview_pixels(texture.data, encoding)
         except Exception:
             _logger.exception("Failed to resolve material texture preview: %s/%s", tag, name)
         return None

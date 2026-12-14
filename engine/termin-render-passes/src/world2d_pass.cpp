@@ -78,9 +78,7 @@ namespace termin {
         }
 
         bool compatible_batch(const tc_render_item& lhs, const tc_render_item& rhs) {
-            return lhs.payload.world_quad.texture_handle.index == rhs.payload.world_quad.texture_handle.index &&
-                   lhs.payload.world_quad.texture_handle.generation ==
-                       rhs.payload.world_quad.texture_handle.generation &&
+            return lhs.payload.world_quad.texture == rhs.payload.world_quad.texture &&
                    lhs.payload.world_quad.sampling == rhs.payload.world_quad.sampling;
         }
 
@@ -251,9 +249,7 @@ namespace termin {
             for (size_t index = begin; index < end; ++index) {
                 append_quad_vertices(vertices, *submissions[order[index].submission_index]);
             }
-            // A previous batch may have triggered a loader that replaced or
-            // destroyed a texture. Check the original generation again.
-            tc_texture* source = tc_texture_get(first.payload.world_quad.texture_handle);
+            const tc_texture* source = first.payload.world_quad.texture;
             tgfx::TextureHandle texture = ctx.ctx2->device().ensure_tc_texture(source);
             const tgfx::SamplerHandle sampler = first.payload.world_quad.sampling == TC_WORLD_QUAD_SAMPLING_NEAREST
                                                     ? nearest_sampler_

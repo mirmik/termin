@@ -18,7 +18,7 @@ namespace tgfx {
         const char* texture_name(const tc_texture* texture) {
             if (!texture)
                 return "<null>";
-            return texture->header.name ? texture->header.name : texture->header.uuid;
+            return texture->name ? texture->name : texture->uuid;
         }
 
         float srgb_to_linear(float value) {

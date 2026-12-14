@@ -39,7 +39,6 @@ class TextureRuntimePlugin:
 
     def register(self, context: "AssetContext", result: "PreLoadResult") -> None:
         from termin.default_assets.render.texture_asset import TextureAsset
-        from termin.graphics import tc_texture_declare
 
         rm = context.resource_manager
         name = context.name
@@ -58,8 +57,6 @@ class TextureRuntimePlugin:
 
         asset.parse_spec(result.spec_data)
         rm.register_runtime_asset(self.type_id, name, asset, source_path=result.path, uuid=context.uuid)
-
-        tc_texture_declare(asset.uuid, name)
 
     def reload(self, context: "AssetContext", result: "PreLoadResult") -> bool:
         rm = context.resource_manager

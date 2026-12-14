@@ -912,14 +912,14 @@ bool tc_material_phase_declare_texture(tc_material_phase* phase,
 
     if (!tc_texture_handle_is_invalid(slot->texture)) {
         tc_texture_encoding encoding;
-        if (!tc_texture_get_encoding(slot->texture, &encoding)) {
+        if (!tc_texture_is_valid(slot->texture)) {
             tc_log(TC_LOG_ERROR,
                    "tc_material_phase_declare_texture: stale existing texture "
                    "for slot '%s'",
                    name);
             return false;
         }
-        if (encoding != (uint8_t)expected_encoding) {
+        if (tc_texture_get_encoding(slot->texture, &encoding) && encoding != (uint8_t)expected_encoding) {
             tc_log(TC_LOG_WARN,
                    "tc_material_phase_declare_texture: existing texture for slot '%s' "
                    "does not match %s encoding; keeping the binding unchanged",
@@ -976,8 +976,8 @@ bool tc_material_phase_accepts_texture(const tc_material_phase* phase, const cha
         return true;
     }
 
-    tc_texture_encoding encoding;
-    if (!tc_texture_get_encoding(texture, &encoding)) {
+    // A cold declaration can be bound before its pixel encoding is known.
+    if (!tc_texture_is_valid(texture)) {
         tc_log_error("tc_material_phase_set_texture: stale texture handle for slot '%s'", name);
         return false;
     }

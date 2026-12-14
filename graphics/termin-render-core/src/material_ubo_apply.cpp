@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <cstring>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -421,35 +422,70 @@ namespace termin {
         return cache.store(&domain, hint, inputs, std::move(staging));
     }
 
+    MaterialPhaseTextureReads::MaterialPhaseTextureReads(const tc_material_phase& phase) {
+        // Select all images before a reentrant upload can change another slot.
+        // The visitor diagnoses malformed counts and missing required bindings.
+        if (phase.texture_count > TC_MATERIAL_MAX_TEXTURES)
+            return;
+        for (size_t i = 0; i < phase.texture_count; ++i) {
+            const auto handle = phase.textures[i].texture;
+            if (!handle.generation || tc_texture_handle_is_invalid(handle))
+                continue;
+            size_t first = 0;
+            while (first < i && !tc_texture_handle_eq(phase.textures[first].texture, handle))
+                ++first;
+            if (first == i)
+                reads_[i] = TcTextureRead::read_loaded(handle);
+            captured_.slots[i] = first == i ? reads_[i].get() : captured_.slots[first];
+        }
+    }
+
     template<class Emit>
-    static void visit_material_phase_textures(const tc_material_phase& phase,
+    static bool visit_material_phase_textures(const tc_material_phase& phase,
                                               const tc_shader& shader,
                                               tgfx::IRenderDevice& device,
                                               const ResolvedMaterialTextureSources* texture_sources,
+                                              const tc_render_item_textures* captured,
                                               Emit emit) {
+        if (phase.texture_count > TC_MATERIAL_MAX_TEXTURES) {
+            tc::Log::error("[MaterialPipeline] malformed texture count %zu", phase.texture_count);
+            return false;
+        }
         // Resolve each phase texture's device image and sampler. Textures bind by
         // material property name so RenderContext2 can resolve kind/scope/backend
         // placement from tc_shader_resource_binding.
         for (size_t i = 0; i < phase.texture_count; i++) {
             const tc_material_texture& mat_tex = phase.textures[i];
-            if (tc_texture_handle_is_invalid(mat_tex.texture)) {
+            if (!mat_tex.texture.generation || tc_texture_handle_is_invalid(mat_tex.texture)) {
                 continue;
             }
-            const Tgfx2TextureBinding binding = resolve_tc_texture_binding(device, mat_tex.texture);
-            if (binding.texture) {
-                const tc_shader_resource_binding* rb = tc_shader_find_resource_binding(&shader, mat_tex.name);
-                if (rb && rb->kind == TC_SHADER_RESOURCE_TEXTURE) {
-                    emit(MaterialPhaseTextureBinding{rb, binding.texture, binding.sampler});
-                } else {
-                    if (!rb && tc_shader_has_resource_layout(&shader)) {
-                        continue;
-                    }
+            const tc_shader_resource_binding* rb = tc_shader_find_resource_binding(&shader, mat_tex.name);
+            if (!rb || rb->kind != TC_SHADER_RESOURCE_TEXTURE) {
+                if (rb || !tc_shader_has_resource_layout(&shader))
                     log_missing_material_resource_once(&shader,
                                                        mat_tex.name,
                                                        rb ? "reflected material resource is not a texture"
                                                           : "material texture has no reflected texture resource");
-                }
+                continue; // This shader variant does not consume the slot.
             }
+            // A frame must never re-resolve by handle: the record may already
+            // be gone, or may now contain a different image or sampler.
+            const auto* selected = captured ? captured->slots[i] : nullptr;
+            if (!selected || selected->pool_index != mat_tex.texture.index ||
+                selected->pool_generation != mat_tex.texture.generation) {
+                tc::Log::error("[MaterialPipeline] unavailable or mismatched texture for '%s'", mat_tex.name);
+                return false;
+            }
+            const Tgfx2TextureBinding binding = resolve_tc_texture_binding(device, *selected);
+            if (!binding.texture || !binding.sampler) {
+                tc::Log::error("[MaterialPipeline] shader '%s' cannot bind image and sampler for '%s' "
+                               "(index=%u gen=%u revision=%u)",
+                               shader_debug_name(&shader), mat_tex.name, selected->pool_index,
+                               selected->pool_generation, selected->revision);
+                return false;
+            }
+            if (!emit(MaterialPhaseTextureBinding{rb, binding.texture, binding.sampler, {}}, selected))
+                return false;
         }
 
         const tc_material* material = phase.owner_version;
@@ -478,20 +514,38 @@ namespace termin {
                                                           : "symbolic material texture has no reflected resource");
                     continue;
                 }
-                emit(MaterialPhaseTextureBinding{rb, resolved, {}});
+                if (!emit(MaterialPhaseTextureBinding{rb, resolved, {}, {}}, nullptr))
+                    return false;
             }
         }
+        return true;
     }
 
     std::vector<MaterialPhaseTextureBinding> resolve_material_phase_textures(
         const tc_material_phase& phase,
         const tc_shader& shader,
         tgfx::IRenderDevice& device,
-        const ResolvedMaterialTextureSources* texture_sources) {
+        const ResolvedMaterialTextureSources* texture_sources,
+        const tc_render_item_textures* captured) {
         std::vector<MaterialPhaseTextureBinding> result;
-        result.reserve(phase.texture_count);
-        visit_material_phase_textures(phase, shader, device, texture_sources,
-                                      [&](MaterialPhaseTextureBinding binding) { result.push_back(binding); });
+        if (phase.texture_count <= TC_MATERIAL_MAX_TEXTURES)
+            result.reserve(phase.texture_count);
+        std::optional<MaterialPhaseTextureReads> immediate;
+        if (!captured && phase.texture_count)
+            captured = immediate.emplace(phase).captured();
+        const auto append = [&](MaterialPhaseTextureBinding binding, const tc_texture* selected) {
+            if (selected) {
+                binding.source = TcTextureRead::retain(selected);
+                if (!binding.source) {
+                    tc::Log::error("[MaterialPipeline] cannot retain a deferred texture binding");
+                    return false;
+                }
+            }
+            result.push_back(std::move(binding));
+            return true;
+        };
+        if (!visit_material_phase_textures(phase, shader, device, texture_sources, captured, append))
+            result.clear();
         return result;
     }
 
@@ -499,7 +553,8 @@ namespace termin {
                                   const tc_shader* shader,
                                   tgfx::IRenderDevice& device,
                                   tgfx::RenderContext2& ctx,
-                                  const ResolvedMaterialTextureSources* texture_sources) {
+                                  const ResolvedMaterialTextureSources* texture_sources,
+                                  const tc_render_item_textures* captured) {
         const tc::ProfilerScope profile_scope("Pack material UBO");
         if (!phase || !shader)
             return false;
@@ -507,7 +562,6 @@ namespace termin {
         const tc_shader_resource_binding* material_rb =
             find_shader_abi_resource_binding(shader, ShaderAbiResourceId::MaterialParams);
 
-        bool bound_any = false;
         const bool has_authored_material_ubo_layout =
             shader->material_ubo_entry_count > 0 && shader->material_ubo_block_size > 0;
         const bool has_reflected_material_fields =
@@ -521,7 +575,6 @@ namespace termin {
                 // Packing errors are logged by pack_material_phase_uniforms.
             } else if (material_rb && material_rb->kind == TC_SHADER_RESOURCE_CONSTANT_BUFFER) {
                 ctx.bind_uniform_data(material_rb, staging.data(), static_cast<uint32_t>(staging.size()));
-                bound_any = true;
             } else {
                 log_missing_material_resource_once(shader,
                                                    TC_SHADER_RESOURCE_MATERIAL,
@@ -536,11 +589,11 @@ namespace termin {
             log_missing_material_resource_once(shader, TC_SHADER_RESOURCE_MATERIAL, reason);
         }
 
-        visit_material_phase_textures(*phase, *shader, device, texture_sources, [&](MaterialPhaseTextureBinding binding) {
+        const auto bind = [&](const MaterialPhaseTextureBinding& binding, const tc_texture*) {
             ctx.bind_texture(binding.resource, binding.texture, binding.sampler);
-            bound_any = true;
-        });
-        return bound_any;
+            return true;
+        };
+        return visit_material_phase_textures(*phase, *shader, device, texture_sources, captured, bind);
     }
 
 } // namespace termin

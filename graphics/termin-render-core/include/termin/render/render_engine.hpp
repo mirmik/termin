@@ -15,6 +15,7 @@
 #include "termin/render/render_pipeline.hpp"
 #include <termin/geom/rect2.hpp>
 #include <termin/geom/color.hpp>
+#include <tgfx/tgfx_texture_handle.hpp>
 #include <tgfx2/enums.hpp>
 #include <tgfx2/handles.hpp>
 
@@ -73,6 +74,10 @@ namespace termin {
 
         // Scene-local resolutions for symbolic material texture sources.
         ResolvedMaterialTextureSources material_texture_sources;
+
+        // A context borrows GPU handles from the device. Retain the versions
+        // selected for its outputs and named inputs until execution finishes.
+        std::vector<TcTextureRead> texture_versions;
     };
 
     // One immutable input bundle for a logical render target. Every pointer is

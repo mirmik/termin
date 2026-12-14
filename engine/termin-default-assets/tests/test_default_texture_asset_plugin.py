@@ -39,12 +39,13 @@ class FakeLoadedTextureAsset:
         return True
 
 
-class _DecodedTextureRecorder:
+class _DecodedTextureRecorder(TextureAsset):
     def __init__(self, source_path: Path) -> None:
-        self._source_path = source_path
-        self._name = source_path.stem
+        super().__init__(source_path=source_path, name=source_path.stem)
 
-    def _texture_from_decoded(self, decoded, source_path: str = ""):
+    def _texture_from_decoded(self, decoded, source_path, destination, expected_revision, settings):
+        assert destination._same_record(self.cached_data)
+        assert expected_revision == destination.revision == 0
         return decoded.format, source_path
 
 

@@ -78,20 +78,14 @@ TC_API float tc_render_target_get_clear_depth_value(tc_render_target_handle h);
 
 // --- Owned tc_textures -----------------------------------------------------
 //
-// Render targets own a color + depth tc_texture pair. Both are GPU-only
-// (tc_texture_storage_kind == GPU_FIRST) — no CPU pixel blob; the GPU
-// image is allocated by IRenderDevice::ensure_tc_texture when the bridge
-// first wraps the texture, and is rebuilt on size/format change because
-// `set_width / set_height` bump the tc_texture's `header.version`.
+// The render target owns a strong reference to each GPU-first attachment.
+// Both handles are weak and invalid until the first successful ensure.
+// Resize publishes both allocation descriptors together. Older reads keep
+// their images alive, including after a switch to XR or target destruction.
+// The render graph still sequences writes to the pixels in each GPU image.
 //
-// Defaults:
-//   color: RGBA16F, usage = SAMPLED | COLOR_ATTACHMENT | COPY_SRC | COPY_DST
-//   depth: DEPTH32F, usage = SAMPLED | DEPTH_ATTACHMENT
-//
-// Textures are created lazily in `tc_render_target_ensure_textures` —
-// before that call `get_color_texture` / `get_depth_texture` return
-// invalid handles. Most call-sites can just call `ensure_textures` once
-// after configuring the render target and then use the getters.
+// Default color is RGBA16F and depth is DEPTH32F. Both support sampling,
+// their respective attachment role, copy source and copy destination.
 TC_API void tc_render_target_ensure_textures(tc_render_target_handle h);
 TC_API tc_texture_handle tc_render_target_get_color_texture(tc_render_target_handle h);
 TC_API tc_texture_handle tc_render_target_get_depth_texture(tc_render_target_handle h);

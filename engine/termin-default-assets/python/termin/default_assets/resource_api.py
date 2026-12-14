@@ -620,15 +620,7 @@ class DefaultAssetResourceMixin:
         from termin.graphics import TcTexture
 
         if isinstance(texture, TcTexture):
-            tex_uuid = texture.uuid
-            if tex_uuid:
-                for asset in self._texture_registry.iter_assets():
-                    if asset.uuid == tex_uuid:
-                        return asset.name
-            tex_name = texture.name
-            if tex_name and self._texture_registry.get_asset(tex_name) is not None:
-                return tex_name
-            return None
+            return self._texture_registry.find_name(texture)
         for name, asset in self._texture_assets.items():
             if asset is texture:
                 return name

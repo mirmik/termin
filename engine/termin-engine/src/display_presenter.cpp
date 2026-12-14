@@ -1,7 +1,7 @@
 #include "display_presenter.hpp"
 #include "render_frame_planner.hpp"
 
-#include "termin/render/tgfx2_bridge.hpp"
+#include <tgfx/tgfx_texture_handle.hpp>
 
 #include <algorithm>
 #include <vector>
@@ -125,31 +125,22 @@ namespace termin::rendering_manager_detail {
 
             tc_render_target_handle rt = tc_viewport_get_render_target(viewport);
 
-            tgfx::TextureHandle src_color{};
-            int src_w = 0, src_h = 0;
-
-            if (tc_render_target_handle_valid(rt)) {
-                if (!tc_render_target_get_enabled(rt)) {
-                    continue;
-                }
-                if (tc_render_target_get_kind(rt) != TC_RENDER_TARGET_TEXTURE_2D) {
-                    continue;
-                }
-                src_color = wrap_tc_texture_as_tgfx2(*dev, tc_render_target_get_color_texture(rt));
-                src_w = tc_render_target_get_width(rt);
-                src_h = tc_render_target_get_height(rt);
-            } else {
+            if (!tc_render_target_handle_valid(rt) || !tc_render_target_get_enabled(rt) ||
+                tc_render_target_get_kind(rt) != TC_RENDER_TARGET_TEXTURE_2D)
                 continue;
-            }
 
-            if (!src_color || src_w == 0 || src_h == 0) {
+            const auto source_image = TcTextureRead::read(tc_render_target_get_color_texture(rt));
+            if (!source_image)
                 continue;
-            }
+            const auto src_color = dev->ensure_tc_texture(source_image.get());
+            if (!src_color)
+                continue;
 
             int px, py, pw, ph;
             tc_viewport_get_pixel_rect(viewport, &px, &py, &pw, &ph);
 
-            const Bounds2i source = Bounds2i::from_size(src_w, src_h);
+            const Bounds2i source = Bounds2i::from_size(static_cast<int>(source_image->width),
+                                                          static_cast<int>(source_image->height));
             const Bounds2i destination{px, py, px + pw, py + ph};
             if (record)
                 context->blit_region(src_color, display_color_tex, source, destination);

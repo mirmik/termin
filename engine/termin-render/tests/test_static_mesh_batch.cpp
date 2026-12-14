@@ -232,6 +232,7 @@ namespace {
 int main() {
     check_collision_index();
     tc_shader_init();
+    tc_texture_init();
     tc_mesh_init();
     tc_material_init();
     auto scene = tc_scene_new_named("static-batch-test");
@@ -493,6 +494,35 @@ int main() {
         assert(mixed_cache.stats().work_groups == 2 && mixed_cache.stats().output_batches == 0);
         assert(mixed_versions.items.size() == 2 && mixed_versions.items[0].material_shader == old_shader &&
                mixed_versions.items[1].material_shader == new_shader);
+
+        // A sampler-only publication keeps the GPU image, but changes the
+        // draw. It must split a batch if collection straddles the edit.
+        auto texture = termin::TcTexture::adopt(tc_texture_create("batch-sampler"));
+        const uint8_t pixel[] = {23, 42, 0, 255};
+        assert(texture.set_data({pixel, sizeof(pixel), 1, 1, 4}));
+        mat = tc_material_edit_begin(material);
+        assert(tc_material_phase_set_texture(&mat->phases[0], "color", texture.handle));
+        assert(tc_material_edit_commit(mat));
+        termin::RenderItemCollection mixed_samplers;
+        mixed_samplers.items = {grouped[0], grouped[1]};
+        assert(mixed_samplers.retain_material(mixed_samplers.items[0]));
+        auto sampler = texture.sampler();
+        sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
+        assert(texture.set_sampler(sampler));
+        assert(mixed_cache.apply(mixed_samplers, scene, UINT64_MAX, UINT64_MAX));
+        assert(mixed_cache.stats().work_groups == 2 && mixed_cache.stats().output_batches == 0);
+        assert(mixed_samplers.texture_versions().size() == 2);
+        const auto* before = mixed_samplers.items[0].material_textures->slots[0];
+        const auto* after = mixed_samplers.items[1].material_textures->slots[0];
+        assert(before->version == after->version && before->revision != after->revision);
+        assert(before->sampler.min_filter == TC_SAMPLER_FILTER_LINEAR);
+        assert(after->sampler.min_filter == TC_SAMPLER_FILTER_NEAREST);
+        termin::RenderItemCollection same_samplers;
+        same_samplers.items = {grouped[0], grouped[1]};
+        assert(mixed_cache.apply(same_samplers, scene, UINT64_MAX, UINT64_MAX));
+        assert(mixed_cache.stats().output_batches == 1 && same_samplers.items.size() == 1);
+        assert(same_samplers.items.front().material_textures->slots[0] == after);
+
         std::swap(grouped[0], grouped[1]);
         indexed_collect(UINT64_MAX, UINT64_MAX, 0);
         assert(indexed_cache.stats().rebuilt_batches == 1 && indexed_cache.stats().reused_batches == group_count - 1);
@@ -549,6 +579,7 @@ int main() {
     tc_scene_free(scene);
     assert(tc_material_release(material));
     tc_material_shutdown();
+    tc_texture_shutdown();
     tc_mesh_shutdown();
     tc_shader_shutdown();
 }

@@ -114,6 +114,17 @@ static void rt_slot_set_defaults(RenderTargetSlot* slot) {
     slot->depth_texture = tc_texture_handle_invalid();
 }
 
+static void rt_release_attachments(RenderTargetSlot* slot) {
+    const tc_texture_handle color = slot->color_texture;
+    const tc_texture_handle depth = slot->depth_texture;
+    slot->color_texture = tc_texture_handle_invalid();
+    slot->depth_texture = tc_texture_handle_invalid();
+    if (!tc_texture_handle_is_invalid(color))
+        tc_texture_release_handle(color);
+    if (!tc_texture_handle_is_invalid(depth))
+        tc_texture_release_handle(depth);
+}
+
 static void rt_slot_release_owned(RenderTargetSlot* slot) {
     if (!slot)
         return;
@@ -124,14 +135,7 @@ static void rt_slot_release_owned(RenderTargetSlot* slot) {
         free(slot->pipeline_params);
         slot->pipeline_params = NULL;
     }
-    if (!tc_texture_handle_is_invalid(slot->color_texture)) {
-        tc_texture_release_handle(slot->color_texture);
-        slot->color_texture = tc_texture_handle_invalid();
-    }
-    if (!tc_texture_handle_is_invalid(slot->depth_texture)) {
-        tc_texture_release_handle(slot->depth_texture);
-        slot->depth_texture = tc_texture_handle_invalid();
-    }
+    rt_release_attachments(slot);
 }
 
 void tc_render_target_pool_init(void) {
@@ -185,7 +189,7 @@ static bool rt_format_is_depth(tc_texture_format format) {
 
 static bool rt_color_contract_valid(tc_texture_format format, tc_texture_encoding encoding) {
     if (encoding == TC_TEXTURE_ENCODING_LINEAR)
-        return !rt_format_is_depth(format);
+        return !rt_format_is_depth(format) && tc_texture_format_bpp(format) != 0;
     if (encoding == TC_TEXTURE_ENCODING_SRGB)
         return format == TC_TEXTURE_RGBA8;
     return false;
@@ -344,12 +348,14 @@ void tc_render_target_pool_free(tc_render_target_handle h) {
         return;
     }
 
-    RenderTargetSlot* slot = &RT_SLOTS[h.index];
-    tc_scene_request_render(slot->scene);
-    rt_slot_release_owned(slot);
-    rt_slot_set_defaults(slot);
+    // Release outside the pool slot. A final texture release may call hooks
+    // which allocate other targets and relocate the pool.
+    RenderTargetSlot retired = RT_SLOTS[h.index];
+    rt_slot_set_defaults(&RT_SLOTS[h.index]);
     const tc_handle pool_handle = {h.index, h.generation};
     tc_pool_free_slot(&g_render_target_pool, pool_handle);
+    tc_scene_request_render(retired.scene);
+    rt_slot_release_owned(&retired);
 }
 
 void tc_render_target_pool_foreach(tc_render_target_pool_iter_fn callback, void* user_data) {
@@ -390,16 +396,8 @@ void tc_render_target_set_kind(tc_render_target_handle h, tc_render_target_kind 
     if (RT_SLOTS[h.index].kind == kind)
         return;
     RT_SLOTS[h.index].kind = kind;
-    if (kind == TC_RENDER_TARGET_XR_STEREO) {
-        if (!tc_texture_handle_is_invalid(RT_SLOTS[h.index].color_texture)) {
-            tc_texture_release_handle(RT_SLOTS[h.index].color_texture);
-            RT_SLOTS[h.index].color_texture = tc_texture_handle_invalid();
-        }
-        if (!tc_texture_handle_is_invalid(RT_SLOTS[h.index].depth_texture)) {
-            tc_texture_release_handle(RT_SLOTS[h.index].depth_texture);
-            RT_SLOTS[h.index].depth_texture = tc_texture_handle_invalid();
-        }
-    }
+    if (kind == TC_RENDER_TARGET_XR_STEREO)
+        rt_release_attachments(&RT_SLOTS[h.index]);
     tc_render_target_request_render(h);
 }
 
@@ -426,25 +424,52 @@ const char* tc_render_target_get_name(tc_render_target_handle h) {
     return RT_SLOTS[h.index].name;
 }
 
-// Resize an already-allocated tc_texture in place. Bumps `header.version`
-// so the bridge re-creates the GPU image on the next wrap call. No-op if
-// the handle is invalid (textures haven't been ensured yet).
-static void rt_resize_owned_texture(tc_texture_handle h, uint32_t width, uint32_t height) {
-    if (tc_texture_handle_is_invalid(h))
-        return;
-    tc_texture* tex = tc_texture_get(h);
-    if (!tex)
-        return;
-    tc_texture_set_size_format(tex, width, height, (tc_texture_format)tex->format);
+// The render target has one writer. Keep the previous images until the
+// complete pair and all slot fields agree. A retirement callback may resize,
+// delete or even replace the target at this index.
+static bool rt_configure_attachments(tc_render_target_handle h, tc_texture_handle color, tc_texture_handle depth,
+                                     uint32_t width, uint32_t height,
+                                     tc_texture_format color_format, tc_texture_encoding color_encoding,
+                                     tc_texture_format depth_format) {
+    const tc_texture* old_color = NULL;
+    const tc_texture* old_depth = NULL;
+    // Allocation remains lazy until the first ensure.
+    if (!tc_texture_handle_is_invalid(color) || !tc_texture_handle_is_invalid(depth)) {
+        const tc_texture_target_desc targets[] = {
+            {color, width, height, color_format, color_encoding, RT_DEFAULT_COLOR_USAGE},
+            {depth, width, height, depth_format, TC_TEXTURE_ENCODING_LINEAR, RT_DEFAULT_DEPTH_USAGE},
+        };
+        old_color = tc_texture_read(color);
+        old_depth = tc_texture_read(depth);
+        if (!old_color || !old_depth || !tc_texture_configure_targets(targets, 2)) {
+            tc_texture_read_release(old_color);
+            tc_texture_read_release(old_depth);
+            tc_log_error("[tc_render_target] failed to publish %ux%u attachments", width, height);
+            return false;
+        }
+    }
+
+    RenderTargetSlot* slot = &RT_SLOTS[h.index];
+    slot->width = (int)width;
+    slot->height = (int)height;
+    slot->color_format = color_format;
+    slot->color_encoding = color_encoding;
+    slot->depth_format = depth_format;
+    slot->color_texture = color;
+    slot->depth_texture = depth;
+    tc_texture_read_release(old_color);
+    tc_texture_read_release(old_depth);
+    return true;
 }
 
-static void rt_reformat_owned_texture(tc_texture_handle h, uint32_t width, uint32_t height, tc_texture_format format) {
-    if (tc_texture_handle_is_invalid(h))
+static void rt_resize(tc_render_target_handle h, int width, int height) {
+    const RenderTargetSlot* slot = &RT_SLOTS[h.index];
+    if (slot->width == width && slot->height == height)
         return;
-    tc_texture* tex = tc_texture_get(h);
-    if (!tex)
+    if (!rt_configure_attachments(h, slot->color_texture, slot->depth_texture, (uint32_t)width, (uint32_t)height,
+                                  slot->color_format, slot->color_encoding, slot->depth_format))
         return;
-    tc_texture_set_size_format(tex, width, height, format);
+    tc_render_target_request_render(h);
 }
 
 void tc_render_target_set_width(tc_render_target_handle h, int width) {
@@ -453,15 +478,7 @@ void tc_render_target_set_width(tc_render_target_handle h, int width) {
     const int height = RT_SLOTS[h.index].height;
     if (!rt_dimensions_valid(width, height, "width update"))
         return;
-    if (RT_SLOTS[h.index].width == width)
-        return; // No-op on same size — skips
-                // a needless version bump that
-                // would force a per-frame
-                // GPU image re-create.
-    RT_SLOTS[h.index].width = width;
-    rt_resize_owned_texture(RT_SLOTS[h.index].color_texture, (uint32_t)width, (uint32_t)RT_SLOTS[h.index].height);
-    rt_resize_owned_texture(RT_SLOTS[h.index].depth_texture, (uint32_t)width, (uint32_t)RT_SLOTS[h.index].height);
-    tc_render_target_request_render(h);
+    rt_resize(h, width, height);
 }
 
 int tc_render_target_get_width(tc_render_target_handle h) {
@@ -476,12 +493,7 @@ void tc_render_target_set_height(tc_render_target_handle h, int height) {
     const int width = RT_SLOTS[h.index].width;
     if (!rt_dimensions_valid(width, height, "height update"))
         return;
-    if (RT_SLOTS[h.index].height == height)
-        return; // No-op on same size.
-    RT_SLOTS[h.index].height = height;
-    rt_resize_owned_texture(RT_SLOTS[h.index].color_texture, (uint32_t)RT_SLOTS[h.index].width, (uint32_t)height);
-    rt_resize_owned_texture(RT_SLOTS[h.index].depth_texture, (uint32_t)RT_SLOTS[h.index].width, (uint32_t)height);
-    tc_render_target_request_render(h);
+    rt_resize(h, width, height);
 }
 
 int tc_render_target_get_height(tc_render_target_handle h) {
@@ -519,9 +531,10 @@ void tc_render_target_set_color_format(tc_render_target_handle h, tc_texture_for
     }
     if (RT_SLOTS[h.index].color_format == format)
         return;
-    RT_SLOTS[h.index].color_format = format;
-    rt_reformat_owned_texture(
-        RT_SLOTS[h.index].color_texture, (uint32_t)RT_SLOTS[h.index].width, (uint32_t)RT_SLOTS[h.index].height, format);
+    const RenderTargetSlot* slot = &RT_SLOTS[h.index];
+    if (!rt_configure_attachments(h, slot->color_texture, slot->depth_texture, (uint32_t)slot->width,
+                                  (uint32_t)slot->height, format, slot->color_encoding, slot->depth_format))
+        return;
     tc_render_target_request_render(h);
 }
 
@@ -537,13 +550,9 @@ void tc_render_target_set_color_encoding(tc_render_target_handle h, tc_texture_e
     }
     if (slot->color_encoding == encoding)
         return;
-    slot->color_encoding = encoding;
-    if (!tc_texture_handle_is_invalid(slot->color_texture)) {
-        tc_texture* texture = tc_texture_get(slot->color_texture);
-        if (texture && !tc_texture_set_encoding(texture, encoding)) {
-            tc_log_error("[tc_render_target] failed to apply color encoding to owned texture");
-        }
-    }
+    if (!rt_configure_attachments(h, slot->color_texture, slot->depth_texture, (uint32_t)slot->width,
+                                  (uint32_t)slot->height, slot->color_format, encoding, slot->depth_format))
+        return;
     tc_render_target_request_render(h);
 }
 
@@ -593,9 +602,10 @@ void tc_render_target_set_depth_format(tc_render_target_handle h, tc_texture_for
     }
     if (RT_SLOTS[h.index].depth_format == format)
         return;
-    RT_SLOTS[h.index].depth_format = format;
-    rt_reformat_owned_texture(
-        RT_SLOTS[h.index].depth_texture, (uint32_t)RT_SLOTS[h.index].width, (uint32_t)RT_SLOTS[h.index].height, format);
+    const RenderTargetSlot* slot = &RT_SLOTS[h.index];
+    if (!rt_configure_attachments(h, slot->color_texture, slot->depth_texture, (uint32_t)slot->width,
+                                  (uint32_t)slot->height, slot->color_format, slot->color_encoding, format))
+        return;
     tc_render_target_request_render(h);
 }
 
@@ -679,59 +689,26 @@ void tc_render_target_ensure_textures(tc_render_target_handle h) {
         return;
     }
 
-    const uint32_t w = (uint32_t)RT_SLOTS[idx].width;
-    const uint32_t height_ = (uint32_t)RT_SLOTS[idx].height;
-    const tc_texture_format color_format = RT_SLOTS[idx].color_format;
-    const tc_texture_encoding color_encoding = RT_SLOTS[idx].color_encoding;
-    const tc_texture_format depth_format = RT_SLOTS[idx].depth_format;
-
-    // The target owns the initial attachment reference. Published materials
-    // can keep an attachment alive after target destruction or a switch to XR.
-    if (tc_texture_handle_is_invalid(RT_SLOTS[idx].color_texture)) {
-        tc_texture_handle ch = tc_texture_create_transient();
-        tc_texture* tex = tc_texture_get(ch);
-        if (tex) {
-            tc_texture_set_storage_kind(tex, TC_TEXTURE_STORAGE_GPU_FIRST);
-            tc_texture_set_usage(tex, RT_DEFAULT_COLOR_USAGE);
-            if (!tc_texture_set_encoding(tex, color_encoding)) {
-                tc_log_error("[tc_render_target] failed to initialize color texture encoding");
-            }
-            tc_texture_set_size_format(tex, w, height_, color_format);
-            RT_SLOTS[idx].color_texture = ch;
-        } else {
-            tc_log_error("[tc_render_target] failed to create color texture");
-        }
-    } else {
-        tc_texture* tex = tc_texture_get(RT_SLOTS[idx].color_texture);
-        if (tex && (tex->width != w || tex->height != height_ || tex->format != color_format ||
-                    tex->encoding != color_encoding)) {
-            tc_texture_set_storage_kind(tex, TC_TEXTURE_STORAGE_GPU_FIRST);
-            tc_texture_set_usage(tex, RT_DEFAULT_COLOR_USAGE);
-            if (!tc_texture_set_encoding(tex, color_encoding)) {
-                tc_log_error("[tc_render_target] failed to synchronize color texture encoding");
-            }
-            tc_texture_set_size_format(tex, w, height_, color_format);
-        }
-    }
-
-    if (tc_texture_handle_is_invalid(RT_SLOTS[idx].depth_texture)) {
-        tc_texture_handle dh = tc_texture_create_transient();
-        tc_texture* tex = tc_texture_get(dh);
-        if (tex) {
-            tc_texture_set_storage_kind(tex, TC_TEXTURE_STORAGE_GPU_FIRST);
-            tc_texture_set_usage(tex, RT_DEFAULT_DEPTH_USAGE);
-            tc_texture_set_size_format(tex, w, height_, depth_format);
-            RT_SLOTS[idx].depth_texture = dh;
-        } else {
-            tc_log_error("[tc_render_target] failed to create depth texture");
-        }
-    } else {
-        tc_texture* tex = tc_texture_get(RT_SLOTS[idx].depth_texture);
-        if (tex && (tex->width != w || tex->height != height_ || tex->format != depth_format)) {
-            tc_texture_set_storage_kind(tex, TC_TEXTURE_STORAGE_GPU_FIRST);
-            tc_texture_set_usage(tex, RT_DEFAULT_DEPTH_USAGE);
-            tc_texture_set_size_format(tex, w, height_, depth_format);
-        }
+    // Until both descriptors publish, new handles remain private. The target
+    // adopts the initial references. Materials may keep either record alive.
+    tc_texture_handle color = RT_SLOTS[idx].color_texture;
+    tc_texture_handle depth = RT_SLOTS[idx].depth_texture;
+    const bool create_color = tc_texture_handle_is_invalid(color);
+    const bool create_depth = tc_texture_handle_is_invalid(depth);
+    if (create_color)
+        color = tc_texture_create_transient();
+    if (create_depth)
+        depth = tc_texture_create_transient();
+    const RenderTargetSlot* slot = &RT_SLOTS[idx];
+    if (tc_texture_handle_is_invalid(color) || tc_texture_handle_is_invalid(depth) ||
+        !rt_configure_attachments(h, color, depth, (uint32_t)slot->width, (uint32_t)slot->height, slot->color_format,
+                                  slot->color_encoding, slot->depth_format)) {
+        if (create_color && !tc_texture_handle_is_invalid(color))
+            tc_texture_release_handle(color);
+        if (create_depth && !tc_texture_handle_is_invalid(depth))
+            tc_texture_release_handle(depth);
+        tc_log_error("[tc_render_target] failed to ensure color and depth textures");
+        return;
     }
 }
 

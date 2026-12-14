@@ -347,15 +347,7 @@ class DefaultResourceAccessorsMixin:
             return self.get_audio_clip_by_uuid(uuid)
 
         if kind in ("texture", "tc_texture"):
-            from termin.graphics import TcTexture
-
-            asset = self.get_texture_asset_by_uuid(uuid)
-            if asset:
-                texture = TcTexture.from_uuid(asset.uuid)
-                if texture.is_valid:
-                    return texture
-                return asset.texture_data
-            return None
+            return self._texture_registry.get_by_uuid(uuid)
 
         if kind == "ui_document":
             from termin.gui_native import UiDocumentAsset

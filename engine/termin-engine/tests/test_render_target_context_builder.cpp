@@ -2,6 +2,7 @@
 #include "render_target_context_builder.hpp"
 
 #include <algorithm>
+#include <functional>
 #include <memory>
 #include <span>
 #include <unordered_map>
@@ -15,6 +16,7 @@
 
 extern "C" {
 #include "render/tc_render_target.h"
+#include "tcbase/tc_resource.h"
 #include "tgfx/resources/tc_texture.h"
 #include "tgfx/resources/tc_texture_registry.h"
 }
@@ -76,10 +78,14 @@ namespace {
         void submit(tgfx::ICommandList&) override {}
         void present() override {}
 
-        tgfx::TextureHandle ensure_tc_texture(tc_texture* texture) override {
+        std::function<void(const tc_texture&)> on_texture;
+
+        tgfx::TextureHandle ensure_tc_texture(const tc_texture* texture) override {
             if (!texture)
                 return {};
-            return tgfx::TextureHandle{texture->header.pool_index + 100u};
+            if (on_texture)
+                on_texture(*texture);
+            return tgfx::TextureHandle{texture->pool_index + 100u};
         }
     };
 
@@ -104,7 +110,12 @@ TEST_CASE("Special render target providers inherit named pipeline textures") {
     REQUIRE(tc_render_target_handle_valid(xr));
     tc_render_target_set_kind(xr, TC_RENDER_TARGET_XR_STEREO);
 
+    auto file = termin::TcTexture::adopt(tc_texture_create("external-texture"));
+    const uint8_t bytes[] = {11, 12, 13, 14};
+    REQUIRE(file.set_data({bytes, sizeof(bytes), 1, 1, 4}));
+    const auto file_handle = file.handle;
     tc_value params = tc_value_dict_new();
+    tc_value_dict_set(&params, "EXTERNAL", tc_value_string("file:external-texture"));
     tc_value_dict_set(&params, "PANEL_COLOR", tc_value_string("PanelTexture"));
     tc_value_dict_set(&params, "UNUSED_COLOR", tc_value_string("UnusedTexture"));
     tc_render_target_set_pipeline_params(xr, &params);
@@ -135,6 +146,7 @@ TEST_CASE("Special render target providers inherit named pipeline textures") {
     const std::string base_context;
     termin::FrameGraphSchedule schedule;
     schedule.resources.insert("PANEL_COLOR");
+    schedule.resources.insert("EXTERNAL");
 
     termin::rendering_manager_detail::RenderTargetContextBuildRequest request{
         manager,
@@ -172,9 +184,9 @@ TEST_CASE("Special render target providers inherit named pipeline textures") {
     CHECK(!context.external_textures.contains("UNUSED_COLOR"));
     CHECK(!tc_texture_is_valid(tc_render_target_get_color_texture(unused)));
 
-    tc_texture* panel_texture = tc_texture_get(tc_render_target_get_color_texture(panel));
-    REQUIRE(panel_texture != nullptr);
-    CHECK(context.external_textures.at("PANEL_COLOR") == tgfx::TextureHandle{panel_texture->header.pool_index + 100u});
+    auto panel_texture = termin::TcTextureRead::read(tc_render_target_get_color_texture(panel));
+    REQUIRE(panel_texture);
+    CHECK(context.external_textures.at("PANEL_COLOR") == tgfx::TextureHandle{panel_texture->pool_index + 100u});
     const auto panel_source = std::find_if(
         context.material_texture_sources.begin(),
         context.material_texture_sources.end(),
@@ -183,10 +195,91 @@ TEST_CASE("Special render target providers inherit named pipeline textures") {
                    source.channel == "color";
         });
     REQUIRE(panel_source != context.material_texture_sources.end());
-    CHECK(panel_source->texture == tgfx::TextureHandle{panel_texture->header.pool_index + 100u});
+    CHECK(panel_source->texture == tgfx::TextureHandle{panel_texture->pool_index + 100u});
+
+    CHECK(context.external_textures.at("EXTERNAL") == tgfx::TextureHandle{file_handle.index + 100u});
+    // Color is referenced by both a pipeline slot and a material source.
+    REQUIRE_EQ(context.texture_versions.size(), 3u);
+    const auto held = std::find_if(context.texture_versions.begin(), context.texture_versions.end(),
+        [file_handle](const termin::TcTextureRead& v) { return v->pool_index == file_handle.index; });
+    REQUIRE(held != context.texture_versions.end());
+    const uint8_t replacement[] = {1, 2, 3, 4};
+    REQUIRE(file.set_data({replacement, sizeof(replacement), 1, 1, 4}));
+    file = {};
+    CHECK_FALSE(tc_texture_is_valid(file_handle));
+    CHECK_EQ(static_cast<const uint8_t*>((*held)->data)[0], 11u);
 
     tc_render_target_free(xr);
     tc_render_target_free(unused);
+    tc_render_target_free(panel);
+    host->close();
+    tc_texture_shutdown();
+}
+
+TEST_CASE("Binding snapshots pipeline slots and material source names across callbacks") {
+    tc_texture_init();
+    termin::RenderTopology topology;
+    termin::RenderingManager manager(topology);
+    termin::RenderEngine engine;
+    auto device = std::make_unique<ContextBuilderTestDevice>();
+    auto* test_device = device.get();
+    auto host = tgfx::GraphicsHost::adopt_isolated_device(std::move(device));
+    REQUIRE(host != nullptr);
+    engine.set_graphics_host(*host);
+    manager.set_render_engine(&engine);
+
+    const auto xr = tc_render_target_new("CallbackHeadset");
+    const auto panel = tc_render_target_new("OriginalPanel");
+    tc_render_target_set_kind(xr, TC_RENDER_TARGET_XR_STEREO);
+    tc_render_target_ensure_textures(panel);
+    const auto panel_color = tc_render_target_get_color_texture(panel);
+    REQUIRE(tc_texture_is_valid(panel_color));
+    auto file = termin::TcTexture::adopt(tc_texture_declare("callback-file", nullptr));
+    REQUIRE(file.is_valid());
+    tc_value params = tc_value_dict_new();
+    tc_value_dict_set(&params, "FIRST", tc_value_string("file:callback-file"));
+    tc_value_dict_set(&params, "SECOND", tc_value_string("file:callback-file"));
+    tc_render_target_set_pipeline_params(xr, &params);
+    tc_value_free(&params);
+
+    std::vector<tc_render_target_handle> targets{panel};
+    std::unordered_map<int, termin::RenderTargetContextProvider> providers;
+    std::unordered_set<uint64_t> warnings;
+    std::unordered_map<std::string, termin::RenderTargetContext> contexts;
+    std::unordered_map<std::string, tc_entity_handle> entities;
+    std::string name = "Stereo";
+    auto& context = contexts[name];
+    termin::rendering_manager_detail::RenderTargetContextBuildRequest request{
+        manager, &engine, xr, name, TC_ENTITY_HANDLE_INVALID, 100, 100, targets,
+        providers, warnings, contexts, entities, name};
+    test_device->on_texture = [&](const tc_texture& texture) {
+        if (texture.pool_index == panel_color.index)
+            tc_render_target_set_name(panel, "RenamedDuringUpload");
+    };
+    struct Loader {
+        tc_render_target_handle target;
+        termin::TcTexture& file;
+    } loader{xr, file};
+    tc_resource_set_loader([](const char*, void* user) {
+        auto& state = *static_cast<Loader*>(user);
+        tc_render_target_set_pipeline_params(state.target, nullptr);
+        const uint8_t bytes[] = {1, 2, 3, 4};
+        return state.file.set_data({bytes, sizeof(bytes), 1, 1, 4});
+    }, &loader);
+    const bool bound = termin::rendering_manager_detail::bind_render_target_context_resources(request);
+    tc_resource_clear_loader();
+    REQUIRE(bound);
+    CHECK(tc_render_target_get_pipeline_params(xr) == nullptr);
+    CHECK(context.external_textures.at("FIRST") == tgfx::TextureHandle{file.handle.index + 100u});
+    CHECK(context.external_textures.at("SECOND") == tgfx::TextureHandle{file.handle.index + 100u});
+    CHECK_EQ(std::string(tc_render_target_get_name(panel)), "RenamedDuringUpload");
+    REQUIRE_EQ(context.material_texture_sources.size(), 2u);
+    for (const auto& source : context.material_texture_sources)
+        CHECK_EQ(source.source_name, "OriginalPanel");
+
+    contexts.clear();
+    file = {};
+    tc_render_target_free(xr);
     tc_render_target_free(panel);
     host->close();
     tc_texture_shutdown();

@@ -323,7 +323,6 @@ namespace termin {
         std::memcpy(item.model_matrix, model.data, sizeof(item.model_matrix));
 
         auto& quad = item.payload.world_quad;
-        quad.texture = texture.get();
         quad.texture_handle = texture.handle;
         quad.min_x = static_cast<float>(rect.min_x);
         quad.min_z = static_cast<float>(rect.min_z);

@@ -5,8 +5,10 @@
 #include <span>
 #include <vector>
 
+#include <core/tc_render_item.h>
 #include <termin/render/material_texture_source.hpp>
 #include <termin/render/render_export.hpp>
+#include <tgfx/tgfx_texture_handle.hpp>
 #include <tgfx2/handles.hpp>
 
 extern "C" {
@@ -38,10 +40,27 @@ namespace termin {
     RENDER_CORE_API std::span<const uint8_t> pack_material_phase_uniforms(
         const tc_material_phase* phase, const tc_shader* shader, tgfx::FrameDataCache& cache);
 
+    // Direct passes without a RenderItemCollection keep this object alive
+    // until the last draw for this phase has been recorded. No heap storage.
+    class RENDER_CORE_API MaterialPhaseTextureReads {
+        TcTextureRead reads_[TC_MATERIAL_MAX_TEXTURES];
+        tc_render_item_textures captured_{};
+
+    public:
+        explicit MaterialPhaseTextureReads(const tc_material_phase& phase);
+        MaterialPhaseTextureReads(const MaterialPhaseTextureReads&) = delete;
+        MaterialPhaseTextureReads& operator=(const MaterialPhaseTextureReads&) = delete;
+        const tc_render_item_textures* captured() const& { return &captured_; }
+        const tc_render_item_textures* captured() const&& = delete;
+    };
+
     struct MaterialPhaseTextureBinding {
         const tc_shader_resource_binding* resource;
         tgfx::TextureHandle texture;
         tgfx::SamplerHandle sampler;
+        // Deferred consumers keep the selected image alive through submission.
+        // Symbolic sources are owned separately by the render target context.
+        TcTextureRead source;
     };
 
     // The returned resource pointers belong to the shader's reflected layout.
@@ -49,16 +68,20 @@ namespace termin {
         const tc_material_phase& phase,
         const tc_shader& shader,
         tgfx::IRenderDevice& device,
-        const ResolvedMaterialTextureSources* texture_sources = nullptr);
+        const ResolvedMaterialTextureSources* texture_sources = nullptr,
+        const tc_render_item_textures* captured = nullptr);
 
     // Dispatch entry point: if `shader` declares a material UBO layout,
     // packs + binds the phase's uniforms. Textures from phase->textures[] are
     // bound by reflected resource name. Missing reflected resources are logged.
-    // Returns true when any material resource was bound.
+    // Authored textures require a capture retained by the caller through
+    // draw recording. A phase with no resources is a successful no-op.
+    // Returns false if a required texture could not be bound. Skip the draw.
     RENDER_CORE_API bool apply_material_phase_ubo(const tc_material_phase* phase,
                                                   const tc_shader* shader,
                                                   tgfx::IRenderDevice& device,
                                                   tgfx::RenderContext2& ctx,
-                                                  const ResolvedMaterialTextureSources* texture_sources = nullptr);
+                                                  const ResolvedMaterialTextureSources* texture_sources = nullptr,
+                                                  const tc_render_item_textures* captured = nullptr);
 
 } // namespace termin

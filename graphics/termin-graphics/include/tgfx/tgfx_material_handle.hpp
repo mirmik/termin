@@ -342,7 +342,11 @@ namespace termin {
         bool set_uniform_mat4(const char* name, const Mat44f& mat) {
             return set_uniform(name, TC_UNIFORM_MAT4, mat.data);
         }
-        size_t set_texture(const char* name, TcTexture& tex) {
+        size_t set_texture(const char* name, const TcTexture& tex) {
+            if (tex.is_pinned()) {
+                tc_log_error("TcMaterial::set_texture: a material binding requires a texture record");
+                return 0;
+            }
             return set_texture(name, tex.handle);
         }
         size_t set_texture(const char* name, tc_texture_handle tex_handle) {

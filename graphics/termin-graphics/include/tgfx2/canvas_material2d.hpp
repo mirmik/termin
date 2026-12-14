@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "tgfx/tgfx_material_handle.hpp"
+#include "tgfx/tgfx_texture_handle.hpp"
 #include "tgfx2/handles.hpp"
 
 namespace tgfx {
@@ -23,6 +24,7 @@ namespace tgfx {
         std::string name;
         TextureHandle texture;
         SamplerHandle sampler;
+        termin::TcTextureRead source;
     };
 
     // Device-local snapshot. Asset handles and samplers are resolved by the

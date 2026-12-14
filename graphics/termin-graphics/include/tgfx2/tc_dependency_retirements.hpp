@@ -10,14 +10,15 @@ namespace tgfx {
     class IRenderDevice;
 
     // Registry callbacks can run on any executor. Only device operations touch
-    // the GPU. Observe each dependency before lookup, then drain on submit.
+    // the GPU. Observe each retained dependency before publishing
+    // a cache entry, then drain the matching version keys on submit.
     class TGFX2_API TcDependencyRetirements {
     public:
         TcDependencyRetirements();
         ~TcDependencyRetirements();
 
-        void observe(IRenderDevice& device, const tc_shader& shader);
-        void observe(IRenderDevice& device, const tc_texture& texture);
+        void observe(const tc_shader& shader);
+        void observe(const tc_texture& texture);
         void collect(IRenderDevice& device);
 
     private:

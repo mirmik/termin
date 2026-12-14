@@ -1,344 +1,359 @@
-// tc_texture_registry.c - Texture registry with pool + hash table
+// The store owns identity and publication. A read owns the entire sampler
+// revision. Sampler-only revisions share one GPU image identity, and changing
+// upload metadata on that image shares the same immutable bytes.
 #include "tgfx/resources/tc_texture_registry.h"
 #include "tc_dependency_registry_internal.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <tcbase/tc_log.h>
-#include <tcbase/tc_pool.h>
 #include <tcbase/tc_registry_utils.h>
-#include <tcbase/tc_resource_map.h>
+#include <tcbase/tc_resource_store.h>
 #include <tcbase/tc_string.h>
 
-// ============================================================================
-// Global state
-// ============================================================================
+static _Atomic(tc_resource_store*) store;
+static tc_pool_generation_epoch epoch;
+static registry_mutex bootstrap = REGISTRY_MUTEX_INITIALIZER;
+static uint64_t next_uuid = 1;
+static dependency_hooks hooks = DEPENDENCY_HOOKS_INIT;
+_Static_assert(TC_MAX_TEXTURE_DESTROY_HOOKS == sizeof(hooks.hooks) / sizeof(*hooks.hooks), "hook capacity");
 
-static dependency_registry textures = DEPENDENCY_REGISTRY_INIT;
+typedef struct texture_pixels {
+    _Atomic uint32_t refs;
+    unsigned char bytes[];
+} texture_pixels;
 
-typedef struct texture_record {
-    tc_texture data;
-    bool transient;
-} texture_record;
+typedef struct texture_image {
+    _Atomic uint32_t refs;
+    texture_pixels* pixels;
+} texture_image;
 
-static void texture_free_data(tc_texture* tex) {
-    if (!tex)
-        return;
-    if (tex->data) {
-        free(tex->data);
-        tex->data = NULL;
+typedef struct texture_storage {
+    tc_texture view;
+    texture_image* image;
+    char strings[];
+} texture_storage;
+
+static bool retain_shared(_Atomic uint32_t* refs) {
+    uint32_t count = atomic_load_explicit(refs, memory_order_relaxed);
+    while (count && count < UINT32_MAX) {
+        if (atomic_compare_exchange_weak_explicit(refs, &count, count + 1, memory_order_relaxed, memory_order_relaxed))
+            return true;
     }
+    tc_log_error("tc_texture: invalid shared reference count");
+    return false;
 }
 
-// ============================================================================
-// Lifecycle
-// ============================================================================
+static void dispose_texture(void* payload) {
+    texture_storage* storage = payload;
+    tc_texture* t = &storage->view;
+    texture_image* image = storage->image;
+    if (image && atomic_fetch_sub_explicit(&image->refs, 1, memory_order_acq_rel) == 1) {
+        // A rejected draft was never visible to a device. In particular it
+        // must not retire a concurrent winner with the same proposed key.
+        if (t->_snapshot)
+            dependency_notify(&hooks, t->pool_index, t->pool_generation, t->version);
+        if (image->pixels && atomic_fetch_sub_explicit(&image->pixels->refs, 1, memory_order_acq_rel) == 1)
+            free(image->pixels);
+        free(image);
+    }
+    free(storage);
+}
 
-static bool tex_init_locked(void) {
-    return dependency_init_locked(&textures);
+bool tc_texture_registry_add_destroy_hook(tc_texture_destroy_hook_fn cb, void* user) {
+    return dependency_add_hook(&hooks, cb, user);
+}
+
+void tc_texture_registry_remove_destroy_hook(tc_texture_destroy_hook_fn cb, void* user) {
+    dependency_remove_hook(&hooks, cb, user);
 }
 
 void tc_texture_init(void) {
-    dependency_lock(&textures);
-    bool ok = tex_init_locked();
-    dependency_unlock(&textures);
-    if (!ok)
-        tc_log_error("tc_texture_init: failed to initialize registry");
+    registry_lock(&bootstrap);
+    if (!store)
+        store = tc_resource_store_create(&epoch, dispose_texture);
+    registry_unlock(&bootstrap);
 }
 
 void tc_texture_shutdown(void) {
-    for (uint32_t i = 0; i < textures.pool.capacity; ++i) {
-        tc_texture* tex = dependency_at_locked(&textures, i);
-        if (tex) {
-            texture_free_data(tex);
-            free(tex);
-        }
-    }
-    dependency_shutdown(&textures);
-}
-
-// ============================================================================
-// Handle-based API
-// ============================================================================
-
-static tc_texture_handle tex_create(const char* uuid, const char* name, bool loaded, bool exclusive, bool transient) {
-    if (uuid && strlen(uuid) >= TC_UUID_SIZE) {
-        tc_log_error("tc_texture_create: UUID too long");
-        return TC_HANDLE_INVALID;
-    }
-    texture_record* record = calloc(1, sizeof(*record));
-    if (!record) {
-        tc_log_error("tc_texture_create: allocation failed");
-        return TC_HANDLE_INVALID;
-    }
-    record->transient = transient;
-    tc_texture* tex = &record->data;
-    tex->header.ref_count = transient ? 1 : 0;
-    tex->header.version = loaded ? 1 : 0;
-    tex->header.is_loaded = loaded;
-    tex->header.name = name && *name ? tc_intern_string(name) : NULL;
-    tex->flip_y = 1;
-    tex->encoding = TC_TEXTURE_ENCODING_LINEAR;
-    tex->sampler = tc_sampler_desc_default();
-    tex->storage_kind = TC_TEXTURE_STORAGE_CPU_FIRST;
-    tex->usage = TC_TEXTURE_USAGE_SAMPLED;
-
-    const char* error = NULL;
-    dependency_lock(&textures);
-    if (!tex_init_locked()) {
-        dependency_unlock(&textures);
-        free(tex);
-        tc_log_error("tc_texture_create: initialization failed");
-        return TC_HANDLE_INVALID;
-    }
-    if (uuid && *uuid) {
-        tc_handle existing = dependency_lookup_locked(&textures, textures.uuids, uuid);
-        if (!tc_handle_is_invalid(existing)) {
-            dependency_unlock(&textures);
-            free(tex);
-            if (exclusive)
-                tc_log_warn("tc_texture_create: uuid '%s' already exists", uuid);
-            return exclusive ? TC_HANDLE_INVALID : existing;
-        }
-        memcpy(tex->header.uuid, uuid, strlen(uuid) + 1);
-    } else {
-        do {
-            tc_generate_prefixed_uuid(tex->header.uuid, sizeof(tex->header.uuid), "tex", &textures.next_uuid);
-        } while (tc_resource_map_contains(textures.uuids, tex->header.uuid));
-    }
-    tc_handle h = dependency_insert_locked(&textures, tex->header.uuid, tex, &error);
-    tex->header.pool_index = h.index;
-    tex->pool_generation = h.generation;
-    dependency_unlock(&textures);
-    if (error) {
-        free(tex);
-        tc_log_error("tc_texture_create: %s", error);
-    }
-    return h;
-}
-
-tc_texture_handle tc_texture_create(const char* uuid) {
-    return tex_create(uuid, NULL, true, true, false);
-}
-
-tc_texture_handle tc_texture_create_transient(void) {
-    return tex_create(NULL, NULL, true, true, true);
+    // Bootstrap and teardown are externally serialized. Retained versions
+    // (including their strings) may outlive this entire registry epoch.
+    tc_resource_store* closing = store;
+    store = NULL;
+    tc_resource_store_close(closing);
 }
 
 tc_texture_handle tc_texture_find(const char* uuid) {
-    return dependency_find(&textures, uuid);
+    return store ? tc_resource_store_find(store, uuid) : TC_HANDLE_INVALID;
 }
-
 tc_texture_handle tc_texture_find_by_name(const char* name) {
-    if (!name)
-        return TC_HANDLE_INVALID;
-    tc_handle h = TC_HANDLE_INVALID;
-    dependency_lock(&textures);
-    for (uint32_t i = 0; i < textures.pool.capacity; ++i) {
-        tc_texture* tex = dependency_at_locked(&textures, i);
-        if (tex && tex->header.name && strcmp(tex->header.name, name) == 0) {
-            h = (tc_handle){i, textures.pool.generations[i]};
-            break;
-        }
-    }
-    dependency_unlock(&textures);
-    return h;
+    return store && name && *name ? tc_resource_store_find_name(store, name) : TC_HANDLE_INVALID;
 }
-
-tc_texture_handle tc_texture_get_or_create(const char* uuid) {
-    if (!uuid || !*uuid) {
-        tc_log_warn("tc_texture_get_or_create: empty UUID");
-        return TC_HANDLE_INVALID;
-    }
-    tc_handle existing = tc_texture_find(uuid);
-    return tc_handle_is_invalid(existing) ? tex_create(uuid, NULL, true, false, false) : existing;
-}
-
-static tc_texture_handle
-tc_texture_get_builtin_rgba8(const char* uuid, const uint8_t pixel[4], tc_texture_encoding encoding) {
-    tc_texture_handle handle = tc_texture_find(uuid);
-    if (!tc_texture_handle_is_invalid(handle)) {
-        return handle;
-    }
-
-    handle = tc_texture_create(uuid);
-    tc_texture* texture = tc_texture_get(handle);
-    if (!texture) {
-        tc_log(TC_LOG_ERROR, "tc_texture: failed to create built-in texture '%s'", uuid);
-        return tc_texture_handle_invalid();
-    }
-
-    const tc_texture_pixel_data pixels = {pixel, 4, 1, 1, 4};
-    if (!tc_texture_set_data(texture, &pixels, uuid, NULL)) {
-        tc_log(TC_LOG_ERROR, "tc_texture: failed to initialize built-in texture '%s'", uuid);
-        tc_texture_destroy(handle);
-        return tc_texture_handle_invalid();
-    }
-    tc_texture_set_transforms(texture, false, false, false);
-    if (!tc_texture_set_encoding(texture, encoding)) {
-        tc_log(TC_LOG_ERROR, "tc_texture: failed to set built-in texture '%s' encoding", uuid);
-        tc_texture_destroy(handle);
-        return tc_texture_handle_invalid();
-    }
-    return handle;
-}
-
-tc_texture_handle tc_texture_get_white_1x1(void) {
-    static const uint8_t pixel[4] = {255, 255, 255, 255};
-    return tc_texture_get_builtin_rgba8("__white_1x1__", pixel, TC_TEXTURE_ENCODING_LINEAR);
-}
-
-tc_texture_handle tc_texture_get_white_1x1_srgb(void) {
-    static const uint8_t pixel[4] = {255, 255, 255, 255};
-    return tc_texture_get_builtin_rgba8("__white_srgb_1x1__", pixel, TC_TEXTURE_ENCODING_SRGB);
-}
-
-tc_texture_handle tc_texture_get_normal_1x1(void) {
-    static const uint8_t pixel[4] = {128, 128, 255, 255};
-    return tc_texture_get_builtin_rgba8("__normal_1x1__", pixel, TC_TEXTURE_ENCODING_LINEAR);
-}
-
-// ============================================================================
-// Lazy loading API
-// ============================================================================
-
-tc_texture_handle tc_texture_declare(const char* uuid, const char* name) {
-    if (!uuid || !*uuid) {
-        tc_log_warn("tc_texture_declare: empty UUID");
-        return TC_HANDLE_INVALID;
-    }
-    tc_handle existing = tc_texture_find(uuid);
-    return tc_handle_is_invalid(existing) ? tex_create(uuid, name, false, false, false) : existing;
-}
-
-bool tc_texture_is_loaded(tc_texture_handle h) {
-    tc_texture* tex = tc_texture_get(h);
-    if (!tex)
-        return false;
-    return tex->header.is_loaded != 0;
-}
-
-bool tc_texture_ensure_loaded(tc_texture_handle h) {
-    tc_texture* tex = tc_texture_get(h);
-    if (!tex)
-        return false;
-    if (tex->header.is_loaded)
-        return true;
-
-    // Loading may grow the registry or destroy/recreate this resource. Keep
-    // identity outside the pool and never retain a pool pointer across it.
-    char uuid[TC_UUID_SIZE];
-    memcpy(uuid, tex->header.uuid, sizeof(uuid));
-    const bool success = tc_resource_request_load(uuid);
-    tex = tc_texture_get(h);
-    if (!tex || strcmp(tex->header.uuid, uuid) != 0) {
-        tc_log(TC_LOG_ERROR, "tc_texture_ensure_loaded: resource '%s' disappeared or changed identity during load", uuid);
-        return false;
-    }
-    if (!success) {
-        tc_log(TC_LOG_ERROR, "tc_texture_ensure_loaded: resource loader failed for '%s'", uuid);
-        return false;
-    }
-    tex->header.is_loaded = 1;
-    return true;
-}
-
-tc_texture* tc_texture_get(tc_texture_handle h) {
-    return dependency_get(&textures, h, "tc_texture");
-}
-
-bool tc_texture_is_valid(tc_texture_handle h) {
-    return dependency_get(&textures, h, NULL) != NULL;
-}
-
-bool tc_texture_acquire(tc_texture_handle h) {
-    dependency_lock(&textures);
-    tc_texture* tex = dependency_get_locked(&textures, h);
-    const bool exhausted = tex && tex->header.ref_count == UINT32_MAX;
-    const bool acquired = tex && !exhausted;
-    if (acquired)
-        ++tex->header.ref_count;
-    dependency_unlock(&textures);
-    if (exhausted)
-        tc_log_error("tc_texture_acquire: reference count exhausted");
-    return acquired;
-}
-
-static void texture_retire_and_unlock(tc_texture_handle h, tc_texture* tex) {
-    dependency_retire_and_unlock(&textures, h, tex->header.uuid);
-    texture_free_data(tex);
-    free(tex);
-}
-
-// Called with a validated nonzero owner count. A raw pointer can also refer
-// to a stand-alone texture, which has no private record or retirement policy.
-static bool texture_release_and_unlock(tc_texture* tex) {
-    const bool last = --tex->header.ref_count == 0;
-    const tc_texture_handle h = {tex->header.pool_index, tex->pool_generation};
-    if (last && dependency_get_locked(&textures, h) == tex && ((texture_record*)tex)->transient)
-        texture_retire_and_unlock(h, tex);
-    else
-        dependency_unlock(&textures);
-    return last;
-}
-
-bool tc_texture_release_handle(tc_texture_handle h) {
-    dependency_lock(&textures);
-    tc_texture* tex = dependency_get_locked(&textures, h);
-    if (!tex || !tex->header.ref_count) {
-        dependency_unlock(&textures);
-        if (tex)
-            tc_log_error("tc_texture_release_handle: no owner for (%u,%u)", h.index, h.generation);
-        return false;
-    }
-    texture_release_and_unlock(tex);
-    return true;
-}
-
-bool tc_texture_get_encoding(tc_texture_handle h, tc_texture_encoding* out) {
-    if (!out)
-        return false;
-    dependency_lock(&textures);
-    tc_texture* tex = dependency_get_locked(&textures, h);
-    if (tex)
-        *out = (tc_texture_encoding)tex->encoding;
-    dependency_unlock(&textures);
-    return tex != NULL;
-}
-
-bool tc_texture_destroy(tc_texture_handle h) {
-    dependency_lock(&textures);
-    tc_texture* tex = dependency_get_locked(&textures, h);
-    if (!tex || tex->header.ref_count > 0) {
-        dependency_unlock(&textures);
-        if (tex)
-            tc_log_error("tc_texture_destroy: (%u,%u) has live owners", h.index, h.generation);
-        return false;
-    }
-    texture_retire_and_unlock(h, tex);
-    return true;
-}
-
-bool tc_texture_registry_add_destroy_hook(tc_texture_destroy_hook_fn cb, void* user_data) {
-    return dependency_add_hook(&textures, cb, user_data);
-}
-
-void tc_texture_registry_remove_destroy_hook(tc_texture_destroy_hook_fn cb, void* user_data) {
-    dependency_remove_hook(&textures, cb, user_data);
-}
-
 bool tc_texture_contains(const char* uuid) {
     return !tc_handle_is_invalid(tc_texture_find(uuid));
 }
-
 size_t tc_texture_count(void) {
-    return dependency_count(&textures);
+    return store ? tc_resource_store_count(store) : 0;
+}
+bool tc_texture_acquire(tc_texture_handle h) {
+    return store && tc_resource_store_acquire(store, h);
+}
+bool tc_texture_release_handle(tc_texture_handle h) {
+    return store && tc_resource_store_release(store, h);
+}
+bool tc_texture_is_valid(tc_texture_handle h) {
+    return store && tc_resource_store_info(store, h, NULL);
+}
+uint32_t tc_texture_owner_count(tc_texture_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) ? info.owners : 0;
+}
+bool tc_texture_destroy(tc_texture_handle h) {
+    if (tc_texture_is_valid(h))
+        tc_log_error(
+            "tc_texture_destroy: (%u,%u) has live owners, use tc_texture_release_handle", h.index, h.generation);
+    return false;
 }
 
-// ============================================================================
-// Helper functions
-// ============================================================================
+static bool reserved(const char* uuid) {
+    return !strcmp(uuid, "__white_1x1__") || !strcmp(uuid, "__white_srgb_1x1__") || !strcmp(uuid, "__normal_1x1__") ||
+           !strcmp(uuid, "__dummy_shadow_1x1__");
+}
+bool tc_texture_is_builtin(tc_texture_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) && reserved(info.uuid);
+}
+bool tc_texture_unpublish(tc_texture_handle h) {
+    if (tc_texture_is_builtin(h)) {
+        tc_log_error("tc_texture_unpublish: built-in textures live until shutdown");
+        return false;
+    }
+    return store && tc_resource_store_unpublish(store, h);
+}
+
+const tc_texture* tc_texture_read(tc_texture_handle h) {
+    return store ? tc_resource_snapshot_data(tc_resource_store_read(store, h)) : NULL;
+}
+const tc_texture* tc_texture_read_retain(const tc_texture* t) {
+    return t && tc_resource_snapshot_data(t->_snapshot) == t && tc_resource_snapshot_retain(t->_snapshot) ? t : NULL;
+}
+void tc_texture_read_release(const tc_texture* t) {
+    if (t)
+        tc_resource_snapshot_release(t->_snapshot);
+}
+bool tc_texture_is_loaded(tc_texture_handle h) {
+    tc_resource_record_info info;
+    return store && tc_resource_store_info(store, h, &info) && info.version;
+}
+
+const tc_texture* tc_texture_read_loaded(tc_texture_handle h) {
+    const tc_texture* t = tc_texture_read(h);
+    if (t || !store || tc_handle_is_invalid(h))
+        return t;
+    char uuid[TC_UUID_SIZE];
+    if (!tc_resource_store_begin_load(store, h, uuid))
+        return tc_texture_read(h);
+    // The catalog callback must actually publish. It may re-enter, grow the
+    // registry, remove the owner or perform an externally serialized restart.
+    const bool success = tc_resource_request_load(uuid);
+    const bool loaded = store && tc_resource_store_end_load(store, h);
+    if (!success || !loaded) {
+        tc_log_error("tc_texture: loader did not complete a publication for '%s' (%u,%u)", uuid, h.index, h.generation);
+        return NULL;
+    }
+    return tc_texture_read(h);
+}
+bool tc_texture_ensure_loaded(tc_texture_handle h) {
+    const tc_texture* t = tc_texture_read_loaded(h);
+    bool loaded = t != NULL;
+    tc_texture_read_release(t);
+    return loaded;
+}
+bool tc_texture_get_encoding(tc_texture_handle h, tc_texture_encoding* out) {
+    if (!out)
+        return false;
+    const tc_texture* t = tc_texture_read(h);
+    if (!t)
+        return false;
+    *out = (tc_texture_encoding)t->encoding;
+    tc_texture_read_release(t);
+    return true;
+}
+
+typedef struct texture_update {
+    tc_texture next;
+    const tc_texture* base;
+} texture_update;
+
+// Borrow every field from one retained version through prepare. No pointer
+// into the record array ever leaves the store.
+static bool begin_update(tc_texture_handle h, texture_update* update) {
+    tc_resource_record_info info;
+    const tc_resource_snapshot* held;
+    if (!store || !tc_resource_store_read_info(store, h, &info, &held))
+        return false;
+    if (!info.published || info.version >= UINT32_MAX) {
+        tc_resource_snapshot_release(held);
+        tc_log_error("tc_texture: '%s' is unpublished or its revision space is exhausted", info.uuid);
+        return false;
+    }
+    update->base = tc_resource_snapshot_data(held);
+    tc_texture* t = &update->next;
+    if (update->base) {
+        *t = *update->base;
+        t->_snapshot = NULL;
+    } else {
+        *t = (tc_texture){.pool_index = h.index,
+                          .pool_generation = h.generation,
+                          .name = info.name,
+                          .sampler = tc_sampler_desc_default(),
+                          .flip_y = 1,
+                          .usage = TC_TEXTURE_USAGE_SAMPLED};
+        memcpy(t->uuid, info.uuid, sizeof(t->uuid));
+    }
+    t->revision = (uint32_t)info.version + 1;
+    return true;
+}
+
+typedef enum image_change {
+    SAME_IMAGE,
+    NEW_IMAGE,
+    NEW_PIXELS
+} image_change;
+
+static texture_storage* prepare_update(const texture_update* u, image_change change) {
+    const tc_texture* t = &u->next;
+    const size_t name = t->name ? strlen(t->name) + 1 : 0;
+    const size_t path = t->source_path ? strlen(t->source_path) + 1 : 0;
+    if (name > SIZE_MAX - sizeof(texture_storage) || path > SIZE_MAX - sizeof(texture_storage) - name)
+        return NULL;
+    texture_storage* storage = malloc(sizeof(*storage) + name + path);
+    if (!storage)
+        return NULL;
+    storage->view = *t;
+    if (name)
+        storage->view.name = memcpy(storage->strings, t->name, name);
+    if (path)
+        storage->view.source_path = memcpy(storage->strings + name, t->source_path, path);
+    const texture_storage* old = (const texture_storage*)u->base;
+    if (change == SAME_IMAGE) {
+        if (!old || !retain_shared(&old->image->refs)) {
+            free(storage);
+            return NULL;
+        }
+        storage->image = old->image;
+        return storage;
+    }
+    texture_image* image = storage->image = malloc(sizeof(*image));
+    if (!image) {
+        free(storage);
+        return NULL;
+    }
+    atomic_init(&image->refs, 1);
+    image->pixels = NULL;
+    ++storage->view.version;
+    if (change == NEW_PIXELS) {
+        size_t bytes = tc_texture_data_size(t);
+        if (!bytes || bytes > SIZE_MAX - sizeof(texture_pixels) ||
+            !(image->pixels = malloc(sizeof(texture_pixels) + bytes))) {
+            dispose_texture(storage);
+            return NULL;
+        }
+        atomic_init(&image->pixels->refs, 1);
+        memcpy(image->pixels->bytes, t->data, bytes);
+    } else if (old && old->image->pixels) {
+        if (!retain_shared(&old->image->pixels->refs)) {
+            dispose_texture(storage);
+            return NULL;
+        }
+        image->pixels = old->image->pixels;
+    }
+    storage->view.data = image->pixels ? image->pixels->bytes : NULL;
+    return storage;
+}
+
+static bool commit_update(texture_update* u, image_change change, const char* catalog_name) {
+    // The CPU upload path expands RGB8 to RGBA8 before sRGB conversion.
+    // Numeric, depth and floating-point textures have no sRGB view.
+    if (u->next.encoding == TC_TEXTURE_ENCODING_SRGB && u->next.format != TC_TEXTURE_RGBA8 &&
+        u->next.format != TC_TEXTURE_RGB8) {
+        tc_log_error("tc_texture: sRGB is unsupported for format %u", (unsigned)u->next.format);
+        tc_texture_read_release(u->base);
+        return false;
+    }
+    texture_storage* draft = prepare_update(u, change);
+    bool ok = false;
+    if (draft) {
+        tc_texture* d = &draft->view;
+        ok = tc_resource_store_publish_named(
+            store, (tc_handle){d->pool_index, d->pool_generation}, d->revision - 1, draft, catalog_name, &d->_snapshot);
+        if (!ok)
+            dispose_texture(draft);
+    } else {
+        tc_log_error("tc_texture: cannot prepare publication for '%s'", u->next.uuid);
+    }
+    tc_texture_read_release(u->base);
+    return ok;
+}
+
+static bool finish_unchanged(texture_update* u, bool ok) {
+    tc_texture_read_release(u->base);
+    return ok;
+}
+
+tc_texture_handle tc_texture_declare(const char* uuid, const char* name) {
+    tc_texture_init();
+    return store ? tc_resource_store_declare_named(store, uuid, name, false) : TC_HANDLE_INVALID;
+}
+
+static tc_texture_handle create(const char* uuid, bool transient) {
+    tc_texture_init();
+    if (!store)
+        return TC_HANDLE_INVALID;
+    char generated[TC_UUID_SIZE];
+    if (!uuid || !*uuid) {
+        do {
+            registry_lock(&bootstrap);
+            tc_generate_prefixed_uuid(generated, sizeof(generated), "tex", &next_uuid);
+            registry_unlock(&bootstrap);
+        } while (tc_texture_contains(generated));
+        uuid = generated;
+    }
+    if (reserved(uuid)) {
+        tc_log_error("tc_texture: use a built-in accessor for '%s'", uuid);
+        return TC_HANDLE_INVALID;
+    }
+    tc_handle h = tc_resource_store_declare_named(store, uuid, NULL, true);
+    if (tc_handle_is_invalid(h))
+        return h;
+    texture_update u;
+    if (begin_update(h, &u)) {
+        // A concurrent publication through find/declare must never turn
+        // an exclusive creation into adoption of somebody else's image.
+        if (u.base) {
+            tc_texture_read_release(u.base);
+        } else {
+            if (transient)
+                u.next.storage_kind = TC_TEXTURE_STORAGE_GPU_FIRST;
+            if (commit_update(&u, NEW_IMAGE, NULL))
+                return h;
+        }
+        tc_log_error("tc_texture: failed to initialize '%s'", uuid);
+    }
+    tc_texture_release_handle(h);
+    return TC_HANDLE_INVALID;
+}
+tc_texture_handle tc_texture_create(const char* uuid) {
+    return create(uuid, false);
+}
+tc_texture_handle tc_texture_create_transient(void) {
+    return create(NULL, true);
+}
+tc_texture_handle tc_texture_get_or_create(const char* uuid) {
+    // A cold catalog declaration must remain cold until the loader publishes.
+    return tc_texture_declare(uuid, NULL);
+}
 
 size_t tc_texture_format_bpp(tc_texture_format format) {
     switch (format) {
@@ -388,38 +403,6 @@ uint8_t tc_texture_format_channels(tc_texture_format format) {
     return 0;
 }
 
-// ============================================================================
-// Reference counting
-// ============================================================================
-
-void tc_texture_add_ref(tc_texture* tex) {
-    if (!tex)
-        return;
-    dependency_lock(&textures);
-    bool exhausted = tex->header.ref_count == UINT32_MAX;
-    if (!exhausted)
-        ++tex->header.ref_count;
-    dependency_unlock(&textures);
-    if (exhausted)
-        tc_log_error("tc_texture_add_ref: reference count exhausted");
-}
-
-bool tc_texture_release(tc_texture* tex) {
-    if (!tex)
-        return false;
-    dependency_lock(&textures);
-    if (!tex->header.ref_count) {
-        dependency_unlock(&textures);
-        tc_log_warn("tc_texture_release: no owner");
-        return false;
-    }
-    return texture_release_and_unlock(tex);
-}
-
-// ============================================================================
-// Texture data helpers
-// ============================================================================
-
 size_t tc_texture_byte_size(uint32_t width, uint32_t height, tc_texture_format format) {
     const size_t bpp = tc_texture_format_bpp(format);
     if (width == 0 || height == 0 || bpp == 0 || (size_t)width > (size_t)PTRDIFF_MAX / height / bpp)
@@ -437,61 +420,16 @@ bool tc_texture_validate_pixel_data(const tc_texture_pixel_data* pixels, tc_text
     const size_t expected = tc_texture_byte_size(pixels->width, pixels->height, format);
     if (expected == 0 || pixels->size_bytes != expected) {
         tc_log_error("tc_texture_validate_pixel_data: invalid extent/size: %ux%u channels=%u bytes=%zu expected=%zu",
-                     pixels->width, pixels->height, (unsigned)pixels->channels, pixels->size_bytes, expected);
+                     pixels->width,
+                     pixels->height,
+                     (unsigned)pixels->channels,
+                     pixels->size_bytes,
+                     expected);
         return false;
     }
     if (out_format)
         *out_format = format;
     return true;
-}
-
-bool tc_texture_set_data(tc_texture* tex,
-                         const tc_texture_pixel_data* pixels,
-                         const char* name,
-                         const char* source_path) {
-    tc_texture_format format;
-    if (!tex) {
-        tc_log_error("tc_texture_set_data: texture is null");
-        return false;
-    }
-    if (!tc_texture_validate_pixel_data(pixels, &format))
-        return false;
-
-    void* new_data = malloc(pixels->size_bytes);
-    if (!new_data) {
-        tc_log_error("tc_texture_set_data: allocation failed for %zu bytes", pixels->size_bytes);
-        return false;
-    }
-    memcpy(new_data, pixels->data, pixels->size_bytes);
-
-    if (tex->data)
-        free(tex->data);
-
-    tex->data = new_data;
-    tex->width = pixels->width;
-    tex->height = pixels->height;
-    tex->channels = pixels->channels;
-    tex->format = (uint8_t)format;
-    tex->header.is_loaded = 1;
-    tex->header.version++;
-
-    if (name) {
-        tex->header.name = tc_intern_string(name);
-    }
-    if (source_path) {
-        tex->source_path = tc_intern_string(source_path);
-    }
-
-    return true;
-}
-
-void tc_texture_set_transforms(tc_texture* tex, bool flip_x, bool flip_y, bool transpose) {
-    if (!tex)
-        return;
-    tex->flip_x = flip_x ? 1 : 0;
-    tex->flip_y = flip_y ? 1 : 0;
-    tex->transpose = transpose ? 1 : 0;
-    tex->header.version++;
 }
 
 tc_sampler_desc tc_sampler_desc_default(void) {
@@ -520,104 +458,19 @@ bool tc_sampler_desc_validate(const tc_sampler_desc* sampler) {
         sampler->max_anisotropy < 1.0f) {
         tc_log_error("tc_sampler_desc_validate: invalid sampler filters=%u/%u/%u address=%u/%u/%u compare=%u/%u "
                      "anisotropy=%g",
-                     (unsigned)sampler->min_filter, (unsigned)sampler->mag_filter, (unsigned)sampler->mip_filter,
-                     (unsigned)sampler->address_u, (unsigned)sampler->address_v, (unsigned)sampler->address_w,
-                     (unsigned)sampler->compare_enable, (unsigned)sampler->compare_op, sampler->max_anisotropy);
+                     (unsigned)sampler->min_filter,
+                     (unsigned)sampler->mag_filter,
+                     (unsigned)sampler->mip_filter,
+                     (unsigned)sampler->address_u,
+                     (unsigned)sampler->address_v,
+                     (unsigned)sampler->address_w,
+                     (unsigned)sampler->compare_enable,
+                     (unsigned)sampler->compare_op,
+                     sampler->max_anisotropy);
         return false;
     }
     return true;
 }
-
-bool tc_texture_set_sampler(tc_texture* tex, const tc_sampler_desc* sampler) {
-    if (!tex) {
-        tc_log_error("tc_texture_set_sampler: texture is null");
-        return false;
-    }
-    if (!tc_sampler_desc_validate(sampler)) {
-        tc_log_error("tc_texture_set_sampler: invalid sampler for texture '%s'", tex->header.uuid);
-        return false;
-    }
-    tex->sampler = *sampler;
-    return true;
-}
-
-void tc_texture_set_mipmap(tc_texture* tex, bool enable) {
-    if (!tex) {
-        tc_log_error("tc_texture_set_mipmap: texture is null");
-        return;
-    }
-    const uint8_t value = enable ? 1 : 0;
-    if (tex->mipmap == value)
-        return;
-    tex->mipmap = value;
-    tex->header.version++;
-}
-
-void tc_texture_set_storage_kind(tc_texture* tex, tc_texture_storage_kind kind) {
-    if (!tex)
-        return;
-    if (tex->storage_kind == (uint8_t)kind)
-        return;
-    tex->storage_kind = (uint8_t)kind;
-    // Bump version: tgfx2 device caches key on (pool_index, version),
-    // so changing storage kind after creation must force re-allocation
-    // of the backing GPU image with the new flags.
-    tex->header.version++;
-}
-
-void tc_texture_set_usage(tc_texture* tex, uint32_t usage) {
-    if (!tex)
-        return;
-    if (tex->usage == usage)
-        return;
-    tex->usage = usage;
-    // Bump version — usage drives VkImageUsageFlags on Vulkan and the
-    // GL_TEXTURE_2D allocation path on GL; cached handles built with
-    // the old flags must be invalidated.
-    tex->header.version++;
-}
-
-bool tc_texture_set_encoding(tc_texture* tex, tc_texture_encoding encoding) {
-    if (!tex)
-        return false;
-    if (encoding != TC_TEXTURE_ENCODING_LINEAR && encoding != TC_TEXTURE_ENCODING_SRGB) {
-        tc_log(TC_LOG_ERROR,
-               "tc_texture_set_encoding: unsupported encoding %u for texture '%s'",
-               (unsigned)encoding,
-               tex->header.name ? tex->header.name : tex->header.uuid);
-        return false;
-    }
-    dependency_lock(&textures);
-    if (tex->encoding != (uint8_t)encoding) {
-        tex->encoding = (uint8_t)encoding;
-        tex->header.version++;
-    }
-    dependency_unlock(&textures);
-    return true;
-}
-
-void tc_texture_set_size_format(tc_texture* tex, uint32_t width, uint32_t height, tc_texture_format format) {
-    if (!tex)
-        return;
-    if (tc_texture_byte_size(width, height, format) == 0) {
-        tc_log_error("tc_texture_set_size_format: invalid extent/format %ux%u/%u", width, height, (unsigned)format);
-        return;
-    }
-    if (tex->width != width || tex->height != height || tex->format != (uint8_t)format) {
-        free(tex->data);
-        tex->data = NULL;
-    }
-    tex->width = width;
-    tex->height = height;
-    tex->format = (uint8_t)format;
-    tex->channels = tc_texture_format_channels(format);
-    tex->header.is_loaded = 1;
-    tex->header.version++;
-}
-
-// ============================================================================
-// UUID computation
-// ============================================================================
 
 void tc_texture_compute_uuid(const void* data,
                              size_t size,
@@ -655,103 +508,361 @@ void tc_texture_compute_uuid(const void* data,
     snprintf(uuid_out, 40, "%016llx", (unsigned long long)hash);
 }
 
-// ============================================================================
-// Iteration
-// ============================================================================
-
-// Legacy mutable traversal requires external ownership of the visited
-// objects. Snapshot handles so callbacks may grow the pool or remove peers.
-void tc_texture_foreach(tc_texture_iter_fn callback, void* user_data) {
-    if (!callback)
-        return;
-    dependency_lock(&textures);
-    size_t n = textures.pool.count;
-    tc_handle* handles = n ? calloc(n, sizeof(*handles)) : NULL;
-    size_t count = 0;
-    if (handles) {
-        for (uint32_t i = 0; i < textures.pool.capacity; ++i)
-            if (dependency_at_locked(&textures, i))
-                handles[count++] = (tc_handle){i, textures.pool.generations[i]};
-    }
-    dependency_unlock(&textures);
-    if (n && !handles)
-        tc_log_error("tc_texture_foreach: handle allocation failed");
-    for (size_t i = 0; i < count; ++i) {
-        tc_texture* data = dependency_get(&textures, handles[i], NULL);
-        if (data && !callback(handles[i], data, user_data))
-            break;
-    }
-    free(handles);
+static bool valid_encoding(tc_texture_encoding encoding) {
+    if (encoding == TC_TEXTURE_ENCODING_LINEAR || encoding == TC_TEXTURE_ENCODING_SRGB)
+        return true;
+    tc_log_error("tc_texture: invalid encoding %u", (unsigned)encoding);
+    return false;
 }
 
-// ============================================================================
-// Info collection
-// ============================================================================
-
-typedef struct {
-    tc_texture_info* infos;
-    size_t count;
-} info_collector;
-
-static bool collect_texture_info(tc_texture_handle h, tc_texture* tex, void* user_data) {
-    info_collector* collector = (info_collector*)user_data;
-
-    tc_texture_info* info = &collector->infos[collector->count++];
-    info->handle = h;
-    strncpy(info->uuid, tex->header.uuid, sizeof(info->uuid) - 1);
-    info->uuid[sizeof(info->uuid) - 1] = '\0';
-    info->name = tex->header.name;
-    info->source_path = tex->source_path;
-    info->ref_count = tex->header.ref_count;
-    info->version = tex->header.version;
-    info->width = tex->width;
-    info->height = tex->height;
-    info->channels = tex->channels;
-    info->format = tex->format;
-    info->encoding = tex->encoding;
-    info->is_loaded = tex->header.is_loaded;
-    info->memory_bytes = tex->data ? tc_texture_data_size(tex) : 0;
-
+static bool begin_cpu(tc_texture_handle h, texture_update* u) {
+    if (!begin_update(h, u))
+        return false;
+    if (tc_texture_is_gpu_first(&u->next) || reserved(u->next.uuid)) {
+        tc_log_error("tc_texture: '%s' is not a writable CPU texture", u->next.uuid);
+        return finish_unchanged(u, false);
+    }
     return true;
 }
 
-// ============================================================================
-// GPU sync
-// ============================================================================
+static void assign_pixels(tc_texture* t, const void* data, uint32_t width, uint32_t height, tc_texture_format format) {
+    t->data = data;
+    t->width = width;
+    t->height = height;
+    t->format = (uint8_t)format;
+    t->channels = tc_texture_format_channels(format);
+}
 
-bool tc_texture_sync_to_cpu(tc_texture* tex) {
-    if (!tex)
+bool tc_texture_publish(tc_texture_handle h, uint32_t expected, const tc_texture_desc* desc) {
+    tc_texture_format format;
+    if (!desc || !tc_texture_validate_pixel_data(&desc->pixels, &format) || !valid_encoding(desc->encoding) ||
+        !tc_sampler_desc_validate(&desc->sampler))
         return false;
-
-    // CPU-first textures already have data on CPU
-    if (tex->storage_kind == TC_TEXTURE_STORAGE_CPU_FIRST)
-        return true;
-
-    static bool warned_gpu_first_readback_removed = false;
-    if (!warned_gpu_first_readback_removed) {
-        tc_log(TC_LOG_ERROR, "tc_texture_sync_to_cpu: GPU-first readback requires a tgfx2 device path");
-        warned_gpu_first_readback_removed = true;
+    texture_update u;
+    if (!begin_cpu(h, &u))
+        return false;
+    tc_texture* t = &u.next;
+    if (expected != t->revision - 1) {
+        tc_log_warn("tc_texture: stale publication for '%s', expected %u but current is %u",
+                    t->uuid,
+                    expected,
+                    t->revision - 1);
+        return finish_unchanged(&u, false);
     }
-    return false;
+    assign_pixels(t, desc->pixels.data, desc->pixels.width, desc->pixels.height, format);
+    if (desc->name)
+        t->name = desc->name;
+    t->source_path = desc->source_path;
+    t->encoding = (uint8_t)desc->encoding;
+    t->flip_x = desc->flip_x;
+    t->flip_y = desc->flip_y;
+    t->transpose = desc->transpose;
+    t->mipmap = desc->mipmap;
+    t->sampler = desc->sampler;
+    return commit_update(&u, NEW_PIXELS, desc->name);
+}
+
+bool tc_texture_set_data(tc_texture_handle h, const tc_texture_pixel_data* pixels, const char* name, const char* path) {
+    tc_texture_format format;
+    texture_update u;
+    if (!tc_texture_validate_pixel_data(pixels, &format) || !begin_cpu(h, &u))
+        return false;
+    assign_pixels(&u.next, pixels->data, pixels->width, pixels->height, format);
+    if (name)
+        u.next.name = name;
+    if (path)
+        u.next.source_path = path;
+    return commit_update(&u, NEW_PIXELS, name);
+}
+
+bool tc_texture_set_formatted_data(
+    tc_texture_handle h, const void* data, size_t bytes, uint32_t width, uint32_t height, tc_texture_format format) {
+    if (!data || !bytes || bytes != tc_texture_byte_size(width, height, format)) {
+        tc_log_error("tc_texture: invalid extent, format or size for formatted pixels");
+        return false;
+    }
+    texture_update u;
+    if (!begin_cpu(h, &u))
+        return false;
+    assign_pixels(&u.next, data, width, height, format);
+    return commit_update(&u, NEW_PIXELS, NULL);
+}
+
+static bool begin_edit(tc_texture_handle h, texture_update* u) {
+    if (!begin_update(h, u))
+        return false;
+    if (reserved(u->next.uuid)) {
+        tc_log_error("tc_texture: cannot edit built-in texture '%s'", u->next.uuid);
+        return finish_unchanged(u, false);
+    }
+    if (!u->base) {
+        tc_log_error("tc_texture: cannot edit empty declaration '%s'", u->next.uuid);
+        return false;
+    }
+    return true;
+}
+
+static bool begin_image_edit(tc_texture_handle h, texture_update* u) {
+    if (!begin_edit(h, u))
+        return false;
+    if (tc_texture_is_gpu_first(u->base)) {
+        tc_log_error("tc_texture: cannot edit this image '%s'", u->next.uuid);
+        return finish_unchanged(u, false);
+    }
+    return true;
+}
+
+bool tc_texture_set_transforms(tc_texture_handle h, bool flip_x, bool flip_y, bool transpose) {
+    texture_update u;
+    if (!begin_image_edit(h, &u))
+        return false;
+    if (u.next.flip_x == flip_x && u.next.flip_y == flip_y && u.next.transpose == transpose)
+        return finish_unchanged(&u, true);
+    u.next.flip_x = flip_x;
+    u.next.flip_y = flip_y;
+    u.next.transpose = transpose;
+    return commit_update(&u, NEW_IMAGE, NULL);
+}
+
+static bool update_sampler(tc_texture_handle h, const uint32_t* expected, const tc_sampler_desc* sampler) {
+    texture_update u;
+    if (!tc_sampler_desc_validate(sampler) || !begin_edit(h, &u))
+        return false;
+    if (expected && *expected != u.base->revision) {
+        tc_log_warn("tc_texture: stale sampler edit for '%s'", u.next.uuid);
+        return finish_unchanged(&u, false);
+    }
+    if (!memcmp(&u.next.sampler, sampler, sizeof(*sampler)))
+        return finish_unchanged(&u, true);
+    u.next.sampler = *sampler;
+    return commit_update(&u, SAME_IMAGE, NULL);
+}
+
+bool tc_texture_set_sampler(tc_texture_handle h, const tc_sampler_desc* sampler) {
+    return update_sampler(h, NULL, sampler);
+}
+bool tc_texture_set_sampler_if_current(tc_texture_handle h, uint32_t expected, const tc_sampler_desc* sampler) {
+    return update_sampler(h, &expected, sampler);
+}
+bool tc_texture_set_mipmap(tc_texture_handle h, bool enable) {
+    texture_update u;
+    if (!begin_image_edit(h, &u))
+        return false;
+    if (u.next.mipmap == enable)
+        return finish_unchanged(&u, true);
+    u.next.mipmap = enable;
+    return commit_update(&u, NEW_IMAGE, NULL);
+}
+bool tc_texture_set_encoding(tc_texture_handle h, tc_texture_encoding encoding) {
+    texture_update u;
+    if (!valid_encoding(encoding) || !begin_image_edit(h, &u))
+        return false;
+    if (u.next.encoding == encoding)
+        return finish_unchanged(&u, true);
+    u.next.encoding = (uint8_t)encoding;
+    return commit_update(&u, NEW_IMAGE, NULL);
+}
+bool tc_texture_bump_version(tc_texture_handle h) {
+    texture_update u;
+    return begin_image_edit(h, &u) && commit_update(&u, NEW_IMAGE, NULL);
+}
+
+bool tc_texture_sync_to_cpu(const tc_texture* t) {
+    if (tc_texture_is_gpu_first(t))
+        tc_log_error("tc_texture_sync_to_cpu: GPU-first readback requires a tgfx2 device path");
+    return t && t->data;
+}
+
+// A resize either changes every affected attachment or none. Unchanged
+// attachments participate as guards. Ordinary ensure(color, depth) has no
+// heap allocation when both image descriptions already match.
+static bool prepare_target(const tc_texture_target_desc* d, tc_resource_publication* pub) {
+    const uint32_t valid_usage = TC_TEXTURE_USAGE_SAMPLED | TC_TEXTURE_USAGE_COLOR_ATTACHMENT |
+                                 TC_TEXTURE_USAGE_DEPTH_ATTACHMENT | TC_TEXTURE_USAGE_COPY_SRC |
+                                 TC_TEXTURE_USAGE_COPY_DST;
+    const bool depth = d->format == TC_TEXTURE_DEPTH24 || d->format == TC_TEXTURE_DEPTH32F;
+    if (!tc_texture_byte_size(d->width, d->height, d->format) || !valid_encoding(d->encoding) || !d->usage ||
+        (d->usage & ~valid_usage) || (d->encoding == TC_TEXTURE_ENCODING_SRGB && d->format != TC_TEXTURE_RGBA8) ||
+        (d->usage & (depth ? TC_TEXTURE_USAGE_COLOR_ATTACHMENT : TC_TEXTURE_USAGE_DEPTH_ATTACHMENT))) {
+        tc_log_error("tc_texture: invalid GPU attachment %ux%u format %u usage %u",
+                     d->width,
+                     d->height,
+                     (unsigned)d->format,
+                     d->usage);
+        return false;
+    }
+    texture_update u;
+    if (!begin_edit(d->handle, &u))
+        return false;
+    tc_texture* t = &u.next;
+    if (!tc_texture_is_gpu_first(t)) {
+        tc_log_error("tc_texture: '%s' is not a transient GPU attachment", t->uuid);
+        return finish_unchanged(&u, false);
+    }
+    *pub = (tc_resource_publication){.store = store, .handle = d->handle, .expected_version = u.base->revision};
+    if (t->width == d->width && t->height == d->height && t->format == d->format && t->encoding == d->encoding &&
+        t->usage == d->usage)
+        return finish_unchanged(&u, true);
+    assign_pixels(t, NULL, d->width, d->height, d->format);
+    t->encoding = (uint8_t)d->encoding;
+    t->usage = d->usage;
+    texture_storage* candidate = prepare_update(&u, NEW_IMAGE);
+    tc_texture_read_release(u.base);
+    if (!candidate) {
+        tc_log_error("tc_texture: attachment allocation failed");
+        return false;
+    }
+    pub->payload = candidate;
+    pub->backlink = &candidate->view._snapshot;
+    return true;
+}
+
+bool tc_texture_configure_targets(const tc_texture_target_desc* targets, size_t count) {
+    if (!targets || !count)
+        return false;
+    tc_resource_publication local[2] = {0};
+    tc_resource_publication* items = count <= 2 ? local : calloc(count, sizeof(*items));
+    if (!items) {
+        tc_log_error("tc_texture: cannot prepare attachment batch");
+        return false;
+    }
+    bool changed = false;
+    bool ok = true;
+    for (size_t i = 0; i < count; ++i) {
+        if (!prepare_target(&targets[i], &items[i])) {
+            ok = false;
+            break;
+        }
+        changed |= items[i].payload != NULL;
+    }
+    if (ok && changed)
+        ok = tc_resource_store_publish_batch(items, count);
+    if (!ok) {
+        for (size_t i = 0; i < count; ++i)
+            if (items[i].payload)
+                dispose_texture(items[i].payload);
+    }
+    if (items != local)
+        free(items);
+    return ok;
+}
+bool tc_texture_configure_target(tc_texture_handle h,
+                                 uint32_t width,
+                                 uint32_t height,
+                                 tc_texture_format format,
+                                 tc_texture_encoding encoding,
+                                 uint32_t usage) {
+    const tc_texture_target_desc target = {h, width, height, format, encoding, usage};
+    return tc_texture_configure_targets(&target, 1);
+}
+
+static tc_handle builtin(const char* uuid, const void* data, tc_texture_format format, tc_texture_encoding encoding) {
+    tc_handle h = tc_texture_declare(uuid, NULL);
+    if (tc_handle_is_invalid(h))
+        return h;
+    // Competing first callers all own the declaration and only one publishes.
+    // Never return a weak handle to the empty interval before publication.
+    texture_update u;
+    bool ok = begin_update(h, &u);
+    if (ok && !u.base) {
+        assign_pixels(&u.next, data, 1, 1, format);
+        u.next.name = uuid;
+        u.next.flip_y = 0;
+        u.next.encoding = (uint8_t)encoding;
+        if (format == TC_TEXTURE_DEPTH24) {
+            tc_sampler_desc* sampler = &u.next.sampler;
+            sampler->address_u = sampler->address_v = sampler->address_w = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
+            sampler->compare_enable = 1;
+            sampler->compare_op = TC_SAMPLER_COMPARE_LESS_EQUAL;
+        }
+        ok = commit_update(&u, NEW_PIXELS, uuid) || tc_texture_is_loaded(h);
+    } else if (ok) {
+        tc_texture_read_release(u.base);
+    }
+    ok = ok && tc_resource_store_pin(store, h);
+    tc_texture_release_handle(h);
+    if (!ok)
+        tc_log_error("tc_texture: cannot initialize built-in '%s'", uuid);
+    return ok ? h : TC_HANDLE_INVALID;
+}
+
+tc_texture_handle tc_texture_get_white_1x1(void) {
+    static const uint8_t pixel[4] = {255, 255, 255, 255};
+    return builtin("__white_1x1__", pixel, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR);
+}
+
+tc_texture_handle tc_texture_get_white_1x1_srgb(void) {
+    static const uint8_t pixel[4] = {255, 255, 255, 255};
+    return builtin("__white_srgb_1x1__", pixel, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_SRGB);
+}
+
+tc_texture_handle tc_texture_get_normal_1x1(void) {
+    static const uint8_t pixel[4] = {128, 128, 255, 255};
+    return builtin("__normal_1x1__", pixel, TC_TEXTURE_RGBA8, TC_TEXTURE_ENCODING_LINEAR);
+}
+
+tc_texture_handle tc_texture_get_dummy_shadow_1x1(void) {
+    const float depth = 1.0f;
+    return builtin("__dummy_shadow_1x1__", &depth, TC_TEXTURE_DEPTH24, TC_TEXTURE_ENCODING_LINEAR);
+}
+
+void tc_texture_foreach(tc_texture_iter_fn callback, void* user) {
+    if (!store || !callback)
+        return;
+    size_t count = 0;
+    tc_handle* handles = tc_resource_store_handles(store, &count);
+    for (size_t i = 0; i < count; ++i) {
+        const tc_texture* t = tc_texture_read(handles[i]);
+        if (!t)
+            continue;
+        const bool more = callback(handles[i], t, user);
+        tc_texture_read_release(t);
+        if (!more)
+            break;
+    }
+    tc_resource_store_free_handles(handles);
+}
+
+bool tc_texture_get_info(tc_texture_handle h, tc_texture_info* out) {
+    tc_resource_record_info info;
+    const tc_resource_snapshot* held;
+    if (!store || !out || !tc_resource_store_read_info(store, h, &info, &held))
+        return false;
+    *out = (tc_texture_info){.handle = h, .name = info.name, .ref_count = info.owners};
+    memcpy(out->uuid, info.uuid, sizeof(out->uuid));
+    const tc_texture* t = tc_resource_snapshot_data(held);
+    if (t) {
+        out->source_path = t->source_path ? tc_intern_string(t->source_path) : NULL;
+        out->revision = t->revision;
+        out->version = t->version;
+        out->width = t->width;
+        out->height = t->height;
+        out->channels = t->channels;
+        out->format = t->format;
+        out->encoding = t->encoding;
+        out->is_loaded = 1;
+        out->memory_bytes = t->data ? tc_texture_data_size(t) : 0;
+        tc_resource_snapshot_release(held);
+    }
+    return true;
 }
 
 tc_texture_info* tc_texture_get_all_info(size_t* count) {
     if (!count)
         return NULL;
-    dependency_lock(&textures);
-    size_t n = textures.pool.count;
-    tc_texture_info* infos = n ? calloc(n, sizeof(*infos)) : NULL;
-    info_collector collector = {infos, 0};
-    if (infos) {
-        for (uint32_t i = 0; i < textures.pool.capacity; ++i) {
-            tc_texture* data = dependency_at_locked(&textures, i);
-            if (data)
-                collect_texture_info((tc_handle){i, textures.pool.generations[i]}, data, &collector);
-        }
-    }
-    dependency_unlock(&textures);
-    if (n && !infos)
+    *count = 0;
+    if (!store)
+        return NULL;
+    size_t n = 0;
+    tc_handle* handles = tc_resource_store_handles(store, &n);
+    tc_texture_info* result = n ? calloc(n, sizeof(*result)) : NULL;
+    if (result) {
+        for (size_t i = 0; i < n; ++i)
+            if (tc_texture_get_info(handles[i], &result[*count]))
+                ++*count;
+    } else if (n) {
         tc_log_error("tc_texture_get_all_info: allocation failed");
-    *count = collector.count;
-    return infos;
+    }
+    tc_resource_store_free_handles(handles);
+    return result;
 }

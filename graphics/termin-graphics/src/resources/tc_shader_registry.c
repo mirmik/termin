@@ -11,7 +11,7 @@
 
 static _Atomic(tc_resource_store*) store;
 static tc_pool_generation_epoch epoch;
-static shader_mutex bootstrap_mutex = SHADER_MUTEX_INITIALIZER;
+static registry_mutex bootstrap_mutex = REGISTRY_MUTEX_INITIALIZER;
 static uint64_t next_uuid = 1;
 
 // Also used for device-local reflection copies. The first member is the
@@ -273,87 +273,28 @@ void tc_shader_update_hash(tc_shader* shader) {
 // Lifecycle
 // ============================================================================
 
-// Subscriptions have stable slots. A callback runs without either lock and
-// may release other versions. Unsubscribe waits only for its own callbacks.
-typedef struct shader_hook {
-    tc_shader_destroy_hook_fn callback;
-    void* user;
-    unsigned active;
-    bool removing;
-} shader_hook;
-
-static shader_mutex hook_mutex = SHADER_MUTEX_INITIALIZER;
-static shader_hook hooks[TC_MAX_SHADER_DESTROY_HOOKS];
-#ifdef _WIN32
-static CONDITION_VARIABLE hook_idle = CONDITION_VARIABLE_INIT;
-#else
-static pthread_cond_t hook_idle = PTHREAD_COND_INITIALIZER;
-#endif
+static dependency_hooks hooks = DEPENDENCY_HOOKS_INIT;
+_Static_assert(TC_MAX_SHADER_DESTROY_HOOKS == sizeof(hooks.hooks) / sizeof(*hooks.hooks), "hook capacity");
 
 bool tc_shader_registry_add_destroy_hook(tc_shader_destroy_hook_fn cb, void* user) {
-    if (!cb)
-        return false;
-    shader_lock(&hook_mutex);
-    for (size_t i = 0; i < TC_MAX_SHADER_DESTROY_HOOKS; ++i) {
-        if (!hooks[i].callback) {
-            hooks[i] = (shader_hook){.callback = cb, .user = user};
-            shader_unlock(&hook_mutex);
-            return true;
-        }
-    }
-    shader_unlock(&hook_mutex);
-    tc_log_error("tc_shader_registry: destroy-hook table full");
-    return false;
+    return dependency_add_hook(&hooks, cb, user);
 }
 
 void tc_shader_registry_remove_destroy_hook(tc_shader_destroy_hook_fn cb, void* user) {
-    shader_lock(&hook_mutex);
-    for (size_t i = 0; i < TC_MAX_SHADER_DESTROY_HOOKS; ++i) {
-        shader_hook* hook = &hooks[i];
-        if (hook->callback != cb || hook->user != user || hook->removing)
-            continue;
-        hook->removing = true;
-        while (hook->active) {
-#ifdef _WIN32
-            SleepConditionVariableSRW(&hook_idle, &hook_mutex, INFINITE, 0);
-#else
-            pthread_cond_wait(&hook_idle, &hook_mutex);
-#endif
-        }
-        *hook = (shader_hook){0};
-        break;
-    }
-    shader_unlock(&hook_mutex);
+    dependency_remove_hook(&hooks, cb, user);
 }
 
 static void dispose_shader(void* payload) {
     tc_shader* shader = payload;
-    shader_lock(&hook_mutex);
-    for (size_t i = 0; i < TC_MAX_SHADER_DESTROY_HOOKS; ++i) {
-        shader_hook* hook = &hooks[i];
-        if (!hook->callback || hook->removing)
-            continue;
-        ++hook->active;
-        shader_unlock(&hook_mutex);
-        hook->callback(shader->pool_index, shader->pool_generation, shader->version, hook->user);
-        shader_lock(&hook_mutex);
-        if (!--hook->active && hook->removing) {
-#ifdef _WIN32
-            WakeAllConditionVariable(&hook_idle);
-#else
-            pthread_cond_broadcast(&hook_idle);
-#endif
-        }
-    }
-    shader_unlock(&hook_mutex);
+    dependency_notify(&hooks, shader->pool_index, shader->pool_generation, shader->version);
     tc_shader_free_clone(shader);
 }
 
 void tc_shader_init(void) {
-    shader_lock(&bootstrap_mutex);
+    registry_lock(&bootstrap_mutex);
     if (!store)
         store = tc_resource_store_create(&epoch, dispose_shader);
-    shader_unlock(&bootstrap_mutex);
+    registry_unlock(&bootstrap_mutex);
 }
 
 void tc_shader_shutdown(void) {
@@ -603,9 +544,9 @@ static tc_handle declare_shader(const char* uuid, bool exclusive) {
     char generated[TC_UUID_SIZE];
     if (!uuid || !*uuid) {
         do {
-            shader_lock(&bootstrap_mutex);
+            registry_lock(&bootstrap_mutex);
             tc_generate_prefixed_uuid(generated, sizeof(generated), "shader", &next_uuid);
-            shader_unlock(&bootstrap_mutex);
+            registry_unlock(&bootstrap_mutex);
         } while (tc_shader_contains(generated));
         uuid = generated;
         exclusive = true;

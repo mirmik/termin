@@ -190,6 +190,57 @@ namespace {
         tc_shader_shutdown();
     }
 
+    void test_texture_capture() {
+        tc_texture_init();
+        tc_material_init();
+        {
+            auto texture = termin::TcTexture::adopt(tc_texture_create("snapshot-texture"));
+            const auto handle = texture.handle;
+            auto material = termin::TcMaterial::create("source", "snapshot-texture-material");
+            auto edit = material.edit();
+            auto* phase = edit.add_phase(tc_shader_handle_invalid(), "opaque", 0);
+            assert(phase && tc_material_phase_set_texture(phase, "first", handle));
+            assert(tc_material_phase_set_texture(phase, "second", handle));
+            assert(edit.commit());
+
+            termin::RenderItemCollection collection;
+            for (uint8_t i = 0; i < 37; ++i) {
+                assert(texture.set_data({&i, 1, 1, 1, 1}));
+                tc_render_item item{};
+                item.material = material.handle;
+                assert(collection.retain_material(item));
+                const auto* slots = item.material_textures;
+                assert(slots && slots->slots[0] == slots->slots[1]);
+                tc_render_item duplicate{};
+                duplicate.material = material.handle;
+                assert(collection.retain_material(duplicate));
+                assert(duplicate.material_textures == slots);
+                collection.items.push_back(item);
+            }
+            assert(collection.texture_versions().size() == 37);
+            auto moved = std::move(collection);
+            assert(tc_texture_unpublish(handle));
+            texture = {};
+            material = {};
+            termin::RenderItemCollection delayed;
+            for (size_t i = 0; i < moved.items.size(); ++i) {
+                tc_render_item item = moved.items[i];
+                assert(delayed.retain_material(item));
+                delayed.items.push_back(item);
+            }
+            moved.clear();
+            for (size_t i = 0; i < delayed.items.size(); ++i) {
+                const auto* texture = delayed.items[i].material_textures->slots[0];
+                assert(*static_cast<const uint8_t*>(texture->data) == i);
+            }
+            delayed.clear();
+            assert(!tc_texture_is_valid(handle));
+            assert(delayed.texture_versions().empty());
+        }
+        tc_material_shutdown();
+        tc_texture_shutdown();
+    }
+
     void test_material_batch_retention() {
         tc_material_init();
         {
@@ -271,6 +322,7 @@ int main() {
     test_mesh_capture();
     test_material_capture();
     test_shader_capture();
+    test_texture_capture();
     test_material_batch_retention();
 
     SnapshotTestSource source;

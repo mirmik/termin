@@ -339,10 +339,9 @@ class MaterialInspectorController:
             if texture_uuid
             else None
         )
-        if asset is not None and asset.name not in (
-            "__white_1x1__",
-            "__white_srgb_1x1__",
-            "__normal_1x1__",
+        if (
+            asset is not None and not texture.is_builtin
+            and asset.cached_data is not None and texture._same_record(asset.cached_data)
         ):
             return MaterialTextureValue(
                 "file", asset.uuid, default_kind, expected_encoding

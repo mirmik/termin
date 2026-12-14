@@ -31,9 +31,13 @@ class _Phase:
 
 class _Texture:
     is_valid = True
+    is_builtin = False
 
     def __init__(self, uuid: str = "brick-uuid") -> None:
         self.uuid = uuid
+
+    def _same_record(self, other):
+        return self.uuid == other.uuid
 
 
 class _Material:
@@ -108,7 +112,7 @@ class _Resources:
     def get_texture_asset_by_uuid(self, uuid):
         if uuid != "brick-uuid":
             return None
-        return type("Asset", (), {"name": "brick", "uuid": "brick-uuid"})()
+        return type("Asset", (), {"name": "brick", "uuid": "brick-uuid", "cached_data": self.texture})()
 
     def get_handle_by_uuid(self, kind, uuid):
         return self.texture if kind == "texture" and uuid == "brick-uuid" else None

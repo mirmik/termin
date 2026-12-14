@@ -436,7 +436,18 @@ namespace termin {
                         const uint64_t hash = key_hash(key);
                         size_t group_index = impl_->work_index.find(hash, [&](size_t index) {
                             ++stats.work_key_comparisons;
-                            return groups[index].material_version == version && key_equal(groups[index].key, key);
+                            const auto& group = groups[index];
+                            if (group.material_version != version || !key_equal(group.key, key))
+                                return false;
+                            // Collections intern every ordered texture set.
+                            // Compare the representative's exact sampler and
+                            // image revisions only within this frame. Geometry
+                            // reuse across frames remains texture-independent.
+                            const size_t other = group.members.front().begin;
+                            for (size_t i = 0; i < end - begin; ++i)
+                                if (items[begin + i].material_textures != items[other + i].material_textures)
+                                    return false;
+                            return true;
                         });
                         if (group_index == detail::StaticBatchKeyIndex::missing) {
                             group_index = group_count++;

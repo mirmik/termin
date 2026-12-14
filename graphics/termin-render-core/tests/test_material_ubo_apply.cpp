@@ -12,7 +12,10 @@ GUARD_TEST_MAIN();
 
 #include <tcbase/tc_log.h>
 #include <tgfx/tgfx_material_handle.hpp>
+#include <tgfx/tgfx_texture_handle.hpp>
 #include <termin/render/material_ubo_apply.hpp>
+#include <termin/render/render_item_collection.hpp>
+#include <termin/render/render_item_submission.hpp>
 #include <tgfx2/frame_data_cache.hpp>
 #include <tgfx2/pipeline_cache.hpp>
 #include <tgfx2/render_context.hpp>
@@ -104,9 +107,15 @@ namespace {
         std::vector<std::vector<tgfx::BoundResourceBinding>> bound_sets;
         uint32_t image_uploads = 0;
         uint32_t image_version = 0;
-        bool destroy_after_image = false;
+        bool release_after_image = false;
+        bool fail_image = false;
+        bool fail_sampler = false;
+        uint8_t first_pixel = 0;
+        uint8_t encoding = 0;
 
         tgfx::SamplerHandle create_sampler(const tgfx::SamplerDesc& desc) override {
+            if (fail_sampler)
+                return {};
             samplers.push_back(desc);
             return tgfx::SamplerHandle{static_cast<uint32_t>(samplers.size())};
         }
@@ -119,19 +128,19 @@ namespace {
             bound_sets.push_back(std::move(values));
             return tgfx::ResourceSetHandle{static_cast<uint32_t>(bound_sets.size())};
         }
-        tgfx::TextureHandle ensure_tc_texture(tc_texture* texture) override {
-            const auto handle = tc_texture_find(texture->header.uuid);
-            if (!texture->header.is_loaded && !tc_texture_ensure_loaded(handle))
+        tgfx::TextureHandle ensure_tc_texture(const tc_texture* texture) override {
+            if (fail_image || !texture || !texture->data)
                 return {};
-            texture = tc_texture_get(handle);
-            if (!texture)
-                return {};
-            if (image_version != texture->header.version) {
-                image_version = texture->header.version;
+            first_pixel = *static_cast<const uint8_t*>(texture->data);
+            encoding = texture->encoding;
+            if (image_version != texture->version) {
+                image_version = texture->version;
                 ++image_uploads;
             }
-            if (destroy_after_image)
-                tc_texture_destroy(handle);
+            if (release_after_image) {
+                release_after_image = false;
+                tc_texture_release_handle({texture->pool_index, texture->pool_generation});
+            }
             return tgfx::TextureHandle{100 + image_uploads};
         }
     };
@@ -142,20 +151,18 @@ namespace {
 
         static bool load(const char*, void* user) {
             auto& loader = *static_cast<MaterialTextureLoader*>(user);
-            const auto* old = tc_texture_get(loader.handle);
             const auto before = tc_texture_count();
+            std::vector<termin::TcTexture> growth;
             for (int i = 0; i < 64; ++i)
-                tc_texture_create(nullptr);
-            tc_texture* texture = tc_texture_get(loader.handle);
-            loader.grew_with_stable_record = old == texture && tc_texture_count() == before + 64;
-            auto sampler = tc_sampler_desc_default();
-            sampler.address_u = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
-            sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
-            if (!tc_texture_set_sampler(texture, &sampler))
-                return false;
+                growth.push_back(termin::TcTexture::adopt(tc_texture_create(nullptr)));
+            loader.grew_with_stable_record = tc_texture_is_valid(loader.handle) && tc_texture_count() == before + 64;
+            tc_texture_desc desc{};
+            desc.sampler = tc_sampler_desc_default();
+            desc.sampler.address_u = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
+            desc.sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
             const uint8_t pixel[] = {255, 255, 255, 255};
-            const tc_texture_pixel_data pixels{pixel, sizeof(pixel), 1, 1, 4};
-            return tc_texture_set_data(texture, &pixels, nullptr, nullptr);
+            desc.pixels = {pixel, sizeof(pixel), 1, 1, 4};
+            return tc_texture_publish(loader.handle, 0, &desc);
         }
     };
 }
@@ -204,20 +211,20 @@ TEST_CASE("symbolic texture sources are resolved from the held phase even after 
 
 TEST_CASE("material binding passes the CPU sampler and reuses the image after sampler edits") {
     MaterialTextureRegistry registry;
-    const auto handle = tc_texture_create("material-sampler-test");
-    tc_texture* texture = tc_texture_get(handle);
-    REQUIRE(texture != nullptr);
+    auto texture = termin::TcTexture::adopt(tc_texture_create("material-sampler-test"));
+    const auto handle = texture.handle;
+    REQUIRE(texture.is_valid());
     const uint8_t pixel[] = {255, 255, 255, 255};
     const tc_texture_pixel_data pixels{pixel, sizeof(pixel), 1, 1, 4};
-    REQUIRE(tc_texture_set_data(texture, &pixels, nullptr, nullptr));
+    REQUIRE(texture.set_data(pixels));
     auto sampler = tc_sampler_desc_default();
     sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
     sampler.mag_filter = TC_SAMPLER_FILTER_LINEAR;
     sampler.mip_filter = TC_SAMPLER_FILTER_NEAREST;
     sampler.address_v = TC_SAMPLER_ADDRESS_MIRRORED_REPEAT;
     sampler.address_w = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
-    REQUIRE(tc_texture_set_sampler(texture, &sampler));
-    const uint32_t original_version = texture->header.version;
+    REQUIRE(texture.set_sampler(sampler));
+    const uint32_t original_version = texture.version();
 
     tc_shader_resource_binding resource{};
     std::snprintf(resource.name, sizeof(resource.name), "%s", "u_checker");
@@ -249,7 +256,8 @@ TEST_CASE("material binding passes the CPU sampler and reuses the image after sa
     context.bind_shader(tgfx::ShaderHandle{1}, tgfx::ShaderHandle{2});
     context.use_shader_resource_layout(std::make_shared<const tc_shader>(shader));
     const auto draw = [&]() {
-        REQUIRE(termin::apply_material_phase_ubo(&phase, &shader, device, context));
+        const termin::MaterialPhaseTextureReads textures(phase);
+        REQUIRE(termin::apply_material_phase_ubo(&phase, &shader, device, context, nullptr, textures.captured()));
         context.draw_arrays(tgfx::BufferHandle{12}, 3);
     };
     draw();
@@ -268,9 +276,9 @@ TEST_CASE("material binding passes the CPU sampler and reuses the image after sa
 
     sampler.min_filter = TC_SAMPLER_FILTER_LINEAR;
     sampler.address_u = TC_SAMPLER_ADDRESS_CLAMP_TO_EDGE;
-    REQUIRE(tc_texture_set_sampler(texture, &sampler));
+    REQUIRE(texture.set_sampler(sampler));
     draw();
-    CHECK(texture->header.version == original_version);
+    CHECK(texture.version() == original_version);
     CHECK(device.image_uploads == 1u);
     REQUIRE(device.samplers.size() == 2u);
     REQUIRE(device.bound_sets.back().size() == 1u);
@@ -280,23 +288,87 @@ TEST_CASE("material binding passes the CPU sampler and reuses the image after sa
     CHECK(device.samplers.size() == 2u);
     CHECK(device.image_uploads == 1u);
 
-    tc_texture_set_mipmap(texture, !texture->mipmap);
+    REQUIRE(texture.set_mipmap(!texture.mipmap()));
     draw();
     CHECK(device.image_uploads == 2u);
     CHECK(device.samplers.size() == 2u);
     CHECK(device.bound_sets.back()[0].value.texture.id == 102u);
     CHECK(device.bound_sets.back()[0].value.sampler.id == 2u);
+
+    // The final image outlives its record until all draws in this scope are recorded.
+    unsigned retired = 0;
+    const auto on_destroy = +[](uint32_t, uint32_t, uint32_t, void* data) {
+        ++*static_cast<unsigned*>(data);
+    };
+    REQUIRE(tc_texture_registry_add_destroy_hook(on_destroy, &retired));
+    {
+        const termin::MaterialPhaseTextureReads textures(phase);
+        texture = {};
+        CHECK_FALSE(tc_texture_is_valid(handle));
+        for (int batch = 0; batch < 2; ++batch) {
+            CHECK(termin::apply_material_phase_ubo(&phase, &shader, device, context, nullptr, textures.captured()));
+            context.draw_arrays(tgfx::BufferHandle{12}, 3);
+            CHECK(retired == 0u);
+        }
+    }
+    tc_texture_registry_remove_destroy_hook(on_destroy, &retired);
+    CHECK(retired == 1u);
     context.end_pass();
     context.end_frame();
 }
 
-TEST_CASE("texture binding reacquires sampler state after lazy registry growth") {
+TEST_CASE("a required texture failure stops render item submission but unused slots are optional") {
+    MaterialTextureRegistry registry;
+    auto texture = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    const uint8_t pixel[] = {7, 0, 0, 255};
+    REQUIRE(texture.set_data({pixel, sizeof(pixel), 1, 1, 4}));
+    tc_material_phase phase{};
+    REQUIRE(tc_material_phase_set_texture(&phase, "u_required", texture.handle));
+    const termin::MaterialPhaseTextureReads textures(phase);
+    tc_shader_resource_binding resource{};
+    std::snprintf(resource.name, sizeof(resource.name), "%s", "u_required");
+    resource.kind = TC_SHADER_RESOURCE_TEXTURE;
+    tc_shader shader{};
+    shader.has_resource_layout = 1;
+    shader.resource_bindings = &resource;
+    shader.resource_binding_count = 1;
+    MaterialTextureDevice device;
+    tgfx::PipelineCache cache(device);
+    tgfx::RenderContext2 context(device, cache);
+    termin::MaterialPipelineResourceView material{};
+    termin::RenderItemResourceBinding resources{};
+    resources.material_resources = &material;
+    termin::RenderItemDrawSubmitRequest request{};
+    request.device = &device;
+    request.resources = &resources;
+    request.material_phase = &phase;
+    request.material_textures = textures.captured();
+
+    device.fail_image = true;
+    CHECK_FALSE(termin::bind_render_item_common_resources(context, &shader, request));
+    device.fail_image = false;
+    device.fail_sampler = true;
+    CHECK_FALSE(termin::bind_render_item_common_resources(context, &shader, request));
+    CHECK(termin::resolve_material_phase_textures(phase, shader, device).empty());
+    device.fail_sampler = false;
+    request.material_textures = nullptr;
+    CHECK_FALSE(termin::bind_render_item_common_resources(context, &shader, request));
+
+    std::snprintf(resource.name, sizeof(resource.name), "%s", "u_other_variant");
+    CHECK(termin::bind_render_item_common_resources(context, &shader, request));
+    phase.texture_count = 0;
+    CHECK(termin::bind_render_item_common_resources(context, &shader, request));
+}
+
+TEST_CASE("texture binding keeps one loaded version through registry growth and reentrant final release") {
     MaterialTextureRegistry registry;
     MaterialTextureLoader loader;
     loader.handle = tc_texture_declare("material-lazy-sampler", "lazy sampler");
     tc_resource_set_loader(MaterialTextureLoader::load, &loader);
     MaterialTextureDevice device;
-    const auto binding = termin::resolve_tc_texture_binding(device, loader.handle);
+    const auto selected = termin::TcTextureRead::read_loaded(loader.handle);
+    REQUIRE(selected);
+    const auto binding = termin::resolve_tc_texture_binding(device, *selected.get());
     REQUIRE(loader.grew_with_stable_record);
     CHECK(static_cast<bool>(binding.texture));
     CHECK(static_cast<bool>(binding.sampler));
@@ -304,15 +376,100 @@ TEST_CASE("texture binding reacquires sampler state after lazy registry growth")
     CHECK(device.samplers[0].address_u == tgfx::AddressMode::ClampToEdge);
     CHECK(device.samplers[0].min_filter == tgfx::FilterMode::Nearest);
 
-    device.destroy_after_image = true;
-    captured_log.clear();
-    tc_log_set_callback(capture_log);
-    const auto disappeared = termin::resolve_tc_texture_binding(device, loader.handle);
-    tc_log_set_callback(nullptr);
-    CHECK_FALSE(static_cast<bool>(disappeared.texture));
-    CHECK_FALSE(static_cast<bool>(disappeared.sampler));
-    CHECK(captured_log.find("disappeared") != std::string::npos);
+    device.release_after_image = true;
+    const auto retained = termin::resolve_tc_texture_binding(device, *selected.get());
+    CHECK_FALSE(tc_texture_is_valid(loader.handle));
+    CHECK(retained.texture == binding.texture);
+    CHECK(retained.sampler == binding.sampler);
     CHECK(device.samplers.size() == 1u);
+}
+
+TEST_CASE("direct material preparation selects repeated slots before reentrant upload") {
+    MaterialTextureRegistry registry;
+    const auto handle = tc_texture_create("direct-preparation");
+    const uint8_t pixel[] = {41, 0, 0, 255};
+    const tc_texture_pixel_data pixels{pixel, sizeof(pixel), 1, 1, 4};
+    REQUIRE(tc_texture_set_data(handle, &pixels, nullptr, nullptr));
+    tc_material_phase phase{};
+    tc_shader_resource_binding resources[2]{};
+    for (int i = 0; i < 2; ++i) {
+        auto& resource = resources[i];
+        std::snprintf(resource.name, sizeof(resource.name), "u_image_%d", i);
+        resource.kind = TC_SHADER_RESOURCE_TEXTURE;
+        REQUIRE(tc_material_phase_set_texture(&phase, resource.name, handle));
+    }
+    tc_shader shader{};
+    shader.has_resource_layout = 1;
+    shader.resource_bindings = resources;
+    shader.resource_binding_count = 2;
+    MaterialTextureDevice device;
+    device.release_after_image = true;
+    const auto bindings = termin::resolve_material_phase_textures(phase, shader, device);
+    CHECK_FALSE(tc_texture_is_valid(handle));
+    REQUIRE(bindings.size() == 2);
+    REQUIRE(bindings[0].source);
+    CHECK(bindings[0].source.get() == bindings[1].source.get());
+    CHECK(device.first_pixel == 41);
+}
+
+TEST_CASE("deferred texture bindings preserve pixels encoding and sampler across reload and record reuse") {
+    MaterialTextureRegistry registry;
+    const char* uuid = "frame-binding-reloaded";
+    auto owner = termin::TcTexture::adopt(tc_texture_declare(uuid, nullptr));
+    const uint8_t red[] = {255, 0, 0, 255};
+    const uint8_t blue[] = {0, 0, 255, 255};
+    tc_texture_desc desc{};
+    desc.pixels = {red, sizeof(red), 1, 1, 4};
+    desc.sampler = tc_sampler_desc_default();
+    desc.sampler.min_filter = TC_SAMPLER_FILTER_NEAREST;
+    desc.encoding = TC_TEXTURE_ENCODING_SRGB;
+    REQUIRE(tc_texture_publish(owner.handle, 0, &desc));
+
+    tc_shader_resource_binding resource{};
+    std::snprintf(resource.name, sizeof(resource.name), "%s", "u_frame");
+    resource.kind = TC_SHADER_RESOURCE_TEXTURE;
+    tc_shader shader{};
+    shader.has_resource_layout = 1;
+    shader.resource_bindings = &resource;
+    shader.resource_binding_count = 1;
+    tc_material_phase phase{};
+    phase.owner_material = tc_material_handle_invalid();
+    REQUIRE(tc_material_phase_set_texture(&phase, resource.name, owner.handle));
+    tc_render_item first{}, second{};
+    first.material_phase = second.material_phase = &phase;
+    termin::RenderItemCollection frame;
+    REQUIRE(frame.retain_material(first));
+    desc.pixels = {blue, sizeof(blue), 1, 1, 4};
+    desc.sampler.min_filter = TC_SAMPLER_FILTER_LINEAR;
+    desc.encoding = TC_TEXTURE_ENCODING_LINEAR;
+    REQUIRE(tc_texture_publish(owner.handle, owner.revision(), &desc));
+    REQUIRE(frame.retain_material(second));
+    REQUIRE(first.material_textures != second.material_textures);
+    const auto old_handle = owner.handle;
+    REQUIRE(tc_texture_unpublish(old_handle));
+    owner = {};
+    REQUIRE(!tc_texture_is_valid(old_handle));
+    auto replacement = termin::TcTexture::adopt(tc_texture_create(uuid));
+    REQUIRE(replacement.handle.index == old_handle.index);
+    CHECK(replacement.handle.generation != old_handle.generation);
+
+    MaterialTextureDevice device;
+    const auto current = termin::resolve_material_phase_textures(phase, shader, device, nullptr, second.material_textures);
+    REQUIRE(current.size() == 1);
+    CHECK(device.first_pixel == 0);
+    CHECK(device.encoding == TC_TEXTURE_ENCODING_LINEAR);
+    REQUIRE(device.samplers.size() == 1);
+    CHECK(device.samplers[0].min_filter == tgfx::FilterMode::Linear);
+    const auto old = termin::resolve_material_phase_textures(phase, shader, device, nullptr, first.material_textures);
+    REQUIRE(old.size() == 1);
+    frame.clear();
+    CHECK(device.first_pixel == 255);
+    CHECK(device.encoding == TC_TEXTURE_ENCODING_SRGB);
+    REQUIRE(device.samplers.size() == 2);
+    CHECK(device.samplers[1].min_filter == tgfx::FilterMode::Nearest);
+    REQUIRE(old[0].source);
+    CHECK(old[0].source->encoding == TC_TEXTURE_ENCODING_SRGB);
+    CHECK(std::memcmp(old[0].source->data, red, sizeof(red)) == 0);
 }
 
 TEST_CASE("material UBO Bool field packs Bool uniforms as int32") {

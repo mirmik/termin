@@ -52,7 +52,87 @@ namespace termin {
 
     } // namespace
 
-    bool RenderItemCollection::retain_shader(tc_render_item& item, const tc_material_phase& phase) {
+    bool RenderItemCollection::retain_texture(tc_texture_handle handle, const tc_texture*& version) {
+        TcTextureRead read;
+        if (!version)
+            read = TcTextureRead::read_loaded(handle);
+        const tc_texture* selected = version ? version : read.get();
+        if (!selected || selected->pool_index != handle.index || selected->pool_generation != handle.generation ||
+            !retain_version(texture_slots_, texture_versions_, selected, std::move(read))) {
+            tc::Log::error("[RenderItem] cannot retain texture (%u,%u)", handle.index, handle.generation);
+            return false;
+        }
+        version = selected;
+        return true;
+    }
+
+    const tc_render_item_textures* RenderItemCollection::intern_texture_set(const tc_render_item_textures& set) {
+        // The pointers are already retained. Identical sets therefore have
+        // identical publications, even across a sampler-only edit.
+        auto& table = texture_set_slots_;
+        const auto find_slot = [&](const tc_render_item_textures& value) {
+            size_t hash = 0;
+            for (const auto* texture : value.slots)
+                hash = (hash * 31) ^ (reinterpret_cast<uintptr_t>(texture) >> 4);
+            const size_t mask = table.size() - 1;
+            size_t slot = (hash ^ (hash >> 13)) & mask;
+            while (table[slot] && !std::equal(std::begin(value.slots), std::end(value.slots), table[slot]->slots))
+                slot = (slot + 1) & mask;
+            return slot;
+        };
+        if (table.empty()) {
+            // A moved-from collection may have transferred all its tables.
+            active_texture_sets_ = 0;
+            table.resize(16);
+        } else if (active_texture_sets_ * 2 >= table.size()) {
+            table.assign(table.size() * 2, nullptr);
+            for (size_t i = 0; i < active_texture_sets_; ++i)
+                table[find_slot(*texture_sets_[i])] = texture_sets_[i].get();
+        }
+        auto& slot = table[find_slot(set)];
+        if (!slot) {
+            if (active_texture_sets_ == texture_sets_.size())
+                texture_sets_.push_back(std::make_unique<tc_render_item_textures>());
+            auto* stored = texture_sets_[active_texture_sets_++].get();
+            *stored = set;
+            slot = stored;
+        }
+        return slot;
+    }
+
+    bool RenderItemCollection::retain_dependencies(tc_render_item& item, const tc_material_phase& phase) {
+        if (phase.texture_count > TC_MATERIAL_MAX_TEXTURES) {
+            tc::Log::error("[RenderItem] malformed texture count %zu", phase.texture_count);
+            return false;
+        }
+        tc_render_item_textures textures{};
+        bool any_texture = false;
+        for (size_t i = 0; i < phase.texture_count; ++i) {
+            const auto h = phase.textures[i].texture;
+            if (!h.generation || tc_texture_handle_is_invalid(h))
+                continue;
+            auto& selected = textures.slots[i];
+            if (item.material_textures) {
+                selected = item.material_textures->slots[i];
+                if (!selected) {
+                    tc::Log::error("[RenderItem] missing captured texture for slot %zu", i);
+                    return false;
+                }
+            } else {
+                // Multiple uniforms may name the same record. Choose it just
+                // once, even if loading another slot reenters the importer.
+                for (size_t j = 0; j < i; ++j)
+                    if (tc_texture_handle_eq(phase.textures[j].texture, h)) {
+                        selected = textures.slots[j];
+                        break;
+                    }
+            }
+            if (!retain_texture(h, selected))
+                return false;
+            any_texture = true;
+        }
+        item.material_textures = any_texture ? intern_texture_set(textures) : nullptr;
+
         const auto handle = phase.shader;
         if (!item.material_shader && (!handle.generation || tc_shader_handle_is_invalid(handle)))
             return true; // An external or incomplete phase without a shader.
@@ -78,6 +158,7 @@ namespace termin {
             if (!has_slot) {
                 // A material-free emitter cannot lend a shader to the collection.
                 item.material_shader = nullptr;
+                item.material_textures = nullptr;
                 return true;
             }
             read = TcMaterialRead::read_loaded(item.material);
@@ -92,7 +173,7 @@ namespace termin {
         const tc_material* version = phase->owner_version;
         if (!version) {
             if (!has_slot && (!phase->owner_material.generation || tc_material_handle_is_invalid(phase->owner_material)))
-                return retain_shader(item, *phase); // External phase, lifetime guaranteed by the source.
+                return retain_dependencies(item, *phase); // External phase, lifetime guaranteed by the source.
             tc::Log::error("[RenderItem] registered material phase has no published owner");
             return false;
         }
@@ -111,7 +192,7 @@ namespace termin {
         item.material_phase = phase;
         item.material = handle;
         item.material_phase_index = index;
-        return retain_shader(item, *phase);
+        return retain_dependencies(item, *phase);
     }
 
     RenderItemCollection& RenderItemSnapshot::begin_collection() {
@@ -140,11 +221,16 @@ namespace termin {
                 if (!foliage.geometry && tc_mesh_is_valid(foliage.prototype_mesh_handle) &&
                     !storage_.retain_mesh(foliage))
                     foliage.prototype_mesh_handle = tc_mesh_handle_invalid();
+            } else if (item.kind == TC_RENDER_ITEM_KIND_WORLD_QUAD && !storage_.retain_world_quad(item.payload.world_quad)) {
+                item.kind = TC_RENDER_ITEM_KIND_INVALID;
+                item.payload.world_quad.texture = nullptr;
+                continue;
             }
             update_render_item_world_bounds(item);
             if (!storage_.retain_material(item)) {
                 item.material_phase = nullptr;
                 item.material_shader = nullptr;
+                item.material_textures = nullptr;
                 item.material = tc_material_handle_invalid();
                 item.material_phase_index = SIZE_MAX;
                 item.flags &= ~TC_RENDER_ITEM_FLAG_HAS_MATERIAL_PHASE;

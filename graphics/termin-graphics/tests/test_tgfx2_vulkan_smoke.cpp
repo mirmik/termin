@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "tgfx/tgfx_texture_handle.hpp"
 #include "tgfx2/backend_binding_plan.hpp"
 #include "tgfx2/descriptors.hpp"
 #include "tgfx2/engine_shader_catalog.hpp"
@@ -1131,20 +1132,22 @@ struct TextureBridgeLoadProbe {
 static bool load_bridge_texture(const char* uuid, void* user_data) {
     auto& probe = *static_cast<TextureBridgeLoadProbe*>(user_data);
     const std::string stable_uuid(uuid);
-    const auto* original = tc_texture_get(probe.handle);
     const auto previous_count = tc_texture_count();
-    for (int i = 0; i < 64; ++i)
-        tc_texture_create(nullptr);
-    probe.stable_after_growth = tc_texture_count() == previous_count + 64 && tc_texture_get(probe.handle) == original;
+    std::array<termin::TcTexture, 64> growth;
+    for (auto& owner : growth)
+        owner = termin::TcTexture::adopt(tc_texture_create(nullptr));
+    probe.stable_after_growth = tc_texture_count() == previous_count + growth.size() &&
+                                tc_texture_handle_eq(tc_texture_find(stable_uuid.c_str()), probe.handle);
     if (probe.replace) {
-        tc_texture_destroy(probe.handle);
+        if (!tc_texture_unpublish(probe.handle) || !tc_texture_release_handle(probe.handle))
+            return false;
         probe.handle = tc_texture_declare(stable_uuid.c_str(), "replacement");
     }
+    if (!probe.success)
+        return false;
     const uint8_t pixel[] = {17, 99, 231, 255};
     const tc_texture_pixel_data pixels{pixel, sizeof(pixel), 1, 1, 4};
-    if (!tc_texture_set_data(tc_texture_get(probe.handle), &pixels, nullptr, nullptr))
-        return false;
-    return probe.success;
+    return tc_texture_set_data(probe.handle, &pixels, nullptr, nullptr);
 }
 
 static bool verify_texture_bridge_loading(tgfx::IRenderDevice& device) {
@@ -1153,14 +1156,15 @@ static bool verify_texture_bridge_loading(tgfx::IRenderDevice& device) {
             tc_texture_init();
             TextureBridgeLoadProbe probe{tc_texture_declare("vulkan-lazy-texture", "deferred"), success, replace};
             tc_resource_set_loader(load_bridge_texture, &probe);
-            const auto gpu = device.ensure_tc_texture(tc_texture_get(probe.handle));
+            auto read = termin::TcTextureRead::read_loaded(probe.handle);
+            const auto gpu = read ? device.ensure_tc_texture(read.get()) : tgfx::TextureHandle{};
             tc_resource_clear_loader();
             bool valid = probe.stable_after_growth && static_cast<bool>(gpu) == (success && !replace);
             if (gpu) {
                 const auto desc = device.texture_desc(gpu);
                 valid = valid && desc.width == 1 && desc.height == 1;
             }
-            tc_texture_destroy(probe.handle);
+            tc_texture_release_handle(probe.handle);
             tc_texture_shutdown();
             if (!valid) {
                 std::fprintf(stderr, "Vulkan texture bridge lazy-load lifetime regression: success=%d replace=%d\n",
@@ -1263,31 +1267,36 @@ int main(int argc, char** argv) {
         return 1;
     const uint8_t rgb8_pixel[] = {17, 99, 231};
     const tc_texture_pixel_data rgb8_input{rgb8_pixel, sizeof(rgb8_pixel), 1, 1, 3};
-    tc_texture rgb8_texture{};
-    rgb8_texture.sampler = tc_sampler_desc_default();
-    rgb8_texture.header.pool_index = 0x52474208u;
-    if (!tc_texture_set_data(&rgb8_texture, &rgb8_input, nullptr, nullptr))
+    auto rgb8_owner = termin::TcTexture::adopt(tc_texture_create("smoke-sized-rgb"));
+    if (!rgb8_owner.set_data(rgb8_input))
         return 1;
-    const std::unique_ptr<void, decltype(&std::free)> rgb8_owner(rgb8_texture.data, &std::free);
-    const auto rgb8_handle = vulkan_device->ensure_tc_texture(&rgb8_texture);
+    auto rgb8_texture = rgb8_owner.read();
+    const auto rgb8_handle = vulkan_device->ensure_tc_texture(rgb8_texture.get());
     if (!rgb8_handle)
         return 1;
 
     // tc_texture RGB16F has no direct Vulkan image format in the bridge.
     // It must be expanded to RGBA16F with an alpha half-float of 1.0.
     const uint16_t rgb16f_pixel[] = {0x3800u, 0x3c00u, 0x0000u}; // 0.5, 1.0, 0.0
-    tc_texture rgb16f_texture{};
-    rgb16f_texture.sampler = tc_sampler_desc_default();
-    rgb16f_texture.header.pool_index = 0x52474216u;
-    rgb16f_texture.header.version = 1;
-    rgb16f_texture.header.is_loaded = 1;
-    rgb16f_texture.data = const_cast<uint16_t*>(rgb16f_pixel);
-    rgb16f_texture.width = 1;
-    rgb16f_texture.height = 1;
-    rgb16f_texture.format = TC_TEXTURE_RGB16F;
-    const tgfx::TextureHandle rgb16f_handle = vulkan_device->ensure_tc_texture(&rgb16f_texture);
+    auto rgb16f_owner = termin::TcTexture::adopt(tc_texture_create("smoke-sized-rgb16f"));
+    if (!tc_texture_set_formatted_data(rgb16f_owner.handle, rgb16f_pixel, sizeof(rgb16f_pixel), 1, 1, TC_TEXTURE_RGB16F))
+        return 1;
+    auto rgb16f_texture = rgb16f_owner.read();
+    const tgfx::TextureHandle rgb16f_handle = vulkan_device->ensure_tc_texture(rgb16f_texture.get());
     if (!rgb16f_handle) {
         fprintf(stderr, "Vulkan tc_texture RGB16F bridge upload failed\n");
+        return 1;
+    }
+    // Reimport the same UUID before submission. Both versions must survive
+    // the same submit and produce the original bytes on readback.
+    const uint8_t updated_pixel[] = {201, 111, 21};
+    if (!rgb8_owner.set_data({updated_pixel, sizeof(updated_pixel), 1, 1, 3}))
+        return 1;
+    auto updated = rgb8_owner.read();
+    const auto updated_handle = vulkan_device->ensure_tc_texture(updated.get());
+    if (!updated_handle || updated_handle == rgb8_handle ||
+        vulkan_device->ensure_tc_texture(rgb8_texture.get()) != rgb8_handle) {
+        fprintf(stderr, "Vulkan texture reimport replaced the previous GPU image\n");
         return 1;
     }
     auto rgb16f_cmd = device->create_command_list();
@@ -1320,7 +1329,18 @@ int main(int argc, char** argv) {
                 rgb16f_readback[3]);
         return 1;
     }
-    vulkan_device->invalidate_tc_texture_cache(rgb16f_texture.header.pool_index);
+    if (!device->read_pixel_rgba8(updated_handle, 0, 0, rgb8_readback) ||
+        std::abs(rgb8_readback[0] * 255.0f - 201.0f) > 0.5f ||
+        std::abs(rgb8_readback[1] * 255.0f - 111.0f) > 0.5f ||
+        std::abs(rgb8_readback[2] * 255.0f - 21.0f) > 0.5f || rgb8_readback[3] < 0.999f) {
+        fprintf(stderr, "Vulkan replacement RGB8 upload/readback mismatch\n");
+        return 1;
+    }
+    rgb8_texture = {};
+    rgb16f_texture = {};
+    updated = {};
+    rgb8_owner = {};
+    rgb16f_owner = {};
 
     // --- Texture region upload parity check ---
     tgfx::TextureDesc upload_desc;

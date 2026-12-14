@@ -163,6 +163,24 @@ namespace {
             return 1;
         }
 
+        // No GPU upload has happened yet. Reload the sprite's record and
+        // recycle its index before the old frame first needs the red pixels.
+        const auto old_handle = texture.handle;
+        const uint8_t blue[] = {0, 0, 255, 255};
+        if (!texture.set_data({blue, sizeof(blue), 1, 1, 4}) || !tc_texture_unpublish(old_handle)) {
+            std::fprintf(stderr, "Failed to replace the World2D smoke texture\n");
+            scene.destroy();
+            return 1;
+        }
+        texture = {};
+        texture = termin::TcTexture::from_data(termin::TcTextureCreateInfo{
+            {blue, sizeof(blue), 1, 1, 4}, {}, "replacement", "", "termin-world2d-pass-pixel-smoke-texture",
+        });
+        if (texture.handle.index != old_handle.index || texture.handle.generation == old_handle.generation) {
+            std::fprintf(stderr, "Expected the World2D smoke texture slot to be reused\n");
+            scene.destroy();
+            return 1;
+        }
         std::unique_ptr<tgfx::IRenderDevice> device;
         try {
             device = tgfx::create_device(tgfx::BackendType::Vulkan);

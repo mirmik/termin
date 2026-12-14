@@ -120,9 +120,11 @@ namespace termin {
                     entity_name);
                 return false;
             }
-            if (resources.material_resources) {
-                prepare_material_pipeline_resources(
-                    ctx, *request.device, shader, request.material_phase, *resources.material_resources);
+            if (resources.material_resources &&
+                !prepare_material_pipeline_resources(ctx, *request.device, shader, request.material_phase,
+                                                     *resources.material_resources, request.material_textures)) {
+                tc::Log::error("[%s] skip RenderItem draw for '%s': material binding failed", pass_name, entity_name);
+                return false;
             }
             if (resources.named_uniforms) {
                 for (uint32_t i = 0; i < resources.named_uniform_count; ++i) {
@@ -727,8 +729,15 @@ namespace termin {
 
         RegisteredRenderItemDrawEncoderPtr encoder;
         if (find_registered_render_item_draw_encoder(item.kind, encoder)) {
+            auto selected = request;
+            if (item.material_textures) {
+                if (request.material_phase && request.material_phase != item.material_phase) {
+                    tc::Log::error("[%s] material phase disagrees with captured texture slots", pass_name);
+                    return false;
+                }
+                selected.material_textures = item.material_textures;
+            }
             if (request_has_shader_handle(request)) {
-                auto selected = request;
                 if (!selected.shader && item.material_shader && item.material_phase &&
                     tc_shader_handle_eq(item.material_phase->shader, request.shader_handle))
                     selected.shader = item.material_shader;
@@ -745,7 +754,7 @@ namespace termin {
                 }
                 return encoder->encode(ctx, item, selected, encoder->user_data);
             }
-            return encoder->encode(ctx, item, request, encoder->user_data);
+            return encoder->encode(ctx, item, selected, encoder->user_data);
         }
         tc::Log::error(
             "[%s] skip RenderItem draw for '%s': unsupported item kind %u", pass_name, entity_name, item.kind);

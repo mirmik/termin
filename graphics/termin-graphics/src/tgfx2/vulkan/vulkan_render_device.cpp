@@ -38,8 +38,6 @@ extern "C" {
 #include <tcbase/tc_log.h>
 #include <tgfx/resources/tc_shader.h>
 #include <tgfx/resources/tc_shader_registry.h>
-#include <tgfx/resources/tc_texture.h>
-#include <tgfx/resources/tc_texture_registry.h>
 }
 
 #ifdef __ANDROID__
@@ -284,12 +282,8 @@ namespace tgfx {
         // views are bound to device_ which is still alive at this point.
         swapchain_.reset();
 
-        // Drop texture and shader maps. Mesh entries expire with the device. The Vulkan
-        // objects those caches point at are owned through the handle pools
-        // (buffers_, textures_) and get released by the blanket per-pool loops
-        // below, so we just need to clear the cache maps here — no explicit
-        // destroy() calls required.
-        tc_texture_cache_.clear();
+        // Cache maps expire with the device. Their native objects belong
+        // to the handle pools released below, after draining deferred work.
 
         // Deferred-destroy queues are now safe to release (GPU is idle).
         // Slot queues represent handles freed by submitted frames; `current`

@@ -697,17 +697,15 @@ namespace termin {
                                              tgfx::IRenderDevice& device,
                                              const tc_shader* shader,
                                              const tc_material_phase* phase,
-                                             const MaterialPipelineResourceView& resources) {
+                                             const MaterialPipelineResourceView& resources,
+                                             const tc_render_item_textures* captured) {
         const tc::ProfilerScope profile_scope("Prepare material resources");
         if (!shader) {
             return false;
         }
 
-        bool bound_any = false;
-
         if (resources.per_frame) {
             bind_engine_frame_uniform_data(ctx, resources.per_frame, resources.per_frame_size, shader);
-            bound_any = true;
         }
 
         if (resources.uniforms) {
@@ -717,7 +715,6 @@ namespace termin {
                     continue;
                 }
                 ctx.bind_uniform_data(uniform.binding, uniform.data, uniform.size);
-                bound_any = true;
             }
         }
 
@@ -729,39 +726,37 @@ namespace termin {
                 }
                 ctx.bind_texture_array_element(
                     texture.binding, texture.array_element, texture.texture, texture.sampler);
-                bound_any = true;
             }
         }
 
         if (resources.shadow_block && resources.shadow_block_size > 0) {
-            bound_any |= bind_shadow_block_for_shader(ctx, shader, resources.shadow_block, resources.shadow_block_size);
+            bind_shadow_block_for_shader(ctx, shader, resources.shadow_block, resources.shadow_block_size);
         }
 
         if (resources.lighting_ubo) {
-            bound_any |= bind_lighting_ubo_for_shader(ctx, shader, resources.lighting_ubo);
+            bind_lighting_ubo_for_shader(ctx, shader, resources.lighting_ubo);
         }
 
-        if (phase) {
-            bound_any |=
-                apply_material_phase_ubo(phase, shader, device, ctx, resources.material_texture_sources);
-        }
+        if (phase && !apply_material_phase_ubo(phase, shader, device, ctx, resources.material_texture_sources, captured))
+            return false;
 
         if (resources.shadow_sampler) {
-            bound_any |= bind_shadow_maps_for_shader(ctx,
-                                                     shader,
-                                                     {resources.shadow_maps, resources.shadow_map_count},
-                                                     resources.shadow_sampler,
-                                                     resources.shadow_map_count);
+            bind_shadow_maps_for_shader(ctx,
+                                        shader,
+                                        {resources.shadow_maps, resources.shadow_map_count},
+                                        resources.shadow_sampler,
+                                        resources.shadow_map_count);
         }
 
-        return bound_any;
+        return true;
     }
 
     bool prepare_material_pipeline_resources(tgfx::RenderContext2& ctx,
                                              tgfx::IRenderDevice& device,
                                              const tc_shader* shader,
                                              const tc_material_phase* phase,
-                                             const MaterialPipelineResourceContext& resources) {
+                                             const MaterialPipelineResourceContext& resources,
+                                             const tc_render_item_textures* captured) {
         if (!shader) {
             return false;
         }
@@ -779,17 +774,17 @@ namespace termin {
         view.shadow_map_count = static_cast<uint32_t>(std::min<size_t>(shadow_count, UINT32_MAX));
         view.shadow_sampler = resources.shadow_sampler;
 
-        bool bound_any = prepare_material_pipeline_resources(ctx, device, shader, phase, view);
+        if (!prepare_material_pipeline_resources(ctx, device, shader, phase, view, captured))
+            return false;
 
         for (const MaterialPipelineUniformData& uniform : resources.uniforms) {
             if (!uniform.name || !uniform.data || uniform.size == 0) {
                 continue;
             }
             ctx.bind_uniform_data(uniform.name, uniform.data, uniform.size);
-            bound_any = true;
         }
 
-        return bound_any;
+        return true;
     }
 
 } // namespace termin

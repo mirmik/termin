@@ -100,7 +100,7 @@ namespace termin {
 
                 const auto& sprite = *visual.sprite.get();
                 tc_render_item_world_quad_payload quad{};
-                quad.texture = visual.texture.get();
+                // Cached tiles outlive a frame. Only the sink retains pixels.
                 quad.texture_handle = visual.texture.handle;
                 quad.min_x = quad.min_z = -0.5f;
                 quad.max_x = quad.max_z = 0.5f;

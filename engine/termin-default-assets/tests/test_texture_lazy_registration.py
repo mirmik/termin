@@ -1,11 +1,19 @@
+import gc
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
+from unittest.mock import patch
+from uuid import uuid4
 
 import numpy as np
 
-from termin.image import write_png_rgba8_file
+from termin.image import decode_rgba8_file, encode_png_rgba8, write_png_rgba8_file
+from termin.default_assets.render.texture_asset import TextureAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin_assets import PreLoadResult, set_resource_manager_factory
-from termin.graphics import TcTexture, TextureFilter, tc_texture_ensure_loaded, tc_texture_is_loaded
+from termin.graphics import (
+    TcTexture, TextureFilter, tc_texture_ensure_loaded, tc_texture_get_all_info, tc_texture_is_loaded,
+)
 
 
 def test_texture_file_registration_declares_lazy_core_texture(tmp_path: Path) -> None:
@@ -39,6 +47,9 @@ def test_texture_file_registration_declares_lazy_core_texture(tmp_path: Path) ->
 
         texture = TcTexture.from_uuid("lazy-texture-uuid")
         assert texture.is_valid
+        wrapper = rm.get_texture(asset.name)
+        assert wrapper.texture_data._same_record(texture)
+        assert not asset.is_loaded
         assert not tc_texture_is_loaded(texture)
 
         assert tc_texture_ensure_loaded(texture)
@@ -52,8 +63,129 @@ def test_texture_file_registration_declares_lazy_core_texture(tmp_path: Path) ->
         assert loaded.mip_filter == TextureFilter.NEAREST
         assert not loaded.clamp
         assert loaded.mipmap
+        assert loaded.revision == 1
+        assert wrapper.texture_data.revision == loaded.revision
         assert tc_texture_is_loaded(loaded)
         assert asset.is_loaded
     finally:
         set_resource_manager_factory(None)
         rm.clear_runtime_state()
+
+
+def test_catalog_unpublishes_only_its_generation_and_keeps_builtin_pins(tmp_path: Path):
+    uuid = str(uuid4())
+    source = tmp_path / "source.png"
+    write_png_rgba8_file(source, np.full((2, 1, 4), 71, np.uint8))
+    manager = DefaultResourceManager()
+    manager.register_builtin_textures()
+    builtin = manager.get_texture_handle("__white_1x1__")
+    retired = TextureAsset(name="image", source_path=source, uuid=uuid)
+    manager.register_texture_asset("image", retired)
+    assert not retired.is_loaded
+    gc.collect()
+    assert next(t for t in tc_texture_get_all_info() if t["uuid"] == uuid)["ref_count"] == 1
+    old = retired.texture_data
+    assert old is not None
+    manager.unregister_texture("image")
+    assert retired.cached_data is None
+    assert not TcTexture.from_uuid(uuid).is_valid
+    assert old.is_valid and old.data[0, 0, 0] == 71
+    fresh = TextureAsset(name="image", source_path=source, uuid=uuid)
+    manager.register_texture_asset("image", fresh)
+    current = manager.get_handle_by_uuid("tc_texture", uuid)
+    assert not current._same_record(old)
+    assert not retired.reload()
+    assert manager.find_texture_name(old) is None
+    assert manager.find_texture_name(current) == "image"
+    assert not tc_texture_is_loaded(current)
+    manager.clear_runtime_state()
+    assert fresh.cached_data is None
+    assert not TcTexture.from_uuid(uuid).is_valid
+    assert TcTexture.white_1x1()._same_record(builtin)
+
+
+def test_sampler_change_during_file_decode_rejects_stale_reload(tmp_path: Path):
+    source = tmp_path / "source.png"
+    pixels = np.full((2, 1, 4), 71, np.uint8)
+    write_png_rgba8_file(source, pixels)
+    asset = TextureAsset.from_file(source)
+    live = asset.texture_data
+    held = live.pinned()
+    write_png_rgba8_file(source, np.full((1, 2, 4), 98, np.uint8))
+    decoding = Event()
+    resume = Event()
+
+    def decode(path):
+        decoding.set()
+        assert resume.wait(10)
+        return decode_rgba8_file(path)
+
+    with patch("termin.image.decode_rgba8_file", decode), ThreadPoolExecutor(1) as pool:
+        result = pool.submit(asset.reload_with_spec, {"mipmaps": True, "wrap": "repeat"})
+        try:
+            assert decoding.wait(10)
+            assert asset.wrap == "clamp" and not asset.mipmaps
+            assert live.set_filters(TextureFilter.NEAREST, TextureFilter.NEAREST, TextureFilter.NEAREST)
+        finally:
+            resume.set()
+        assert not result.result(timeout=10)
+    assert live.version == held.version
+    assert live.revision == held.revision + 1
+    assert live.min_filter == TextureFilter.NEAREST and held.min_filter == TextureFilter.LINEAR
+    assert not live.mipmap and not asset.mipmaps
+    assert live.clamp and asset.wrap == "clamp"
+    np.testing.assert_array_equal(live.data, pixels)
+    assert asset.reload()
+    assert live.revision == held.revision + 2
+    assert live.data.shape == (1, 2, 4)
+    np.testing.assert_array_equal(held.data, pixels)
+
+
+def test_in_memory_reload_keeps_metadata_and_pixels_until_decode_succeeds():
+    asset = TextureAsset.from_data(np.full((1, 2, 4), 35, np.uint8), encoding="linear")
+    live = asset.texture_data
+    before = live.pinned()
+    settings = {"uuid": asset.uuid, "encoding": "srgb", "filter": "nearest", "mipmaps": True}
+
+    assert not asset.load_from_content(b"broken", settings)
+    assert live.revision == before.revision
+    assert asset.encoding == "linear" and not asset.mipmaps
+    assert asset.filter == "linear"
+    assert asset.load_from_content(encode_png_rgba8(np.full((2, 1, 4), 187, np.uint8)), settings)
+    assert live._same_record(asset.texture_data)
+    assert live.revision == before.revision + 1
+    assert asset.encoding == "srgb" and asset.mipmaps and live.mipmap
+    assert asset.filter == "nearest" and live.min_filter == TextureFilter.NEAREST
+    assert live.data[0, 0, 0] == 187 and before.data[0, 0, 0] == 35
+
+
+def test_stale_file_reload_cannot_roll_back_winning_import_settings(tmp_path: Path):
+    source = tmp_path / "source.png"
+    write_png_rgba8_file(source, np.full((2, 1, 4), 71, np.uint8))
+    asset = TextureAsset.from_file(source)
+    held = asset.texture_data.pinned()
+    decoded = Event()
+    resume = Event()
+
+    def decode(path):
+        result = decode_rgba8_file(path)
+        if not decoded.is_set():
+            decoded.set()
+            assert resume.wait(10)
+        return result
+
+    with patch("termin.image.decode_rgba8_file", decode), ThreadPoolExecutor(1) as pool:
+        slower = pool.submit(asset.reload_with_spec, {"wrap": "repeat", "filter": "nearest"})
+        try:
+            assert decoded.wait(10)
+            write_png_rgba8_file(source, np.full((1, 1, 4), 123, np.uint8))
+            assert asset.reload_with_spec({"encoding": "linear", "mipmaps": True})
+        finally:
+            resume.set()
+        assert not slower.result(timeout=10)
+
+    live = asset.texture_data
+    assert live.revision == held.revision + 1
+    assert live.mipmap and asset.mipmaps and asset.encoding == "linear"
+    assert asset.filter == "linear" and asset.wrap == "clamp"
+    assert live.data[0, 0, 0] == 123 and held.data[0, 0, 0] == 71

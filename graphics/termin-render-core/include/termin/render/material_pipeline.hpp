@@ -23,6 +23,7 @@ extern "C" {
 }
 
 struct tc_mesh;
+struct tc_render_item_textures;
 
 namespace tgfx {
     class IRenderDevice;
@@ -180,16 +181,21 @@ namespace termin {
                                                          const char* debug_context,
                                                          MaterialPipelineShaderBinding& out);
 
+    // The caller pins captured phase textures through draw recording, either
+    // in the frame snapshot or in MaterialPhaseTextureReads. No resources is
+    // a valid case. A false result means the draw must be skipped.
     RENDER_CORE_API bool prepare_material_pipeline_resources(tgfx::RenderContext2& ctx,
                                                              tgfx::IRenderDevice& device,
                                                              const tc_shader* shader,
                                                              const tc_material_phase* phase,
-                                                             const MaterialPipelineResourceView& resources);
+                                                             const MaterialPipelineResourceView& resources,
+                                                             const tc_render_item_textures* captured = nullptr);
 
     RENDER_CORE_API bool prepare_material_pipeline_resources(tgfx::RenderContext2& ctx,
                                                              tgfx::IRenderDevice& device,
                                                              const tc_shader* shader,
                                                              const tc_material_phase* phase,
-                                                             const MaterialPipelineResourceContext& resources);
+                                                             const MaterialPipelineResourceContext& resources,
+                                                             const tc_render_item_textures* captured = nullptr);
 
 } // namespace termin

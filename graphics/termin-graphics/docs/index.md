@@ -72,70 +72,50 @@ renderer.draw(label, {.x = left, .y = top, .size = size}, unit);
 устройство. Владение переходит хосту. См. также
 [описание сеанса](../../../docs/architecture/2026-07-21-graphics-host-and-window-session.md).
 
-## Texture CPU Sync
+## Версии текстур и передача на GPU
 
-CPU creation/update uses `tc_texture_pixel_data` (the C++ name is
-`TexturePixelDataView`): `{data, size_bytes, width, height, channels}`.
-The buffer must be non-null, tightly packed, and contain exactly
-`width * height * channels` bytes, with positive dimensions and 1–4 channels.
-Validation runs before content hashing and copying; invalid input leaves an
-existing texture unchanged. The C setter is
-`tc_texture_set_data(texture, &pixels, name, source_path)`.
+[Правила владения](../../../docs/canonical-c-layer-resource-storage.md#texture-versions)
+действуют в C, C++ и Python. Материал удерживает запись, кадр удерживает
+выбранные данные. Для первого чтения с загрузкой используйте
+`tc_texture_read_loaded(handle)`. После работы вызовите
+`tc_texture_read_release`. В C++ указатель доступен через именованный
+`TcTextureRead`. Храните его до последнего обращения к полям.
 
-The stored format is R8/RG8/RGB8/RGBA8 according to the channel count. RGB stays
-three bytes per CPU pixel and expands to RGBA only in the common GPU upload
-preparation. This descriptor holds one 2D base mip; generated mips are separate
-upload levels. `tc_texture_byte_size` checks format and size arithmetic.
-Changing extent/format through `tc_texture_set_size_format` discards an old CPU
-payload so its allocation cannot be reinterpreted using a larger format.
+Для восьмибитных пикселей `tc_texture_pixel_data` содержит адрес,
+длину в байтах, ширину, высоту и число каналов. В C++ это
+`TexturePixelDataView`. Длина непрерывного массива должна равняться
+произведению размеров и числа каналов от 1 до 4. Формат хранения
+соответственно R8, RG8, RGB8 или RGBA8. Для произвольного поддерживаемого
+формата `tc_texture_set_formatted_data` проверяет длину по
+`tc_texture_byte_size`. Пиксели и размеры всегда заменяются вместе.
+Для импорта с настройками используйте `tc_texture_publish` с ожидаемой
+ревизией. В `tc_texture_desc` инициализируйте sampler через
+`tc_sampler_desc_default()`.
 
-Python `TcTexture.from_data` passes the actual ndarray size and raises
-`ValueError` for invalid dimensions, channels or byte count. `.data` and
-`get_upload_data()` return copies of 8-bit textures; other CPU formats are
-explicitly rejected by these NumPy accessors.
+При загрузке RGB8 расширяется до RGBA8. Кодировка sRGB допустима
+для обоих этих форматов. Уровни mip строятся из базового изображения.
+`tc_texture_set_mipmap` меняет версию изображения, когда меняется цепочка
+уровней. Фильтры и адресация принадлежат sampler. Их замена через
+`tc_texture_set_sampler` меняет ревизию текстуры и сохраняет изображение.
+Для изменения части настроек на основе прочитанного описания используйте
+`tc_texture_set_sampler_if_current` с его ревизией.
 
-The process-wide `tc_texture` registry owns the canonical white and flat-normal
-1x1 textures. `tc_texture_get_white_1x1()` and
-`tc_texture_get_normal_1x1()` create them lazily and return their generational
-handles; `tc_texture_shutdown()` releases them with the rest of the registry.
-Python helpers are stateless views over these accessors and must not retain
-parallel module-level texture or handle caches.
+`IRenderDevice::ensure_tc_texture` принимает уже удерживаемую версию.
+`TcTextureCache` разделяет изображения по индексу, поколению и версии
+в пределах устройства. Эта операция не вызывает загрузчик ассетов.
+`IRenderDevice::ensure_sampler` кеширует полное описание выборки.
+Устройству принадлежат оба графических дескриптора. У D3D11 и WebGPU
+степень анизотропии должна быть целой, в WebGPU анизотропия требует
+линейных фильтров. Последнее освобождение изображения только ставит
+ключ в очередь. Устройство обрабатывает очередь при отправке команд.
 
-Sampling state lives in the texture's authoritative `tc_sampler_desc`: min,
-mag and mip filters, U/V/W addressing, anisotropy and comparison. Registry
-creation and lazy declaration initialize linear filtering, repeat addressing,
-anisotropy 1 and disabled comparison. `tc_texture_set_sampler()` validates the
-complete descriptor and replaces it atomically without changing the image
-version. `tc_texture_set_mipmap()` changes image version when the generated mip
-chain changes. Manually constructed C textures must explicitly initialize
-their sampler with `tc_sampler_desc_default()`.
-
-The material bridge resolves the image, reacquires the generational CPU handle
-after lazy loading, converts sampling state through `tc_sampler_to_tgfx2()` and
-binds both image and sampler. `IRenderDevice::ensure_sampler()` caches the full
-descriptor per device. Its handles are borrowed and remain owned by the native
-device until teardown; callers must not destroy them. Backend-specific limits
-are checked at creation, including integral anisotropy for D3D11/WebGPU and
-WebGPU's linear-filter requirement for anisotropy.
-
-Python exposes `TextureFilter`, `TcTexture.set_filters(min, mag, mip)` and
-filter getters, plus `TextureAddress`, `TcTexture.set_wraps(u, v, w)` and
-`address_u/v/w` getters for independent addressing, including mirrored repeat.
-The existing clamp and mipmap setters use the same descriptor
-and image-version contract. `TextureAsset` forwards `filter`, `wrap` and
-`mipmaps` metadata on initial load and reload.
-
-`tc_texture_storage_kind` describes the source of truth:
-
-- `TC_TEXTURE_STORAGE_CPU_FIRST` — pixels in `tc_texture::data` are authoritative.
-- `TC_TEXTURE_STORAGE_GPU_FIRST` — GPU image is authoritative; CPU data can be
-  populated on demand.
-
-`tc_texture_sync_to_cpu(tc_texture*)` is a no-op for CPU-first textures. For
-GPU-first textures the old `tgfx_gpu_ops` readback path has been removed; the
-function logs an error and returns `false`. GPU-first readback should be restored
-through a tgfx2 render-device path instead of the removed legacy OpenGL context
-cache. Python `Texture.sync_to_cpu()` exposes the same operation.
+Для целей рисования с `TC_TEXTURE_STORAGE_GPU_FIRST` используйте
+`tc_texture_create_transient` и `tc_texture_configure_targets`.
+Изменяемые пиксели находятся в графической памяти. Для их получения
+требуется явное чтение с устройства. `tc_texture_sync_to_cpu`
+в этом случае возвращает ошибку, а для CPU-first проверяет наличие
+данных. Подробности подготовки массивов и Python API приведены
+в [описании импорта текстур](../../../docs/assets/textures.md).
 
 ## tgfx2 Backend Contract
 

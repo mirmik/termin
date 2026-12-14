@@ -858,17 +858,17 @@ namespace termin {
                             continue;
                         }
 
-                        tc_texture* tex = tc_texture_get(tex_binding.texture);
-                        if (!tex)
+                        tc_texture_info tex{};
+                        if (!tc_texture_get_info(tex_binding.texture, &tex))
                             continue;
-                        if (is_builtin_symbolic_texture(tex->header.uuid, tex->header.name)) {
+                        if (is_builtin_symbolic_texture(tex.uuid, tex.name)) {
                             continue;
                         }
 
                         tc_value tex_value = tc_value_dict_new();
-                        tc_value_dict_set(&tex_value, "uuid", tc_value_string(tex->header.uuid));
-                        if (tex->header.name && tex->header.name[0]) {
-                            tc_value_dict_set(&tex_value, "name", tc_value_string(tex->header.name));
+                        tc_value_dict_set(&tex_value, "uuid", tc_value_string(tex.uuid));
+                        if (tex.name && tex.name[0]) {
+                            tc_value_dict_set(&tex_value, "name", tc_value_string(tex.name));
                         }
                         tc_value_dict_set(&phase_textures, tex_binding.name, tex_value);
                     }

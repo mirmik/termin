@@ -65,6 +65,7 @@ class Texture:
         """Size of the texture (width, height)."""
         td = self.texture_data
         if td is not None:
+            td = td.pinned()
             return (td.width, td.height)
         return None
 
@@ -111,10 +112,8 @@ class Texture:
         """Create texture from existing TextureAsset."""
         tex = cls()
         tex._asset = asset
-        pool_texture = TcTexture.from_uuid(asset.uuid)
-        tex._texture_data = (
-            pool_texture if pool_texture.is_valid else (asset.texture_data or TcTexture())
-        )
+        # A registered lazy asset already owns its native declaration.
+        tex._texture_data = asset.cached_data or asset.texture_data or TcTexture()
         return tex
 
     @classmethod
