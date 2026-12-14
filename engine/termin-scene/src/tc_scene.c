@@ -4,7 +4,8 @@
 #include "core/tc_scene_extension.h"
 #include "core/tc_scene_pool.h"
 #include "tc_entity_pool_internal.h"
-#include "termin_scene/internal/tc_scene_candidate.h"
+#include "tc_slot_generation.h"
+#include "termin_scene/internal/tc_scene_ownership.h"
 #include <float.h>
 #include <math.h>
 #include <stdio.h>
@@ -108,16 +109,11 @@ list_set_lifecycle_membership(ComponentList* list, tc_component* c, bool present
 
 #define MAX_SCENES 256
 
-typedef enum {
-    SCENE_SLOT_EMPTY = 0,
-    SCENE_SLOT_PRIVATE,
-    SCENE_SLOT_PUBLISHED,
-} scene_slot_state;
-
 typedef struct tc_scene_slot {
     uint32_t generation;
-    scene_slot_state state;
-    uint64_t owner_id;
+    bool occupied;
+    void* owner; // Lifetime authority. NULL for a standalone scene.
+    bool delegated; // The owner has handed exclusive access to an executor.
 
     tc_entity_pool_handle pool_handle;
     tc_scene_mode mode;
@@ -162,12 +158,12 @@ typedef struct {
     size_t free_count;
     size_t slot_count;
     size_t live_count;
-    size_t published_count;
     size_t destroy_depth;
     bool shutting_down;
 } ScenePool;
 
 static ScenePool* g_pool = NULL;
+static uint64_t g_next_scene_generation[MAX_SCENES];
 
 #define SCENE_SLOT(idx) (&g_pool->slots[(idx)])
 #define CAPABILITY_HEAD(idx, slot) SCENE_SLOT(idx)->capability_heads[(slot)]
@@ -221,15 +217,17 @@ bool tc_scene_pool_try_shutdown(void) {
         tc_log_error("[tc_scene_pool] refused recursive shutdown during scene destruction");
         return false;
     }
-    if (g_pool->live_count != g_pool->published_count) {
-        tc_log_error("[tc_scene_pool] release or publish all private scenes before shutdown");
-        return false;
+    for (size_t i = 0; i < g_pool->slot_count; ++i) {
+        if (g_pool->slots[i].owner) {
+            tc_log_error("[tc_scene_pool] scene %zu is still owned", i);
+            return false;
+        }
     }
 
     // Destruction callbacks must not refill slots already visited by this pass.
     g_pool->shutting_down = true;
     for (size_t i = 0; i < g_pool->slot_count; i++) {
-        if (g_pool->slots[i].state == SCENE_SLOT_PUBLISHED) {
+        if (g_pool->slots[i].occupied) {
             tc_scene_handle h = {(uint32_t)i, g_pool->slots[i].generation};
             tc_scene_free(h);
         }
@@ -253,15 +251,15 @@ static inline bool handle_alive(tc_scene_handle h) {
     // slot must not read the high-water mark while other slots are allocated.
     if (!g_pool || h.index >= MAX_SCENES)
         return false;
-    return g_pool->slots[h.index].state != SCENE_SLOT_EMPTY && g_pool->slots[h.index].generation == h.generation;
+    return g_pool->slots[h.index].occupied && g_pool->slots[h.index].generation == h.generation;
 }
 
 bool tc_scene_pool_alive(tc_scene_handle h) {
     return handle_alive(h);
 }
 
-bool tc_scene_pool_is_published(tc_scene_handle h) {
-    return handle_alive(h) && g_pool->slots[h.index].state == SCENE_SLOT_PUBLISHED;
+bool tc_scene_can_attach(tc_scene_handle h) {
+    return handle_alive(h) && !SCENE_SLOT(h.index)->delegated && !SCENE_SLOT(h.index)->destroying;
 }
 
 bool tc_scene_alive(tc_scene_handle h) {
@@ -272,7 +270,7 @@ bool tc_scene_alive(tc_scene_handle h) {
 // Scene Creation / Destruction
 // ============================================================================
 
-static tc_scene_handle scene_alloc(const char* name, scene_slot_state state) {
+tc_scene_handle tc_scene_pool_alloc(const char* name) {
     if (tc_entity_pool_registry_shutting_down()) {
         tc_log_error("[tc_scene_pool] cannot create a scene during entity pool shutdown");
         return TC_SCENE_HANDLE_INVALID;
@@ -294,13 +292,18 @@ static tc_scene_handle scene_alloc(const char* name, scene_slot_state state) {
     uint32_t idx;
     if (g_pool->free_count > 0) {
         idx = g_pool->free_stack[--g_pool->free_count];
-    } else if (g_pool->slot_count < MAX_SCENES) {
-        idx = (uint32_t)g_pool->slot_count++;
     } else {
-        tc_log_error("[tc_scene_pool] max capacity of %d scenes reached", MAX_SCENES);
-        return TC_SCENE_HANDLE_INVALID;
+        // A previous registry lifetime may have retired some of these slots.
+        while (g_pool->slot_count < MAX_SCENES &&
+               !tc_slot_generation_available(g_next_scene_generation[g_pool->slot_count]))
+            ++g_pool->slot_count;
+        if (g_pool->slot_count == MAX_SCENES) {
+            tc_log_error("[tc_scene_pool] no free slots (capacity %d)", MAX_SCENES);
+            return TC_SCENE_HANDLE_INVALID;
+        }
+        idx = (uint32_t)g_pool->slot_count++;
     }
-    uint32_t gen = g_pool->slots[idx].generation;
+    uint32_t gen = (uint32_t)g_next_scene_generation[idx];
     tc_scene_slot* slot = &g_pool->slots[idx];
     scene_slot_reset(slot, gen);
 
@@ -338,49 +341,57 @@ static tc_scene_handle scene_alloc(const char* name, scene_slot_state state) {
 
     tc_scene_handle h = {idx, gen};
     tc_entity_pool_set_scene(entity_pool, h);
-    slot->state = state;
+    slot->occupied = true;
     g_pool->live_count++;
-    if (state == SCENE_SLOT_PUBLISHED)
-        g_pool->published_count++;
-
     return h;
 }
 
-tc_scene_handle tc_scene_pool_alloc(const char* name) {
-    return scene_alloc(name, SCENE_SLOT_PUBLISHED);
+// Ownership changes happen on the side that serializes pool operations.
+// Only the job accesses the scene contents while the slot is delegated.
+static bool transfer_allowed(tc_scene_handle h, void* previous) {
+    // The manager may be installing a binding. Don't invoke log callbacks here.
+    return handle_alive(h) && !g_pool->shutting_down && !SCENE_SLOT(h.index)->destroying &&
+           SCENE_SLOT(h.index)->owner == previous;
 }
 
-tc_scene_candidate tc_scene_candidate_create(const char* name) {
-    // Issued only during serialized allocation. Keep IDs distinct even if a
-    // later bootstrap cycle starts slot generations from zero again.
-    static uint64_t next_owner_id = 1;
-    tc_scene_candidate owner = {scene_alloc(name, SCENE_SLOT_PRIVATE), 0};
-    if (tc_scene_handle_valid(owner.handle)) {
-        owner.owner_id = next_owner_id++;
-        if (next_owner_id == 0)
-            next_owner_id = 1;
-        SCENE_SLOT(owner.handle.index)->owner_id = owner.owner_id;
+bool tc_scene_delegate(tc_scene_handle h, void* job) {
+    if (!job || !transfer_allowed(h, NULL)) {
+        tc_log_error("[tc_scene] cannot delegate scene (%u,%u): stale or conflicting owner", h.index, h.generation);
+        return false;
     }
-    return owner;
+    tc_scene_slot* slot = SCENE_SLOT(h.index);
+    if (slot->mode != TC_SCENE_MODE_INACTIVE || slot->work_callback) {
+        tc_log_error("[tc_scene] expected a detached inactive scene for delegation");
+        return false;
+    }
+    slot->owner = job;
+    slot->delegated = true;
+    return true;
 }
 
-static bool candidate_valid(const tc_scene_candidate* owner) {
-    if (!owner || !handle_alive(owner->handle))
+bool tc_scene_register_owner(tc_scene_handle h, void* previous, void* manager, tc_scene_work_callback notify) {
+    if (!manager || !notify || !transfer_allowed(h, previous))
         return false;
-    const tc_scene_slot* slot = SCENE_SLOT(owner->handle.index);
-    return slot->state == SCENE_SLOT_PRIVATE && !slot->destroying && slot->owner_id == owner->owner_id;
+    tc_scene_slot* slot = SCENE_SLOT(h.index);
+    if (previous && !slot->delegated)
+        return false;
+    slot->owner = manager;
+    slot->delegated = false;
+    slot->work_callback = notify;
+    slot->work_userdata = manager;
+    return true;
 }
 
-bool tc_scene_candidate_publish(tc_scene_candidate* owner) {
-    if (!candidate_valid(owner))
+bool tc_scene_release_owner(tc_scene_handle h, void* owner) {
+    if (!owner || !transfer_allowed(h, owner)) {
+        tc_log_error("[tc_scene] cannot release scene (%u,%u): stale or conflicting owner", h.index, h.generation);
         return false;
-    // No calls out here. SceneManager commits its binding and the ownership
-    // transfer before it notifies observers of pending work.
-    tc_scene_slot* slot = SCENE_SLOT(owner->handle.index);
-    slot->owner_id = 0;
-    slot->state = SCENE_SLOT_PUBLISHED;
-    g_pool->published_count++;
-    *owner = (tc_scene_candidate){TC_SCENE_HANDLE_INVALID, 0};
+    }
+    tc_scene_slot* slot = SCENE_SLOT(h.index);
+    slot->owner = NULL;
+    slot->delegated = false;
+    slot->work_callback = NULL;
+    slot->work_userdata = NULL;
     return true;
 }
 
@@ -445,11 +456,11 @@ static void scene_destroy(tc_scene_handle h) {
     list_free(&slot->late_update_list);
     tc_resource_map_free(slot->type_heads);
 
-    uint32_t next_generation = slot->generation + 1;
-    if (slot->state == SCENE_SLOT_PUBLISHED)
-        g_pool->published_count--;
-    scene_slot_reset(slot, next_generation);
-    g_pool->free_stack[g_pool->free_count++] = idx;
+    scene_slot_reset(slot, 0);
+    if (tc_slot_advance_generation(&g_next_scene_generation[idx]))
+        g_pool->free_stack[g_pool->free_count++] = idx;
+    else
+        tc_log_error("[tc_scene_pool] retired slot %u after generation exhaustion", idx);
     g_pool->live_count--;
     g_pool->destroy_depth--;
 }
@@ -457,20 +468,11 @@ static void scene_destroy(tc_scene_handle h) {
 void tc_scene_free(tc_scene_handle h) {
     if (!handle_alive(h) || SCENE_SLOT(h.index)->destroying)
         return;
-    if (!tc_scene_pool_is_published(h)) {
-        tc_log_error("[tc_scene_free] only the candidate owner can discard a private scene");
+    if (SCENE_SLOT(h.index)->owner) {
+        tc_log_error("[tc_scene_free] cannot destroy a borrowed scene (%u,%u)", h.index, h.generation);
         return;
     }
     scene_destroy(h);
-}
-
-bool tc_scene_candidate_discard(tc_scene_candidate* owner) {
-    if (!candidate_valid(owner))
-        return false;
-    tc_scene_handle h = owner->handle;
-    *owner = (tc_scene_candidate){TC_SCENE_HANDLE_INVALID, 0};
-    scene_destroy(h);
-    return true;
 }
 
 tc_event_bus* tc_scene_event_bus(tc_scene_handle h) {
@@ -515,10 +517,6 @@ void tc_scene_ext_slot_clear(tc_scene_handle h, tc_scene_ext_type_id type_id) {
 // ============================================================================
 
 size_t tc_scene_pool_count(void) {
-    return g_pool ? g_pool->published_count : 0;
-}
-
-size_t tc_scene_pool_live_count(void) {
     return g_pool ? g_pool->live_count : 0;
 }
 
@@ -574,38 +572,31 @@ void tc_scene_set_uuid(tc_scene_handle h, const char* uuid) {
 // Pool Iteration
 // ============================================================================
 
-void tc_scene_pool_foreach(tc_scene_pool_iter_fn callback, void* user_data) {
-    if (!g_pool || !callback)
-        return;
-
-    for (size_t i = 0; i < g_pool->slot_count; i++) {
-        if (g_pool->slots[i].state == SCENE_SLOT_PUBLISHED) {
-            tc_scene_handle h = {(uint32_t)i, g_pool->slots[i].generation};
-            if (!callback(h, user_data)) {
-                break;
-            }
-        }
-    }
-}
-
 tc_scene_info* tc_scene_pool_get_all_info(size_t* count) {
     if (!count)
         return NULL;
     *count = 0;
 
-    if (!g_pool || g_pool->published_count == 0)
+    if (!g_pool || g_pool->live_count == 0)
         return NULL;
 
-    tc_scene_info* infos = (tc_scene_info*)malloc(g_pool->published_count * sizeof(tc_scene_info));
-    if (!infos)
+    tc_scene_info* infos = (tc_scene_info*)calloc(g_pool->live_count, sizeof(tc_scene_info));
+    if (!infos) {
+        tc_log_error("[tc_scene_pool] failed to allocate diagnostic snapshot");
         return NULL;
+    }
 
     size_t idx = 0;
-    for (size_t i = 0; i < g_pool->slot_count && idx < g_pool->published_count; i++) {
-        if (g_pool->slots[i].state == SCENE_SLOT_PUBLISHED) {
+    for (size_t i = 0; i < g_pool->slot_count && idx < g_pool->live_count; i++) {
+        if (g_pool->slots[i].occupied) {
             tc_scene_handle h = {(uint32_t)i, g_pool->slots[i].generation};
-            tc_entity_pool* entity_pool = scene_slot_entity_pool(&g_pool->slots[i]);
             infos[idx].handle = h;
+            if (!tc_scene_can_attach(h)) {
+                ++idx;
+                continue;
+            }
+            infos[idx].details_available = true;
+            tc_entity_pool* entity_pool = scene_slot_entity_pool(&g_pool->slots[i]);
             infos[idx].name = g_pool->slots[i].name;
             infos[idx].entity_count = tc_entity_pool_count(entity_pool);
             infos[idx].pending_count = g_pool->slots[i].pending_starts.count;
@@ -1218,9 +1209,8 @@ void tc_scene_editor_update(tc_scene_handle h, double dt) {
 }
 
 void tc_scene_set_work_callback(tc_scene_handle h, tc_scene_work_callback callback, void* userdata) {
-    if (!tc_scene_pool_is_published(h)) {
-        if (callback && handle_alive(h))
-            tc_log_error("[tc_scene] cannot install a work callback on a private scene");
+    if (!handle_alive(h) || SCENE_SLOT(h.index)->owner) {
+        tc_log_error("[tc_scene] cannot override the work callback of an owned or expired scene");
         return;
     }
     g_pool->slots[h.index].work_callback = callback;
@@ -1687,12 +1677,10 @@ void tc_scene_set_mode(tc_scene_handle h, tc_scene_mode mode) {
         tc_log_error("[tc_scene] invalid scene mode: %d", (int)mode);
         return;
     }
-    if (mode != TC_SCENE_MODE_INACTIVE && !tc_scene_pool_is_published(h)) {
-        tc_log_error("[tc_scene] cannot activate a private scene");
+    if (mode != TC_SCENE_MODE_INACTIVE && !tc_scene_can_attach(h)) {
+        tc_log_error("[tc_scene] cannot activate a delegated or closing scene");
         return;
     }
-    if (g_pool->slots[h.index].destroying && mode != TC_SCENE_MODE_INACTIVE)
-        return;
     tc_scene_mode old_mode = g_pool->slots[h.index].mode;
     if (mode == old_mode)
         return;

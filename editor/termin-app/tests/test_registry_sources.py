@@ -183,7 +183,7 @@ def test_scene_registry_source_preserves_scene_entity_hierarchy(monkeypatch):
     monkeypatch.setattr(
         engine_scene,
         "tc_scene_registry_get_all_info",
-        lambda: [{"handle": handle, "name": "Main", "entity_count": 2}],
+        lambda: [{"handle": handle, "name": "Main", "entity_count": 2, "details_available": True}],
     )
     monkeypatch.setattr(
         engine_scene,
@@ -220,6 +220,21 @@ def test_scene_registry_source_preserves_scene_entity_hierarchy(monkeypatch):
     assert by_name["Parent"].parent_id == by_name["Main"].stable_id
     assert by_name["Child"].parent_id == by_name["Parent"].stable_id
     assert "MeshRenderer" in by_name["Child"].details
+
+
+def test_scene_registry_lists_delegated_slot_without_reading_scene(monkeypatch):
+    from termin.engine import scene as engine_scene
+
+    def unavailable(handle):
+        raise AssertionError(f"attempted live access to delegated scene {handle}")
+
+    monkeypatch.setattr(engine_scene, "tc_scene_registry_get_all_info",
+                        lambda: [{"handle": (2, 4), "details_available": False}])
+    monkeypatch.setattr(engine_scene, "tc_scene_get_entities", unavailable)
+    monkeypatch.setattr(engine_scene, "tc_scene_get_component_types", unavailable)
+    row, = SceneRegistrySource().load_rows()
+    assert row.stable_id == "scene:2:4"
+    assert row.cells[1] == "Details unavailable"
 
 
 class FakeNavMesh:

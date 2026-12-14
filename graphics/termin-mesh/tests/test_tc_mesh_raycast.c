@@ -458,13 +458,16 @@ GUARD_C_TEST(test_mesh_pointer_queries_require_resident_data_without_loading) {
     GUARD_C_CHECK_FALSE(tc_mesh_find_nearest_surface_edge_metric(mesh, query.point, query.up, query.metric, &edge));
     GUARD_C_CHECK_EQ_INT(0, state.calls);
     GUARD_C_CHECK_FALSE(tc_mesh_is_loaded(state.target));
-    tc_mesh* standalone = tc_primitive_plane_new(2, 2, 1, 1);
-    GUARD_C_CHECK(standalone != NULL);
-    if (standalone) {
+    tc_mesh_handle plane = tc_primitive_create_plane(2, 2, 1, 1);
+    const tc_mesh* held = tc_mesh_read(plane);
+    GUARD_C_CHECK(held != NULL);
+    GUARD_C_CHECK(tc_mesh_release(plane));
+    GUARD_C_CHECK_FALSE(tc_mesh_is_valid(plane));
+    if (held) {
         tc_mesh_hit hit;
-        GUARD_C_CHECK(tc_mesh_raycast(standalone, &ray, &hit));
+        GUARD_C_CHECK(tc_mesh_raycast(held, &ray, &hit));
         GUARD_C_CHECK_EQ_INT(0, state.calls);
-        tc_primitive_free(standalone);
+        tc_mesh_read_release(held);
     }
     end_lazy_mesh_test();
     return 0;

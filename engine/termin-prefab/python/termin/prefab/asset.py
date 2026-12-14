@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import uuid as uuid_module
+from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -36,8 +37,8 @@ class PrefabAsset(DataAsset[dict]):
         return self._data.get("root")
 
     @property
-    def version(self) -> str:
-        """Get prefab format version."""
+    def format_version(self) -> str:
+        """File format version. Asset.version tracks changes to the content."""
         if self._data is None:
             return self.VERSION
         return self._data.get("version", "1.0")
@@ -90,13 +91,11 @@ class PrefabAsset(DataAsset[dict]):
         return entity
 
     def update_from(self, other: "PrefabAsset") -> None:
-        """Hot-reload data and refresh all instances."""
-        self._data = other._data
-        self._bump_version()
-        self._update_all_instances()
+        """Replace the asset. Scene owners decide which instances to refresh."""
+        self.data = other.cached_data
 
-    def _update_all_instances(self) -> None:
-        """Update all instances of this prefab."""
+    def apply_to_scenes(self, scenes: Iterable[TcScene]) -> None:
+        """Refresh a snapshot of instances in the caller's scenes."""
         from termin.prefab._prefab_native import find_live_instances
         from termin.prefab.persistence import document_from_data
 
@@ -105,7 +104,17 @@ class PrefabAsset(DataAsset[dict]):
             return
 
         document = document_from_data(self._data)
-        instances = find_live_instances(self.uuid)
+        # Reconciliation can add or remove instances. Collect every root
+        # before running callbacks, including when a scene was supplied twice.
+        instances = []
+        seen = set()
+        for scene in scenes:
+            handle = scene.scene_handle()
+            key = (handle.index, handle.generation)
+            if key in seen:
+                continue
+            seen.add(key)
+            instances.extend(find_live_instances(scene, self.uuid))
         for entity in instances:
             if entity.valid():
                 self._reconcile_instance(entity, document)

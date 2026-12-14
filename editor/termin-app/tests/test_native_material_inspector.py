@@ -270,6 +270,29 @@ def test_native_material_inspector_registers_and_releases_texture_previews():
     tc_ui_document_destroy(document)
 
 
+def test_native_material_inspector_preserves_out_of_scope_target_without_default_preview():
+    document = tc_ui_document_create()
+    material = _Material()
+    material.set_texture_source("albedo", "render_target", "Panel", "depth")
+    resources = _Resources()
+    inspector = build_native_material_inspector(
+        document,
+        MaterialInspectorController(resources),
+        request_render=lambda: None,
+        resource_catalog=InspectorResourceCatalog(resources),
+        show_texture_preview=lambda *_: pytest.fail("unavailable target has no preview"),
+    )
+    try:
+        inspector.set_target(material)
+        assert inspector.controls["albedo"].selected_index == 2  # after Default and brick
+        assert material.texture_sources["albedo"]["target"] == "Panel"
+        assert material.assigned_texture is None
+    finally:
+        inspector.controls.clear()
+        assert document.destroy_widget_recursive(inspector.root.handle)
+        tc_ui_document_destroy(document)
+
+
 def test_inline_material_metadata_uses_native_material_projection():
     @dataclass
     class Target:

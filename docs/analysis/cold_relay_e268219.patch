@@ -1,0 +1,434 @@
+--- a/modules/chrono_controllers/src/actor_attribute_pass.cpp
++++ b/modules/chrono_controllers/src/actor_attribute_pass.cpp
+@@ -158,7 +158,7 @@
+     termin::TcShader final_shader;
+     tc_render_item item{};
+     size_t item_index = 0;
+-    tc_material_phase* material_phase = nullptr;
++    const tc_material_phase* material_phase = nullptr;
+     ActorAttributePass::ActorAttributes attributes;
+ };
+
+@@ -183,18 +183,6 @@
+     return contract;
+ }
+
+-tc_material_phase* resolve_render_item_material_phase(
+-    const tc_render_item& item)
+-{
+-    if (!tc_material_handle_is_invalid(item.material) &&
+-        item.material_phase_index != SIZE_MAX) {
+-        tc_material* material = tc_material_get(item.material);
+-        if (material && item.material_phase_index < material->phase_count) {
+-            return &material->phases[item.material_phase_index];
+-        }
+-    }
+-    return item.material_phase;
+-}
+
+ termin::MaterialPipelinePassContract actor_attribute_pass_contract()
+ {
+@@ -460,9 +448,9 @@
+             continue;
+         }
+
+-        tc_material_phase* material_phase =
++        const tc_material_phase* material_phase =
+             termin::render_item_matches_phase(item, TC_PHASE_DEPTH)
+-                ? resolve_render_item_material_phase(item)
++                ? item.material_phase
+                 : nullptr;
+         termin::RenderItemTaskPlanningRequest planning_request{};
+         planning_request.item = &item;
+--- a/modules/chrono_controllers/src/blink_effect_visual_controller.hpp
++++ b/modules/chrono_controllers/src/blink_effect_visual_controller.hpp
+@@ -94,16 +94,15 @@
+         }
+
+         select_events();
+-        tc_material_phase* phase = _material.find_phase(BLINK_EFFECT_PHASE);
++        auto read = _material.read_loaded();
++        if (!read) return false;
++        auto* phase = read.find_phase(BLINK_EFFECT_PHASE);
+         if (!phase) {
+             tc_log(TC_LOG_ERROR, "[BlinkEffectVisualController] material phase '%s' not found", BLINK_EFFECT_PHASE);
+             return false;
+         }
+
+-        tc_material* material = _material.get();
+-        const size_t phase_index = material != nullptr
+-            ? phase->owner_phase_index
+-            : SIZE_MAX;
++        const size_t phase_index = phase->owner_phase_index;
+
+         for (size_t i = 0; i < _active_events.size(); ++i) {
+             if (!emit_sphere_item(context, sink, phase, phase_index, static_cast<int>(i * 2)) ||
+@@ -185,7 +184,7 @@
+     bool emit_sphere_item(
+         const tc_render_item_collect_context& context,
+         tc_render_item_sink& sink,
+-        tc_material_phase* phase,
++        const tc_material_phase* phase,
+         size_t phase_index,
+         int geometry_id
+     ) {
+--- a/modules/chrono_controllers/src/chrono_effect_material.hpp
++++ b/modules/chrono_controllers/src/chrono_effect_material.hpp
+@@ -7,7 +7,7 @@
+ // Shared unlit transparent mesh material for Blink and the hearing spheres.
+ inline bool prepare_chrono_effect_material(termin::TcMaterial& _material,
+     const char* material_name, const char* shader_name, int priority) {
+-    if (_material.is_valid()) return _material.find_phase("transparent") != nullptr;
++    if (_material.is_valid()) return chrono_has_phase(_material, "transparent");
+     _material = termin::TcMaterial::create(material_name);
+     if (!_material.is_valid()) {
+     tc_log(TC_LOG_ERROR, "[ChronoEffectMaterial] failed to create '%s'", material_name);
+@@ -93,8 +93,10 @@
+     shader_contract.debug_name = shader_name;
+     shader_contract.source_debug_name = "ChronoEffect authored unlit shader";
+
++    auto draft = _material.edit();
++    if (!draft) return false;
+     tc_material_phase* phase = add_chrono_phase_from_sources(
+-        _material,
++        draft,
+         vertex_source,
+         fragment_source,
+         nullptr,
+@@ -114,6 +116,7 @@
+         return false;
+     }
+
++    if (!draft.commit()) return false;
+     return true;
+ }
+ }
+--- a/modules/chrono_controllers/src/chrono_line_material.hpp
++++ b/modules/chrono_controllers/src/chrono_line_material.hpp
+@@ -13,7 +13,7 @@
+                                         const char* name,
+                                         int priority,
+                                         const termin::LinearColor& color,
+-                                        const char* phase_mark = "transparent") {
++                                        const char* phase_mark = "transparent", bool depth_test = true) {
+     if (!material.is_valid()) {
+         const auto shader = tgfx::register_builtin_shader_from_catalog("termin-engine-line-default");
+         if (tc_shader_handle_is_invalid(shader)) {
+@@ -25,19 +25,21 @@
+             tc_log(TC_LOG_ERROR, "[%s] failed to create line material", name);
+             return false;
+         }
+-        auto* phase = material.add_phase(shader, phase_mark, priority);
++        auto draft = material.edit();
++        if (!draft) return false;
++        auto* phase = draft.add_phase(shader, phase_mark, priority);
+         if (phase == nullptr) {
+             tc_log(TC_LOG_ERROR, "[%s] failed to create line material phase", name);
+             return false;
+         }
+         phase->state = tc_render_state_transparent();
+-        phase->state.depth_test = 1;
++        phase->state.depth_test = depth_test;
+         phase->state.depth_write = 0;
+         phase->state.cull = 0;
++        if (!draft.commit()) return false;
+     }
+-    auto* phase = material.find_phase(phase_mark);
+     const float rgba[] = {color.r, color.g, color.b, color.a};
+-    if (phase == nullptr || !tc_material_phase_set_uniform(phase, "u_color", TC_UNIFORM_VEC4, rgba)) {
++    if (!material.set_uniform("u_color", TC_UNIFORM_VEC4, rgba)) {
+         tc_log(TC_LOG_ERROR, "[%s] failed to set line material color", name);
+         return false;
+     }
+--- a/modules/chrono_controllers/src/chrono_material_utils.hpp
++++ b/modules/chrono_controllers/src/chrono_material_utils.hpp
+@@ -4,8 +4,13 @@
+
+ namespace chrono {
+
++inline bool chrono_has_phase(const termin::TcMaterial& material, const char* mark) {
++    auto read = material.read_loaded();
++    return read && read.find_phase(mark);
++}
++
+ inline tc_material_phase* add_chrono_phase_from_sources(
+-    termin::TcMaterial& material,
++    termin::TcMaterialEdit& material,
+     const char* vertex_source,
+     const char* fragment_source,
+     const char* geometry_source,
+--- a/modules/chrono_controllers/src/click_controller.hpp
++++ b/modules/chrono_controllers/src/click_controller.hpp
+@@ -1362,12 +1362,12 @@
+
+     bool ensure_interaction_hover_material() const {
+         if (_interaction_hover_material.is_valid()) {
+-            return _interaction_hover_material.find_phase(TIME_SPIRIT_PHASE) != nullptr;
++            return chrono_has_phase(_interaction_hover_material, TIME_SPIRIT_PHASE);
+         }
+
+         _interaction_hover_material = termin::TcMaterial::from_name("TimeSpirit");
+         if (_interaction_hover_material.is_valid()) {
+-            if (_interaction_hover_material.find_phase(TIME_SPIRIT_PHASE) != nullptr) {
++            if (chrono_has_phase(_interaction_hover_material, TIME_SPIRIT_PHASE)) {
+                 return true;
+             }
+             tc::Log::error("[ClickController] TimeSpirit material has no '%s' phase", TIME_SPIRIT_PHASE);
+@@ -1462,8 +1462,10 @@
+         state.depth_write = 0;
+         state.cull = 0;
+
++        auto draft = _interaction_hover_material.edit();
++        if (!draft) return false;
+         tc_material_phase* phase = add_chrono_phase_from_sources(
+-            _interaction_hover_material,
++            draft,
+             vertex_source,
+             fragment_source,
+             nullptr,
+@@ -1488,6 +1490,7 @@
+             _interaction_hover_material = termin::TcMaterial();
+             return false;
+         }
++        if (!draft.commit()) return false;
+         _interaction_hover_material.set_uniform_vec4(
+             "u_color",
+             termin::Vec4(0.35f, 1.0f, 0.45f, 0.6f));
+--- a/modules/chrono_controllers/src/corner_lean_zone_component.hpp
++++ b/modules/chrono_controllers/src/corner_lean_zone_component.hpp
+@@ -74,7 +74,7 @@
+     bool collect_materials(const tc_render_item_collect_context& context, tc_material_sink& sink) override {
+         if (context.phase != TC_PHASE_NONE && context.phase != TC_PHASE_EDITOR_DEBUG_TRANSPARENT) return true;
+         if (!ensure_debug_material()) return false;
+-        auto* material = _debug_material.get();
++        auto material = _debug_material.read_loaded();
+         for (size_t i = 0; i < material->phase_count; ++i) {
+             if (context.phase != TC_PHASE_NONE && material->phases[i].phase != context.phase) continue;
+             if (sink.emit == nullptr) {
+@@ -112,14 +112,14 @@
+             return false;
+         }
+
+-        tc_material* material = _debug_material.get();
++        auto material = _debug_material.read_loaded();
+         if (!material) {
+             tc_log(TC_LOG_ERROR, "[CornerLeanZone] debug material is null");
+             return false;
+         }
+
+         for (size_t i = 0; i < material->phase_count; ++i) {
+-            tc_material_phase* phase = &material->phases[i];
++            const tc_material_phase* phase = &material->phases[i];
+             if (!collect_all_phases && phase->phase != context.phase) {
+                 continue;
+             }
+@@ -154,7 +154,7 @@
+
+     bool ensure_debug_material() const {
+         if (_debug_material.is_valid()) {
+-            return _debug_material.find_phase(LEAN_ZONE_DEBUG_PHASE) != nullptr;
++            return chrono_has_phase(_debug_material, LEAN_ZONE_DEBUG_PHASE);
+         }
+
+         _debug_material = termin::TcMaterial::create("chrono_lean_zone_debug_material");
+@@ -162,7 +162,7 @@
+             tc_log(TC_LOG_ERROR, "[CornerLeanZone] failed to create debug material");
+             return false;
+         }
+-        if (_debug_material.find_phase(LEAN_ZONE_DEBUG_PHASE)) {
++        if (chrono_has_phase(_debug_material, LEAN_ZONE_DEBUG_PHASE)) {
+             return true;
+         }
+
+@@ -244,8 +244,10 @@
+         shader_contract.debug_name = "chrono_lean_zone_debug_shader";
+         shader_contract.source_debug_name = "CornerLeanZone authored debug shader";
+
++        auto draft = _debug_material.edit();
++        if (!draft) return false;
+         tc_material_phase* phase = add_chrono_phase_from_sources(
+-            _debug_material,
++            draft,
+             vertex_source,
+             fragment_source,
+             nullptr,
+@@ -264,13 +266,14 @@
+             tc_log(TC_LOG_ERROR, "[CornerLeanZone] failed to add debug material phase");
+             return false;
+         }
++        if (!draft.commit()) return false;
+         return true;
+     }
+
+     bool emit_debug_item(
+         const tc_render_item_collect_context& context,
+         tc_render_item_sink& sink,
+-        tc_material_phase* phase,
++        const tc_material_phase* phase,
+         size_t phase_index
+     ) {
+         if (!_debug_mesh.is_valid()) {
+--- a/modules/chrono_controllers/src/door_link_preview.hpp
++++ b/modules/chrono_controllers/src/door_link_preview.hpp
+@@ -38,9 +38,8 @@
+         for (size_t i = 0; i < _materials.size(); ++i) {
+             if (!used[i]) continue;
+             const auto name = "chrono_door_link_" + std::to_string(i);
+-            if (!prepare_chrono_line_material(_materials[i], name.c_str(), 80, colors[i], "ui")) return false;
++            if (!prepare_chrono_line_material(_materials[i], name.c_str(), 80, colors[i], "ui", false)) return false;
+             // A UI relationship must also be readable across the wall containing the door.
+-            _materials[i].find_phase("ui")->state.depth_test = 0;
+         }
+         return true;
+     }
+--- a/modules/chrono_controllers/src/foot_contact_debug.hpp
++++ b/modules/chrono_controllers/src/foot_contact_debug.hpp
+@@ -32,13 +32,12 @@
+     std::array<termin::TcMaterial, 3> _materials;
+
+     bool prepare_materials() {
+-        if (!prepare_chrono_line_material(_materials[0], "contact_border", 70, {.008f,.018f,.033f,1})
+-            || !prepare_chrono_line_material(_materials[1], "contact_left", 71, {0,.90f,1,1})
+-            || !prepare_chrono_line_material(_materials[2], "contact_right", 71, {1,.26f,.015f,1}))
++        if (!prepare_chrono_line_material(_materials[0], "contact_border", 70, {.008f,.018f,.033f,1}, "transparent", false)
++            || !prepare_chrono_line_material(_materials[1], "contact_left", 71, {0,.90f,1,1}, "transparent", false)
++            || !prepare_chrono_line_material(_materials[2], "contact_right", 71, {1,.26f,.015f,1}, "transparent", false))
+             return false;
+         // Inspect the actual support plane even under a boot or a raised
+         // visual surface (e.g. the loading apron in ColdRelayFrost).
+-        for (auto& material : _materials) material.find_phase("transparent")->state.depth_test = 0;
+         return true;
+     }
+
+--- a/modules/chrono_controllers/src/guard_search_debug.hpp
++++ b/modules/chrono_controllers/src/guard_search_debug.hpp
+@@ -30,8 +30,7 @@
+         for (size_t i = 0; i < _materials.size(); ++i) {
+             if (!used[i]) continue;
+             auto name="chrono_search_"+std::to_string(i);
+-            if(!prepare_chrono_line_material(_materials[i],name.c_str(),70,colors[i]))return false;
+-            _materials[i].find_phase("transparent")->state.depth_test=0;
++            if(!prepare_chrono_line_material(_materials[i],name.c_str(),70,colors[i],"transparent",false))return false;
+         }
+         return true;
+     }
+--- a/modules/chrono_controllers/src/hearing_indicator_controller.hpp
++++ b/modules/chrono_controllers/src/hearing_indicator_controller.hpp
+@@ -68,7 +68,10 @@
+             return false;
+         }
+         if (!prepare_chrono_effect_material(_material, "chrono_hearing_material", "chrono_hearing_shader", 40)) return false;
+-        auto* phase = _material.find_phase("transparent");
++        auto read = _material.read_loaded();
++        if (!read) return false;
++        auto* phase = read.find_phase("transparent");
++        if (!phase) return false;
+         const double cycle = _visual_time / 0.8;
+         const float inner_scale = static_cast<float>((cycle - std::floor(cycle)) * 1.5);
+         bool ok = true;
+--- a/modules/chrono_controllers/src/ledge_component.hpp
++++ b/modules/chrono_controllers/src/ledge_component.hpp
+@@ -1029,7 +1029,7 @@
+
+     bool ensure_debug_material() const {
+         if (_debug_material.is_valid()) {
+-            return _debug_material.find_phase(LEDGE_DEBUG_PHASE) != nullptr;
++            return chrono_has_phase(_debug_material, LEDGE_DEBUG_PHASE);
+         }
+
+         _debug_material = termin::TcMaterial::create("chrono_ledge_debug_material");
+@@ -1111,8 +1111,10 @@
+         state.depth_write = 0;
+         state.cull = 0;
+
++        auto draft = _debug_material.edit();
++        if (!draft) return false;
+         tc_material_phase* phase = add_chrono_phase_from_sources(
+-            _debug_material,
++            draft,
+             vertex_source,
+             fragment_source,
+             nullptr,
+@@ -1134,6 +1136,7 @@
+             tc_log(TC_LOG_ERROR, "[LedgeComponent] failed to set debug material color");
+             return false;
+         }
++        if (!draft.commit()) return false;
+         return true;
+     }
+ };
+--- a/modules/chrono_controllers/src/loop_ink.cpp
++++ b/modules/chrono_controllers/src/loop_ink.cpp
+@@ -342,7 +342,8 @@
+         }
+
+         void prepare_render(tgfx::RenderContext2& context, tgfx::FontAtlas*, float) override {
+-            texture_ = context.device().ensure_tc_texture(atlas_.get());
++            auto atlas = atlas_.read_loaded();
++            texture_ = context.device().ensure_tc_texture(atlas.get());
+             if (!texture_.id)
+                 tc_log_error("[MainMenu] Cannot upload the Loop-Type ribbon atlas");
+         }
+--- a/modules/chrono_controllers/src/snow_footprints.cpp
++++ b/modules/chrono_controllers/src/snow_footprints.cpp
+@@ -151,7 +151,7 @@
+         _failed = true;
+         return;
+     }
+-    if (active && _index.get() != index.get()) {
++    if (active && (_index.handle.index != index.handle.index || _index.handle.generation != index.handle.generation)) {
+         _snow = termin::TcMaterial::copy(surface);
+         _index = index;
+         _sole = sole;
+--- a/modules/chrono_controllers/src/time_spirit_projection_controller.hpp
++++ b/modules/chrono_controllers/src/time_spirit_projection_controller.hpp
+@@ -412,7 +412,7 @@
+         }
+
+         if (_ghost_material.is_valid()) {
+-            const bool ready = _ghost_material.find_phase(TIME_SPIRIT_PHASE) != nullptr;
++            const bool ready = chrono_has_phase(_ghost_material, TIME_SPIRIT_PHASE);
+             if (ready) {
+                 update_ghost_material_color();
+             }
+@@ -422,7 +422,7 @@
+         if (!ghost_material_name.empty()) {
+             _ghost_material = termin::TcMaterial::from_name(ghost_material_name);
+             if (_ghost_material.is_valid()) {
+-                if (_ghost_material.find_phase(TIME_SPIRIT_PHASE) == nullptr) {
++                if (!chrono_has_phase(_ghost_material, TIME_SPIRIT_PHASE)) {
+                     tc::Log::error(
+                         "[TimeSpiritProjectionController] ghost material '%s' has no '%s' phase",
+                         ghost_material_name.c_str(),
+@@ -528,8 +528,10 @@
+         state.depth_write = 0;
+         state.cull = 0;
+
++        auto draft = _ghost_material.edit();
++        if (!draft) return false;
+         tc_material_phase* phase = add_chrono_phase_from_sources(
+-            _ghost_material,
++            draft,
+             vertex_source,
+             fragment_source,
+             nullptr,
+@@ -553,6 +555,7 @@
+             _ghost_material = termin::TcMaterial();
+             return false;
+         }
++        if (!draft.commit()) return false;
+         update_ghost_material_color();
+         return true;
+     }
+--- a/modules/chrono_controllers/src/ui_texture_bindings.cpp
++++ b/modules/chrono_controllers/src/ui_texture_bindings.cpp
+@@ -17,7 +17,8 @@
+             tc_log(TC_LOG_ERROR, "[ChronoHUD] cannot prepare UI texture: device or asset unavailable");
+             throw std::runtime_error("ChronoHUD texture preparation failed");
+         }
+-        auto handle = device->ensure_tc_texture(texture.get());
++        auto pixels = texture.read_loaded();
++        auto handle = device->ensure_tc_texture(pixels.get());
+         if (!handle.id) {
+             tc_log(TC_LOG_ERROR, "[ChronoHUD] UI texture GPU upload failed");
+             throw std::runtime_error("ChronoHUD texture GPU upload failed");

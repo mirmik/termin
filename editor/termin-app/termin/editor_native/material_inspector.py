@@ -154,11 +154,17 @@ class NativeMaterialInspector:
             prop.texture.expected_encoding,
         )
         combo = self.document.create_combo_box()
-        selected = 0
+        selected = None
         for index, choice in enumerate(choices):
             combo.add_item(choice.label)
             if choice.tag == prop.texture.tag and choice.identifier == prop.texture.identifier:
                 selected = index
+        if selected is None:
+            # Keep the authored source visible when the current scene cannot
+            # supply it. This extra row has no preview or selection callback.
+            selected = len(choices)
+            channel = {"rt_color": "Color", "rt_depth": "Depth"}.get(prop.texture.tag, "Texture")
+            combo.add_item(f"{prop.texture.identifier} ({channel}, unavailable)")
         combo.selected_index = selected
 
         if self.show_texture_preview is not None and 0 <= selected < len(choices):
@@ -303,8 +309,8 @@ def build_native_material_inspector(
     show_texture_preview: TexturePreviewHandler | None = None,
     texture_sources: MaterialTextureSourceCatalog | None = None,
 ) -> NativeMaterialInspector:
-    sources = texture_sources or MaterialTextureSourceCatalog(resource_catalog.resource_manager)
-    controller.set_render_target_texture_resolver(sources.resolve_render_target)
+    sources = texture_sources or resource_catalog.material_texture_sources
+    controller.set_texture_sources(sources)
     root = document.create_vstack("native-material-inspector")
     root.set_layout_spacing(2.0)
     return NativeMaterialInspector(

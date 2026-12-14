@@ -1,7 +1,6 @@
 #include "guard_main.h"
 
 #include <termin/engine/engine_core.hpp>
-#include <termin_scene/internal/tc_scene_candidate.h>
 #include <core/tc_scene_render_mount.h>
 #include <tc_viewport_config.h>
 
@@ -47,7 +46,7 @@ namespace {
             REQUIRE(engine.set_scene_load_provider([this](const SceneKey& key, tc_scene_handle h, std::stop_token stop) {
                 ++calls;
                 seen = h;
-                invalid_load = key != room || !tc_scene_alive(h) || tc_scene_pool_is_published(h) ||
+                invalid_load = key != room || !tc_scene_alive(h) || tc_scene_can_attach(h) ||
                                tc_scene_get_mode(h) != TC_SCENE_MODE_INACTIVE || tc_scene_entity_count(h) != 0;
                 // Use a supplied UUID and the scene-local event bus only.
                 door = tc_entity_pool_alloc_with_uuid(tc_scene_entity_pool(h), "Door", "door-uuid");
@@ -100,7 +99,7 @@ namespace {
     };
 }
 
-TEST_CASE("Private preload leaves the old world running and publishes one coherent inactive binding") {
+TEST_CASE("Preload leaves the old world running and registers one coherent inactive binding") {
     Run run;
     run.start();
     run.observe_completion();
@@ -116,8 +115,16 @@ TEST_CASE("Private preload leaves the old world running and publishes one cohere
         CHECK(run.engine.tick_and_render(0.01));
         CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
         CHECK_FALSE(manager.has_scene(room));
-        CHECK_EQ(tc_scene_pool_count(), 1u);
-        CHECK_EQ(tc_scene_pool_live_count(), 2u);
+        CHECK_EQ(tc_scene_pool_count(), 2u);
+        size_t count = 0;
+        auto* infos = tc_scene_pool_get_all_info(&count);
+        CHECK_EQ(count, 2u);
+        for (size_t j = 0; j < count; ++j) {
+            const bool menu_scene = tc_scene_handle_eq(infos[j].handle, run.first);
+            CHECK_EQ(infos[j].details_available, menu_scene);
+            if (!menu_scene) CHECK(tc_scene_handle_eq(infos[j].handle, run.seen));
+        }
+        free(infos);
         CHECK(run.world.scene_identities() == std::vector<std::string>{"menu"});
     }
     CHECK_EQ(run.updates, before + 4);
@@ -126,7 +133,7 @@ TEST_CASE("Private preload leaves the old world running and publishes one cohere
     bool coherent = false;
     manager.set_work_callback([&] {
         const auto h = manager.get_scene(room);
-        coherent = tc_scene_pool_is_published(h) && WorldContext::from_scene(h) == run.world &&
+        coherent = tc_scene_can_attach(h) && WorldContext::from_scene(h) == run.world &&
                    run.world.scene_load_status().state == SceneLoadState::Ready &&
                    tc_scene_get_mode(h) == TC_SCENE_MODE_INACTIVE;
         manager.set_work_callback({});
@@ -191,7 +198,7 @@ TEST_CASE("Provider failure releases just the candidate and a cold transition ca
     CHECK(failed.transition == SceneTransitionState::Failed);
     CHECK_EQ(failed.error, std::string("controlled provider failure"));
     CHECK_FALSE(tc_scene_alive(run.seen));
-    CHECK_EQ(tc_scene_pool_live_count(), 1u);
+    CHECK_EQ(tc_scene_pool_count(), 1u);
     CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
     run.throw_on_load = false;
     REQUIRE(run.world.transition_to(room.identity));
@@ -219,10 +226,10 @@ TEST_CASE("A competing registration survives return of a stale load") {
     CHECK(WorldContext::from_scene(other) == run.world);
     CHECK(tc_scene_handle_eq(run.world.primary_scene(), run.first));
     CHECK(run.world.scene_load_status().state == SceneLoadState::Failed);
-    CHECK_EQ(tc_scene_pool_live_count(), 2u);
+    CHECK_EQ(tc_scene_pool_count(), 2u);
 }
 
-TEST_CASE("A world binding conflict rolls back a private publication without a manager wake") {
+TEST_CASE("A world binding conflict rolls back registration without a manager wake") {
     Run run;
     run.start();
     run.observe_completion();
@@ -288,7 +295,7 @@ TEST_CASE("Render preparation failure retains explicit preloads and removes only
             CHECK_EQ(run.calls.load(), 1);
         } else {
             CHECK(status.state == SceneLoadState::Failed);
-            CHECK_EQ(tc_scene_pool_live_count(), 1u);
+            CHECK_EQ(tc_scene_pool_count(), 1u);
         }
     }
 }
@@ -308,7 +315,7 @@ TEST_CASE("Session end cancels a queued, running or already posted job before un
         CHECK(run.world.scene_load_status().state == SceneLoadState::Cancelled);
         CHECK(run.world.scene_load_status().transition == SceneTransitionState::Cancelled);
         CHECK_FALSE(tc_scene_alive(run.seen));
-        CHECK_EQ(tc_scene_pool_live_count(), 1u);
+        CHECK_EQ(tc_scene_pool_count(), 1u);
         REQUIRE(run.engine.begin_session());
         REQUIRE(run.engine.bind_runtime_scene(run.first));
         run.engine.tick(0);

@@ -12,7 +12,6 @@
 #include <termin/prefab/prefab_instance_state.hpp>
 #include <termin/prefab/prefab_instantiator.hpp>
 #include <termin/tc_scene.hpp>
-#include <termin_scene/internal/tc_scene_candidate.h>
 #include <trent/json.h>
 
 #define TEST_ASSERT(cond, msg)                                                                                         \
@@ -194,33 +193,28 @@ namespace {
         return root;
     }
 
-    int test_candidate_visibility(const termin::prefab::PrefabDocument& document) {
+    int test_scene_scoped_instances(const termin::prefab::PrefabDocument& document) {
+        using termin::prefab::count_live_prefab_instances;
         using termin::prefab::find_live_prefab_instances;
         using termin::prefab::PrefabInstantiator;
         const auto& asset = document.asset_uuid();
-        tc_scene_candidate candidate = tc_scene_candidate_create("prefab-to-publish");
-        tc_scene_candidate cancelled = tc_scene_candidate_create("prefab-to-discard");
-        const tc_scene_handle scene = candidate.handle;
-        const tc_scene_handle discarded_scene = cancelled.handle;
+        const tc_scene_handle scene = tc_scene_new_named("prefab-selected");
+        const tc_scene_handle other_scene = tc_scene_new_named("prefab-unrelated");
         auto instance = PrefabInstantiator::instantiate(document, scene);
-        auto discarded = PrefabInstantiator::instantiate(document, discarded_scene);
-        TEST_ASSERT(instance.ok() && discarded.ok(), "both private scenes should accept prefab instances");
+        auto other = PrefabInstantiator::instantiate(document, other_scene);
+        TEST_ASSERT(instance.ok() && other.ok(), "both scenes should accept prefab instances");
         const std::vector<termin::Entity> expected{instance.root};
         TEST_ASSERT(find_live_prefab_instances(scene, asset) == expected,
-                    "the owner should find its instance before publication");
-        TEST_ASSERT(find_live_prefab_instances(asset).empty(), "global search should skip both private scenes");
-
-        TEST_ASSERT(tc_scene_candidate_publish(&candidate), "the first scene should publish");
-        TEST_ASSERT(find_live_prefab_instances(scene, asset) == expected && find_live_prefab_instances(asset) == expected,
-                    "local and global searches should return the same published root");
-        TEST_ASSERT(find_live_prefab_instances(discarded_scene, asset) == std::vector<termin::Entity>{discarded.root},
-                    "the other private scene should still see its own instance");
-        TEST_ASSERT(tc_scene_candidate_discard(&cancelled), "the second scene should be discarded");
-        TEST_ASSERT(!discarded.root.valid() && find_live_prefab_instances(discarded_scene, asset).empty(),
-                    "discard should invalidate the private instance and its scene index");
-        TEST_ASSERT(find_live_prefab_instances(asset) == expected, "discard should leave the published root visible");
+                    "the query should ignore instances outside the supplied scene");
+        TEST_ASSERT(find_live_prefab_instances(other_scene, asset) == std::vector<termin::Entity>{other.root},
+                    "the other owner should still see its own instance");
+        TEST_ASSERT(count_live_prefab_instances(scene, asset) == 1, "counts should be local to one scene");
+        tc_scene_free(other_scene);
+        TEST_ASSERT(!other.root.valid() && find_live_prefab_instances(other_scene, asset).empty(),
+                    "destroyed scenes should return no instances");
+        TEST_ASSERT(find_live_prefab_instances(scene, asset) == expected, "the selected root should be unaffected");
         tc_scene_free(scene);
-        TEST_ASSERT(find_live_prefab_instances(asset).empty(), "freed scenes should leave no global instances");
+        TEST_ASSERT(count_live_prefab_instances(scene, asset) == 0, "destroyed scenes should count no instances");
         return 0;
     }
 
@@ -244,7 +238,7 @@ int main() {
     TEST_ASSERT(parsed_document.ok(), "valid v3 prefab document should parse");
     TEST_ASSERT(parsed_document.document.asset_uuid() == "prefab-document-asset",
                 "parsed prefab document should retain asset UUID");
-    TEST_ASSERT(test_candidate_visibility(parsed_document.document) == 0, "private scene prefab visibility");
+    TEST_ASSERT(test_scene_scoped_instances(parsed_document.document) == 0, "scene-local prefab visibility");
 
     nos::trent legacy_document = document_data;
     legacy_document["version"] = "2.0";
@@ -1013,10 +1007,10 @@ int main() {
     for (int iteration = 0; iteration < 3; ++iteration) {
         auto* manual_state = new termin::prefab::PrefabInstanceState("manual-prefab-asset");
         manual_root.add_component(manual_state);
-        TEST_ASSERT(termin::prefab::count_live_prefab_instances("manual-prefab-asset") == 1,
+        TEST_ASSERT(termin::prefab::count_live_prefab_instances(manual_scene.handle(), "manual-prefab-asset") == 1,
                     "repeated state attachment should register exactly one live instance");
         manual_root.remove_component(manual_state);
-        TEST_ASSERT(termin::prefab::count_live_prefab_instances("manual-prefab-asset") == 0,
+        TEST_ASSERT(termin::prefab::count_live_prefab_instances(manual_scene.handle(), "manual-prefab-asset") == 0,
                     "component removal should unregister the instance immediately");
     }
 
@@ -1028,8 +1022,9 @@ int main() {
     for (const termin::Entity& stale : scene_teardown_snapshot) {
         TEST_ASSERT(!stale.valid(), "scene teardown should invalidate every previously returned handle");
     }
-    TEST_ASSERT(termin::prefab::count_live_prefab_instances("prefab-document-asset") == 8,
-                "all-scenes query should retain only instances in still-live scenes");
+    TEST_ASSERT(termin::prefab::count_live_prefab_instances(restored_tracking_scene.handle(), "prefab-document-asset") ==
+                    restored_instances.size(),
+                "tearing down other scenes should leave restored instances intact");
 
     manual_scene.destroy();
     malformed_tracking_scene.destroy();

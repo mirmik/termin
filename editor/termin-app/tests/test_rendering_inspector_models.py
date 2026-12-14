@@ -36,6 +36,9 @@ class _Scene:
     def scene_handle(self):
         return self._handle
 
+    def is_alive(self):
+        return True
+
 
 class _Surface:
     pass
@@ -199,6 +202,7 @@ def test_viewport_inspector_snapshot_and_mutations():
 
 
 def test_render_target_inspector_snapshot_and_mutations(monkeypatch):
+    monkeypatch.setattr("termin.render.scene_render_mount", lambda scene: types.SimpleNamespace(render_target_configs=[]))
     camera_module = types.ModuleType("termin.render_components.camera")
     camera_module.CameraComponent = _Camera
     monkeypatch.setitem(sys.modules, "termin.render_components.camera", camera_module)

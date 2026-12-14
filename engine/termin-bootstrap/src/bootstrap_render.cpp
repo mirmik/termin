@@ -37,7 +37,7 @@ extern "C" {
 #include <render/tc_pipeline_pool.h>
 #include <render/tc_pipeline_template_registry.h>
 #include <resources/tc_skeleton_registry.h>
-#include <termin_scene/internal/tc_scene_candidate.h>
+#include <termin_scene/internal/tc_scene_ownership.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>

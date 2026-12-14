@@ -218,15 +218,11 @@ class _Topology:
 def _install_native_stubs(monkeypatch, pool):
     native_module = types.ModuleType("termin.render_framework._render_framework_native")
 
-    def render_target_pool_list():
-        return pool
-
     def render_target_new(name):
         render_target = _RenderTarget(name, pool)
         pool.append(render_target)
         return render_target
 
-    native_module.render_target_pool_list = render_target_pool_list
     native_module.render_target_new = render_target_new
     monkeypatch.setitem(sys.modules, "termin.render_framework._render_framework_native", native_module)
 

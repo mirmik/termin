@@ -1,5 +1,6 @@
 #include "guard_c.h"
 #include "../src/tc_entity_pool_internal.h"
+#include "../src/tc_slot_generation.h"
 #include <stdlib.h>
 
 #include "core/tc_entity_pool_registry.h"
@@ -7,7 +8,7 @@
 #include "core/tc_scene_pool.h"
 #include "core/tc_component.h"
 #include "core/tc_scene_extension.h"
-#include "termin_scene/internal/tc_scene_candidate.h"
+#include "termin_scene/internal/tc_scene_ownership.h"
 #include "termin_scene/internal/tc_scene_extension_registry.h"
 
 static void work_changed(void* userdata) { ++*(int*)userdata; }
@@ -98,65 +99,60 @@ GUARD_C_TEST(test_scene_work_state_preserves_requests_and_tracks_editor_callback
     return 0;
 }
 
-typedef struct {
-    tc_scene_handle expected;
-    size_t visits;
-} scene_visit;
-
-static bool check_scene_visit(tc_scene_handle scene, void* userdata) {
-    scene_visit* visit = userdata;
-    GUARD_C_CHECK(tc_scene_handle_eq(visit->expected, scene));
-    ++visit->visits;
-    return true;
-}
-
-static void check_visible_scene(tc_scene_handle expected) {
-    size_t expected_count = tc_scene_handle_valid(expected) ? 1 : 0;
-    GUARD_C_CHECK_EQ_SIZE(expected_count, tc_scene_pool_count());
-    scene_visit visit = {expected, 0};
-    tc_scene_pool_foreach(check_scene_visit, &visit);
-    GUARD_C_CHECK_EQ_SIZE(expected_count, visit.visits);
-
+static void check_diagnostics(tc_scene_handle scene, bool details) {
+    GUARD_C_CHECK_EQ_SIZE(1, tc_scene_pool_count());
     size_t count = SIZE_MAX;
     tc_scene_info* infos = tc_scene_pool_get_all_info(&count);
-    GUARD_C_CHECK_EQ_SIZE(expected_count, count);
-    GUARD_C_CHECK((infos != NULL) == (expected_count != 0));
-    if (expected_count && count == 1 && infos) {
-        GUARD_C_CHECK(tc_scene_handle_eq(expected, infos[0].handle));
-        GUARD_C_CHECK_STREQ(tc_scene_pool_get_name(expected), infos[0].name);
-        GUARD_C_CHECK_EQ_SIZE(tc_entity_pool_count(tc_scene_entity_pool(expected)), infos[0].entity_count);
+    GUARD_C_CHECK_EQ_SIZE(1, count);
+    GUARD_C_CHECK(infos != NULL);
+    if (count == 1 && infos) {
+        GUARD_C_CHECK(tc_scene_handle_eq(scene, infos[0].handle));
+        GUARD_C_CHECK(infos[0].details_available == details);
+        if (details) {
+            GUARD_C_CHECK_STREQ(tc_scene_pool_get_name(scene), infos[0].name);
+            GUARD_C_CHECK_EQ_SIZE(tc_entity_pool_count(tc_scene_entity_pool(scene)), infos[0].entity_count);
+        } else {
+            GUARD_C_CHECK_PTR_EQ(NULL, infos[0].name);
+            GUARD_C_CHECK_EQ_SIZE(0, infos[0].entity_count);
+            GUARD_C_CHECK_EQ_SIZE(0, infos[0].pending_count);
+            GUARD_C_CHECK_EQ_SIZE(0, infos[0].update_count);
+            GUARD_C_CHECK_EQ_SIZE(0, infos[0].fixed_update_count);
+        }
     }
     free(infos);
 }
 
-GUARD_C_TEST(test_scene_candidate_only_becomes_visible_on_publication) {
-    tc_scene_candidate candidate = tc_scene_candidate_create("candidate");
-    tc_scene_handle scene = candidate.handle;
+GUARD_C_TEST(test_scene_delegation_hides_only_details_and_preserves_local_data) {
+    const tc_scene_handle scene = tc_scene_new_named("loading");
     GUARD_C_REQUIRE(tc_scene_alive(scene));
+    GUARD_C_CHECK(tc_scene_can_attach(scene));
+    check_diagnostics(scene, true);
+    int job = 0, manager = 0, stranger = 0;
+    GUARD_C_REQUIRE(tc_scene_delegate(scene, &job));
     GUARD_C_CHECK(tc_scene_pool_alive(scene));
-    GUARD_C_CHECK_FALSE(tc_scene_pool_is_published(scene));
-    GUARD_C_CHECK_EQ_SIZE(1, tc_scene_pool_live_count());
-    check_visible_scene(TC_SCENE_HANDLE_INVALID);
+    GUARD_C_CHECK_FALSE(tc_scene_can_attach(scene));
+    GUARD_C_CHECK_FALSE(tc_scene_delegate(scene, &stranger));
+    GUARD_C_CHECK_FALSE(tc_scene_release_owner(scene, &stranger));
+    GUARD_C_CHECK_FALSE(tc_scene_register_owner(scene, NULL, &stranger, work_changed));
+    GUARD_C_CHECK_FALSE(tc_scene_register_owner(scene, &stranger, &manager, work_changed));
 
-    tc_scene_set_uuid(scene, "candidate-uuid");
-    tc_entity_pool_handle pool = tc_scene_entity_pool_handle(scene);
+    tc_scene_set_uuid(scene, "room-uuid");
+    const tc_entity_pool_handle pool = tc_scene_entity_pool_handle(scene);
     tc_entity_pool* entities = tc_scene_entity_pool(scene);
     GUARD_C_REQUIRE(entities != NULL);
     GUARD_C_CHECK(tc_scene_handle_eq(scene, tc_entity_pool_get_scene(entities)));
-    tc_entity_id entity = tc_entity_pool_alloc_with_uuid(entities, "child", "child-uuid");
+    const tc_entity_id entity = tc_entity_pool_alloc_with_uuid(entities, "child", "child-uuid");
     GUARD_C_REQUIRE(tc_entity_pool_alive(entities, entity));
+    check_diagnostics(scene, false);
 
-    // The private slot precedes the public one in both global traversals.
-    tc_scene_handle other = tc_scene_new_named("published");
-    GUARD_C_REQUIRE(tc_scene_pool_is_published(other));
-    GUARD_C_CHECK_EQ_SIZE(2, tc_scene_pool_live_count());
+    const tc_scene_handle other = tc_scene_new_named("standalone");
+    GUARD_C_REQUIRE(tc_scene_can_attach(other));
+    GUARD_C_CHECK_EQ_SIZE(2, tc_scene_pool_count());
     GUARD_C_CHECK_FALSE(tc_scene_pool_try_shutdown());
-    check_visible_scene(other);
+    GUARD_C_CHECK(tc_scene_alive(other));
     tc_scene_free(other);
-    check_visible_scene(TC_SCENE_HANDLE_INVALID);
 
-    int notifications = 0;
-    tc_scene_set_work_callback(scene, work_changed, &notifications);
+    tc_scene_set_work_callback(scene, work_changed, &stranger);
     tc_scene_request_render(scene);
     tc_scene_acquire_update_request(scene);
     tc_scene_set_mode(scene, TC_SCENE_MODE_STOP);
@@ -165,64 +161,91 @@ GUARD_C_TEST(test_scene_candidate_only_becomes_visible_on_publication) {
     GUARD_C_CHECK_EQ_INT(TC_SCENE_MODE_INACTIVE, tc_scene_get_mode(scene));
     tc_scene_free(scene);
     tc_scene_pool_free(scene);
-    tc_scene_candidate borrowed = {.handle = scene};
-    GUARD_C_CHECK_FALSE(tc_scene_candidate_publish(&borrowed));
-    GUARD_C_CHECK_FALSE(tc_scene_candidate_discard(&borrowed));
     tc_entity_pool_set_scene(entities, TC_SCENE_HANDLE_INVALID);
     GUARD_C_CHECK(tc_scene_handle_eq(tc_entity_pool_get_scene(entities), scene));
     tc_entity_pool_destroy(entities);
     tc_entity_pool_registry_destroy(pool);
     GUARD_C_REQUIRE(tc_entity_pool_registry_alive(pool));
     GUARD_C_REQUIRE(tc_scene_alive(scene));
-    GUARD_C_CHECK_EQ_INT(0, notifications);
-    GUARD_C_CHECK_FALSE(tc_scene_pool_is_published(scene));
+    GUARD_C_CHECK_EQ_INT(0, stranger);
+    GUARD_C_CHECK_FALSE(tc_scene_can_attach(scene));
 
-    GUARD_C_REQUIRE(tc_scene_candidate_publish(&candidate));
-    GUARD_C_CHECK_FALSE(tc_scene_handle_valid(candidate.handle));
-    GUARD_C_CHECK_FALSE(tc_scene_candidate_publish(&candidate));
-    GUARD_C_CHECK_FALSE(tc_scene_candidate_discard(&candidate));
-    GUARD_C_CHECK(tc_scene_pool_is_published(scene));
-    GUARD_C_CHECK_EQ_SIZE(1, tc_scene_pool_live_count());
-    check_visible_scene(scene);
-    GUARD_C_CHECK_STREQ("candidate-uuid", tc_scene_get_uuid(scene));
+    GUARD_C_REQUIRE(tc_scene_register_owner(scene, &job, &manager, work_changed));
+    GUARD_C_CHECK_FALSE(tc_scene_release_owner(scene, &job));
+    GUARD_C_CHECK(tc_scene_can_attach(scene));
+    check_diagnostics(scene, true);
+    GUARD_C_CHECK_STREQ("room-uuid", tc_scene_get_uuid(scene));
     GUARD_C_CHECK(tc_entity_pool_handle_eq(pool, tc_scene_entity_pool_handle(scene)));
     GUARD_C_REQUIRE(tc_scene_entity_pool(scene) == entities);
     GUARD_C_CHECK(tc_entity_id_eq(entity, tc_entity_pool_find_by_uuid(entities, "child-uuid")));
     GUARD_C_CHECK_EQ_INT(TC_SCENE_MODE_INACTIVE, tc_scene_get_mode(scene));
     GUARD_C_CHECK(tc_scene_consume_render_request(scene));
-    tc_scene_set_mode(scene, TC_SCENE_MODE_STOP);
-    GUARD_C_CHECK(tc_scene_get_work_state(scene).continuous_update);
-    GUARD_C_CHECK_EQ_INT(0, notifications);
-    tc_scene_set_work_callback(scene, work_changed, &notifications);
+    GUARD_C_CHECK_EQ_INT(0, manager);
     tc_scene_release_update_request(scene);
-    GUARD_C_CHECK_EQ_INT(1, notifications);
+    GUARD_C_CHECK_EQ_INT(1, manager);
+    GUARD_C_REQUIRE(tc_scene_release_owner(scene, &manager));
     tc_scene_free(scene);
-    GUARD_C_CHECK_FALSE(tc_scene_pool_is_published(scene));
-    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_live_count());
+    GUARD_C_CHECK_FALSE(tc_scene_alive(scene));
+    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_count());
     tc_scene_pool_shutdown();
     return 0;
 }
 
-static void candidate_extension_destroy(void* ext, void* userdata) {
-    GUARD_C_CHECK_PTR_EQ(userdata, ext);
-    GUARD_C_CHECK_EQ_SIZE(1, tc_scene_pool_live_count());
-    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_count());
+GUARD_C_TEST(test_scene_owner_alone_can_detach_and_release) {
+    const tc_scene_handle scene = tc_scene_new_named("registered");
+    int first = 0, second = 0;
+    GUARD_C_REQUIRE(tc_scene_register_owner(scene, NULL, &first, work_changed));
+    GUARD_C_CHECK_FALSE(tc_scene_register_owner(scene, NULL, &second, work_changed));
+    GUARD_C_CHECK_FALSE(tc_scene_delegate(scene, &second));
+    GUARD_C_CHECK_FALSE(tc_scene_release_owner(scene, &second));
     GUARD_C_CHECK_FALSE(tc_scene_pool_try_shutdown());
-    ++*(int*)ext;
+    tc_scene_free(scene);
+    GUARD_C_REQUIRE(tc_scene_alive(scene));
+    tc_scene_set_work_callback(scene, work_changed, &second);
+    tc_scene_request_frame(scene);
+    GUARD_C_CHECK_EQ_INT(1, first);
+    GUARD_C_CHECK_EQ_INT(0, second);
+    GUARD_C_REQUIRE(tc_scene_release_owner(scene, &first));
+    GUARD_C_CHECK_FALSE(tc_scene_release_owner(scene, &first));
+    tc_scene_request_frame(scene);
+    GUARD_C_CHECK_EQ_INT(1, first);
+    GUARD_C_REQUIRE(tc_scene_register_owner(scene, NULL, &second, work_changed));
+    tc_scene_request_frame(scene);
+    GUARD_C_CHECK_EQ_INT(1, second);
+    GUARD_C_REQUIRE(tc_scene_release_owner(scene, &second));
+    tc_scene_free(scene);
+    GUARD_C_CHECK_FALSE(tc_scene_alive(scene));
+    tc_scene_pool_shutdown();
+    return 0;
 }
 
-GUARD_C_TEST(test_scene_candidate_protects_registries_until_discard) {
+typedef struct {
+    tc_scene_handle scene;
+    int destroyed;
+} destruction_probe;
+
+static void delegated_extension_destroy(void* ext, void* userdata) {
+    GUARD_C_CHECK_PTR_EQ(userdata, ext);
+    destruction_probe* probe = ext;
+    check_diagnostics(probe->scene, false);
+    GUARD_C_CHECK_FALSE(tc_scene_pool_try_shutdown());
+    ++probe->destroyed;
+}
+
+GUARD_C_TEST(test_delegated_scene_protects_registries_until_return) {
     tc_scene_ext_registry_init();
-    int destroyed = 0;
-    const tc_scene_ext_vtable vtable = {.create = demand_extension_create, .destroy = candidate_extension_destroy};
+    const tc_scene_ext_vtable vtable = {.create = demand_extension_create, .destroy = delegated_extension_destroy};
     const tc_scene_ext_type_id type = TC_SCENE_EXT_TYPE_RENDER_STATE;
-    GUARD_C_REQUIRE(tc_scene_ext_register(type, "candidate", "candidate", &vtable, &destroyed));
-    tc_scene_candidate candidate = tc_scene_candidate_create("cancelled");
-    tc_scene_handle scene = candidate.handle;
+    destruction_probe probe = {0};
+    GUARD_C_REQUIRE(tc_scene_ext_register(type, "delegated", "delegated", &vtable, &probe));
+    const tc_scene_handle scene = tc_scene_new_named("cancelled");
+    probe.scene = scene;
+    int job = 0;
+    GUARD_C_REQUIRE(tc_scene_delegate(scene, &job));
     GUARD_C_REQUIRE(tc_scene_ext_attach(scene, type));
-    tc_entity_pool_handle pool = tc_scene_entity_pool_handle(scene);
+    const tc_entity_pool_handle pool = tc_scene_entity_pool_handle(scene);
     GUARD_C_REQUIRE(tc_entity_pool_registry_alive(pool));
-    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_count());
+    check_diagnostics(scene, false);
 
     tc_scene_ext_registry_shutdown();
     tc_scene_pool_shutdown();
@@ -230,31 +253,33 @@ GUARD_C_TEST(test_scene_candidate_protects_registries_until_discard) {
     GUARD_C_REQUIRE(tc_scene_ext_registry_initialized());
     GUARD_C_REQUIRE(tc_scene_alive(scene));
     GUARD_C_REQUIRE(tc_entity_pool_registry_alive(pool));
-    GUARD_C_CHECK_PTR_EQ(&destroyed, tc_scene_ext_get(scene, type));
-    GUARD_C_CHECK_EQ_INT(0, destroyed);
+    GUARD_C_CHECK_PTR_EQ(&probe, tc_scene_ext_get(scene, type));
+    GUARD_C_CHECK_EQ_INT(0, probe.destroyed);
 
-    GUARD_C_REQUIRE(tc_scene_candidate_discard(&candidate));
-    GUARD_C_CHECK_FALSE(tc_scene_handle_valid(candidate.handle));
+    GUARD_C_REQUIRE(tc_scene_release_owner(scene, &job));
+    check_diagnostics(scene, true);
+    tc_scene_free(scene);
     GUARD_C_CHECK_FALSE(tc_scene_alive(scene));
     GUARD_C_CHECK_FALSE(tc_entity_pool_registry_alive(pool));
-    GUARD_C_CHECK_EQ_INT(1, destroyed);
-    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_live_count());
+    GUARD_C_CHECK_EQ_INT(1, probe.destroyed);
+    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_count());
 
-    tc_scene_candidate next = tc_scene_candidate_create("next");
-    GUARD_C_REQUIRE(tc_scene_alive(next.handle));
-    tc_entity_pool_handle next_pool = tc_scene_entity_pool_handle(next.handle);
-    GUARD_C_CHECK_EQ_UINT(scene.index, next.handle.index);
-    GUARD_C_CHECK_EQ_UINT(scene.generation + 1, next.handle.generation);
+    const tc_scene_handle next = tc_scene_new_named("next");
+    GUARD_C_REQUIRE(tc_scene_alive(next));
+    const tc_entity_pool_handle next_pool = tc_scene_entity_pool_handle(next);
+    GUARD_C_CHECK_EQ_UINT(scene.index, next.index);
+    GUARD_C_CHECK_EQ_UINT(scene.generation + 1, next.generation);
     GUARD_C_CHECK_EQ_UINT(pool.index, next_pool.index);
     GUARD_C_CHECK_EQ_UINT(pool.generation + 1, next_pool.generation);
     GUARD_C_CHECK_FALSE(tc_scene_alive(scene));
     GUARD_C_CHECK_FALSE(tc_entity_pool_registry_alive(pool));
-    GUARD_C_CHECK_FALSE(tc_scene_candidate_publish(&candidate));
-    GUARD_C_CHECK_FALSE(tc_scene_candidate_discard(&candidate));
-    GUARD_C_CHECK_FALSE(tc_scene_ext_has(next.handle, type));
-    check_visible_scene(TC_SCENE_HANDLE_INVALID);
-    GUARD_C_REQUIRE(tc_scene_candidate_discard(&next));
-    GUARD_C_CHECK_EQ_INT(1, destroyed);
+    GUARD_C_REQUIRE(tc_scene_delegate(next, &job));
+    GUARD_C_CHECK_FALSE(tc_scene_release_owner(scene, &job));
+    GUARD_C_CHECK_FALSE(tc_scene_ext_has(next, type));
+    check_diagnostics(next, false);
+    GUARD_C_REQUIRE(tc_scene_release_owner(next, &job));
+    tc_scene_free(next);
+    GUARD_C_CHECK_EQ_INT(1, probe.destroyed);
     GUARD_C_CHECK(tc_scene_pool_try_shutdown());
     tc_entity_pool_registry_shutdown();
     tc_scene_ext_registry_shutdown();
@@ -268,7 +293,7 @@ static void try_create_scene_during_shutdown(tc_component* self) {
     ++shutdown_callbacks;
     const tc_entity_pool_handle pool = self->owner.pool;
     GUARD_C_CHECK(tc_entity_pool_registry_alive(pool));
-    GUARD_C_CHECK_FALSE(tc_scene_handle_valid(tc_scene_candidate_create("too late").handle));
+    GUARD_C_CHECK_FALSE(tc_scene_handle_valid(tc_scene_new_named("too late")));
     GUARD_C_CHECK_FALSE(tc_entity_pool_handle_valid(tc_entity_pool_registry_create(1)));
     GUARD_C_CHECK_FALSE(tc_scene_pool_try_shutdown());
     tc_entity_pool_registry_shutdown();
@@ -289,10 +314,10 @@ GUARD_C_TEST(test_standalone_teardown_cannot_reopen_scene_pool) {
     tc_entity_pool_registry_shutdown();
     GUARD_C_CHECK_EQ_INT(1, shutdown_callbacks);
     GUARD_C_CHECK_FALSE(tc_entity_pool_registry_alive(handle));
-    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_live_count());
-    tc_scene_candidate next = tc_scene_candidate_create("after shutdown");
-    GUARD_C_REQUIRE(tc_scene_alive(next.handle));
-    GUARD_C_CHECK(tc_scene_candidate_discard(&next));
+    GUARD_C_CHECK_EQ_SIZE(0, tc_scene_pool_count());
+    const tc_scene_handle next = tc_scene_new_named("after shutdown");
+    GUARD_C_REQUIRE(tc_scene_alive(next));
+    tc_scene_free(next);
     tc_scene_pool_shutdown();
     tc_entity_pool_registry_shutdown();
     return 0;
@@ -865,10 +890,66 @@ GUARD_C_TEST(test_replacing_scene_in_callback_stops_original_frame) {
     return 0;
 }
 
+GUARD_C_TEST(test_handles_stay_stale_across_scene_and_entity_registry_restarts) {
+    enum { sessions = 3, uses = 4 };
+    tc_scene_handle scenes[sessions * uses];
+    tc_entity_pool_handle attached[sessions * uses], independent[sessions * uses];
+    tc_scene_pool_shutdown();
+    tc_entity_pool_registry_shutdown();
+    for (size_t session = 0; session < sessions; ++session) {
+        tc_scene_pool_init();
+        GUARD_C_REQUIRE(tc_entity_pool_registry_init());
+        for (size_t reuse = 0; reuse < uses; ++reuse) {
+            const size_t n = session * uses + reuse;
+            scenes[n] = tc_scene_new_named("reused");
+            GUARD_C_REQUIRE(tc_scene_alive(scenes[n]));
+            attached[n] = tc_scene_entity_pool_handle(scenes[n]);
+            independent[n] = tc_entity_pool_registry_create(1);
+            GUARD_C_REQUIRE(tc_entity_pool_registry_alive(attached[n]));
+            GUARD_C_REQUIRE(tc_entity_pool_registry_alive(independent[n]));
+            GUARD_C_CHECK_EQ_UINT(scenes[0].index, scenes[n].index);
+            GUARD_C_CHECK_EQ_UINT(attached[0].index, attached[n].index);
+            GUARD_C_CHECK_EQ_UINT(independent[0].index, independent[n].index);
+            for (size_t old = 0; old < n; ++old) {
+                GUARD_C_CHECK_FALSE(tc_scene_alive(scenes[old]));
+                GUARD_C_CHECK_PTR_EQ(NULL, tc_scene_entity_pool(scenes[old]));
+                GUARD_C_CHECK_PTR_EQ(NULL, tc_entity_pool_registry_get(attached[old]));
+                GUARD_C_CHECK_PTR_EQ(NULL, tc_entity_pool_registry_get(independent[old]));
+                tc_scene_free(scenes[old]);
+                tc_entity_pool_registry_destroy(attached[old]);
+                tc_entity_pool_registry_destroy(independent[old]);
+            }
+            GUARD_C_REQUIRE(tc_scene_alive(scenes[n]));
+            GUARD_C_REQUIRE(tc_entity_pool_registry_alive(attached[n]));
+            GUARD_C_REQUIRE(tc_entity_pool_registry_alive(independent[n]));
+            // Release in reverse order so both indices recur. On the last
+            // pass let registry shutdown dispose of the independent pool.
+            if (reuse + 1 < uses)
+                tc_entity_pool_registry_destroy(independent[n]);
+            tc_scene_free(scenes[n]);
+        }
+        tc_scene_pool_shutdown();
+        tc_entity_pool_registry_shutdown();
+    }
+    return 0;
+}
+
+GUARD_C_TEST(test_exhausted_slot_generation_never_wraps) {
+    uint64_t next = UINT32_MAX - 1u;
+    GUARD_C_REQUIRE(tc_slot_advance_generation(&next));
+    GUARD_C_CHECK(next == UINT32_MAX);
+    GUARD_C_CHECK_FALSE(tc_slot_advance_generation(&next));
+    GUARD_C_CHECK_FALSE(tc_slot_generation_available(next));
+    GUARD_C_CHECK_FALSE(tc_slot_advance_generation(&next));
+    GUARD_C_CHECK(next == (uint64_t)UINT32_MAX + 1);
+    return 0;
+}
+
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
-    GUARD_C_RUN(test_scene_candidate_only_becomes_visible_on_publication);
-    GUARD_C_RUN(test_scene_candidate_protects_registries_until_discard);
+    GUARD_C_RUN(test_scene_delegation_hides_only_details_and_preserves_local_data);
+    GUARD_C_RUN(test_scene_owner_alone_can_detach_and_release);
+    GUARD_C_RUN(test_delegated_scene_protects_registries_until_return);
     GUARD_C_RUN(test_standalone_teardown_cannot_reopen_scene_pool);
     GUARD_C_RUN(test_scene_slot_reuse_resets_metadata_and_pool_generation);
     GUARD_C_RUN(test_entity_pool_registry_preserves_ownership_at_capacity);
@@ -882,5 +963,7 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_extension_demand_preserves_periodic_hooks_and_allows_synchronization_only_hooks);
     GUARD_C_RUN(test_scene_creation_preserves_callback_order_across_pool_growth);
     GUARD_C_RUN(test_replacing_scene_in_callback_stops_original_frame);
+    GUARD_C_RUN(test_handles_stay_stale_across_scene_and_entity_registry_restarts);
+    GUARD_C_RUN(test_exhausted_slot_generation_never_wraps);
     return GUARD_C_END();
 }

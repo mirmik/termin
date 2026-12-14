@@ -350,6 +350,7 @@ class RenderTargetInspectorController:
         scenes: Callable[[], Iterable[Any]],
         layer_names: Callable[[], Iterable[str]],
         create_default_pipeline: Callable[[], Any],
+        topology=None,
         changed: Callable[[], None] | None = None,
     ) -> None:
         self._resource_manager = resource_manager
@@ -359,7 +360,9 @@ class RenderTargetInspectorController:
         self._changed = changed
         self._render_target = None
         self._fallback_scene = None
-        self._texture_sources = MaterialTextureSourceCatalog(resource_manager, scene_getter=scenes)
+        self._texture_sources = MaterialTextureSourceCatalog(
+            resource_manager, scene_getter=self._target_scene, topology=topology,
+        )
         self.snapshot_changed = Signal()
         self._snapshot = RenderTargetInspectorSnapshot()
 
@@ -371,6 +374,10 @@ class RenderTargetInspectorController:
         self._render_target = render_target
         self._fallback_scene = fallback_scene
         return self.refresh()
+
+    def _target_scene(self):
+        scene = self._render_target.scene if self._render_target is not None else None
+        return scene if scene is not None else self._fallback_scene
 
     def refresh(self) -> RenderTargetInspectorSnapshot:
         target = self._render_target

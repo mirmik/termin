@@ -1,6 +1,9 @@
 #include "guard_main.h"
 #include <atomic>
 #include <barrier>
+#include <climits>
+#include <cmath>
+#include <tgfx/resources/tc_primitive_mesh.h>
 #include <tgfx/tgfx_mesh_handle.hpp>
 #include <thread>
 
@@ -471,6 +474,90 @@ TEST_CASE("a queued frame miss owns one mesh, publishes the original buffers and
     tc_resource_load_release(first);
     CHECK(tc_mesh_release(next));
     CHECK(tc_resource_load_start());
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("primitive factories transfer one independent mesh with complete geometry") {
+    tc_mesh_init();
+    const auto layout = tc_vertex_layout_pos_normal_uv_tangent();
+    const auto verify = [&](tc_mesh_handle h, size_t vertices, size_t indices, tc_vec3f extent) {
+        auto owner = TcMesh::adopt(h);
+        tc_mesh_info info{};
+        REQUIRE(tc_mesh_get_info(h, &info));
+        CHECK(info.ref_count == 1);
+        CHECK(info.is_loaded && info.version == 1);
+        const auto read = owner.read();
+        REQUIRE(read);
+        CHECK(tc_mesh_handle_eq(read->handle, h));
+        CHECK(read->vertex_count == vertices);
+        CHECK(read->index_count == indices);
+        CHECK(read->layout.stride == layout.stride);
+        CHECK(read->layout.attrib_count == layout.attrib_count);
+        CHECK(read->draw_mode == TC_DRAW_TRIANGLES);
+        REQUIRE(read->submesh_count == 1);
+        CHECK(read->submeshes[0].index_count == indices);
+        for (size_t i = 0; i < read->index_count; ++i)
+            REQUIRE(read->indices[i] < vertices);
+        tc_aabb bounds{};
+        REQUIRE(tc_mesh_get_submesh_bounds(read.get(), 0, &bounds));
+        CHECK(std::abs(bounds.min_point.x + extent.x) < 1e-5f);
+        CHECK(std::abs(bounds.min_point.y + extent.y) < 1e-5f);
+        CHECK(std::abs(bounds.min_point.z + extent.z) < 1e-5f);
+        CHECK(std::abs(bounds.max_point.x - extent.x) < 1e-5f);
+        CHECK(std::abs(bounds.max_point.y - extent.y) < 1e-5f);
+        CHECK(std::abs(bounds.max_point.z - extent.z) < 1e-5f);
+    };
+    verify(tc_primitive_create_cube(2, 4, 6), 24, 36, {1, 2, 3});
+    verify(tc_primitive_create_sphere(2, 8, 4), 40, 192, {2, 2, 2});
+    verify(tc_primitive_create_cylinder(2, 6, 8), 34, 96, {2, 3, 2});
+    verify(tc_primitive_create_cone(2, 6, 8), 18, 48, {2, 3, 2});
+    verify(tc_primitive_create_plane(2, 4, 3, 2), 12, 36, {1, 2, 0});
+    CHECK(tc_mesh_count() == 0);
+    CHECK(tc_mesh_handle_is_invalid(tc_primitive_create_plane(1, 1, INT_MAX, INT_MAX)));
+    CHECK(tc_mesh_handle_is_invalid(tc_primitive_create_sphere(1, INT_MAX, INT_MAX)));
+    CHECK(tc_mesh_handle_is_invalid(tc_primitive_create_cone(1, 0, 3)));
+    CHECK(tc_mesh_count() == 0);
+    const auto a = tc_primitive_create_cube(1, 1, 1);
+    const auto b = tc_primitive_create_cube(1, 1, 1);
+    REQUIRE(tc_mesh_is_valid(a));
+    REQUIRE(tc_mesh_is_valid(b));
+    CHECK(!tc_mesh_handle_eq(a, b));
+    CHECK(tc_mesh_release(a));
+    CHECK(!tc_mesh_is_valid(a));
+    CHECK(tc_mesh_is_valid(b));
+    CHECK(tc_mesh_release(b));
+    CHECK(tc_mesh_count() == 0);
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("concurrent unit primitive callers borrow a single owner per registry lifetime") {
+    tc_mesh_init();
+    const auto factories = {tc_primitive_unit_cube, tc_primitive_unit_sphere, tc_primitive_unit_cylinder,
+                            tc_primitive_unit_cone, tc_primitive_unit_plane};
+    for (auto unit : factories) {
+        std::barrier start(2);
+        tc_mesh_handle other{};
+        std::thread worker([&] {
+            start.arrive_and_wait();
+            other = unit();
+        });
+        start.arrive_and_wait();
+        const auto h = unit();
+        worker.join();
+        REQUIRE(tc_mesh_handle_eq(h, other));
+        CHECK(tc_mesh_handle_eq(h, unit()));
+        tc_mesh_info info{};
+        REQUIRE(tc_mesh_get_info(h, &info));
+        CHECK(info.is_loaded && info.ref_count == 1 && info.version == 1);
+    }
+    CHECK(tc_mesh_count() == factories.size());
+    const auto previous = tc_primitive_unit_cube();
+    tc_mesh_shutdown();
+    tc_mesh_init();
+    const auto next = tc_primitive_unit_cube();
+    CHECK(tc_mesh_is_valid(next));
+    CHECK(!tc_mesh_is_valid(previous));
+    CHECK(tc_mesh_count() == 1);
     tc_mesh_shutdown();
 }
 

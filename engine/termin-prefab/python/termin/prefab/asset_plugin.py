@@ -3,12 +3,32 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable, Iterable
 from typing import TYPE_CHECKING
 
 from termin.base import log
 
 if TYPE_CHECKING:
-    from termin_assets import AssetContext, AssetTypeRegistry, PreLoadResult
+    from termin.scene import TcScene
+    from termin_assets import (
+        AssetContext, AssetReloadEvent, AssetReloadSubscription,
+        AssetRuntimeManager, AssetTypeRegistry, PreLoadResult,
+    )
+
+
+def subscribe_prefab_reloads(
+    resource_manager: AssetRuntimeManager,
+    scenes: Callable[[], Iterable[TcScene]],
+) -> AssetReloadSubscription:
+    """Reconcile the owner's current scenes on successful file reloads."""
+    def on_reload(event: AssetReloadEvent) -> None:
+        if event.type_id != "prefab":
+            return
+        asset = resource_manager.get_runtime_asset_by_uuid(event.type_id, event.uuid)
+        if asset is not None and asset.version == event.version:
+            asset.apply_to_scenes(scenes())
+
+    return resource_manager.subscribe_asset_reloaded(on_reload)
 
 
 class PrefabImportPlugin:

@@ -1,7 +1,7 @@
 #include "tgfx/resources/tc_primitive_mesh.h"
 #include "mesh_internal.h"
 #include <math.h>
-#include <stdlib.h>
+#include <tcbase/tc_log.h>
 #include <tgfx/resources/tc_mesh_registry.h>
 
 #ifndef M_PI
@@ -12,30 +12,18 @@
 // Internal helpers
 // ============================================================================
 
-static tc_mesh* alloc_mesh(size_t vertex_count, size_t index_count) {
-    tc_mesh* mesh = (tc_mesh*)calloc(1, sizeof(tc_mesh));
-    if (!mesh)
-        return NULL;
-
-    // Match Mesh3's material layout. The zero-filled tangent denotes an unauthored tangent.
-    mesh->layout = tc_vertex_layout_pos_normal_uv_tangent();
-    mesh->vertex_count = vertex_count;
-    mesh->index_count = index_count;
-    mesh->draw_mode = TC_DRAW_TRIANGLES;
-    mesh->header.is_loaded = 1; // Standalone primitives own resident CPU data.
-
-    size_t stride = mesh->layout.stride;
-    mesh->vertices = calloc(vertex_count, stride);
-    mesh->indices = (uint32_t*)calloc(index_count, sizeof(uint32_t));
-
-    if (!mesh->vertices || !mesh->indices) {
-        free((void*)mesh->vertices);
-        free((void*)mesh->indices);
-        free(mesh);
-        return NULL;
+// Count triangles before multiplying by three: even INT_MAX by INT_MAX
+// grids fit this intermediate, and oversized payloads fail before allocation.
+static bool allocate_primitive(tc_mesh_data_builder* mesh, uint64_t vertices, uint64_t triangles) {
+    if (vertices > UINT32_MAX || triangles > UINT32_MAX / 3) {
+        tc_log_error("tc_primitive: geometry exceeds 32-bit vertex or index range");
+        return false;
     }
-
-    return mesh;
+    const tc_vertex_layout layout = tc_vertex_layout_pos_normal_uv_tangent();
+    if (!tc_mesh_data_builder_allocate(mesh, (size_t)vertices, &layout, (size_t)triangles * 3, 0))
+        return false;
+    mesh->draw_mode = TC_DRAW_TRIANGLES;
+    return true;
 }
 
 typedef struct tc_primitive_vertex {
@@ -44,7 +32,7 @@ typedef struct tc_primitive_vertex {
     float uv[2];
 } tc_primitive_vertex;
 
-static void set_vertex(tc_mesh* mesh, size_t idx, tc_primitive_vertex vertex) {
+static void set_vertex(tc_mesh_data_builder* mesh, size_t idx, tc_primitive_vertex vertex) {
     size_t stride = mesh->layout.stride;
     float* ptr = (float*)((char*)mesh->vertices + idx * stride);
     ptr[0] = vertex.position[0];
@@ -57,33 +45,22 @@ static void set_vertex(tc_mesh* mesh, size_t idx, tc_primitive_vertex vertex) {
     ptr[7] = vertex.uv[1];
 }
 
-void tc_primitive_free(tc_mesh* mesh) {
-    if (!mesh)
-        return;
-    free((void*)mesh->vertices);
-    free((void*)mesh->indices);
-    free(mesh);
-}
-
-// Helper to create mesh in registry
-static tc_mesh_handle create_primitive_in_registry(const char* name, tc_mesh* temp_mesh) {
-    if (!temp_mesh)
-        return tc_mesh_handle_invalid();
-
-    tc_mesh_handle h = tc_mesh_declare(name, name);
-    if (!tc_mesh_handle_is_invalid(h) && !tc_mesh_is_loaded(h) &&
-        !tc_mesh_set_data(h,
-                          temp_mesh->vertices,
-                          temp_mesh->vertex_count,
-                          &temp_mesh->layout,
-                          temp_mesh->indices,
-                          temp_mesh->index_count,
-                          name) &&
-        !tc_mesh_is_loaded(h)) {
-        tc_mesh_release(h);
-        h = tc_mesh_handle_invalid();
+// Fixed UUIDs are reserved for the shared unit meshes. Concurrent first
+// callers can prepare the same unit, but only the first commit may install it.
+static tc_mesh_handle finish_primitive(tc_mesh_data_builder* mesh, const char* uuid, const char* label) {
+    tc_mesh_handle h = uuid ? tc_mesh_declare(uuid, uuid) : tc_mesh_create(NULL);
+    if (!tc_mesh_handle_is_invalid(h)) {
+        if ((!uuid || !tc_mesh_is_loaded(h)) && tc_mesh_data_builder_commit(h, 0, mesh, uuid ? uuid : label))
+            return h;
+        if (!uuid || !tc_mesh_is_loaded(h)) {
+            tc_log_error("tc_primitive: failed to initialize %s", label);
+            tc_mesh_release(h);
+            h = tc_mesh_handle_invalid();
+        }
+    } else {
+        tc_log_error("tc_primitive: failed to create %s", label);
     }
-    tc_primitive_free(temp_mesh);
+    tc_mesh_data_builder_discard(mesh);
     return h;
 }
 
@@ -91,17 +68,17 @@ static tc_mesh_handle create_primitive_in_registry(const char* name, tc_mesh* te
 // Cube
 // ============================================================================
 
-tc_mesh* tc_primitive_cube_new(float size_x, float size_y, float size_z) {
-    tc_mesh* mesh = alloc_mesh(24, 36);
-    if (!mesh)
-        return NULL;
+static tc_mesh_handle make_cube(const char* uuid, float size_x, float size_y, float size_z) {
+    tc_mesh_data_builder mesh;
+    if (!allocate_primitive(&mesh, 24, 12))
+        return tc_mesh_handle_invalid();
 
     float hx = size_x * 0.5f;
     float hy = size_y * 0.5f;
     float hz = size_z * 0.5f;
 
     size_t vi = 0;
-    uint32_t* indices = (uint32_t*)mesh->indices;
+    uint32_t* indices = mesh.indices;
     size_t ii = 0;
 
     struct {
@@ -121,7 +98,7 @@ tc_mesh* tc_primitive_cube_new(float size_x, float size_y, float size_z) {
     for (int f = 0; f < 6; f++) {
         uint32_t base = (uint32_t)vi;
         for (int c = 0; c < 4; c++) {
-            set_vertex(mesh,
+            set_vertex(&mesh,
                        vi++,
                        (tc_primitive_vertex){{faces[f].v[c][0], faces[f].v[c][1], faces[f].v[c][2]},
                                              {faces[f].nx, faces[f].ny, faces[f].nz},
@@ -135,14 +112,18 @@ tc_mesh* tc_primitive_cube_new(float size_x, float size_y, float size_z) {
         indices[ii++] = base + 3;
     }
 
-    return mesh;
+    return finish_primitive(&mesh, uuid, "cube");
+}
+
+tc_mesh_handle tc_primitive_create_cube(float size_x, float size_y, float size_z) {
+    return make_cube(NULL, size_x, size_y, size_z);
 }
 
 // ============================================================================
 // Sphere
 // ============================================================================
 
-tc_mesh* tc_primitive_sphere_new(float radius, int meridians, int parallels) {
+static tc_mesh_handle make_sphere(const char* uuid, float radius, int meridians, int parallels) {
     if (meridians < 3)
         meridians = 3;
     if (parallels < 2)
@@ -151,12 +132,9 @@ tc_mesh* tc_primitive_sphere_new(float radius, int meridians, int parallels) {
     int rings = parallels;
     int segments = meridians;
 
-    size_t vertex_count = (rings + 1) * segments;
-    size_t index_count = rings * segments * 6;
-
-    tc_mesh* mesh = alloc_mesh(vertex_count, index_count);
-    if (!mesh)
-        return NULL;
+    tc_mesh_data_builder mesh;
+    if (!allocate_primitive(&mesh, ((uint64_t)rings + 1) * segments, 2ull * rings * segments))
+        return tc_mesh_handle_invalid();
 
     size_t vi = 0;
     for (int r = 0; r <= rings; r++) {
@@ -180,11 +158,11 @@ tc_mesh* tc_primitive_sphere_new(float radius, int meridians, int parallels) {
 
             float u_coord = (float)s / (float)segments;
 
-            set_vertex(mesh, vi++, (tc_primitive_vertex){{px, py, pz}, {nx, ny, nz}, {u_coord, v_coord}});
+            set_vertex(&mesh, vi++, (tc_primitive_vertex){{px, py, pz}, {nx, ny, nz}, {u_coord, v_coord}});
         }
     }
 
-    uint32_t* indices = (uint32_t*)mesh->indices;
+    uint32_t* indices = mesh.indices;
     size_t ii = 0;
     for (int r = 0; r < rings; r++) {
         for (int s = 0; s < segments; s++) {
@@ -204,29 +182,28 @@ tc_mesh* tc_primitive_sphere_new(float radius, int meridians, int parallels) {
         }
     }
 
-    return mesh;
+    return finish_primitive(&mesh, uuid, "sphere");
+}
+
+tc_mesh_handle tc_primitive_create_sphere(float radius, int meridians, int parallels) {
+    return make_sphere(NULL, radius, meridians, parallels);
 }
 
 // ============================================================================
 // Cylinder
 // ============================================================================
 
-tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
+static tc_mesh_handle make_cylinder(const char* uuid, float radius, float height, int segments) {
     if (segments < 3)
         segments = 3;
 
-    size_t side_verts = segments * 2;
-    size_t cap_verts = (segments + 1) * 2;
-    size_t vertex_count = side_verts + cap_verts;
-    size_t index_count = segments * 6 + segments * 3 * 2;
-
-    tc_mesh* mesh = alloc_mesh(vertex_count, index_count);
-    if (!mesh)
-        return NULL;
+    tc_mesh_data_builder mesh;
+    if (!allocate_primitive(&mesh, 4ull * segments + 2, 4ull * segments))
+        return tc_mesh_handle_invalid();
 
     float half_h = height * 0.5f;
     size_t vi = 0;
-    uint32_t* indices = (uint32_t*)mesh->indices;
+    uint32_t* indices = mesh.indices;
     size_t ii = 0;
 
     for (int ring = 0; ring < 2; ring++) {
@@ -240,7 +217,7 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
             float px = radius * c;
             float pz = radius * sn;
             float u_coord = (float)s / (float)segments;
-            set_vertex(mesh, vi++, (tc_primitive_vertex){{px, y, pz}, {c, 0, sn}, {u_coord, v_coord}});
+            set_vertex(&mesh, vi++, (tc_primitive_vertex){{px, y, pz}, {c, 0, sn}, {u_coord, v_coord}});
         }
     }
 
@@ -265,12 +242,12 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
         float c = cosf(angle);
         float sn = sinf(angle);
         set_vertex(
-            mesh,
+            &mesh,
             vi++,
             (tc_primitive_vertex){{radius * c, -half_h, radius * sn}, {0, -1, 0}, {c * 0.5f + 0.5f, sn * 0.5f + 0.5f}});
     }
     uint32_t bottom_center = (uint32_t)vi;
-    set_vertex(mesh, vi++, (tc_primitive_vertex){{0, -half_h, 0}, {0, -1, 0}, {0.5f, 0.5f}});
+    set_vertex(&mesh, vi++, (tc_primitive_vertex){{0, -half_h, 0}, {0, -1, 0}, {0.5f, 0.5f}});
 
     for (int s = 0; s < segments; s++) {
         int next_s = (s + 1) % segments;
@@ -285,12 +262,12 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
         float c = cosf(angle);
         float sn = sinf(angle);
         set_vertex(
-            mesh,
+            &mesh,
             vi++,
             (tc_primitive_vertex){{radius * c, half_h, radius * sn}, {0, 1, 0}, {c * 0.5f + 0.5f, sn * 0.5f + 0.5f}});
     }
     uint32_t top_center = (uint32_t)vi;
-    set_vertex(mesh, vi++, (tc_primitive_vertex){{0, half_h, 0}, {0, 1, 0}, {0.5f, 0.5f}});
+    set_vertex(&mesh, vi++, (tc_primitive_vertex){{0, half_h, 0}, {0, 1, 0}, {0.5f, 0.5f}});
 
     for (int s = 0; s < segments; s++) {
         int next_s = (s + 1) % segments;
@@ -299,31 +276,36 @@ tc_mesh* tc_primitive_cylinder_new(float radius, float height, int segments) {
         indices[ii++] = top_base + next_s;
     }
 
-    return mesh;
+    return finish_primitive(&mesh, uuid, "cylinder");
+}
+
+tc_mesh_handle tc_primitive_create_cylinder(float radius, float height, int segments) {
+    return make_cylinder(NULL, radius, height, segments);
 }
 
 // ============================================================================
 // Cone
 // ============================================================================
 
-tc_mesh* tc_primitive_cone_new(float radius, float height, int segments) {
+static tc_mesh_handle make_cone(const char* uuid, float radius, float height, int segments) {
+    if (height == 0.0f) {
+        tc_log_error("tc_primitive_create_cone: zero height");
+        return tc_mesh_handle_invalid();
+    }
     if (segments < 3)
         segments = 3;
 
-    size_t vertex_count = 1 + segments + segments + 1;
-    size_t index_count = segments * 3 + segments * 3;
-
-    tc_mesh* mesh = alloc_mesh(vertex_count, index_count);
-    if (!mesh)
-        return NULL;
+    tc_mesh_data_builder mesh;
+    if (!allocate_primitive(&mesh, 2ull * segments + 2, 2ull * segments))
+        return tc_mesh_handle_invalid();
 
     float half_h = height * 0.5f;
     size_t vi = 0;
-    uint32_t* indices = (uint32_t*)mesh->indices;
+    uint32_t* indices = mesh.indices;
     size_t ii = 0;
 
     uint32_t apex_idx = (uint32_t)vi;
-    set_vertex(mesh, vi++, (tc_primitive_vertex){{0, half_h, 0}, {0, 1, 0}, {0.5f, 1.0f}});
+    set_vertex(&mesh, vi++, (tc_primitive_vertex){{0, half_h, 0}, {0, 1, 0}, {0.5f, 1.0f}});
 
     uint32_t base_start = (uint32_t)vi;
     float slope = radius / height;
@@ -334,7 +316,7 @@ tc_mesh* tc_primitive_cone_new(float radius, float height, int segments) {
         float angle = (float)s * 2.0f * (float)M_PI / (float)segments;
         float c = cosf(angle);
         float sn = sinf(angle);
-        set_vertex(mesh,
+        set_vertex(&mesh,
                    vi++,
                    (tc_primitive_vertex){
                        {radius * c, -half_h, radius * sn}, {nr * c, ny, nr * sn}, {(float)s / (float)segments, 0.0f}});
@@ -353,12 +335,12 @@ tc_mesh* tc_primitive_cone_new(float radius, float height, int segments) {
         float c = cosf(angle);
         float sn = sinf(angle);
         set_vertex(
-            mesh,
+            &mesh,
             vi++,
             (tc_primitive_vertex){{radius * c, -half_h, radius * sn}, {0, -1, 0}, {c * 0.5f + 0.5f, sn * 0.5f + 0.5f}});
     }
     uint32_t cap_center = (uint32_t)vi;
-    set_vertex(mesh, vi++, (tc_primitive_vertex){{0, -half_h, 0}, {0, -1, 0}, {0.5f, 0.5f}});
+    set_vertex(&mesh, vi++, (tc_primitive_vertex){{0, -half_h, 0}, {0, -1, 0}, {0.5f, 0.5f}});
 
     for (int s = 0; s < segments; s++) {
         int next_s = (s + 1) % segments;
@@ -367,25 +349,27 @@ tc_mesh* tc_primitive_cone_new(float radius, float height, int segments) {
         indices[ii++] = cap_start + s;
     }
 
-    return mesh;
+    return finish_primitive(&mesh, uuid, "cone");
+}
+
+tc_mesh_handle tc_primitive_create_cone(float radius, float height, int segments) {
+    return make_cone(NULL, radius, height, segments);
 }
 
 // ============================================================================
 // Plane
 // ============================================================================
 
-tc_mesh* tc_primitive_plane_new(float width, float height, int segments_w, int segments_h) {
+static tc_mesh_handle make_plane(const char* uuid, float width, float height, int segments_w, int segments_h) {
     if (segments_w < 1)
         segments_w = 1;
     if (segments_h < 1)
         segments_h = 1;
 
-    size_t vertex_count = (segments_w + 1) * (segments_h + 1);
-    size_t index_count = segments_w * segments_h * 6;
-
-    tc_mesh* mesh = alloc_mesh(vertex_count, index_count);
-    if (!mesh)
-        return NULL;
+    tc_mesh_data_builder mesh;
+    if (!allocate_primitive(&mesh, ((uint64_t)segments_w + 1) * ((uint64_t)segments_h + 1),
+                            2ull * segments_w * segments_h))
+        return tc_mesh_handle_invalid();
 
     size_t vi = 0;
     for (int h = 0; h <= segments_h; h++) {
@@ -395,11 +379,11 @@ tc_mesh* tc_primitive_plane_new(float width, float height, int segments_w, int s
         for (int w = 0; w <= segments_w; w++) {
             float x = ((float)w / (float)segments_w - 0.5f) * width;
             float u_coord = (float)w / (float)segments_w;
-            set_vertex(mesh, vi++, (tc_primitive_vertex){{x, y, 0}, {0, 0, 1}, {u_coord, v_coord}});
+            set_vertex(&mesh, vi++, (tc_primitive_vertex){{x, y, 0}, {0, 0, 1}, {u_coord, v_coord}});
         }
     }
 
-    uint32_t* indices = (uint32_t*)mesh->indices;
+    uint32_t* indices = mesh.indices;
     size_t ii = 0;
     for (int h = 0; h < segments_h; h++) {
         for (int w = 0; w < segments_w; w++) {
@@ -417,7 +401,11 @@ tc_mesh* tc_primitive_plane_new(float width, float height, int segments_w, int s
         }
     }
 
-    return mesh;
+    return finish_primitive(&mesh, uuid, "plane");
+}
+
+tc_mesh_handle tc_primitive_create_plane(float width, float height, int segments_w, int segments_h) {
+    return make_plane(NULL, width, height, segments_w, segments_h);
 }
 
 // ============================================================================
@@ -425,13 +413,13 @@ tc_mesh* tc_primitive_plane_new(float width, float height, int segments_w, int s
 // ============================================================================
 
 static mesh_mutex primitive_mutex = MESH_MUTEX_INITIALIZER;
-static tc_mesh_handle shared_primitive(tc_mesh_handle* owner, const char* name, tc_mesh* (*build)(void)) {
+static tc_mesh_handle shared_primitive(tc_mesh_handle* owner, tc_mesh_handle (*build)(void)) {
     mesh_lock(&primitive_mutex);
     tc_mesh_handle cached = *owner;
     mesh_unlock(&primitive_mutex);
     if (tc_mesh_is_valid(cached))
         return cached;
-    tc_mesh_handle candidate = create_primitive_in_registry(name, build());
+    tc_mesh_handle candidate = build();
     mesh_lock(&primitive_mutex);
     bool installed = tc_mesh_handle_eq(*owner, cached) && !tc_mesh_handle_is_invalid(candidate);
     if (installed)
@@ -443,47 +431,47 @@ static tc_mesh_handle shared_primitive(tc_mesh_handle* owner, const char* name, 
     return result;
 }
 
-static tc_mesh* build_cube(void) {
-    return tc_primitive_cube_new(1.0f, 1.0f, 1.0f);
+static tc_mesh_handle build_cube(void) {
+    return make_cube("__primitive_unit_cube", 1.0f, 1.0f, 1.0f);
 }
 
 tc_mesh_handle tc_primitive_unit_cube(void) {
     static tc_mesh_handle owner = {UINT32_MAX, 0};
-    return shared_primitive(&owner, "__primitive_unit_cube", build_cube);
+    return shared_primitive(&owner, build_cube);
 }
 
-static tc_mesh* build_sphere(void) {
-    return tc_primitive_sphere_new(0.5f, 16, 16);
+static tc_mesh_handle build_sphere(void) {
+    return make_sphere("__primitive_unit_sphere", 0.5f, 16, 16);
 }
 
 tc_mesh_handle tc_primitive_unit_sphere(void) {
     static tc_mesh_handle owner = {UINT32_MAX, 0};
-    return shared_primitive(&owner, "__primitive_unit_sphere", build_sphere);
+    return shared_primitive(&owner, build_sphere);
 }
 
-static tc_mesh* build_cylinder(void) {
-    return tc_primitive_cylinder_new(0.5f, 1.0f, 16);
+static tc_mesh_handle build_cylinder(void) {
+    return make_cylinder("__primitive_unit_cylinder", 0.5f, 1.0f, 16);
 }
 
 tc_mesh_handle tc_primitive_unit_cylinder(void) {
     static tc_mesh_handle owner = {UINT32_MAX, 0};
-    return shared_primitive(&owner, "__primitive_unit_cylinder", build_cylinder);
+    return shared_primitive(&owner, build_cylinder);
 }
 
-static tc_mesh* build_cone(void) {
-    return tc_primitive_cone_new(0.5f, 1.0f, 16);
+static tc_mesh_handle build_cone(void) {
+    return make_cone("__primitive_unit_cone", 0.5f, 1.0f, 16);
 }
 
 tc_mesh_handle tc_primitive_unit_cone(void) {
     static tc_mesh_handle owner = {UINT32_MAX, 0};
-    return shared_primitive(&owner, "__primitive_unit_cone", build_cone);
+    return shared_primitive(&owner, build_cone);
 }
 
-static tc_mesh* build_plane(void) {
-    return tc_primitive_plane_new(1.0f, 1.0f, 1, 1);
+static tc_mesh_handle build_plane(void) {
+    return make_plane("__primitive_unit_plane", 1.0f, 1.0f, 1, 1);
 }
 
 tc_mesh_handle tc_primitive_unit_plane(void) {
     static tc_mesh_handle owner = {UINT32_MAX, 0};
-    return shared_primitive(&owner, "__primitive_unit_plane", build_plane);
+    return shared_primitive(&owner, build_plane);
 }

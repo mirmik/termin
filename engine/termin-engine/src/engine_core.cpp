@@ -260,7 +260,7 @@ namespace termin {
             }
 
             bool bind_scene(const SceneKey& key, tc_scene_handle scene,
-                            const ScenePublication* publication = nullptr) {
+                            const SceneRegistration* registration = nullptr) {
                 if (!_active) {
                     tc_log(TC_LOG_ERROR, "[RuntimeSession] Cannot bind a scene before session start");
                     return false;
@@ -275,7 +275,7 @@ namespace termin {
                 try {
                     BoundScene bound{key.identity, scene};
                     _bound_scenes.reserve(_bound_scenes.size() + 1);
-                    if (!bind_world_context_scene(_context, key.identity, scene, publication)) return false;
+                    if (!bind_world_context_scene(_context, key.identity, scene, registration)) return false;
                     _bound_scenes.push_back(std::move(bound));
                     return true;
                 } catch (...) {
@@ -327,12 +327,12 @@ namespace termin {
                 const auto request = result ? std::move(result->request) : take_world_context_primary_request(_context);
                 if (!request.id) return;
                 tc_scene_handle candidate = request.scene;
-                bool published_here = false;
+                bool registered_here = false;
                 auto fail = [&](const char* reason) {
                     tc_log_error("[RuntimeSession] Scene '%s' request %llu failed: %s", request.identity.c_str(),
                                  (unsigned long long)request.id, reason);
                     const auto status = scene_request(_context);
-                    const bool discard = published_here && !status.explicit_preload &&
+                    const bool discard = registered_here && !status.explicit_preload &&
                                          !tc_scene_handle_eq(tc_world_context_primary_scene(_context), candidate);
                     finish_scene_request(_context, request.id, reason, discard);
                     if (discard && scene_is_registered_runtime(request.identity, candidate))
@@ -342,8 +342,7 @@ namespace termin {
                     const SceneKey key{request.identity, SceneRole::Runtime};
                     auto& manager = _engine.scene_manager;
                     if (result) {
-                        auto& owner = result->owner;
-                        candidate = owner.handle();
+                        candidate = result->scene;
                         const auto status = scene_request(_context);
                         if (!tc_world_context_generation_is_valid(_context, result->generation) ||
                             status.id != request.id || status.identity != key.identity ||
@@ -352,24 +351,25 @@ namespace termin {
                             return;
                         }
                         if (result->failure) std::rethrow_exception(result->failure);
-                        if (!tc_scene_alive(candidate) || tc_scene_pool_is_published(candidate) ||
+                        if (!tc_scene_alive(candidate) || tc_scene_can_attach(candidate) ||
                             tc_scene_get_mode(candidate) != TC_SCENE_MODE_INACTIVE || manager.has_scene(key)) {
-                            fail("invalid candidate or occupied runtime key at publication");
+                            fail("invalid candidate or occupied runtime key at registration");
                             return;
                         }
-                        const ScenePublication publication{manager, key, owner};
-                        if (!bind_scene(key, candidate, &publication)) {
-                            fail("publication or world binding failed");
+                        const SceneRegistration registration{manager, key, result.get()};
+                        if (!bind_scene(key, candidate, &registration)) {
+                            fail("registration or world binding failed");
                             return;
                         }
-                        published_here = true;
+                        result->scene = TC_SCENE_HANDLE_INVALID; // Manager owns it now.
+                        registered_here = true;
                     } else if (!tc_scene_handle_valid(candidate)) {
                         candidate = manager.get_scene(key);
                         if (!tc_scene_handle_valid(candidate) && _engine._scene_loader) {
                             auto job = std::make_unique<SceneLoadWorker::Job>(
                                 request, tc_world_context_generation(_context));
-                            if (!tc_scene_alive(job->owner.handle())) {
-                                fail("could not allocate private scene");
+                            if (!tc_scene_alive(job->scene)) {
+                                fail("could not allocate scene for loading");
                                 return;
                             }
                             _engine._scene_loader->submit(std::move(job));
@@ -386,7 +386,7 @@ namespace termin {
                         return;
                     }
                     const bool transition = scene_request_ready(_context, request.id);
-                    if (published_here) manager.notify_work_changed();
+                    if (registered_here) manager.notify_work_changed();
                     if (!transition) return;
                     if (!switch_primary(request, candidate)) {
                         fail("primary scene transaction failed");

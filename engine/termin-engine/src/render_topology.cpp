@@ -71,8 +71,8 @@ namespace termin {
     }
 
     bool RenderTopology::attach_scene(tc_scene_handle scene) {
-        if (!tc_scene_pool_is_published(scene)) {
-            tc_log(TC_LOG_ERROR, "[RenderTopology] Cannot attach invalid or unpublished scene");
+        if (!tc_scene_can_attach(scene)) {
+            tc_log(TC_LOG_ERROR, "[RenderTopology] Cannot attach unavailable scene");
             return false;
         }
 
@@ -255,9 +255,9 @@ namespace termin {
     void RenderTopology::set_pipeline_targets(tc_scene_handle scene,
                                               const std::string& pipeline_name,
                                               const std::vector<std::string>& targets) {
-        if (!tc_scene_pool_is_published(scene)) {
+        if (!tc_scene_can_attach(scene)) {
             tc_log(TC_LOG_ERROR,
-                   "[RenderTopology] Cannot set targets for invalid or unpublished scene pipeline '%s'",
+                   "[RenderTopology] Cannot set targets for unavailable scene pipeline '%s'",
                    pipeline_name.c_str());
             return;
         }
@@ -279,7 +279,7 @@ namespace termin {
             return false;
         }
         tc_scene_handle scene = tc_render_target_get_scene(render_target);
-        if (!tc_scene_pool_is_published(scene)) {
+        if (!tc_scene_can_attach(scene)) {
             const char* target_name = tc_render_target_get_name(render_target);
             tc_log(TC_LOG_ERROR,
                    "[RenderTopology] Render target '%s' has no valid owning scene",
@@ -369,7 +369,7 @@ namespace termin {
                                            tc_viewport_handle viewport,
                                            tc_display_handle display,
                                            bool destroy_on_scene_detach) {
-        if (!tc_scene_pool_is_published(scene) || !tc_viewport_handle_valid(viewport) || !tc_display_alive(display)) {
+        if (!tc_scene_can_attach(scene) || !tc_viewport_handle_valid(viewport) || !tc_display_alive(display)) {
             tc_log(TC_LOG_ERROR, "[RenderTopology] Cannot register incomplete viewport attachment");
             return false;
         }

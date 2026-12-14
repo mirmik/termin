@@ -3,7 +3,7 @@
 #include "core/tc_entity_pool.h"
 #include "core/tc_scene.h"
 #include "tc_entity_pool_internal.h"
-#include "termin_scene/internal/tc_scene_candidate.h"
+#include "tc_slot_generation.h"
 #include <stdlib.h>
 #include <tcbase/tc_log.h>
 
@@ -24,6 +24,7 @@ typedef struct {
 } EntityPoolRegistry;
 
 static EntityPoolRegistry* g_registry = NULL;
+static uint64_t g_next_pool_generation[MAX_ENTITY_POOLS];
 static tc_entity_pool_handle g_standalone_handle = {UINT32_MAX, 0};
 
 bool tc_entity_pool_registry_init(void) {
@@ -36,9 +37,11 @@ bool tc_entity_pool_registry_init(void) {
         return false;
     }
 
-    for (uint32_t i = 0; i < MAX_ENTITY_POOLS; ++i)
-        registry->free_stack[i] = MAX_ENTITY_POOLS - 1 - i;
-    registry->free_count = MAX_ENTITY_POOLS;
+    for (uint32_t i = MAX_ENTITY_POOLS; i > 0; --i) {
+        uint32_t index = i - 1;
+        if (tc_slot_generation_available(g_next_pool_generation[index]))
+            registry->free_stack[registry->free_count++] = index;
+    }
     g_registry = registry;
     return true;
 }
@@ -58,7 +61,7 @@ void tc_entity_pool_registry_shutdown(void) {
         tc_log_error("[tc_entity_pool_registry] refused recursive shutdown during pool destruction");
         return;
     }
-    if (tc_scene_pool_live_count() != 0) {
+    if (tc_scene_pool_count() != 0) {
         tc_log_error("[tc_entity_pool_registry] cannot shut down while scenes own entity pools");
         return;
     }
@@ -94,7 +97,7 @@ static bool registry_has_space(void) {
         return false;
     }
     if (g_registry->free_count == 0) {
-        tc_log_error("[tc_entity_pool_registry] max capacity of %d pools reached", MAX_ENTITY_POOLS);
+        tc_log_error("[tc_entity_pool_registry] no free slots (capacity %d)", MAX_ENTITY_POOLS);
         return false;
     }
     return true;
@@ -104,6 +107,7 @@ static bool registry_has_space(void) {
 static tc_entity_pool_handle insert_pool(tc_entity_pool* pool) {
     uint32_t index = g_registry->free_stack[--g_registry->free_count];
     PoolSlot* slot = &g_registry->slots[index];
+    slot->generation = (uint32_t)g_next_pool_generation[index];
     slot->pool = pool;
     pool->registry_handle = (tc_entity_pool_handle){index, slot->generation};
     return pool->registry_handle;
@@ -145,8 +149,10 @@ void tc_entity_pool_registry_destroy_owned(tc_entity_pool_handle h) {
     g_registry->destroy_depth--;
     slot->destroying = false;
     slot->pool = NULL;
-    ++slot->generation;
-    g_registry->free_stack[g_registry->free_count++] = h.index;
+    if (tc_slot_advance_generation(&g_next_pool_generation[h.index]))
+        g_registry->free_stack[g_registry->free_count++] = h.index;
+    else
+        tc_log_error("[tc_entity_pool_registry] retired slot %u after generation exhaustion", h.index);
 }
 
 tc_entity_pool_handle tc_entity_pool_registry_find(tc_entity_pool* pool) {

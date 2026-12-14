@@ -1,7 +1,7 @@
 #pragma once
 
 #include <termin/engine/engine_core.hpp>
-#include <termin/scene/internal/scene_candidate.hpp>
+#include <termin_scene/internal/tc_scene_ownership.h>
 #include "world_context_internal.hpp"
 
 #include <condition_variable>
@@ -19,11 +19,23 @@ namespace termin::engine_detail {
         struct Job {
             WorldContextSceneRequest request;
             std::uint64_t generation;
-            SceneCandidate owner;
+            tc_scene_handle scene = TC_SCENE_HANDLE_INVALID;
             std::exception_ptr failure;
 
             Job(const WorldContextSceneRequest& request, std::uint64_t generation)
-                : request(request), generation(generation), owner(request.identity.c_str()) {}
+                : request(request), generation(generation), scene(tc_scene_new_named(request.identity.c_str())) {
+                if (tc_scene_handle_valid(scene) && !tc_scene_delegate(scene, this)) {
+                    tc_scene_free(scene);
+                    scene = TC_SCENE_HANDLE_INVALID;
+                }
+            }
+
+            Job(const Job&) = delete;
+            Job& operator=(const Job&) = delete;
+            ~Job() {
+                if (tc_scene_handle_valid(scene) && tc_scene_release_owner(scene, this))
+                    tc_scene_free(scene);
+            }
         };
 
         SceneLoadWorker(EngineCore::SceneLoadProvider provider, std::function<void()> wake)
@@ -65,7 +77,7 @@ namespace termin::engine_detail {
                 }
                 try {
                     const SceneKey key(job->request.identity, SceneRole::Runtime);
-                    _provider(key, job->owner.handle(), stop);
+                    _provider(key, job->scene, stop);
                 } catch (...) {
                     job->failure = std::current_exception();
                 }

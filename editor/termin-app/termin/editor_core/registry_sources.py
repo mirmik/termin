@@ -70,6 +70,13 @@ class SceneRegistrySource:
             if handle is None:
                 continue
             scene_id = f"scene:{handle[0]}:{handle[1]}"
+            if not scene_info["details_available"]:
+                rows.append(RegistryRow(
+                    scene_id,
+                    (f"Scene {handle[0]}:{handle[1]}", "Details unavailable"),
+                    "Scene allocated. Live inspection is unavailable during exclusive access or destruction.",
+                ))
+                continue
             scene_name = str(scene_info.get("name") or "<unnamed scene>")
             entities = engine_scene.tc_scene_get_entities(handle)
             component_types = engine_scene.tc_scene_get_component_types(handle)

@@ -7,8 +7,9 @@ from __future__ import annotations
 import time
 import os
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from termin.player.project_runtime_support import (
     close_project_modules,
@@ -51,6 +52,54 @@ def request_quit(exit_code: int = 0) -> bool:
     return True
 
 
+@dataclass(frozen=True, slots=True)
+class RuntimeSceneDocument:
+    """Source path and checked JSON graph for one load, including in-place GLB repairs."""
+
+    path: Path
+    data: dict[str, Any]
+
+
+def read_runtime_scene_document(project_path: Path, identity: str) -> RuntimeSceneDocument:
+    """Check a canonical project identity and read its graph before allocating a scene."""
+    from termin.project.scene_paths import project_scene_identity
+    from termin.scene.scene_file import read_scene_data
+
+    canonical = project_scene_identity(project_path, identity)
+    if canonical != identity:
+        raise ValueError(f"runtime scene identity {identity!r} resolves as {canonical!r}")
+    path = project_path.resolve() / canonical
+    return RuntimeSceneDocument(path, read_scene_data(path))
+
+
+def populate_runtime_scene(scene: Scene, document: RuntimeSceneDocument) -> None:
+    """Fill an exclusively held inactive scene. Its owner handles cleanup on failure."""
+    from termin.scene import SceneMode
+
+    if not scene.is_alive() or scene.get_mode() != SceneMode.INACTIVE:
+        raise ValueError("runtime scene must be alive and INACTIVE before loading")
+    data = document.data
+    scene.uuid = data.get("uuid", "")
+    scene.source_path = str(document.path)
+    if not data:
+        return
+
+    from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
+
+    repair_glb_animation_player_clip_refs(data)
+    scene.load_from_data(data, context=None, update_settings=True)
+
+    from termin.project_modules.runtime import upgrade_scene_unknown_components
+
+    upgraded = upgrade_scene_unknown_components(scene)
+    if upgraded > 0:
+        from termin.base import log
+
+        log.info(f"[PlayerRuntime] Upgraded {upgraded} unknown component(s)")
+
+    from termin.player.bake_lighting import apply_baked_lighting
+
+    apply_baked_lighting(scene, document.path)
 
 
 def _resolve_player_window_settings(
@@ -195,6 +244,7 @@ class PlayerRuntime:
         self._mcp_server = None
         self._resource_manager = None
         self._pipeline_reload_binding = None
+        self._prefab_reloads = None
         self.exit_code = 0
 
     @property
@@ -267,12 +317,14 @@ class PlayerRuntime:
 
         from termin.default_assets.resource_manager import DefaultResourceManager
         from termin.default_assets.render.pipeline_reload_binding import PipelineReloadBinding
+        from termin.prefab import subscribe_prefab_reloads
 
         self._resource_manager = DefaultResourceManager.instance()
         self._pipeline_reload_binding = PipelineReloadBinding(
             self._resource_manager,
             self._engine.rendering_manager,
         )
+        self._prefab_reloads = subscribe_prefab_reloads(self._resource_manager, self._prefab_reload_scenes)
 
         log.info(f"[PlayerRuntime] Initializing project: {self.project_path}")
 
@@ -538,6 +590,15 @@ class PlayerRuntime:
         self._session_started = True
         self._engine.scene_manager.set_scene_elevator(self._elevate_scene)
 
+    def _prefab_reload_scenes(self):
+        from termin.engine import SceneRole
+
+        return tuple(
+            entry.scene
+            for entry in self._engine.scene_manager.scene_entries()
+            if entry.key.role == SceneRole.RUNTIME and entry.key.identity in self._owned_runtime_identities
+        )
+
     def _elevate_scene(self, key) -> bool:
         from termin.base import log
         from termin.engine import SceneRole
@@ -552,69 +613,38 @@ class PlayerRuntime:
     def _materialize_runtime_scene(self, identity: str, *, bind: bool):
         from termin.base import log
         from termin.engine import default_scene_extensions, scene as engine_scene
-        from termin.project.scene_paths import project_scene_identity
-        from termin.scene.scene_file import read_scene_data
 
-        scene_path = self.project_path / identity
         try:
-            canonical_identity = project_scene_identity(self.project_path, scene_path)
-        except ValueError as error:
-            log.error(f"[PlayerRuntime] Invalid runtime scene identity '{identity}': {error}")
-            return None
-        if canonical_identity != identity:
-            log.error(
-                f"[PlayerRuntime] Runtime scene identity '{identity}' resolves as "
-                f"'{canonical_identity}'"
-            )
-            return None
-        if not scene_path.exists():
-            log.error(f"[PlayerRuntime] Scene not found: {scene_path}")
-            return None
-        try:
-            scene_data = read_scene_data(scene_path)
+            document = read_runtime_scene_document(self.project_path, identity)
         except (OSError, ValueError) as error:
-            log.error(f"[PlayerRuntime] Failed to read scene {scene_path}: {error}")
+            log.error(f"[PlayerRuntime] Failed to read scene {identity}: {error}")
             return None
 
         scene_key = engine_scene.SceneKey(identity, engine_scene.SceneRole.RUNTIME)
-        scene = self._engine.scene_manager.create_scene(
-            scene_key,
-            default_scene_extensions(),
-        )
+        manager = self._engine.scene_manager
+        scene = manager.create_scene(scene_key, default_scene_extensions())
         if scene is None:
             log.error(f"[PlayerRuntime] Failed to create scene: {identity}")
             return None
+
         bound = False
-        if bind:
-            if not self._engine.bind_runtime_scene(scene):
-                log.error(
-                    f"[PlayerRuntime] Failed to bind scene to RuntimeSession: {identity}"
-                )
-                self._engine.scene_manager.close_scene(scene_key)
-                return None
-            bound = True
-
         try:
-            scene.uuid = scene_data.get("uuid", "")
-            scene.source_path = str(scene_path.resolve())
-            if scene_data:
-                from termin.glb_adapters.scene_animation_repair import repair_glb_animation_player_clip_refs
-
-                repair_glb_animation_player_clip_refs(scene_data)
-                scene.load_from_data(scene_data, context=None, update_settings=True)
-                from termin.project_modules.runtime import upgrade_scene_unknown_components
-
-                upgraded = upgrade_scene_unknown_components(scene)
-                if upgraded > 0:
-                    log.info(f"[PlayerRuntime] Upgraded {upgraded} unknown component(s)")
-                from termin.player.bake_lighting import apply_baked_lighting
-
-                apply_baked_lighting(scene, scene_path)
-        except Exception as error:
-            log.error(f"[PlayerRuntime] Failed to deserialize scene {identity}: {error}")
-            if bound:
-                self._engine.unbind_runtime_scene(scene)
-            self._engine.scene_manager.close_scene(scene_key)
+            # Startup components must see the session during deserialization.
+            if bind:
+                bound = self._engine.bind_runtime_scene(scene)
+                if not bound:
+                    raise RuntimeError("RuntimeSession refused to bind the scene")
+            populate_runtime_scene(scene, document)
+        except BaseException as error:
+            log.error(f"[PlayerRuntime] Failed to load scene {identity}: {error}")
+            try:
+                if bound and scene.is_alive() and not self._engine.unbind_runtime_scene(scene):
+                    log.error(f"[PlayerRuntime] Failed to unbind scene: {identity}")
+            finally:
+                if scene.is_alive() and not manager.close_scene(scene):
+                    log.error(f"[PlayerRuntime] Failed to close scene: {identity}")
+            if not isinstance(error, Exception):
+                raise
             return None
 
         self._owned_runtime_identities.add(identity)
@@ -802,6 +832,10 @@ class PlayerRuntime:
             self._mcp_server.stop()
             self._mcp_server = None
         self._mcp_executor = None
+
+        if self._prefab_reloads is not None:
+            self._prefab_reloads.close()
+            self._prefab_reloads = None
 
         if self._pipeline_reload_binding is not None:
             try:

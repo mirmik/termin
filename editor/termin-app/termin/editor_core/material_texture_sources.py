@@ -9,28 +9,6 @@ from typing import Any, Callable
 
 _logger = logging.getLogger(__name__)
 SceneGetter = Callable[[], Any]
-RenderTargetPoolGetter = Callable[[], tuple[Any, ...]]
-
-
-def _live_render_targets() -> tuple[Any, ...]:
-    from termin.render_framework import render_target_pool_list
-
-    return tuple(render_target_pool_list())
-
-
-def resolve_live_render_target_texture(
-    name: str,
-    channel: str,
-    *,
-    render_target_pool: RenderTargetPoolGetter = _live_render_targets,
-):
-    for handle in render_target_pool():
-        if not handle.alive or handle.name != name:
-            continue
-        handle.ensure_textures()
-        return handle.depth_texture if channel == "depth" else handle.color_texture
-    _logger.error("Live render target texture not found: %s/%s", name, channel)
-    return None
 
 
 @dataclass(frozen=True)
@@ -46,14 +24,43 @@ class MaterialTextureSourceCatalog:
         resource_manager,
         *,
         scene_getter: SceneGetter | None = None,
-        render_target_pool: RenderTargetPoolGetter = _live_render_targets,
+        topology=None,
     ) -> None:
         self._resource_manager = resource_manager
         self._scene_getter = scene_getter
-        self._render_target_pool = render_target_pool
+        self._topology = topology
 
-    def set_scene_getter(self, getter: SceneGetter | None) -> None:
-        self._scene_getter = getter
+    def _targets(self) -> dict[str, Any]:
+        """One scene per lookup. A configured target may not be attached yet."""
+        scene = self._scene_getter() if self._scene_getter is not None else None
+        if scene is None or not scene.is_alive():
+            return {}
+        from termin.render import scene_render_mount
+
+        targets = {
+            config.name: None
+            for config in scene_render_mount(scene).render_target_configs
+            if config.kind == "texture_2d" and config.name
+        }
+        if self._topology is None:
+            return targets
+        ambiguous = set()
+        for handle in self._topology.render_targets(scene):
+            if not handle.alive or handle.kind != "texture_2d" or not handle.name:
+                continue
+            if targets.get(handle.name) is not None:
+                ambiguous.add(handle.name)
+            targets[handle.name] = handle
+        for name in ambiguous:
+            _logger.error("Ambiguous material render target in the current scene: %s", name)
+            del targets[name]
+        return targets
+
+    def has_render_target(self, name: str) -> bool:
+        return name in self._targets()
+
+    def live_render_targets(self) -> tuple[Any, ...]:
+        return tuple(handle for handle in self._targets().values() if handle is not None)
 
     def choices(
         self,
@@ -97,11 +104,14 @@ class MaterialTextureSourceCatalog:
         return tuple(result)
 
     def resolve_render_target(self, name: str, channel: str):
-        return resolve_live_render_target_texture(
-            name,
-            channel,
-            render_target_pool=self._render_target_pool,
-        )
+        if channel not in ("color", "depth"):
+            raise ValueError(f"unknown render target channel '{channel}'")
+        handle = self._targets().get(name)
+        if handle is None:
+            return None
+        # A preview must not allocate attachments, wake a scene or capture
+        # another scene's same-named output when the current one is detached.
+        return handle.depth_texture if channel == "depth" else handle.color_texture
 
     def preview_pixels(
         self,
@@ -155,31 +165,8 @@ class MaterialTextureSourceCatalog:
         return None
 
     def _render_target_sources(self) -> list[MaterialTextureSource]:
-        names = set()
-        if self._scene_getter is not None:
-            try:
-                value = self._scene_getter()
-                scenes = value if isinstance(value, (tuple, list)) else [value]
-                from termin.render import scene_render_mount
-
-                for scene in scenes:
-                    if scene is None:
-                        continue
-                    for config in scene_render_mount(scene).render_target_configs:
-                        if config.kind == "texture_2d" and config.name:
-                            names.add(config.name)
-            except Exception:
-                _logger.exception("Failed to enumerate scene render target textures")
-        try:
-            names.update(
-                handle.name
-                for handle in self._render_target_pool()
-                if handle.alive and handle.kind == "texture_2d" and handle.name
-            )
-        except Exception:
-            _logger.exception("Failed to enumerate live render target textures")
         entries = []
-        for name in sorted(names):
+        for name in sorted(self._targets()):
             entries.append(MaterialTextureSource(f"{name} (Color)", "rt_color", name))
             entries.append(MaterialTextureSource(f"{name} (Depth)", "rt_depth", name))
         return entries
@@ -188,5 +175,4 @@ class MaterialTextureSourceCatalog:
 __all__ = [
     "MaterialTextureSource",
     "MaterialTextureSourceCatalog",
-    "resolve_live_render_target_texture",
 ]

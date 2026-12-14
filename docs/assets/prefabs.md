@@ -78,10 +78,10 @@ assert state.source_for_entity(door) == gate.uuid
 `PrefabInstanceState` — сериализуемый компонент на корне экземпляра.
 Он содержит `prefab_asset_uuid`, редакцию источника, соответствия
 узлов и компонентов, а также местные изменения. После загрузки сцены
-эта связь сохраняется. Для поиска всех живых корней одного префаба
-у `termin.prefab` есть `find_live_instances(asset.uuid)` и
-`count_live_instances(asset.uuid)`. Они обращаются к индексу компонентов
-в сценах. Удерживать созданные когда-то объекты Python для этого не нужно.
+эта связь сохраняется. Для поиска корней префаба у `termin.prefab` есть
+`find_live_instances(scene, asset.uuid)` и `count_live_instances(scene, asset.uuid)`.
+Оба читают индекс компонентов указанной сцены, включая самостоятельно
+созданную сцену без менеджера.
 
 В одну сторону `entity_for_source(id)` даёт сущность экземпляра,
 `component_owner_for_source(id)` — владельца компонента. У результата

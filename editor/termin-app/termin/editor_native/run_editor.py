@@ -549,7 +549,11 @@ def _compose_native_editor(
     inspector_model = InspectorModel(resource_manager)
     inspector_model.set_scene(initial_scene)
     pipeline_editor_controller = PipelineEditorController()
-    inspector_resource_catalog = InspectorResourceCatalog(resource_manager)
+    inspector_resource_catalog = InspectorResourceCatalog(
+        resource_manager,
+        scene_getter=lambda: active_scene[0],
+        topology=engine.rendering_manager.topology,
+    )
     entity_inspector_controller = EntityInspectorController(
         undo_handler=push_undo_command,
         classification_names=lambda: (
@@ -933,12 +937,17 @@ def _compose_native_editor(
         )
         sync_viewport_list()
 
-    def inspector_scenes() -> tuple[object, ...]:
+    from termin.prefab import subscribe_prefab_reloads
+
+    def inspector_scenes(role=None) -> tuple[object, ...]:
         return tuple(
-            scene
+            entry.scene
             for entry in engine.scene_manager.scene_entries()
-            if (scene := engine.scene_manager.get_scene(entry.key)) is not None
+            if role is None or entry.key.role == role
         )
+
+    prefab_reloads = subscribe_prefab_reloads(resource_manager, lambda: inspector_scenes(SceneRole.AUTHORING))
+    workspace_stage.add_cleanup("prefab reload subscription", prefab_reloads.close)
 
     def inspector_displays(viewport) -> tuple[object, ...]:
         displays = viewport_list_controller.displays
@@ -975,6 +984,7 @@ def _compose_native_editor(
     render_target_inspector_controller = RenderTargetInspectorController(
         resource_manager,
         scenes=inspector_scenes,
+        topology=engine.rendering_manager.topology,
         layer_names=lambda: entity_inspector_controller.snapshot.layer_names,
         create_default_pipeline=lambda: engine.rendering_manager.create_pipeline("Default"),
         changed=rendering_inspector_changed,
