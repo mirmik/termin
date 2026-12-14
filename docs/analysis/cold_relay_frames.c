@@ -1,10 +1,12 @@
 // Linux diagnostic DSO for cold_relay_frames.py. Load only in the test Player.
 #define _GNU_SOURCE
+#include <core/tc_scene_render_state.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <tc_profiler.h>
+#include <tgfx/resources/tc_mesh_registry.h>
 #include <tgfx/resources/tc_texture_registry.h>
 #include <time.h>
 #include <unistd.h>
@@ -13,6 +15,54 @@ static double timestamp(void) {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return t.tv_sec + 1e-9 * t.tv_nsec;
+}
+
+// Count actual transient publications separately from lookups. A build on
+// the window thread is nested in the lookup for the same handle.
+bool tc_mesh_data_builder_commit(tc_mesh_handle h, uint32_t version, tc_mesh_data_builder* builder, const char* name) {
+    void* library = dlopen("libtermin_mesh.so.0", RTLD_LAZY | RTLD_NOLOAD);
+    bool (*commit)(tc_mesh_handle, uint32_t, tc_mesh_data_builder*, const char*) =
+        library ? dlsym(library, "tc_mesh_data_builder_commit") : NULL;
+    if (!commit) {
+        fprintf(stderr, "Cannot resolve tc_mesh_data_builder_commit: %s\n", dlerror());
+        abort();
+    }
+    const bool ok = commit(h, version, builder, name);
+    if (ok && name && !strcmp(name, "Lightmap instance"))
+        fprintf(stderr, "BUILT %d %d %.9f %u\n", getpid(), gettid(), timestamp(), h.index);
+    dlclose(library);
+    return ok;
+}
+
+tc_mesh_handle tc_scene_get_lightmap_mesh_for_geometry(tc_entity_handle e, const tc_mesh* geometry, size_t* section) {
+    void* library = dlopen("libtermin_render.so", RTLD_LAZY | RTLD_NOLOAD);
+    tc_mesh_handle (*resolve)(tc_entity_handle, const tc_mesh*, size_t*) =
+        library ? dlsym(library, "tc_scene_get_lightmap_mesh_for_geometry") : NULL;
+    if (!resolve) {
+        fprintf(stderr, "Cannot resolve tc_scene_get_lightmap_mesh_for_geometry: %s\n", dlerror());
+        abort();
+    }
+    const double start = timestamp();
+    const tc_mesh_handle result = resolve(e, geometry, section);
+    const double end = timestamp();
+    fprintf(stderr, "HOOK %d %d %.9f %.9f UV %u\n", getpid(), gettid(), start, end, result.index);
+    dlclose(library);
+    return result;
+}
+
+bool tc_lightmap_plan_build(tc_lightmap_plan* plan, bool (*cancelled)(void*), void* user) {
+    void* library = dlopen("libtermin_render.so", RTLD_LAZY | RTLD_NOLOAD);
+    bool (*build)(tc_lightmap_plan*, bool (*)(void*), void*) =
+        library ? dlsym(library, "tc_lightmap_plan_build") : NULL;
+    if (!build) {
+        fprintf(stderr, "Cannot resolve tc_lightmap_plan_build: %s\n", dlerror());
+        abort();
+    }
+    const double start = timestamp();
+    const bool ok = build(plan, cancelled, user);
+    fprintf(stderr, "LIGHTMAPS %d %d %.9f %.9f %d\n", getpid(), gettid(), start, timestamp(), ok);
+    dlclose(library);
+    return ok;
 }
 
 // Record work at image preparation, including preparations that never

@@ -31,7 +31,14 @@ bool tc_drawable_capability_attach(tc_component* c, const tc_drawable_vtable* vt
 
     cap->vtable = vtable;
     cap->userdata = userdata;
+    cap->lightmap_source = NULL;
     return true;
+}
+
+void tc_drawable_set_lightmap_source(tc_component* c, tc_lightmap_source_fn source) {
+    tc_drawable_capability* cap = tc_component_get_capability(c, tc_drawable_capability_id());
+    if (cap)
+        cap->lightmap_source = source;
 }
 
 const tc_drawable_capability* tc_drawable_capability_get(const tc_component* c) {

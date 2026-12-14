@@ -51,6 +51,19 @@ TC_API bool tc_scene_set_sky_visibility_with_lightmaps(tc_scene_handle h,
                                                        const tc_sky_visibility* field,
                                                        const tc_lightmap_binding* bindings,
                                                        size_t binding_count);
+
+// Owner: pin resident inputs for uncached static receivers. NULL filter accepts
+// all resident sources. No loads are initiated. NULL plan means no work.
+typedef struct tc_lightmap_plan tc_lightmap_plan;
+TC_API tc_lightmap_plan* tc_scene_plan_lightmaps(tc_scene_handle scene,
+                                                  bool (*include_mesh)(tc_mesh_handle, void*), void* user);
+// Worker: single use, never touches the scene. Cancellation discards the batch.
+TC_API bool tc_lightmap_plan_build(tc_lightmap_plan* plan, bool (*cancelled)(void*), void* user);
+// Owner: adopt only still-current results. Returns the number of updated cache
+// entries, including incompatible inputs. Free the plan even after publication.
+TC_API size_t tc_lightmap_plan_publish(tc_lightmap_plan* plan);
+TC_API void tc_lightmap_plan_free(tc_lightmap_plan* plan);
+
 // During serial scene collection, resolve UVs for the exact geometry held by
 // the caller. A missing or incompatible binding leaves the section unchanged.
 // The derived mesh is borrowed until this receiver changes geometry or the

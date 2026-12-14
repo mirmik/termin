@@ -14,7 +14,9 @@ namespace termin {
     }
 
     SkinnedMeshRenderer::SkinnedMeshRenderer()
-        : MeshRenderer("SkinnedMeshRenderer") {}
+        : MeshRenderer("SkinnedMeshRenderer") {
+        tc_drawable_set_lightmap_source(&_c, nullptr);
+    }
 
     SkinnedMeshRenderer::~SkinnedMeshRenderer() = default;
 
