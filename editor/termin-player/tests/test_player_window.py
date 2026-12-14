@@ -70,8 +70,7 @@ def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, 
 
     monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(tmp_path))
     path = monitor_preference_path()
-    write_monitor_preference(path, "Side")
-    monitors = [SimpleNamespace(name="Desk"), SimpleNamespace(name="Side")]
+    monitors = [SimpleNamespace(name="Side"), SimpleNamespace(name="Desk")]
     monkeypatch.setattr(termin.window, "list_monitors", lambda: monitors)
     window_monitors = []
     monkeypatch.setattr(
@@ -91,6 +90,8 @@ def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, 
         ])
         main()
 
+    play("--set-monitor", "0")
+    monitors.reverse()
     play("--use-saved-monitor")
     play("--use-saved-monitor", "--monitor", "0")
     play()
@@ -99,9 +100,38 @@ def test_play_applies_saved_monitor_and_honors_overrides(tmp_path, monkeypatch, 
     assert window_monitors == [1, 0, None, None]
     assert "Unknown monitor 'Disconnected'" in capsys.readouterr().err
 
+    path.write_text('"1"', encoding="utf-8")
+    play("--use-saved-monitor")
+    assert window_monitors[-1] is None
+    assert "Legacy monitor index 1" in capsys.readouterr().err
+
     play("--use-saved-monitor", "--headless", "--frames", "1")
     assert len(headless_calls) == 1
     assert capsys.readouterr().err == ""
+
+
+@pytest.mark.parametrize("index, message", [
+    ("0", "Multiple monitors"),
+    ("2", "Unknown monitor"),
+])
+def test_unresolvable_index_keeps_previous_preference(tmp_path, monkeypatch, capsys, index, message):
+    import termin.window
+    from termin.player.__main__ import main
+    from termin.player.monitor_preference import (
+        monitor_preference_path, read_monitor_preference, write_monitor_preference,
+    )
+
+    monkeypatch.setenv("APPDATA" if os.name == "nt" else "XDG_CONFIG_HOME", str(tmp_path))
+    path = monitor_preference_path()
+    write_monitor_preference(path, "Desk")
+    monitors = [SimpleNamespace(name="Side"), SimpleNamespace(name="Side")]
+    monkeypatch.setattr(termin.window, "list_monitors", lambda: monitors)
+    monkeypatch.setattr(sys, "argv", ["termin.player", "--set-monitor", index])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
+    assert message in capsys.readouterr().err
+    assert read_monitor_preference(path) == "Desk"
 
 
 @pytest.mark.parametrize("quit_code", [0, 7])

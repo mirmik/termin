@@ -117,8 +117,11 @@ def test_play_monitor_preference_is_persistent_without_a_project(tmp_path):
     (project / "main.scene").write_text("{}")
     assert "--use-saved-monitor" in play("--project", str(project), "--dry-run")
 
-    play("--set-monitor", "2")
-    assert "Saved play monitor: 2" in play("--show-monitor")
+    with pytest.raises(subprocess.CalledProcessError) as exc:
+        play("--set-monitor", "999999")
+    assert exc.value.returncode == 2
+    assert "Cannot manage saved play monitor" in exc.value.stderr
+    assert "--Desk = Monitor" in play("--show-monitor")
     play("--clear-monitor")
     assert "automatic" in play("--show-monitor")
 

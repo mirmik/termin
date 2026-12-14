@@ -12,6 +12,7 @@ import sys
 from pathlib import Path
 
 from termin.player.monitor_preference import (
+    is_monitor_index,
     monitor_preference_path,
     read_monitor_preference,
     write_monitor_preference,
@@ -19,7 +20,7 @@ from termin.player.monitor_preference import (
 
 
 def _resolve_monitor(selector: str, names: list[str]) -> int:
-    if selector.isascii() and selector.isdecimal():
+    if is_monitor_index(selector):
         index = int(selector)
         if index < len(names):
             return index
@@ -35,8 +36,18 @@ def _resolve_monitor(selector: str, names: list[str]) -> int:
 def _manage_monitor_preference(args) -> None:
     path = monitor_preference_path()
     if args.set_monitor is not None:
-        write_monitor_preference(path, args.set_monitor)
-        print(f"Saved play monitor: {args.set_monitor}")
+        name = args.set_monitor
+        if is_monitor_index(name):
+            from termin.window import list_monitors
+
+            names = [monitor.name for monitor in list_monitors()]
+            name = names[_resolve_monitor(name, names)]
+            if names.count(name) != 1:
+                raise ValueError(
+                    f"Multiple monitors named {name!r}. Use --monitor {args.set_monitor} for this run"
+                )
+        write_monitor_preference(path, name)
+        print(f"Saved play monitor: {name}")
     elif args.clear_monitor:
         path.unlink(missing_ok=True)
         print("Play monitor: automatic")
@@ -84,7 +95,7 @@ def main():
     monitor_commands.add_argument(
         "--list-monitors", action="store_true", help="List monitor indices, names and bounds and exit"
     )
-    monitor_commands.add_argument("--set-monitor", metavar="INDEX|NAME", help="Save a default monitor for termin play")
+    monitor_commands.add_argument("--set-monitor", metavar="INDEX|NAME", help="Save a monitor by name (index requires a connected display)")
     monitor_commands.add_argument("--show-monitor", action="store_true", help="Show the saved monitor")
     monitor_commands.add_argument("--clear-monitor", action="store_true", help="Restore automatic monitor selection")
     parser.add_argument("--monitor", metavar="INDEX|NAME", help="Request a monitor from --list-monitors")
@@ -171,7 +182,7 @@ def main():
     if args.set_monitor is not None or args.show_monitor or args.clear_monitor:
         try:
             _manage_monitor_preference(args)
-        except (OSError, ValueError) as error:
+        except (OSError, RuntimeError, ValueError) as error:
             parser.error(f"Cannot manage saved play monitor: {error}")
         return
     if args.monitor is not None and args.headless:
