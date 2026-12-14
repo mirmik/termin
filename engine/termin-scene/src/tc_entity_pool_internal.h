@@ -6,6 +6,13 @@
 
 #include <tcbase/tc_types.h>
 
+// Owner-only destruction paths. Keep both handles resolvable until the last
+// component removal callback has finished.
+void tc_entity_pool_registry_destroy_owned(tc_entity_pool_handle handle);
+void tc_entity_pool_destroy_owned(tc_entity_pool* pool);
+bool tc_entity_pool_registry_shutting_down(void);
+bool tc_entity_pool_registry_destroying_pool(void);
+
 // Index the newly owned component before its attachment hooks, then join
 // the scene's current activity after both hooks have completed.
 bool tc_scene_attach_entity_component(tc_scene_handle scene, tc_component* component);
@@ -106,6 +113,7 @@ struct tc_entity_pool {
     EntityIdArray roots;
     tc_str_map* by_uuid;
     tc_u32_map* by_pick_id;
+    tc_entity_pool_handle registry_handle;
     tc_scene_handle scene;
 
     tc_archetype** archetypes;

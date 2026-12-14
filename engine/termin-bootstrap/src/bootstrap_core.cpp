@@ -60,6 +60,7 @@ extern "C" {
 #include <render/tc_pipeline_template_registry.h>
 #include <resources/tc_skeleton_registry.h>
 #include <termin_collision/termin_collision.h>
+#include <termin_scene/internal/tc_scene_candidate.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>
@@ -147,7 +148,8 @@ void tc_shutdown(void) {
         return;
     }
 
-    tc_scene_pool_shutdown();
+    if (!tc_scene_pool_try_shutdown())
+        return;
     // Scene shutdown unregisters and destroys scene-owned pools first.  The
     // registry then owns only standalone (or otherwise unmounted) pools.
     tc_entity_pool_registry_shutdown();

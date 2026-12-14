@@ -1,6 +1,9 @@
 // tc_entity_pool_registry.c - Registry for entity pools with generational handles
 #include "core/tc_entity_pool_registry.h"
 #include "core/tc_entity_pool.h"
+#include "core/tc_scene.h"
+#include "tc_entity_pool_internal.h"
+#include "termin_scene/internal/tc_scene_candidate.h"
 #include <stdlib.h>
 #include <tcbase/tc_log.h>
 
@@ -9,12 +12,15 @@
 typedef struct {
     tc_entity_pool* pool;
     uint32_t generation;
+    bool destroying;
 } PoolSlot;
 
 typedef struct {
     PoolSlot slots[MAX_ENTITY_POOLS];
     uint32_t free_stack[MAX_ENTITY_POOLS];
     size_t free_count;
+    size_t destroy_depth;
+    bool shutting_down;
 } EntityPoolRegistry;
 
 static EntityPoolRegistry* g_registry = NULL;
@@ -37,10 +43,27 @@ bool tc_entity_pool_registry_init(void) {
     return true;
 }
 
+bool tc_entity_pool_registry_shutting_down(void) {
+    return g_registry && g_registry->shutting_down;
+}
+
+bool tc_entity_pool_registry_destroying_pool(void) {
+    return g_registry && g_registry->destroy_depth != 0;
+}
+
 void tc_entity_pool_registry_shutdown(void) {
     if (!g_registry)
         return;
+    if (g_registry->shutting_down || g_registry->destroy_depth != 0) {
+        tc_log_error("[tc_entity_pool_registry] refused recursive shutdown during pool destruction");
+        return;
+    }
+    if (tc_scene_pool_live_count() != 0) {
+        tc_log_error("[tc_entity_pool_registry] cannot shut down while scenes own entity pools");
+        return;
+    }
 
+    g_registry->shutting_down = true;
     for (uint32_t i = 0; i < MAX_ENTITY_POOLS; ++i) {
         PoolSlot* slot = &g_registry->slots[i];
         if (slot->pool)
@@ -66,6 +89,10 @@ bool tc_entity_pool_registry_alive(tc_entity_pool_handle h) {
 static bool registry_has_space(void) {
     if (!tc_entity_pool_registry_init())
         return false;
+    if (g_registry->shutting_down) {
+        tc_log_error("[tc_entity_pool_registry] cannot register pools during shutdown");
+        return false;
+    }
     if (g_registry->free_count == 0) {
         tc_log_error("[tc_entity_pool_registry] max capacity of %d pools reached", MAX_ENTITY_POOLS);
         return false;
@@ -78,7 +105,8 @@ static tc_entity_pool_handle insert_pool(tc_entity_pool* pool) {
     uint32_t index = g_registry->free_stack[--g_registry->free_count];
     PoolSlot* slot = &g_registry->slots[index];
     slot->pool = pool;
-    return (tc_entity_pool_handle){index, slot->generation};
+    pool->registry_handle = (tc_entity_pool_handle){index, slot->generation};
+    return pool->registry_handle;
 }
 
 tc_entity_pool_handle tc_entity_pool_registry_create(size_t initial_capacity) {
@@ -95,25 +123,39 @@ void tc_entity_pool_registry_destroy(tc_entity_pool_handle h) {
     tc_entity_pool* pool = tc_entity_pool_registry_get(h);
     if (!pool)
         return;
+    if (tc_entity_pool_handle_eq(tc_scene_entity_pool_handle(pool->scene), h)) {
+        tc_log_error("[tc_entity_pool_registry] only the owning scene can destroy its pool");
+        return;
+    }
+    tc_entity_pool_registry_destroy_owned(h);
+}
+
+void tc_entity_pool_registry_destroy_owned(tc_entity_pool_handle h) {
+    tc_entity_pool* pool = tc_entity_pool_registry_get(h);
+    if (!pool)
+        return;
+    PoolSlot* slot = &g_registry->slots[h.index];
+    if (slot->destroying)
+        return;
 
     // Entity removal callbacks still need to resolve the owning pool.
-    tc_entity_pool_destroy(pool);
-    PoolSlot* slot = &g_registry->slots[h.index];
+    slot->destroying = true;
+    g_registry->destroy_depth++;
+    tc_entity_pool_destroy_owned(pool);
+    g_registry->destroy_depth--;
+    slot->destroying = false;
     slot->pool = NULL;
     ++slot->generation;
     g_registry->free_stack[g_registry->free_count++] = h.index;
 }
 
 tc_entity_pool_handle tc_entity_pool_registry_find(tc_entity_pool* pool) {
-    if (!g_registry || !pool)
+    if (!pool)
         return TC_ENTITY_POOL_HANDLE_INVALID;
-
-    for (uint32_t i = 0; i < MAX_ENTITY_POOLS; ++i) {
-        const PoolSlot* slot = &g_registry->slots[i];
-        if (slot->pool == pool)
-            return (tc_entity_pool_handle){i, slot->generation};
-    }
-    return TC_ENTITY_POOL_HANDLE_INVALID;
+    // A live pool is registered at most once. Do not scan unrelated slots
+    // that may be allocated or released while a private scene is in use.
+    tc_entity_pool_handle h = pool->registry_handle;
+    return tc_entity_pool_registry_get(h) == pool ? h : TC_ENTITY_POOL_HANDLE_INVALID;
 }
 
 tc_entity_pool_handle tc_entity_pool_registry_register(tc_entity_pool* pool) {

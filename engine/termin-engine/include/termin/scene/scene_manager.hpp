@@ -22,6 +22,8 @@ extern "C" {
 
 namespace termin {
 
+    class SceneCandidate;
+
     // Owner-scoped continuous activity. Safe to release after scene destruction.
     class TERMIN_ENGINE_API SceneUpdateRequest {
     public:
@@ -94,6 +96,7 @@ namespace termin {
     private:
         friend class EngineCore;
         void shutdown();
+        bool register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate);
 
     public:
         SceneManager();
@@ -110,6 +113,9 @@ namespace termin {
         void close_scenes(SceneRole role);
 
         bool register_scene(const SceneKey& key, tc_scene_handle scene);
+        // A rejected candidate remains with the caller. Success transfers
+        // ownership before the first work callback and leaves the scene INACTIVE.
+        bool publish_scene(const SceneKey& key, SceneCandidate&& candidate);
         bool unregister_scene(const SceneKey& key);
         bool rekey_scene(const SceneKey& source, const SceneKey& destination);
 

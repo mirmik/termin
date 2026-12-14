@@ -443,8 +443,8 @@ namespace termin {
                 tc_log(TC_LOG_ERROR, "[WorldContext] Cannot bind a scene to an inactive context");
                 return false;
             }
-            if (!tc_scene_alive(scene)) {
-                tc_log(TC_LOG_ERROR, "[WorldContext] Cannot bind a dead or invalid scene handle");
+            if (!tc_scene_pool_is_published(scene)) {
+                tc_log(TC_LOG_ERROR, "[WorldContext] Cannot bind an invalid or unpublished scene");
                 return false;
             }
             if (identity.empty()) {

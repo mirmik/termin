@@ -37,6 +37,7 @@ extern "C" {
 #include <render/tc_pipeline_pool.h>
 #include <render/tc_pipeline_template_registry.h>
 #include <resources/tc_skeleton_registry.h>
+#include <termin_scene/internal/tc_scene_candidate.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 #include <tgfx/resources/tc_material_registry.h>
 #include <tgfx/resources/tc_mesh_registry.h>
@@ -222,7 +223,8 @@ void tc_bootstrap_runtime(void) {
 void tc_shutdown(void) {
     if (!g_runtime_initialized)
         return;
-    tc_scene_pool_shutdown();
+    if (!tc_scene_pool_try_shutdown())
+        return;
     tc_entity_pool_registry_shutdown();
     tc_display_pool_shutdown();
     tc_pipeline_pool_shutdown();

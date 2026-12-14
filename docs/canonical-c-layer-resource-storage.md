@@ -495,6 +495,19 @@ if (selected) {
 | Вывод | `tc_display`, `tc_viewport`, `tc_render_target` |
 | Построение кадра | `tc_pipeline_template`, `tc_pipeline` |
 
+Из одиннадцати реестров ресурсов с UUID на `tc_resource_store`
+переведены пять. Это `tc_mesh`, `tc_material`, `tc_shader`,
+`tc_shader_program` и `tc_texture`. У `tc_animation`, `tc_skeleton`,
+`tc_navmesh`, `tc_voxel_grid`, `tc_audio_clip` и `tc_pipeline_template`
+пока свои правила. Поколение позволяет проверить дескриптор, но само по
+себе не удерживает содержимое при замене. Три первых из этих реестров
+[используются при подготовке ColdRelay](analysis/2026-12-14-cold-relay-assets.md#cold-relay-current).
+
+Координация первой загрузки проверяется отдельно. Из этих пяти типов
+пока только меши подключены к [координатору](core/storage.md#resource-load).
+Для материала и текстуры занятая пустая запись ещё может дать пустое
+чтение без билета на завершение загрузки.
+
 У документов интерфейса, двумерных и трёхмерных
 [визуальных сцен](render/visual-scene.md) и проекций `tcplot` пулы
 сохраняются в процессе и после уничтожения отдельных объектов.

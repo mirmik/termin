@@ -6,6 +6,7 @@ extern "C" {
 #include <core/tc_scene.h>
 #include <core/tc_scene_extension.h>
 #include <core/tc_scene_extension_ids.h>
+#include <termin_scene/internal/tc_scene_candidate.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 
@@ -69,8 +70,18 @@ int main() {
     ok &= require(tc_scene_ext_has(scene, TC_SCENE_EXT_TYPE_PATHFINDING_WORLD),
                   "refused shutdown must preserve live extension instances");
 
+    tc_scene_candidate candidate = tc_scene_candidate_create("Loading");
+    const auto pool = tc_scene_entity_pool_handle(candidate.handle);
+    ok &= require(tc_scene_ext_attach(candidate.handle, TC_SCENE_EXT_TYPE_PATHFINDING_WORLD),
+                  "private scenes must support local extensions");
     tc_shutdown();
-    ok &= require(g_destroy_count == 1, "tc_shutdown must destroy scene extensions before their type table");
+    ok &= require(tc_scene_ext_registry_initialized() && tc_entity_pool_registry_alive(pool) &&
+                      tc_scene_pool_is_published(scene) && tc_scene_alive(candidate.handle) && g_destroy_count == 0,
+                  "premature shutdown must preserve the whole runtime");
+    ok &= require(tc_scene_candidate_discard(&candidate) && g_destroy_count == 1,
+                  "the returning owner must still be able to discard the private scene");
+    tc_shutdown();
+    ok &= require(g_destroy_count == 2, "tc_shutdown must destroy scene extensions before their type table");
     ok &= require(!tc_scene_ext_registry_initialized(), "tc_shutdown must destroy the registry");
 
     termin::bootstrap::bootstrap_runtime();

@@ -14,6 +14,7 @@ extern "C" {
 #include <inspect/tc_inspect_component_adapter.h>
 #include <inspect/tc_inspect_init.h>
 #include <inspect/tc_kind.h>
+#include <termin_scene/internal/tc_scene_candidate.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 
@@ -124,7 +125,8 @@ void tc_shutdown(void) {
     if (!g_runtime_initialized) {
         return;
     }
-    tc_scene_pool_shutdown();
+    if (!tc_scene_pool_try_shutdown())
+        return;
     tc_entity_pool_registry_shutdown();
     tc_component_registry_cleanup();
     tc_inspect_cleanup();

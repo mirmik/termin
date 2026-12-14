@@ -370,6 +370,7 @@ tc_entity_pool* tc_entity_pool_create(size_t initial_capacity) {
 
     pool->next_runtime_id = 1;
     pool->next_pick_id = 1;
+    pool->registry_handle = TC_ENTITY_POOL_HANDLE_INVALID;
     pool->scene = TC_SCENE_HANDLE_INVALID;
     return pool;
 
@@ -380,9 +381,13 @@ allocation_failed:
 }
 
 void tc_entity_pool_set_scene(tc_entity_pool* pool, tc_scene_handle scene) {
-    if (pool) {
-        pool->scene = scene;
+    if (!pool || tc_scene_handle_eq(pool->scene, scene))
+        return;
+    if (tc_scene_handle_valid(pool->scene) && tc_scene_entity_pool(pool->scene) == pool) {
+        tc_log_error("[tc_entity_pool] cannot change the scene owning a pool");
+        return;
     }
+    pool->scene = scene;
 }
 
 tc_scene_handle tc_entity_pool_get_scene(tc_entity_pool* pool) {
@@ -392,7 +397,14 @@ tc_scene_handle tc_entity_pool_get_scene(tc_entity_pool* pool) {
 void tc_entity_pool_destroy(tc_entity_pool* pool) {
     if (!pool)
         return;
+    if (tc_entity_pool_handle_valid(pool->registry_handle)) {
+        tc_log_error("[tc_entity_pool] cannot destroy a pool borrowed from the registry");
+        return;
+    }
+    tc_entity_pool_destroy_owned(pool);
+}
 
+void tc_entity_pool_destroy_owned(tc_entity_pool* pool) {
     // Scene shutdown must follow the same lifecycle as ordinary entity
     // removal.  In particular, Python components can own UI callback graphs
     // and need on_removed to break those references before their entity-owned

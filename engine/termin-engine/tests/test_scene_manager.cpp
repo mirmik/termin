@@ -2,8 +2,16 @@
 
 GUARD_TEST_MAIN();
 
+#include <termin/entity/entity.hpp>
+#include <termin/scene/internal/scene_candidate.hpp>
 #include <termin/scene/scene_manager.hpp>
+#include <termin/tc_scene.hpp>
 
+#include <array>
+#include <barrier>
+#include <optional>
+#include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace {
@@ -131,6 +139,186 @@ TEST_CASE("SceneManager rejects duplicate keys and handles without replacing ent
     CHECK(manager.unregister_scene(authoring));
     CHECK_FALSE(manager.unregister_scene(authoring));
     tc_scene_free(first);
+}
+
+TEST_CASE("SceneManager publishes a loaded candidate once without rebuilding the scene") {
+    using namespace termin;
+    const SceneKey key("Scenes/Room.scene", SceneRole::Runtime);
+    SceneCandidate candidate("Room");
+    const auto handle = candidate.handle();
+    TcSceneRef scene(handle);
+    REQUIRE(scene.is_alive());
+    const auto pool = scene.entity_pool_handle();
+    int wakes = 0;
+    SceneManager manager;
+    manager.set_work_callback([&]() {
+        if (++wakes == 1) {
+            CHECK_FALSE(tc_scene_handle_valid(candidate.handle()));
+            CHECK(tc_scene_pool_is_published(handle));
+            CHECK(tc_scene_handle_eq(manager.get_scene(key), handle));
+            CHECK(manager.work_state().render_requested);
+        }
+    });
+
+    scene.set_uuid("room-uuid");
+    const auto data = nos::json::parse(R"({
+        "entities": [{"name": "Room", "uuid": "root-uuid", "children": [
+            {"name": "Door", "uuid": "door-uuid"}
+        ]}]
+    })");
+    REQUIRE_EQ(scene.load_from_data(data), 2);
+    const Entity root = scene.get_entity("root-uuid");
+    const Entity door = scene.find_entity_by_name("Door");
+    REQUIRE(root.valid());
+    REQUIRE(door.valid());
+    CHECK(door.parent() == root);
+    CHECK(door.scene() == scene);
+
+    CHECK_FALSE(manager.register_scene(key, handle));
+    scene.request_render();
+    CHECK_FALSE(tc_scene_pool_is_published(handle));
+    CHECK_FALSE(manager.has_scene(key));
+    CHECK_FALSE(manager.is_registered(handle));
+    CHECK(manager.scene_entries().empty());
+    CHECK_FALSE(manager.work_state().render_requested);
+    CHECK_FALSE(manager.tick(0.0));
+    CHECK(tc_scene_get_work_state(handle).render_requested);
+    CHECK_EQ(wakes, 0);
+
+    REQUIRE(manager.publish_scene(key, std::move(candidate)));
+    CHECK_EQ(wakes, 1);
+    CHECK_FALSE(tc_scene_handle_valid(candidate.handle()));
+    CHECK_FALSE(manager.publish_scene(SceneKey("again", SceneRole::Runtime), std::move(candidate)));
+    CHECK_EQ(wakes, 1);
+    CHECK_EQ(manager.scene_entries().size(), 1u);
+    const TcSceneRef published(manager.get_scene(key));
+    CHECK(published == scene);
+    CHECK(tc_entity_pool_handle_eq(published.entity_pool_handle(), pool));
+    CHECK_EQ(published.uuid(), std::string("room-uuid"));
+    CHECK(published.get_entity("door-uuid") == door);
+    CHECK(door.parent() == root);
+    CHECK(manager.get_mode(key) == TC_SCENE_MODE_INACTIVE);
+    CHECK(manager.tick(0.0));
+    CHECK_FALSE(manager.tick(0.0));
+    scene.request_render();
+    CHECK_EQ(wakes, 2);
+    CHECK(manager.close_scene(key));
+    CHECK_FALSE(scene.is_alive());
+    CHECK_FALSE(door.valid());
+}
+
+TEST_CASE("Exclusive scene access touches only its own slots while other scenes are allocated") {
+    using namespace termin;
+    // Reserve a lower slot to exercise both reuse and high-water growth.
+    const auto first = tc_scene_new();
+    SceneCandidate candidate;
+    const auto handle = candidate.handle();
+    const auto pool = tc_scene_entity_pool_handle(handle);
+    auto* entities = tc_scene_entity_pool(handle);
+    REQUIRE(entities != nullptr);
+    REQUIRE(tc_scene_alive(first));
+    tc_scene_free(first);
+
+    constexpr size_t rounds = 16;
+    std::array<tc_scene_handle, rounds> others{};
+    std::optional<SceneCandidate> result;
+    std::barrier step(2);
+    bool local_ok = true;
+    std::thread worker([&, owner = std::move(candidate)]() mutable {
+        for (size_t i = 0; i < rounds; ++i) {
+            step.arrive_and_wait();
+            const auto scene = owner.handle();
+            local_ok &= tc_scene_alive(scene) && !tc_scene_pool_is_published(scene);
+            local_ok &= tc_scene_entity_pool(scene) == entities;
+            local_ok &= tc_entity_pool_handle_eq(tc_entity_pool_registry_find(entities), pool);
+            tc_scene_set_time_scale(scene, double(i + 1));
+            step.arrive_and_wait();
+        }
+        result.emplace(std::move(owner));
+    });
+    bool visible_ok = true;
+    for (size_t i = 0; i < rounds; ++i) {
+        step.arrive_and_wait();
+        others[i] = tc_scene_new();
+        visible_ok &= tc_scene_pool_is_published(others[i]) && tc_scene_pool_count() == i + 1;
+        size_t count = 0;
+        tc_scene_info* infos = tc_scene_pool_get_all_info(&count);
+        visible_ok &= count == i + 1;
+        for (size_t j = 0; j < count; ++j)
+            visible_ok &= !tc_scene_handle_eq(infos[j].handle, handle);
+        free(infos);
+        step.arrive_and_wait();
+    }
+    worker.join();
+    for (auto scene : others) tc_scene_free(scene);
+    REQUIRE(local_ok);
+    REQUIRE(visible_ok);
+    REQUIRE(result.has_value());
+    CHECK_FALSE(tc_scene_handle_valid(candidate.handle()));
+    SceneManager manager;
+    const SceneKey key("returned", SceneRole::Runtime);
+    REQUIRE(manager.publish_scene(key, std::move(*result)));
+    CHECK(tc_scene_handle_eq(manager.get_scene(key), handle));
+    CHECK_EQ(tc_scene_time_scale(handle), double(rounds));
+}
+
+TEST_CASE("A rejected publication leaves the private scene with its sole owner") {
+    using namespace termin;
+    static_assert(!std::is_copy_constructible_v<SceneCandidate>);
+    static_assert(!std::is_copy_assignable_v<SceneCandidate>);
+    const SceneKey key("occupied", SceneRole::Runtime);
+    int wakes = 0;
+    SceneManager manager;
+    const auto current = manager.create_scene(key);
+    REQUIRE(tc_scene_pool_is_published(current));
+    manager.set_work_callback([&]() { ++wakes; });
+    tc_scene_handle discarded = TC_SCENE_HANDLE_INVALID;
+    Entity entity;
+    {
+        SceneCandidate original;
+        discarded = original.handle();
+        entity = TcSceneRef(discarded).create_entity("unpublished");
+        REQUIRE(entity.valid());
+        SceneCandidate transferred(std::move(original));
+        CHECK_FALSE(tc_scene_handle_valid(original.handle()));
+        SceneCandidate owner;
+        const auto replaced = owner.handle();
+        REQUIRE(tc_scene_alive(replaced));
+        owner = std::move(transferred);
+        CHECK_FALSE(tc_scene_alive(replaced));
+        CHECK_FALSE(tc_scene_handle_valid(transferred.handle()));
+        CHECK_FALSE(manager.publish_scene(key, std::move(owner)));
+        CHECK(tc_scene_handle_eq(owner.handle(), discarded));
+        CHECK(tc_scene_handle_eq(manager.get_scene(key), current));
+        CHECK_FALSE(tc_scene_pool_is_published(discarded));
+        CHECK(entity.valid());
+        tc_scene_request_render(discarded);
+        CHECK_EQ(wakes, 0);
+    }
+    CHECK_FALSE(tc_scene_alive(discarded));
+    CHECK_FALSE(entity.valid());
+    CHECK(tc_scene_pool_is_published(current));
+    CHECK_EQ(wakes, 0);
+}
+
+TEST_CASE("SceneManager refuses a candidate during final shutdown without consuming it") {
+    using namespace termin;
+    SceneCandidate candidate;
+    const auto handle = candidate.handle();
+    REQUIRE(tc_scene_alive(handle));
+    int closes = 0;
+    {
+        SceneManager manager;
+        REQUIRE(tc_scene_alive(manager.create_scene(SceneKey("current", SceneRole::Runtime))));
+        manager.set_on_before_scene_close([&](const SceneKey&) {
+            ++closes;
+            CHECK_FALSE(manager.publish_scene(SceneKey("late", SceneRole::Runtime), std::move(candidate)));
+        });
+    }
+    CHECK_EQ(closes, 1);
+    CHECK(tc_scene_handle_eq(candidate.handle(), handle));
+    CHECK(tc_scene_alive(handle));
+    CHECK_FALSE(tc_scene_pool_is_published(handle));
 }
 
 TEST_CASE("SceneManager atomically rekeys a registered scene") {

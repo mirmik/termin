@@ -1,10 +1,16 @@
 #include "termin/render/render_topology.hpp"
+#include "core/tc_scene_render_mount.h"
+#include "termin_scene/internal/tc_scene_candidate.h"
+#include "termin_scene/internal/tc_scene_extension_registry.h"
 
 #include <iostream>
 
 int main() {
     tc_display_pool_init();
-    tc_scene_handle scene_a = tc_scene_new();
+    tc_scene_ext_registry_init();
+    tc_scene_render_mount_extension_init();
+    tc_scene_candidate candidate = tc_scene_candidate_create("A");
+    tc_scene_handle scene_a = candidate.handle;
     tc_scene_handle scene_b = tc_scene_new();
     if (!tc_scene_handle_valid(scene_a) || !tc_scene_handle_valid(scene_b)) {
         std::cerr << "failed to create test scenes\n";
@@ -12,6 +18,24 @@ int main() {
     }
 
     termin::RenderTopology topology;
+    tc_render_target_handle target_a = tc_render_target_new("SharedTarget");
+    tc_viewport_handle viewport_a = tc_viewport_new("SharedViewport", scene_b);
+    tc_render_target_set_scene(target_a, scene_b);
+    tc_render_target_set_scene(target_a, scene_a);
+    tc_viewport_set_scene(viewport_a, scene_a);
+    topology.set_pipeline_targets(scene_a, "Main", {"PrivateViewport"});
+    if (!tc_scene_handle_eq(tc_render_target_get_scene(target_a), scene_b) ||
+        !tc_scene_handle_eq(tc_viewport_get_scene(viewport_a), scene_b) ||
+        !topology.get_pipeline_targets(scene_a, "Main").empty() || topology.attach_scene(scene_a) ||
+        topology.is_attached(scene_a) || tc_scene_render_mount_get(scene_a)) {
+        std::cerr << "an unpublished scene escaped into the render topology\n";
+        return 1;
+    }
+    if (!tc_scene_candidate_publish(&candidate) || !topology.attach_scene(scene_a)) {
+        std::cerr << "failed to attach the published scene\n";
+        return 1;
+    }
+    tc_viewport_set_scene(viewport_a, scene_a);
     topology.set_pipeline_targets(scene_a, "Main", {"AViewport"});
     topology.set_pipeline_targets(scene_b, "Main", {"BViewport"});
 
@@ -22,7 +46,6 @@ int main() {
         return 1;
     }
 
-    tc_render_target_handle target_a = tc_render_target_new("SharedTarget");
     tc_render_target_handle target_b = tc_render_target_new("SharedTarget");
     tc_render_target_set_scene(target_a, scene_a);
     tc_render_target_set_scene(target_b, scene_b);
@@ -55,7 +78,6 @@ int main() {
 
     tc_display_handle display_a = tc_display_new("DisplayA", nullptr);
     tc_display_handle display_b = tc_display_new("DisplayB", nullptr);
-    tc_viewport_handle viewport_a = tc_viewport_new("SharedViewport", scene_a);
     tc_viewport_handle viewport_b = tc_viewport_new("SharedViewport", scene_b);
     tc_display_add_viewport(display_a, viewport_a);
     tc_display_add_viewport(display_b, viewport_b);
@@ -88,6 +110,7 @@ int main() {
     tc_render_target_free(target_b);
     tc_scene_free(scene_a);
     tc_scene_free(scene_b);
+    tc_scene_ext_registry_shutdown();
     tc_display_pool_shutdown();
     return 0;
 }

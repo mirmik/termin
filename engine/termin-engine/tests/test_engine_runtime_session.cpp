@@ -8,6 +8,7 @@ GUARD_TEST_MAIN();
 #include <inspect/tc_runtime_type_registry.h>
 #include <termin/engine/engine_core.hpp>
 #include <termin/entity/component.hpp>
+#include <termin/scene/internal/scene_candidate.hpp>
 #include <termin/tc_scene.hpp>
 
 extern "C" {
@@ -327,6 +328,24 @@ TEST_CASE("Null RuntimeSession binds transient scene context before component li
     CHECK_FALSE(termin::WorldContext::from_scene(scene_handle).valid());
     CHECK_FALSE(retained.valid());
     CHECK_FALSE(component->start_context.valid());
+    CHECK(engine.shutdown());
+}
+
+TEST_CASE("A runtime scene can join a world only after its owner publishes it") {
+    termin::EngineCore engine;
+    REQUIRE(engine.begin_session());
+    termin::SceneCandidate candidate("loading");
+    const auto scene = candidate.handle();
+    REQUIRE(tc_scene_alive(scene));
+    CHECK_FALSE(engine.bind_runtime_scene(scene));
+    CHECK_FALSE(tc_scene_ext_has(scene, TC_SCENE_EXT_TYPE_WORLD_CONTEXT));
+    const termin::SceneKey key{"loading", termin::SceneRole::Runtime};
+    REQUIRE(engine.scene_manager.publish_scene(key, std::move(candidate)));
+    CHECK_FALSE(termin::WorldContext::from_scene(scene).valid());
+    REQUIRE(engine.bind_runtime_scene(scene));
+    CHECK(termin::WorldContext::from_scene(scene).valid());
+    CHECK(tc_scene_get_mode(scene) == TC_SCENE_MODE_INACTIVE);
+    CHECK(engine.end_session());
     CHECK(engine.shutdown());
 }
 

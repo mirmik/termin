@@ -82,6 +82,7 @@ set(TERMIN_SCENE_CXX_HEADERS
 
 set(TERMIN_SCENE_HEADERS
     include/termin_scene/termin_scene.h
+    include/termin_scene/internal/tc_scene_candidate.h
     include/termin_scene/internal/tc_scene_extension_registry.h
     include/core/tc_archetype.h
     include/core/tc_component.h

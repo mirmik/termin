@@ -60,7 +60,7 @@ def open_authoring_project(project_file: str | Path) -> Iterator[AuthoringProjec
 
     with ExitStack() as cleanup:
         cleanup.callback(_authoring_lock.release)
-        if get_resource_manager() is not None or engine_scene.tc_scene_registry_count() != 0:
+        if get_resource_manager() is not None or engine_scene._has_live_scenes():
             raise RuntimeError("opening an authoring project requires an unused SDK process")
         try:
             cleanup.callback(shutdown_player)

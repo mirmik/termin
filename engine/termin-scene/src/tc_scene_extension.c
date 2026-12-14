@@ -2,6 +2,7 @@
 #include "core/tc_scene_extension.h"
 #include "core/tc_component.h"
 #include "core/tc_scene.h"
+#include "termin_scene/internal/tc_scene_candidate.h"
 #include "termin_scene/internal/tc_scene_extension_registry.h"
 #include <stdlib.h>
 #include <tcbase/tc_log.h>
@@ -52,9 +53,9 @@ void tc_scene_ext_registry_init(void) {
 void tc_scene_ext_registry_shutdown(void) {
     if (!g_registry)
         return;
-    if (tc_scene_pool_count() != 0) {
+    if (tc_scene_pool_live_count() != 0) {
         tc_log_error("[tc_scene_ext_registry_shutdown] refused with %llu live scene(s)",
-                     (unsigned long long)tc_scene_pool_count());
+                     (unsigned long long)tc_scene_pool_live_count());
         return;
     }
     free(g_registry->types);

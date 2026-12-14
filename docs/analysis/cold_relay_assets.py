@@ -18,9 +18,9 @@ from termin.default_assets.render.material_asset import MaterialAsset
 from termin.default_assets.resource_manager import DefaultResourceManager
 from termin.player import PlayerRuntime, bake_lighting
 from termin.render import configure_project_render_phases, scene_render_state
+from termin.stdlib import sync_stdlib
 from termin_assets.data_asset import DataAsset
 
-MISSION = "Scenes/ColdRelayShift.scene"
 MENU_MATERIAL = "1882d9c8-2d00-5a36-b43a-0b7a0488c3c5"
 MATERIAL = "031495ee-16ad-5160-8154-17f0c619ba26"
 MESH = "4c0f57f3-03c9-56e7-8d9e-272e56fc1aba"
@@ -97,7 +97,7 @@ def measure(game, catalog, args):
             handle = catalog.get_asset_by_uuid(MENU_MATERIAL).cached_data
             count = 0
             with ThreadPoolExecutor(1) as pool:
-                future = pool.submit(materialize, MISSION, bind=False)
+                future = pool.submit(materialize, args.scene, bind=False)
                 while not future.done():
                     if handle.read() is None:
                         raise RuntimeError("Lost menu material")
@@ -106,7 +106,7 @@ def measure(game, catalog, args):
                 scene = future.result()
             print("PROBE menu_reads", count)
         else:
-            scene = materialize(MISSION, bind=False)
+            scene = materialize(args.scene, bind=False)
     if scene is None or not scene_render_state(scene).has_sky_visibility:
         raise RuntimeError("Expected a matching lighting file")
     for name, calls in timings.items():
@@ -148,7 +148,7 @@ def collide(game, catalog, args):
                       "sibling_ready", sibling.cached_data.mesh is not None)
             print("PROBE same_ready", read(catalog, kind, uuid) is not None,
                   "menu_version", read(catalog, "MaterialAsset", MENU_MATERIAL).version)
-            scene = game._materialize_runtime_scene(MISSION, bind=False)
+            scene = game._materialize_runtime_scene(args.scene, bind=False)
             print("PROBE accepted", scene is not None, "lighting",
                   scene is not None and scene_render_state(scene).has_sky_visibility)
         finally:
@@ -160,7 +160,7 @@ def collide(game, catalog, args):
         print("PROBE sibling_after", sibling.cached_data.mesh is not None)
     if scene is not None:
         print("PROBE after", scene_render_state(scene).has_sky_visibility)
-        print("PROBE manual_retry", bake_lighting.apply_baked_lighting(scene, args.project / MISSION),
+        print("PROBE manual_retry", bake_lighting.apply_baked_lighting(scene, args.project / args.scene),
               scene_render_state(scene).has_sky_visibility)
 
 
@@ -181,9 +181,9 @@ def replace_between_checks(game, catalog, args):
         return bindings(*a, **kw)
 
     with patch.object(bake_lighting, "lightmap_bindings", replace):
-        scene = game._materialize_runtime_scene(MISSION, bind=False)
+        scene = game._materialize_runtime_scene(args.scene, bind=False)
     print("PROBE first_lighting", scene_render_state(scene).has_sky_visibility)
-    print("PROBE recheck", bake_lighting.apply_baked_lighting(scene, args.project / MISSION),
+    print("PROBE recheck", bake_lighting.apply_baked_lighting(scene, args.project / args.scene),
           scene_render_state(scene).has_sky_visibility)
 
 
@@ -203,6 +203,8 @@ def run(game, args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path, help="Disposable ChronoSquad project directory")
+    parser.add_argument("--scene", default="Scenes/ColdRelayShift.scene",
+                        help="Project-relative ColdRelay mission path with the original asset UUIDs")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--worker", action="store_true", help="Run materialization on one isolated worker")
     mode.add_argument("--replace", action="store_true", help="Change geometry before binding the lightmap")
@@ -211,8 +213,11 @@ if __name__ == "__main__":
     mode.add_argument("--block", choices=["mesh", "material"])
     options = parser.parse_args()
     options.project = options.project.resolve()
-    if not (options.project / (MISSION + ".lighting")).is_file():
-        parser.error("ColdRelayShift.scene.lighting is required")
+    if not (options.project / options.scene).is_file() or not (options.project / (options.scene + ".lighting")).is_file():
+        parser.error(f"{options.scene} and its .lighting file are required")
+    # Match the source Player entry point even on a copy made from tracked files.
+    sync_stdlib(options.project)
+    print("PROBE scene", options.scene)
     runtime = PlayerRuntime(options.project, "Scenes/MainMenu.scene")
     try:
         run(runtime, options)

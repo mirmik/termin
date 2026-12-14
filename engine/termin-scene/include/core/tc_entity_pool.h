@@ -86,9 +86,10 @@ typedef struct {
 
 // Returns NULL if the requested capacity is invalid or storage cannot be allocated.
 TC_POOL_API tc_entity_pool* tc_entity_pool_create(size_t initial_capacity);
+// Only for unregistered pools. Registration transfers responsibility for destruction.
 TC_POOL_API void tc_entity_pool_destroy(tc_entity_pool* pool);
 
-// Scene association (for auto-registration of components)
+// Scene association for component registration. A scene-owned pool cannot be reassigned.
 TC_POOL_API void tc_entity_pool_set_scene(tc_entity_pool* pool, tc_scene_handle scene);
 TC_POOL_API tc_scene_handle tc_entity_pool_get_scene(tc_entity_pool* pool);
 

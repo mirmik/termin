@@ -44,7 +44,7 @@ static inline bool tc_entity_pool_handle_eq(tc_entity_pool_handle a, tc_entity_p
 // Returns false on allocation failure. A later call can retry.
 TC_API bool tc_entity_pool_registry_init(void);
 
-// Shutdown the registry and free all pools
+// Shutdown the registry and free remaining pools after all scenes are gone.
 TC_API void tc_entity_pool_registry_shutdown(void);
 
 // ============================================================================
@@ -54,7 +54,8 @@ TC_API void tc_entity_pool_registry_shutdown(void);
 // Returns INVALID if allocation fails or all 64 slots are in use.
 TC_API tc_entity_pool_handle tc_entity_pool_registry_create(size_t initial_capacity);
 
-// Destroy pool by handle (invalidates handle via generation bump)
+// Destroy an owned pool by handle. Pools borrowed from scenes are released
+// by the owning scene. Invalidates the handle via a generation bump.
 TC_API void tc_entity_pool_registry_destroy(tc_entity_pool_handle h);
 
 // Check if pool handle is still alive
@@ -64,7 +65,7 @@ TC_API bool tc_entity_pool_registry_alive(tc_entity_pool_handle h);
 // WARNING: Do NOT cache this pointer - it may become invalid!
 TC_API struct tc_entity_pool* tc_entity_pool_registry_get(tc_entity_pool_handle h);
 
-// Get handle for existing pool pointer (for migration, returns INVALID if not found)
+// Borrow a live pool and resolve its own slot. Returns INVALID for an unregistered pool.
 TC_API tc_entity_pool_handle tc_entity_pool_registry_find(struct tc_entity_pool* pool);
 
 // Register an existing pool in the registry (takes ownership - pool will be destroyed on handle destroy)

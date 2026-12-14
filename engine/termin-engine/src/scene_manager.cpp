@@ -1,4 +1,5 @@
 #include "termin/scene/scene_manager.hpp"
+#include "termin/scene/internal/scene_candidate.hpp"
 
 #include <filesystem>
 #include <exception>
@@ -131,6 +132,14 @@ namespace termin {
     }
 
     bool SceneManager::register_scene(const SceneKey& key, tc_scene_handle scene) {
+        return register_scene_impl(key, scene, nullptr);
+    }
+
+    bool SceneManager::publish_scene(const SceneKey& key, SceneCandidate&& candidate) {
+        return register_scene_impl(key, candidate.handle(), &candidate);
+    }
+
+    bool SceneManager::register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate) {
         if (_shutting_down) {
             tc_log_error("[SceneManager] register_scene: cannot register '%s' during shutdown", key.identity.c_str());
             return false;
@@ -144,6 +153,10 @@ namespace termin {
                    key.identity.c_str(), role_name(key.role));
             return false;
         }
+        if (!candidate && !tc_scene_pool_is_published(scene)) {
+            tc_log_error("[SceneManager] register_scene: scene '%s' requires its private owner", key.identity.c_str());
+            return false;
+        }
         if (has_scene(key)) {
             tc_log(TC_LOG_ERROR, "[SceneManager] register_scene: scene '%s' (%s) already exists",
                    key.identity.c_str(), role_name(key.role));
@@ -154,7 +167,14 @@ namespace termin {
                    existing->identity.c_str(), role_name(existing->role));
             return false;
         }
-        _scenes.emplace(key, SceneRecord{scene, {}});
+        // Allocate first. From insertion to publication there are no external
+        // calls, so rollback cannot expose a binding or emit a spurious wake.
+        auto entry = _scenes.emplace(key, SceneRecord{scene, {}}).first;
+        if (candidate && !candidate->publish()) {
+            _scenes.erase(entry);
+            tc_log_error("[SceneManager] register_scene: invalid candidate for '%s'", key.identity.c_str());
+            return false;
+        }
         tc_scene_set_work_callback(scene, [](void* owner) {
             static_cast<SceneManager*>(owner)->notify_work_changed();
         }, this);

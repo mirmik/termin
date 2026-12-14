@@ -38,6 +38,7 @@ static inline bool tc_scene_handle_eq(tc_scene_handle a, tc_scene_handle b) {
 // ============================================================================
 
 TC_API void tc_scene_pool_init(void);
+// Refuses teardown while a private owner or destruction callback is active.
 TC_API void tc_scene_pool_shutdown(void);
 
 // ============================================================================
@@ -50,13 +51,17 @@ TC_API tc_scene_handle tc_scene_pool_alloc(const char* name);
 // Free a scene by handle
 TC_API void tc_scene_pool_free(tc_scene_handle h);
 
-// Check if scene handle is alive (valid and not freed)
+// Local handle validity includes unpublished scenes.
 TC_API bool tc_scene_pool_alive(tc_scene_handle h);
+
+// Required for global observers and attachments, including diagnostics.
+TC_API bool tc_scene_pool_is_published(tc_scene_handle h);
 
 // ============================================================================
 // Scene Count
 // ============================================================================
 
+// Number of published scenes, including ordinary scenes without a manager.
 TC_API size_t tc_scene_pool_count(void);
 
 // ============================================================================
@@ -73,7 +78,7 @@ TC_API void tc_scene_pool_set_name(tc_scene_handle h, const char* name);
 // Iterator callback: return true to continue, false to stop
 typedef bool (*tc_scene_pool_iter_fn)(tc_scene_handle h, void* user_data);
 
-// Iterate over all alive scenes
+// Iterate over all published scenes
 TC_API void tc_scene_pool_foreach(tc_scene_pool_iter_fn callback, void* user_data);
 
 // ============================================================================
@@ -89,7 +94,7 @@ typedef struct tc_scene_info {
     size_t fixed_update_count;
 } tc_scene_info;
 
-// Get info for all scenes (caller must free() returned array)
+// Get info for all published scenes (caller must free() returned array)
 TC_API tc_scene_info* tc_scene_pool_get_all_info(size_t* count);
 
 #ifdef __cplusplus

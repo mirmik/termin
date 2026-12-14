@@ -459,7 +459,7 @@ namespace termin {
         tc_display_handle display = request.display;
         tc_component* camera = request.camera;
 
-        if (!tc_scene_handle_valid(scene) || !tc_display_alive(display) || !camera) {
+        if (!tc_scene_pool_is_published(scene) || !tc_display_alive(display) || !camera) {
             return TC_VIEWPORT_HANDLE_INVALID;
         }
 
@@ -581,8 +581,8 @@ namespace termin {
     }
 
     bool RenderingManager::attach_scene_render_targets(tc_scene_handle scene) {
-        if (!tc_scene_handle_valid(scene)) {
-            tc_log(TC_LOG_ERROR, "[RenderingManager] attach_scene_render_targets: invalid scene handle");
+        if (!tc_scene_pool_is_published(scene)) {
+            tc_log(TC_LOG_ERROR, "[RenderingManager] attach_scene_render_targets: invalid or unpublished scene");
             return false;
         }
         if (topology_.is_attached(scene)) {
@@ -840,6 +840,10 @@ namespace termin {
 
     bool RenderingManager::apply_scene_pipelines(tc_scene_handle scene,
                                                  const std::vector<tc_viewport_handle>& viewports) {
+        if (!tc_scene_pool_is_published(scene)) {
+            tc_log_error("[RenderingManager] cannot apply pipelines to an invalid or unpublished scene");
+            return false;
+        }
         // Build viewport lookup by name
         std::unordered_map<std::string, tc_viewport_handle> viewport_by_name;
         for (tc_viewport_handle vp : viewports) {
@@ -1249,7 +1253,7 @@ namespace termin {
     }
 
     void RenderingManager::render_scene_pipeline_offscreen(tc_scene_handle scene, tc_pipeline_handle pipeline) {
-        if (!tc_scene_handle_valid(scene) || !tc_pipeline_handle_valid(pipeline)) {
+        if (!tc_scene_pool_is_published(scene) || !tc_pipeline_handle_valid(pipeline)) {
             return;
         }
 
