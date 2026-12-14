@@ -166,18 +166,17 @@ switch ($VulkanMode) {
     }
 }
 $TerminEnableOpenGl = if ($OpenGlMode -eq "on") { "ON" } else { "OFF" }
-# The Windows test graph always contains D3D11.  Its shader bytecode must not
-# disappear merely because the optional OpenGL backend is disabled.
+# Offscreen tests select Vulkan first when available. Keep D3D11 bytecode
+# for the Windows-specific tests regardless of the other enabled backends.
 $TerminBuildBuiltinShaderArtifacts = "ON"
-$TerminBuiltinShaderArtifactTargets = if ($TerminEnableOpenGl -eq "ON") {
-    "d3d11;opengl330"
-} else {
-    "d3d11"
-}
+$ShaderTargets = @("d3d11")
+if ($TerminEnableVulkan -eq "ON") { $ShaderTargets += "vulkan" }
+if ($TerminEnableOpenGl -eq "ON") { $ShaderTargets += "opengl330" }
 if ($SdkProfile -eq "core") {
     $TerminBuildBuiltinShaderArtifacts = "OFF"
-    $TerminBuiltinShaderArtifactTargets = ""
+    $ShaderTargets = @()
 }
+$TerminBuiltinShaderArtifactTargets = $ShaderTargets -join ";"
 $TerminEnableSdl = if ($SdlMode -eq "on") { "ON" } else { "OFF" }
 $TerminUseCcache = if ($CcacheMode -eq "on") { "ON" } else { "OFF" }
 $TerminEnableUnityBuild = if ($UnityMode -eq "on") { "ON" } else { "OFF" }
@@ -260,6 +259,7 @@ Write-Host "SDK prefix:  $SdkPrefix"
 Write-Host "Vulkan:      $VulkanModeLabel"
 Write-Host "OpenGL:      $TerminEnableOpenGl"
 Write-Host "SDL2:        $TerminEnableSdl"
+Write-Host "Shaders:     $TerminBuiltinShaderArtifactTargets"
 Write-Host "Window tests:$TerminBuildWindowTests ($WindowTestsMode)"
 Write-Host "Full set:    $Full"
 Write-Host "Python:      $TerminBuildPython ($PythonMode)"

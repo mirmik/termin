@@ -1,5 +1,9 @@
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -306,7 +310,6 @@ def test_graphics_sdk_profile_selects_chart_capable_native_and_csharp_stages(
     (
         "scripts/build/cpp.ps1",
         "scripts/build/bindings.ps1",
-        "scripts/test/cpp.ps1",
     ),
 )
 def test_windows_native_graphs_always_build_d3d11_shader_artifacts(
@@ -318,6 +321,41 @@ def test_windows_native_graphs_always_build_d3d11_shader_artifacts(
     assert '$TerminBuiltinShaderArtifactTargets = if ($TerminEnableOpenGl -eq "ON") {' in windows_script
     assert '"d3d11;opengl330"' in windows_script
     assert re.search(r'}\s*else\s*{\s*"d3d11"\s*}', windows_script)
+
+
+@pytest.mark.parametrize(("options", "targets"), [
+    ("graphics --no-vulkan --no-opengl", "d3d11"),
+    ("graphics --no-vulkan --opengl", "d3d11;opengl330"),
+    ("graphics --vulkan --no-opengl", "d3d11;vulkan"),
+    ("full --vulkan --opengl", "d3d11;vulkan;opengl330"),
+    ("core --vulkan --opengl", ""),
+])
+def test_windows_cpp_tests_build_artifacts_for_each_enabled_backend(tmp_path, options, targets):
+    powershell = shutil.which("pwsh") or shutil.which("powershell")
+    if not powershell:
+        pytest.skip("requires PowerShell")
+    # Capture the actual CMake arguments before configuration or compilation.
+    command = """
+        function cmake {
+            $args | Where-Object { $_ -like '-DTERMIN*SHADER_ARTIFACT*' }
+            exit 0
+        }
+        & ./scripts/test/cpp.ps1 --no-python --profile """ + options
+    result = subprocess.run(
+        [powershell, "-NoProfile", "-NonInteractive", "-Command", command],
+        cwd=REPO_ROOT, capture_output=True, text=True,
+        env={
+            **os.environ,
+            "BUILD_DIR": str(tmp_path / "build"),
+            "SDK_PREFIX": str(tmp_path / "sdk"),
+            "TERMIN_TEST_TOOLS_PYTHON": sys.executable,
+            "TERMIN_SLANGC": str(tmp_path / "unused-slangc"),
+        },
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    enabled = "ON" if targets else "OFF"
+    assert f"-DTERMIN_BUILD_BUILTIN_SHADER_ARTIFACTS={enabled}" in result.stdout.splitlines()
+    assert f"-DTERMIN_BUILTIN_SHADER_ARTIFACT_TARGETS={targets}" in result.stdout.splitlines()
 
 
 def test_bindings_entrypoints_expose_core_profile_contract() -> None:

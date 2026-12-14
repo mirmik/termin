@@ -1025,6 +1025,7 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         termin_set_rpath_test(tgfx2_vulkan_validation_test)
         add_test(NAME tgfx2_vulkan_validation_test COMMAND "${CMAKE_COMMAND}"
             "-DPROBE=$<TARGET_FILE:tgfx2_vulkan_validation_test>"
+            "-DTEST_CONFIG=$<CONFIG>"
             "-DCTEST=${CMAKE_CTEST_COMMAND}"
             "-DMETADATA=${CMAKE_SOURCE_DIR}/cmake/TerminTestMetadata.cmake"
             "-DTEST_ROOT=${CMAKE_CURRENT_BINARY_DIR}/validation-gate"
