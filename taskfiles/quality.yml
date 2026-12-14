@@ -114,6 +114,12 @@ tasks:
     cmds:
       - python ./scripts/smoke-windows-d3d11-wpf-scene.py
 
+  smoke:scaled-normals:
+    desc: Compare lighting on scaled and baked meshes with and without static batching
+    platforms: [linux]
+    cmds:
+      - ./sdk/bin/termin_python -I scripts/smoke_scaled_normals.py
+
   smoke:present-order:
     desc: Show immutable frame serials for external presentation-order capture
     platforms: [linux]

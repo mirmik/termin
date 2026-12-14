@@ -32,6 +32,7 @@
 
 @stage vertex
 import termin_prelude;
+import termin_vertex_transform;
 
 struct VertexInput {
     float3 position : POSITION;
@@ -53,29 +54,16 @@ struct VertexOutput {
 [shader("vertex")]
 VertexOutput main(VertexInput input) {
     VertexOutput output;
-    float4 world = mul(u_model, float4(input.position, 1.0));
-    float3x3 normal_matrix = (float3x3)u_model;
-    float3 N = normalize(mul(normal_matrix, input.normal));
-
-    output.world_pos = world.xyz;
-    output.normal_world = N;
+    TerminWorldVertex world = termin_static_world_vertex(
+        input.position, input.normal, input.uv, input.tangent, u_model);
+    output.world_pos = world.position;
+    output.normal_world = world.normal;
     output.uv = input.uv;
-    output.tangent_world = float3(0.0, 0.0, 0.0);
-    output.bitangent_world = float3(0.0, 0.0, 0.0);
-    output.tbn_valid = 0.0;
-
-    float tangent_len = length(input.tangent.xyz);
-    if (tangent_len > 0.001) {
-        float3 T = normalize(mul(normal_matrix, input.tangent.xyz));
-        T = normalize(T - dot(T, N) * N);
-        float3 B = cross(N, T) * input.tangent.w;
-
-        output.tangent_world = T;
-        output.bitangent_world = B;
-        output.tbn_valid = 1.0;
-    }
-
-    output.position = termin_to_native_clip(mul(u_projection, mul(u_view, world)));
+    output.tangent_world = world.tangent.xyz;
+    output.bitangent_world = cross(world.normal, world.tangent.xyz) * world.tangent.w;
+    output.tbn_valid = length(world.tangent.xyz) > 0.001 ? 1.0 : 0.0;
+    output.position = termin_to_native_clip(
+        mul(u_projection, mul(u_view, float4(world.position, 1.0))));
     return output;
 }
 @endstage

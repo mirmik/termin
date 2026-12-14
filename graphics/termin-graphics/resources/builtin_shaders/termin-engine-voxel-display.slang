@@ -1,4 +1,5 @@
 import termin_prelude;
+import termin_vertex_transform;
 
 struct PerFrame {
     column_major float4x4 u_view;
@@ -55,7 +56,8 @@ VertexOutput vs_main(VertexInput input) {
 
     output.position = termin_to_native_clip(mul(per_frame.u_view_projection, world));
     output.world_pos = world.xyz;
-    output.normal = mul((float3x3)draw_data.model, input.normal);
+    float orientation;
+    output.normal = termin_world_normal((float3x3)draw_data.model, input.normal, orientation);
     output.uv = input.uv;
     output.color = input.color;
     return output;

@@ -105,6 +105,22 @@ float3 termin_skinned_world_position(
     return termin_static_world_position(local_position, model);
 }
 
+// The rows of the cofactor matrix are det(M) * inverse(transpose(M)).
+// Normalization removes the magnitude of det(M), but not its sign.
+float3 termin_world_normal(float3x3 m, float3 normal, out float orientation) {
+    float3 c0 = cross(m[1], m[2]);
+    float3 c1 = cross(m[2], m[0]);
+    float3 c2 = cross(m[0], m[1]);
+    orientation = dot(m[0], c0) < 0.0 ? -1.0 : 1.0;
+    float3 n = float3(dot(c0, normal), dot(c1, normal), dot(c2, normal));
+    // At rank two the cofactor still describes a surviving surface.
+    // A collapsed surface has no unique normal. Keep the output finite.
+    if (dot(n, n) > 0.0) {
+        return orientation * normalize(n);
+    }
+    return dot(normal, normal) > 0.0 ? normalize(normal) : float3(0.0, 0.0, 1.0);
+}
+
 TerminWorldPositionNormal termin_static_world_position_normal(
     float3 position,
     float3 normal,
@@ -112,7 +128,8 @@ TerminWorldPositionNormal termin_static_world_position_normal(
 ) {
     TerminWorldPositionNormal output;
     output.position = termin_static_world_position(position, model);
-    output.normal = normalize(mul((float3x3)model, normal));
+    float orientation;
+    output.normal = termin_world_normal((float3x3)model, normal, orientation);
     return output;
 }
 
@@ -140,16 +157,18 @@ TerminWorldVertex termin_static_world_vertex(
 ) {
     TerminWorldVertex output;
     float4 world = mul(model, float4(position, 1.0));
-    float3x3 normal_matrix = (float3x3)model;
+    float3x3 model_linear = (float3x3)model;
+    float orientation;
     output.position = world.xyz;
-    output.normal = normalize(mul(normal_matrix, normal));
+    output.normal = termin_world_normal(model_linear, normal, orientation);
     output.uv = uv;
     output.tangent = float4(0.0, 0.0, 0.0, 0.0);
     if (length(tangent.xyz) > 0.001) {
-        float3 world_tangent = normalize(mul(normal_matrix, tangent.xyz));
-        world_tangent = normalize(
-            world_tangent - dot(world_tangent, output.normal) * output.normal);
-        output.tangent = float4(world_tangent, tangent.w);
+        float3 t = mul(model_linear, tangent.xyz);
+        float3 projected = t - dot(t, output.normal) * output.normal;
+        if (dot(projected, projected) > 1e-12 * dot(t, t)) {
+            output.tangent = float4(normalize(projected), tangent.w * orientation);
+        }
     }
     return output;
 }

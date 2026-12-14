@@ -25,6 +25,7 @@
 
 @stage vertex
 import termin_prelude;
+import termin_vertex_transform;
 
 struct VertexInput {
     float3 position : POSITION;
@@ -42,13 +43,13 @@ struct VertexOutput {
 [shader("vertex")]
 VertexOutput main(VertexInput input) {
     VertexOutput output;
-    float4 world = mul(u_model, float4(input.position, 1.0));
-    float3x3 normal_matrix = (float3x3)u_model;
-
-    output.world_pos = world.xyz;
-    output.normal_world = normalize(mul(normal_matrix, input.normal));
+    TerminWorldPositionNormal world = termin_static_world_position_normal(
+        input.position, input.normal, u_model);
+    output.world_pos = world.position;
+    output.normal_world = world.normal;
     output.uv = input.uv;
-    output.position = termin_to_native_clip(mul(u_projection, mul(u_view, world)));
+    output.position = termin_to_native_clip(
+        mul(u_projection, mul(u_view, float4(world.position, 1.0))));
     return output;
 }
 @endstage

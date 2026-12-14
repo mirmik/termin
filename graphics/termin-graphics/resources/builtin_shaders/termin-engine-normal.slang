@@ -1,4 +1,5 @@
 import termin_prelude;
+import termin_vertex_transform;
 
 struct PerFrame {
     column_major float4x4 u_view;
@@ -28,11 +29,11 @@ struct VertexOutput {
 [shader("vertex")]
 VertexOutput vs_main(VertexInput input) {
     VertexOutput output;
-    float3x3 normal_matrix = (float3x3)normal_draw.u_model;
-    output.world_normal = normalize(mul(normal_matrix, input.normal));
-
-    float4 world_pos = mul(normal_draw.u_model, float4(input.position, 1.0));
-    output.position = termin_to_native_clip(mul(per_frame.u_projection, mul(per_frame.u_view, world_pos)));
+    TerminWorldPositionNormal world = termin_static_world_position_normal(
+        input.position, input.normal, normal_draw.u_model);
+    output.world_normal = world.normal;
+    output.position = termin_to_native_clip(
+        mul(per_frame.u_projection, mul(per_frame.u_view, float4(world.position, 1.0))));
     return output;
 }
 

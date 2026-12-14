@@ -9,6 +9,7 @@
 
 @stage vertex
 import termin_prelude;
+import termin_vertex_transform;
 
 struct PerFrame
 {
@@ -54,7 +55,8 @@ VertexOutput main(VertexInput input)
     float4 world = mul(draw_data.u_model, float4(input.position, 1.0));
     output.position = termin_to_native_clip(mul(per_frame.u_projection, mul(per_frame.u_view, world)));
     output.world_pos = world.xyz;
-    output.normal_world = mul((float3x3)draw_data.u_model, input.normal);
+    float orientation;
+    output.normal_world = termin_world_normal((float3x3)draw_data.u_model, input.normal, orientation);
     return output;
 }
 @endstage
