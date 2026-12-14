@@ -1,4 +1,6 @@
 #include <cassert>
+#include <chrono>
+#include <cstdio>
 
 #include "termin_visual_scene/scene2d.hpp"
 
@@ -44,10 +46,68 @@ namespace {
         return result;
     }
 
+    void check_enumeration(size_t capacity, size_t count) {
+        int deletes = 0;
+        int destroys = 0;
+        termin::visual::TcVisualScene scene{tc_visual_scene_create()};
+        const auto add = [&] {
+            auto handle = scene.adopt(&make_payload(0, deletes, destroys)->item, delete_payload);
+            assert(handle);
+            return *handle;
+        };
+        std::vector<tc_graphic_item_handle> expected;
+        for (size_t i = 0; i < capacity; ++i) {
+            const auto handle = add();
+            expected.push_back(handle);
+        }
+        for (size_t i = 0; i < capacity - count; ++i)
+            assert(scene.destroy(expected[i]));
+        expected.erase(expected.begin(), expected.begin() + (capacity - count));
+        for (const size_t index : {count - 1, count / 2, size_t{0}}) {
+            const auto old = expected[index];
+            assert(scene.destroy(old));
+            expected.erase(expected.begin() + index);
+            expected.push_back(add());
+            assert(expected.back().index == old.index && expected.back().generation != old.generation);
+            assert(!scene.contains(old));
+        }
+        auto* replacement = make_payload(1, deletes, destroys);
+        assert(scene.replace(expected[0], &replacement->item, delete_payload));
+        tc_graphic_item* first = nullptr;
+        assert(tc_visual_scene_copy_items(scene.handle(), &first, 1) == count);
+        assert(first == &replacement->item);
+        assert(tc_visual_scene_copy_item_handles(scene.handle(), nullptr, 0) == count);
+        std::vector<tc_graphic_item_handle> handles(count);
+        std::vector<tc_graphic_item*> items(count);
+        constexpr int repeats = 16;
+        const auto start = std::chrono::steady_clock::now();
+        for (int i = 0; i < repeats; ++i) {
+            assert(tc_visual_scene_copy_items(scene.handle(), items.data(), count) == count);
+            assert(tc_visual_scene_copy_item_handles(scene.handle(), handles.data(), count) == count);
+        }
+        const auto elapsed = std::chrono::steady_clock::now() - start;
+        std::printf("VisualScene2D: %zu of %zu live, both copies %.2f us\n", count, capacity,
+                    std::chrono::duration<double, std::micro>(elapsed).count() / repeats);
+        for (size_t i = 0; i < count; ++i) {
+            assert(items[i] == scene.resolve(expected[i]));
+            assert(items[i] == scene.resolve(handles[i]));
+        }
+        const auto revision = tc_visual_scene_order_revision(scene.handle());
+        scene.clear();
+        assert(tc_visual_scene_order_revision(scene.handle()) != revision);
+        assert(scene.items().empty());
+        assert(deletes == static_cast<int>(capacity) + 4 && destroys == deletes);
+        tc_visual_scene_destroy(scene.handle());
+    }
+
 } // namespace
 
 int main() {
     using termin::visual::TcVisualScene;
+
+    for (size_t count : {128, 256, 512, 1024, 2048})
+        check_enumeration(count, count);
+    check_enumeration(16384, 128);
 
     int deletes = 0;
     int destroys = 0;

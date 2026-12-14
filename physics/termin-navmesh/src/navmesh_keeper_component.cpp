@@ -7,7 +7,6 @@
 #include <termin/navmesh/navmesh_query_space.hpp>
 #include <termin/navmesh/tc_navmesh_handle.hpp>
 #include <termin/tc_scene.hpp>
-#include <utility>
 
 #include "navmesh_debug_geometry.hpp"
 
@@ -48,43 +47,38 @@ namespace termin {
         (void)descriptor.commit();
     }
 
-    void NavMeshKeeperComponent::invalidate_debug_mesh() const {
-        _loaded_navmesh_uuid.clear();
-        _loaded_asset_path.clear();
-        _navmesh_debug_mesh = TcMesh();
-        _load_failed = false;
+    bool NavMeshKeeperComponent::DebugMeshCache::matches(const std::string& requested_uuid) const {
+        if (uuid != requested_uuid)
+            return false;
+        if (tc_navmesh_handle_is_invalid(handle))
+            return !tc_navmesh_contains(requested_uuid.c_str());
+        // A recycled handle can have the same UUID and tile revision.
+        return tc_navmesh_is_valid(handle) && tc_navmesh_get(handle)->tile_version == tile_version;
     }
 
-    bool NavMeshKeeperComponent::ensure_debug_mesh_loaded() const {
-        if (navmesh_uuid.empty()) {
-            invalidate_debug_mesh();
-            return false;
-        }
-        if (_loaded_navmesh_uuid == navmesh_uuid && _navmesh_debug_mesh.is_valid()) {
-            return true;
-        }
-        if (_loaded_navmesh_uuid == navmesh_uuid && _load_failed) {
-            return false;
-        }
+    void NavMeshKeeperComponent::retry_failed_debug_mesh_load() {
+        if (!_debug.mesh.is_valid())
+            _debug = {};
+    }
 
-        invalidate_debug_mesh();
-        _loaded_navmesh_uuid = navmesh_uuid;
+    bool NavMeshKeeperComponent::ensure_debug_mesh_loaded() {
+        if (_debug.matches(navmesh_uuid))
+            return _debug.mesh.is_valid();
 
-        TcNavMesh navmesh = TcNavMesh::from_uuid(navmesh_uuid);
+        _debug = {};
+        if (navmesh_uuid.empty())
+            return false;
+        _debug.uuid = navmesh_uuid;
+        const TcNavMesh navmesh = TcNavMesh::from_uuid(navmesh_uuid);
+        _debug.handle = navmesh.handle;
         if (!navmesh.is_valid()) {
             tc_log_warn("[NavMeshKeeperComponent] navmesh not found for uuid=%s", navmesh_uuid.c_str());
-            _load_failed = true;
             return false;
         }
-        _loaded_asset_path = navmesh.name();
-        _navmesh_debug_mesh = build_detour_debug_mesh(navmesh);
-
-        if (!_navmesh_debug_mesh.is_valid()) {
-            _load_failed = true;
-            return false;
-        }
-
-        return true;
+        _debug.mesh = build_detour_debug_mesh(navmesh);
+        // The lazy loader can publish tiles during the build.
+        _debug.tile_version = navmesh.tile_version();
+        return _debug.mesh.is_valid();
     }
 
     tc_phase_mask NavMeshKeeperComponent::get_phase_mask() const {
@@ -108,13 +102,13 @@ namespace termin {
         if (!navmesh_debug_geometry_visible(entity().scene().handle(), context.render_category_mask)) {
             return true;
         }
-        if (_loaded_navmesh_uuid != navmesh_uuid || !_navmesh_debug_mesh.is_valid()) {
+        if (!_debug.mesh.is_valid() || !_debug.matches(navmesh_uuid)) {
             return true;
         }
 
         const TcMaterial mat = _navmesh_debug_material;
         const auto material = mat.read_loaded();
-        const auto mesh = _navmesh_debug_mesh.read();
+        const auto mesh = _debug.mesh.read();
         if (!material || !mesh || mesh->index_count == 0) {
             return true;
         }

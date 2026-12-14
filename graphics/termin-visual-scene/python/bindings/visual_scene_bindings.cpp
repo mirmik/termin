@@ -466,7 +466,7 @@ NB_MODULE(_visual_scene_native, m) {
             nb::arg("item"))
         .def(
             "hit_test",
-            [](TcVisualScene self, float x, float y) -> nb::object {
+            [](const TcVisualScene& self, float x, float y) -> nb::object {
                 const auto hit = termin::visual::hit_test(self, {x, y});
                 return hit ? nb::cast(GraphicItemRef2D{self, *hit}) : nb::none();
             },

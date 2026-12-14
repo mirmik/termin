@@ -67,6 +67,27 @@ def test_destroy_subtree_invalidates_refs_and_generation_handles():
     tc_visual_scene_destroy(scene)
 
 
+@pytest.mark.parametrize("count", [128, 512, 2048])
+def test_items_after_hit_test_preserve_adoption_order(count):
+    scene = tc_visual_scene_create()
+    try:
+        groups = [scene.create_group() for _ in range(count)]
+        lower = scene.create_hit_region_rect((0.0, 0.0, 1.0, 1.0))
+        upper = scene.create_hit_region_rect((0.0, 0.0, 1.0, 1.0))
+        assert scene.hit_test(0.5, 0.5) == upper
+        assert scene.items == [*groups, lower, upper]
+        lower.z_order = 1
+        assert scene.hit_test(0.5, 0.5) == lower
+        assert groups[0].destroy()
+        newest = scene.create_group()
+        assert scene.items == [*groups[1:], lower, upper, newest]
+        scene.clear()
+        assert scene.hit_test(0.5, 0.5) is None
+        assert not newest.valid
+    finally:
+        tc_visual_scene_destroy(scene)
+
+
 def test_cross_scene_parent_is_rejected():
     first = tc_visual_scene_create()
     second = tc_visual_scene_create()
