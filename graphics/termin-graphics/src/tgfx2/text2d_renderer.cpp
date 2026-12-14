@@ -277,17 +277,20 @@ namespace tgfx {
         draw_mesh_linear(vertices, termin::srgb_to_linear(color), display_px, font, coverage_gamma);
     }
 
-    void Text2DRenderer::draw_mesh_linear(std::span<const Text2DVertex> vertices,
+    bool Text2DRenderer::draw_mesh_linear(std::span<const Text2DVertex> vertices,
                                           termin::LinearColor color,
                                           float display_px,
                                           FontAtlas* font,
                                           std::optional<float> coverage_gamma) {
-        if (vertices.empty() || vertices.size() % 3 != 0 || font == nullptr || ctx_ == nullptr) {
-            return;
+        if (vertices.empty())
+            return true;
+        if (vertices.size() % 3 != 0 || font == nullptr || ctx_ == nullptr) {
+            tc::Log::error("[Text2DRenderer] drawing a text mesh requires triangles, a font and an active frame");
+            return false;
         }
         if (coverage_gamma.has_value() && (!std::isfinite(*coverage_gamma) || *coverage_gamma <= 0.0f)) {
             tc::Log::error("[Text2DRenderer] per-mesh coverage gamma must be finite and positive");
-            return;
+            return false;
         }
         ensure_shader_(ctx_->device());
 
@@ -296,7 +299,7 @@ namespace tgfx {
         const auto& shader = use_sdf ? sdf_shader_ : shader_;
         if (!shader.vertex_shader || !shader.fragment_shader) {
             tc::Log::error("[Text2DRenderer] %s shader is unavailable; skipping text mesh", use_sdf ? "SDF" : "bitmap");
-            return;
+            return false;
         }
 
         ctx.bind_shader(shader.vertex_shader, shader.fragment_shader);
@@ -342,6 +345,7 @@ namespace tgfx {
                           {vertex.position.x, vertex.position.y, 0.0f, vertex.uv.x, vertex.uv.y, 0.0f, 0.0f});
         }
         ctx.draw_immediate_triangles(packed.data(), static_cast<uint32_t>(vertices.size()));
+        return true;
     }
 
     void Text2DRenderer::end() {

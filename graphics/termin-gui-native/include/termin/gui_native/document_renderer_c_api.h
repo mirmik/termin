@@ -49,7 +49,9 @@ TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_set_metrics(
 TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_prepare_layout(tc_document_renderer_handle renderer);
 /* Returns a borrowed RGBA16F DisplayLinear texture ID, valid on the borrowed
  * graphics device until resize/next render/destroy. Presentation must apply the
- * normal DisplayLinear -> output transfer (e.g. the D3DImage presenter). */
+ * normal DisplayLinear -> output transfer (e.g. the D3DImage presenter).
+ * A failed frame returns false, clears out_texture and records a diagnostic.
+ * The caller still owns the renderer and must destroy it before its hosts. */
 TERMIN_GUI_NATIVE_RENDERER_API bool tc_document_renderer_render(
     tc_document_renderer_handle renderer, uint32_t* out_texture);
 /* Pointer positions are document logical units (physical pixels / density).

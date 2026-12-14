@@ -276,7 +276,15 @@ sync_staged_dir() {
 
 sync_staged_dir bin
 sync_staged_dir include
-sync_staged_dir share
+# The shader installer owns only manifest entries. A mirror of share/ would
+# delete unrelated shaders and bypass stamp cleanup in an existing SDK.
+if [[ -f "$INSTALL_STAGING_DIR/share/termin/builtin-shader-artifacts.json" ]]; then
+    sync_staged_dir share --exclude '/termin/shaders/' --exclude '/termin/builtin-shader-artifacts.json' \
+        --exclude '/termin/.build/shaders/'
+    cmake --install "$BUILD_DIR" --prefix "$SDK_PREFIX" --component termin_builtin_shader_artifacts
+else
+    sync_staged_dir share
+fi
 sync_staged_dir lib --exclude '/python*/'
 
 # The staged lib/ tree intentionally does not own the bundled CPython shared

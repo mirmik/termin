@@ -230,10 +230,13 @@ bool tc_document_renderer_render(tc_document_renderer_handle handle, uint32_t* o
     return access(handle, [&](Entry& entry) {
         if (!out_texture)
             throw std::invalid_argument("render texture output is null");
+        entry.sink.texture = {};
         if (!entry.renderer->render_frame())
-            throw std::runtime_error("native document renderer produced no frame");
+            throw std::runtime_error("document paint failed; check shader and draw-list diagnostics in the native log");
+        if (!entry.sink.texture)
+            throw std::runtime_error("document renderer did not publish a texture");
         *out_texture = entry.sink.texture.id;
-        return *out_texture != 0;
+        return true;
     });
 }
 

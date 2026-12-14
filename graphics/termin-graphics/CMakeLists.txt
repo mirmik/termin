@@ -1407,14 +1407,12 @@ install(DIRECTORY resources/builtin_shaders
     DESTINATION ${CMAKE_INSTALL_DATADIR}/termin
 )
 
-install(DIRECTORY "${CMAKE_BINARY_DIR}/share/termin/shaders"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/termin
-    OPTIONAL
-)
-install(FILES "${CMAKE_BINARY_DIR}/share/termin/builtin-shader-artifacts.json"
-    DESTINATION ${CMAKE_INSTALL_DATADIR}/termin
-    OPTIONAL
-)
+if(TERMIN_BUILD_BUILTIN_SHADER_ARTIFACTS)
+    configure_file(cmake/install_builtin_shader_artifacts.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/install_builtin_shader_artifacts.cmake" @ONLY)
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/install_builtin_shader_artifacts.cmake"
+        COMPONENT termin_builtin_shader_artifacts)
+endif()
 
 # --- CMake config for find_package ---
 install(EXPORT termin_graphicsTargets

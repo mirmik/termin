@@ -452,17 +452,15 @@ namespace termin {
         return true;
     }
 
+    static std::filesystem::path shader_cache_root(const ShaderArtifactResolver& resolver) {
+        const auto cache = resolver.cache_root();
+        return cache.empty() ? std::filesystem::path(resolver.artifact_root()) / ".build" / "shaders"
+                             : std::filesystem::path(cache);
+    }
+
     static std::filesystem::path
     shader_cache_source_path(const ShaderArtifactResolver& resolver, const tc_shader* shader, tgfx::ShaderStage stage) {
-        const std::string& cache_root = resolver.cache_root();
-        if (!cache_root.empty()) {
-            return std::filesystem::path(cache_root) / "source" /
-                   (std::string(shader->uuid) + "." + stage_extension(stage) + "." +
-                    shader_source_extension((tc_shader_language)shader->language));
-        }
-
-        const std::string& artifact_root = resolver.artifact_root();
-        return std::filesystem::path(artifact_root) / ".build" / "shaders" / "source" /
+        return shader_cache_root(resolver) / "source" /
                (std::string(shader->uuid) + "." + stage_extension(stage) + "." +
                 shader_source_extension((tc_shader_language)shader->language));
     }
@@ -1334,18 +1332,22 @@ namespace termin {
     static std::filesystem::path engine_shader_cache_source_path(const ShaderArtifactResolver& resolver,
                                                                  const tgfx::EngineShaderStageSource& shader,
                                                                  tc_shader_language language) {
-        const std::string& cache_root = resolver.cache_root();
-        if (!cache_root.empty()) {
-            return std::filesystem::path(cache_root) / "source" /
-                   (std::string(shader.uuid) + "." + stage_extension(shader.stage) + "." +
-                    shader_source_extension(language));
-        }
-
-        const std::string& artifact_root = resolver.artifact_root();
-        return std::filesystem::path(artifact_root) / ".build" / "shaders" / "source" /
+        return shader_cache_root(resolver) / "source" /
                (std::string(shader.uuid) + "." + stage_extension(shader.stage) + "." +
                 shader_source_extension(language));
     }
+
+    // A build/SDK tree is an offline product, even when a legacy dev host
+    // points its writable resolver at it. Keep the whole dev triplet together.
+    static std::string primary_shader_artifact_root(const ShaderArtifactResolver& resolver) {
+        const auto root = resolver.artifact_root();
+        if (root.empty() || !resolver.dev_compile_enabled())
+            return root;
+        if (is_existing_file(std::filesystem::path(root) / "builtin-shader-artifacts.json"))
+            return (shader_cache_root(resolver) / "artifacts").string();
+        return root;
+    }
+
     static bool shader_artifact_relative_path(const char* shader_uuid,
                                               tgfx::ShaderArtifactTarget target,
                                               tgfx::ShaderStage stage,
@@ -1382,7 +1384,7 @@ namespace termin {
             return false;
         }
 
-        const std::string& root = resolver.artifact_root();
+        const auto root = primary_shader_artifact_root(resolver);
         if (root.empty() && !resolver.has_read_callback()) {
             return false;
         }
@@ -1430,7 +1432,7 @@ namespace termin {
                 candidates.push_back(std::move(candidate));
             }
         };
-        if (const auto root = resolver.artifact_root(); !root.empty()) {
+        if (const auto root = primary_shader_artifact_root(resolver); !root.empty()) {
             append_unique(std::filesystem::path(root) / relative_path);
         } else if (resolver.has_read_callback()) {
             append_unique(relative_path);

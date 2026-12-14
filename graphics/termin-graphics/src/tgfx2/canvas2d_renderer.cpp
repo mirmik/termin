@@ -810,13 +810,13 @@ namespace tgfx {
                             vertex.position.x -= static_cast<float>(viewport_x_);
                             vertex.position.y -= static_cast<float>(viewport_y_);
                         }
-                        flush_();
-                        text2d_.draw_mesh_linear(text_vertices,
-                                                 with_opacity(value.color, opacities.back()),
-                                                 size.line_px,
-                                                 font,
-                                                 value.coverage_gamma);
-                        return true;
+                        if (!flush_())
+                            return false;
+                        return text2d_.draw_mesh_linear(text_vertices,
+                                                        with_opacity(value.color, opacities.back()),
+                                                        size.line_px,
+                                                        font,
+                                                        value.coverage_gamma);
                     }
                     return false;
                 },

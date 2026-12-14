@@ -13,7 +13,9 @@
 #include <cstring>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -58,6 +60,57 @@ struct Services {
     }
 };
 
+// The C registry retains the renderer even if a check throws. Retire it while
+// its callback state, borrowed document and graphics host are all still live.
+struct RenderSession {
+    tc_ui_document_handle document = tc_ui_document_create();
+    Services services;
+
+    tc_document_renderer_config config() {
+        return {sizeof(tc_document_renderer_config), TERMIN_GUI_NATIVE_TEST_FONT, 14, 64, 48, 2.0f, &services,
+                &Services::set_text_input, &Services::copy_clipboard, &Services::set_clipboard, &Services::set_cursor};
+    }
+
+    ~RenderSession() {
+        if (tc_document_renderer_is_valid(services.renderer))
+            tc_document_renderer_destroy(services.renderer);
+        tc_ui_document_destroy(document);
+    }
+};
+
+void check_rejected_shader(tgfx::BackendType backend, const std::string& root, std::string_view rejected) {
+    const termin::ShaderArtifactResolver files(root, "", "", false);
+    auto graphics = tgfx::GraphicsHost::create_isolated(backend);
+    graphics->configure_shader_artifacts(termin::ShaderArtifactResolver(
+        root, "", "", false, false, [&, rejected](std::string_view path, std::vector<uint8_t>& out) {
+            if (path.find(rejected) != std::string_view::npos && path.ends_with(".artifact")) {
+                constexpr std::string_view stale = "shader_version=999\n";
+                out.assign(stale.begin(), stale.end());
+                return true;
+            }
+            return files.read_artifact(path, out);
+        }));
+    RenderSession session;
+    const auto config = session.config();
+    session.services.renderer = tc_document_renderer_create(session.document, graphics.get(), &config);
+    const auto handle = session.services.renderer;
+    check(tc_document_renderer_is_valid(handle), "negative test renderer creation failed");
+    termin::gui_native::TcDocument document(session.document);
+    auto* input = new termin::gui_native::TextInput();
+    document.adopt(input);
+    document.add_root(*input);
+    document.layout_roots({0, 0, 32, 24});
+    input->set_text("test");
+    uint32_t texture = 123;
+    check(!tc_document_renderer_render(handle, &texture) && texture == 0, "rejected shader published a frame");
+    char error[256]{};
+    check(tc_document_renderer_copy_last_error(handle, error, sizeof(error)) > 1 &&
+              std::strstr(error, "paint failed"), "rejected shader did not report a paint error");
+    check(tc_document_renderer_destroy(handle) && !tc_document_renderer_is_valid(handle) &&
+              !session.services.text_input && document.valid() && !graphics->is_closed(),
+          "failed frame prevented orderly renderer shutdown");
+}
+
 } // namespace
 
 int main() {
@@ -77,15 +130,16 @@ int main() {
             std::printf("document renderer C ABI test skipped: no headless GPU backend\n");
             return 77;
         }
-        auto graphics = tgfx::GraphicsHost::create_isolated(backend);
         const char* artifact_root = std::getenv("TERMIN_SHADER_ARTIFACT_ROOT");
-        graphics->configure_shader_artifacts(termin::ShaderArtifactResolver(
-            artifact_root && artifact_root[0] ? artifact_root : TERMIN_GUI_NATIVE_TEST_ARTIFACT_ROOT, "", "", false));
-        const auto document = tc_ui_document_create();
-        Services services;
-        const tc_document_renderer_config config{
-            sizeof(tc_document_renderer_config), TERMIN_GUI_NATIVE_TEST_FONT, 14, 64, 48, 2.0f, &services,
-            &Services::set_text_input, &Services::copy_clipboard, &Services::set_clipboard, &Services::set_cursor};
+        const std::string root = artifact_root && artifact_root[0] ? artifact_root : TERMIN_GUI_NATIVE_TEST_ARTIFACT_ROOT;
+        check_rejected_shader(backend, root, "termin-engine-canvas2d-solid.");
+        check_rejected_shader(backend, root, "termin-engine-text2d");
+        auto graphics = tgfx::GraphicsHost::create_isolated(backend);
+        graphics->configure_shader_artifacts(termin::ShaderArtifactResolver(root, "", "", false));
+        RenderSession session;
+        const auto document = session.document;
+        auto& services = session.services;
+        const auto config = session.config();
         services.renderer = tc_document_renderer_create(document, graphics.get(), &config);
         check(tc_document_renderer_is_valid(services.renderer), "renderer creation failed");
         check(services.text_input, "native renderer did not enable host text input");
@@ -149,8 +203,6 @@ int main() {
         check(tc_document_renderer_is_valid(services.renderer) &&
                   !tc_document_renderer_handle_eq(stale, services.renderer), "recreated renderer reused a stale generation");
         check(tc_document_renderer_destroy(services.renderer), "recreated renderer destruction failed");
-        tc_ui_document_destroy(document);
-        graphics->close();
         std::printf("document renderer C ABI tests passed\n");
         return 0;
     } catch (const std::exception& error) {

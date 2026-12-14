@@ -427,8 +427,12 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
     staged_source_dir = output_root / "builtin_shaders"
     synchronize_sources(source_dir, staged_source_dir)
     desired = {entry["path"] for entry in artifacts}
+    # Offline artifacts have no dev compiler stamp. This includes cache hits:
+    # a previous runtime could write a stamp without changing either payload.
+    for path in desired:
+        (output_root / (path + ".artifact")).unlink(missing_ok=True)
     for path in previous.keys() - desired:
-        for name in (path, previous[path].get("layout")):
+        for name in (path, previous[path].get("layout"), path + ".artifact"):
             if is_artifact_path(name):
                 (output_root / name).unlink(missing_ok=True)
 

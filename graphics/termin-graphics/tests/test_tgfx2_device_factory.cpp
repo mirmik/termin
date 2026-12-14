@@ -1072,6 +1072,30 @@ TEST_CASE("scene preparation and device stage reads share artifact keys without 
     CHECK_EQ(fixture.attempts(), 7);
 }
 
+TEST_CASE("dev compilation keeps stamped shaders out of a built-in artifact tree") {
+    FailedShaderCompileFixture fixture;
+    REQUIRE(fixture.shader != nullptr);
+    const auto offline = fixture.artifact();
+    fixture.write(offline, "OFFLINE");
+    fixture.write(fixture.root / "writable" / "builtin-shader-artifacts.json", "{}");
+    fixture.write(fixture.root / "succeed", "");
+    const auto cached = fixture.artifact();
+    REQUIRE(cached != offline);
+    std::vector<uint8_t> bytes;
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(read_test_text_file(cached), "COMPILED");
+    CHECK(std::filesystem::exists(cached.string() + ".layout.json"));
+    CHECK_FALSE(std::filesystem::exists(offline.string() + ".artifact"));
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(fixture.attempts(), 1);
+    fixture.write(cached.string() + ".artifact", "shader_version=999\n");
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(fixture.attempts(), 2);
+    fixture.resolver.set_dev_compile_enabled(false);
+    REQUIRE(fixture.load(bytes));
+    CHECK_EQ(std::string(bytes.begin(), bytes.end()), "OFFLINE");
+}
+
 TEST_CASE("shader artifact failures retry only after changed inputs or explicit retry") {
     using Status = termin::ShaderArtifactLoadStatus;
     FailedShaderCompileFixture fixture;
