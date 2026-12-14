@@ -78,7 +78,7 @@ typedef struct tc_mesh {
     size_t submesh_count;
     tc_vertex_layout layout;
     uint8_t draw_mode;                  // tc_draw_mode (TC_DRAW_TRIANGLES or TC_DRAW_LINES)
-    struct tc_mesh_query_cache* _cache; // private, synchronized per version
+    struct tc_mesh_query_cache* _cache; // private, shared only for the same buffers and ranges
 } tc_mesh;
 
 // ============================================================================
@@ -179,8 +179,8 @@ TGFX_API bool tc_mesh_get_position3f(const tc_mesh* mesh, uint32_t vertex_index,
 
 // Conservative mesh-local bounds of the vertices referenced by one submesh,
 // including its signed vertex_offset. Requires resident, loaded CPU data and a
-// float32x3 position attribute. Registry versions cache results under a
-// per-version mutex. Standalone geometry is scanned without storing state.
+// float32x3 position attribute. Publications with the same buffers and
+// ranges share a synchronized cache. Standalone geometry uses a fresh scan.
 // Unavailable bounds leave the output unchanged.
 TGFX_API bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t submesh_index, tc_aabb* out_bounds);
 

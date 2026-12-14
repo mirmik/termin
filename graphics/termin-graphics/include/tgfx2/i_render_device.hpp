@@ -456,7 +456,8 @@ namespace tgfx {
         // tc_* registries are the canonical engine resource layer; each backend
         // materializes resources into device-owned GPU objects. The mesh
         // caller keeps its immutable version pinned through command recording.
-        // Cache keys include index, generation and geometry version.
+        // Mesh cache keys include index, generation and buffer version.
+        // Draw modes and sections belong to the caller's selected publication.
         // Shader callers pin the immutable source version through recording.
         // Texture callers pin the version through recording. Sampler-only
         // changes share an image. Bind the sampler from the same read.

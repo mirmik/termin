@@ -27,6 +27,7 @@
 #include "tgfx2/tc_shader_bridge.hpp"
 
 #include "tgfx2_ordered_mrt_smoke.hpp"
+#include "tgfx2_resource_cache_smoke.hpp"
 #include "tgfx2_vulkan_sampler_smoke.hpp"
 
 extern "C" {
@@ -1263,6 +1264,10 @@ int main(int argc, char** argv) {
            caps.supports_geometry_shaders ? "yes" : "no");
 
     auto* vulkan_device = static_cast<tgfx::VulkanRenderDevice*>(device.get());
+    if (!tgfx::tests::verify_resource_cache_edits(*device, vertex_src, fragment_src)) {
+        fprintf(stderr, "Vulkan mesh or shader cache failed after a resource edit\n");
+        return 1;
+    }
     if (!verify_texture_bridge_loading(*device))
         return 1;
     const uint8_t rgb8_pixel[] = {17, 99, 231};

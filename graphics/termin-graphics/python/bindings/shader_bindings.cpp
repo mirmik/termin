@@ -578,7 +578,7 @@ namespace tgfx_bindings {
                                                 uint32_t,
                                                 uint32_t,
                                                 uint32_t>>& entries) {
-                    auto draft = writable_shader(self).edit();
+                    auto& shader = writable_shader(self);
                     std::vector<tc_shader_resource_binding> bindings;
                     bindings.reserve(entries.size());
                     for (const auto& item : entries) {
@@ -594,9 +594,7 @@ namespace tgfx_bindings {
                         binding.size = std::get<6>(item);
                         bindings.push_back(binding);
                     }
-                    if (!draft || !tc_shader_set_resource_layout(draft.get(), bindings.data(),
-                                                                  static_cast<uint32_t>(bindings.size())) ||
-                        !draft.commit()) {
+                    if (!shader.set_resource_layout(bindings.data(), static_cast<uint32_t>(bindings.size()))) {
                         tc_log_error("TcShader.set_resource_layout failed for '%s'", self.uuid());
                         throw std::runtime_error("Cannot publish shader resource layout");
                     }
@@ -733,7 +731,7 @@ namespace tgfx_bindings {
                 [](TcShader& self,
                    const std::vector<std::tuple<std::string, std::string, uint32_t, uint32_t>>& entries,
                    uint32_t block_size) {
-                    auto draft = writable_shader(self).edit();
+                    auto& shader = writable_shader(self);
                     std::vector<tc_material_ubo_entry> buf;
                     buf.reserve(entries.size());
                     for (const auto& t : entries) {
@@ -748,8 +746,8 @@ namespace tgfx_bindings {
                         e.size = std::get<3>(t);
                         buf.push_back(e);
                     }
-                    if (!draft || !tc_shader_set_material_ubo_layout(draft.get(), buf.data(),
-                            static_cast<uint32_t>(buf.size()), buf.empty() ? 0 : block_size) || !draft.commit()) {
+                    if (!shader.set_material_ubo_layout(buf.data(), static_cast<uint32_t>(buf.size()),
+                                                        buf.empty() ? 0 : block_size)) {
                         tc_log_error("TcShader.set_material_ubo_layout failed for '%s'", self.uuid());
                         throw std::runtime_error("Cannot publish shader material UBO layout");
                     }

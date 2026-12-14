@@ -1,5 +1,6 @@
 #pragma once
 #include <tgfx/resources/tc_mesh_registry.h>
+#include <stdatomic.h>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -37,6 +38,7 @@ static inline void mesh_mutex_destroy(mesh_mutex* m) {
 #endif
 
 typedef struct tc_mesh_query_cache {
+    _Atomic uint32_t refs;
     mesh_mutex mutex;
     struct tc_mesh_bounds_cache_entry* entries;
     size_t count;

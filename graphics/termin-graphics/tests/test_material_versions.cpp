@@ -179,6 +179,7 @@ TEST_CASE("uniform writes update the current material in place across all phases
         CHECK(!owner.set_uniform_float("value", 2.f));
         REQUIRE(publish(owner, 0, shader, texture, 2));
         REQUIRE(tc_shader_release_handle(shader));
+        REQUIRE(tc_texture_release_handle(texture));
         auto held = owner.read();
         REQUIRE(matches(held, 1, 2));
         REQUIRE(owner.set_uniform_float("value", 5.f));
@@ -201,7 +202,7 @@ TEST_CASE("uniform writes update the current material in place across all phases
         CHECK(!owner.set_uniform_float("value", 9.f));
         CHECK(tc_material_phase_find_uniform(held.get_phase(0), "value")->data.f == 5.f);
     }
-    CHECK(tc_texture_destroy(texture));
+    CHECK(!tc_texture_is_valid(texture));
 }
 
 TEST_CASE("failed edits cannot change working data or leak candidate dependencies") {

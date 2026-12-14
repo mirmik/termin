@@ -475,8 +475,7 @@ tc_shader* tc_shader_edit_empty(tc_shader_handle h, uint32_t expected) {
     memcpy(d->uuid, info.uuid, sizeof(d->uuid));
     return d;
 }
-tc_shader* tc_shader_edit_begin(tc_shader_handle h) {
-    const tc_shader* current = tc_shader_read(h);
+static tc_shader* edit_from_read(tc_shader_handle h, const tc_shader* current) {
     if (!current)
         return tc_shader_edit_empty(h, 0);
     tc_shader* d = tc_shader_clone(current);
@@ -485,6 +484,11 @@ tc_shader* tc_shader_edit_begin(tc_shader_handle h) {
         d->_edit->target = h;
         d->_edit->expected = current->version;
     }
+    return d;
+}
+tc_shader* tc_shader_edit_begin(tc_shader_handle h) {
+    const tc_shader* current = tc_shader_read(h);
+    tc_shader* d = edit_from_read(h, current);
     tc_shader_read_release(current);
     return d;
 }
@@ -532,6 +536,142 @@ static bool publish_shader(tc_shader* d, const tc_shader* guard, const tc_resour
 bool tc_shader_edit_commit(tc_shader* d) {
     return publish_shader(d, NULL, NULL);
 }
+
+// An unpublished record remains readable, but even an equivalent assignment
+// through it must fail. A declaration without a first publication is writable.
+static bool read_for_update(tc_shader_handle h, const tc_shader** current) {
+    const tc_resource_snapshot* held = NULL;
+    tc_resource_record_info info;
+    if (!store || !tc_resource_store_read_info(store, h, &info, &held) || !info.published) {
+        tc_resource_snapshot_release(held);
+        tc_log_error("tc_shader: cannot update invalid or unpublished shader (%u,%u)", h.index, h.generation);
+        return false;
+    }
+    *current = tc_resource_snapshot_data(held);
+    return true;
+}
+
+static bool commit_update(tc_shader* d) {
+    if (d && tc_shader_edit_commit(d))
+        return true;
+    tc_shader_edit_discard(d);
+    tc_log_error("tc_shader: failed to publish shader update");
+    return false;
+}
+
+bool tc_shader_update_features(tc_shader_handle h, uint32_t mask, uint32_t values) {
+    const tc_shader* current;
+    if (!read_for_update(h, &current))
+        return false;
+    const uint32_t features = ((current ? current->features : 0) & ~mask) | (values & mask);
+    if (current && current->features == features) {
+        tc_shader_read_release(current);
+        return true;
+    }
+    tc_shader* d = edit_from_read(h, current);
+    tc_shader_read_release(current);
+    if (d)
+        d->features = features;
+    return commit_update(d);
+}
+
+bool tc_shader_update_language(tc_shader_handle h, tc_shader_language language) {
+    if (!tc_shader_language_valid(language)) {
+        tc_log_error("tc_shader_update_language: invalid language %u", (unsigned)language);
+        return false;
+    }
+    const tc_shader* current;
+    if (!read_for_update(h, &current))
+        return false;
+    if (current && current->language == (uint32_t)language) {
+        tc_shader_read_release(current);
+        return false;
+    }
+    tc_shader* d = edit_from_read(h, current);
+    tc_shader_read_release(current);
+    if (d && !tc_shader_set_language(d, language)) {
+        tc_shader_edit_discard(d);
+        return false;
+    }
+    return commit_update(d);
+}
+
+bool tc_shader_update_artifact_policy(tc_shader_handle h, tc_shader_artifact_policy policy) {
+    if (!tc_shader_artifact_policy_valid(policy)) {
+        tc_log_error("tc_shader_update_artifact_policy: invalid policy %u", (unsigned)policy);
+        return false;
+    }
+    const tc_shader* current;
+    if (!read_for_update(h, &current))
+        return false;
+    if ((current ? current->artifact_policy : TC_SHADER_ARTIFACT_OPTIONAL) == (uint32_t)policy) {
+        tc_shader_read_release(current);
+        return false;
+    }
+    tc_shader* d = edit_from_read(h, current);
+    tc_shader_read_release(current);
+    if (d && !tc_shader_set_artifact_policy(d, policy)) {
+        tc_shader_edit_discard(d);
+        return false;
+    }
+    return commit_update(d);
+}
+
+bool tc_shader_update_material_ubo_layout(tc_shader_handle h,
+                                          const tc_material_ubo_entry* entries,
+                                          uint32_t count,
+                                          uint32_t block_size) {
+    const tc_shader* current;
+    if (!read_for_update(h, &current))
+        return false;
+    if (tc_shader_material_ubo_matches(current, entries, count, block_size)) {
+        tc_shader_read_release(current);
+        return true;
+    }
+    tc_shader* d = edit_from_read(h, current);
+    bool ok = d && tc_shader_set_material_ubo_layout(d, entries, count, block_size);
+    tc_shader_read_release(current);
+    if (!ok) {
+        tc_shader_edit_discard(d);
+        return false;
+    }
+    return commit_update(d);
+}
+
+bool tc_shader_update_resource_layout(tc_shader_handle h, const tc_shader_resource_binding* bindings, uint32_t count) {
+    const tc_shader* current;
+    if (!read_for_update(h, &current))
+        return false;
+    if (tc_shader_bindings_match(current, bindings, count)) {
+        tc_shader_read_release(current);
+        return true;
+    }
+
+    // Normalize unsorted input using the very same validation, truncation
+    // and sorting as a draft. Only this small descriptor needs storage.
+    tc_shader layout = {0};
+    if (!tc_shader_set_resource_layout(&layout, bindings, count)) {
+        tc_shader_read_release(current);
+        return false;
+    }
+    if (count > 1 && tc_shader_bindings_match(current, layout.resource_bindings, count)) {
+        tc_shader_set_resource_layout(&layout, NULL, 0);
+        tc_shader_read_release(current);
+        return true;
+    }
+    tc_shader* d = edit_from_read(h, current);
+    tc_shader_read_release(current);
+    if (!d) {
+        tc_shader_set_resource_layout(&layout, NULL, 0);
+        return false;
+    }
+    tc_shader_set_resource_layout(d, NULL, 0);
+    d->resource_bindings = layout.resource_bindings;
+    d->resource_binding_count = layout.resource_binding_count;
+    d->has_resource_layout = layout.has_resource_layout;
+    return commit_update(d);
+}
+
 const tc_shader* tc_shader_edit_commit_read(tc_shader* d) {
     const tc_resource_snapshot* held = NULL;
     return publish_shader(d, NULL, &held) ? tc_resource_snapshot_data(held) : NULL;

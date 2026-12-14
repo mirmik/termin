@@ -40,6 +40,10 @@ TGFX_API const tc_mesh* tc_mesh_read_loaded(tc_mesh_handle h);
 TGFX_API const tc_mesh* tc_mesh_read_retain(const tc_mesh* mesh);
 TGFX_API void tc_mesh_read_release(const tc_mesh* mesh);
 TGFX_API uint32_t tc_mesh_version(tc_mesh_handle h);
+// Version that introduced this retained read's vertex/index buffers. Use
+// with the handle generation for GPU storage, not for draw or section state.
+// Returns zero for a null or standalone mesh.
+TGFX_API uint32_t tc_mesh_buffer_version(const tc_mesh* mesh);
 // Remove lookup entries while existing owners retain their pool slot.
 TGFX_API bool tc_mesh_unpublish(tc_mesh_handle h);
 
@@ -91,6 +95,11 @@ typedef void (*tc_mesh_destroy_hook_fn)(tc_mesh_handle handle, uint32_t version,
 
 TGFX_API bool tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data);
 TGFX_API void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data);
+
+// Same subscription rules. Fires only after the last publication sharing
+// the arrays is released. The version is the one from tc_mesh_buffer_version.
+TGFX_API bool tc_mesh_registry_add_buffer_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data);
+TGFX_API void tc_mesh_registry_remove_buffer_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user_data);
 
 // ============================================================================
 // Mesh data helpers
@@ -153,6 +162,8 @@ TGFX_API bool tc_mesh_set_data(tc_mesh_handle h,
                                const uint32_t* indices,
                                size_t index_count,
                                const char* name);
+// Metadata edits share vertex/index storage. Equivalent normalized sections
+// are a no-op. An empty list restores the default section for an indexed mesh.
 TGFX_API bool tc_mesh_set_submeshes(tc_mesh_handle h, const tc_submesh* submeshes, size_t submesh_count);
 TGFX_API bool tc_mesh_set_draw_mode(tc_mesh_handle h, tc_draw_mode mode);
 TGFX_API bool tc_mesh_replace_content(tc_mesh_handle h, uint32_t expected_version, const tc_mesh* source);

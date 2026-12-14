@@ -15,9 +15,18 @@ static mesh_mutex bootstrap_mutex = MESH_MUTEX_INITIALIZER;
 static uint64_t next_uuid = 1;
 static uint64_t loader_token;
 
+// No references to previous publications. Metadata-only edits share the
+// buffers directly, so an arbitrary run of edits has bounded release depth.
+typedef struct mesh_buffers {
+    _Atomic uint32_t refs;
+    uint32_t version;
+    void* vertices;
+    uint32_t* indices;
+} mesh_buffers;
+
 typedef struct mesh_version {
     tc_mesh data;
-    tc_mesh_query_cache cache;
+    mesh_buffers* buffers;
     char name[];
 } mesh_version;
 
@@ -31,14 +40,15 @@ typedef struct mesh_hook {
 } mesh_hook;
 
 static mesh_mutex hook_mutex = MESH_MUTEX_INITIALIZER;
-static mesh_hook hooks[TC_MAX_MESH_DESTROY_HOOKS];
+static mesh_hook version_hooks[TC_MAX_MESH_DESTROY_HOOKS];
+static mesh_hook buffer_hooks[TC_MAX_MESH_DESTROY_HOOKS];
 #ifdef _WIN32
 static CONDITION_VARIABLE hook_idle = CONDITION_VARIABLE_INIT;
 #else
 static pthread_cond_t hook_idle = PTHREAD_COND_INITIALIZER;
 #endif
 
-bool tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+static bool add_hook(mesh_hook* hooks, tc_mesh_destroy_hook_fn cb, void* user) {
     if (!cb)
         return false;
     mesh_lock(&hook_mutex);
@@ -54,7 +64,7 @@ bool tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
     return false;
 }
 
-void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+static void remove_hook(mesh_hook* hooks, tc_mesh_destroy_hook_fn cb, void* user) {
     mesh_lock(&hook_mutex);
     for (size_t i = 0; i < TC_MAX_MESH_DESTROY_HOOKS; ++i) {
         mesh_hook* hook = &hooks[i];
@@ -74,9 +84,23 @@ void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user
     mesh_unlock(&hook_mutex);
 }
 
-static void dispose_mesh(void* payload) {
-    mesh_version* version = payload;
-    const tc_mesh* mesh = &version->data;
+bool tc_mesh_registry_add_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+    return add_hook(version_hooks, cb, user);
+}
+
+void tc_mesh_registry_remove_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+    remove_hook(version_hooks, cb, user);
+}
+
+bool tc_mesh_registry_add_buffer_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+    return add_hook(buffer_hooks, cb, user);
+}
+
+void tc_mesh_registry_remove_buffer_destroy_hook(tc_mesh_destroy_hook_fn cb, void* user) {
+    remove_hook(buffer_hooks, cb, user);
+}
+
+static void notify_hooks(mesh_hook* hooks, tc_mesh_handle handle, uint32_t version) {
     mesh_lock(&hook_mutex);
     for (size_t i = 0; i < TC_MAX_MESH_DESTROY_HOOKS; ++i) {
         mesh_hook* hook = &hooks[i];
@@ -84,7 +108,7 @@ static void dispose_mesh(void* payload) {
             continue;
         ++hook->active;
         mesh_unlock(&hook_mutex);
-        hook->callback(mesh->handle, mesh->header.version, hook->user);
+        hook->callback(handle, version, hook->user);
         mesh_lock(&hook_mutex);
         if (!--hook->active && hook->removing) {
 #ifdef _WIN32
@@ -95,11 +119,54 @@ static void dispose_mesh(void* payload) {
         }
     }
     mesh_unlock(&hook_mutex);
-    free((void*)mesh->vertices);
-    free((void*)mesh->indices);
+}
+
+static bool retain_shared(_Atomic uint32_t* refs) {
+    uint32_t count = atomic_load_explicit(refs, memory_order_relaxed);
+    while (count && count < UINT32_MAX) {
+        if (atomic_compare_exchange_weak_explicit(refs, &count, count + 1, memory_order_relaxed, memory_order_relaxed))
+            return true;
+    }
+    tc_log_error("tc_mesh: invalid shared reference count");
+    return false;
+}
+
+static tc_mesh_query_cache* make_cache(void) {
+    tc_mesh_query_cache* cache = calloc(1, sizeof(*cache));
+    if (!cache || !mesh_mutex_init(&cache->mutex)) {
+        free(cache);
+        tc_log_error("tc_mesh: query cache allocation failed");
+        return NULL;
+    }
+    atomic_init(&cache->refs, 1);
+    return cache;
+}
+
+static void release_cache(tc_mesh_query_cache* cache) {
+    if (cache && atomic_fetch_sub_explicit(&cache->refs, 1, memory_order_acq_rel) == 1) {
+        free(cache->entries);
+        mesh_mutex_destroy(&cache->mutex);
+        free(cache);
+    }
+}
+
+static void dispose_mesh(void* payload) {
+    mesh_version* version = payload;
+    const tc_mesh* mesh = &version->data;
+    mesh_buffers* buffers = version->buffers;
+    // A rejected edit has no snapshot and may share its proposed key with
+    // a winning writer. Only published versions can enqueue retirements.
+    if (mesh->_snapshot)
+        notify_hooks(version_hooks, mesh->handle, mesh->header.version);
+    if (buffers && atomic_fetch_sub_explicit(&buffers->refs, 1, memory_order_acq_rel) == 1) {
+        if (mesh->_snapshot)
+            notify_hooks(buffer_hooks, mesh->handle, buffers->version);
+        free(buffers->vertices);
+        free(buffers->indices);
+        free(buffers);
+    }
     free((void*)mesh->submeshes);
-    free(version->cache.entries);
-    mesh_mutex_destroy(&version->cache.mutex);
+    release_cache(mesh->_cache);
     free(version);
 }
 
@@ -203,8 +270,16 @@ const tc_mesh* tc_mesh_read(tc_mesh_handle h) {
     return tc_resource_snapshot_data(held);
 }
 
+uint32_t tc_mesh_buffer_version(const tc_mesh* mesh) {
+    if (!mesh || tc_resource_snapshot_data(mesh->_snapshot) != mesh)
+        return 0;
+    return ((const mesh_version*)mesh)->buffers->version;
+}
+
 const tc_mesh* tc_mesh_read_retain(const tc_mesh* mesh) {
-    return mesh && tc_resource_snapshot_retain(mesh->_snapshot) ? mesh : NULL;
+    return mesh && tc_resource_snapshot_data(mesh->_snapshot) == mesh && tc_resource_snapshot_retain(mesh->_snapshot)
+               ? mesh
+               : NULL;
 }
 
 void tc_mesh_read_release(const tc_mesh* mesh) {
@@ -495,15 +570,41 @@ bool tc_mesh_data_builder_allocate(tc_mesh_data_builder* builder,
     return true;
 }
 
+static void normalize_section(tc_submesh* section, const char* default_name) {
+    section->name[TC_SUBMESH_NAME_MAX - 1] = '\0';
+    if (section->draw_mode != TC_DRAW_LINES)
+        section->draw_mode = TC_DRAW_TRIANGLES;
+    if (!section->name[0])
+        snprintf(section->name, sizeof(section->name), "%s", default_name);
+}
+
+static mesh_version*
+make_version(tc_mesh_handle h, const tc_resource_record_info* info, const char* label, uint32_t expected) {
+    if (expected == UINT32_MAX) {
+        tc_log_error("tc_mesh: version exhausted for (%u,%u)", h.index, h.generation);
+        return NULL;
+    }
+    const size_t length = label ? strlen(label) + 1 : 0;
+    mesh_version* version = calloc(1, sizeof(*version) + length);
+    if (!version) {
+        tc_log_error("tc_mesh: version allocation failed");
+        return NULL;
+    }
+    tc_mesh* mesh = &version->data;
+    mesh->handle = h;
+    mesh->header.version = expected + 1;
+    mesh->header.is_loaded = 1;
+    memcpy(mesh->header.uuid, info->uuid, sizeof(info->uuid));
+    if (label)
+        mesh->header.name = memcpy(version->name, label, length);
+    return version;
+}
+
 bool tc_mesh_data_builder_commit(tc_mesh_handle h,
                                  uint32_t expected_version,
                                  tc_mesh_data_builder* builder,
                                  const char* name) {
     tc_resource_record_info info;
-    if (expected_version == UINT32_MAX) {
-        tc_log_error("tc_mesh_data_builder_commit: version exhausted for (%u,%u)", h.index, h.generation);
-        return false;
-    }
     if (!store || !builder || !tc_resource_store_info(store, h, &info)) {
         tc_log(TC_LOG_ERROR, "tc_mesh_data_builder_commit: mesh and builder are required");
         return false;
@@ -550,13 +651,8 @@ bool tc_mesh_data_builder_commit(tc_mesh_handle h,
         }
     }
 
-    for (size_t i = 0; i < builder->submesh_count; ++i) {
-        builder->submeshes[i].name[TC_SUBMESH_NAME_MAX - 1] = '\0';
-        if (builder->submeshes[i].draw_mode != TC_DRAW_LINES)
-            builder->submeshes[i].draw_mode = TC_DRAW_TRIANGLES;
-        if (builder->submeshes[i].name[0] == '\0' && effective_name)
-            snprintf(builder->submeshes[i].name, sizeof(builder->submeshes[i].name), "%s", effective_name);
-    }
+    for (size_t i = 0; i < builder->submesh_count; ++i)
+        normalize_section(&builder->submeshes[i], effective_name);
 
     if (builder->layout.attrib_count > TC_VERTEX_ATTRIBS_MAX) {
         tc_log_error("tc_mesh_data_builder_commit: too many vertex attributes");
@@ -564,24 +660,23 @@ bool tc_mesh_data_builder_commit(tc_mesh_handle h,
     }
     for (size_t i = 0; i < builder->layout.attrib_count; ++i)
         builder->layout.attribs[i].name[TC_ATTRIB_NAME_MAX - 1] = '\0';
-    const char* label = name ? name : info.name;
-    size_t length = label ? strlen(label) + 1 : 0;
-    mesh_version* version = calloc(1, sizeof(*version) + length);
-    if (!version || !mesh_mutex_init(&version->cache.mutex)) {
+    mesh_version* version = make_version(h, &info, name ? name : info.name, expected_version);
+    if (!version)
+        return false;
+    tc_mesh* mesh = &version->data;
+    mesh->_cache = make_cache();
+    version->buffers = malloc(sizeof(*version->buffers));
+    if (!mesh->_cache || !version->buffers) {
+        tc_log_error("tc_mesh_data_builder_commit: allocation failed");
+        release_cache(mesh->_cache);
+        free(version->buffers);
         free(version);
-        tc_log_error("tc_mesh_data_builder_commit: version allocation failed");
         return false;
     }
-    tc_mesh* mesh = &version->data;
-    mesh->handle = h;
-    mesh->_cache = &version->cache;
-    mesh->header.version = expected_version + 1;
-    mesh->header.is_loaded = 1;
-    memcpy(mesh->header.uuid, info.uuid, sizeof(info.uuid));
-    if (label) {
-        memcpy(version->name, label, length);
-        mesh->header.name = version->name;
-    }
+    atomic_init(&version->buffers->refs, 1);
+    version->buffers->version = mesh->header.version;
+    version->buffers->vertices = builder->vertices;
+    version->buffers->indices = builder->indices;
     mesh->vertices = builder->vertices;
     mesh->vertex_count = builder->vertex_count;
     mesh->indices = builder->indices;
@@ -591,7 +686,9 @@ bool tc_mesh_data_builder_commit(tc_mesh_handle h,
     mesh->layout = builder->layout;
     mesh->draw_mode = builder->draw_mode;
     if (!tc_resource_store_publish_named(store, h, expected_version, version, name, &mesh->_snapshot)) {
-        mesh_mutex_destroy(&version->cache.mutex);
+        // Ownership of all three arrays stays with the builder on failure.
+        release_cache(mesh->_cache);
+        free(version->buffers);
         free(version);
         return false;
     }
@@ -640,47 +737,139 @@ bool tc_mesh_set_data(tc_mesh_handle h,
 
 // ============================================================================
 
-static bool copy_geometry(tc_mesh_handle h,
-                          uint32_t expected,
-                          const tc_mesh* source,
-                          const tc_submesh* sections,
-                          size_t count,
-                          uint8_t mode) {
+bool tc_mesh_replace_content(tc_mesh_handle h, uint32_t expected, const tc_mesh* source) {
     tc_mesh_data_builder builder;
-    if (!source || (count && !sections) || (source->vertex_count && !source->vertices) ||
+    if (!source || (source->submesh_count && !source->submeshes) || (source->vertex_count && !source->vertices) ||
         (source->index_count && !source->indices) ||
-        !tc_mesh_data_builder_allocate(&builder, source->vertex_count, &source->layout, source->index_count, count))
+        !tc_mesh_data_builder_allocate(
+            &builder, source->vertex_count, &source->layout, source->index_count, source->submesh_count))
         return false;
     if (source->vertex_count)
         memcpy(builder.vertices, source->vertices, tc_mesh_vertices_size(source));
     if (source->index_count)
         memcpy(builder.indices, source->indices, tc_mesh_indices_size(source));
-    if (count)
-        memcpy(builder.submeshes, sections, count * sizeof(*sections));
-    builder.draw_mode = mode;
-    if (builder.submesh_count == 1 && (!count || mode != source->draw_mode))
-        builder.submeshes[0].draw_mode = mode;
+    if (source->submesh_count)
+        memcpy(builder.submeshes, source->submeshes, source->submesh_count * sizeof(tc_submesh));
+    else if (builder.submesh_count)
+        builder.submeshes[0].draw_mode = source->draw_mode;
+    builder.draw_mode = source->draw_mode;
     if (tc_mesh_data_builder_commit(h, expected, &builder, NULL))
         return true;
     tc_mesh_data_builder_discard(&builder);
     return false;
 }
 
-bool tc_mesh_replace_content(tc_mesh_handle h, uint32_t expected, const tc_mesh* source) {
-    return source && copy_geometry(h, expected, source, source->submeshes, source->submesh_count, source->draw_mode);
+static bool same_range(const tc_submesh* a, const tc_submesh* b) {
+    return a->first_index == b->first_index && a->index_count == b->index_count && a->vertex_offset == b->vertex_offset;
+}
+
+// The caller holds source until this edit is committed or completely discarded.
+// A section array may itself be borrowed from that same publication.
+static bool edit_sections(const tc_mesh* source, const tc_submesh* sections, size_t count, uint8_t mode) {
+    tc_resource_record_info info;
+    if (!tc_resource_store_info(store, source->handle, &info) || !info.published ||
+        info.version != source->header.version) {
+        tc_log_error("tc_mesh: stale or unpublished mesh '%s'", source->header.uuid);
+        return false;
+    }
+    if (sections == source->submeshes && count == source->submesh_count && mode == source->draw_mode)
+        return true;
+    tc_submesh fallback = {.index_count = (uint32_t)source->index_count, .draw_mode = mode};
+    if (!count && source->index_count) {
+        sections = &fallback;
+        count = 1;
+    }
+    if ((count && !sections) || count > SIZE_MAX / sizeof(tc_submesh)) {
+        tc_log_error("tc_mesh_set_submeshes: invalid section array");
+        return false;
+    }
+
+    const char* label = info.name ? info.name : info.uuid;
+    bool same_ranges = count == source->submesh_count;
+    bool unchanged = same_ranges && mode == source->draw_mode;
+    for (size_t i = 0; i < count; ++i) {
+        if (!tc_mesh_validate_submesh_range_for_count(
+                source->index_count, label, &sections[i], i, "tc_mesh_set_submeshes"))
+            return false;
+        same_ranges = same_ranges && same_range(&sections[i], &source->submeshes[i]);
+        if (unchanged) {
+            tc_submesh section = sections[i];
+            normalize_section(&section, label);
+            const tc_submesh* old = &source->submeshes[i];
+            unchanged = same_ranges && section.material_slot == old->material_slot &&
+                        section.draw_mode == old->draw_mode && !strcmp(section.name, old->name);
+        }
+    }
+    if (unchanged)
+        return true;
+
+    mesh_version* version = make_version(source->handle, &info, info.name, source->header.version);
+    if (!version)
+        return false;
+    tc_mesh* mesh = &version->data;
+    tc_submesh* copy = count ? malloc(count * sizeof(*copy)) : NULL;
+    if (count && !copy) {
+        tc_log_error("tc_mesh: failed to allocate draw sections");
+        free(version);
+        return false;
+    }
+    for (size_t i = 0; i < count; ++i) {
+        copy[i] = sections[i];
+        normalize_section(&copy[i], label);
+    }
+    mesh->submeshes = copy;
+    mesh->submesh_count = count;
+    mesh->draw_mode = mode;
+    mesh->layout = source->layout;
+    mesh->vertices = source->vertices;
+    mesh->vertex_count = source->vertex_count;
+    mesh->indices = source->indices;
+    mesh->index_count = source->index_count;
+
+    mesh_buffers* buffers = ((const mesh_version*)source)->buffers;
+    if (!retain_shared(&buffers->refs))
+        goto fail;
+    version->buffers = buffers;
+    if (same_ranges) {
+        // Bounds and skinning depend on ranges, not topology or material slots.
+        if (!retain_shared(&source->_cache->refs))
+            goto fail;
+        mesh->_cache = source->_cache;
+    } else {
+        mesh->_cache = make_cache();
+        if (!mesh->_cache)
+            goto fail;
+    }
+    if (tc_resource_store_publish_named(store, source->handle, source->header.version, version, NULL, &mesh->_snapshot))
+        return true;
+fail:
+    dispose_mesh(version);
+    return false;
 }
 
 bool tc_mesh_set_submeshes(tc_mesh_handle h, const tc_submesh* sections, size_t count) {
     const tc_mesh* mesh = tc_mesh_read(h);
-    bool ok = mesh && copy_geometry(h, mesh->header.version, mesh, sections, count, mesh->draw_mode);
+    bool ok = mesh && edit_sections(mesh, sections, count, mesh->draw_mode);
     tc_mesh_read_release(mesh);
     return ok;
 }
 
 bool tc_mesh_set_draw_mode(tc_mesh_handle h, tc_draw_mode mode) {
+    if (mode != TC_DRAW_TRIANGLES && mode != TC_DRAW_LINES) {
+        tc_log_error("tc_mesh_set_draw_mode: invalid mode %d", (int)mode);
+        return false;
+    }
     const tc_mesh* mesh = tc_mesh_read_loaded(h);
-    bool ok = mesh && (mesh->draw_mode == mode ||
-                       copy_geometry(h, mesh->header.version, mesh, mesh->submeshes, mesh->submesh_count, mode));
+    if (!mesh)
+        return false;
+    const tc_submesh* sections = mesh->submeshes;
+    tc_submesh single;
+    if (mesh->draw_mode != mode && mesh->submesh_count == 1) {
+        single = sections[0];
+        single.draw_mode = (uint8_t)mode;
+        sections = &single;
+    }
+    const bool ok = edit_sections(mesh, sections, mesh->submesh_count, (uint8_t)mode);
     tc_mesh_read_release(mesh);
     return ok;
 }

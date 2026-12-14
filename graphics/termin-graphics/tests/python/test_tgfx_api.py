@@ -48,6 +48,69 @@ def test_shader_from_sources_requires_explicit_language():
         tgfx.TcShader.from_sources("void main() {}", "void main() {}")
 
 
+def test_large_shader_skips_equivalent_features_and_layouts():
+    shader = tgfx.TcShader.from_sources("a" * 1_000_000, "b" * 1_000_000, language=tgfx.ShaderLanguage.GLSL)
+    original = shader.pinned()
+    assert original.features == 0
+    for _ in range(100):
+        shader.set_features(0)
+    shader.set_material_ubo_layout([], 16)
+    shader.set_resource_layout([])
+    assert shader.version == original.version
+
+    entries = [("roughness", "Float", 0, 4)]
+    shader.set_material_ubo_layout(entries, 16)
+    shader.set_material_ubo_layout(entries, 16)
+    assert shader.version == original.version + 1
+    resources = [
+        ("normal", tgfx.ShaderResourceKind.TEXTURE, tgfx.ShaderResourceScope.MATERIAL, 0, 3, 2, 0),
+        ("albedo", tgfx.ShaderResourceKind.TEXTURE, tgfx.ShaderResourceScope.MATERIAL, 0, 2, 2, 0),
+    ]
+    shader.set_resource_layout(resources)
+    shader.set_resource_layout(resources[::-1])
+    assert shader.version == original.version + 2
+    with_layout = shader.pinned()
+    with pytest.raises(RuntimeError, match="pinned"):
+        with_layout.set_material_ubo_layout(entries, 16)
+    with pytest.raises(RuntimeError, match="pinned"):
+        with_layout.set_resource_layout(resources)
+    with pytest.raises(RuntimeError, match="Cannot publish shader material UBO layout"):
+        shader.set_material_ubo_layout([("roughness", "Float", 0, 8)], 16)
+    assert shader.version == with_layout.version
+
+    shader.set_material_ubo_layout([], 16)
+    shader.set_resource_layout([])
+    assert shader.version == with_layout.version + 2
+    assert shader.resource_binding_count == shader.material_ubo_block_size == 0
+    assert with_layout.find_resource_binding("albedo")["binding"] == 2
+    assert with_layout.material_ubo_block_size == 16
+    assert original.resource_binding_count == original.material_ubo_entry_count == 0
+    assert shader.source_hash == original.source_hash
+
+
+def test_shader_metadata_only_publishes_changes():
+    shader = tgfx.TcShader.from_sources("metadata vertex", "metadata fragment", language=tgfx.ShaderLanguage.GLSL)
+    original = shader.pinned()
+    assert not shader.set_language(original.language)
+    assert not shader.set_artifact_policy(original.artifact_policy)
+    assert shader.version == original.version
+
+    shader.set_feature(tgfx.ShaderFeature.LIGHTING_UBO)
+    shader.set_feature(tgfx.ShaderFeature.LIGHTING_UBO)
+    shader.set_features(shader.features)
+    assert shader.version == original.version + 1
+    assert shader.has_feature(tgfx.ShaderFeature.LIGHTING_UBO)
+    assert shader.set_language(tgfx.ShaderLanguage.SLANG)
+    assert not shader.set_language(tgfx.ShaderLanguage.SLANG)
+    assert shader.set_artifact_policy(tgfx.ShaderArtifactPolicy.REQUIRED)
+    assert not shader.set_artifact_policy(tgfx.ShaderArtifactPolicy.REQUIRED)
+    assert shader.version == original.version + 3
+    assert shader.source_hash != original.source_hash
+    assert original.features == 0
+    assert original.language == tgfx.ShaderLanguage.GLSL
+    assert original.artifact_policy == tgfx.ShaderArtifactPolicy.OPTIONAL
+
+
 def test_shader_resource_layout_accepts_typed_kind_and_scope():
     shader = tgfx.TcShader.get_or_create("python-typed-resource-layout-smoke")
     shader.set_resource_layout([

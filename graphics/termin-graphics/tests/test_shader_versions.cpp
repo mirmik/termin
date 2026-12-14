@@ -147,6 +147,120 @@ TEST_CASE("a shader read owns every array, survives record reuse and retires onc
     tc_shader_registry_remove_destroy_hook(notify, &monitor);
 }
 
+TEST_CASE("equivalent shader edits still require a writable publication and respect the full feature mask") {
+    Registries registries;
+    auto shader = TcShader::declare("flags");
+    REQUIRE(!shader.read());
+    REQUIRE(tc_shader_set_features(shader.handle, 0));
+    REQUIRE(shader.version() == 1);
+    REQUIRE(tc_shader_update_features(shader.handle, 0b101, 0b111));
+    CHECK(shader.features() == 0b101);
+    REQUIRE(tc_shader_update_features(shader.handle, 0b011, 0b011));
+    CHECK(shader.features() == 0b111);
+    REQUIRE(shader.clear_feature(TC_SHADER_FEATURE_LIGHTING_UBO));
+    REQUIRE(shader.clear_feature(TC_SHADER_FEATURE_LIGHTING_UBO));
+    REQUIRE(tc_shader_update_features(shader.handle, 0b011, 0b010));
+    CHECK(shader.features() == 0b110);
+    CHECK(shader.version() == 4);
+
+    auto pinned = shader.pinned();
+    CHECK(!pinned.set_features(0b110));
+    CHECK(!pinned.set_resource_layout(nullptr, 0));
+    CHECK(!pinned.set_material_ubo_layout(nullptr, 0, 0));
+    REQUIRE(tc_shader_unpublish(shader.handle));
+    CHECK(!shader.set_features(0b110));
+    CHECK(!shader.set_features(0));
+    CHECK(!shader.set_resource_layout(nullptr, 0));
+    CHECK(!shader.set_material_ubo_layout(nullptr, 0, 0));
+    CHECK(shader.version() == 4);
+    CHECK(shader.features() == 0b110);
+}
+
+TEST_CASE("clearing a known empty shader layout publishes exactly once") {
+    Registries registries;
+    auto shader = TcShader::get_or_create("layout");
+    auto edit = shader.edit();
+    REQUIRE(edit);
+    tc_shader_mark_resource_layout_known(edit.get());
+    auto known = edit.commit_read();
+    REQUIRE(known);
+    REQUIRE(shader.set_resource_layout(nullptr, 0));
+    REQUIRE(shader.set_resource_layout(nullptr, 0));
+    auto current = shader.read();
+    REQUIRE(current);
+    CHECK(current->version == known->version + 1);
+    CHECK(!tc_shader_has_resource_layout(current.get()));
+    CHECK(tc_shader_has_resource_layout(known.get()));
+    CHECK(known->resource_binding_count == 0);
+}
+
+TEST_CASE("interface edits compare semantic fields and leave the program's selected phase intact") {
+    Registries registries;
+    auto program = TcShaderProgram::declare("program", "program");
+    REQUIRE(prepare(program, 16).commit());
+    auto selected = program.read();
+    REQUIRE(coherent(selected));
+    const auto* original = selected->phases[0].shader_version;
+    TcShader shader(selected->phases[0].shader);
+    auto entry = original->material_ubo_entries[0];
+    entry.name[5] = entry.property_type[5] = 'x';
+    REQUIRE(shader.set_material_ubo_layout(&entry, 1, 32));
+    CHECK(shader.version() == original->version);
+    std::strcpy(entry.property_type, "LinearColor");
+    REQUIRE(shader.set_material_ubo_layout(&entry, 1, 32));
+    REQUIRE(shader.set_material_ubo_layout(&entry, 1, 48));
+    entry.offset = 0;
+    REQUIRE(shader.set_material_ubo_layout(&entry, 1, 48));
+    std::memset(entry.name, 'x', sizeof(entry.name));
+    CHECK(!shader.set_material_ubo_layout(&entry, 1, 48));
+    CHECK(shader.version() == original->version + 3);
+
+    tc_shader_resource_binding bindings[2] = {original->resource_bindings[0], {}};
+    auto field = bindings[0].fields[0];
+    bindings[0].fields = &field;
+    bindings[0].has_webgpu_placement = 1;
+    auto& texture = bindings[1];
+    std::strcpy(texture.name, "albedo");
+    texture.kind = TC_SHADER_RESOURCE_TEXTURE;
+    texture.scope = TC_SHADER_RESOURCE_SCOPE_MATERIAL;
+    texture.has_d3d11_placement = texture.has_webgpu_placement = 1;
+    texture.d3d11 = {TC_SHADER_D3D11_REGISTER_T, 1};
+    texture.d3d11_sampler_mode = TC_SHADER_D3D11_SAMPLER_EXPLICIT;
+    texture.webgpu = {0, 1, 2, 1, {}};
+    REQUIRE(shader.set_resource_layout(bindings, 2));
+    auto previous = shader.read();
+    REQUIRE(previous);
+    field.name[5] = field.type[5] = texture.name[7] = 'x';
+    texture.webgpu._reserved[0] = 1;
+    const tc_shader_resource_binding reversed[] = {texture, bindings[0]};
+    REQUIRE(shader.set_resource_layout(reversed, 2));
+    CHECK(shader.version() == previous->version);
+    ++texture.d3d11.register_index;
+    REQUIRE(shader.set_resource_layout(bindings, 2));
+    ++texture.d3d11_sampler_register_index;
+    REQUIRE(shader.set_resource_layout(bindings, 2));
+    ++texture.webgpu.sampler_binding;
+    REQUIRE(shader.set_resource_layout(bindings, 2));
+    field.offset = 0;
+    REQUIRE(shader.set_resource_layout(bindings, 2));
+    texture.webgpu.binding = bindings[0].webgpu.binding;
+    CHECK(!shader.set_resource_layout(bindings, 2));
+    texture.webgpu.binding = 1;
+    bindings[0].fields = nullptr;
+    CHECK(!shader.set_resource_layout(bindings, 2));
+    auto current = shader.read();
+    REQUIRE(current);
+    CHECK(current->version == previous->version + 4);
+    REQUIRE(current->resource_binding_count == 2);
+    REQUIRE(previous->resource_binding_count == 2);
+    REQUIRE(current->resource_bindings[0].field_count == 1);
+    REQUIRE(previous->resource_bindings[0].field_count == 1);
+    CHECK(current->resource_bindings[0].fields[0].offset == 0);
+    CHECK(previous->resource_bindings[0].fields[0].offset == 16);
+    CHECK(coherent(selected));
+    CHECK(coherent(program.read()));
+}
+
 TEST_CASE("stale phase and invalid ABI cannot partially replace a shader program") {
     Registries registries;
     auto program = TcShaderProgram::declare("program", "program");

@@ -62,6 +62,25 @@ GUARD_C_TEST(test_bounds_referenced_vertices_and_signed_offsets) {
     return 0;
 }
 
+GUARD_C_TEST(test_invalid_draw_mode_preserves_publication_and_bounds) {
+    tc_mesh_handle h = make_mesh();
+    const tc_mesh* original = tc_mesh_read(h);
+    tc_aabb bounds;
+    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(original, 0, &bounds));
+    GUARD_C_CHECK_FALSE(tc_mesh_set_draw_mode(h, (tc_draw_mode)UINT8_MAX));
+    const tc_mesh* current = tc_mesh_read(h);
+    GUARD_C_REQUIRE(current == original);
+    GUARD_C_CHECK(current->draw_mode == TC_DRAW_TRIANGLES);
+    GUARD_C_CHECK(current->submeshes[0].draw_mode == TC_DRAW_TRIANGLES);
+    GUARD_C_REQUIRE(tc_mesh_get_submesh_bounds(current, 0, &bounds));
+    check_bounds(bounds, -9, -5, -1, 7, 8, 6);
+    tc_mesh_read_release(current);
+    tc_mesh_read_release(original);
+    tc_mesh_release(h);
+    tc_mesh_shutdown();
+    return 0;
+}
+
 GUARD_C_TEST(test_bounds_cache_and_geometry_mutations) {
     tc_mesh_handle h = make_mesh();
     const tc_mesh* original = tc_mesh_read(h);
@@ -203,6 +222,7 @@ GUARD_C_TEST(test_bounds_unavailable_sections_do_not_poison_valid_sections) {
 int main(int argc, char** argv) {
     GUARD_C_BEGIN_ARGS(argc, argv);
     GUARD_C_RUN(test_bounds_referenced_vertices_and_signed_offsets);
+    GUARD_C_RUN(test_invalid_draw_mode_preserves_publication_and_bounds);
     GUARD_C_RUN(test_bounds_cache_and_geometry_mutations);
     GUARD_C_RUN(test_bounds_invalid_geometry_cached_and_logged_once);
     GUARD_C_RUN(test_bounds_layout_support_and_unaligned_position);

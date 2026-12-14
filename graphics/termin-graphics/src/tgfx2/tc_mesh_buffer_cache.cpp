@@ -36,7 +36,7 @@ namespace tgfx {
         };
 
         // References to unordered_map nodes remain stable across rehashes.
-        // Each version dies exactly once. Link its node into the pending list
+        // Each buffer pair dies exactly once. Link its node into the pending list
         // without allocating in the hook or queuing uncached assets.
         std::mutex mutex;
         std::unordered_map<Key, Entry, Hash> entries;
@@ -62,22 +62,23 @@ namespace tgfx {
 
     TcMeshBufferCache::TcMeshBufferCache()
         : impl_(std::make_unique<Impl>()) {
-        if (!tc_mesh_registry_add_destroy_hook(&Impl::retire, impl_.get()))
+        if (!tc_mesh_registry_add_buffer_destroy_hook(&Impl::retire, impl_.get()))
             throw std::runtime_error("Cannot subscribe to mesh retirement");
     }
 
     TcMeshBufferCache::~TcMeshBufferCache() {
         // Unsubscribe before the hook target starts destruction.
-        tc_mesh_registry_remove_destroy_hook(&Impl::retire, impl_.get());
+        tc_mesh_registry_remove_buffer_destroy_hook(&Impl::retire, impl_.get());
     }
 
     std::pair<BufferHandle, BufferHandle> TcMeshBufferCache::ensure(IRenderDevice& device, const tc_mesh* mesh) {
-        if (!mesh || !mesh->_snapshot || !mesh->vertices || !mesh->vertex_count || !mesh->indices ||
-            !mesh->index_count || !mesh->layout.stride) {
+        const uint32_t buffer_version = tc_mesh_buffer_version(mesh);
+        if (!buffer_version || !mesh->vertices || !mesh->vertex_count || !mesh->indices || !mesh->index_count ||
+            !mesh->layout.stride) {
             tc_log_error("TcMeshBufferCache: expected a retained mesh version with indexed CPU geometry");
             return {};
         }
-        const Impl::Key key{mesh->handle.index, mesh->handle.generation, mesh->header.version};
+        const Impl::Key key{mesh->handle.index, mesh->handle.generation, buffer_version};
         {
             std::lock_guard lock(impl_->mutex);
             auto it = impl_->entries.find(key);

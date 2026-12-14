@@ -133,6 +133,23 @@ static bool tc_shader_material_ubo_entry_valid(const tc_material_ubo_entry* entr
     return true;
 }
 
+bool tc_shader_material_ubo_matches(const tc_shader* shader,
+                                    const tc_material_ubo_entry* entries,
+                                    uint32_t count,
+                                    uint32_t block_size) {
+    if (!shader || shader->material_ubo_entry_count != count || (count && !entries) ||
+        shader->material_ubo_block_size != (count ? block_size : 0))
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const tc_material_ubo_entry* a = &shader->material_ubo_entries[i];
+        const tc_material_ubo_entry* b = &entries[i];
+        if (a->offset != b->offset || a->size != b->size || strncmp(a->name, b->name, sizeof(a->name)) ||
+            strncmp(a->property_type, b->property_type, sizeof(a->property_type)))
+            return false;
+    }
+    return true;
+}
+
 bool tc_shader_set_material_ubo_layout(tc_shader* shader,
                                        const tc_material_ubo_entry* entries,
                                        uint32_t count,
@@ -271,6 +288,39 @@ static bool tc_shader_validate_resource_layout(const tc_shader_resource_binding*
                    b->kind,
                    b->scope);
             return false;
+        }
+    }
+    return true;
+}
+
+// Compare in publication order. The setter truncates binding and field
+// names, retains field order, and sorts bindings by name. Ignore padding,
+// allocation addresses and unused bytes after a string terminator.
+bool tc_shader_bindings_match(const tc_shader* shader, const tc_shader_resource_binding* bindings, uint32_t count) {
+    if (!shader || shader->resource_binding_count != count || (count && !bindings) ||
+        tc_shader_has_resource_layout(shader) != (count != 0))
+        return false;
+    for (uint32_t i = 0; i < count; ++i) {
+        const tc_shader_resource_binding* a = &shader->resource_bindings[i];
+        const tc_shader_resource_binding* b = &bindings[i];
+        if (strncmp(a->name, b->name, sizeof(a->name) - 1) || a->kind != b->kind || a->scope != b->scope ||
+            a->set != b->set || a->binding != b->binding || a->stage_mask != b->stage_mask || a->size != b->size ||
+            a->has_d3d11_placement != b->has_d3d11_placement ||
+            a->d3d11_scalar_sampler_for_texture_array != b->d3d11_scalar_sampler_for_texture_array ||
+            a->d3d11_sampler_mode != b->d3d11_sampler_mode ||
+            a->d3d11_sampler_register_index != b->d3d11_sampler_register_index ||
+            a->d3d11.register_class != b->d3d11.register_class || a->d3d11.register_index != b->d3d11.register_index ||
+            a->has_webgpu_placement != b->has_webgpu_placement || a->webgpu.group != b->webgpu.group ||
+            a->webgpu.binding != b->webgpu.binding || a->webgpu.has_sampler_binding != b->webgpu.has_sampler_binding ||
+            a->webgpu.sampler_binding != b->webgpu.sampler_binding || a->field_count != b->field_count ||
+            (b->field_count && !b->fields))
+            return false;
+        for (uint32_t j = 0; j < a->field_count; ++j) {
+            const tc_shader_resource_field* x = &a->fields[j];
+            const tc_shader_resource_field* y = &b->fields[j];
+            if (x->offset != y->offset || x->size != y->size || strncmp(x->name, y->name, sizeof(x->name) - 1) ||
+                strncmp(x->type, y->type, sizeof(x->type)))
+                return false;
         }
     }
     return true;

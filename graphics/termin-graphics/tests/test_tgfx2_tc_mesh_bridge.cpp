@@ -12,6 +12,7 @@
 #include "tgfx2/tc_shader_cache.hpp"
 #include "tgfx2/tc_texture_cache.hpp"
 
+#include <cstdio>
 #include <functional>
 #include <memory>
 #include <thread>
@@ -254,27 +255,60 @@ TEST_CASE("wrap mesh keeps canonical layout without per-draw augmentation") {
     CHECK_FALSE(tgfx::vertex_layout_has_semantic(binding.layout_desc, "tangent"));
 }
 
-TEST_CASE("mesh cache retains distinct generations and retires only the released version") {
+TEST_CASE("mesh cache shares buffers across draw edits and retires them by generation and buffer version") {
     FakeRenderDevice device;
     tgfx::TcMeshBufferCache cache;
     auto owner = termin::TcMesh::adopt(tc_mesh_create("gpu-cache-reuse"));
     const tc_vertex_layout layout = tc_vertex_layout_pos();
     float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
-    const uint32_t indices[] = {0, 1, 2};
+    const uint32_t indices[] = {0, 1, 2, 2, 1, 0};
     auto publish = [&] {
-        return tc_mesh_set_data(owner.handle, vertices, 3, &layout, indices, 3, nullptr);
+        return tc_mesh_set_data(owner.handle, vertices, 3, &layout, indices, 6, nullptr);
     };
     REQUIRE(publish());
+    auto original = owner.read();
+    REQUIRE(original);
+    const auto first_buffers = cache.ensure(device, original.get());
+    REQUIRE(first_buffers.first && first_buffers.second);
+    REQUIRE(owner.set_draw_mode(TC_DRAW_LINES));
+    auto lines = owner.read();
+    REQUIRE(lines);
+    CHECK(lines->header.version != original->header.version);
+    CHECK_EQ(tc_mesh_buffer_version(lines.get()), tc_mesh_buffer_version(original.get()));
+    CHECK(cache.ensure(device, lines.get()) == first_buffers);
+
+    REQUIRE_EQ(lines->submesh_count, 1u);
+    auto section = lines->submeshes[0];
+    section.material_slot = 2;
+    section.first_index = 2;
+    section.index_count = 4;
+    REQUIRE(owner.set_submeshes({section}));
     auto first = owner.read();
     REQUIRE(first);
-    const auto first_buffers = cache.ensure(device, first.get());
-    REQUIRE(first_buffers.first && first_buffers.second);
+    CHECK(first->header.version != lines->header.version);
+    CHECK_EQ(tc_mesh_buffer_version(first.get()), tc_mesh_buffer_version(original.get()));
+    CHECK(cache.ensure(device, first.get()) == first_buffers);
+    REQUIRE(owner.set_draw_mode(TC_DRAW_LINES));
+    REQUIRE(owner.set_submeshes({section}));
+    CHECK_EQ(owner.version(), first->header.version);
+
+    // Neither the original publication nor the intermediate edit owns the buffers alone.
+    original = {};
+    lines = {};
+    cache.collect(device);
+    CHECK(device.destroyed.empty());
+    CHECK(cache.ensure(device, first.get()) == first_buffers);
+    CHECK_EQ(device.create_buffer_count, 2);
+    CHECK_EQ(device.upload_buffer_count, 2);
+
     vertices[0] = 2;
     REQUIRE(publish());
     auto second = owner.read();
     REQUIRE(second);
+    CHECK(tc_mesh_buffer_version(second.get()) != tc_mesh_buffer_version(first.get()));
     const auto second_buffers = cache.ensure(device, second.get());
     REQUIRE(second_buffers.first != first_buffers.first);
+    REQUIRE(second_buffers.second != first_buffers.second);
     CHECK(cache.ensure(device, first.get()) == first_buffers);
 
     owner = {};
@@ -285,11 +319,13 @@ TEST_CASE("mesh cache retains distinct generations and retires only the released
     REQUIRE(publish());
     auto replacement = owner.read();
     REQUIRE(replacement);
-    REQUIRE_EQ(replacement->header.version, first->header.version);
+    REQUIRE_EQ(tc_mesh_buffer_version(replacement.get()), tc_mesh_buffer_version(first.get()));
     const auto replacement_buffers = cache.ensure(device, replacement.get());
     REQUIRE(replacement_buffers.first != first_buffers.first);
+    REQUIRE(replacement_buffers.second != first_buffers.second);
     CHECK(cache.ensure(device, first.get()) == first_buffers);
     CHECK(cache.ensure(device, second.get()) == second_buffers);
+    CHECK_EQ(device.create_buffer_count, 6);
     CHECK_EQ(device.upload_buffer_count, 6);
     CHECK(device.destroyed.empty());
 
@@ -545,6 +581,86 @@ TEST_CASE("GPU-first texture versions allocate disjoint attachments without CPU 
     device.retirements.collect(device);
     REQUIRE_EQ(device.destroyed_textures.size(), 2u);
     CHECK(device.destroyed_textures[1] == first);
+}
+
+TEST_CASE("Shader device cache keeps both stages and reflection across equivalent parameter writes") {
+    FakeRenderDevice device;
+    termin::TcShaderCreateInfo info;
+    info.uuid = "gpu-shader-equivalent-parameters";
+    info.language = TC_SHADER_LANGUAGE_GLSL;
+    info.artifact_policy = TC_SHADER_ARTIFACT_OPTIONAL;
+    info.sources.vertex = "#version 450\nvoid main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); }\n";
+    info.sources.fragment = "#version 450\n"
+                            "layout(std140, binding = 0) uniform material { float roughness; };\n"
+                            "layout(location = 0) out vec4 color;\n"
+                            "void main() { color = vec4(roughness); }\n";
+    auto owner = termin::TcShader::from_sources(info);
+    REQUIRE(owner.is_valid());
+    const tc_material_ubo_entry entry{"roughness", "Float", 0, 4};
+    tc_shader_resource_field field{"roughness", "Float", 0, 4};
+    tc_shader_resource_binding binding{};
+    std::snprintf(binding.name, sizeof(binding.name), "material");
+    binding.kind = TC_SHADER_RESOURCE_CONSTANT_BUFFER;
+    binding.scope = TC_SHADER_RESOURCE_SCOPE_MATERIAL;
+    binding.stage_mask = TC_SHADER_STAGE_FRAGMENT;
+    binding.size = 16;
+    binding.fields = &field;
+    binding.field_count = 1;
+    REQUIRE(owner.set_material_ubo_layout(&entry, 1, 16));
+    REQUIRE(owner.set_resource_layout(&binding, 1));
+
+    auto resolve = [&](termin::Tgfx2ShaderView& view) {
+        auto source = owner.read();
+        return termin::tc_shader_resolve_tgfx2(source.get(), &device, &view);
+    };
+    auto check_reuse = [&](const termin::Tgfx2ShaderView& expected) {
+        termin::Tgfx2ShaderView again;
+        REQUIRE(resolve(again));
+        CHECK(again.source.get() == expected.source.get());
+        CHECK(again.resolved_shader == expected.resolved_shader);
+        CHECK(again.vertex_shader == expected.vertex_shader);
+        CHECK(again.fragment_shader == expected.fragment_shader);
+    };
+    termin::Tgfx2ShaderView original;
+    REQUIRE(resolve(original));
+    REQUIRE_EQ(device.shader_count, 2u);
+    CHECK_EQ(tc_shader_material_ubo_entry_count(original.source.get()), 1u);
+    REQUIRE(original.resolved_shader);
+    CHECK(tc_shader_find_resource_binding(original.resolved_shader.get(), "material") != nullptr);
+
+    REQUIRE(owner.set_features(TC_SHADER_FEATURE_NONE));
+    REQUIRE(owner.clear_feature(TC_SHADER_FEATURE_LIGHTING_UBO));
+    CHECK_FALSE(owner.set_language(TC_SHADER_LANGUAGE_GLSL));
+    CHECK_FALSE(owner.set_artifact_policy(TC_SHADER_ARTIFACT_OPTIONAL));
+    REQUIRE(owner.set_material_ubo_layout(&entry, 1, 16));
+    REQUIRE(owner.set_resource_layout(&binding, 1));
+    check_reuse(original);
+    CHECK_EQ(device.shader_count, 2u);
+
+    REQUIRE(owner.set_feature(TC_SHADER_FEATURE_LIGHTING_UBO));
+    termin::Tgfx2ShaderView current;
+    REQUIRE(resolve(current));
+    CHECK_EQ(current.source_version, original.source_version + 1);
+    CHECK_EQ(original.source->features, 0u);
+    CHECK_EQ(current.source->features, static_cast<uint32_t>(TC_SHADER_FEATURE_LIGHTING_UBO));
+    CHECK(current.vertex_shader != original.vertex_shader);
+    CHECK(current.fragment_shader != original.fragment_shader);
+    REQUIRE(owner.set_feature(TC_SHADER_FEATURE_LIGHTING_UBO));
+    REQUIRE(owner.set_features(TC_SHADER_FEATURE_LIGHTING_UBO));
+    check_reuse(current);
+    CHECK_EQ(device.shader_count, 4u);
+
+    device.retirements.collect(device);
+    CHECK(device.destroyed_shaders.empty());
+    original = {};
+    device.retirements.collect(device);
+    CHECK_EQ(device.destroyed_shaders.size(), 2u);
+    check_reuse(current);
+    CHECK_EQ(device.shader_count, 4u);
+    owner = {};
+    current = {};
+    device.retirements.collect(device);
+    CHECK_EQ(device.destroyed_shaders.size(), 4u);
 }
 
 TEST_CASE("Shader device cache retains old frames through failed and successful reload and slot reuse") {

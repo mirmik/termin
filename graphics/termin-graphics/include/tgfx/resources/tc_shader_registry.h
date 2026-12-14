@@ -33,6 +33,25 @@ TGFX_API void tc_shader_read_release(const tc_shader* data);
 TGFX_API uint32_t tc_shader_version(tc_shader_handle h);
 TGFX_API uint32_t tc_shader_owner_count(tc_shader_handle h);
 TGFX_API bool tc_shader_unpublish(tc_shader_handle h);
+
+// Single-operation edits compare against one retained publication before
+// cloning. The same publication guards the commit. A stale write fails.
+// Features and layouts return true for an equivalent assignment.
+TGFX_API bool tc_shader_update_features(tc_shader_handle h, uint32_t mask, uint32_t values);
+static inline bool tc_shader_set_features(tc_shader_handle h, uint32_t features) {
+    return tc_shader_update_features(h, UINT32_MAX, features);
+}
+TGFX_API bool tc_shader_update_material_ubo_layout(tc_shader_handle h,
+                                                   const tc_material_ubo_entry* entries,
+                                                   uint32_t count,
+                                                   uint32_t block_size);
+// Zero bindings clear the layout, including an explicit known-empty layout.
+TGFX_API bool
+tc_shader_update_resource_layout(tc_shader_handle h, const tc_shader_resource_binding* bindings, uint32_t count);
+// Like the draft setters, these return true only for a change.
+TGFX_API bool tc_shader_update_language(tc_shader_handle h, tc_shader_language language);
+TGFX_API bool tc_shader_update_artifact_policy(tc_shader_handle h, tc_shader_artifact_policy policy);
+
 TGFX_API tc_shader* tc_shader_edit_begin(tc_shader_handle h);
 TGFX_API tc_shader* tc_shader_edit_empty(tc_shader_handle h, uint32_t expected);
 TGFX_API bool tc_shader_edit_commit(tc_shader* edit);

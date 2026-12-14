@@ -26,6 +26,7 @@
 #include "tgfx2/vertex_layout.hpp"
 
 #include "tgfx2_ordered_mrt_smoke.hpp"
+#include "tgfx2_resource_cache_smoke.hpp"
 
 extern "C" {
 #include "tgfx/resources/tc_shader.h"
@@ -465,6 +466,11 @@ int main() {
         device = tgfx::create_device(tgfx::BackendType::OpenGL);
     } catch (const std::exception& e) {
         std::fprintf(stderr, "Window creation failed: OpenGL device creation: %s\n", e.what());
+        return 1;
+    }
+
+    if (!tgfx::tests::verify_resource_cache_edits(*device, kVertexSource, kFragmentSource)) {
+        std::fprintf(stderr, "OpenGL mesh or shader cache failed after a resource edit\n");
         return 1;
     }
 

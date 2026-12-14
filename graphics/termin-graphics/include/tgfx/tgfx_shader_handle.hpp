@@ -268,45 +268,34 @@ namespace termin {
         bool has_feature(tc_shader_feature f) const {
             return (features() & f) != 0;
         }
-        void set_feature(tc_shader_feature f) {
-            auto d = edit();
-            if (d) {
-                tc_shader_set_feature(d.get(), f);
-                if (!d.commit())
-                    tc_log_error("TcShader::set_feature failed");
-            }
+        bool set_feature(tc_shader_feature f) {
+            return owner_ && tc_shader_update_features(handle, f, f);
         }
-        void clear_feature(tc_shader_feature f) {
-            auto d = edit();
-            if (d) {
-                tc_shader_clear_feature(d.get(), f);
-                if (!d.commit())
-                    tc_log_error("TcShader::clear_feature failed");
-            }
+        bool clear_feature(tc_shader_feature f) {
+            return owner_ && tc_shader_update_features(handle, f, 0);
         }
-        void set_features(uint32_t f) {
-            auto d = edit();
-            if (d) {
-                d->features = f;
-                if (!d.commit())
-                    tc_log_error("TcShader::set_features failed");
-            }
+        bool set_features(uint32_t f) {
+            return owner_ && tc_shader_set_features(handle, f);
         }
         tc_shader_language language() const {
             auto s = read();
             return tc_shader_get_language(s.get());
         }
         bool set_language(tc_shader_language v) {
-            auto d = edit();
-            return d && tc_shader_set_language(d.get(), v) && d.commit();
+            return owner_ && tc_shader_update_language(handle, v);
         }
         tc_shader_artifact_policy artifact_policy() const {
             auto s = read();
             return tc_shader_get_artifact_policy(s.get());
         }
         bool set_artifact_policy(tc_shader_artifact_policy v) {
-            auto d = edit();
-            return d && tc_shader_set_artifact_policy(d.get(), v) && d.commit();
+            return owner_ && tc_shader_update_artifact_policy(handle, v);
+        }
+        bool set_material_ubo_layout(const tc_material_ubo_entry* entries, uint32_t count, uint32_t block_size) {
+            return owner_ && tc_shader_update_material_ubo_layout(handle, entries, count, block_size);
+        }
+        bool set_resource_layout(const tc_shader_resource_binding* bindings, uint32_t count) {
+            return owner_ && tc_shader_update_resource_layout(handle, bindings, count);
         }
         bool requires_artifacts() const {
             auto s = read();

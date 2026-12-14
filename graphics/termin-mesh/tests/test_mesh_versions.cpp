@@ -154,6 +154,207 @@ TEST_CASE("two builders prepared from the same version cannot overwrite each oth
     tc_mesh_shutdown();
 }
 
+TEST_CASE("readers of distinct draw modes share cold bounds while the next range is published") {
+    tc_mesh_init();
+    auto owner = TcMesh::adopt(tc_mesh_create("shared bounds"));
+    const auto h = owner.handle;
+    const auto layout = tc_vertex_layout_pos();
+    const float vertices[] = {0, 0, 0, 1, 0, 0, 2, 0, 0, 20, 0, 0, 21, 0, 0, 22, 0, 0};
+    const uint32_t indices[] = {0, 1, 2, 2, 1, 0, 3, 4, 5, 5, 4, 3};
+    REQUIRE(tc_mesh_set_data(h, vertices, 6, &layout, indices, 12, "shared bounds"));
+    const auto original = owner.read();
+    REQUIRE(original);
+    auto mode = [](uint32_t i) { return i % 2 ? TC_DRAW_LINES : TC_DRAW_TRIANGLES; };
+    auto publish_range = [&](uint32_t i) {
+        const tc_submesh section{6 * (i % 2), 6, 0, i, static_cast<uint8_t>(mode(i)), "part"};
+        return tc_mesh_set_submeshes(h, &section, 1);
+    };
+    REQUIRE(publish_range(0));
+    auto matches_range = [&](const TcMeshRead& read, uint32_t i, bool after_mode_change) {
+        const auto expected_mode = mode(i + after_mode_change);
+        const int x = i % 2 ? 20 : 0;
+        tc_aabb bounds{};
+        return read && read->header.version == 2 + 2 * i + after_mode_change &&
+               read->vertices == original->vertices && read->indices == original->indices &&
+               tc_mesh_buffer_version(read.get()) == tc_mesh_buffer_version(original.get()) &&
+               read->draw_mode == expected_mode && read->submesh_count == 1 &&
+               read->submeshes[0].draw_mode == expected_mode && read->submeshes[0].material_slot == i &&
+               tc_mesh_get_submesh_bounds(read.get(), 0, &bounds) && bounds.min_point.x == x &&
+               bounds.max_point.x == x + 2;
+    };
+    std::barrier phase(3);
+    std::atomic<int> errors{0};
+    constexpr uint32_t rounds = 128;
+    auto reader = [&](bool use_new_mode) {
+        for (uint32_t i = 0; i < rounds; ++i) {
+            const auto before = TcMeshRead::read(h);
+            phase.arrive_and_wait();
+            phase.arrive_and_wait();
+            const auto after = TcMeshRead::read(h);
+            if (!before || !after || before->_cache != after->_cache)
+                ++errors;
+            // Both versions are pinned before the writer can replace their shared cold cache.
+            phase.arrive_and_wait();
+            if (!matches_range(use_new_mode ? after : before, i, use_new_mode))
+                ++errors;
+            phase.arrive_and_wait();
+            if (!matches_range(before, i, false) || !matches_range(after, i, true))
+                ++errors;
+        }
+    };
+    std::thread a(reader, false), b(reader, true);
+    for (uint32_t i = 0; i < rounds; ++i) {
+        phase.arrive_and_wait();
+        CHECK(owner.set_draw_mode(mode(i + 1)));
+        phase.arrive_and_wait();
+        phase.arrive_and_wait();
+        CHECK(publish_range(i + 1));
+        phase.arrive_and_wait();
+    }
+    a.join();
+    b.join();
+    CHECK(errors.load() == 0);
+    CHECK(matches_range(owner.read(), rounds, false));
+    owner = {};
+    tc_mesh_shutdown();
+}
+
+TEST_CASE("draw mode and material slot edits retain the original large buffers without republishing equal values") {
+    tc_mesh_init();
+    auto owner = TcMesh::adopt(tc_mesh_create("large"));
+    const auto h = owner.handle;
+    constexpr uint32_t vertex_count = 100000;
+    constexpr uint32_t index_count = 300000;
+    const auto layout = tc_vertex_layout_pos();
+    termin::TcMeshDraft draft;
+    REQUIRE(tc_mesh_data_builder_allocate(&draft.data, vertex_count, &layout, index_count, 0));
+    auto* positions = static_cast<float*>(draft.data.vertices);
+    for (uint32_t i = 0; i < vertex_count; ++i)
+        positions[3 * i] = float(i);
+    for (uint32_t i = 0; i < index_count; ++i)
+        draft.data.indices[i] = i % vertex_count;
+    REQUIRE(tc_mesh_data_builder_commit(h, 0, &draft.data, "large"));
+    auto triangles = owner.read();
+    REQUIRE(triangles && triangles->submesh_count == 1);
+    tc_aabb bounds{};
+    REQUIRE(tc_mesh_get_submesh_bounds(triangles.get(), 0, &bounds));
+    REQUIRE(owner.set_draw_mode(TC_DRAW_LINES));
+    auto lines = owner.read();
+    REQUIRE(lines && lines->submesh_count == 1);
+    REQUIRE(owner.set_draw_mode(TC_DRAW_LINES));
+    auto same_lines = owner.read();
+    CHECK(same_lines.get() == lines.get());
+
+    tc_submesh section = lines->submeshes[0];
+    section.material_slot = 7;
+    REQUIRE(tc_mesh_set_submeshes(h, &section, 1));
+    auto edited = owner.read();
+    REQUIRE(edited && edited->submesh_count == 1);
+    REQUIRE(tc_mesh_set_submeshes(h, edited->submeshes, edited->submesh_count));
+    // Neither padding nor the bytes after a name's terminator are part of the section.
+    tc_submesh equal;
+    std::memset(&equal, 0x5a, sizeof(equal));
+    equal.first_index = 0;
+    equal.index_count = index_count;
+    equal.vertex_offset = 0;
+    equal.material_slot = 7;
+    equal.draw_mode = TC_DRAW_LINES;
+    std::memcpy(equal.name, "large", sizeof("large"));
+    REQUIRE(tc_mesh_set_submeshes(h, &equal, 1));
+    equal.name[0] = '\0'; // The default name is the mesh label.
+    REQUIRE(tc_mesh_set_submeshes(h, &equal, 1));
+    auto same_section = owner.read();
+    CHECK(same_section.get() == edited.get());
+    CHECK(triangles->header.version == 1 && lines->header.version == 2 && edited->header.version == 3);
+    CHECK(triangles->draw_mode == TC_DRAW_TRIANGLES && triangles->submeshes[0].draw_mode == TC_DRAW_TRIANGLES);
+    CHECK(lines->draw_mode == TC_DRAW_LINES && lines->submeshes[0].draw_mode == TC_DRAW_LINES);
+    CHECK(lines->submeshes[0].material_slot == 0 && edited->submeshes[0].material_slot == 7);
+    for (const auto* mesh : {triangles.get(), lines.get(), edited.get()}) {
+        CHECK(mesh->vertices == triangles->vertices && mesh->indices == triangles->indices);
+        CHECK(mesh->_cache == triangles->_cache);
+        CHECK(tc_mesh_buffer_version(mesh) == 1);
+    }
+
+    REQUIRE(publish(h, 3, 42));
+    const auto replacement = owner.read();
+    REQUIRE(matches(replacement, 4, 42));
+    CHECK(tc_mesh_buffer_version(replacement.get()) != tc_mesh_buffer_version(edited.get()));
+    triangles = {};
+    lines = {};
+    same_lines = {};
+    same_section = {};
+    owner = {};
+    tc_mesh_shutdown();
+    // The last metadata publication must be sufficient to retain the bytes.
+    CHECK(edited->indices[index_count - 1] == vertex_count - 1);
+    CHECK(static_cast<const float*>(edited->vertices)[3 * (vertex_count - 1)] == vertex_count - 1);
+    REQUIRE(tc_mesh_get_submesh_bounds(edited.get(), 0, &bounds));
+    CHECK(bounds.min_point.x == 0 && bounds.max_point.x == vertex_count - 1);
+}
+
+TEST_CASE("section edits keep independent bounds and preserve per-section draw modes") {
+    tc_mesh_init();
+    auto owner = TcMesh::adopt(tc_mesh_create("parts"));
+    const auto h = owner.handle;
+    const auto layout = tc_vertex_layout_pos();
+    const float vertices[] = {0, 0, 0, 1, 0, 0, 2, 0, 0, 20, 0, 0, 21, 0, 0, 22, 0, 0};
+    const uint32_t indices[] = {0, 1, 2, 3, 4, 5};
+    REQUIRE(tc_mesh_set_data(h, vertices, 6, &layout, indices, 6, "parts"));
+    const auto full = owner.read();
+    tc_aabb bounds{};
+    REQUIRE(tc_mesh_get_submesh_bounds(full.get(), 0, &bounds));
+    CHECK(bounds.min_point.x == 0 && bounds.max_point.x == 22);
+    tc_submesh sections[] = {{0, 3, 0, 1, TC_DRAW_TRIANGLES, "left"}, {3, 3, 0, 2, TC_DRAW_LINES, "right"}};
+    REQUIRE(tc_mesh_set_submeshes(h, sections, 2));
+    const auto split = owner.read();
+    REQUIRE(split && split->submesh_count == 2);
+    CHECK(split->_cache != full->_cache);
+    REQUIRE(tc_mesh_get_submesh_bounds(split.get(), 0, &bounds));
+    CHECK(bounds.min_point.x == 0 && bounds.max_point.x == 2);
+    REQUIRE(owner.set_draw_mode(TC_DRAW_LINES));
+    const auto mixed = owner.read();
+    REQUIRE(mixed && mixed->submesh_count == 2);
+    CHECK(mixed->_cache == split->_cache);
+    CHECK(mixed->draw_mode == TC_DRAW_LINES && split->draw_mode == TC_DRAW_TRIANGLES);
+    CHECK(mixed->submeshes[0].draw_mode == TC_DRAW_TRIANGLES && mixed->submeshes[1].draw_mode == TC_DRAW_LINES);
+    REQUIRE(tc_mesh_set_submeshes(h, mixed->submeshes, 2));
+    CHECK(owner.version() == mixed->header.version);
+    sections[1].first_index = UINT32_MAX;
+    CHECK(!tc_mesh_set_submeshes(h, sections, 2));
+    CHECK(!tc_mesh_set_submeshes(h, nullptr, 1));
+    CHECK(owner.version() == mixed->header.version);
+
+    REQUIRE(tc_mesh_set_submeshes(h, mixed->submeshes + 1, 1));
+    const auto right = owner.read();
+    REQUIRE(right && right->submesh_count == 1);
+    REQUIRE(tc_mesh_get_submesh_bounds(right.get(), 0, &bounds));
+    CHECK(bounds.min_point.x == 20 && bounds.max_point.x == 22);
+    auto shifted = right->submeshes[0];
+    shifted.vertex_offset = -3;
+    REQUIRE(tc_mesh_set_submeshes(h, &shifted, 1));
+    const auto left = owner.read();
+    REQUIRE(tc_mesh_get_submesh_bounds(left.get(), 0, &bounds));
+    CHECK(left->_cache != right->_cache);
+    CHECK(bounds.min_point.x == 0 && bounds.max_point.x == 2);
+    REQUIRE(tc_mesh_set_submeshes(h, nullptr, 0));
+    const auto reset = owner.read();
+    REQUIRE(reset && reset->submesh_count == 1);
+    CHECK(reset->submeshes[0].draw_mode == TC_DRAW_LINES && reset->submeshes[0].index_count == 6);
+    REQUIRE(tc_mesh_set_submeshes(h, nullptr, 0));
+    CHECK(owner.version() == reset->header.version);
+    owner = {};
+    CHECK(!tc_mesh_is_valid(h));
+    for (const auto* mesh : {split.get(), mixed.get(), right.get(), left.get(), reset.get()}) {
+        CHECK(mesh->vertices == full->vertices && mesh->indices == full->indices);
+        CHECK(tc_mesh_buffer_version(mesh) == tc_mesh_buffer_version(full.get()));
+    }
+    REQUIRE(tc_mesh_get_submesh_bounds(right.get(), 0, &bounds));
+    CHECK(bounds.min_point.x == 20 && bounds.max_point.x == 22);
+    REQUIRE(tc_mesh_get_submesh_bounds(reset.get(), 0, &bounds));
+    CHECK(bounds.min_point.x == 0 && bounds.max_point.x == 22);
+    tc_mesh_shutdown();
+}
+
 TEST_CASE("a version disposer can recursively release a different mesh") {
     tc_mesh_init();
     struct State {
