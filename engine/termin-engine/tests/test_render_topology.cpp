@@ -1,6 +1,6 @@
 #include "termin/render/render_topology.hpp"
 #include "core/tc_scene_render_mount.h"
-#include "termin_scene/internal/tc_scene_candidate.h"
+#include "termin_scene/internal/tc_scene_ownership.h"
 #include "termin_scene/internal/tc_scene_extension_registry.h"
 
 #include <iostream>
@@ -9,8 +9,9 @@ int main() {
     tc_display_pool_init();
     tc_scene_ext_registry_init();
     tc_scene_render_mount_extension_init();
-    tc_scene_candidate candidate = tc_scene_candidate_create("A");
-    tc_scene_handle scene_a = candidate.handle;
+    int job = 0;
+    tc_scene_handle scene_a = tc_scene_new_named("A");
+    if (!tc_scene_delegate(scene_a, &job)) return 1;
     tc_scene_handle scene_b = tc_scene_new();
     if (!tc_scene_handle_valid(scene_a) || !tc_scene_handle_valid(scene_b)) {
         std::cerr << "failed to create test scenes\n";
@@ -28,11 +29,11 @@ int main() {
         !tc_scene_handle_eq(tc_viewport_get_scene(viewport_a), scene_b) ||
         !topology.get_pipeline_targets(scene_a, "Main").empty() || topology.attach_scene(scene_a) ||
         topology.is_attached(scene_a) || tc_scene_render_mount_get(scene_a)) {
-        std::cerr << "an unpublished scene escaped into the render topology\n";
+        std::cerr << "a delegated scene escaped into the render topology\n";
         return 1;
     }
-    if (!tc_scene_candidate_publish(&candidate) || !topology.attach_scene(scene_a)) {
-        std::cerr << "failed to attach the published scene\n";
+    if (!tc_scene_release_owner(scene_a, &job) || !topology.attach_scene(scene_a)) {
+        std::cerr << "failed to attach the returned scene\n";
         return 1;
     }
     tc_viewport_set_scene(viewport_a, scene_a);

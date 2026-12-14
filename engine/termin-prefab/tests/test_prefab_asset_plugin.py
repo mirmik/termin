@@ -369,18 +369,20 @@ def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
 
         first_scene = TcScene.create("prefab-hot-reload-first")
         second_scene = TcScene.create("prefab-hot-reload-second")
+        unrelated_scene = TcScene.create("prefab-unrelated")
+        unrelated = asset.instantiate(scene=unrelated_scene)
         first = asset.instantiate(scene=first_scene)
         doomed = asset.instantiate(scene=first_scene)
         second = asset.instantiate(scene=second_scene)
-        assert count_live_instances(asset.uuid) == 3
-        assert len(find_live_instances(asset.uuid)) == 3
+        assert count_live_instances(first_scene, asset.uuid) == 2
+        assert find_live_instances(second_scene, asset.uuid) == [second]
 
         doomed_state = doomed.get_component(PrefabInstanceState)
         assert doomed_state is not None
         assert doomed_state.prefab_asset_uuid == asset.uuid
         first_scene.remove_entity(doomed)
         assert not doomed.valid()
-        assert count_live_instances(asset.uuid) == 2
+        assert count_live_instances(first_scene, asset.uuid) == 1
 
         updated_data = copy.deepcopy(asset.data)
         updated_data["root"]["components"][0]["data"]["value"] = 9
@@ -390,9 +392,12 @@ def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
             uuid=asset.uuid,
         )
         asset.update_from(updated)
+        assert first.get_python_component("PrefabHotReloadProbe").value == 1
+        asset.apply_to_scenes((first_scene, second_scene))
 
         assert first.get_python_component("PrefabHotReloadProbe").value == 9
         assert second.get_python_component("PrefabHotReloadProbe").value == 9
+        assert unrelated.get_python_component("PrefabHotReloadProbe").value == 1
         expected_revision = document_from_data(updated_data).source_revision
         assert first.get_component(PrefabInstanceState).source_revision == expected_revision
         assert second.get_component(PrefabInstanceState).source_revision == expected_revision
@@ -447,6 +452,10 @@ def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
         assert overridden_result.overrides_applied == 1
         assert first_probe.value == 42
         assert first_state.property_override_count == 1
+        overridden.apply_to_scenes((first_scene, second_scene))
+        assert first_probe.value == 42
+        assert second.get_python_component("PrefabHotReloadProbe").value == 11
+        assert unrelated.get_python_component("PrefabHotReloadProbe").value == 1
 
         broken_data = copy.deepcopy(overridden_data)
         broken_data["root"]["components"][0]["data"]["unknown_field"] = 5
@@ -462,11 +471,82 @@ def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
         assert first_state.property_override_count == 1
         assert first_probe.value == 42
 
+        stale = TcScene(first_scene.scene_handle())
         first_scene.destroy()
-        assert count_live_instances(asset.uuid) == 1
+        assert count_live_instances(stale, asset.uuid) == 0
+        assert count_live_instances(second_scene, asset.uuid) == 1
         second_scene.destroy()
-        assert count_live_instances(asset.uuid) == 0
+        assert count_live_instances(unrelated_scene, asset.uuid) == 1
+        unrelated_scene.destroy()
         source_scene.destroy()
+        termin.bootstrap.shutdown_player()
+        """
+    )
+
+
+def test_prefab_file_reload_uses_subscribers_current_scenes() -> None:
+    _run_python(
+        """
+        import json
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        import termin.bootstrap
+        from termin.prefab import (
+            PrefabAsset, PrefabInstanceState, create_import_plugin,
+            create_runtime_plugin, subscribe_prefab_reloads,
+        )
+        from termin.prefab.persistence import document_from_data
+        from termin.scene import TcScene
+        from termin_assets import AssetRuntimeManager, FileReloadStatus
+
+        termin.bootstrap.bootstrap_player()
+        manager = AssetRuntimeManager()
+        registry = manager.ensure_runtime_asset_registry("prefab", PrefabAsset, lambda asset: asset)
+        manager.asset_type_plugins.register_runtime(create_runtime_plugin())
+        source = TcScene.create("prefab-source")
+        first = TcScene.create("prefab-first")
+        other = TcScene.create("prefab-other")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "Scoped.prefab"
+            original = PrefabAsset.from_entity(source.create_entity("Root"))
+            assert original.save_to_file(path)
+            asset = PrefabAsset.from_file(path)
+            registry.register(asset.name, asset)
+            a = asset.instantiate(scene=first).get_component(PrefabInstanceState)
+            b = asset.instantiate(scene=other).get_component(PrefabInstanceState)
+            original_revision = a.source_revision
+            assert b.source_revision == original_revision
+            scope = [first]
+            subscription = subscribe_prefab_reloads(manager, lambda: tuple(scope))
+
+            def reload(priority):
+                data = json.loads(path.read_text(encoding="utf-8"))
+                data["root"]["priority"] = priority
+                path.write_text(json.dumps(data), encoding="utf-8")
+                result = create_import_plugin().preload(str(path))
+                before = asset.version
+                assert manager.reload_file_status(result) == FileReloadStatus.RELOADED
+                assert asset.version == before + 1
+                assert asset.format_version == "3.0"
+                return document_from_data(data).source_revision
+
+            first_revision = reload(1)
+            assert first_revision != original_revision
+            assert a.source_revision == first_revision
+            assert b.source_revision == original_revision
+            scope[:] = [other]
+            other_revision = reload(2)
+            assert other_revision != first_revision
+            assert a.source_revision == first_revision
+            assert b.source_revision == other_revision
+            subscription.close()
+            reload(3)
+            assert a.source_revision == first_revision
+            assert b.source_revision == other_revision
+        first.destroy()
+        other.destroy()
+        source.destroy()
         termin.bootstrap.shutdown_player()
         """
     )

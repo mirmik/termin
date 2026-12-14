@@ -6,11 +6,12 @@ from dataclasses import dataclass
 import logging
 from typing import Any, Callable
 
+from termin.editor_core.material_texture_sources import MaterialTextureSourceCatalog
+
 
 _logger = logging.getLogger(__name__)
 
 MaterialChangedHandler = Callable[[], None]
-RenderTargetTextureResolver = Callable[[str, str], Any | None]
 
 
 @dataclass(frozen=True)
@@ -109,11 +110,11 @@ class MaterialInspectorController:
         resource_manager,
         *,
         changed: MaterialChangedHandler | None = None,
-        render_target_texture: RenderTargetTextureResolver | None = None,
+        texture_sources: MaterialTextureSourceCatalog | None = None,
     ) -> None:
         self._resource_manager = resource_manager
         self._changed = changed
-        self._render_target_texture = render_target_texture
+        self._texture_sources = texture_sources or MaterialTextureSourceCatalog(resource_manager)
         self._material = None
         self._snapshot = MaterialInspectorSnapshot(False)
 
@@ -128,8 +129,8 @@ class MaterialInspectorController:
     def set_changed_handler(self, handler: MaterialChangedHandler | None) -> None:
         self._changed = handler
 
-    def set_render_target_texture_resolver(self, resolver: RenderTargetTextureResolver | None) -> None:
-        self._render_target_texture = resolver
+    def set_texture_sources(self, sources: MaterialTextureSourceCatalog) -> None:
+        self._texture_sources = sources
 
     def set_target(self, material) -> MaterialInspectorSnapshot:
         self._material = material_from_inspect_value(material)
@@ -348,7 +349,7 @@ class MaterialInspectorController:
             )
         from termin.default_assets.render.material_asset import _classify_render_target_texture
 
-        reference = _classify_render_target_texture(texture)
+        reference = _classify_render_target_texture(texture, self._texture_sources.live_render_targets())
         if reference is not None:
             return MaterialTextureValue(
                 f"rt_{reference['channel']}",
@@ -367,6 +368,13 @@ class MaterialInspectorController:
         default_kind: str,
         expected_encoding: str,
     ):
+        if tag in ("rt_color", "rt_depth"):
+            if not name or not self._texture_sources.has_render_target(name):
+                _logger.error("Unknown material render target in the current scene: %s", name)
+                raise ValueError(f"unknown render target '{name}'")
+            # Match material import. Store a symbolic source with the slot's
+            # default texture. Each render context resolves its own attachment.
+            tag = "default"
         if tag == "default" or not name:
             from termin.render.texture_handle import (
                 get_normal_texture_handle,
@@ -380,8 +388,6 @@ class MaterialInspectorController:
             )
         if tag == "file":
             return self._resource_manager.get_handle_by_uuid("texture", name)
-        if tag in ("rt_color", "rt_depth") and self._render_target_texture is not None:
-            return self._render_target_texture(name, "depth" if tag == "rt_depth" else "color")
         _logger.error("Unknown or unavailable material texture source '%s'", tag)
         raise ValueError(f"unknown material texture source '{tag}'")
 
@@ -421,7 +427,7 @@ class MaterialInspectorController:
                 material_uuid or "no UUID",
             )
             return
-        if not asset.save_to_file():
+        if not asset.save_to_file(render_targets=self._texture_sources.live_render_targets()):
             _logger.error("Failed to save material asset '%s'", asset.name)
             raise RuntimeError(f"failed to save material asset '{asset.name}'")
 

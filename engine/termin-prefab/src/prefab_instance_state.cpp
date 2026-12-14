@@ -43,19 +43,6 @@ namespace termin::prefab {
             return true;
         }
 
-        struct AllScenesSnapshotContext {
-            const std::string* asset_uuid;
-            std::vector<Entity>* entities;
-        };
-
-        bool collect_scene(tc_scene_handle scene, void* user_data) {
-            auto* context = static_cast<AllScenesSnapshotContext*>(user_data);
-            InstanceSnapshotContext scene_context{context->asset_uuid, context->entities};
-            tc_scene_foreach_component_of_type(
-                scene, PrefabInstanceState::TypeName, collect_scene_instance, &scene_context);
-            return true;
-        }
-
         const tc_value* override_field(const tc_value* value, const char* key) {
             if (value == nullptr || value->type != TC_VALUE_DICT)
                 return nullptr;
@@ -834,16 +821,6 @@ namespace termin::prefab {
         PrefabInstanceState::register_type();
     }
 
-    std::vector<Entity> find_live_prefab_instances(const std::string& prefab_asset_uuid) {
-        std::vector<Entity> result;
-        if (prefab_asset_uuid.empty()) {
-            return result;
-        }
-        AllScenesSnapshotContext context{&prefab_asset_uuid, &result};
-        tc_scene_pool_foreach(collect_scene, &context);
-        return result;
-    }
-
     std::vector<Entity> find_live_prefab_instances(tc_scene_handle scene, const std::string& prefab_asset_uuid) {
         std::vector<Entity> result;
         if (!tc_scene_alive(scene) || prefab_asset_uuid.empty()) {
@@ -854,8 +831,8 @@ namespace termin::prefab {
         return result;
     }
 
-    size_t count_live_prefab_instances(const std::string& prefab_asset_uuid) {
-        return find_live_prefab_instances(prefab_asset_uuid).size();
+    size_t count_live_prefab_instances(tc_scene_handle scene, const std::string& prefab_asset_uuid) {
+        return find_live_prefab_instances(scene, prefab_asset_uuid).size();
     }
 
 } // namespace termin::prefab

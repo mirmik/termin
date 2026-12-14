@@ -199,8 +199,8 @@ size_t tc_viewport_pool_count(void) {
 }
 
 tc_viewport_handle tc_viewport_new(const char* name, tc_scene_handle scene) {
-    if (tc_scene_handle_valid(scene) && !tc_scene_pool_is_published(scene)) {
-        tc_log_error("[tc_viewport] cannot create viewport for invalid or unpublished scene");
+    if (tc_scene_handle_valid(scene) && !tc_scene_can_attach(scene)) {
+        tc_log_error("[tc_viewport] cannot create viewport for unavailable scene");
         return TC_VIEWPORT_HANDLE_INVALID;
     }
     tc_viewport_handle h = tc_viewport_pool_alloc(name);
@@ -330,8 +330,8 @@ void tc_viewport_set_scene(tc_viewport_handle h, tc_scene_handle scene) {
     tc_viewport* vp = viewport_get_alive(h);
     if (!vp)
         return;
-    if (tc_scene_handle_valid(scene) && !tc_scene_pool_is_published(scene)) {
-        tc_log_error("[tc_viewport] cannot bind invalid or unpublished scene");
+    if (tc_scene_handle_valid(scene) && !tc_scene_can_attach(scene)) {
+        tc_log_error("[tc_viewport] cannot bind unavailable scene");
         return;
     }
     vp->scene = scene;

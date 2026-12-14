@@ -134,12 +134,13 @@ class MaterialAsset(DataAsset["TcMaterial"]):
         """Materials don't use spec files - save to the material file instead."""
         return self.save_to_file()
 
-    def save_to_file(self, path: str | Path | None = None) -> bool:
+    def save_to_file(self, path: str | Path | None = None, *, render_targets: tuple = ()) -> bool:
         """
         Save material to .material file.
 
         Args:
             path: Path to save. If None, uses source_path.
+            render_targets: Targets from the caller's scene for legacy direct attachments.
 
         Returns:
             True if saved successfully.
@@ -152,7 +153,7 @@ class MaterialAsset(DataAsset["TcMaterial"]):
             return False
 
         try:
-            _save_material_file(self._data, save_path, uuid=self.uuid)
+            _save_material_file(self._data, save_path, uuid=self.uuid, render_targets=render_targets)
             self._source_path = Path(save_path)
             self.mark_just_saved()
             return True
@@ -549,7 +550,7 @@ def _load_material_file(path: str) -> tuple["TcMaterial", str | None]:
     return _parse_material_content(content, name=path.stem, source_path=str(path))
 
 
-def _save_material_file(material, path: str | Path, uuid: str) -> None:
+def _save_material_file(material, path: str | Path, uuid: str, *, render_targets: tuple = ()) -> None:
     """
     Save material to .material file.
 
@@ -644,18 +645,18 @@ def _save_material_file(material, path: str | Path, uuid: str) -> None:
                 continue
             # A new generation can already be published under this UUID
             # while the material still owns the original record.
-            asset = rm.get_texture_asset_by_uuid(str(tex.uuid or ""))
+            asset = rm.get_texture_asset_by_uuid(str(tex.uuid or "")) if rm is not None else None
             if asset is not None and asset.cached_data is not None and asset.cached_data._same_record(tex):
                 textures_data[name] = asset.uuid
                 continue
             # Render-target attachments belong to their target, not the catalog.
-            ref = _classify_render_target_texture(tex)
+            ref = _classify_render_target_texture(tex, render_targets)
             if ref is not None:
                 texture_refs_data[name] = ref
             else:
-                log.warning(
-                    f"[MaterialAsset] Texture '{name}' was not saved: "
-                    f"no TextureAsset or render-target match for tc_uuid={tex.uuid} tc_name='{tex.name}'"
+                raise ValueError(
+                    f"Cannot save texture '{name}' in material '{uuid}': "
+                    f"no asset or unambiguous scene render target for '{tex.name}' ({tex.uuid})"
                 )
         if textures_data:
             result["textures"] = textures_data
@@ -672,39 +673,26 @@ def _save_material_file(material, path: str | Path, uuid: str) -> None:
 # tc_textures don't have a TextureAsset behind them, so they're persisted
 # in a separate `texture_refs` section keyed by render-target name.
 
-def _iter_render_targets():
-    """Yield (handle, name) for every alive render target in the pool."""
-    try:
-        # Native module — `termin.render_framework.__init__` does not
-        # re-export render_target_pool_list in the app package layout.
-        from termin.render_framework._render_framework_native import (
-            render_target_pool_list,
-        )
-    except ImportError:
-        log.debug("[MaterialAsset] render_target_pool_list not available, skipping RT texture resolution")
-        return
-    for h in render_target_pool_list():
-        if not h.alive:
-            continue
-        yield h, h.name
-
-
-def _classify_render_target_texture(tc_tex) -> Dict[str, str] | None:
-    """If `tc_tex` is the color or depth channel of a live render target,
-    return a serializable ref dict. Otherwise None.
-    """
+def _classify_render_target_texture(tc_tex, render_targets: tuple) -> Dict[str, str] | None:
+    """Recover a symbolic reference for a legacy attachment in one explicit scope."""
     if tc_tex is None or not tc_tex.is_valid:
         return None
-    for h, name in _iter_render_targets():
-        if not name:
+    result = None
+    names = set()
+    duplicates = set()
+    for h in render_targets:
+        if not h.alive or h.kind != "texture_2d" or not h.name:
             continue
-        color_tex = h.color_texture
-        if color_tex is not None and color_tex._same_record(tc_tex):
-            return {"kind": "render_target", "target": name, "channel": "color"}
-        depth_tex = h.depth_texture
-        if depth_tex is not None and depth_tex._same_record(tc_tex):
-            return {"kind": "render_target", "target": name, "channel": "depth"}
-    return None
+        name = h.name
+        if name in names:
+            duplicates.add(name)
+        names.add(name)
+        for channel, texture in (("color", h.color_texture), ("depth", h.depth_texture)):
+            if texture is not None and texture._same_record(tc_tex):
+                if result is not None:
+                    return None
+                result = {"kind": "render_target", "target": name, "channel": channel}
+    return result if result is not None and result["target"] not in duplicates else None
 
 
 def _validate_texture_ref(ref: Dict[str, Any]) -> Dict[str, str]:

@@ -1,7 +1,6 @@
 #include <termin/engine/world_controller.hpp>
 
 #include "world_context_internal.hpp"
-#include <termin/scene/internal/scene_candidate.hpp>
 #include <termin/scene/scene_manager.hpp>
 
 #include <algorithm>
@@ -440,23 +439,21 @@ namespace termin {
             context->controller.store(nullptr, std::memory_order_release);
         }
 
-        bool ScenePublication::commit() const {
-            return manager.register_scene_impl(key, owner.handle(), &owner, false);
+        bool SceneRegistration::commit(tc_scene_handle scene) const {
+            return manager.register_scene_impl(key, scene, previous_owner, false);
         }
 
         bool bind_world_context_scene(tc_world_context* context,
                                       const std::string& identity,
                                       tc_scene_handle scene,
-                                      const ScenePublication* publication) {
+                                      const SceneRegistration* registration) {
             if (!tc_world_context_is_valid(context)) {
                 tc_log(TC_LOG_ERROR, "[WorldContext] Cannot bind a scene to an inactive context");
                 return false;
             }
-            const bool published = tc_scene_pool_is_published(scene);
-            if (!tc_scene_alive(scene) || (publication ? published : !published) ||
-                (publication && (!tc_scene_handle_eq(publication->owner.handle(), scene) ||
-                                 publication->key.identity != identity))) {
-                tc_log_error("[WorldContext] Scene lifetime or publication state does not match the binding");
+            if (!tc_scene_alive(scene) || (registration ? registration->key.identity != identity
+                                                          : !tc_scene_can_attach(scene))) {
+                tc_log_error("[WorldContext] Scene unavailable for binding");
                 return false;
             }
             if (identity.empty()) {
@@ -464,7 +461,7 @@ namespace termin {
                 return false;
             }
             // Extension construction may notify an ordinary scene's observers.
-            // A private scene has no work callback. Never hold the catalog lock here.
+            // A delegated scene has no work callback. Never hold the catalog lock here.
             if (!tc_world_context_scene_extension_init() ||
                 !tc_scene_ext_attach(scene, TC_SCENE_EXT_TYPE_WORLD_CONTEXT)) {
                 tc_log_error("[WorldContext] Failed to attach the transient scene extension");
@@ -482,17 +479,17 @@ namespace termin {
             std::lock_guard lock(context->scenes_mutex);
             for (const auto& [key, value] : context->scenes) {
                 if (key == identity || value == token) {
-                    if (key == identity && value == token && !publication) return true;
+                    if (key == identity && value == token && !registration) return true;
                     tc_log_error("[WorldContext] Runtime scene binding conflict for '%s'", identity.c_str());
                     return false;
                 }
             }
 
-            // Reserve the catalog entry first. The private commit is internal,
+            // Reserve the catalog entry first. Registration is internal,
             // never invokes observers and can still fail allocating the manager entry.
             const auto entry = context->scenes.emplace(identity, token).first;
             try {
-                if (publication && !publication->commit()) {
+                if (registration && !registration->commit(scene)) {
                     context->scenes.erase(entry);
                     return false;
                 }

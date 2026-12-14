@@ -6,7 +6,7 @@ extern "C" {
 #include <core/tc_scene.h>
 #include <core/tc_scene_extension.h>
 #include <core/tc_scene_extension_ids.h>
-#include <termin_scene/internal/tc_scene_candidate.h>
+#include <termin_scene/internal/tc_scene_ownership.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 
@@ -70,16 +70,22 @@ int main() {
     ok &= require(tc_scene_ext_has(scene, TC_SCENE_EXT_TYPE_PATHFINDING_WORLD),
                   "refused shutdown must preserve live extension instances");
 
-    tc_scene_candidate candidate = tc_scene_candidate_create("Loading");
-    const auto pool = tc_scene_entity_pool_handle(candidate.handle);
-    ok &= require(tc_scene_ext_attach(candidate.handle, TC_SCENE_EXT_TYPE_PATHFINDING_WORLD),
-                  "private scenes must support local extensions");
+    const auto loading = tc_scene_new_named("Loading");
+    int job = 0;
+    ok &= require(tc_scene_delegate(loading, &job), "the job must receive the loading scene");
+    const auto pool = tc_scene_entity_pool_handle(loading);
+    ok &= require(tc_scene_ext_attach(loading, TC_SCENE_EXT_TYPE_PATHFINDING_WORLD),
+                  "delegated scenes must support local extensions");
+    ok &= require(g_create_count == 2 && tc_scene_pool_count() == 2, "both allocations must be accounted for");
     tc_shutdown();
     ok &= require(tc_scene_ext_registry_initialized() && tc_entity_pool_registry_alive(pool) &&
-                      tc_scene_pool_is_published(scene) && tc_scene_alive(candidate.handle) && g_destroy_count == 0,
+                      tc_scene_alive(scene) && tc_scene_alive(loading) && g_destroy_count == 0,
                   "premature shutdown must preserve the whole runtime");
-    ok &= require(tc_scene_candidate_discard(&candidate) && g_destroy_count == 1,
-                  "the returning owner must still be able to discard the private scene");
+    ok &= require(tc_scene_release_owner(loading, &job), "the job must be able to return the scene");
+    tc_scene_free(loading);
+    ok &= require(!tc_scene_alive(loading) && !tc_entity_pool_registry_alive(pool) &&
+                      g_destroy_count == 1 && tc_scene_pool_count() == 1,
+                  "releasing the returned scene must destroy exactly one extension");
     tc_shutdown();
     ok &= require(g_destroy_count == 2, "tc_shutdown must destroy scene extensions before their type table");
     ok &= require(!tc_scene_ext_registry_initialized(), "tc_shutdown must destroy the registry");

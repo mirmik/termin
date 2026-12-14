@@ -330,6 +330,42 @@ def test_material_load_binds_texture_encoding_mismatch() -> None:
     assert material.textures["u_albedo_texture"].uuid == texture_uuid
 
 
+@pytest.mark.parametrize("channel", ["color", "depth"])
+def test_direct_attachment_save_requires_a_unique_target_in_the_owners_scope(tmp_path, channel) -> None:
+    from termin.render_framework import render_target_new
+
+    DefaultResourceManager._reset_for_testing()
+    rm = DefaultResourceManager.instance()
+    _register_stdlib_shader(rm, "CookTorrancePBR")
+    material_uuid = str(uuid4())
+    material, _ = _parse_material_content(
+        json.dumps({"uuid": material_uuid, "shader": "CookTorrancePBR"}),
+        name="DirectAttachment",
+    )
+    outside = render_target_new("Panel")
+    selected = render_target_new("Panel")
+    try:
+        selected.ensure_textures()
+        texture = selected.depth_texture if channel == "depth" else selected.color_texture
+        assert material.set_texture("u_albedo_texture", texture) > 0
+        assert not material.texture_sources
+        path = tmp_path / "attachment.material"
+        path.write_text("unchanged", encoding="utf-8")
+        for targets in ((), (outside,), (outside, selected)):
+            with pytest.raises(ValueError, match="unambiguous scene render target"):
+                _save_material_file(material, path, material_uuid, render_targets=targets)
+            assert path.read_text(encoding="utf-8") == "unchanged"
+        _save_material_file(material, path, material_uuid, render_targets=(selected,))
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["texture_refs"]["u_albedo_texture"] == {
+            "kind": "render_target", "target": "Panel", "channel": channel,
+        }
+        assert outside.color_texture is None and outside.depth_texture is None
+    finally:
+        selected.free()
+        outside.free()
+
+
 def test_material_render_target_reference_stays_symbolic_and_round_trips(tmp_path) -> None:
     DefaultResourceManager._reset_for_testing()
     rm = DefaultResourceManager.instance()

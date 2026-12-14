@@ -10,6 +10,7 @@ from termin.prefab.asset_plugin import (
     register_prefab_asset_plugin,
     register_prefab_import_plugin,
     register_prefab_runtime_plugin,
+    subscribe_prefab_reloads,
 )
 from termin.prefab._prefab_native import (
     PrefabDocument,
@@ -59,4 +60,5 @@ __all__ = [
     "register_prefab_asset_plugin",
     "register_prefab_import_plugin",
     "register_prefab_runtime_plugin",
+    "subscribe_prefab_reloads",
 ]

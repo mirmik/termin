@@ -67,7 +67,7 @@ TC_API tc_scene_handle tc_scene_new(void);
 // Create a new scene with a name
 TC_API tc_scene_handle tc_scene_new_named(const char* name);
 
-// Free a published scene (returns to pool). A private handle is borrowed.
+// Free a standalone scene. A borrowed handle cannot close an owned scene.
 TC_API void tc_scene_free(tc_scene_handle h);
 
 // Check if scene handle is valid and alive

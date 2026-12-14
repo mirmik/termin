@@ -1,5 +1,5 @@
 #include "termin/scene/scene_manager.hpp"
-#include "termin/scene/internal/scene_candidate.hpp"
+#include <termin_scene/internal/tc_scene_ownership.h>
 
 #include <filesystem>
 #include <exception>
@@ -58,12 +58,11 @@ namespace termin {
                    key.identity.c_str(), role_name(key.role));
             return TC_SCENE_HANDLE_INVALID;
         }
-        const tc_scene_handle handle = tc_scene_new();
+        const tc_scene_handle handle = tc_scene_new_named(key.identity.c_str());
         if (!tc_scene_handle_valid(handle)) {
             tc_log(TC_LOG_ERROR, "[SceneManager] create_scene: failed to create scene '%s'", key.identity.c_str());
             return TC_SCENE_HANDLE_INVALID;
         }
-        tc_scene_set_name(handle, key.identity.c_str());
         for (tc_scene_ext_type_id type_id : extensions) {
             if (!tc_scene_ext_attach(handle, type_id)) {
                 tc_log(TC_LOG_ERROR, "[SceneManager] failed to attach scene extension %llu to scene '%s'",
@@ -103,8 +102,11 @@ namespace termin {
             record.closing = false;
             throw;
         }
+        if (!tc_scene_release_owner(handle, this)) {
+            _scenes.at(registered_key).closing = false;
+            return false;
+        }
         _scenes.erase(registered_key);
-        tc_scene_set_work_callback(handle, nullptr, nullptr);
         tc_scene_free(handle);
         notify_work_changed();
         return true;
@@ -135,11 +137,7 @@ namespace termin {
         return register_scene_impl(key, scene, nullptr);
     }
 
-    bool SceneManager::publish_scene(const SceneKey& key, SceneCandidate&& candidate) {
-        return register_scene_impl(key, candidate.handle(), &candidate);
-    }
-
-    bool SceneManager::register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate,
+    bool SceneManager::register_scene_impl(const SceneKey& key, tc_scene_handle scene, void* previous_owner,
                                            bool notify) {
         if (_shutting_down) {
             tc_log_error("[SceneManager] register_scene: cannot register '%s' during shutdown", key.identity.c_str());
@@ -154,10 +152,6 @@ namespace termin {
                    key.identity.c_str(), role_name(key.role));
             return false;
         }
-        if (!candidate && !tc_scene_pool_is_published(scene)) {
-            tc_log_error("[SceneManager] register_scene: scene '%s' requires its private owner", key.identity.c_str());
-            return false;
-        }
         if (has_scene(key)) {
             tc_log(TC_LOG_ERROR, "[SceneManager] register_scene: scene '%s' (%s) already exists",
                    key.identity.c_str(), role_name(key.role));
@@ -168,17 +162,16 @@ namespace termin {
                    existing->identity.c_str(), role_name(existing->role));
             return false;
         }
-        // Allocate first. From insertion to publication there are no external
+        // Allocate first. From insertion to ownership transfer there are no external
         // calls, so rollback cannot expose a binding or emit a spurious wake.
         auto entry = _scenes.emplace(key, SceneRecord{scene, {}}).first;
-        if (candidate && !candidate->publish()) {
+        if (!tc_scene_register_owner(scene, previous_owner, this, [](void* owner) {
+                static_cast<SceneManager*>(owner)->notify_work_changed();
+            })) {
             _scenes.erase(entry);
-            tc_log_error("[SceneManager] register_scene: invalid candidate for '%s'", key.identity.c_str());
+            tc_log_error("[SceneManager] failed to take ownership of '%s'", key.identity.c_str());
             return false;
         }
-        tc_scene_set_work_callback(scene, [](void* owner) {
-            static_cast<SceneManager*>(owner)->notify_work_changed();
-        }, this);
         if (notify) notify_work_changed();
         return true;
     }
@@ -195,7 +188,7 @@ namespace termin {
                          key.identity.c_str(), role_name(key.role));
             return false;
         }
-        tc_scene_set_work_callback(it->second.handle, nullptr, nullptr);
+        if (!tc_scene_release_owner(it->second.handle, this)) return false;
         _scenes.erase(it);
         notify_work_changed();
         return true;

@@ -14,6 +14,7 @@
 #include <termin/prefab/prefab_instance_state.hpp>
 #include <termin/prefab/prefab_instantiator.hpp>
 #include <termin/prefab/prefab_override_value.hpp>
+#include <termin/tc_scene.hpp>
 #include <trent/json.h>
 
 namespace nb = nanobind;
@@ -579,11 +580,18 @@ NB_MODULE(_prefab_native, m) {
 
     m.def(
         "find_live_instances",
-        [](const std::string& prefab_asset_uuid) {
-            return termin::prefab::find_live_prefab_instances(prefab_asset_uuid);
+        [](const termin::TcSceneRef& scene, const std::string& prefab_asset_uuid) {
+            return termin::prefab::find_live_prefab_instances(scene.handle(), prefab_asset_uuid);
         },
+        nb::arg("scene"),
         nb::arg("prefab_asset_uuid"));
-    m.def("count_live_instances", &termin::prefab::count_live_prefab_instances, nb::arg("prefab_asset_uuid"));
+    m.def(
+        "count_live_instances",
+        [](const termin::TcSceneRef& scene, const std::string& prefab_asset_uuid) {
+            return termin::prefab::count_live_prefab_instances(scene.handle(), prefab_asset_uuid);
+        },
+        nb::arg("scene"),
+        nb::arg("prefab_asset_uuid"));
 
     nb::enum_<termin::prefab::PrefabDocumentError>(m, "PrefabDocumentError")
         .value("NONE", termin::prefab::PrefabDocumentError::None)

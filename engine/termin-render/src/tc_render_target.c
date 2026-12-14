@@ -727,8 +727,8 @@ tc_texture_handle tc_render_target_get_depth_texture(tc_render_target_handle h) 
 void tc_render_target_set_scene(tc_render_target_handle h, tc_scene_handle scene) {
     if (!render_target_handle_alive(h))
         return;
-    if (tc_scene_handle_valid(scene) && !tc_scene_pool_is_published(scene)) {
-        tc_log_error("[tc_render_target] cannot bind invalid or unpublished scene");
+    if (tc_scene_handle_valid(scene) && !tc_scene_can_attach(scene)) {
+        tc_log_error("[tc_render_target] cannot bind unavailable scene");
         return;
     }
     RenderTargetSlot* slot = &RT_SLOTS[h.index];

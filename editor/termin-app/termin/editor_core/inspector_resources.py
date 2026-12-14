@@ -6,6 +6,8 @@ from dataclasses import dataclass
 import logging
 from typing import Any
 
+from termin.editor_core.material_texture_sources import MaterialTextureSourceCatalog, SceneGetter
+
 
 _logger = logging.getLogger(__name__)
 
@@ -52,8 +54,11 @@ class InspectorResourceChoices:
 
 
 class InspectorResourceCatalog:
-    def __init__(self, resource_manager) -> None:
+    def __init__(self, resource_manager, *, scene_getter: SceneGetter | None = None, topology=None) -> None:
         self._resource_manager = resource_manager
+        self.material_texture_sources = MaterialTextureSourceCatalog(
+            resource_manager, scene_getter=scene_getter, topology=topology,
+        )
 
     @property
     def resource_manager(self):

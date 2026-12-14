@@ -14,7 +14,7 @@ extern "C" {
 #include <inspect/tc_inspect_component_adapter.h>
 #include <inspect/tc_inspect_init.h>
 #include <inspect/tc_kind.h>
-#include <termin_scene/internal/tc_scene_candidate.h>
+#include <termin_scene/internal/tc_scene_ownership.h>
 #include <termin_scene/internal/tc_scene_extension_registry.h>
 }
 

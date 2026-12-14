@@ -1,4 +1,5 @@
 // scene_manager_bindings.cpp - Python bindings for SceneManager
+#include <cstdlib>
 #include <memory>
 #include <stdexcept>
 #include <nanobind/nanobind.h>
@@ -14,7 +15,6 @@ extern "C" {
 #include "core/tc_entity_pool.h"
 #include "core/tc_scene.h"
 #include "core/tc_scene_pool.h"
-#include <termin_scene/internal/tc_scene_candidate.h>
 #include <tcbase/tc_log.h>
 }
 
@@ -380,15 +380,21 @@ namespace termin {
         // Scene pool query functions (used by CoreRegistryViewer)
 
         m.def("tc_scene_registry_count", []() -> size_t { return tc_scene_pool_count(); });
-        m.def("_has_live_scenes", []() { return tc_scene_pool_live_count() != 0; });
+        m.def("_has_live_scenes", []() { return tc_scene_pool_count() != 0; });
 
         m.def("tc_scene_registry_get_all_info", []() {
             size_t count = 0;
-            tc_scene_info* infos = tc_scene_pool_get_all_info(&count);
+            std::unique_ptr<tc_scene_info[], decltype(&std::free)> infos(
+                tc_scene_pool_get_all_info(&count), &std::free);
             nb::list result;
             for (size_t i = 0; i < count; ++i) {
                 nb::dict d;
                 d["handle"] = nb::make_tuple(infos[i].handle.index, infos[i].handle.generation);
+                d["details_available"] = infos[i].details_available;
+                if (!infos[i].details_available) {
+                    result.append(d);
+                    continue;
+                }
                 d["name"] = infos[i].name ? nb::str(infos[i].name) : nb::none();
                 d["entity_count"] = infos[i].entity_count;
                 d["pending_count"] = infos[i].pending_count;
@@ -396,7 +402,6 @@ namespace termin {
                 d["fixed_update_count"] = infos[i].fixed_update_count;
                 result.append(d);
             }
-            free(infos);
             return result;
         });
 
@@ -407,7 +412,7 @@ namespace termin {
                 h.index = nb::cast<uint32_t>(handle_tuple[0]);
                 h.generation = nb::cast<uint32_t>(handle_tuple[1]);
 
-                if (!tc_scene_pool_is_published(h)) {
+                if (!tc_scene_can_attach(h)) {
                     return nb::list();
                 }
 
@@ -487,6 +492,7 @@ namespace termin {
                 h.generation = nb::cast<uint32_t>(handle_tuple[1]);
 
                 size_t count = 0;
+                if (!tc_scene_can_attach(h)) return nb::list();
                 tc_scene_component_type* types = tc_scene_get_all_component_types(h, &count);
                 nb::list result;
                 for (size_t i = 0; i < count; ++i) {

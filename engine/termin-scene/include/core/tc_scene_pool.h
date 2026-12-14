@@ -38,7 +38,7 @@ static inline bool tc_scene_handle_eq(tc_scene_handle a, tc_scene_handle b) {
 // ============================================================================
 
 TC_API void tc_scene_pool_init(void);
-// Refuses teardown while a private owner or destruction callback is active.
+// Refuses teardown while an owner or destruction callback is active.
 TC_API void tc_scene_pool_shutdown(void);
 
 // ============================================================================
@@ -51,17 +51,18 @@ TC_API tc_scene_handle tc_scene_pool_alloc(const char* name);
 // Free a scene by handle
 TC_API void tc_scene_pool_free(tc_scene_handle h);
 
-// Local handle validity includes unpublished scenes.
+// Tests only slot allocation and generation.
 TC_API bool tc_scene_pool_alive(tc_scene_handle h);
 
-// Required for global observers and attachments, including diagnostics.
-TC_API bool tc_scene_pool_is_published(tc_scene_handle h);
+// External attachments and live inspection require access to the scene.
+// Transfer of access is serialized by the owner, not a check-then-lock.
+TC_API bool tc_scene_can_attach(tc_scene_handle h);
 
 // ============================================================================
 // Scene Count
 // ============================================================================
 
-// Number of published scenes, including ordinary scenes without a manager.
+// All allocated scenes, including unregistered scenes and outstanding jobs.
 TC_API size_t tc_scene_pool_count(void);
 
 // ============================================================================
@@ -70,16 +71,6 @@ TC_API size_t tc_scene_pool_count(void);
 
 TC_API const char* tc_scene_pool_get_name(tc_scene_handle h);
 TC_API void tc_scene_pool_set_name(tc_scene_handle h, const char* name);
-
-// ============================================================================
-// Iteration
-// ============================================================================
-
-// Iterator callback: return true to continue, false to stop
-typedef bool (*tc_scene_pool_iter_fn)(tc_scene_handle h, void* user_data);
-
-// Iterate over all published scenes
-TC_API void tc_scene_pool_foreach(tc_scene_pool_iter_fn callback, void* user_data);
 
 // ============================================================================
 // Debug Info
@@ -92,9 +83,11 @@ typedef struct tc_scene_info {
     size_t pending_count;
     size_t update_count;
     size_t fixed_update_count;
+    bool details_available; // Otherwise only the allocation handle is available.
 } tc_scene_info;
 
-// Get info for all published scenes (caller must free() returned array)
+// Diagnostic snapshot only. Serialize with allocation and ownership changes.
+// Never follow a handle from this list to select work. Caller must free().
 TC_API tc_scene_info* tc_scene_pool_get_all_info(size_t* count);
 
 #ifdef __cplusplus

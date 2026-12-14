@@ -8,16 +8,15 @@
 
 namespace termin {
     class SceneManager;
-    class SceneCandidate;
     struct SceneKey;
     namespace engine_detail {
 
         // The only operation allowed between catalog insertion and commit.
-        struct ScenePublication {
+        struct SceneRegistration {
             SceneManager& manager;
             const SceneKey& key;
-            SceneCandidate& owner;
-            bool commit() const;
+            void* previous_owner;
+            bool commit(tc_scene_handle scene) const;
         };
 
         tc_world_context* create_world_context(tc_world_controller_instance* controller) noexcept;
@@ -31,7 +30,7 @@ namespace termin {
         bool bind_world_context_scene(tc_world_context* context,
                                       const std::string& identity,
                                       tc_scene_handle scene,
-                                      const ScenePublication* publication = nullptr);
+                                      const SceneRegistration* registration = nullptr);
         void enable_scene_preload(tc_world_context* context);
         void stop_scene_requests(tc_world_context* context);
         SceneLoadStatus scene_request(tc_world_context* context);

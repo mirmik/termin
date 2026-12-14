@@ -23,10 +23,9 @@ extern "C" {
 
 namespace termin {
 
-    class SceneCandidate;
     namespace engine_detail {
         class RuntimeSession;
-        struct ScenePublication;
+        struct SceneRegistration;
     }
 
     // Owner-scoped continuous activity. Safe to release after scene destruction.
@@ -101,10 +100,10 @@ namespace termin {
     private:
         friend class EngineCore;
         friend class engine_detail::RuntimeSession;
-        friend struct engine_detail::ScenePublication;
+        friend struct engine_detail::SceneRegistration;
         void shutdown();
         const SceneKey* registered_key(tc_scene_handle scene) const noexcept;
-        bool register_scene_impl(const SceneKey& key, tc_scene_handle scene, SceneCandidate* candidate,
+        bool register_scene_impl(const SceneKey& key, tc_scene_handle scene, void* previous_owner,
                                  bool notify = true);
 
     public:
@@ -121,10 +120,9 @@ namespace termin {
         void close_all_scenes();
         void close_scenes(SceneRole role);
 
+        // Successful registration transfers the right to close the scene.
+        // Lookups borrow it. Unregister returns that right without destroying it.
         bool register_scene(const SceneKey& key, tc_scene_handle scene);
-        // A rejected candidate remains with the caller. Success transfers
-        // ownership before the first work callback and leaves the scene INACTIVE.
-        bool publish_scene(const SceneKey& key, SceneCandidate&& candidate);
         bool unregister_scene(const SceneKey& key);
         bool rekey_scene(const SceneKey& source, const SceneKey& destination);
 

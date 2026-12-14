@@ -238,11 +238,10 @@ namespace termin::prefab {
 
     TERMIN_PREFAB_API void register_prefab_component_types();
 
-    // These queries return a mutation-safe
-    // snapshot of live generational handles but do not add cross-thread safety.
-    TERMIN_PREFAB_API std::vector<Entity> find_live_prefab_instances(const std::string& prefab_asset_uuid);
+    // The caller supplies a scene it can access. Snapshot handles can expire
+    // during subsequent edits. Enumerating another owner's scene is unsafe.
     TERMIN_PREFAB_API std::vector<Entity> find_live_prefab_instances(tc_scene_handle scene,
                                                                      const std::string& prefab_asset_uuid);
-    TERMIN_PREFAB_API size_t count_live_prefab_instances(const std::string& prefab_asset_uuid);
+    TERMIN_PREFAB_API size_t count_live_prefab_instances(tc_scene_handle scene, const std::string& prefab_asset_uuid);
 
 } // namespace termin::prefab

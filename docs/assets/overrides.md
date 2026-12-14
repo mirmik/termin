@@ -115,8 +115,9 @@ assert result.ok and door.name == "Night entrance"
 
 ## Как читать результат
 
-`asset.update_from(other)` подменяет данные ресурса и обходит его живые
-экземпляры. Для одного корня есть `asset.apply_to_instance(root)`.
+`asset.update_from(other)` заменяет данные ресурса. Владелец сцен
+вызывает `asset.apply_to_scenes((first_scene, second_scene))`
+или `asset.apply_to_instance(root)` для одного корня.
 Без загруженных данных или без компонента состояния метод пишет ошибку
 и возвращает `None`. Если документ уже есть на руках, можно вызвать
 `state.reconcile(doc)`. В текущей реализации `reconcile_properties(doc)`

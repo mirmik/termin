@@ -558,3 +558,29 @@ def test_engine_shutdown_does_not_leave_replacements_registered():
     assert created == [None]
     assert not scene.is_alive()
     assert manager.scene_entries() == []
+
+
+def test_scene_close_right_follows_registration_across_managers():
+    from termin.engine import SceneKey, SceneManager, SceneRole
+
+    first, second = SceneManager(), SceneManager()
+    key = SceneKey("transfer", SceneRole.RUNTIME)
+    scene = first.create_scene(key)
+    handle = scene.scene_handle()
+    try:
+        assert not second.register_scene(key, handle)
+        assert not second.has_scene(key)
+        borrowed = first.get_scene(key)
+        borrowed.destroy()
+        assert borrowed.is_alive() and scene.is_alive()
+        assert first.unregister_scene(key)
+        assert first.get_scene(key) is None
+        assert second.register_scene(key, handle)
+        assert second.close_scene(key)
+        assert not scene.is_alive() and not borrowed.is_alive()
+        assert not first.register_scene(key, handle)
+    finally:
+        first.close_all_scenes()
+        second.close_all_scenes()
+        if scene.is_alive():
+            scene.destroy()

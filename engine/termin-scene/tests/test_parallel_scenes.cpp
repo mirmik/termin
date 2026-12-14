@@ -5,7 +5,7 @@
 #include <tcbase/tc_string.h>
 #include <tcbase/tc_uuid.h>
 #include <termin/entity/unknown_component.hpp>
-#include <termin_scene/internal/tc_scene_candidate.h>
+#include <termin_scene/internal/tc_scene_ownership.h>
 
 #include <barrier>
 #include <cassert>
@@ -26,9 +26,38 @@ namespace {
         std::unordered_set<void*> retained;
     };
 
+    void check_snapshot(tc_scene_handle current, tc_scene_handle loading, size_t entities, bool returned) {
+        size_t count = 0;
+        auto* infos = tc_scene_pool_get_all_info(&count);
+        assert(infos && count == 2 && tc_scene_pool_count() == count);
+        bool seen_current = false, seen_loading = false;
+        for (size_t i = 0; i < count; ++i) {
+            const auto& info = infos[i];
+            if (tc_scene_handle_eq(current, info.handle)) {
+                assert(!seen_current && info.details_available && info.entity_count == entities);
+                assert(info.name && std::strcmp(info.name, "playing") == 0);
+                seen_current = true;
+            } else {
+                assert(!seen_loading && tc_scene_handle_eq(loading, info.handle));
+                assert(info.details_available == returned);
+                if (returned) {
+                    assert(info.entity_count == rounds && info.name &&
+                           info.name == "shared-name-" + std::to_string(rounds - 1));
+                } else {
+                    assert(!info.name && !info.entity_count && !info.pending_count &&
+                           !info.update_count && !info.fixed_update_count);
+                }
+                seen_loading = true;
+            }
+        }
+        std::free(infos);
+        assert(seen_current && seen_loading);
+    }
+
     // Both sides use the same registered native factory. Only the caller
-    // drives an active scene and owns the frame profiler. No pool traversal.
-    void populate(tc_scene_handle scene, bool active, std::barrier<>& step, Observations& out) {
+    // drives an active scene, inspects allocations and owns the frame profiler.
+    void populate(tc_scene_handle scene, bool active, std::barrier<>& step, Observations& out,
+                  tc_scene_handle loading = TC_SCENE_HANDLE_INVALID) {
         auto* pool = tc_scene_entity_pool(scene);
         for (int i = 0; i < rounds; ++i) {
             step.arrive_and_wait();
@@ -39,6 +68,8 @@ namespace {
 
             auto name = "shared-name-" + std::to_string(i);
             out.names.push_back(tc_intern_string(name.c_str()));
+            if (!active)
+                tc_scene_pool_set_name(scene, name.c_str());
             const auto entity = tc_entity_pool_alloc(pool, name.c_str());
             assert(tc_entity_id_valid(entity));
             out.ids.emplace_back(tc_entity_pool_uuid(pool, entity));
@@ -66,6 +97,7 @@ namespace {
                 tc_profiler_begin_frame();
                 tc_scene_update(scene, 0.01);
                 tc_profiler_end_frame();
+                check_snapshot(scene, loading, i + 1, false);
             }
         }
     }
@@ -87,8 +119,10 @@ int main() {
     const int first_random = std::rand();
     std::srand(4286);
     const auto current = tc_scene_new_named("playing");
-    auto candidate = tc_scene_candidate_create("loading");
-    assert(tc_scene_alive(current) && tc_scene_alive(candidate.handle));
+    const auto room = tc_scene_new_named("loading");
+    int job = 0;
+    const bool delegated = tc_scene_delegate(room, &job);
+    assert(delegated && tc_scene_alive(current) && tc_scene_alive(room));
     tc_scene_set_mode(current, TC_SCENE_MODE_PLAY);
 
     int updates = 0;
@@ -105,8 +139,8 @@ int main() {
     const auto before = tc_intern_string_get_stats();
     Observations playing, loading;
     std::barrier step(2);
-    std::thread worker([&, scene = candidate.handle] { populate(scene, false, step, loading); });
-    populate(current, true, step, playing);
+    std::thread worker([&] { populate(room, false, step, loading); });
+    populate(current, true, step, playing, room);
     worker.join();
 
     assert(std::rand() == first_random);
@@ -122,9 +156,12 @@ int main() {
     assert(logged.contains("parallel scene build") && logged.contains("parallel scene update"));
     tc_log_capture_stop();
 
-    assert(tc_scene_get_mode(candidate.handle) == TC_SCENE_MODE_INACTIVE);
-    assert(!tc_scene_pool_is_published(candidate.handle));
-    assert(tc_scene_entity_count(current) == rounds && tc_scene_entity_count(candidate.handle) == rounds);
+    assert(tc_scene_get_mode(room) == TC_SCENE_MODE_INACTIVE);
+    assert(!tc_scene_can_attach(room));
+    const bool returned = tc_scene_release_owner(room, &job);
+    assert(returned && tc_scene_can_attach(room));
+    check_snapshot(current, room, rounds, true);
+    assert(tc_scene_entity_count(current) == rounds && tc_scene_entity_count(room) == rounds);
     assert(tc_intern_string_get_stats().bucket_count > before.bucket_count);
     assert(playing.names == loading.names);
     for (int i = 0; i < rounds; ++i) {
@@ -147,8 +184,8 @@ int main() {
     }, &expected);
     assert(expected.empty());
 
-    const bool discarded = tc_scene_candidate_discard(&candidate);
-    assert(discarded && tc_component_registry_instance_count(type) == playing.retained.size());
+    tc_scene_free(room);
+    assert(!tc_scene_alive(room) && tc_component_registry_instance_count(type) == playing.retained.size());
     tc_scene_free(current);
     assert(tc_component_registry_instance_count(type) == 0);
     tc_scene_pool_shutdown();

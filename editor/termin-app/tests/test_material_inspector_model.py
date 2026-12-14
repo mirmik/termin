@@ -190,7 +190,8 @@ def test_material_inspector_saves_asset_by_uuid_without_name_lookup():
         def __init__(self) -> None:
             self.save_count = 0
 
-        def save_to_file(self) -> bool:
+        def save_to_file(self, *, render_targets) -> bool:
+            assert render_targets == ()
             self.save_count += 1
             return True
 
@@ -237,14 +238,20 @@ def test_material_inspector_edits_unconstrained_texture_property():
     assert material.texture_assignments == [("albedo", resources.texture)]
 
 
-def test_material_inspector_retains_render_target_source_symbolically():
+def test_material_inspector_retains_render_target_source_symbolically(monkeypatch):
+    from types import SimpleNamespace
+    from termin.editor_core.material_texture_sources import MaterialTextureSourceCatalog
+
     material = _Material()
-    target_texture = _Texture()
+    scene = SimpleNamespace(
+        is_alive=lambda: True,
+        render_target_configs=[SimpleNamespace(kind="texture_2d", name="Panel")],
+    )
+    monkeypatch.setattr("termin.render.scene_render_mount", lambda s: s)
+    resources = _Resources()
     controller = MaterialInspectorController(
-        _Resources(),
-        render_target_texture=lambda name, channel: target_texture
-        if (name, channel) == ("Panel", "color")
-        else None,
+        resources,
+        texture_sources=MaterialTextureSourceCatalog(resources, scene_getter=lambda: scene),
     )
     controller.set_target(material)
 
@@ -258,6 +265,13 @@ def test_material_inspector_retains_render_target_source_symbolically():
     assert snapshot.properties[-1].texture == MaterialTextureValue(
         "rt_color", "Panel", "white", "srgb"
     )
+    assert material.texture_assignments[-1][1].is_builtin
+    controller.set_texture("albedo", "rt_depth", "Panel")
+    assert material.texture_sources["albedo"]["channel"] == "depth"
+    scene.render_target_configs.clear()
+    with pytest.raises(ValueError, match="unknown render target"):
+        controller.set_texture("albedo", "rt_color", "Panel")
+    assert material.texture_sources["albedo"]["channel"] == "depth"
 
 
 def test_material_vector_padding_and_validation():

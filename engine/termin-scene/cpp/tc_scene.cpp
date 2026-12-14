@@ -28,9 +28,8 @@ namespace termin {
 
     void TcSceneRef::destroy() {
         if (tc_scene_handle_valid(_h)) {
-            tc::Log::info("[TcSceneRef] destroy() handle=(%u,%u)", _h.index, _h.generation);
             tc_scene_free(_h);
-            _h = TC_SCENE_HANDLE_INVALID;
+            if (!tc_scene_alive(_h)) _h = TC_SCENE_HANDLE_INVALID;
         }
     }
 
