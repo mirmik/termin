@@ -2,6 +2,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Termin.Native\Termin.Native.csproj" />
+    <Compile Include="..\Termin.Native\Generated\NativeLibraryNames.cs" Link="NativeLibraryNames.cs" />
   </ItemGroup>
 
   <PropertyGroup>

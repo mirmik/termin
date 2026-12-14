@@ -194,6 +194,8 @@ try
     if (TerminCore.MeshAcquire(mesh))
         throw new InvalidOperationException("A stale mesh handle acquired a new reference.");
 
+    CheckPrimitiveMeshes();
+
     const string shaderUuid = "csharp-shader-publication";
     var sources = new TcShaderSources
     {
@@ -282,11 +284,15 @@ try
         }
         if (!TerminCore.MaterialGetInfo(material, out var attached) || attached.RefCount != 2)
             throw new InvalidOperationException("Each renderer must retain exactly one material reference.");
+        if (!material.AddPhase(TcShaderHandle.Invalid, "transparent", priority: 1, transparent: true))
+            throw new InvalidOperationException("Could not add a phase directly to a shared material.");
+        CheckLiveUniforms(material);
         first.Destroy();
         if (!TerminCore.MaterialGetInfo(material, out attached) || attached.RefCount != 1)
             throw new InvalidOperationException("The second renderer must keep the material alive.");
     }
-    if (TerminCore.MaterialIsValid(material) || TerminCore.MaterialAcquire(material))
+    if (TerminCore.MaterialIsValid(material) || TerminCore.MaterialAcquire(material) ||
+        material.SetUniform("u_roughness", 0.4f))
         throw new InvalidOperationException("A raw material handle must not outlive the last renderer.");
 
     var world = scene.CollisionWorldPtr;
@@ -300,6 +306,101 @@ finally
 }
 
 ManagedComponentTests.Run();
+
+static void CheckPrimitiveMeshes()
+{
+    static void CheckOwned(TcMeshHandle mesh, nuint vertices, nuint indices, string name)
+    {
+        if (mesh.Index == uint.MaxValue)
+            throw new InvalidOperationException($"Could not create {name}.");
+        try
+        {
+            if (!TerminCore.MeshGetInfo(mesh, out var info) || info.RefCount != 1 || info.IsLoaded == 0 ||
+                info.VertexCount != vertices || info.IndexCount != indices)
+                throw new InvalidOperationException($"Unexpected ownership or geometry for {name}.");
+        }
+        finally
+        {
+            TerminCore.MeshRelease(mesh);
+        }
+        if (TerminCore.MeshGetInfo(mesh, out _))
+            throw new InvalidOperationException($"{name} survived its only owner.");
+    }
+
+    CheckOwned(TerminCore.PrimitiveCube(2, 4, 6), 24, 36, "cube");
+    CheckOwned(TerminCore.PrimitiveSphere(2, 8, 4), 40, 192, "sphere");
+    CheckOwned(TerminCore.PrimitiveCylinder(2, 6, 8), 34, 96, "cylinder");
+    CheckOwned(TerminCore.PrimitiveCone(2, 6, 8), 18, 48, "cone");
+    CheckOwned(TerminCore.PrimitivePlane(2, 4, 3, 2), 12, 36, "plane");
+    if (TerminCore.PrimitiveCone(1, 0, 3).Index != uint.MaxValue)
+        throw new InvalidOperationException("A zero-height cone should return an invalid handle.");
+
+    foreach (var borrow in new Func<TcMeshHandle>[]
+    {
+        TerminCore.PrimitiveUnitCube, TerminCore.PrimitiveUnitSphere, TerminCore.PrimitiveUnitCylinder,
+        TerminCore.PrimitiveUnitCone, TerminCore.PrimitiveUnitPlane
+    })
+    {
+        var mesh = borrow();
+        if (!mesh.Equals(borrow()) || !TerminCore.MeshGetInfo(mesh, out var info) || info.RefCount != 1 ||
+            info.IsLoaded == 0 || !TerminCore.MeshAcquire(mesh))
+            throw new InvalidOperationException($"{borrow.Method.Name} did not borrow a cached mesh.");
+        if (!TerminCore.MeshRelease(mesh) || !TerminCore.MeshGetInfo(mesh, out info) || info.RefCount != 1)
+            throw new InvalidOperationException($"{borrow.Method.Name} lost its cache owner.");
+    }
+}
+
+static void CheckLiveUniforms(TcMaterialHandle material)
+{
+    // Keep a native reader from before the writes, as a collected frame would.
+    [DllImport(NativeLibraryNames.Graphics, CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr tc_material_read(TcMaterialHandle handle);
+    [DllImport(NativeLibraryNames.Graphics, CallingConvention = CallingConvention.Cdecl)]
+    static extern void tc_material_read_release(IntPtr data);
+    [DllImport(NativeLibraryNames.Graphics, CallingConvention = CallingConvention.Cdecl)]
+    static extern IntPtr tc_material_find_phase(IntPtr data, [MarshalAs(UnmanagedType.LPUTF8Str)] string mark);
+    [DllImport(NativeLibraryNames.Graphics, CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    static extern bool tc_material_phase_get_linear_color(IntPtr phase,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string name, out TcLinearColor value);
+
+    if (!TerminCore.MaterialGetInfo(material, out var before) || before.PhaseCount != 2 || before.RefCount != 2)
+        throw new InvalidOperationException("Expected two phases and two renderer owners.");
+    var read = tc_material_read(material);
+    if (read == IntPtr.Zero)
+        throw new InvalidOperationException("Could not retain the current material.");
+    try
+    {
+        var opaque = tc_material_find_phase(read, "opaque");
+        var transparent = tc_material_find_phase(read, "transparent");
+        var red = new TcLinearColor(1, 0, 0, 1);
+        var green = new TcLinearColor(0, 1, 0, 0.5f);
+        if (!TerminCore.MaterialSetLinearColor(material, "u_color", red) ||
+            !tc_material_phase_get_linear_color(transparent, "u_color", out var color) || !color.Equals(red) ||
+            !material.SetLinearColor("u_color", green, phase: 1) ||
+            !tc_material_phase_get_linear_color(opaque, "u_color", out color) || !color.Equals(red) ||
+            !tc_material_phase_get_linear_color(transparent, "u_color", out color) || !color.Equals(green))
+            throw new InvalidOperationException("A retained reader missed a shared or per-phase color change.");
+
+        if (!material.SetUniform("u_enabled", true) || !material.SetUniform("u_count", 42) ||
+            !material.SetUniform("u_roughness", 0.4f) || !material.SetUniform("u_uv", System.Numerics.Vector2.One) ||
+            !material.SetUniform("u_normal", System.Numerics.Vector3.UnitZ) ||
+            !material.SetUniform("u_vector", System.Numerics.Vector4.One) ||
+            !material.SetUniform("u_model", System.Numerics.Matrix4x4.Identity) ||
+            !material.SetSrgbColor("u_tint", new VisualSrgbColor(1, 1, 1)) ||
+            material.SetUniform("u_enabled", 1) || material.SetUniform("u_color", System.Numerics.Vector4.Zero) ||
+            material.SetUniform("u_missing", 1f, phase: 2))
+            throw new InvalidOperationException("Unexpected material uniform type or phase handling.");
+
+        if (!TerminCore.MaterialGetInfo(material, out var after) ||
+            after.Version != before.Version || after.RefCount != before.RefCount)
+            throw new InvalidOperationException("A uniform write republished the material or changed its ownership.");
+    }
+    finally
+    {
+        tc_material_read_release(read);
+    }
+}
 Console.WriteLine("\nAll tests passed!");
 
 sealed class ManagedRenderSurfaceProbe : IDisposable

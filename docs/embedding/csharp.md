@@ -113,6 +113,86 @@ UUID и имя. Поле с неизвестным UUID таким способ�
 Для переноса значения одного и того же поля между совместимыми
 компонентами есть `destination.CopyFieldFrom(source, path)`.
 
+## Кто удерживает меш и материал
+
+`MeshCreate` и `MaterialCreate` при успехе дают приложению по одной
+сильной ссылке. Копирование `TcMeshHandle` или `TcMaterialHandle`
+не меняет счётчик ссылок. После назначения ресурса компоненту
+приложение может освободить свою ссылку. Если тот же материал нужен
+для следующей сборки сцены после удаления всех её объектов, сохраните
+ссылку до конца работы с этой сценой.
+
+При переходе со старых биндингов передавайте в `MeshSetData` сам
+`TcMeshHandle`. Получать указатель через `MeshGet` больше не нужно.
+Повторная загрузка вершин и индексов публикует новую версию меша
+под тем же дескриптором. Для имени, UUID и числа вершин есть
+`MeshGetInfo`. Результат поиска `MeshFind` слабый. Чтобы самостоятельно
+удерживать найденный меш, проверьте успех `MeshAcquire`.
+
+### Примитивы
+
+`PrimitiveCube`, `PrimitiveSphere`, `PrimitiveCylinder`, `PrimitiveCone`
+и `PrimitivePlane` возвращают `TcMeshHandle` вместо `IntPtr`. Каждый
+успешный вызов создаёт отдельный меш и даёт одну сильную ссылку.
+Если `handle.Index == uint.MaxValue`, создать меш не удалось.
+При успехе освободите ссылку через `MeshRelease`, как после `MeshCreate`.
+Общий вызов `PrimitiveCleanup` удалён.
+
+`PrimitiveUnitCube()` и остальные `PrimitiveUnit*` возвращают
+заимствованный дескриптор из кеша. Его можно сразу передать
+в `MeshComponent`. Вызывайте `MeshRelease` только для своей ссылки,
+если вы предварительно получили её через `MeshAcquire`.
+
+### Создание материала
+
+Методы `TcMaterialHandle` меняют сам материал. Например, так можно
+назначить рендереру материал с уже зарегистрированным шейдером.
+
+```csharp
+var material = TerminCore.MaterialCreate(null, "Paint");
+if (material.Index == uint.MaxValue)
+    throw new InvalidOperationException("Could not create material.");
+try
+{
+    if (!material.AddPhase(shader) ||
+        !material.SetLinearColor("u_color", new TcLinearColor(1, 0, 0, 1)))
+        throw new InvalidOperationException("Could not configure material.");
+    renderer.SetField("material", material);
+}
+finally
+{
+    TerminCore.MaterialRelease(material);
+}
+```
+
+На каждое успешное создание или получение сильной ссылки нужен один `MeshRelease`
+или `MaterialRelease`, в том числе при ошибке загрузки. В
+[позиционере](positioner.md) несколько объектов используют один меш,
+и приложение освобождает свою ссылку после назначения всем объектам.
+
+### Параметры общего материала
+
+Если две двери используют один материал, `material.SetUniform("u_roughness", 0.4f)`
+изменит шероховатость обеих. Запись идёт на месте, без копирования
+и смены версии. Уже собранный кадр с этой версией тоже увидит изменение.
+По умолчанию запись затрагивает все фазы. Для одной фазы укажите её
+индекс, например `material.SetUniform("u_roughness", 0.4f, phase: 0)`.
+
+`SetUniform` принимает `bool`, `int`, `float`, векторы и матрицу
+`Matrix4x4` из `System.Numerics`. Для цветов есть `SetLinearColor`
+и `SetSrgbColor`. Тип уже заданного параметра должен совпадать.
+Сеттер возвращает `false`, если запись не удалась.
+
+`AddPhase` публикует изменение структуры материала за один вызов.
+Чтобы добавить несколько фаз и задать начальный цвет одной публикацией,
+используйте `using var edit = new MaterialEdit(material)`. Вызовите
+`edit.AddPhase(...)`, `edit.SetLinearColor(...)` и проверьте `edit.Commit()`.
+При выходе из области видимости `Dispose` отбросит неопубликованную правку.
+
+Вызывающий код [согласует запись параметров](../architecture/2026-12-14-resource-parameters.md)
+с рендером и другими правками. Если изменить параметр напрямую между
+созданием черновика и его публикацией, черновик может затереть это значение.
+
 ## Что именно читает FromJson
 
 У [файла редактора](https://mirmik.github.io/termin/termin-app/compass/Port.scene) на верхнем уровне

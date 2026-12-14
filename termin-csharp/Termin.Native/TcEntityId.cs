@@ -1,4 +1,5 @@
 using System;
+using System.Numerics;
 using System.Runtime.InteropServices;
 
 namespace Termin.Native;
@@ -43,6 +44,8 @@ public struct TcShaderHandle
 
 /// <summary>
 /// Material handle matching tc_material_handle in C. Copying these bits never acquires an owner.
+/// Uniform writes affect the current material in place. The caller coordinates writes
+/// with rendering and edits. Omit the phase index to update all phases.
 /// </summary>
 [StructLayout(LayoutKind.Sequential)]
 public struct TcMaterialHandle
@@ -51,6 +54,51 @@ public struct TcMaterialHandle
     public uint Generation;
 
     public static readonly TcMaterialHandle Invalid = new() { Index = uint.MaxValue };
+
+    public readonly bool AddPhase(TcShaderHandle shader, string mark = "opaque", int priority = 0, bool transparent = false)
+        => TerminCore.MaterialAddPhase(this, shader, mark, priority, transparent);
+
+    public readonly bool SetLinearColor(string name, TcLinearColor value, nuint? phase = null)
+        => Write(name, UniformType.LinearColor, value, phase);
+
+    public readonly bool SetSrgbColor(string name, VisualSrgbColor value, nuint? phase = null)
+        => Write(name, UniformType.SrgbColor, value, phase);
+
+    public readonly bool SetUniform(string name, bool value, nuint? phase = null)
+        => Write(name, UniformType.Bool, value ? 1 : 0, phase);
+
+    public readonly bool SetUniform(string name, int value, nuint? phase = null)
+        => Write(name, UniformType.Int, value, phase);
+
+    public readonly bool SetUniform(string name, float value, nuint? phase = null)
+        => Write(name, UniformType.Float, value, phase);
+
+    public readonly bool SetUniform(string name, Vector2 value, nuint? phase = null)
+        => Write(name, UniformType.Vec2, value, phase);
+
+    public readonly bool SetUniform(string name, Vector3 value, nuint? phase = null)
+        => Write(name, UniformType.Vec3, value, phase);
+
+    public readonly bool SetUniform(string name, Vector4 value, nuint? phase = null)
+        => Write(name, UniformType.Vec4, value, phase);
+
+    public readonly bool SetUniform(string name, Matrix4x4 value, nuint? phase = null)
+        => Write(name, UniformType.Mat4, value, phase);
+
+    // tc_uniform_type in tc_material.h. Bool is passed as a native int.
+    private enum UniformType
+    {
+        Bool = 1, Int = 2, Float = 3, Vec2 = 4, Vec3 = 5, Vec4 = 6, Mat4 = 7,
+        SrgbColor = 9, LinearColor = 10
+    }
+
+    private readonly unsafe bool Write<T>(string name, UniformType type, T value, nuint? phase) where T : unmanaged
+        => SetUniformNative(this, phase ?? ~(nuint)0, name, type, &value);
+
+    [DllImport(NativeLibraryNames.Graphics, EntryPoint = "tc_material_set_uniform_in_place", CallingConvention = CallingConvention.Cdecl)]
+    [return: MarshalAs(UnmanagedType.U1)]
+    private static extern unsafe bool SetUniformNative(TcMaterialHandle material, nuint phase,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string name, UniformType type, void* value);
 }
 
 /// <summary>
