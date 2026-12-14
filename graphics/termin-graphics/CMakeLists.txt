@@ -110,6 +110,13 @@ target_compile_definitions(termin_graphics PRIVATE TGFX_EXPORTS TC_EXPORTS)
 
 if(MSVC)
     target_compile_options(termin_graphics PRIVATE /wd4251 /wd4275)
+    set_source_files_properties(
+        src/resources/tc_shader_registry.c
+        src/resources/tc_shader_program_registry.c
+        src/resources/tc_texture_registry.c
+        src/resources/tc_material_registry.c
+        PROPERTIES COMPILE_OPTIONS "/experimental:c11atomics"
+    )
 endif()
 
 target_include_directories(termin_graphics PUBLIC
