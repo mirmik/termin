@@ -113,19 +113,13 @@ class FrameProbe(MenuProbe):
                 print("RETRY after", status.error, flush=True)
                 assert self.launch(menu, world) > status.id
             self.wait_for_scene(world, MISSION)
-            if self.capture:
-                self.capture_frame(1)
-            for _ in range(19):
-                self.frame()
-            if self.capture:
-                self.capture_frame(20)
+            self.sample_entry(0)
             for cycle in range(self.cycles):
                 for target in (MENU, MISSION):
                     if not world.transition_to(target):
                         raise RuntimeError(f"Transition rejected for {target}")
                     self.wait_for_scene(world, target)
-                    for _ in range(19):
-                        self.frame()
+                    self.sample_entry(cycle + 1)
                     if self.cycles > 1:
                         assert len(self._engine.runtime_scenes()) == 2
                         print("CYCLE", cycle + 1, target, flush=True)
@@ -146,10 +140,20 @@ class FrameProbe(MenuProbe):
             if monotonic() > deadline:
                 raise TimeoutError("Waiting for preload or controlled upload failure")
 
-    def capture_frame(self, index):
+    def sample_entry(self, cycle):
+        capture = self.capture and self.scene_name == MISSION
+        if capture:
+            self.capture_frame(cycle, 1)
+        for _ in range(19):
+            self.frame()
+        if capture:
+            self.capture_frame(cycle, 20)
+
+    def capture_frame(self, cycle, index):
         # Readback synchronizes the device. Never use a capture run for timings.
         width, height = self.display.framebuffer_size()
-        path = self.output.with_suffix(f".{index}.{width}x{height}.rgba")
+        suffix = f".return{cycle}" if cycle else ""
+        path = self.output.with_suffix(f"{suffix}.{index}.{width}x{height}.rgba")
         path.write_bytes(self.pixels())
 
     def wait_for_scene(self, world, target):
@@ -167,7 +171,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("project", type=Path)
     parser.add_argument("output", type=Path, help="Native profile file (unused for menu-only control)")
-    parser.add_argument("--capture", action="store_true", help="Save RGBA8 frames 1 and 20 beside the profile")
+    parser.add_argument("--capture", action="store_true", help="Save RGBA8 frames 1 and 20 of each mission entry")
     parser.add_argument("--fixed-step", action="store_true", help="Use a 1/60 s simulation step for image comparison")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--repeat", action="store_true")

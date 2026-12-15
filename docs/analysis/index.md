@@ -18,7 +18,7 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
-| 15.12 | [Загрузка ColdRelay после фоновой подготовки атласов и границ мешей](2026-12-15-cold-relay-loading.md) | [Выбор ресурсов для запроса](../engine/world.md#scene-resource-policy) |
+| 15.12 | [Загрузка ColdRelay после фоновой подготовки атласов, границ мешей и HUD](2026-12-15-cold-relay-loading.md) | [Выбор ресурсов для запроса](../engine/world.md#scene-resource-policy) |
 | 15.12 | [Сколько стоит объявить материал и обновить его в кадре](2026-12-15-material-cost.md) | [Версии материалов](../canonical-c-layer-resource-storage.md#material-versions) |
 | 14.12 | [Почему при входе в ColdRelay пропадает окно](2026-12-14-cold-relay-first-frames.md) | [Поставщик и предзагрузка](../engine/world.md#native-preload) |
 | 14.12 | [Что нужно знать об объекте, кроме его дескриптора](2026-12-14-pool-ownership.md) | [Владение ресурсами и версиями](../canonical-c-layer-resource-storage.md) |
