@@ -203,6 +203,7 @@ def test_preview_series_captures_each_requested_camera_and_debug_state(preview_p
     assert not (preview_project / "stdlib").exists()
 
 
+@pytest.mark.full(reason="launch the installed preview CLI for output, debug listing and errors")
 def test_preview_command_frames_geometry_and_lists_debug_layers(preview_project, tmp_path):
     cli = resolve_sdk_tool("termin", Path(__file__))
     assert cli is not None
@@ -236,6 +237,7 @@ def test_preview_command_frames_geometry_and_lists_debug_layers(preview_project,
     assert not failed_output.exists()
 
 
+@pytest.mark.full(reason="render external scenes with project modules, materials and trial navmeshes")
 def test_preview_external_scene_uses_project_assets_and_trial_navmesh(preview_project, tmp_path):
     project_file = preview_project / "Preview.terminproj"
     working_scene = preview_project / _SCENE

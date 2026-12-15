@@ -19,7 +19,13 @@ SDK_PROFILE=""
 PYTEST_JOBS="${TERMIN_PYTEST_JOBS:-}"
 if [[ -z "$PYTEST_JOBS" ]]; then
     PYTEST_JOBS="$(nproc)"
-    if (( PYTEST_JOBS > 4 )); then PYTEST_JOBS=4; fi
+    # Leave room for compiler, renderer and CLI processes spawned by each suite.
+    if (( PYTEST_JOBS > 8 )); then
+        PYTEST_JOBS=$((PYTEST_JOBS / 2))
+        if (( PYTEST_JOBS > 12 )); then PYTEST_JOBS=12; fi
+    elif (( PYTEST_JOBS > 4 )); then
+        PYTEST_JOBS=4
+    fi
 fi
 
 while (( $# > 0 )); do

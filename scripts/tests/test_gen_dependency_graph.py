@@ -1,3 +1,4 @@
+import functools
 import importlib.util
 import json
 import tempfile
@@ -92,6 +93,11 @@ class InteractiveDocumentTests(unittest.TestCase):
         self.assertIn('<script id="graph-data" type="application/json">', html)
 
 
+@functools.cache
+def _catalog_graph():
+    return GRAPH.build_graph()
+
+
 class CatalogGraphTests(unittest.TestCase):
     def test_graph_covers_district_manifest_with_exact_paths(self):
         manifest = json.loads((Path(GRAPH.ROOT) / "build-system/districts.json").read_text(encoding="utf-8"))
@@ -99,7 +105,7 @@ class CatalogGraphTests(unittest.TestCase):
             Path(package).name: (district["id"].capitalize(), f"{district['root']}/{package}")
             for district in manifest["districts"] for package in district["packages"]
         }
-        groups, paths, evidence = GRAPH.build_graph()
+        groups, paths, evidence = _catalog_graph()
         self.assertEqual({name: (groups[name], paths[name]) for name in owners}, owners)
         self.assertEqual(set(paths) - owners.keys(), {"termin-csharp", "graphics-showcase"})
         self.assertNotIn("termin-components", paths)
@@ -112,7 +118,7 @@ class CatalogGraphTests(unittest.TestCase):
                 self.assertTrue((Path(GRAPH.ROOT) / path.split("#")[0]).is_file(), path)
 
     def test_sources_of_edges_are_independent(self):
-        _, _, evidence = GRAPH.build_graph()
+        _, _, evidence = _catalog_graph()
         for src, dst, kind in [
             ("graphics-showcase", "termin-graphics", "requires"),
             ("graphics-showcase", "tcplot", "requires"),

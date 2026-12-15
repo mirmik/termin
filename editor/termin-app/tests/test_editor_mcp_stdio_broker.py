@@ -40,7 +40,10 @@ class _EditorEndpoint:
         self.tool_result = tool_result
         self.requests: list[dict[str, object]] = []
         self._server = self._create_server()
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        # shutdown() waits for the next poll, which defaults to half a second per endpoint.
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True
+        )
         self._started = False
 
     @property

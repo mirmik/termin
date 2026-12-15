@@ -34,6 +34,7 @@ def write_config(path, content):
     path.write_bytes(content)
 
 
+@pytest.mark.full(reason="generate and inspect the complete agent example with the installed SDK")
 def test_agent_example_from_unrelated_project_produces_stable_linked_spans(project, monkeypatch):
     monkeypatch.delenv("TERMIN_AGENT_ENGINE", raising=False)
 

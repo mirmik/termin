@@ -514,72 +514,65 @@ def _is_within(path: Path, root: Path) -> bool:
     return path == root or root in path.parents
 
 
+def _inventory_directories(
+    repo_root: Path,
+    inventory: PythonTestInventory | NativeTestInventory | DocumentationInventory,
+) -> Iterable[tuple[Path, list[str], list[str]]]:
+    """Prune exclusions once, before os.walk descends into their subtrees."""
+    excluded_roots = {Path(path) for path in inventory.exclude_roots}
+    excluded_names = set(inventory.exclude_directory_names)
+    for current, dirs, files in os.walk(repo_root):
+        relative = Path(current).relative_to(repo_root)
+        dirs[:] = [
+            name for name in dirs
+            if name not in excluded_names and relative / name not in excluded_roots
+        ]
+        yield relative, dirs, files
+
+
 def discover_python_tests(
     repo_root: Path,
     inventory: PythonTestInventory,
 ) -> tuple[str, ...]:
-    exclude_roots = tuple(Path(path) for path in inventory.exclude_roots)
-    excluded_names = set(inventory.exclude_directory_names)
     discovered = []
-
-    for current, directory_names, file_names in os.walk(repo_root):
-        current_path = Path(current)
-        relative_current = current_path.relative_to(repo_root)
-        kept_directories = []
-        for directory_name in directory_names:
-            relative = relative_current / directory_name
-            if directory_name in excluded_names:
-                continue
-            if any(_is_within(relative, excluded) for excluded in exclude_roots):
-                continue
-            kept_directories.append(directory_name)
-        directory_names[:] = kept_directories
-
-        if any(_is_within(relative_current, excluded) for excluded in exclude_roots):
-            continue
-        for file_name in file_names:
+    for relative, _, files in _inventory_directories(repo_root, inventory):
+        for file_name in files:
             if any(fnmatch.fnmatch(file_name, pattern) for pattern in inventory.patterns):
-                discovered.append((relative_current / file_name).as_posix())
+                discovered.append((relative / file_name).as_posix())
     return tuple(sorted(discovered))
 
 
 def discover_documentation_roots(
     repo_root: Path, inventory: DocumentationInventory
 ) -> tuple[str, ...]:
-    exclude_roots = tuple(Path(path) for path in inventory.exclude_roots)
-    excluded_names = set(inventory.exclude_directory_names)
     discovered = []
-    for current, directory_names, _ in os.walk(repo_root):
-        current_path = Path(current)
-        relative_current = current_path.relative_to(repo_root)
-        kept_directories = []
-        for directory_name in directory_names:
-            relative = relative_current / directory_name
-            if directory_name in excluded_names:
-                continue
-            if any(_is_within(relative, excluded) for excluded in exclude_roots):
-                continue
-            if directory_name == "docs":
-                discovered.append(relative.as_posix())
-                continue
-            kept_directories.append(directory_name)
-        directory_names[:] = kept_directories
+    for relative, dirs, _ in _inventory_directories(repo_root, inventory):
+        if "docs" in dirs:
+            discovered.append((relative / "docs").as_posix())
+            dirs.remove("docs")
     return tuple(sorted(discovered))
 
 
-def _pytest_owners(test_path: str, suites: Iterable[SuiteEntry]) -> list[str]:
-    path = Path(test_path)
-    owners = []
-    for suite in suites:
-        if suite.executor != "pytest":
-            continue
-        if any(_is_within(path, Path(root)) for root in suite.excluded_roots):
-            continue
-        for root in suite.roots:
-            if _is_within(path, Path(root)):
-                owners.append(suite.id)
-                break
-    return sorted(owners)
+class _TestOwners:
+    """Index suite roots once and check only the ancestors of each test."""
+
+    def __init__(self, suites: Iterable[SuiteEntry], executor: str):
+        self.roots: dict[Path, set[str]] = {}
+        self.exclusions: dict[Path, set[str]] = {}
+        for suite in suites:
+            if suite.executor == executor:
+                for root in suite.roots:
+                    self.roots.setdefault(Path(root), set()).add(suite.id)
+                for root in suite.excluded_roots:
+                    self.exclusions.setdefault(Path(root), set()).add(suite.id)
+
+    def owners(self, path: Path) -> list[str]:
+        included = set()
+        excluded = set()
+        for candidate in (path, *path.parents):
+            included.update(self.roots.get(candidate, ()))
+            excluded.update(self.exclusions.get(candidate, ()))
+        return sorted(included - excluded)
 
 
 def discover_native_tests(
@@ -587,20 +580,8 @@ def discover_native_tests(
     inventory: NativeTestInventory,
 ) -> tuple[str, ...]:
     """Find repository-owned C/C++ test translation units below test directories."""
-    exclude_roots = tuple(Path(path) for path in inventory.exclude_roots)
-    excluded_names = set(inventory.exclude_directory_names)
     discovered = []
-    for current, directory_names, file_names in os.walk(repo_root):
-        current_path = Path(current)
-        relative_current = current_path.relative_to(repo_root)
-        directory_names[:] = [
-            name
-            for name in directory_names
-            if name not in excluded_names
-            and not any(_is_within(relative_current / name, excluded) for excluded in exclude_roots)
-        ]
-        if any(_is_within(relative_current, excluded) for excluded in exclude_roots):
-            continue
+    for relative_current, _, file_names in _inventory_directories(repo_root, inventory):
         if "tests" not in {part.lower() for part in relative_current.parts}:
             continue
         for file_name in file_names:
@@ -610,16 +591,6 @@ def discover_native_tests(
             ):
                 discovered.append((relative_current / file_name).as_posix())
     return tuple(sorted(discovered))
-
-
-def _native_owners(test_path: str, suites: Iterable[SuiteEntry]) -> list[str]:
-    path = Path(test_path)
-    return sorted(
-        suite.id
-        for suite in suites
-        if suite.executor == "ctest"
-        and any(_is_within(path, Path(root)) for root in suite.roots)
-    )
 
 
 def validate_ctest_inventory(
@@ -761,8 +732,9 @@ def validate_native_compile_inventory(
     eligible_suite_ids = {
         suite.id for suite in native_suites if sdk_profile in suite.sdk_profiles
     }
+    native_owners = _TestOwners(native_suites, "ctest")
     for source in discover_native_tests(repo_root, catalog.native_test_inventory):
-        owners = _native_owners(source, native_suites)
+        owners = native_owners.owners(Path(source))
         if owners and not eligible_suite_ids.intersection(owners):
             continue
         classification = classifications.get(source)
@@ -963,8 +935,9 @@ def validate_catalog(repo_root: Path, catalog: RepositoryCatalog) -> list[str]:
         errors.append(f"classified documentation root was not discovered: {root}")
 
     if not errors:
+        python_owners = _TestOwners(catalog.suites, "pytest")
         for test_path in discover_python_tests(repo_root, inventory):
-            owners = _pytest_owners(test_path, catalog.suites)
+            owners = python_owners.owners(Path(test_path))
             if not owners:
                 errors.append(f"orphan Python test: {test_path}")
             elif len(owners) > 1:
@@ -972,8 +945,9 @@ def validate_catalog(repo_root: Path, catalog: RepositoryCatalog) -> list[str]:
                     f"Python test has multiple suite owners: {test_path}: "
                     + ", ".join(owners)
                 )
-        for test_path in discover_native_tests(repo_root, native_inventory):
-            owners = _native_owners(test_path, catalog.suites)
+        native_owners = _TestOwners(catalog.suites, "ctest")
+        for test_path in sorted(native_test_paths):
+            owners = native_owners.owners(Path(test_path))
             if not owners:
                 errors.append(f"orphan native test: {test_path}")
             elif len(owners) > 1:
@@ -1115,8 +1089,9 @@ def run_pytest_plan(
         SelectedPytestSuite(suite["id"], tuple(suite["roots"]), tuple(suite.get("excluded_roots", ())))
         for suite in pytest_suites
     ]
-    # Stable sorting preserves manifest order for equal or unknown durations.
-    suites.sort(key=lambda suite: -historical_durations.get(suite.id, -1.0))
+    # Measure new suites early so a long one cannot strand idle workers at the end.
+    # Stable sorting preserves manifest order on a cold start.
+    suites.sort(key=lambda suite: historical_durations.get(suite.id, float("inf")), reverse=True)
     failed_suite_ids, measured_durations = execute_pytest_suites(
         repo_root, suites, python_executable, python_arguments, profile.pytest_mark_expression, jobs
     )
@@ -1147,6 +1122,7 @@ def _selected_pytest_suites(
     pytest_suites = tuple(
         suite for suite in catalog.suites if suite.executor == "pytest"
     )
+    owner_index = _TestOwners(pytest_suites, "pytest")
     selected: dict[str, list[str]] = {}
 
     for target in targets:
@@ -1162,7 +1138,7 @@ def _selected_pytest_suites(
         else:
             ownership_path = target_path
 
-        owners = _pytest_owners(ownership_path.as_posix(), pytest_suites)
+        owners = owner_index.owners(ownership_path)
         if len(owners) > 1:
             raise ManifestError(
                 f"selected pytest target has multiple suite owners: {target}: "

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import zlib
 
@@ -24,13 +25,20 @@ def _run(cwd, *args, code=0):
     return result.stdout
 
 
-@pytest.fixture
-def scene(tmp_path):
-    project = tmp_path / "Canopy demo"
-    project.mkdir()
+@pytest.fixture(scope="module")
+def canopy_template(tmp_path_factory):
+    project = tmp_path_factory.mktemp("canopy")
     project_file = project / "Probe.terminproj"
     project_file.write_text('{"name":"Probe","version":1}', encoding="utf-8")
     _run(project, "python", _GENERATOR, project_file)
+    return project
+
+
+@pytest.fixture
+def scene(tmp_path, canopy_template):
+    # Every test edits the source scene or sidecar. Share only the generated input.
+    project = tmp_path / "Canopy demo"
+    shutil.copytree(canopy_template, project, ignore=shutil.ignore_patterns(".termin"))
     return project / "Scenes/Probe.scene"
 
 
@@ -218,6 +226,7 @@ def _require_surface_bake():
         raise
 
 
+@pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
 def test_rgb_bake_reuses_surfaces_and_tracks_actual_lighting_inputs(scene):
     _require_surface_bake()
     project = scene.parents[1]
@@ -287,6 +296,7 @@ with open_authoring_project("Probe.terminproj") as project:
     assert "indirect_rgb" not in _bake(scene, *probes)["probes"][0]
 
 
+@pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
 def test_sun_modes_normals_and_live_edits(scene):
     _require_surface_bake()
     data = json.loads(scene.read_bytes())
@@ -343,6 +353,7 @@ with open_authoring_project("Probe.terminproj") as project:
     assert _bake(scene, *args)["probes"][0]["indirect_rgb"] == [0, 0, 0]
 
 
+@pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
 def test_room_example_and_spot_parameters_are_checkable_without_baking(tmp_path):
     project = tmp_path / "Demo.terminproj"
     project.write_text('{"name":"Demo","version":1}', encoding="utf-8")
@@ -386,6 +397,7 @@ with open_authoring_project("Demo.terminproj") as project:
 """)
 
 
+@pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
 def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
     artifact = scene.with_suffix(".scene.lighting")
     _bake(scene)
@@ -409,6 +421,7 @@ def test_sky_v1_is_readable_and_does_not_depend_on_materials(scene):
     assert artifact.read_bytes() == legacy
 
 
+@pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
 def test_lightmap_recovery_report_and_legacy_sampling_upgrade(tmp_path):
     _require_surface_bake()
     (tmp_path / "Demo.terminproj").write_text('{"name":"Demo","version":1}', encoding="utf-8")
@@ -453,6 +466,7 @@ with open_authoring_project("Demo.terminproj") as project:
     assert artifact.read_bytes() == saved
 
 
+@pytest.mark.full(reason="extended lighting bake, lightmap and compatibility scenarios")
 def test_static_lightmaps_separate_instances_and_preserve_dynamic_probes(tmp_path):
     _require_surface_bake()
     project = tmp_path / "Demo.terminproj"

@@ -1173,11 +1173,12 @@ def test_run_executes_pytest_suites_concurrently_with_isolated_output(
     )
 
 
-def test_run_schedules_longest_historical_pytest_suite_first(
+def test_run_schedules_new_then_longest_historical_pytest_suites_first(
     tmp_path: Path, monkeypatch, capsys
 ) -> None:
     repo = _repository(tmp_path)
     _add_pytest_suite(repo, "beta-python", "alpha/beta-tests")
+    _add_pytest_suite(repo, "new-python", "alpha/new-tests")
     duration_cache = repo / "build" / "pytest-cache" / "suite-durations.json"
     _write_json(
         duration_cache,
@@ -1221,8 +1222,8 @@ def test_run_schedules_longest_historical_pytest_suite_first(
     )
 
     assert result == 0
-    assert executed_roots == ["alpha/beta-tests", "alpha/tests"]
-    assert "Pytest timing history: 2/2 suites" in capsys.readouterr().out
+    assert executed_roots == ["alpha/new-tests", "alpha/beta-tests", "alpha/tests"]
+    assert "Pytest timing history: 2/3 suites" in capsys.readouterr().out
 
 
 def test_run_logs_and_replaces_invalid_pytest_duration_cache(
@@ -1914,8 +1915,8 @@ def test_sdk_scope_manifest_rejects_unknown_product(tmp_path: Path) -> None:
 def test_graphics_showcase_contract_has_one_graphics_eligible_suite_owner() -> None:
     repo = Path(__file__).resolve().parents[3]
     catalog = repository_control.load_catalog(repo)
-    owners = repository_control._pytest_owners(
-        "examples/graphics-showcase/tests/test_contract.py", catalog.suites
+    owners = repository_control._TestOwners(catalog.suites, "pytest").owners(
+        Path("examples/graphics-showcase/tests/test_contract.py")
     )
     assert owners == ["graphics-showcase-tests"]
     for sdk_profile in ("full", "graphics", "core"):
@@ -1946,7 +1947,7 @@ def test_portable_graphics_and_full_integration_have_distinct_suite_owners(
 ) -> None:
     repo = Path(__file__).resolve().parents[3]
     catalog = repository_control.load_catalog(repo)
-    assert repository_control._pytest_owners(source, catalog.suites) == [suite_id]
+    assert repository_control._TestOwners(catalog.suites, "pytest").owners(Path(source)) == [suite_id]
     for sdk_profile in ("full", "graphics", "core"):
         plan = repository_control.build_plan(catalog, "pr", "linux", sdk_profile)
         assert (suite_id in {suite["id"] for suite in plan["suites"]}) == (

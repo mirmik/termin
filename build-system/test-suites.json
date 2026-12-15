@@ -1390,7 +1390,15 @@
       "sdk_profiles": ["full", "graphics", "core"],
       "executor": "pytest",
       "roots": [
-        "core/termin-build-tools/tests",
+        "core/termin-build-tools/tests"
+      ]
+    },
+    {
+      "id": "termin-build-script-tests",
+      "module": "termin-build-tools",
+      "sdk_profiles": ["full", "graphics", "core"],
+      "executor": "pytest",
+      "roots": [
         "scripts/tests"
       ]
     },
@@ -1423,9 +1431,17 @@
         "editor/termin-cli/tests/test_termin_agent_setup.py",
         "editor/termin-cli/tests/test_termin_arguments.py",
         "editor/termin-cli/tests/test_termin_init.py",
-        "editor/termin-cli/tests/test_termin_inspect.py",
         "editor/termin-cli/tests/test_termin_play.py",
-        "editor/termin-cli/tests/test_termin_show.py",
+        "editor/termin-cli/tests/test_termin_show.py"
+      ]
+    },
+    {
+      "id": "termin-cli-project-tests",
+      "module": "termin-cli",
+      "sdk_profiles": ["full"],
+      "executor": "pytest",
+      "roots": [
+        "editor/termin-cli/tests/test_termin_inspect.py",
         "editor/termin-cli/tests/test_termin_validate.py"
       ]
     },
