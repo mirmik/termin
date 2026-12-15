@@ -13,6 +13,7 @@
 #include "tc_inspect_cpp.hpp"
 #include "termin/materials/shader_parser.hpp"
 #include "termin/render/frame_pass.hpp"
+#include "termin/render/raster_plan.hpp"
 #include "termin/render_passes/export.h"
 #include "tgfx2/handles.hpp"
 extern "C" {
@@ -35,8 +36,10 @@ namespace termin {
     TERMIN_RENDER_PASSES_API tc_scene_skybox resolve_skybox_for_render(tc_scene_skybox authored,
                                                                        tc_srgb_color background);
 
-    class TERMIN_RENDER_PASSES_API SkyBoxPass : public CxxFramePass {
+    class TERMIN_RENDER_PASSES_API SkyBoxPass : public CxxFramePass, public RasterScopeProvider {
     public:
+        static constexpr auto depth_compare = tgfx::CompareOp::LessEqual;
+        RasterScopePlan raster_scope_plan() const override { return {output_res, 1, {}, depth_compare, true}; }
         std::string input_res = "empty";
         std::string output_res = "color";
 

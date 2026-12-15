@@ -208,6 +208,10 @@ namespace tgfx {
             return submesh;
         }
 
+        PrimitiveTopology submesh_topology(const tc_submesh& submesh) {
+            return submesh.draw_mode == TC_DRAW_LINES ? PrimitiveTopology::LineList : PrimitiveTopology::TriangleList;
+        }
+
         bool draw_tc_submesh_binding(RenderContext2& ctx,
                                      const Tgfx2MeshBinding& binding,
                                      const tc_submesh& submesh,
@@ -217,8 +221,7 @@ namespace tgfx {
             } else {
                 ctx.set_vertex_layout(binding.layout_desc);
             }
-            ctx.set_topology(submesh.draw_mode == TC_DRAW_LINES ? PrimitiveTopology::LineList
-                                                                : PrimitiveTopology::TriangleList);
+            ctx.set_topology(submesh_topology(submesh));
             ctx.draw(binding.vertex_buffer,
                      binding.index_buffer,
                      static_cast<uint64_t>(submesh.first_index) * sizeof(uint32_t),
@@ -266,6 +269,16 @@ namespace tgfx {
             }
         }
         return false;
+    }
+
+    bool describe_tc_submesh(const tc_mesh* mesh, size_t index, VertexLayoutDesc& layout, PrimitiveTopology& topology) {
+        const auto* submesh = validate_submesh_range(mesh, index);
+        Tgfx2MeshBinding binding;
+        if (!submesh || !fill_binding_from_mesh(binding, mesh))
+            return false;
+        layout = binding.layout_desc;
+        topology = submesh_topology(*submesh);
+        return true;
     }
 
     Tgfx2MeshBinding wrap_mesh_as_tgfx2(IRenderDevice& device, const tc_mesh* mesh) {

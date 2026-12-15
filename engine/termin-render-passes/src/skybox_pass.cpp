@@ -304,7 +304,7 @@ namespace termin {
         // the following scene-color draw.
         ctx.ctx2->set_depth_test(false);
         ctx.ctx2->set_depth_write(false);
-        ctx.ctx2->set_depth_func(tgfx::CompareOp::LessEqual);
+        ctx.ctx2->set_depth_func(depth_compare);
         ctx.ctx2->set_blend(false);
         ctx.ctx2->set_cull(tgfx::CullMode::None);
 

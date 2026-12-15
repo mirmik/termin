@@ -3,11 +3,26 @@
 #include <termin/engine/engine_core.hpp>
 #include <tc_render_target_config.h>
 #include <map>
+#include <optional>
+#include <termin/render/scene_shader_usage_provider.hpp>
 
 namespace termin::engine_detail {
 
     // Same UUID/name resolution for planning and the live render target.
     tc_pipeline_handle create_target_pipeline(RenderingManager& manager, const tc_render_target_config& target);
+
+    class ScenePipelinePreparation {
+        tgfx::IRenderDevice* device_ = nullptr;
+        std::weak_ptr<const void> lifetime_;
+        uint64_t artifact_revision_ = 0;
+        std::vector<ScenePipelineUsage> usages_;
+        std::optional<tgfx::PipelineBatch> batch_;
+
+    public:
+        std::vector<ScenePipelineUsage>* select(tgfx::IRenderDevice& device, tgfx::PipelineCache& cache);
+        bool advance(tgfx::IRenderDevice* device, tgfx::PipelineCache* cache);
+        bool pending() const { return batch_ && batch_->pending(); }
+    };
 
     class SceneShaderPreparation {
         struct Program {
@@ -22,7 +37,8 @@ namespace termin::engine_detail {
         tgfx::ShaderArtifactTarget target_ = tgfx::ShaderArtifactTarget::None;
 
     public:
-        EngineCore::SceneResourceWork plan(RenderingManager& manager, tc_scene_handle scene);
+        EngineCore::SceneResourceWork plan(RenderingManager& manager, tc_scene_handle scene,
+                                           ScenePipelinePreparation& pipelines);
     };
 
 } // namespace termin::engine_detail

@@ -3,6 +3,7 @@
 
 #include "tc_inspect_cpp.hpp"
 #include "termin/render/frame_pass.hpp"
+#include "termin/render/raster_plan.hpp"
 #include "termin/render_passes/export.h"
 
 #include <string>
@@ -12,8 +13,9 @@ namespace termin {
 
     // ResolvePass resolves an MSAA color resource into a single-sample color
     // resource through the backend transfer/resolve path.
-    class TERMIN_RENDER_PASSES_API ResolvePass : public CxxFramePass {
+    class TERMIN_RENDER_PASSES_API ResolvePass : public CxxFramePass, public RasterScopeProvider {
     public:
+        RasterScopePlan raster_scope_plan() const override { return {input_res, 1, output_res}; }
         std::string input_res = "color";
         std::string output_res = "resolved";
         std::string output_res_target;
@@ -42,8 +44,9 @@ namespace termin {
         void destroy() override;
     };
 
-    class TERMIN_RENDER_PASSES_API MultiviewResolvePass final : public CxxFramePass {
+    class TERMIN_RENDER_PASSES_API MultiviewResolvePass final : public CxxFramePass, public RasterScopeProvider {
     public:
+        RasterScopePlan raster_scope_plan() const override { return {input_res, 2, output_res}; }
         std::string input_res = "color";
         std::string output_res = "resolved";
         std::string output_res_target;

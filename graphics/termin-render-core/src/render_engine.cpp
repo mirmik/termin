@@ -18,6 +18,8 @@
 #include <tcbase/tc_log.hpp>
 
 #include "termin/render/execute_context.hpp"
+#include "termin/render/frame_pass.hpp"
+#include "termin/render/raster_plan.hpp"
 #include "termin/render/frame_graph_capture.hpp"
 #include "termin/render/frame_graph_resource_registry.hpp"
 #include "termin/render/frame_graph_schedule.hpp"
@@ -205,6 +207,16 @@ namespace termin {
         return false;
     }
 
+    static tgfx::PixelFormat explicit_color_format(const std::string& format) {
+        const tgfx::PixelFormat parsed = tgfx::pixel_format_from_name(format, tgfx::PixelFormat::Undefined);
+        if (parsed != tgfx::PixelFormat::Undefined) {
+            return parsed;
+        }
+
+        tc::Log::warn("RenderEngine::execute_pipeline: unknown FBO color format '%s'; using rgba8", format.c_str());
+        return tgfx::PixelFormat::RGBA8_UNorm;
+    }
+
     static tgfx::PixelFormat resolve_fbo_color_format(const std::string& format,
                                                       const RenderTargetContext& default_rt_ctx,
                                                       const tgfx::IRenderDevice& device) {
@@ -222,13 +234,143 @@ namespace termin {
             }
             return output_desc.format;
         }
-        const tgfx::PixelFormat parsed = tgfx::pixel_format_from_name(format, tgfx::PixelFormat::Undefined);
-        if (parsed != tgfx::PixelFormat::Undefined) {
-            return parsed;
-        }
+        return explicit_color_format(format);
+    }
 
-        tc::Log::warn("RenderEngine::execute_pipeline: unknown FBO color format '%s'; using rgba8", format.c_str());
-        return tgfx::PixelFormat::RGBA8_UNorm;
+    using ResourceSpecs = std::unordered_map<std::string, ResourceSpec>;
+
+    static ResourceSpecs merge_specs(const std::vector<ResourceSpec>& specs) {
+        std::unordered_map<std::string, ResourceSpec> spec_map;
+        for (const auto& spec : specs) {
+            auto it = spec_map.find(spec.resource);
+            if (it == spec_map.end()) {
+                spec_map[spec.resource] = spec;
+            } else {
+                ResourceSpec& existing = it->second;
+                if (spec.samples > 1 && existing.samples == 1) {
+                    existing.samples = spec.samples;
+                }
+                if (spec.array_layers > existing.array_layers) {
+                    existing.array_layers = spec.array_layers;
+                }
+                if (spec.format && !existing.format) {
+                    existing.format = spec.format;
+                }
+                if (spec.clear_color && !existing.clear_color) {
+                    existing.clear_color = spec.clear_color;
+                }
+                if (spec.clear_depth && !existing.clear_depth) {
+                    existing.clear_depth = spec.clear_depth;
+                }
+                if (spec.has_color && !existing.has_color) {
+                    existing.has_color = spec.has_color;
+                }
+                if (spec.has_depth && !existing.has_depth) {
+                    existing.has_depth = spec.has_depth;
+                }
+            }
+        }
+        return spec_map;
+    }
+
+    static const ResourceSpec* lookup_spec(tc_frame_graph* fg, const ResourceSpecs& spec_map,
+                                           const std::string& resource) {
+        auto direct = spec_map.find(resource);
+        if (direct != spec_map.end()) {
+            return &direct->second;
+        }
+        for (const char* alias : collect_alias_group(fg, resource.c_str())) {
+            auto aliased = spec_map.find(alias);
+            if (aliased != spec_map.end()) {
+                return &aliased->second;
+            }
+        }
+        return nullptr;
+    }
+
+    static constexpr auto fbo_depth_format = tgfx::PixelFormat::D32F;
+
+    bool compatible_color_resolve(const tgfx::TextureDesc& source, const tgfx::TextureDesc& target, uint32_t views) {
+        return source.sample_count > 1 && target.sample_count == 1 && source.format == target.format &&
+               source.array_layers == target.array_layers && source.array_layers == views &&
+               !tgfx::is_depth_format(source.format);
+    }
+
+    RasterTargets plan_raster_targets(const RenderPipeline& pipeline, tgfx::PixelFormat output) {
+        RasterTargets targets;
+        auto* fg = tc_pipeline_get_frame_graph(pipeline.handle());
+        if (!fg || tc_frame_graph_get_error(fg) != TC_FG_OK)
+            return targets;
+        const auto specs = merge_specs(pipeline.collect_specs());
+        auto canonical = [&](std::string_view resource) {
+            std::string name(resource);
+            const auto* canon = tc_frame_graph_canonical_resource(fg, name.c_str());
+            return canon ? std::string(canon) : name;
+        };
+        auto describe = [&](const ResourceSpec& spec) {
+            tgfx::TextureDesc desc;
+            desc.format = spec.format == RESOURCE_FORMAT_RENDER_TARGET ? output :
+                          explicit_color_format(spec.format.value_or(""));
+            desc.sample_count = std::max(1, spec.samples);
+            desc.array_layers = std::max(1, spec.array_layers);
+            return desc;
+        };
+        std::vector<const tc_pass*> group;
+        std::string current;
+        auto depth = tgfx::DepthStencilState{}.depth_compare;
+        for (size_t i = 0; i < tc_frame_graph_schedule_count(fg); ++i) {
+            const auto* pass = tc_frame_graph_schedule_at(fg, i);
+            if (!pass || !pass->enabled || pass->passthrough)
+                continue;
+            const auto* provider = dynamic_cast<const RasterScopeProvider*>(CxxFramePass::from_tc(pass));
+            if (!provider) {
+                group.clear();
+                continue;
+            }
+            const auto plan = provider->raster_scope_plan();
+            const auto name = canonical(plan.resource);
+            const auto* spec = lookup_spec(fg, specs, name);
+            // External textures and composed attachments are known only after
+            // binding a live viewport. Leave those pipelines to the regular draw.
+            if (!spec || (spec->resource_type != "fbo" && spec->resource_type != "multiview_fbo") ||
+                !spec->has_color.value_or(true)) {
+                group.clear();
+                continue;
+            }
+            const auto color = describe(*spec);
+            if (color.format == tgfx::PixelFormat::Undefined || color.array_layers != plan.views) {
+                group.clear();
+                continue;
+            }
+            if (!plan.resolve_to.empty()) {
+                const auto dest = canonical(plan.resolve_to);
+                const auto* resolved = lookup_spec(fg, specs, dest);
+                if (name == current && dest != name && resolved && resolved->has_color.value_or(true) &&
+                    tc_render_core_settings_get_sync_mode() == TC_RENDER_SYNC_NONE &&
+                    resolved->size == spec->size && resolved->scale == spec->scale &&
+                    resolved->viewport_name == spec->viewport_name &&
+                    compatible_color_resolve(color, describe(*resolved), plan.views)) {
+                    for (auto* raster : group)
+                        targets.at(raster).color_resolve_mask = 1;
+                }
+                group.clear();
+                continue;
+            }
+            if (current != name || (plan.clear_depth && spec->has_depth.value_or(true))) {
+                group.clear();
+                current = name;
+            }
+            if (plan.depth_override)
+                depth = *plan.depth_override;
+            auto& target = targets[pass];
+            target.color_formats[0] = color.format;
+            target.sample_count = color.sample_count;
+            target.view_count = plan.views;
+            target.depth_format = spec->has_depth.value_or(true) ? fbo_depth_format : tgfx::PixelFormat::Undefined;
+            target.depth_stencil.depth_compare = depth;
+            group.push_back(pass);
+        }
+        return targets;
     }
 
     RenderEngine::RenderEngine() = default;
@@ -239,6 +381,10 @@ namespace termin {
 
     tgfx::RenderContext2* RenderEngine::tgfx2_ctx() {
         return graphics_host_ ? &graphics_host_->context() : nullptr;
+    }
+
+    tgfx::PipelineCache* RenderEngine::tgfx2_pipeline_cache() {
+        return graphics_host_ ? &graphics_host_->cache() : nullptr;
     }
 
     tgfx::IRenderDevice* RenderEngine::tgfx2_device() {
@@ -419,50 +565,10 @@ namespace termin {
         auto specs = pipeline.collect_specs(std::span(selected_passes.data(), schedule.count));
         std::erase_if(specs, [&](const ResourceSpec& spec) { return !schedule.resources.contains(spec.resource); });
 
-        std::unordered_map<std::string, ResourceSpec> spec_map;
-        for (const auto& spec : specs) {
-            auto it = spec_map.find(spec.resource);
-            if (it == spec_map.end()) {
-                spec_map[spec.resource] = spec;
-            } else {
-                ResourceSpec& existing = it->second;
-                if (spec.samples > 1 && existing.samples == 1) {
-                    existing.samples = spec.samples;
-                }
-                if (spec.array_layers > existing.array_layers) {
-                    existing.array_layers = spec.array_layers;
-                }
-                if (spec.format && !existing.format) {
-                    existing.format = spec.format;
-                }
-                if (spec.clear_color && !existing.clear_color) {
-                    existing.clear_color = spec.clear_color;
-                }
-                if (spec.clear_depth && !existing.clear_depth) {
-                    existing.clear_depth = spec.clear_depth;
-                }
-                if (spec.has_color && !existing.has_color) {
-                    existing.has_color = spec.has_color;
-                }
-                if (spec.has_depth && !existing.has_depth) {
-                    existing.has_depth = spec.has_depth;
-                }
-            }
-        }
-
+        const auto spec_map = merge_specs(specs);
         PipelineRenderCache& pipeline_cache = pipeline.cache();
-        auto find_resource_spec = [&](const std::string& resource) -> const ResourceSpec* {
-            auto direct = spec_map.find(resource);
-            if (direct != spec_map.end()) {
-                return &direct->second;
-            }
-            for (const char* alias : collect_alias_group(fg, resource.c_str())) {
-                auto aliased = spec_map.find(alias);
-                if (aliased != spec_map.end()) {
-                    return &aliased->second;
-                }
-            }
-            return nullptr;
+        auto find_resource_spec = [&](const std::string& resource) {
+            return lookup_spec(fg, spec_map, resource);
         };
 
         const auto& canonical_names = schedule.canonical_resources;
@@ -717,7 +823,7 @@ namespace termin {
             target_desc.color_format = color_fmt;
             target_desc.has_color = spec ? spec->has_color.value_or(true) : true;
             target_desc.has_depth = spec ? spec->has_depth.value_or(true) : true;
-            target_desc.depth_format = tgfx::PixelFormat::D32F;
+            target_desc.depth_format = fbo_depth_format;
 
             tgfx::TextureHandle direct_color;
             auto direct_color_it = direct_color_allocations.find(canon);

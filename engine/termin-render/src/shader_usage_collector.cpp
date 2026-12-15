@@ -12,6 +12,10 @@
 #include <termin/render/drawable.hpp>
 #include <termin/render/frame_pass.hpp>
 #include <termin/render/render_pipeline.hpp>
+#include <termin/render/raster_plan.hpp>
+#include <termin/render/material_pipeline.hpp>
+#include <tgfx2/tc_shader_bridge.hpp>
+#include <stdexcept>
 #include <termin/render/scene_shader_usage_provider.hpp>
 #include <tgfx/resources/tc_material.h>
 
@@ -55,6 +59,30 @@ namespace termin {
 
     } // namespace
 
+    tgfx::PipelineCacheKey ScenePipelineUsage::resolve(tgfx::IRenderDevice& device) const {
+        const auto source = shader.read();
+        Tgfx2ShaderView view;
+        if (!source || !tc_shader_resolve_tgfx2(source.get(), &device, &view))
+            throw std::runtime_error("failed to resolve scene graphics pipeline shader");
+        auto key = state;
+        key.vertex_shader = view.vertex_shader;
+        key.fragment_shader = view.fragment_shader;
+        if (input == Input::MaterialMesh) {
+            const auto semantics = material_mesh_vertex_input_for_shader(view.resolved_shader.get(),
+                                                                          MaterialMeshVertexInput::FullMaterial);
+            tgfx::VertexLayoutDesc filtered{};
+            if (key.vertex_layouts.size() != 1 ||
+                !material_mesh_vertex_layout(key.vertex_layouts.front(), semantics, filtered))
+                throw std::runtime_error(std::string("invalid material vertex input for ") + source->uuid);
+            key.vertex_layouts.front() = filtered;
+        }
+        for (auto& layout : key.vertex_layouts)
+            layout = tgfx::make_vertex_layout_desc(layout);
+        key.vertex_layouts_hash = tgfx::hash_vertex_layout_descs(key.vertex_layouts.data(),
+                                                                 uint32_t(key.vertex_layouts.size()));
+        return key;
+    }
+
     std::vector<TcShader> collect_scene_shader_usages(tc_scene_handle scene) {
         std::vector<TcShader> shaders;
 
@@ -70,6 +98,12 @@ namespace termin {
     }
 
     std::vector<TcShader> collect_shader_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline) {
+        return collect_render_usages_for_pipeline(scene, pipeline, tgfx::PixelFormat::Undefined, nullptr);
+    }
+
+    std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,
+                                                             tgfx::PixelFormat output,
+                                                             std::vector<ScenePipelineUsage>* plans) {
         std::vector<TcShader> shaders;
         std::unordered_set<std::string> seen;
 
@@ -83,6 +117,7 @@ namespace termin {
         }
 
         ShaderUsageCollectContext ctx{&shaders, &seen, "collect_shader_usages_for_pipeline"};
+        const auto targets = plans ? plan_raster_targets(pipeline, output) : RasterTargets{};
         const size_t pass_count = pipeline.pass_count();
         for (size_t i = 0; i < pass_count; ++i) {
             const tc_pass* pass = pipeline.get_pass_at(i);
@@ -101,8 +136,13 @@ namespace termin {
             if (!scene_provider) {
                 continue;
             }
-            scene_provider->collect_scene_shader_usages(scene,
-                                                        [&](TcShader shader) { append_shader_usage(shader, &ctx); });
+            auto emit = [&](TcShader shader) { append_shader_usage(shader, &ctx); };
+            if (auto target = targets.find(pass); target != targets.end()) {
+                ScenePipelineSelection selection{target->second, *plans};
+                scene_provider->collect_scene_render_usages(scene, emit, &selection);
+            } else {
+                scene_provider->collect_scene_shader_usages(scene, emit);
+            }
         }
 
         return shaders;

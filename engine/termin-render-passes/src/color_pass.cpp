@@ -12,6 +12,9 @@
 #include "shadow_bindings.hpp"
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/render_context.hpp"
+#include "tgfx2/tc_mesh_bridge.hpp"
+#include <termin/render/render_item_collection.hpp>
+#include <unordered_map>
 #include "tgfx2/tc_shader_bridge.hpp"
 #include <tcbase/tc_log.hpp>
 #include <termin/render/frame_graph_capture.hpp>
@@ -400,12 +403,80 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 
     namespace {
 
+        struct ColorState {
+            tgfx::DepthStencilState depth;
+            tgfx::BlendState blend;
+            tgfx::RasterState raster;
+
+            ColorState(const tc_render_state& phase, bool wireframe) {
+                const auto state = convert_render_state(phase);
+                depth.depth_test = state.depth_test;
+                depth.depth_write = state.depth_write;
+                blend.enabled = state.blend;
+                blend.src_color = blend.src_alpha = convert_blend_factor_tgfx2(state.blend_src);
+                blend.dst_color = blend.dst_alpha = convert_blend_factor_tgfx2(state.blend_dst);
+                raster.cull = state.cull ? tgfx::CullMode::Back : tgfx::CullMode::None;
+                raster.polygon_mode = wireframe || state.polygon_mode == PolygonMode::Line
+                    ? tgfx::PolygonMode::Line : tgfx::PolygonMode::Fill;
+            }
+
+            void apply(tgfx::RenderContext2& ctx) const {
+                ctx.set_depth_test(depth.depth_test);
+                ctx.set_depth_write(depth.depth_write);
+                ctx.set_blend(blend.enabled);
+                ctx.set_blend_func(blend.src_color, blend.dst_color);
+                ctx.set_cull(raster.cull);
+                ctx.set_polygon_mode(raster.polygon_mode);
+            }
+        };
+
+        struct MeshInput {
+            tgfx::VertexLayoutDesc layout;
+            tgfx::PrimitiveTopology topology;
+            bool lightmapped;
+        };
+
+        struct StaticSurface {
+            tc_entity_handle owner;
+            TcShader shader;
+            ColorState state;
+            bool lightmapped;
+        };
+
         struct CollectShaderUsagesData {
             MaterialShaderVariantBatch variants;
             std::optional<MaterialShaderVariantBatch> lightmapped;
             const char* phase_mark = nullptr;
             tc_phase_mask phase = TC_PHASE_NONE;
             const std::function<void(TcShader)>* emit = nullptr;
+            ScenePipelineSelection* selection = nullptr;
+            bool wireframe = false;
+            std::vector<StaticSurface> surfaces{};
+            // All items in this traversal belong to one inactive scene.
+            std::unordered_multimap<uint32_t, MeshInput> static_inputs{};
+
+            void add_pipeline(const TcShader& shader, const ColorState& state, const MeshInput& mesh) {
+                const auto version = shader.read();
+                if (!version || !tc_shader_is_executable(version.get()))
+                    return;
+                tgfx::PipelineCacheLookupKey key;
+                static_cast<tgfx::PipelineCacheKeyState&>(key) = selection->target;
+                key.depth_stencil.depth_test = state.depth.depth_test;
+                key.depth_stencil.depth_write = state.depth.depth_write;
+                key.raster = state.raster;
+                key.blend = state.blend;
+                key.topology = mesh.topology;
+                // Keep the full input until device reflection selects the same
+                // compact semantic view used by encode_render_item_mesh_draw.
+                key.vertex_layouts = std::span(&mesh.layout, 1);
+                key.vertex_layouts_hash = tgfx::hash_vertex_layout_descs(&mesh.layout, 1);
+                for (const auto& usage : selection->usages)
+                    if (tc_shader_handle_eq(usage.shader.handle, shader.handle) &&
+                        tgfx::PipelineCacheKeyEqual{}(usage.state, key))
+                        return;
+                selection->usages.push_back({TcShader::snapshot(version.get()), tgfx::PipelineCacheKey(key),
+                                             ScenePipelineUsage::Input::MaterialMesh});
+            }
         };
 
         const char* safe_component_type(const tc_component* component) {
@@ -432,8 +503,12 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                         return;
                     auto& batch = lightmapped ? *data->lightmapped : data->variants;
                     const auto shader = batch.resolve(source, VertexTransformKind::StaticMesh, "ColorPass/ShaderUsage");
-                    if (shader.is_valid())
+                    if (shader.is_valid()) {
                         (*data->emit)(shader);
+                        if (data->selection)
+                            data->surfaces.push_back({tc->owner, shader, ColorState(phase->state, data->wireframe),
+                                                      lightmapped});
+                    }
                 });
             }
             if (!tc_phase_mask_contains(tc_component_phase_mask(tc), data->phase)) {
@@ -462,6 +537,19 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
                 auto& variants = data->lightmapped && uses_lightmap(item) ? *data->lightmapped : data->variants;
                 if (!plan_color_item_shader(item, phase, variants, "ColorPass/ShaderUsage", tasks)) {
                     continue;
+                }
+                if (data->selection && item.kind == TC_RENDER_ITEM_KIND_MESH) {
+                    const auto mesh = read_render_item_mesh(item.payload.mesh);
+                    MeshInput input{};
+                    input.lightmapped = data->lightmapped && uses_lightmap(item);
+                    if (mesh && tgfx::describe_tc_submesh(mesh.get(), item.payload.mesh.submesh_index,
+                                                         input.layout, input.topology)) {
+                        if (!item.payload.mesh.skinning_matrix_count)
+                            data->static_inputs.emplace(tc->owner.id.index, input);
+                        for (const auto& task : tasks)
+                            data->add_pipeline(task.final_shader_owner(), ColorState(phase->state, data->wireframe),
+                                               input);
+                    }
                 }
                 // Runtime packages need every executable shader which the pass can
                 // bind. A task's broader usage list may contain both several draw
@@ -538,6 +626,11 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
 
     void ColorPass::collect_scene_shader_usages(tc_scene_handle scene,
                                                 const std::function<void(TcShader)>& emit) const {
+        collect_scene_render_usages(scene, emit, nullptr);
+    }
+
+    void ColorPass::collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                                ScenePipelineSelection* selection) const {
         if (!emit) {
             return;
         }
@@ -564,8 +657,18 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         if (sky && sky->lightmap && data.variants.contract().surface_consumer)
             data.lightmapped.emplace(lightmapped_surface_contract(data.variants.contract()));
         data.emit = &emit;
+        data.selection = selection;
+        data.wireframe = wireframe;
 
         tc_scene_foreach_drawable(scene, collect_color_drawable_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);
+        // A provider can precede its receiver. Match only static meshes on
+        // that entity, never the Cartesian product of scene layouts and shaders.
+        for (const auto& surface : data.surfaces) {
+            auto [it, end] = data.static_inputs.equal_range(surface.owner.id.index);
+            for (; it != end; ++it)
+                if (it->second.lightmapped == surface.lightmapped)
+                    data.add_pipeline(surface.shader, surface.state, it->second);
+        }
     }
 
     void ColorPass::compute_sort_keys(const Vec3& camera_position) {
@@ -1004,18 +1107,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             ctx2->clear_resource_bindings();
 
             // Render state from the material phase.
-            RenderState state = convert_render_state(task.material_phase->state);
-            if (wireframe)
-                state.polygon_mode = PolygonMode::Line;
-
-            ctx2->set_depth_test(state.depth_test);
-            ctx2->set_depth_write(state.depth_write);
-            ctx2->set_blend(state.blend);
-            ctx2->set_blend_func(convert_blend_factor_tgfx2(state.blend_src),
-                                 convert_blend_factor_tgfx2(state.blend_dst));
-            ctx2->set_cull(state.cull ? tgfx::CullMode::Back : tgfx::CullMode::None);
-            ctx2->set_polygon_mode(state.polygon_mode == PolygonMode::Line ? tgfx::PolygonMode::Line
-                                                                           : tgfx::PolygonMode::Fill);
+            ColorState(task.material_phase->state, wireframe).apply(*ctx2);
 
             RenderItemDrawSubmitRequest encode_request{};
             const auto final_shader = task.final_shader_read();
@@ -1060,7 +1152,7 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
         out_contract = {};
         out_contract.struct_size = sizeof(out_contract);
         out_contract.target_resource = output_res.c_str();
-        out_contract.view_count = multiview_mode_ ? 2u : 1u;
+        out_contract.view_count = raster_scope_plan().views;
         out_contract.color_load = TC_RASTER_LOAD;
         out_contract.depth_load = clear_depth ? TC_RASTER_CLEAR : TC_RASTER_LOAD;
         const auto color = ctx.tex2_writes.find(output_res);

@@ -11,6 +11,7 @@
 #include "termin/render/drawable.hpp"
 #include "termin/render/execute_context.hpp"
 #include "termin/render/frame_pass.hpp"
+#include "termin/render/raster_plan.hpp"
 #include "termin/render/material_pipeline_shader_assembler.hpp"
 #include "termin/render/render_context.hpp"
 #include "termin/render/render_item_culling.hpp"
@@ -78,8 +79,11 @@ namespace termin {
      * Collects all Drawable components from entities, filters by phase_mark,
      * sorts by priority, and renders with materials and lighting.
      */
-    class TERMIN_RENDER_PASSES_API ColorPass : public CxxFramePass, public SceneShaderUsageProvider {
+    class TERMIN_RENDER_PASSES_API ColorPass : public CxxFramePass, public RasterScopeProvider, public SceneShaderUsageProvider {
     public:
+        RasterScopePlan raster_scope_plan() const override {
+            return {output_res, multiview_mode_ ? 2u : 1u, {}, {}, clear_depth};
+        }
         // Pass configuration
         std::string input_res = "empty";
         std::string output_res = "color";
@@ -204,6 +208,8 @@ namespace termin {
         void destroy() override;
         bool get_raster_contract(ExecuteContext& ctx, tc_raster_pass_contract& out_contract) const override;
         bool record_raster(ExecuteContext& ctx) override;
+        void collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                         ScenePipelineSelection* selection) const override;
         void collect_scene_shader_usages(tc_scene_handle scene,
                                          const std::function<void(TcShader)>& emit) const override;
 

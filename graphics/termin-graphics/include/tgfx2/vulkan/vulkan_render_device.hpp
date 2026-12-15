@@ -21,6 +21,7 @@ VK_DEFINE_HANDLE(VmaAllocation)
 #include <vector>
 
 #include "tgfx2/i_render_device.hpp"
+#include "tgfx2/pipeline_compiler.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
 #include "tgfx2/tc_dependency_retirements.hpp"
 #include "tgfx2/tgfx2_api.h"
@@ -172,6 +173,14 @@ namespace tgfx {
         }
     };
 
+    // Empty path disables file access. Only the host chooses a cache location.
+    struct VulkanPipelineStorage {
+        std::string path;
+        bool writable = false;
+    };
+
+    TGFX2_API VulkanPipelineStorage vulkan_pipeline_storage_from_environment();
+
     // Initialization params
     struct VulkanDeviceCreateInfo {
         bool enable_validation = true;
@@ -226,10 +235,11 @@ namespace tgfx {
         // this to the surface's min/max caps.
         uint32_t swapchain_width = 0;
         uint32_t swapchain_height = 0;
+        VulkanPipelineStorage pipeline_storage;
 
     };
 
-    class TGFX2_TYPE_API VulkanRenderDevice : public IRenderDevice {
+    class TGFX2_TYPE_API VulkanRenderDevice : public IRenderDevice, public IPipelineCompiler {
     private:
         friend class VulkanSwapchain;
         static constexpr uint32_t kFrameSlotCount = 6;
@@ -346,6 +356,17 @@ namespace tgfx {
         VkHandlePool<VkSamplerResource> samplers_;
         VkHandlePool<VkShaderResource> shaders_;
         VkHandlePool<VkPipelineResource> pipelines_;
+        struct PreparedPipeline;
+        struct PipelineWork;
+        std::shared_ptr<PipelineWork> pipeline_work_;
+        VulkanPipelineStorage pipeline_storage_;
+        VkPipelineCache pipeline_cache_ = VK_NULL_HANDLE;
+        bool prepare_pipeline(const PipelineDesc& desc, PreparedPipeline& out);
+        static void compile_pipeline(VkDevice device, VkPipelineCache cache, PreparedPipeline& work);
+        void retire_shader_module(VkShaderModule module);
+        void discard_pipeline_work(bool shutdown);
+        void init_pipeline_cache(const VkPhysicalDeviceProperties& props);
+        void finish_pipeline_cache();
         VkHandlePool<VkResourceSetResource> resource_sets_;
         std::vector<BufferHandle> pending_mapped_buffer_writes_;
 
@@ -502,6 +523,8 @@ namespace tgfx {
         SamplerHandle create_sampler(const SamplerDesc& desc) override;
         ShaderHandle create_shader(const ShaderDesc& desc) override;
         PipelineHandle create_pipeline(const PipelineDesc& desc) override;
+        std::shared_ptr<PipelineTicket> start_pipelines(std::span<const PipelineDesc> batch) override;
+        bool take_pipelines(const PipelineTicket& ticket, std::vector<PipelineHandle>& results) override;
         ResourceSetHandle create_bound_resource_set(const BoundResourceSetDesc& desc) override;
 
         void destroy(BufferHandle handle) override;

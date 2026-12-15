@@ -586,6 +586,10 @@ const char* tc_render_target_color_encoding_to_string(tc_texture_encoding encodi
     return "unknown";
 }
 
+tc_texture_format tc_render_target_default_color_format(void) {
+    return RT_DEFAULT_COLOR_FORMAT;
+}
+
 tc_texture_format tc_render_target_get_color_format(tc_render_target_handle h) {
     if (!render_target_handle_alive(h))
         return RT_DEFAULT_COLOR_FORMAT;

@@ -33,6 +33,10 @@ namespace tgfx {
         bool destroy_index_buffer = false;
     };
 
+    // CPU-only snapshot of the same input used by draw_tc_submesh.
+    TGFX2_API bool describe_tc_submesh(const tc_mesh* mesh, size_t index,
+                                      VertexLayoutDesc& layout, PrimitiveTopology& topology);
+
     TGFX2_API Tgfx2MeshBinding wrap_mesh_as_tgfx2(IRenderDevice& device, const tc_mesh* mesh);
 
     TGFX2_API void release_mesh_binding(IRenderDevice& device, const Tgfx2MeshBinding& binding);
