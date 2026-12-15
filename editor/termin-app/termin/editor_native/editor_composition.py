@@ -98,6 +98,7 @@ class OffscreenEditorContent:
         self._pre_render_callbacks: list[Callable[[object], None]] = []
         self._image_previews: list[_ImagePreview] = []
         self._closed = False
+        self.close_request: Callable[[], None] | None = None
         self.composition.set_unhandled_key_handler(self._dispatch_shortcut)
 
     def _dispatch_shortcut(self, key: int, modifiers: int) -> bool:
@@ -263,6 +264,9 @@ class OffscreenEditorContent:
     def close(self) -> None:
         if self._closed:
             return
+        if self.close_request is not None:
+            self.close_request()
+            return
         self._closed = True
         self._pre_render_callbacks.clear()
         for preview in tuple(self._image_previews):
@@ -340,6 +344,19 @@ class EditorComposition:
     window: object
     graphics_host: object
     windowed: bool
+
+    def request_close(self) -> None:
+        self.window.set_should_close(True)
+
+    def bind_main_window_close(self, stage) -> None:
+        # Console and MCP borrow the actual host as `editor`. A close during
+        # Play must leave the document usable until the session has unwound.
+        # This cleanup runs just before the registry disposes the host.
+        def release_close_request() -> None:
+            self.host.close_request = None
+
+        stage.add_cleanup("main window close request", release_close_request)
+        self.host.close_request = self.request_close
 
 
 def create_editor_composition(

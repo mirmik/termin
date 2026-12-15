@@ -11,10 +11,10 @@
 
 #include <tcbase/tc_log.h>
 #include <tcbase/trent/json.h>
-#include <termin/entity/entity.hpp>
-#include <termin/geom/vec3.hpp>
 
-#include "openxr_math.hpp"
+#if defined(TERMIN_OPENXR_HAS_HEADERS) && defined(__ANDROID__)
+#include "openxr_tracking.hpp"
+#endif
 
 #if defined(__ANDROID__)
 #include <android/log.h>
@@ -456,29 +456,10 @@ namespace termin::openxr::detail {
         return true;
     }
 
-    void XrControllerActions::update_head_axes(const XrView& view,
-                                               const termin::Mat44& origin_from_xr_reference,
-                                               bool orientation_valid) {
-        if (!orientation_valid) {
-            rig_state.head_axes_active = false;
-            return;
-        }
-
-        const XrQuaternionf& q = view.pose.orientation;
-        const termin::Vec3 forward_in_reference =
-            xr_direction_to_scene_direction(rotate_xr_vector(q, XrVector3f{0.0f, 0.0f, -1.0f}));
-        const termin::Vec3 right_in_reference =
-            xr_direction_to_scene_direction(rotate_xr_vector(q, XrVector3f{1.0f, 0.0f, 0.0f}));
-        rig_state.head_forward_in_origin =
-            origin_from_xr_reference.transform_direction(forward_in_reference).normalized();
-        rig_state.head_right_in_origin = origin_from_xr_reference.transform_direction(right_in_reference).normalized();
-        rig_state.head_axes_active = true;
-    }
-
     void XrControllerActions::sync(XrSession session,
                                    XrSpace reference_space,
                                    XrTime predicted_display_time,
-                                   const termin::Mat44& origin_from_xr_reference,
+                                   const termin::Pose3& origin_from_xr_reference,
                                    uint64_t frame_index) {
         if (!initialized || !attached || !xr || !xr->sync_actions || !xr->get_action_state_vector2f ||
             !xr->get_action_state_float || !xr->get_action_state_pose || !xr->locate_space) {
@@ -595,7 +576,7 @@ namespace termin::openxr::detail {
                                           XrSpace action_space,
                                           XrSpace reference_space,
                                           XrTime display_time,
-                                          const termin::Mat44& origin_from_xr_reference,
+                                          const termin::Pose3& origin_from_xr_reference,
                                           termin::xr::XrPoseState& out) {
         out.active = false;
         if (action_space == XR_NULL_HANDLE) {
@@ -617,41 +598,14 @@ namespace termin::openxr::detail {
             return;
         }
 
-        XrSpaceLocation location{};
-        location.type = XR_TYPE_SPACE_LOCATION;
-        result = xr->locate_space(action_space, reference_space, display_time, &location);
-        if (XR_FAILED(result)) {
-            tc_log_error("[OpenXR input] xrLocateSpace failed: %d", result);
-            return;
-        }
-        constexpr XrSpaceLocationFlags required =
-            XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
-        if ((location.locationFlags & required) != required) {
-            return;
-        }
-
-        const XrQuaternionf& q = location.pose.orientation;
-        const termin::Vec3 right = origin_from_xr_reference.transform_direction(
-            xr_direction_to_scene_direction(rotate_xr_vector(q, XrVector3f{1.0f, 0.0f, 0.0f})));
-        const termin::Vec3 forward = origin_from_xr_reference.transform_direction(
-            xr_direction_to_scene_direction(rotate_xr_vector(q, XrVector3f{0.0f, 0.0f, -1.0f})));
-        const termin::Vec3 up = origin_from_xr_reference.transform_direction(
-            xr_direction_to_scene_direction(rotate_xr_vector(q, XrVector3f{0.0f, 1.0f, 0.0f})));
-        const double rotation[9] = {
-            right.x,
-            forward.x,
-            up.x,
-            right.y,
-            forward.y,
-            up.y,
-            right.z,
-            forward.z,
-            up.z,
-        };
-
-        out.pose.ang = termin::Quat::from_rotation_matrix(rotation);
-        out.pose.lin = origin_from_xr_reference.transform_point(xr_position_to_scene_position(location.pose.position));
-        out.active = true;
+        locate_controller_pose(xr->locate_space,
+                               action_space,
+                               reference_space,
+                               display_time,
+                               origin_from_xr_reference,
+                               subaction_path == left_hand ? "left" : "right",
+                               action == aim_pose ? "aim" : "grip",
+                               out);
     }
 
     void XrControllerActions::destroy() {
@@ -763,31 +717,6 @@ namespace termin::openxr::detail {
             }
         }
         return formats.empty() ? 0 : formats.front();
-    }
-
-    std::array<float, 16> make_scene_primitive_model_matrix(const termin::Entity& primitive, uint64_t frame_index) {
-        std::array<float, 16> m = make_identity_matrix();
-        const float angle = static_cast<float>(frame_index) * 0.012f;
-        const float c = std::cos(angle);
-        const float s = std::sin(angle);
-
-        termin::Vec3 p = primitive.valid() ? primitive.transform().local_position() : termin::Vec3{0.0, 2.0, 0.0};
-
-        // Termin scene space is X-right, Y-forward, Z-up. OpenXR view space
-        // here uses X-right, Y-up, -Z-forward.
-        m[0] = c;
-        m[1] = 0.0f;
-        m[2] = -s;
-        m[4] = -s;
-        m[5] = 0.0f;
-        m[6] = -c;
-        m[8] = 0.0f;
-        m[9] = 1.0f;
-        m[10] = 0.0f;
-        m[12] = static_cast<float>(p.x);
-        m[13] = static_cast<float>(p.z);
-        m[14] = static_cast<float>(-p.y);
-        return m;
     }
 
     bool cstr_nonempty(const char* value) {

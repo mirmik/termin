@@ -1,5 +1,8 @@
 // sdl_backend_window.cpp - SDL presentation windows on a host-owned device.
 #include "termin/platform/sdl_backend_window.hpp"
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+#include "wayland_frame_callback.hpp"
+#endif
 
 #include <algorithm>
 #include <array>
@@ -432,6 +435,9 @@ namespace termin {
         uint32_t presentation_texture_width = 0;
         uint32_t presentation_texture_height = 0;
         SDLWindowEventQueue pending_events;
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        WaylandFrameCallback wayland_frame;
+#endif
 
 #ifdef TGFX2_HAS_VULKAN
         VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -836,6 +842,10 @@ namespace termin {
                 SDL_Vulkan_GetDrawableSize(window_, &fb_w, &fb_h);
                 impl_->swapchain = std::make_unique<tgfx::VulkanSwapchain>(
                     *vk_dev, surf, static_cast<uint32_t>(fb_w), static_cast<uint32_t>(fb_h), impl_->presentation_mode);
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+                if (impl_->presentation_mode == tgfx::PresentationMode::VSync)
+                    impl_->wayland_frame.attach(window_, window_system.wake_handle());
+#endif
             }
 #endif
 #ifdef TGFX2_HAS_D3D11
@@ -1023,6 +1033,9 @@ namespace termin {
         }
         set_text_input_enabled(false);
         unregister_window_event_queue(window_);
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        impl_->wayland_frame.cancel();
+#endif
         impl_->pending_events.clear();
         if (impl_->device_ref) {
             impl_->device_ref->wait_idle();
@@ -1289,6 +1302,10 @@ namespace termin {
     // ---------------------------------------------------------------------------
 
     bool SDLBackendWindow::presentable() const {
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        if (impl_->wayland_frame.pending())
+            return false;
+#endif
         return window_ && !(SDL_GetWindowFlags(window_) & (SDL_WINDOW_MINIMIZED | SDL_WINDOW_HIDDEN)) &&
                BackendWindow::presentable();
     }
@@ -1296,6 +1313,10 @@ namespace termin {
     void SDLBackendWindow::present(tgfx::TextureHandle color_tex) {
         if (!impl_->device_ref || !window_)
             return;
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+        if (impl_->wayland_frame.pending())
+            return;
+#endif
 
         auto [w, h] = framebuffer_size();
         if (w <= 0 || h <= 0)
@@ -1369,7 +1390,14 @@ namespace termin {
                 return;
             }
 
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+            impl_->wayland_frame.request();
+#endif
             if (sc->compose_and_present(presentation_texture)) {
+#ifdef TERMIN_WINDOW_HAS_WAYLAND
+                // Acquire/present can fail before the surface is committed.
+                impl_->wayland_frame.cancel();
+#endif
                 // OUT_OF_DATE / SUBOPTIMAL after present — schedule
                 // recreate for next frame by resampling current size.
                 int nw = 0, nh = 0;

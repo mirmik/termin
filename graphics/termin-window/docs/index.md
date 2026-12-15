@@ -85,6 +85,24 @@ sessions retain SDL's normal driver selection. Startup logs report the actual
 SDL video driver. `SDL_VIDEODRIVER=x11` remains available for explicit XWayland
 diagnostics.
 
+On native Wayland, a compositor can withhold frame callbacks indefinitely
+when another window covers the surface. The next Vulkan FIFO present may
+then block the event thread. Linux builds with the Wayland client development
+files (`libwayland-dev` on Debian and Ubuntu) request a frame callback with
+each VSync presentation. Until it arrives, `presentable()` returns false.
+The callback wakes the SDL event wait. Direct rendering loops should keep
+pumping events and wait via `WindowedGraphicsSession::wait_events` while
+presentation is unavailable. The GUI adapter retains the pending repaint.
+
+To reproduce the occlusion case without a project, run
+`SDL_VIDEODRIVER=wayland TERMIN_TEST_MAX_SECONDS=5 task test:cpp -- --full`
+under Weston with lavapipe. When `termin_window_backend_triangle_vulkan_vsync`
+starts rendering, cover the whole output with `weston-fullscreen` for the
+rest of the test. The triangle must still exit on its five-second deadline.
+Repeat with a shorter cover and check that frames resume after uncovering.
+In an editor session, check that Play, Stop and MCP calls remain responsive
+with the window covered, minimized and restored.
+
 The framework-neutral `WindowManager` owns a collection of
 `BackendWindow` objects created on one borrowed `WindowedGraphicsSession`. It
 publishes stable generational handles, ordered per-window event batches and

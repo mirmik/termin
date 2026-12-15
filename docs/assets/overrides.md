@@ -113,13 +113,55 @@ assert result.ok and door.name == "Night entrance"
 `state.entity_for_source(gate.uuid)`. Прежний
 [дескриптор](https://mirmik.github.io/termin/termin-scene/handles/) остался недействительным.
 
+## Как обновить сохранённую сцену
+
+В `.scene` записана вся иерархия экземпляра вместе со значениями полей
+и `PrefabInstanceState`. При открытии сцены `SceneManager.load_scene`
+восстанавливает этот снимок. Если за время, пока сцена была закрыта,
+изменился файл `.prefab`, его новые значения сами в сцену не попадут.
+Сравнить редакции можно по `state.source_revision` и
+`load_document(prefab_path).source_revision` из `termin.prefab.persistence`.
+
+Например, в новой редакции префаба у `MeshRenderer` включили
+`static_batching` и выключили `cast_shadow`. В старой сцене у одного
+экземпляра явно закреплено `static_batching=False`. После согласования
+этот экземпляр сохранит `False`, остальные получат `True`. Тени
+отключатся у всех экземпляров без переопределения `cast_shadow`.
+
+Для обновления откройте сцену, прочтите актуальный префаб с тем же UUID
+и примените его к найденным корням. В примере `manager` — `SceneManager`,
+`key` — ключ редактируемой сцены. Повторное сохранение запишет результат
+в `.scene` для следующей загрузки.
+
+```python
+from termin.prefab import PrefabAsset, find_live_instances
+
+scene = manager.load_scene(key, str(scene_path))
+asset = PrefabAsset.from_file(prefab_path)
+for root in find_live_instances(scene, asset.uuid):
+    if not root.valid():
+        continue
+    result = asset.apply_to_instance(root)
+    if result is None or not result.ok:
+        raise RuntimeError(f"Не удалось обновить экземпляр {root.uuid}")
+if not manager.save_scene(key, str(scene_path)):
+    raise RuntimeError(f"Не удалось сохранить {scene_path}")
+```
+
+Для уже открытых сцен есть подписка `subscribe_prefab_reloads`.
+Она применяет изменения при успешной перезагрузке ресурса к тем сценам,
+которые в этот момент вернул владелец подписки. Редактор передаёт
+сцены редактирования. Открытие ещё одной сцены не повторяет прошедшие
+события перезагрузки.
+
 ## Как читать результат
 
 `asset.update_from(other)` заменяет данные ресурса. Владелец сцен
 вызывает `asset.apply_to_scenes((first_scene, second_scene))`
 или `asset.apply_to_instance(root)` для одного корня.
-Без загруженных данных или без компонента состояния метод пишет ошибку
-и возвращает `None`. Если документ уже есть на руках, можно вызвать
+`apply_to_scenes` пишет ошибки в журнал и не возвращает отчёта.
+Без загруженных данных или без компонента состояния `apply_to_instance`
+пишет ошибку и возвращает `None`. Если документ уже есть на руках, можно вызвать
 `state.reconcile(doc)`. В текущей реализации `reconcile_properties(doc)`
 тоже выполняет полное согласование, включая структуру.
 

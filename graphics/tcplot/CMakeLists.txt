@@ -245,6 +245,7 @@ if(TERMIN_BUILD_TESTS)
 
         add_executable(tcplot_retained_chart3d_test
             tests/test_retained_chart3d.cpp
+            tests/test_spherical_chart3d.cpp
             tests/test_retained_chart2d_colors.cpp)
         target_link_libraries(tcplot_retained_chart3d_test PRIVATE
             tcplot)

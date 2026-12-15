@@ -214,7 +214,13 @@ TEST_CASE("Client command handoff is bounded and a stopped worker restarts") {
     config.authentication_token = "client-test-token";
     config.command_queue_capacity = 1;
     config.reconnect = false;
-    RemoteProfilerClient client(std::move(config), [](const DecodedMessage&) {});
+    // The failed connection can finish before start() returns. Keep the
+    // worker alive until both pushes have observed the same queue state.
+    std::atomic<bool> enqueued{false};
+    RemoteProfilerClient client(
+        std::move(config), [](const DecodedMessage&) {}, [&](std::string) {
+            wait_until([&] { return enqueued.load(); });
+        });
     REQUIRE(client.start());
     Control first;
     first.request_id = 1;
@@ -223,6 +229,7 @@ TEST_CASE("Client command handoff is bounded and a stopped worker restarts") {
     overflow.request_id = 2;
     CHECK_FALSE(client.send_control(overflow));
     CHECK_EQ(client.status().rejected_commands, 1);
+    enqueued.store(true);
     REQUIRE(wait_until([&] { return !client.status().running; }));
     REQUIRE(client.start());
     REQUIRE(wait_until([&] { return !client.status().running; }));

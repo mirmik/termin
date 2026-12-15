@@ -355,6 +355,7 @@ def test_profile_build_routes_desktop_typed_request(tmp_path: Path, monkeypatch)
             "configuration": "dev",
             "resource_policy": "dev_smoke",
             "python_package_policy": "sdk_broad_copy",
+            "use_editor_resources": False,
             "python_requirements": ("python-chess",),
             "modules": ("gameplay",),
         }
@@ -429,6 +430,7 @@ def test_profile_build_routes_android_family_typed_request(
     )
 
     assert calls[0]["abi"] == expected["abi"]
+    assert calls[0]["use_editor_resources"] is False
     assert calls[0]["platform"] == expected["platform"]
     assert calls[0]["shader_targets"] == ("vulkan",)
     assert calls[0]["sdk_root"] == tmp_path / "sdk"

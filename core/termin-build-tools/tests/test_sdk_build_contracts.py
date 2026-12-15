@@ -15,6 +15,7 @@ from termin_build import (
 )
 from termin_build.application_payload import load_application_payloads
 from termin_build.package_manifest import load_manifest
+from termin_build.sdk_build_support import _build_environment_python, _sdk_build_environment_root
 from termin_build.sdk_profiles import load_sdk_profiles
 
 
@@ -334,6 +335,11 @@ def test_windows_cpp_tests_build_artifacts_for_each_enabled_backend(tmp_path, op
     powershell = shutil.which("pwsh") or shutil.which("powershell")
     if not powershell:
         pytest.skip("requires PowerShell")
+    # Re-entering termin_python sets TERMIN_SDK to its own installation,
+    # which conflicts with the empty SDK prefix for this configuration.
+    tools_python = _build_environment_python(_sdk_build_environment_root(REPO_ROOT))
+    if not tools_python.is_file():
+        tools_python = Path(sys.executable)
     # Capture the actual CMake arguments before configuration or compilation.
     command = """
         function cmake {
@@ -348,7 +354,7 @@ def test_windows_cpp_tests_build_artifacts_for_each_enabled_backend(tmp_path, op
             **os.environ,
             "BUILD_DIR": str(tmp_path / "build"),
             "SDK_PREFIX": str(tmp_path / "sdk"),
-            "TERMIN_TEST_TOOLS_PYTHON": sys.executable,
+            "TERMIN_TEST_TOOLS_PYTHON": str(tools_python),
             "TERMIN_SLANGC": str(tmp_path / "unused-slangc"),
         },
     )

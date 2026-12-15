@@ -140,7 +140,7 @@ class _RenderTarget:
 def test_display_inspector_snapshot_and_edits():
     changed = []
     display = _Display("Game", 123)
-    controller = DisplayInspectorController(changed=lambda: changed.append(True))
+    controller = DisplayInspectorController(editor_displays=lambda: (), changed=lambda: changed.append(True))
 
     snapshot = controller.set_target(display)
 
@@ -150,11 +150,40 @@ def test_display_inspector_snapshot_and_edits():
     assert snapshot.debug_identity == "(123, 1)"
 
     controller.set_name("Preview")
-    controller.set_editor_only(True)
 
     assert display.name == "Preview"
-    assert display.editor_only is True
-    assert len(changed) == 2
+    assert not controller.snapshot.editor_only
+    assert len(changed) == 1
+
+
+def test_display_role_follows_registration_when_viewports_are_saved_and_reopened(monkeypatch, tmp_path):
+    import json
+    from termin import render
+    from termin.editor_core.rendering_model import RenderingModel
+
+    scene = types.SimpleNamespace(equal=lambda other: other is scene)
+    editor = _Display("Editor", 1)
+    main = _Display("Main", 2)
+    # An obsolete mutable display flag must not affect either inspector or save.
+    main.editor_only = True
+    editor.viewports.append(_Viewport(scene, None))
+    main.viewports.append(_Viewport(scene, None))
+    manager = types.SimpleNamespace(topology=None, scene_displays=[main], editor_displays=[editor])
+    controller = DisplayInspectorController(editor_displays=lambda: manager.editor_displays)
+    assert controller.set_target(editor).editor_only
+    assert not controller.set_target(main).editor_only
+
+    configs = []
+    mount = types.SimpleNamespace(clear_viewport_configs=configs.clear, add_viewport_config=configs.append)
+    monkeypatch.setattr(render, "scene_render_mount", lambda _scene: mount)
+    RenderingModel(manager).sync_viewport_configs_to_scene(scene)
+    path = tmp_path / "viewports.json"
+    path.write_text(json.dumps([render.serialize_viewport_config(config) for config in configs]))
+    restored = [render.deserialize_viewport_config(data) for data in json.loads(path.read_text())]
+    assert [(config.display_name, config.name) for config in restored] == [("Main", "Main")]
+    manager.editor_displays = [_Display("Editor", 3)]
+    assert controller.set_target(_Display("Editor", 3)).editor_only
+    assert not controller.set_target(_Display(restored[0].display_name, 4)).editor_only
 
 
 def test_viewport_inspector_snapshot_and_mutations():

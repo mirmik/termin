@@ -140,6 +140,7 @@ class NativeWidgetContent:
             file_drop_handler=file_drop_handler,
         )
         self._closed = False
+        self.close_request: Callable[[], None] | None = None
         self._pre_render_callbacks: list[PreRenderCallback] = []
         self._image_previews: list[_ImagePreview] = []
         self.adapter.set_before_frame_callback(self._before_ui_frame)
@@ -365,6 +366,9 @@ class NativeWidgetContent:
 
     def close(self) -> None:
         if self._closed:
+            return
+        if self.close_request is not None:
+            self.close_request()
             return
         self._closed = True
         self.adapter.set_before_frame_callback(None)

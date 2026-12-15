@@ -230,11 +230,27 @@ namespace termin_modules {
         // A successful incremental build may relink only one of several targets.
         // Only a successful invocation of the whole build can acknowledge all inputs.
         std::filesystem::path build_stamp(const ModuleRecord& record, const CppModuleConfig& config) {
-            if (config.additional_outputs.empty() || config.build_command.empty())
+            if (config.build_command.empty())
                 return {};
             const auto& descriptor = record.spec.descriptor_path;
-            return descriptor.parent_path() / "build" / ".termin" /
-                   (descriptor.filename().string() + ".last_successful_build");
+            const auto suffix = config.additional_outputs.empty() ? ".last_incremental_build" : ".last_successful_build";
+            return descriptor.parent_path() / "build" / ".termin" / (descriptor.filename().string() + suffix);
+        }
+
+        std::filesystem::file_time_type single_output_time(const CppModuleConfig& config,
+                                                           const std::filesystem::path& stamp) {
+            const auto modified = std::filesystem::last_write_time(config.artifact_path);
+            if (stamp.empty() || !std::filesystem::is_regular_file(stamp))
+                return modified;
+            // Only acknowledge the library that the incremental command left in place.
+            // An external build (or a restored older binary) has its own timestamp.
+            std::ifstream file(stamp);
+            std::filesystem::file_time_type::duration::rep previous{};
+            if (!(file >> previous)) {
+                tc::Log::warn("Cannot read incremental build stamp '%s'", stamp.string().c_str());
+                return modified;
+            }
+            return previous == modified.time_since_epoch().count() ? std::filesystem::last_write_time(stamp) : modified;
         }
 
         bool invalidate_build_stamp(ModuleRecord& record, const std::filesystem::path& stamp) {
@@ -248,13 +264,18 @@ namespace termin_modules {
             return false;
         }
 
-        bool publish_build_stamp(ModuleRecord& record, const std::filesystem::path& stamp,
+        bool publish_build_stamp(ModuleRecord& record, const CppModuleConfig& config, const std::filesystem::path& stamp,
                                  std::filesystem::file_time_type started) {
             auto temporary = stamp;
             temporary += ".tmp-" + std::to_string(process_id());
             try {
+                const auto modified = std::filesystem::last_write_time(config.artifact_path);
+                if (config.additional_outputs.empty() && modified >= started)
+                    return true; // The library itself records the successful build.
                 std::filesystem::create_directories(stamp.parent_path());
                 std::ofstream file(temporary);
+                if (config.additional_outputs.empty())
+                    file << modified.time_since_epoch().count() << '\n';
                 file.close();
                 if (!file) {
                     record.error_message = "Cannot create build stamp '" + temporary.string() + "'";
@@ -888,9 +909,10 @@ namespace termin_modules {
             if (!config->additional_outputs.empty() && config->build_command.empty())
                 return false; // Prebuilt set, no build invocation to timestamp.
             const auto stamp = build_stamp(record, *config);
-            if (!stamp.empty() && !std::filesystem::is_regular_file(stamp))
+            if (!config->additional_outputs.empty() && !std::filesystem::is_regular_file(stamp))
                 return true;
-            const auto build_time = std::filesystem::last_write_time(stamp.empty() ? config->artifact_path : stamp);
+            const auto build_time = config->additional_outputs.empty() ? single_output_time(*config, stamp)
+                                                                       : std::filesystem::last_write_time(stamp);
             if (!environment.sdk_prefix.empty() && !config->build_command.empty()) {
                 const auto match = match_sdk(environment, config->artifact_path);
                 if (match == SdkMatch::Stale)
@@ -1031,7 +1053,7 @@ namespace termin_modules {
         record.diagnostics = output;
         if (!outputs_present(*config, &record) || !check_module_sdk(record, environment, config->artifact_path))
             return false;
-        if (!stamp.empty() && !publish_build_stamp(record, stamp, started))
+        if (!stamp.empty() && !publish_build_stamp(record, *config, stamp, started))
             return false;
         if (record.input_revision == input_revision)
             record.inputs_changed_at.reset();

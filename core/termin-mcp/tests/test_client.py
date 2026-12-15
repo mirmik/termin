@@ -36,6 +36,25 @@ def test_call_sends_authenticated_json_rpc(monkeypatch):
     assert response["result"] == {}
 
 
+@pytest.mark.parametrize(("seconds", "expected"), [
+    (420, 425), (35.5, 40.5), (1, 35), (False, 35), ("90", 35), (10**100, 35),
+])
+def test_tool_transport_waits_for_the_requested_execution_timeout(monkeypatch, seconds, expected):
+    class Response(io.BytesIO):
+        status = 200
+
+    def urlopen(request, timeout):
+        assert timeout == expected
+        return Response(b'{"jsonrpc":"2.0","id":1,"result":{}}')
+
+    monkeypatch.setattr(client.urllib.request, "urlopen", urlopen)
+    client.call(
+        {"url": "http://localhost/mcp", "token": "test"},
+        "tools/call",
+        {"name": "long_operation", "arguments": {"timeout": seconds}},
+    )
+
+
 def test_http_error_does_not_expose_response_credentials(monkeypatch):
     def urlopen(request, timeout):
         raise urllib.error.HTTPError(

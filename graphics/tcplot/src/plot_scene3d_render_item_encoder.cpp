@@ -458,6 +458,9 @@ namespace tcplot {
             return;
         }
         data.draw_vertices.reserve(cell_count * vertices_per_cell * kPlot3DFloatsPerVertex);
+        const auto same_position = [&](size_t i, size_t j) {
+            return data.x[i] == data.x[j] && data.y[i] == data.y[j] && data.z[i] == data.z[j];
+        };
         for (uint32_t row = 0; row + 1 < data.rows; ++row) {
             for (uint32_t column = 0; column + 1 < data.columns; ++column) {
                 if (data.spherical_surface) {
@@ -469,6 +472,10 @@ namespace tcplot {
                         const size_t a = static_cast<size_t>(triangle[0][0]) * data.columns + triangle[0][1];
                         const size_t b = static_cast<size_t>(triangle[1][0]) * data.columns + triangle[1][1];
                         const size_t c = static_cast<size_t>(triangle[2][0]) * data.columns + triangle[2][1];
+                        // Shared pole vertices coincide exactly. A contracted
+                        // cross product can leave a nonzero residue even for u x u.
+                        if (same_position(a, b) || same_position(b, c) || same_position(c, a))
+                            continue;
                         const double ux = data.x[b] - data.x[a], uy = data.y[b] - data.y[a], uz = data.z[b] - data.z[a];
                         const double vx = data.x[c] - data.x[a], vy = data.y[c] - data.y[a], vz = data.z[c] - data.z[a];
                         if (std::hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) == 0.0)

@@ -125,6 +125,43 @@ class _NativeWindowManagerProbe:
         self._handles.clear()
 
 
+@pytest.mark.parametrize("windowed", [True, False])
+def test_console_close_keeps_main_content_alive_until_platform_shutdown(windowed):
+    from termin.editor_native.editor_composition import EditorComposition, OffscreenEditorContent
+    from termin.editor_native.editor_session import EditorSessionStage
+    from termin.editor_native.ui_host import NativeWidgetContent
+
+    stage = EditorSessionStage("platform")
+    window = _WindowManagerTestWindow(1)
+    content_type = NativeWidgetContent if windowed else OffscreenEditorContent
+    host = content_type.__new__(content_type)
+    host._closed = False
+    host._pre_render_callbacks = []
+    host._image_previews = []
+    disposed = []
+    if windowed:
+        host._owns_document = False
+        host.adapter = SimpleNamespace(
+            set_before_frame_callback=lambda callback: None,
+            close=lambda: disposed.append("window"),
+        )
+    else:
+        host.composition = SimpleNamespace(close=lambda: disposed.append("offscreen"))
+    stage.add_cleanup("release main content", host.close)
+    composition = EditorComposition(host, None, window, None, windowed)
+    composition.bind_main_window_close(stage)
+
+    host.close()
+    host.close()
+    assert window.should_close()
+    assert not host._closed
+    assert disposed == []
+    stage.close()
+    host.close()
+    assert host._closed
+    assert disposed == ["window" if windowed else "offscreen"]
+
+
 def test_editor_window_registry_routes_renders_and_closes_secondary_windows():
     graphics = object()
     native_windows = _NativeWindowManagerProbe()

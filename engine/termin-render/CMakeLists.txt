@@ -124,10 +124,16 @@ target_link_libraries(termin_render PUBLIC
     termin_lighting::termin_lighting
 )
 
-if(NOT TARGET ZLIB::ZLIB)
+# The lightmap reader is part of the relocatable engine runtime even when
+# termin-image uses system codecs. Keep the private archive out of SDK exports.
+if(COMMAND termin_require_package AND (TERMIN_RENDER_BUILD_SHARED OR EMSCRIPTEN))
+    include(TerminImageCodecs)
+    termin_configure_bundled_zlib()
+    target_link_libraries(termin_render PRIVATE $<BUILD_INTERFACE:zlibstatic>)
+else()
     find_package(ZLIB REQUIRED)
+    target_link_libraries(termin_render PRIVATE ZLIB::ZLIB)
 endif()
-target_link_libraries(termin_render PRIVATE ZLIB::ZLIB)
 
 if(UNIX AND NOT APPLE)
     target_link_libraries(termin_render PRIVATE m)

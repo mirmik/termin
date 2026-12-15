@@ -88,12 +88,12 @@ namespace tgfx {
         info.sType = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
         info.initialDataSize = data.size();
         info.pInitialData = data.data();
-        auto result = vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_);
+        auto result = device_ops_.create_pipeline_cache(device_, &info, nullptr, &pipeline_cache_);
         if (result != VK_SUCCESS && !data.empty()) {
             tc_log_warn("[Vulkan] driver rejected pipeline cache (%d), retrying empty", int(result));
             info.initialDataSize = 0;
             info.pInitialData = nullptr;
-            result = vkCreatePipelineCache(device_, &info, nullptr, &pipeline_cache_);
+            result = device_ops_.create_pipeline_cache(device_, &info, nullptr, &pipeline_cache_);
         }
         if (result != VK_SUCCESS) {
             pipeline_cache_ = VK_NULL_HANDLE;
@@ -107,11 +107,12 @@ namespace tgfx {
         if (pipeline_storage_.writable) {
             try {
                 size_t size = 0;
-                if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS || size == 0 ||
-                    size > limit)
+                if (device_ops_.get_pipeline_cache_data(device_, pipeline_cache_, &size, nullptr) != VK_SUCCESS ||
+                    size == 0 || size > limit)
                     throw std::runtime_error("invalid cache size");
                 Bytes data(size);
-                if (vkGetPipelineCacheData(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS)
+                if (device_ops_.get_pipeline_cache_data(device_, pipeline_cache_, &size, data.data()) != VK_SUCCESS ||
+                    size > data.size())
                     throw std::runtime_error("cannot read cache data");
                 data.resize(size);
                 VkPhysicalDeviceProperties props{};

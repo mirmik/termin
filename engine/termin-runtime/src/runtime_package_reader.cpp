@@ -225,6 +225,54 @@ namespace termin::runtime {
 
     } // namespace
 
+    std::vector<std::string> RuntimePackageLoader::compatible_backends(const RuntimePackageReader& reader,
+                                                                       std::string_view os,
+                                                                       std::string_view arch,
+                                                                       std::vector<std::string> candidates) {
+        if (candidates.empty())
+            throw std::invalid_argument("runtime package preflight requires at least one host backend");
+        const auto bytes = reader.read("manifest.json");
+        const auto manifest = nos::json::parse(std::string(reinterpret_cast<const char*>(bytes.data), bytes.size));
+        if (!manifest.is_dict())
+            throw std::runtime_error("runtime package manifest must be an object");
+        const auto* requirements = field(manifest, "target_requirements");
+        if (!requirements)
+            return candidates;
+        if (!requirements->is_dict())
+            throw std::runtime_error("manifest target_requirements must be an object");
+        if (const auto* platform = field(*requirements, "platform")) {
+            const auto* target_os = field(*platform, "os");
+            const auto* target_arch = field(*platform, "arch");
+            if (!target_os || !target_os->is_string() || target_os->as_string().empty() ||
+                !target_arch || !target_arch->is_string() || target_arch->as_string().empty()) {
+                throw std::runtime_error("manifest target_requirements.platform requires non-empty os and arch");
+            }
+            if (target_os->as_string() != os || target_arch->as_string() != arch) {
+                throw std::runtime_error("incompatible target_requirements.platform: package " +
+                                         target_os->as_string() + "/" + target_arch->as_string() +
+                                         ", host " + std::string(os) + "/" + std::string(arch));
+            }
+        }
+        const auto* backends = field(*requirements, "backends");
+        if (!backends || !backends->is_list() || backends->as_list().empty())
+            throw std::runtime_error("manifest target_requirements.backends must be a non-empty list");
+        std::unordered_set<std::string> supported;
+        std::string names;
+        for (const auto& backend : backends->as_list()) {
+            if (!backend.is_string() || backend.as_string().empty() || !supported.insert(backend.as_string()).second)
+                throw std::runtime_error("manifest target_requirements.backends requires distinct non-empty strings");
+            if (!names.empty())
+                names += ", ";
+            names += backend.as_string();
+        }
+        std::erase_if(candidates, [&](const auto& name) { return !supported.contains(name); });
+        if (candidates.empty()) {
+            throw std::runtime_error("incompatible target_requirements.backends: package [" + names +
+                                     "], no matching backend for " + std::string(os) + "/" + std::string(arch));
+        }
+        return candidates;
+    }
+
     std::shared_ptr<RuntimePackageReader> open_runtime_package_directory(const std::string& root_path) {
         return std::make_shared<DirectoryReader>(root_path);
     }

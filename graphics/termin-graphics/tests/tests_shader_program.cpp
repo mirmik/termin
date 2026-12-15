@@ -190,6 +190,11 @@ TEST_CASE("shader program texture properties accept optional expected encoding")
         const tc_shader_program_payload_desc invalid_encoding = {
             "Texture Contract", nullptr, "slang", 0, &texture, 1, &phase, 1};
         CHECK(!tc_shader_program_set_payload(program.handle, program.version(), &invalid_encoding));
+        const tc_shader_program_payload_desc no_phase = {
+            "Texture Contract", nullptr, "slang", 0, &texture, 1, nullptr, 0};
+        const auto version = program.version();
+        CHECK(!tc_shader_program_set_payload(program.handle, version, &no_phase));
+        CHECK_EQ(program.version(), version);
     }
     tc_shader_program_shutdown();
     tc_shader_shutdown();

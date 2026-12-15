@@ -50,14 +50,9 @@ function(_termin_add_image_codec_subdirectory source_dir binary_dir)
     set(CMAKE_SKIP_INSTALL_RULES "${_termin_previous_skip_install_rules}" PARENT_SCOPE)
 endfunction()
 
-function(_termin_configure_bundled_image_codecs)
-    include(ExternalProject)
-
+function(termin_configure_bundled_zlib)
     _termin_require_image_codec_source("zlib" "${TERMIN_ZLIB_SOURCE_DIR}" "CMakeLists.txt")
-    _termin_require_image_codec_source("libpng" "${TERMIN_LIBPNG_SOURCE_DIR}" "CMakeLists.txt")
-    _termin_require_image_codec_source("libjpeg-turbo" "${TERMIN_LIBJPEG_TURBO_SOURCE_DIR}" "CMakeLists.txt")
-    _termin_require_image_codec_source("libwebp" "${TERMIN_LIBWEBP_SOURCE_DIR}" "CMakeLists.txt")
-
+    set(CMAKE_POSITION_INDEPENDENT_CODE ON)
     set(ZLIB_BUILD_SHARED OFF CACHE BOOL "" FORCE)
     set(ZLIB_BUILD_STATIC ON CACHE BOOL "" FORCE)
     set(ZLIB_BUILD_TESTING OFF CACHE BOOL "" FORCE)
@@ -71,6 +66,16 @@ function(_termin_configure_bundled_image_codecs)
     if(TARGET zlibstatic AND NOT TARGET ZLIB::ZLIB)
         add_library(ZLIB::ZLIB ALIAS zlibstatic)
     endif()
+endfunction()
+
+function(_termin_configure_bundled_image_codecs)
+    include(ExternalProject)
+
+    termin_configure_bundled_zlib()
+    _termin_require_image_codec_source("libpng" "${TERMIN_LIBPNG_SOURCE_DIR}" "CMakeLists.txt")
+    _termin_require_image_codec_source("libjpeg-turbo" "${TERMIN_LIBJPEG_TURBO_SOURCE_DIR}" "CMakeLists.txt")
+    _termin_require_image_codec_source("libwebp" "${TERMIN_LIBWEBP_SOURCE_DIR}" "CMakeLists.txt")
+
     set(ZLIB_INCLUDE_DIR "${TERMIN_ZLIB_SOURCE_DIR}" CACHE PATH "" FORCE)
     set(ZLIB_INCLUDE_DIRS "${TERMIN_ZLIB_SOURCE_DIR}")
     # libpng's upstream CMake runs FindZLIB even though the bundled target exists.

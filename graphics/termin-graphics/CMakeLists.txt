@@ -375,6 +375,20 @@ if(TGFX2_ENABLE_WEBGL2)
     target_compile_definitions(termin_graphics2 PUBLIC TGFX2_HAS_WEBGL2)
 endif()
 
+if(ANDROID)
+    # NDK r27 ships stop_token and jthread behind libc++'s experimental
+    # switch. Consumers of the public shader cache header need it too.
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles("
+        #include <stop_token>
+        #include <thread>
+        int main() { std::stop_token token; std::jthread worker; }
+    " TGFX2_ANDROID_HAS_STOP_TOKEN)
+    if(NOT TGFX2_ANDROID_HAS_STOP_TOKEN)
+        target_compile_options(termin_graphics2 PUBLIC "$<$<COMPILE_LANGUAGE:CXX>:-fexperimental-library>")
+    endif()
+endif()
+
 if(TGFX2_ENABLE_VULKAN)
     # PRIVATE on purpose: downstream consumers (termin-render-core,
     # termin-engine, termin-app) only touch tgfx2 through IRenderDevice
@@ -1108,6 +1122,8 @@ if(TERMIN_BUILD_TESTS AND TERMIN_BUILD_TGFX2_TESTS)
         target_link_libraries(tgfx2_vulkan_device_failure_test PRIVATE termin_graphics2 Vulkan::Vulkan)
         termin_set_rpath_test(tgfx2_vulkan_device_failure_test)
         add_test(NAME tgfx2_vulkan_device_failure_test COMMAND tgfx2_vulkan_device_failure_test)
+        set_tests_properties(tgfx2_vulkan_device_failure_test PROPERTIES TIMEOUT 30)
+        termin_add_test_labels(tgfx2_vulkan_device_failure_test "termin:capability:vulkan")
 
         add_executable(tgfx2_vulkan_readback_test tests/test_tgfx2_vulkan_readback.cpp)
         target_compile_definitions(tgfx2_vulkan_readback_test PRIVATE TGFX2_HAS_VULKAN)

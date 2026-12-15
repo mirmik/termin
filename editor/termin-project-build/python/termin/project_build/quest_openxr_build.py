@@ -92,6 +92,7 @@ def build_quest_openxr_project(
     log_callback: Callable[[str], None] | None = None,
     configuration: str = "dev",
     resource_policy: str = "strict",
+    use_editor_resources: bool = False,
 ) -> QuestOpenXRBuildResult:
     context = create_build_context(
         project_root=project_root,
@@ -106,6 +107,7 @@ def build_quest_openxr_project(
         context=context,
         target_name="Quest/OpenXR",
         preload_log_tag="[QuestOpenXRBuild]",
+        use_editor_resources=use_editor_resources,
         prepare_output=_prepare_quest_openxr_output,
         run_target_preflight=lambda: _quest_openxr_target_preflight(
             termin_root=termin_root,

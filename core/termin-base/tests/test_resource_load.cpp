@@ -548,6 +548,21 @@ TEST_CASE("a suspended job frees its executor for a queued dependency and shares
     CHECK(info.version == 1 && info.owners == 1);
 }
 
+TEST_CASE("a suspended request without an observer survives a second suspension") {
+    Deferred parent, first, second;
+    parent.first = &first;
+    parent.second = &second;
+    first.enqueue();
+    second.enqueue();
+    REQUIRE(parent.request() == TC_LOAD_PENDING);
+    first.run();
+    CHECK(parent.resumes == 1 && parent.releases == 1);
+    CHECK(parent.value() == 0);
+    second.run();
+    CHECK(parent.resumes == 2 && parent.releases == 2);
+    CHECK(parent.value() == 42);
+}
+
 TEST_CASE("registration racing the last publication cannot miss or duplicate a wake") {
     for (int i = 0; i < 32; ++i) {
         std::atomic<int> signals{0};

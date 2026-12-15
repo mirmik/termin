@@ -190,6 +190,9 @@ namespace {
         Vec3 start{.2, .1, 0}, end{2.8, .9, 0};
         fold(graph, 0, 1.5707963267948966, end);
         fold(graph, 1, -1.1, end);
+        require((closest_surface_point(graph.faces.front(), start) - start).norm() < 1e-12 &&
+                    (closest_surface_point(graph.faces.back(), end) - end).norm() < 1e-12,
+                "folded strip endpoints remain on the first and last faces");
         auto path = straighten_surface_corridor(graph, ordered(graph, start, end));
         require(path.success && path.points.size() == 4, "folded path includes both hinges");
         near(length(path), std::hypot(2.6, .8), "folds preserve intrinsic length");
@@ -312,12 +315,17 @@ namespace {
         c.portals[0] = 1000;
         require(!straighten_surface_corridor(graph, c).success, "invalid portal index fails explicitly");
         graph = strip(1);
+        path = straighten_surface_corridor(graph, ordered(graph, {.1, .1, 0}, {.8, .8, 1}));
+        require(!path.success && path.error == "corridor endpoint is not on its supporting face",
+                "off-plane endpoint fails on a valid face");
         graph.faces[0].vertices[2].z = 1;
-        require(!straighten_surface_corridor(graph, ordered(graph, {.1, .1, 0}, {.8, .8, 0})).success,
-                "nonplanar polygons rejected rather than flattened");
+        path = straighten_surface_corridor(graph, ordered(graph, {.1, .1, 0}, {.8, .8, 0}));
+        require(!path.success && path.error == "cannot project corridor endpoint onto its supporting face",
+                "nonplanar polygon prevents endpoint projection");
         graph.faces[0] = face({{0, 0, 0}, {1, 0, 0}, {2, 0, 0}});
-        require(!straighten_surface_corridor(graph, ordered(graph, {}, {1, 0, 0})).success,
-                "degenerate surface fails explicitly");
+        path = straighten_surface_corridor(graph, ordered(graph, {}, {1, 0, 0}));
+        require(!path.success && path.error == "cannot project corridor endpoint onto its supporting face",
+                "degenerate polygon prevents endpoint projection");
     }
     void profile(const char* label, const SurfaceGraph& graph, const SurfaceCorridor& corridor) {
         // Warm up code and runtime facilities before the measured invocation.

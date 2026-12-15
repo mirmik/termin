@@ -2,7 +2,7 @@ version: '3'
 
 tasks:
   ci:publish-sdk:
-    desc: Publish SDK artifacts for the CI release workflow
+    desc: Publish the Linux Full SDK under a separate Linux-only release tag
     platforms: [linux]
     cmds:
       - ./scripts/ci/publish-sdk.sh {{.CLI_ARGS}}

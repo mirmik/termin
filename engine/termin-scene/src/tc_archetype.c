@@ -58,7 +58,7 @@ tc_soa_type_id tc_soa_register_type(tc_soa_type_registry* reg, const tc_soa_type
 }
 
 const tc_soa_type_desc* tc_soa_get_type(const tc_soa_type_registry* reg, tc_soa_type_id id) {
-    if (!reg || id >= reg->count)
+    if (!reg || id >= TC_SOA_MAX_TYPES || id >= reg->count)
         return NULL;
     return &reg->types[id];
 }
@@ -101,18 +101,30 @@ tc_archetype* tc_archetype_create(uint64_t type_mask,
                                   const tc_soa_type_id* type_ids,
                                   size_t type_count,
                                   const tc_soa_type_registry* reg) {
-    tc_archetype* arch = (tc_archetype*)calloc(1, sizeof(tc_archetype));
-    if (!arch)
+    if (type_count > TC_SOA_MAX_TYPES || (type_count && !type_ids)) {
+        tc_log_error("[tc_archetype] Invalid type list during create");
         return NULL;
+    }
+    tc_archetype* arch = (tc_archetype*)calloc(1, sizeof(tc_archetype));
+    if (!arch) {
+        tc_log_error("[tc_archetype] Cannot allocate archetype");
+        return NULL;
+    }
 
     arch->type_mask = type_mask;
-    arch->type_count = type_count;
     arch->capacity = ARCHETYPE_INITIAL_CAPACITY;
-    arch->count = 0;
+    arch->entities = (tc_entity_id*)calloc(arch->capacity, sizeof(tc_entity_id));
+    arch->type_ids = (tc_soa_type_id*)malloc(type_count * sizeof(tc_soa_type_id));
+    arch->data = (void**)calloc(type_count, sizeof(void*));
+    if (!arch->entities || (type_count && (!arch->type_ids || !arch->data))) {
+        tc_log_error("[tc_archetype] Cannot allocate archetype storage");
+        tc_archetype_destroy(arch, reg);
+        return NULL;
+    }
 
     // Copy and sort type_ids
-    arch->type_ids = (tc_soa_type_id*)malloc(type_count * sizeof(tc_soa_type_id));
-    memcpy(arch->type_ids, type_ids, type_count * sizeof(tc_soa_type_id));
+    if (type_count)
+        memcpy(arch->type_ids, type_ids, type_count * sizeof(tc_soa_type_id));
     // Simple insertion sort (type_count <= 64)
     for (size_t i = 1; i < type_count; i++) {
         tc_soa_type_id key = arch->type_ids[i];
@@ -124,18 +136,21 @@ tc_archetype* tc_archetype_create(uint64_t type_mask,
         arch->type_ids[j] = key;
     }
 
-    // Allocate entity array
-    arch->entities = (tc_entity_id*)calloc(arch->capacity, sizeof(tc_entity_id));
-
-    // Allocate data arrays
-    arch->data = (void**)calloc(type_count, sizeof(void*));
+    // Only completed columns are visible to cleanup on a later failure.
     for (size_t i = 0; i < type_count; i++) {
         const tc_soa_type_desc* desc = tc_soa_get_type(reg, arch->type_ids[i]);
         if (!desc) {
             tc_log_error("[tc_archetype] Invalid type_id %d during create", arch->type_ids[i]);
-            continue;
+            tc_archetype_destroy(arch, reg);
+            return NULL;
         }
         arch->data[i] = calloc(arch->capacity, desc->element_size);
+        if (!arch->data[i]) {
+            tc_log_error("[tc_archetype] Cannot allocate column for type_id %d", arch->type_ids[i]);
+            tc_archetype_destroy(arch, reg);
+            return NULL;
+        }
+        ++arch->type_count;
     }
 
     return arch;

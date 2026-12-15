@@ -273,7 +273,7 @@ namespace termin::gui_native {
             next_role_fonts[role] = font ? font : default_font;
         }
         canvas_.set_default_font(default_font);
-        role_fonts_ = next_role_fonts;
+        role_fonts_.swap(next_role_fonts);
         fonts_ = std::move(next_fonts);
         font_preload_size_ = default_size_px;
         missing_font_logged_ = false;

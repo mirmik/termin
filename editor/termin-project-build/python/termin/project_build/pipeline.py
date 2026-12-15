@@ -96,7 +96,9 @@ def run_project_build_pipeline(
     validate_package: RuntimePackageValidator = validate_runtime_package,
     initialize_runtime_state: RuntimeStateInitializer = initialize_project_build_runtime_state,
     cleanup_runtime_state: RuntimeStateCleanup = cleanup_project_build_runtime_state,
+    use_editor_resources: bool = False,
 ) -> ProjectBuildPipelineResult[PreflightPayloadT, TargetPayloadT]:
+    """Borrow the editor's open project or own a standalone build's resource lifecycle."""
     project_preflight_result = preflight_project_build_context(
         context=context,
         target_name=target_name,
@@ -105,8 +107,9 @@ def run_project_build_pipeline(
     try:
         prepare_output(context)
 
-        initialize_runtime_state(preload_log_tag)
-        preload_project_resources(context.project_root, preload_log_tag)
+        if not use_editor_resources:
+            initialize_runtime_state(preload_log_tag)
+            preload_project_resources(context.project_root, preload_log_tag)
 
         export_kwargs = dict(
             project_root=context.project_root,
@@ -165,7 +168,8 @@ def run_project_build_pipeline(
             diagnostics=all_diagnostics,
         )
     finally:
-        cleanup_runtime_state(preload_log_tag)
+        if not use_editor_resources:
+            cleanup_runtime_state(preload_log_tag)
 
 
 def _has_error_diagnostic(diagnostics: list[DiagnosticLike]) -> bool:

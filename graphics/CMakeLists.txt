@@ -46,14 +46,16 @@ set(TGFX2_ENABLE_WEBGL2 "${TERMIN_ENABLE_WEBGL2}" CACHE BOOL
 set(TGFX2_ENABLE_VULKAN "${TERMIN_ENABLE_VULKAN}" CACHE BOOL
     "Enable Vulkan backend for tgfx2" FORCE)
 
+# Keep profile restrictions local to this configure. The packages use option()
+# for standalone builds, which honors normal variables under CMP0077.
+set(TERMIN_GUI_NATIVE_BUILD_EXAMPLES "${TERMIN_ENABLE_SDL}")
 if(TERMIN_SDK_PROFILE STREQUAL "graphics")
-    set(TERMIN_VISUAL_SCENE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
-    set(TERMIN_GUI_NATIVE_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(TERMIN_VISUAL_SCENE_BUILD_EXAMPLES OFF)
+    set(TERMIN_GUI_NATIVE_BUILD_EXAMPLES OFF)
     message(STATUS
         "Termin: graphics SDK profile enabled (widgets, visual scene, 2D/3D charts)")
 elseif(TERMIN_PLATFORM_ANDROID OR TERMIN_PLATFORM_WEB)
-    set(TERMIN_VISUAL_SCENE_BUILD_EXAMPLES OFF CACHE BOOL
-        "Build termin-visual-scene examples" FORCE)
+    set(TERMIN_VISUAL_SCENE_BUILD_EXAMPLES OFF)
 endif()
 
 if(NOT TERMIN_ENABLE_OPENGL)

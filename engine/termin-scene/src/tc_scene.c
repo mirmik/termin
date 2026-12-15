@@ -297,7 +297,7 @@ tc_scene_handle tc_scene_pool_alloc(const char* name) {
         while (g_pool->slot_count < MAX_SCENES &&
                !tc_slot_generation_available(g_next_scene_generation[g_pool->slot_count]))
             ++g_pool->slot_count;
-        if (g_pool->slot_count == MAX_SCENES) {
+        if (g_pool->slot_count >= MAX_SCENES) {
             tc_log_error("[tc_scene_pool] no free slots (capacity %d)", MAX_SCENES);
             return TC_SCENE_HANDLE_INVALID;
         }

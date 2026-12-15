@@ -1657,6 +1657,39 @@ TEST_CASE("RuntimePackageLoader follows only symlinks contained in the package")
     std::filesystem::remove(outside, error);
 }
 
+TEST_CASE("RuntimePackageLoader checks platform and backend availability before opening scene resources") {
+    const auto root = make_package_root();
+    const auto reader = termin::runtime::open_runtime_package_directory(root.string());
+    const std::vector<std::string> candidates{"webgpu", "webgl2"};
+    auto preflight = [&](const std::string& manifest) {
+        write_text(root / "manifest.json", manifest);
+        return termin::runtime::RuntimePackageLoader::compatible_backends(*reader, "web", "wasm32", candidates);
+    };
+    CHECK(preflight(R"({"version":4})") == candidates);
+    CHECK(preflight(R"({"target_requirements":{"backends":["webgl2","webgpu"]}})") == candidates);
+    const auto single = preflight(R"({"target_requirements":{
+        "platform":{"os":"web","arch":"wasm32"},"backends":["webgl2"]
+    }})");
+    REQUIRE_EQ(single.size(), 1);
+    CHECK_EQ(single.front(), "webgl2");
+    auto reject = [&](const std::string& manifest, const std::string& expected) {
+        try {
+            (void)preflight(manifest);
+            CHECK(false);
+        } catch (const std::runtime_error& error) {
+            CHECK(std::string(error.what()).find(expected) != std::string::npos);
+        }
+    };
+    reject(R"({"target_requirements":{"platform":{"os":"linux","arch":"x86_64"},"backends":["webgpu"]}})",
+           "linux/x86_64");
+    reject(R"({"target_requirements":{"platform":{"os":"web","arch":"wasm64"},"backends":["webgl2"]}})",
+           "web/wasm64");
+    reject(R"({"target_requirements":{"backends":["vulkan"]}})", "vulkan");
+    reject(R"({"target_requirements":{"backends":[]}})", "non-empty list");
+    reject(R"({"target_requirements":{"backends":["webgpu","webgpu"]}})", "distinct");
+    reject(R"({"target_requirements":{"platform":{"os":"web"},"backends":["webgpu"]}})", "os and arch");
+}
+
 TEST_CASE("RuntimePackageLoader validates the same package through directory and blob readers") {
     termin::runtime::RuntimePackageLoader loader;
     termin::runtime::RuntimePackageLoadResult directory = loader.load(TERMIN_RUNTIME_READER_FIXTURE_ROOT);

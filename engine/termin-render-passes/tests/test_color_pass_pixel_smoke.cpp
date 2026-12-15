@@ -1,4 +1,5 @@
 #include <termin/camera/camera_component.hpp>
+#include <termin/entity/unknown_component.hpp>
 #include <termin/materials/surface_contract_registry.h>
 #include <termin/render/color_pass.hpp>
 #include <termin/render/execute_context.hpp>
@@ -572,6 +573,10 @@ TerminStandardSurfaceV1 evaluate_standard_surface(FragmentInput input) {
     termin::TcSceneRef create_scene(const termin::TcMesh& mesh, const termin::TcMaterial& material) {
         termin::MeshComponent::register_type();
         termin::MeshRenderer::register_type();
+        if (!tc_component_registry_has("MeshComponent") || !tc_component_registry_has("MeshRenderer")) {
+            std::fprintf(stderr, "Failed to register ColorPass test components\n");
+            return {};
+        }
 
         termin::TcSceneRef scene = termin::TcSceneRef::create("color-pass-pixel-smoke");
         termin::Entity entity = scene.create_entity("ColorPassSmokeCube");
@@ -882,6 +887,7 @@ int main(int argc, char** argv) {
     tc_scene_ext_registry_init();
     tc_scene_render_state_extension_init();
     tc_scene_pool_init();
+    termin::register_builtin_scene_component_types();
 
     const int result = run_smoke(argc > 0 ? argv[0] : nullptr);
 

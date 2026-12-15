@@ -478,37 +478,39 @@ NB_MODULE(_components_render_native, m) {
     m.def(
         "PerspectiveCameraComponent",
         [](double fov_degrees, double aspect, double near, double far) {
-            auto* cam = new CameraComponent();
+            // Use the Python constructor so entity retention and the wrapper
+            // share the same lifetime through cxx_component_init.
+            nb::object camera = nb::type<CameraComponent>()();
+            auto* cam = nb::inst_ptr<CameraComponent>(camera);
             cam->set_fov_x_degrees(fov_degrees);
             cam->fov_mode = FovMode::FixHorizontal;
             cam->aspect = aspect;
             cam->near_clip = near;
             cam->far_clip = far;
             cam->projection_type = CameraProjection::Perspective;
-            return cam;
+            return camera;
         },
         nb::arg("fov_degrees") = 60.0,
         nb::arg("aspect") = 1.0,
         nb::arg("near") = 0.1,
-        nb::arg("far") = 100.0,
-        nb::rv_policy::take_ownership);
+        nb::arg("far") = 100.0);
 
     m.def(
         "OrthographicCameraComponent",
         [](double ortho_size, double aspect, double near, double far) {
-            auto* cam = new CameraComponent();
+            nb::object camera = nb::type<CameraComponent>()();
+            auto* cam = nb::inst_ptr<CameraComponent>(camera);
             cam->ortho_size = ortho_size;
             cam->aspect = aspect;
             cam->near_clip = near;
             cam->far_clip = far;
             cam->projection_type = CameraProjection::Orthographic;
-            return cam;
+            return camera;
         },
         nb::arg("ortho_size") = 5.0,
         nb::arg("aspect") = 1.0,
         nb::arg("near") = 0.1,
-        nb::arg("far") = 100.0,
-        nb::rv_policy::take_ownership);
+        nb::arg("far") = 100.0);
 
     bind_orbit_camera_controller(m);
     bind_tile_map(m);

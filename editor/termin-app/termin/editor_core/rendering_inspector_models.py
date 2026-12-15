@@ -37,8 +37,11 @@ class DisplayInspectorSnapshot:
 
 
 class DisplayInspectorController:
-    def __init__(self, *, changed: Callable[[], None] | None = None) -> None:
+    def __init__(
+        self, *, editor_displays: Callable[[], Iterable], changed: Callable[[], None] | None = None
+    ) -> None:
         self._display = None
+        self._editor_displays = editor_displays
         self._changed = changed
         self.snapshot_changed = Signal()
         self._snapshot = DisplayInspectorSnapshot()
@@ -68,7 +71,7 @@ class DisplayInspectorController:
                 surface_type=surface_type,
                 size=size,
                 viewport_count=len(display.viewports),
-                editor_only=bool(display.editor_only),
+                editor_only=any(item.handle == display.handle for item in self._editor_displays()),
                 debug_identity=f"{display.handle}",
             )
         )
@@ -80,10 +83,6 @@ class DisplayInspectorController:
             _logger.error("Display inspector rejected an empty name")
             raise ValueError("display name cannot be empty")
         display.name = normalized
-        return self._commit()
-
-    def set_editor_only(self, value: bool) -> DisplayInspectorSnapshot:
-        self._require_target().editor_only = bool(value)
         return self._commit()
 
     def _require_target(self):

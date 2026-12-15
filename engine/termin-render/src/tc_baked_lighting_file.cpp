@@ -106,7 +106,6 @@ namespace {
         bool ended_ = false;
 
         size_t decompress(uint8_t* output, size_t size) {
-            stream_.next_out = output;
             stream_.avail_out = static_cast<uInt>(size);
             while (stream_.avail_out && !ended_) {
                 if (!stream_.avail_in) {
@@ -115,7 +114,11 @@ namespace {
                     stream_.next_in = buffer_.data();
                     stream_.avail_in = static_cast<uInt>(n);
                 }
+                // Borrow the caller's buffer only during inflate. In particular,
+                // finish() checks the end marker with a one-byte stack buffer.
+                stream_.next_out = output + (size - stream_.avail_out);
                 const int code = inflate(&stream_, Z_NO_FLUSH);
+                stream_.next_out = nullptr;
                 require(code == Z_OK || code == Z_STREAM_END, "invalid compressed lighting");
                 ended_ = code == Z_STREAM_END;
             }

@@ -20,6 +20,7 @@ from .artifact_manifest import (
     SDK_MANIFEST_NAME,
 )
 from .python_abi import PythonAbiError, PythonAbiIdentity
+from .sdk_profiles import SdkProfileError, load_installed_sdk_product
 from .sdk_runtime_metadata import (
     RUNTIME_MANIFEST_NAME,
     RUNTIME_MANIFEST_SCHEMA,
@@ -28,6 +29,7 @@ from .sdk_verification import verify_relocated_sdk
 
 
 RELEASE_CHANNEL = "latest-ci"
+LOCAL_CHANNEL = "local"
 RELEASE_PYTHON_ABI = "py314t"
 PLATFORMS = {
     "linux-x86_64": {
@@ -47,16 +49,18 @@ class SdkReleaseError(RuntimeError):
     """Raised when an SDK cannot be safely published as a canonical asset."""
 
 
-def asset_name(platform: str) -> str:
+def asset_name(platform: str, channel: str = RELEASE_CHANNEL) -> str:
+    if channel != RELEASE_CHANNEL and not (channel == LOCAL_CHANNEL and platform == "linux-x86_64"):
+        raise SdkReleaseError(f"unsupported SDK channel {channel!r} for {platform!r}")
     try:
         suffix = PLATFORMS[platform]["archive_suffix"]
     except KeyError as error:
         raise SdkReleaseError(f"unsupported SDK release platform: {platform}") from error
-    return f"termin-sdk-{platform}-{RELEASE_PYTHON_ABI}-{RELEASE_CHANNEL}{suffix}"
+    return f"termin-sdk-{platform}-{RELEASE_PYTHON_ABI}-{channel}{suffix}"
 
 
-def checksum_name(platform: str) -> str:
-    return asset_name(platform).removesuffix(PLATFORMS[platform]["archive_suffix"]) + ".sha256"
+def checksum_name(platform: str, channel: str = RELEASE_CHANNEL) -> str:
+    return asset_name(platform, channel).removesuffix(PLATFORMS[platform]["archive_suffix"]) + ".sha256"
 
 
 def _load_json_object(path: Path, *, context: str) -> dict[str, object]:
@@ -89,6 +93,16 @@ def validate_release_contract(sdk_prefix: Path, platform: str) -> dict[str, obje
     if missing:
         raise SdkReleaseError(
             "SDK release payload is incomplete; missing: " + ", ".join(missing)
+        )
+
+    try:
+        product = load_installed_sdk_product(sdk_prefix)
+    except SdkProfileError as error:
+        raise SdkReleaseError(str(error)) from error
+    if product.profile_id != "full" or product.artifact_kind != "standalone":
+        raise SdkReleaseError(
+            "SDK release requires the standalone full profile, "
+            f"got {product.profile_id!r} ({product.artifact_kind!r})"
         )
 
     runtime = _load_json_object(
@@ -152,6 +166,7 @@ def validate_release_contract(sdk_prefix: Path, platform: str) -> dict[str, obje
 
     return {
         "platform": platform,
+        "profile_id": product.profile_id,
         "python_abi": runtime_abi.to_dict(),
         "native_build_id": artifacts.native_build_id,
         "native_wheel_count": len(native_wheels),
@@ -180,18 +195,20 @@ def _release_metadata(
     source_ref: str,
     platform: str,
     contract: dict[str, object],
+    channel: str,
 ) -> bytes:
     payload = {
         "schema": 1,
         "name": "termin-sdk",
-        "channel": RELEASE_CHANNEL,
+        "channel": channel,
+        "profile_id": contract["profile_id"],
         "repository": repository,
         "sha": source_sha,
         "ref": source_ref,
         "platform": platform,
         "python": RELEASE_PYTHON_ABI,
         "native_build_id": contract["native_build_id"],
-        "asset": asset_name(platform),
+        "asset": asset_name(platform, channel),
         "published_by": "termin_build.sdk_release",
     }
     return (json.dumps(payload, indent=2, sort_keys=True) + "\n").encode("utf-8")
@@ -265,12 +282,15 @@ def package_sdk(
     repository: str,
     source_sha: str,
     source_ref: str,
+    channel: str = RELEASE_CHANNEL,
 ) -> tuple[Path, Path]:
     """Create and verify an archive before atomically replacing published outputs."""
 
     sdk_prefix = sdk_prefix.resolve()
     output_dir = output_dir.resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
+    final_archive = output_dir / asset_name(platform, channel)
+    final_checksum = output_dir / checksum_name(platform, channel)
     contract = validate_sdk(sdk_prefix, platform)
     metadata = _release_metadata(
         repository=repository,
@@ -278,9 +298,8 @@ def package_sdk(
         source_ref=source_ref,
         platform=platform,
         contract=contract,
+        channel=channel,
     )
-    final_archive = output_dir / asset_name(platform)
-    final_checksum = output_dir / checksum_name(platform)
 
     with tempfile.TemporaryDirectory(
         prefix=".termin-sdk-release-",
@@ -300,8 +319,8 @@ def package_sdk(
             extracted / "manifest.json",
             context="SDK release manifest",
         )
-        if extracted_manifest.get("asset") != final_archive.name:
-            raise SdkReleaseError("extracted SDK release manifest has the wrong asset name")
+        if extracted_manifest != json.loads(metadata):
+            raise SdkReleaseError("extracted SDK release manifest does not match the requested release")
         validate_sdk(extracted, platform)
 
         digest = _sha256(prepared_archive)
@@ -325,6 +344,7 @@ def _parser() -> argparse.ArgumentParser:
         command_parser.add_argument("--sdk-prefix", type=Path, required=True)
         command_parser.add_argument("--platform", choices=sorted(PLATFORMS), required=True)
         if command == "package":
+            command_parser.add_argument("--channel", choices=(RELEASE_CHANNEL, LOCAL_CHANNEL), default=RELEASE_CHANNEL)
             command_parser.add_argument("--output-dir", type=Path, required=True)
             command_parser.add_argument("--repository", default="mirmik/termin")
             command_parser.add_argument("--source-sha", default="")
@@ -346,6 +366,7 @@ def main(argv: list[str] | None = None) -> int:
             repository=args.repository,
             source_sha=args.source_sha,
             source_ref=args.source_ref,
+            channel=args.channel,
         )
         print(json.dumps({"asset": str(archive), "checksum": str(checksum)}, indent=2))
         return 0

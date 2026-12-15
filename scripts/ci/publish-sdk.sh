@@ -1,15 +1,13 @@
 #!/bin/bash
-# Publish the local Termin SDK as the mutable CI SDK release.
-#
-# This script intentionally runs outside GitHub Actions. It packages the local
-# SDK layout and updates the sdk-latest-ci pre-release in the termin repository.
+# Package a canonical Linux archive or publish a separate Linux-only release.
+# Only publish-sdk-ci.yml may replace the paired sdk-latest-ci release.
 
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 
 SDK_PREFIX="${SDK_PREFIX:-$SCRIPT_DIR/sdk}"
-RELEASE_TAG="${RELEASE_TAG:-sdk-latest-ci}"
+RELEASE_TAG="${RELEASE_TAG:-sdk-linux-local}"
 REPO="${REPO:-mirmik/termin}"
 BUILD_WHEELS=0
 PACKAGE_ONLY=0
@@ -25,7 +23,7 @@ Usage: task package:sdk -- [OPTIONS]       (local archive and checksum)
 Options:
   --sdk DIR           SDK directory to package (default: ./sdk)
   --repo OWNER/REPO   GitHub repository (default: mirmik/termin)
-  --tag TAG           Release tag (default: sdk-latest-ci)
+  --tag TAG           Linux-only release tag (default: sdk-linux-local, sdk-latest-ci reserved)
   --build-wheels      Rebuild wheels in the selected SDK before packaging
   --publish-dir DIR   Archive output directory outside the SDK (default: mktemp)
   --package-only      Stop before changing any tags or GitHub releases
@@ -113,6 +111,27 @@ if ! command -v git >/dev/null 2>&1; then
     echo "ERROR: git is required." >&2
     exit 1
 fi
+channel=latest-ci
+if [[ $PACKAGE_ONLY -eq 0 ]]; then
+    channel=local
+    if [[ "${RELEASE_TAG,,}" == sdk-latest-ci || -z "$RELEASE_TAG" || "$RELEASE_TAG" == -* ]]; then
+        echo "ERROR: sdk-latest-ci is reserved for the paired Linux and Windows workflow. Choose a Linux-only tag." >&2
+        exit 1
+    fi
+    if [[ ! "$REPO" =~ ^[[:alnum:]_.-]+/[[:alnum:]_.-]+$ ]]; then
+        echo "ERROR: --repo must be a GitHub OWNER/REPO." >&2
+        exit 1
+    fi
+    push_url="$(git -C "$SCRIPT_DIR" remote get-url --push --all origin)"
+    push_url="${push_url%.git}"
+    case "${push_url,,}" in
+        "git@github.com:${REPO,,}"|"ssh://git@github.com/${REPO,,}"|"https://github.com/${REPO,,}") ;;
+        *)
+            echo "ERROR: origin must have exactly one push URL matching github.com/$REPO." >&2
+            exit 1
+            ;;
+    esac
+fi
 SDK_PREFIX="$(cd "$SDK_PREFIX" 2>/dev/null && pwd -P || true)"
 if [[ -z "$SDK_PREFIX" || ! -d "$SDK_PREFIX" ]]; then
     echo "ERROR: SDK directory not found. Build Termin SDK first or pass --sdk DIR." >&2
@@ -137,14 +156,15 @@ if [[ $BUILD_WHEELS -eq 1 ]]; then
     SDK_PREFIX="$SDK_PREFIX" "$SCRIPT_DIR/scripts/build/wheels.sh" --wheel-dir "$SDK_PREFIX/wheels"
 fi
 
-sdk_asset="termin-sdk-linux-x86_64-py314t-latest-ci.tar.zst"
-checksum_asset="termin-sdk-linux-x86_64-py314t-latest-ci.sha256"
+sdk_asset="termin-sdk-linux-x86_64-py314t-$channel.tar.zst"
+checksum_asset="termin-sdk-linux-x86_64-py314t-$channel.sha256"
 
 echo "Validating, packing and re-verifying SDK: $SDK_PREFIX"
 PYTHONPATH="$SCRIPT_DIR/core/termin-build-tools${PYTHONPATH:+:$PYTHONPATH}" \
     "$SDK_PREFIX/bin/termin_python" -m termin_build.sdk_release package \
     --sdk-prefix "$SDK_PREFIX" \
     --platform linux-x86_64 \
+    --channel "$channel" \
     --output-dir "$PUBLISH_DIR" \
     --repository "$REPO" \
     --source-sha "$sha" \
@@ -155,27 +175,26 @@ if [[ $PACKAGE_ONLY -eq 1 ]]; then
     exit 0
 fi
 
-echo "Publishing release $RELEASE_TAG in $REPO"
+"$SDK_PREFIX/bin/termin_python" "$SCRIPT_DIR/scripts/ci/verify-sdk-release.py" \
+    "$PUBLISH_DIR" --channel local --repository "$REPO" --sha "$sha"
+
+echo "Publishing Linux release $RELEASE_TAG in $REPO"
 git -C "$SCRIPT_DIR" tag -f "$RELEASE_TAG" "$sha"
 git -C "$SCRIPT_DIR" push origin "refs/tags/$RELEASE_TAG" --force
 
 if gh release view "$RELEASE_TAG" --repo "$REPO" >/dev/null 2>&1; then
     gh release edit "$RELEASE_TAG" \
         --repo "$REPO" \
-        --title "Termin SDK latest CI" \
-        --notes "Mutable manually-published CI SDK built from $sha." \
+        --title "Termin SDK Linux" \
+        --notes "Local Linux Full SDK packaged at $sha." \
         --prerelease
 else
     gh release create "$RELEASE_TAG" \
         --repo "$REPO" \
-        --title "Termin SDK latest CI" \
-        --notes "Mutable manually-published CI SDK built from $sha." \
+        --title "Termin SDK Linux" \
+        --notes "Local Linux Full SDK packaged at $sha." \
         --prerelease
 fi
-
-for asset in "$sdk_asset" "$checksum_asset"; do
-    gh release delete-asset "$RELEASE_TAG" "$asset" --repo "$REPO" -y >/dev/null 2>&1 || true
-done
 
 gh release upload "$RELEASE_TAG" \
     "$PUBLISH_DIR/$sdk_asset" \

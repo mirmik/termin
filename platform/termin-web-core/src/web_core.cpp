@@ -229,7 +229,39 @@ namespace {
     std::string web_height_trace_error;
     std::string web_visual_scene_error;
     std::string web_chart_error;
-    std::shared_ptr<termin::runtime::RuntimePackageReader> web_pending_package_reader;
+    struct WebPackage {
+        std::shared_ptr<termin::runtime::RuntimePackageReader> reader;
+        int backends = 0;
+    };
+
+    WebPackage web_pending_package;
+
+    WebPackage inspect_web_package(std::shared_ptr<termin::runtime::RuntimePackageReader> reader) {
+        // Charts stage a graphics-only blob through the same ABI as scenes.
+        if (!reader->contains("manifest.json") && reader->contains("builtin_shaders/engine-shader-catalog.json"))
+            return {std::move(reader), 0};
+        const auto compatible = termin::runtime::RuntimePackageLoader::compatible_backends(
+            *reader, "web", "wasm32", {"webgpu", "webgl2"});
+        int mask = 0;
+        for (const auto& name : compatible) {
+            mask |= static_cast<int>(name == "webgpu" ? WebGraphicsBackend::WebGPU : WebGraphicsBackend::WebGL2);
+        }
+        return {std::move(reader), mask};
+    }
+
+    std::shared_ptr<termin::runtime::RuntimePackageReader>
+    take_web_scene(const char* root_path, WebGraphicsBackend backend) {
+        auto package = web_pending_package.reader
+                           ? std::move(web_pending_package)
+                           : inspect_web_package(termin::runtime::open_runtime_package_directory(root_path));
+        if (!package.backends)
+            throw std::runtime_error("expected a scene package with manifest.json, got a graphics asset pack");
+        if (backend != WebGraphicsBackend::None && !(package.backends & static_cast<int>(backend))) {
+            throw std::runtime_error(std::string("target_requirements.backends does not include ") +
+                                     (backend == WebGraphicsBackend::WebGPU ? "webgpu" : "webgl2"));
+        }
+        return std::move(package.reader);
+    }
     std::uint32_t web_host_frame_count = 0;
     std::optional<int> web_host_frame_request;
     double web_host_loop_last_timestamp = -1.0;
@@ -719,7 +751,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_core_shutdown() {
         return 0;
     }
     unload_web_host_package();
-    web_pending_package_reader.reset();
+    web_pending_package = {};
     web_render_state.reset();
     web_render_status = 0;
     web_render_error.clear();
@@ -735,7 +767,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_load(const char* root_path) 
         tc_log_error("TerminWebHost: %s", web_host_error.c_str());
         return 0;
     }
-    if (!web_pending_package_reader && (root_path == nullptr || root_path[0] == '\0')) {
+    if (!web_pending_package.reader && (root_path == nullptr || root_path[0] == '\0')) {
         web_host_error = "runtime package root must not be empty";
         tc_log_error("TerminWebHost: %s", web_host_error.c_str());
         return 0;
@@ -751,11 +783,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_load(const char* root_path) 
                                 TC_SCENE_EXT_TYPE_COLLISION_WORLD};
     try {
         termin::runtime::RuntimePackageLoader loader;
-        if (web_pending_package_reader) {
-            web_player->package = loader.load(std::move(web_pending_package_reader), options);
-        } else {
-            web_player->package = loader.load(root_path, options);
-        }
+        web_player->package = loader.load(take_web_scene(root_path, web_player->backend), options);
     } catch (const std::exception& exception) {
         web_host_error = exception.what();
         tc_log_error("TerminWebHost package load threw: %s", web_host_error.c_str());
@@ -852,7 +880,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_load(const char* root_path) 
 extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_load_headless(const char* root_path) {
     unload_web_host_package();
     web_host_error.clear();
-    if (!web_pending_package_reader && (root_path == nullptr || root_path[0] == '\0')) {
+    if (!web_pending_package.reader && (root_path == nullptr || root_path[0] == '\0')) {
         web_host_error = "runtime package root must not be empty";
         tc_log_error("TerminWebHost: %s", web_host_error.c_str());
         return 0;
@@ -860,10 +888,12 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_load_headless(const char* ro
     termin::runtime::RuntimePackageLoadOptions options;
     options.bootstrap_profile = termin::bootstrap::RuntimeBootstrapProfile::Minimal;
     termin::runtime::RuntimePackageLoader loader;
-    if (web_pending_package_reader) {
-        web_headless_package = loader.load(std::move(web_pending_package_reader), options);
-    } else {
-        web_headless_package = loader.load(root_path, options);
+    try {
+        web_headless_package = loader.load(take_web_scene(root_path, WebGraphicsBackend::None), options);
+    } catch (const std::exception& exception) {
+        web_host_error = exception.what();
+        tc_log_error("TerminWebHost headless package load failed: %s", web_host_error.c_str());
+        return 0;
     }
     if (!web_headless_package.ok) {
         web_host_error = web_headless_package.message;
@@ -876,7 +906,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_load_headless(const char* ro
 }
 
 extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_set_package_blob(const std::uint8_t* data, std::size_t size) {
-    web_pending_package_reader.reset();
+    web_pending_package = {};
     web_host_error.clear();
     if (!data || size == 0) {
         web_host_error = "runtime package blob must not be empty";
@@ -885,9 +915,11 @@ extern "C" EMSCRIPTEN_KEEPALIVE int termin_web_host_set_package_blob(const std::
     }
     try {
         auto blob = std::make_shared<const std::vector<std::uint8_t>>(data, data + size);
-        web_pending_package_reader =
-            termin::runtime::open_runtime_package_blob(std::move(blob), "browser-runtime-package");
-        return 1;
+        web_pending_package = inspect_web_package(
+            termin::runtime::open_runtime_package_blob(std::move(blob), "browser-runtime-package"));
+        // Nonzero means success. Scene callers use the WebGPU (1) / WebGL2 (2)
+        // mask before requesting an adapter. Charts already have a device.
+        return web_pending_package.backends ? web_pending_package.backends : 3;
     } catch (const std::exception& exception) {
         web_host_error = exception.what();
         tc_log_error("TerminWebHost package blob rejected: %s", web_host_error.c_str());
@@ -955,7 +987,7 @@ extern "C" EMSCRIPTEN_KEEPALIVE void termin_web_host_loop_stop() {
 
 extern "C" EMSCRIPTEN_KEEPALIVE void termin_web_host_unload() {
     unload_web_host_package();
-    web_pending_package_reader.reset();
+    web_pending_package = {};
     web_host_error.clear();
 }
 
@@ -1255,10 +1287,10 @@ namespace {
             web_player->chart3d) {
             throw std::runtime_error("chart creation requires an unused browser graphics host");
         }
-        if (!web_pending_package_reader) {
+        if (!web_pending_package.reader) {
             throw std::runtime_error("chart graphics assets have not been supplied");
         }
-        termin::web::configure_graphics_assets(*web_player->graphics_host, std::move(web_pending_package_reader));
+        termin::web::configure_graphics_assets(*web_player->graphics_host, std::move(web_pending_package.reader));
     }
 
 } // namespace

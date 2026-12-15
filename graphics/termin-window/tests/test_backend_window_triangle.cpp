@@ -219,6 +219,13 @@ void main() {
             if (max_seconds > 0.0 && t >= max_seconds) {
                 break;
             }
+            if (!win.presentable()) {
+                if (max_seconds > 0.0)
+                    graphics_session->wait_events(max_seconds - t);
+                else
+                    graphics_session->wait_events();
+                continue;
+            }
             // Render triangle into `rt` through the tgfx2 command list —
             // same code both backends.
             auto cmd = dev->create_command_list();

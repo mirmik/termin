@@ -8,6 +8,7 @@ GUARD_TEST_MAIN();
 #include <vector>
 
 #include <components/mesh_component.hpp>
+#include <termin/entity/unknown_component.hpp>
 #include <termin/render/depth_pass.hpp>
 #include <termin/render/line_renderer.hpp>
 #include <termin/render/material_pipeline.hpp>
@@ -34,6 +35,15 @@ extern "C" {
 }
 
 namespace {
+
+    void register_line_test_types() {
+        static const bool initialized = [] {
+            termin::register_builtin_scene_component_types();
+            termin::LineRenderer::register_type();
+            return tc_component_registry_has("LineRenderer");
+        }();
+        REQUIRE(initialized);
+    }
 
     termin::TcMaterial make_test_material(const char* uuid, std::initializer_list<const char*> marks, int priority = 0) {
         auto owner = termin::TcMaterial::create(uuid, uuid);
@@ -197,7 +207,7 @@ FragmentOutput fs_main(FragmentInput input)
 
     std::vector<termin::TcShader> plan_line_shader_usages(termin::TcShader candidate,
                                                           const termin::MaterialPipelinePassContract& shader_contract) {
-        termin::LineRenderer::register_type();
+        register_line_test_types();
         tc_render_item item{};
         item.kind = TC_RENDER_ITEM_KIND_LINE_BATCH;
 
@@ -231,7 +241,7 @@ FragmentOutput fs_main(FragmentInput input)
                                                     const termin::MaterialPipelinePassContract& shader_contract,
                                                     tc_render_item& item,
                                                     termin::RenderTaskList& tasks) {
-        termin::LineRenderer::register_type();
+        register_line_test_types();
         item = {};
         item.kind = TC_RENDER_ITEM_KIND_LINE_BATCH;
 
@@ -1493,7 +1503,7 @@ TEST_CASE("LineRenderer can emit material-phaseless line render items for pick p
     tc_material_init();
     tc_shader_init();
 
-    termin::LineRenderer::register_type();
+    register_line_test_types();
     CHECK(termin::render_item_encoder_supports_phase(TC_RENDER_ITEM_KIND_LINE_BATCH, TC_PHASE_ID));
     termin::RenderItemEncoderCapabilities line_capabilities{};
     REQUIRE(termin::get_render_item_encoder_capabilities(TC_RENDER_ITEM_KIND_LINE_BATCH, line_capabilities));

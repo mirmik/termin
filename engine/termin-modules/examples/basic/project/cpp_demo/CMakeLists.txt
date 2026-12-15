@@ -4,7 +4,7 @@ project(cpp_demo LANGUAGES CXX)
 find_package(termin_modules CONFIG REQUIRED)
 
 add_library(cpp_demo SHARED module.cpp)
-target_link_libraries(cpp_demo PRIVATE termin_modules::termin_modules)
+target_link_libraries(cpp_demo PRIVATE termin_modules::reloadable)
 target_compile_features(cpp_demo PRIVATE cxx_std_17)
 set_target_properties(cpp_demo PROPERTIES
     PREFIX "lib"

@@ -133,7 +133,10 @@ def close_draft_contour(
 
     plane = draft.plane
     if plane is None:
-        plane = ProceduralPlane.from_points(draft.points)
+        try:
+            plane = ProceduralPlane.from_points(draft.points)
+        except ValueError:
+            return DocumentEditResult(False)
     if draft.sketch_id:
         contour = document.add_contour_to_sketch_from_points(
             draft.sketch_id,
@@ -171,7 +174,10 @@ def finish_draft_path(
 
     plane = draft.plane
     if plane is None:
-        plane = ProceduralPlane.from_points(draft.points)
+        try:
+            plane = ProceduralPlane.from_points(draft.points, allow_collinear=True)
+        except ValueError:
+            return DocumentEditResult(False)
     path_purpose = str(purpose or draft.purpose or "wall")
     if draft.sketch_id:
         path = document.add_path_to_sketch_from_points(
@@ -511,9 +517,8 @@ def set_sketch_plane(
     if sketch is None:
         log.error(f"[CsgDocumentEdit] cannot set sketch plane: sketch not found '{sketch_id}'")
         return False
-    normal_len = _vec_norm(_vec_cross(plane.x_axis, plane.y_axis))
-    if normal_len < 1.0e-9:
-        log.error(f"[CsgDocumentEdit] cannot set sketch plane: x_axis and y_axis are collinear sketch='{sketch_id}'")
+    if not isinstance(plane, ProceduralPlane):
+        log.error(f"[CsgDocumentEdit] expected a checked ProceduralPlane for sketch='{sketch_id}'")
         return False
     sketch.plane = plane
     return True
@@ -639,18 +644,6 @@ def _find_contour(document: ProceduralMeshDocument, contour_id: str) -> ContourD
             if contour.id == contour_id:
                 return contour
     return None
-
-
-def _vec_cross(a: Vec3Data, b: Vec3Data) -> Vec3Data:
-    return (
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    )
-
-
-def _vec_norm(value: Vec3Data) -> float:
-    return (value[0] * value[0] + value[1] * value[1] + value[2] * value[2]) ** 0.5
 
 
 __all__ = [

@@ -390,6 +390,18 @@
         "reason": "Native mip-zero attachments, full-chain sampling and depth/stencil aspects."
       },
       {
+        "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_texture_uploads.cpp",
+        "profiles": ["pr", "linux-full"],
+        "capabilities": ["vulkan"],
+        "reason": "Checks Vulkan texture uploads and image contents."
+      },
+      {
+        "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_pipeline_preparation.cpp",
+        "profiles": ["pr", "linux-full"],
+        "capabilities": ["vulkan"],
+        "reason": "Exercises Vulkan pipeline preparation and pipeline cache persistence."
+      },
+      {
         "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_pipeline_contracts.cpp",
         "profiles": ["pr", "linux-full"],
         "capabilities": ["vulkan"],
@@ -1249,6 +1261,15 @@
       "executor": "ctest",
       "roots": [
         "engine/termin-render/tests"
+      ]
+    },
+    {
+      "id": "termin-openxr-tests-native",
+      "module": "termin-openxr",
+      "sdk_profiles": ["full"],
+      "executor": "ctest",
+      "roots": [
+        "platform/termin-openxr/tests"
       ]
     },
     {

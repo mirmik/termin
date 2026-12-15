@@ -34,6 +34,16 @@ add_library(termin_modules SHARED
 )
 add_library(termin_modules::termin_modules ALIAS termin_modules)
 
+# A reloadable library needs fresh inline variables and template statics on
+# every load. Keep the policy local to plugins, away from hosts and the SDK.
+add_library(termin_modules_reloadable INTERFACE)
+add_library(termin_modules::reloadable ALIAS termin_modules_reloadable)
+set_target_properties(termin_modules_reloadable PROPERTIES EXPORT_NAME reloadable)
+target_link_libraries(termin_modules_reloadable INTERFACE termin_modules)
+target_compile_options(termin_modules_reloadable INTERFACE
+    "$<$<AND:$<PLATFORM_ID:Linux>,$<COMPILE_LANG_AND_ID:CXX,GNU>>:-fno-gnu-unique>"
+)
+
 target_compile_features(termin_modules PUBLIC cxx_std_20)
 set_target_properties(termin_modules PROPERTIES
     POSITION_INDEPENDENT_CODE ON
@@ -142,7 +152,7 @@ if(TERMIN_BUILD_PYTHON)
 endif()
 
 # ── Install core library ──
-install(TARGETS termin_modules
+install(TARGETS termin_modules termin_modules_reloadable
     EXPORT termin_modulesTargets
     LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
@@ -193,7 +203,7 @@ if(TERMIN_BUILD_TESTS)
     )
     target_link_libraries(
         termin_modules_shadow_test_module
-        PRIVATE termin_modules_shadow_test_dependency termin_modules
+        PRIVATE termin_modules_shadow_test_dependency termin_modules::reloadable
     )
     set_target_properties(
         termin_modules_shadow_test_module

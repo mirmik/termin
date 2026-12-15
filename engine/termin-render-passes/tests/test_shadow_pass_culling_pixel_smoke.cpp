@@ -1,4 +1,5 @@
 #include <components/mesh_component.hpp>
+#include <termin/entity/unknown_component.hpp>
 #include <termin/render/mesh_renderer.hpp>
 #include <termin/render/render_item_culling.hpp>
 #include <termin/render/render_scene_item_collector.hpp>
@@ -148,6 +149,8 @@ namespace {
                 "Failed to declare shadow phase");
         MeshComponent::register_type();
         MeshRenderer::register_type();
+        require(tc_component_registry_has("MeshComponent") && tc_component_registry_has("MeshRenderer"),
+                "Failed to register shadow test components");
         TcSceneRef scene = TcSceneRef::create("shadow-culling-pixels");
         require(scene.valid(), "Failed to create shadow scene");
         add_quad(scene, "UpstreamCaster", mesh, material, {0, -3, 0}, 1);
@@ -220,6 +223,7 @@ int main() {
     tc_shader_init();
     tc_material_init();
     tc_scene_pool_init();
+    termin::register_builtin_scene_component_types();
     int result = 0;
     try {
         run_smoke();

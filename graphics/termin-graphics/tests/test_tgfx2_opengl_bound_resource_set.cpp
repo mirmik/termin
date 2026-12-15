@@ -1,6 +1,7 @@
 // OpenGL runtime smoke for the backend-facing BoundResourceSetDesc path.
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <exception>
@@ -637,41 +638,55 @@ int main() {
     std::array<std::array<float, 4>, 4> async_colors{};
     bool depth_ready = false;
     float async_depth = 0.0f;
-    for (int attempt = 0; attempt < 1000; ++attempt) {
+    // glClientWaitSync polls with a zero timeout. Counting polls measures the
+    // CPU's speed, not the time the GPU has had to finish the readbacks.
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    for (;;) {
+        bool pending = false;
         for (size_t i = 0; i < color_requests.size(); ++i) {
             if (!color_ready[i] && color_requests[i] != 0) {
                 color_ready[i] = device->poll_pixel_rgba8(color_requests[i], async_colors[i].data());
+                pending |= !color_ready[i];
             }
         }
         if (!depth_ready && depth_request != 0) {
             depth_ready = device->poll_pixel_depth_float(depth_request, &async_depth);
+            pending |= !depth_ready;
         }
-        if (std::all_of(color_ready.begin(), color_ready.end(), [](bool ready) { return ready; }) && depth_ready) {
+        if (!pending || std::chrono::steady_clock::now() >= deadline) {
             break;
         }
-        std::this_thread::yield();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 
     float pixel[4] = {};
     const bool read_ok = device->read_pixel_rgba8(rt, kWidth / 2, kHeight / 2, pixel);
+    const auto expected_color = [](const float* rgba) {
+        return rgba[0] > 0.12f && rgba[0] < 0.35f && rgba[1] > 0.55f && rgba[1] < 0.85f &&
+               rgba[2] > 0.04f && rgba[2] < 0.25f && rgba[3] > 0.90f;
+    };
+    bool pass_ok = read_ok && expected_color(pixel);
     std::printf("OpenGL bound resource set center pixel: %s (%.2f %.2f %.2f %.2f)\n",
-                read_ok ? "ok" : "failed",
+                pass_ok ? "ok" : "failed",
                 pixel[0],
                 pixel[1],
                 pixel[2],
                 pixel[3]);
 
-    const bool pass_ok = read_ok && pixel[0] > 0.12f && pixel[0] < 0.35f && pixel[1] > 0.55f && pixel[1] < 0.85f &&
-                         pixel[2] > 0.04f && pixel[2] < 0.25f && pixel[3] > 0.90f &&
-                         std::all_of(color_ready.begin(), color_ready.end(), [](bool ready) { return ready; }) &&
-                         std::all_of(async_colors.begin(),
-                                     async_colors.end(),
-                                     [](const std::array<float, 4>& color) {
-                                         return color[0] > 0.12f && color[0] < 0.35f && color[1] > 0.55f &&
-                                                color[1] < 0.85f && color[2] > 0.04f && color[2] < 0.25f &&
-                                                color[3] > 0.90f;
-                                     }) &&
-                         depth_ready && async_depth > 0.36f && async_depth < 0.38f;
+    for (size_t i = 0; i < color_requests.size(); ++i) {
+        const auto& color = async_colors[i];
+        if (!color_ready[i] || !expected_color(color.data())) {
+            std::fprintf(stderr, "OpenGL async color[%zu]: %s (%.3f %.3f %.3f %.3f)\n", i,
+                         color_requests[i] == 0 ? "request rejected" : color_ready[i] ? "wrong RGBA" : "timed out",
+                         color[0], color[1], color[2], color[3]);
+            pass_ok = false;
+        }
+    }
+    if (!depth_ready || !(async_depth > 0.36f && async_depth < 0.38f)) {
+        std::fprintf(stderr, "OpenGL async depth: %s (%.3f, expected 0.37)\n",
+                     depth_request == 0 ? "request rejected" : depth_ready ? "wrong depth" : "timed out", async_depth);
+        pass_ok = false;
+    }
 
     tgfx::ShaderDesc srgb_fs_desc;
     srgb_fs_desc.stage = tgfx::ShaderStage::Fragment;

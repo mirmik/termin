@@ -380,6 +380,10 @@ static tc_resource_load_result run_provider(tc_resource_load_ticket* t, const tc
     // this operation. The caller drains ready continuations after this handoff.
     lock();
     if (t->after && !candidate && t->result == TC_LOAD_PENDING) {
+        // The current caller keeps its reference through polling or release.
+        // Give the suspended call its own reference before another thread
+        // can claim it in drain_ready().
+        ++t->refs;
         t->suspended = true;
         unlock();
         return TC_LOAD_PENDING;
@@ -426,7 +430,6 @@ static void advance(tc_resource_load_ticket* leader, const tc_resource_load_cont
         tc_log_debug("[resource_load] cancelled load for '%s'", context->uuid);
     tc_resource_store_end_request(context->store, context->handle);
     release_provider(leader->owner);
-    tc_resource_load_release(leader);
 }
 
 // No recursive chain of completion callbacks, no worker blocked waiting
@@ -460,13 +463,13 @@ static void drain_ready(bool allow_resume) {
             .uuid = uuid, .expected_version = next->expected, .ticket = t, .mode = next->mode};
         unlock();
         advance(t, &context, next);
+        tc_resource_load_release(t);
     }
 }
 
 static tc_resource_load_result finish(tc_resource_load_ticket* leader, const tc_resource_load_context* context,
                                       tc_resource_load_ticket** pending) {
     lock();
-    ++leader->refs; // independent observer, including while another caller resumes us
     // Rejecting a frame submission or cancelling a job may propagate errors,
     // but must never pick up unrelated successful preparations on the caller.
     bool allow_resume = leader->result == TC_LOAD_PENDING;

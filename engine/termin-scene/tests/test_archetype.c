@@ -107,6 +107,11 @@ static int test_type_registry(void) {
 
     // Invalid id
     TEST_ASSERT(tc_soa_get_type(&reg, 99) == NULL, "invalid id returns NULL");
+    tc_soa_type_registry malformed = {.count = TC_SOA_TYPE_INVALID + 1};
+    TEST_ASSERT(tc_soa_get_type(&malformed, TC_SOA_MAX_TYPES) == NULL, "reject id outside fixed type table");
+    TEST_ASSERT(tc_soa_get_type(&malformed, TC_SOA_TYPE_INVALID) == NULL, "reject invalid type sentinel");
+    const tc_soa_type_id invalid_types[] = {vel_id, TC_SOA_TYPE_INVALID};
+    TEST_ASSERT(tc_archetype_create(1, invalid_types, 2, &reg) == NULL, "reject an archetype with a missing column");
 
     // Zero-size rejected
     tc_soa_type_id bad = tc_soa_register_type(&reg,

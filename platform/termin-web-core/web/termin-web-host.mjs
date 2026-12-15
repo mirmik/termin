@@ -126,9 +126,11 @@ export class TerminWebHost {
         signal?.throwIfAborted();
         const pointer = this.module._malloc(blob.byteLength);
         if (!pointer) throw new Error("failed to allocate runtime package blob memory");
+        let packageBackends;
         try {
             this.module.HEAPU8.set(blob, pointer);
-            if (!this.module._termin_web_host_set_package_blob(pointer, blob.byteLength)) {
+            packageBackends = this.module._termin_web_host_set_package_blob(pointer, blob.byteLength);
+            if (!packageBackends) {
                 const message = this.module.UTF8ToString(this.module._termin_web_host_error());
                 throw new Error(message || "native runtime package blob validation failed");
             }
@@ -139,6 +141,7 @@ export class TerminWebHost {
         this.metrics.packageBytes = blob.byteLength;
         this.metrics.packageRequests = 1;
         this.metrics.packageFetchMs = performance.now() - startedAt;
+        return packageBackends;
     }
 
     async load(packageUrl, {autoStart = true} = {}) {
@@ -177,10 +180,10 @@ export class TerminWebHost {
         };
         try {
             signal.throwIfAborted();
-            await this.loadPackageBlob(packageUrl, signal);
+            const packageBackends = await this.loadPackageBlob(packageUrl, signal);
             signal.throwIfAborted();
             const graphicsStartedAt = performance.now();
-            if (!this.headless) await this.initializeGraphics();
+            if (!this.headless) await this.initializeGraphics(undefined, packageBackends);
             signal.throwIfAborted();
             this.metrics.graphicsInitMs = performance.now() - graphicsStartedAt;
             const nativeLoadStartedAt = performance.now();
@@ -212,14 +215,22 @@ export class TerminWebHost {
         }
     }
 
-    async initializeGraphics(timeoutMs = 5000) {
-        const environment = assertTerminWebEnvironment(globalThis);
-        const canvas = this.canvas ?? globalThis.document?.querySelector?.("#termin-canvas");
-        if (!canvas) throw new Error("TerminWebHost requires #termin-canvas");
+    async initializeGraphics(timeoutMs = 5000, packageBackends = 3) {
         let requested = this.requestedGraphicsBackend;
         if (!Object.values(TerminWebGraphicsBackend).includes(requested)) {
             throw new Error(`unknown Termin Web graphics backend '${requested}'`);
         }
+        // A single-backend package cannot fall back to an absent shader family.
+        if (packageBackends !== 3) {
+            const only = packageBackends === 1 ? TerminWebGraphicsBackend.WebGPU : TerminWebGraphicsBackend.WebGL2;
+            if (requested !== TerminWebGraphicsBackend.Auto && requested !== only) {
+                throw new Error(`target_requirements.backends declares only ${only}, requested ${requested}`);
+            }
+            requested = only;
+        }
+        const environment = assertTerminWebEnvironment(globalThis);
+        const canvas = this.canvas ?? globalThis.document?.querySelector?.("#termin-canvas");
+        if (!canvas) throw new Error("TerminWebHost requires #termin-canvas");
         if (requested === TerminWebGraphicsBackend.Auto ||
                 requested === TerminWebGraphicsBackend.WebGPU) {
             let adapter = null;

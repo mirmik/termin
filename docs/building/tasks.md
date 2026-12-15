@@ -126,7 +126,7 @@
 | `task publish:graphics:python` | Linux | Проверка или отправка полного набора колёс `termin-graphics` |
 | `task publish:graphics:nuget` | Windows | Сверка или отправка проверенного пакета Graphics |
 | `task publish:engine:nuget` | Linux и Windows | Сверка или отправка `Termin.Engine` после проверки на обеих системах |
-| `task ci:publish-sdk` | Linux | [Обновление выпуска SDK для CI](release.md#что-означает-latest-ci). Переносит тег в удалённом репозитории и заменяет файлы релиза |
+| `task ci:publish-sdk` | Linux | [Публикация Linux Full](release.md#что-означает-latest-ci). Переносит отдельный тег `sdk-linux-local` и обновляет файлы выпуска |
 
 ## Документация
 

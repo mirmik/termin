@@ -1673,6 +1673,44 @@ TEST_CASE("cpp descriptors reject invalid additional outputs") {
     }
 }
 
+TEST_CASE("a successful incremental cpp build need not relink the single output") {
+    TempDir tmp;
+    const auto artifact = write_shadow_test_descriptor(tmp.path, "shadow_test");
+    const auto descriptor = tmp.path / "shadow_test.module";
+    const auto calls = tmp.path / "calls";
+    write_text_file(descriptor,
+                    "name: shadow_test\nbuild:\n  output: build/" + artifact.filename().string() +
+                        "\n  command: cmake -E touch calls\n");
+    const auto baseline = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
+    std::filesystem::last_write_time(artifact, baseline);
+    std::filesystem::last_write_time(descriptor, baseline + std::chrono::hours(1));
+    {
+        ModuleRuntime builder;
+        builder.register_backend(std::make_shared<CppModuleBackend>());
+        REQUIRE(builder.discover(tmp.path));
+        REQUIRE(builder.needs_rebuild("shadow_test"));
+        REQUIRE(builder.build_module("shadow_test"));
+        REQUIRE(std::filesystem::remove(calls));
+    }
+
+    ModuleRuntime editor;
+    editor.register_backend(std::make_shared<CppModuleBackend>());
+    REQUIRE(editor.discover(tmp.path));
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
+    REQUIRE(editor.load_module("shadow_test"));
+    CHECK_FALSE(std::filesystem::exists(calls));
+    REQUIRE(editor.unload_module("shadow_test"));
+
+    // A replacement from an external build must be judged by its own date.
+    std::filesystem::last_write_time(artifact, baseline - std::chrono::hours(1));
+    CHECK(editor.needs_rebuild("shadow_test"));
+    std::filesystem::last_write_time(artifact, baseline + std::chrono::minutes(90));
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
+    std::filesystem::last_write_time(artifact, baseline);
+    std::filesystem::last_write_time(descriptor, baseline + std::chrono::hours(3));
+    CHECK(editor.needs_rebuild("shadow_test"));
+}
+
 TEST_CASE("cpp builds track the complete output set across runtime sessions") {
     TempDir tmp;
     const auto artifact = write_shadow_test_descriptor(tmp.path, "shadow_test");

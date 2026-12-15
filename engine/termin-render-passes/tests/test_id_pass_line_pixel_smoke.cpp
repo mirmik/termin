@@ -150,8 +150,6 @@ namespace {
     }
 
     termin::TcSceneRef create_scene(const termin::TcMaterial& material, uint32_t& out_pick_id) {
-        termin::LineRenderer::register_type();
-
         termin::TcSceneRef scene = termin::TcSceneRef::create("id-pass-line-pixel-smoke");
         termin::Entity entity = scene.create_entity("PickableLine");
         if (!entity.valid()) {
@@ -172,8 +170,6 @@ namespace {
     }
 
     termin::TcSceneRef create_world_text_scene(uint32_t& out_pick_id) {
-        termin::WorldTextComponent::register_type();
-
         termin::TcSceneRef scene = termin::TcSceneRef::create("id-pass-world-text-pixel-smoke");
         termin::Entity entity = scene.create_entity("PickableWorldText");
         if (!entity.valid()) {
@@ -420,8 +416,6 @@ namespace {
         const ScopedTempDirectory artifact_root{std::filesystem::temp_directory_path() /
                                                 ("termin-id-batched-smoke-" + std::to_string(unique))};
         configure_shader_artifacts(argv0, artifact_root.path);
-        termin::MeshComponent::register_type();
-        termin::MeshRenderer::register_type();
         auto material = termin::TcMaterial::create("BatchedPickMaterial", "batched-pick-material");
         auto draft = material.edit();
         auto* phase = draft.add_phase(tc_shader_handle_invalid(), "opaque", 0);

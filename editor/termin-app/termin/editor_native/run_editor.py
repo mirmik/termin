@@ -968,6 +968,7 @@ def _compose_native_editor(
         request_editor_render()
 
     display_inspector_controller = DisplayInspectorController(
+        editor_displays=lambda: engine.rendering_manager.editor_displays,
         changed=rendering_inspector_changed,
     )
     viewport_inspector_controller = ViewportInspectorController(
@@ -1618,8 +1619,8 @@ def _compose_native_editor(
             _logger.exception("Native standard library deployment failed")
             dialog_service.show_error("Deploy Standard Library", str(error))
 
-    def request_editor_close() -> None:
-        window.set_should_close(True)
+    composition.bind_main_window_close(platform_stage)
+    request_editor_close = composition.request_close
 
     file_actions = {
         shell.close_scene_command: scene_file_controller.close_scene,

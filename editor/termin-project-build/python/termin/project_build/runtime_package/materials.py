@@ -33,6 +33,7 @@ def prepare_project_material_resources(
     from termin.default_assets.render.shader_asset import ShaderAsset
     from termin.default_assets.render.texture_asset import TextureAsset
     from termin.default_assets.resource_manager import DefaultResourceManager
+    from termin.materials import TcMaterial
     resource_manager = DefaultResourceManager.instance()
     material_paths: dict[str, Path] = {}
     material_documents: dict[str, dict[str, Any]] = {}
@@ -102,14 +103,19 @@ def prepare_project_material_resources(
                 )
 
             existing_asset = resource_manager.get_material_asset_by_uuid(uuid_value)
-            existing_material = (
-                existing_asset.cached_data if existing_asset is not None else None
-            )
-            if existing_material is not None and existing_material.phase_count > 0:
+            if existing_asset is not None:
+                # The editor may have declared this material without requesting its content yet.
+                material = existing_asset.material
+                if material is None or not material.is_valid:
+                    raise ValueError(f"catalog material '{uuid_value}' could not be loaded")
+                if not TcMaterial.from_uuid(uuid_value)._same_record(material):
+                    raise ValueError(f"catalog material '{uuid_value}' does not own its native UUID")
+                if not material.phase_count:
+                    raise ValueError(f"catalog material '{uuid_value}' has no phases")
                 continue
-            if existing_material is not None:
+            if TcMaterial.from_uuid(uuid_value).is_valid:
                 raise ValueError(
-                    "material was preloaded before its shader dependency and has no phases"
+                    f"native material '{uuid_value}' already exists without a catalog owner"
                 )
 
             material_asset = MaterialAsset.from_file(material_path, name=name)

@@ -112,7 +112,6 @@ namespace {
     }
 
     termin::TcSceneRef create_scene(uint32_t& out_pick_id) {
-        termin::FoliageLayerComponent::register_type();
         termin::TcFoliageData::clear_registry_for_tests();
         termin::TcFoliageData foliage =
             termin::TcFoliageData::declare("foliage-auxiliary-pass-pixel-data", "foliage-auxiliary-pass-pixel-data");

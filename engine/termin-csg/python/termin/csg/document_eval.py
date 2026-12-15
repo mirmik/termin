@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from math import isfinite, radians
 from typing import Callable
 
 import numpy as np
 from termin.base import log
+from termin.geombase import Affine3d, Basis3d, Quat, Vec3
 from termin.mesh import Mesh3
 
 from termin.csg import (
@@ -199,22 +201,22 @@ def _evaluate_extrude(document: ProceduralMeshDocument, operation) -> list[Evalu
         )
         return []
 
-    extrusion_vector = extrude_vector_for_operation(sketch, operation)
-    if _norm(extrusion_vector) < 1.0e-9:
+    extrusion_vector = _extrude_vector(sketch, operation)
+    extrusion_length = extrusion_vector.norm()
+    if not isfinite(extrusion_length) or extrusion_length < 1.0e-9:
         log.error(
             "[ProceduralMeshDocument] cannot evaluate extrude operation: "
-            f"zero extrusion vector operation='{operation.id}'"
+            f"non-finite or zero extrusion vector operation='{operation.id}'"
         )
         return []
 
-    extrusion_length = _norm(extrusion_vector)
     # The sketch basis changes handedness exactly when local +Z maps
     # through the back of the plane. Subsequent rigid transforms preserve it.
-    reverse_winding = bool(np.dot(sketch.plane.normal, extrusion_vector) < 0.0)
-    point_transform = _compose_operation_point_transform(
-        sketch_extrude_point_transform(sketch, extrusion_vector, extrusion_length),
-        operation,
-    )
+    frame = _extrude_frame(sketch, extrusion_vector, extrusion_length)
+    reverse_winding = frame.determinant() < 0.0
+    point_transform = _compose_operation_point_transform(frame, operation)
+    if point_transform is None:
+        return []
     results: list[EvaluatedSolid] = []
     for contour in sketch.contours:
         if contour.role == CONTOUR_ROLE_HOLE:
@@ -274,10 +276,9 @@ def _evaluate_wall(document: ProceduralMeshDocument, operation) -> list[Evaluate
         )
         return []
 
-    point_transform = _compose_operation_point_transform(
-        sketch_extrude_point_transform(sketch, sketch.plane.normal, 1.0),
-        operation,
-    )
+    point_transform = _compose_operation_point_transform(sketch.plane.frame, operation)
+    if point_transform is None:
+        return []
     input_ids = set(operation.inputs)
     results: list[EvaluatedSolid] = []
     for path in sketch.paths:
@@ -452,44 +453,27 @@ def _apply_operation_transform_to_solid(solid: Solid, operation) -> Solid:
     return solid.rotated(rotation[0], rotation[1], rotation[2]).translated(center[0], center[1], center[2])
 
 
-def _compose_operation_point_transform(base_transform: PointTransform, operation) -> PointTransform:
+def _compose_operation_point_transform(frame: Affine3d, operation) -> PointTransform | None:
     center, rotation = _operation_transform(operation)
-    if _is_zero_vec3(center) and _is_zero_vec3(rotation):
-        return base_transform
+    orientation = Quat.try_from_euler(rotation * radians(1.0))
+    if not center.is_finite() or orientation is None:
+        log.error(f"[ProceduralMeshDocument] non-finite operation transform operation='{operation.id}'")
+        return None
+    placement = Affine3d(Basis3d.from_quat(orientation), center)
+    return _point_transform(placement @ frame)
 
+
+def _point_transform(frame: Affine3d) -> PointTransform:
     def transform(point: Vec3Data) -> Vec3Data:
-        return _v_add(_rotate_point_xyz(base_transform(point), rotation), center)
+        return tuple(frame.transform_point(Vec3(point)))
 
     return transform
 
 
-def _operation_transform(operation) -> tuple[Vec3Data, Vec3Data]:
+def _operation_transform(operation) -> tuple[Vec3, Vec3]:
     center = _param_vec3(operation.params, "center", (0.0, 0.0, 0.0))
     rotation = _param_vec3(operation.params, "rotation", (0.0, 0.0, 0.0))
     return center, rotation
-
-
-def _rotate_point_xyz(point: Vec3Data, rotation_degrees: Vec3Data) -> Vec3Data:
-    rx, ry, rz = np.radians(np.asarray(rotation_degrees, dtype=np.float64))
-    x, y, z = point
-    cx = float(np.cos(rx))
-    sx = float(np.sin(rx))
-    y, z = (y * cx - z * sx, y * sx + z * cx)
-    cy = float(np.cos(ry))
-    sy = float(np.sin(ry))
-    x, z = (x * cy + z * sy, -x * sy + z * cy)
-    cz = float(np.cos(rz))
-    sz = float(np.sin(rz))
-    x, y = (x * cz - y * sz, x * sz + y * cz)
-    return (float(x), float(y), float(z))
-
-
-def _is_zero_vec3(value: Vec3Data) -> bool:
-    return abs(value[0]) < 1.0e-12 and abs(value[1]) < 1.0e-12 and abs(value[2]) < 1.0e-12
-
-
-def _v_add(a: Vec3Data, b: Vec3Data) -> Vec3Data:
-    return (a[0] + b[0], a[1] + b[1], a[2] + b[2])
 
 
 def _build_open_wall_solid(
@@ -868,56 +852,44 @@ def _mesh_signed_volume(vertices: np.ndarray, triangles: np.ndarray) -> float:
     return volume
 
 
-def sketch_point_transform(sketch: SketchItemDocument):
+def sketch_point_transform(sketch: SketchItemDocument) -> PointTransform:
     """Return operation-local to document-local transform for a sketch plane."""
-    return sketch_extrude_point_transform(sketch, sketch.plane.normal, 1.0)
+    return _point_transform(sketch.plane.frame)
 
 
 def extrude_vector_for_operation(sketch: SketchItemDocument, operation) -> Vec3Data:
+    return tuple(_extrude_vector(sketch, operation))
+
+
+def _extrude_vector(sketch: SketchItemDocument, operation) -> Vec3:
     vector = operation.params.get("vector")
     if vector is not None:
         try:
-            return (float(vector[0]), float(vector[1]), float(vector[2]))
+            return Vec3(vector)
         except Exception as e:
             log.error(
                 "[ProceduralMeshDocument] invalid extrude vector "
                 f"operation='{operation.id}': {e}"
             )
-            return (0.0, 0.0, 0.0)
+            return Vec3.zero()
 
     height = float(operation.params.get("height", 1.0))
-    return (
-        sketch.plane.normal[0] * height,
-        sketch.plane.normal[1] * height,
-        sketch.plane.normal[2] * height,
-    )
+    return sketch.plane.frame.basis.z * height
 
 
 def sketch_extrude_point_transform(
     sketch: SketchItemDocument,
     extrusion_vector: Vec3Data,
     extrusion_length: float,
-):
+) -> PointTransform:
     """Return local XY + unit-Z extrude coordinates to document-local transform."""
-
-    origin = sketch.plane.origin
-    x_axis = sketch.plane.x_axis
-    y_axis = sketch.plane.y_axis
-    z_scale = 1.0 / extrusion_length
-
-    def transform(point: Vec3Data) -> Vec3Data:
-        z = point[2] * z_scale
-        return (
-            origin[0] + x_axis[0] * point[0] + y_axis[0] * point[1] + extrusion_vector[0] * z,
-            origin[1] + x_axis[1] * point[0] + y_axis[1] * point[1] + extrusion_vector[1] * z,
-            origin[2] + x_axis[2] * point[0] + y_axis[2] * point[1] + extrusion_vector[2] * z,
-        )
-
-    return transform
+    return _point_transform(_extrude_frame(sketch, Vec3(extrusion_vector), extrusion_length))
 
 
-def _norm(value: Vec3Data) -> float:
-    return (value[0] * value[0] + value[1] * value[1] + value[2] * value[2]) ** 0.5
+def _extrude_frame(sketch: SketchItemDocument, vector: Vec3, length: float) -> Affine3d:
+    frame = sketch.plane.frame
+    frame.basis.z = vector / length
+    return frame
 
 
 def _param_float(params: dict, key: str, default: float) -> float:
@@ -943,13 +915,13 @@ def _param_bool(params: dict, key: str, default: bool) -> bool:
     return bool(value)
 
 
-def _param_vec3(params: dict, key: str, default: Vec3Data) -> Vec3Data:
+def _param_vec3(params: dict, key: str, default: Vec3Data) -> Vec3:
     value = params.get(key, default)
     try:
-        return (float(value[0]), float(value[1]), float(value[2]))
+        return Vec3(value)
     except Exception as e:
         log.error(f"[ProceduralMeshDocument] invalid vec3 parameter '{key}' value='{value}': {e}")
-        return default
+        return Vec3(default)
 
 
 __all__ = [

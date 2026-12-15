@@ -241,6 +241,7 @@ namespace tgfx {
 
     class TGFX2_TYPE_API VulkanRenderDevice : public IRenderDevice, public IPipelineCompiler {
     private:
+        friend class VulkanCommandList;
         friend class VulkanSwapchain;
         static constexpr uint32_t kFrameSlotCount = 6;
 

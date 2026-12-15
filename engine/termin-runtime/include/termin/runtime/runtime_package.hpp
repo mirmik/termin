@@ -110,6 +110,13 @@ namespace termin::runtime {
 
     class TERMIN_RUNTIME_API RuntimePackageLoader {
     public:
+        // Preflight before choosing a graphics device. Returns the host's candidates
+        // in preference order, filtered by the manifest. Throws if none match.
+        // Packages without target_requirements place no restrictions on the host.
+        static std::vector<std::string> compatible_backends(const RuntimePackageReader& reader,
+                                                            std::string_view os,
+                                                            std::string_view arch,
+                                                            std::vector<std::string> candidates);
         RuntimePackageLoadResult load(std::shared_ptr<RuntimePackageReader> reader,
                                       const RuntimePackageLoadOptions& options = {});
         RuntimePackageLoadResult load(const std::string& root_path, const RuntimePackageLoadOptions& options = {});

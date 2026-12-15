@@ -265,7 +265,8 @@ namespace tgfx {
 
 extern "C" bool tc_texture_build_levels(const tc_texture* texture, tc_texture_upload* upload) {
     using namespace tgfx;
-    if (!texture || !texture->data || !tc_texture_data_size(texture)) {
+    const uint32_t count = texture && texture->mipmap ? texture_mip_level_count(texture->width, texture->height) : 1;
+    if (!texture || !texture->data || !count || !tc_texture_data_size(texture)) {
         tc_log_error("tc_texture_build_levels: invalid base level for '%s'", texture_name(texture));
         return false;
     }
@@ -281,7 +282,6 @@ extern "C" bool tc_texture_build_levels(const tc_texture* texture, tc_texture_up
 
     // The table and all derived pixels occupy one block. Native base levels
     // borrow the immutable image bytes, also shared by sampler-only revisions.
-    const uint32_t count = texture->mipmap ? texture_mip_level_count(texture->width, texture->height) : 1;
     const size_t table_size = sizeof(tc_texture_level) * count;
     size_t total = table_size;
     for (uint32_t i = 0; i < count; ++i) {

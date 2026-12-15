@@ -37,7 +37,9 @@ namespace tgfx {
         ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         ai.commandBufferCount = 1;
 
-        vkAllocateCommandBuffers(device_.device(), &ai, &cmd_);
+        const auto result = device_.device_ops_.allocate_command_buffers(device_.device(), &ai, &cmd_);
+        if (result != VK_SUCCESS)
+            device_.fail_terminal("frame vkAllocateCommandBuffers", result);
     }
 
     VulkanCommandList::~VulkanCommandList() {
@@ -52,13 +54,18 @@ namespace tgfx {
     }
 
     void VulkanCommandList::begin() {
-        vkResetCommandBuffer(cmd_, 0);
+        device_.require_operational("frame command recording");
+        const auto reset_result = device_.device_ops_.reset_command_buffer(cmd_, 0);
+        if (reset_result != VK_SUCCESS)
+            device_.fail_terminal("frame vkResetCommandBuffer", reset_result);
 
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
 
-        vkBeginCommandBuffer(cmd_, &bi);
+        const auto begin_result = device_.device_ops_.begin_command_buffer(cmd_, &bi);
+        if (begin_result != VK_SUCCESS)
+            device_.fail_terminal("frame vkBeginCommandBuffer", begin_result);
         gpu_timing_frame_number_ = -1;
         gpu_timing_open_ = false;
         if (vulkan_stats_enabled()) {
@@ -67,11 +74,14 @@ namespace tgfx {
     }
 
     void VulkanCommandList::end() {
+        device_.require_operational("frame command completion");
         if (gpu_timing_open_) {
             tc_log(TC_LOG_ERROR, "[tgfx2/vulkan] GPU frame timing was not closed before command-list end");
             end_gpu_frame_timing();
         }
-        vkEndCommandBuffer(cmd_);
+        const auto result = device_.device_ops_.end_command_buffer(cmd_);
+        if (result != VK_SUCCESS)
+            device_.fail_terminal("frame vkEndCommandBuffer", result);
         if (vulkan_stats_enabled()) {
             auto dt = std::chrono::steady_clock::now() - record_start_;
             vulkan_stats_increment(g_record_us, std::chrono::duration_cast<std::chrono::microseconds>(dt).count());

@@ -78,6 +78,7 @@ def build_desktop_project(
     python_package_policy: str = MINIMAL_PYTHON_PACKAGE_POLICY,
     python_requirements: Iterable[str] | None = None,
     modules: Iterable[str] | None = None,
+    use_editor_resources: bool = False,
 ) -> DesktopBuildResult:
     selected_modules = tuple(modules or ())
     sdk_capabilities = load_sdk_capabilities(sdk_root=sdk_root)
@@ -106,6 +107,7 @@ def build_desktop_project(
         context=context,
         target_name="Desktop",
         preload_log_tag="[DesktopBuild]",
+        use_editor_resources=use_editor_resources,
         prepare_output=lambda build_context: _prepare_dist_dir(
             build_context.project_root,
             build_context.dist_dir,

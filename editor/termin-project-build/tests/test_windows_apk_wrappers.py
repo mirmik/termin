@@ -145,6 +145,28 @@ def test_checked_in_windows_wrapper_reaches_gradle(
         assert str(assets_dir) in gradle_arguments
 
 
+def test_windows_quest_requires_explicit_assets_before_gradle(tmp_path: Path) -> None:
+    termin_root = _copy_wrappers(tmp_path)
+    gradle, log_path = _write_fake_gradle(tmp_path)
+    android_home = tmp_path / "android-sdk"
+    (android_home / "platforms").mkdir(parents=True)
+    env = os.environ.copy()
+    env.pop("TERMIN_OPENXR_ASSETS_DIR", None)
+    env.pop("ANDROID_SDK_ROOT", None)
+    env["ANDROID_HOME"] = str(android_home)
+    env["FAKE_GRADLE_LOG"] = str(log_path)
+    result = subprocess.run(
+        [
+            "pwsh", "-NoProfile", "-File", str(termin_root / "scripts/build/quest-openxr-apk.ps1"),
+            "--application-id", "org.example.quest", "--gradle", str(gradle),
+        ],
+        cwd=termin_root, env=env, capture_output=True, text=True, timeout=30,
+    )
+    assert result.returncode != 0
+    assert "Quest/OpenXR requires --assets-dir" in result.stderr
+    assert not log_path.exists()
+
+
 def test_windows_release_wrapper_rejects_missing_signing_before_gradle(
     tmp_path: Path,
 ) -> None:

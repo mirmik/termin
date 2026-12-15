@@ -115,6 +115,7 @@ export class TerminWebInputAdapter {
         this.resizeObserver = null;
         this.metrics = {events: 0, resizes: 0};
         this.canvasDensity = 0;
+        this.lastDevicePixelRatio = 0;
     }
 
     listen(target, type, handler, options) {
@@ -174,8 +175,20 @@ export class TerminWebInputAdapter {
     }
 
     syncCanvasSize(forcePublish = false) {
-        const rect = this.canvas.getBoundingClientRect();
+        return this.#syncCanvasSize(forcePublish, false);
+    }
+
+    syncCanvasDensity() {
+        return this.#syncCanvasSize(false, true);
+    }
+
+    #syncCanvasSize(forcePublish, densityOnly) {
         const dpr = Math.min(Math.max(Number(this.getDevicePixelRatio()) || 1, 0.25), 4);
+        // A monitor change can leave both the CSS box and the window size
+        // unchanged. Avoid querying layout on frames with the same scale.
+        if (densityOnly && dpr === this.lastDevicePixelRatio) return false;
+        this.lastDevicePixelRatio = dpr;
+        const rect = this.canvas.getBoundingClientRect();
         const width = Math.max(1, Math.round(rect.width * dpr));
         const height = Math.max(1, Math.round(rect.height * dpr));
         const density = rect.width > 0 ? width / rect.width : 0;

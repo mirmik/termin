@@ -484,6 +484,90 @@ def test_prefab_hot_reload_reaches_only_live_native_instances() -> None:
     )
 
 
+def test_saved_scene_refreshes_changed_prefab_fields_and_keeps_overrides() -> None:
+    _run_python(
+        """
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from termin.bootstrap import bootstrap_player, shutdown_player
+        from termin.engine import SceneKey, SceneManager, SceneRole
+        from termin.prefab import (
+            PrefabAsset, PrefabInstanceState, PrefabOverrideValue, find_live_instances,
+        )
+        from termin.prefab.persistence import PrefabPersistence, load_document
+        from termin.render_components import MeshRenderer
+        from termin.scene import TcScene
+
+        bootstrap_player()
+        manager = SceneManager()
+        source = TcScene.create("Paving source")
+        key = SceneKey("Yard", SceneRole.AUTHORING)
+        try:
+            with TemporaryDirectory() as directory:
+                prefab_path = Path(directory) / "Paving.prefab"
+                scene_path = str(Path(directory) / "Yard.scene")
+                paving = source.create_entity("Paving")
+                renderer = MeshRenderer(cast_shadow=True)
+                paving.add_component(renderer)
+                asset = PrefabAsset.from_entity(paving)
+                component = next(c for c in asset.root_data["components"] if c["type"] == "MeshRenderer")
+                # The original asset predates the static_batching field.
+                del component["data"]["static_batching"]
+                assert asset.save_to_file(prefab_path)
+                original = PrefabAsset.from_file(prefab_path)
+                scene = manager.create_scene(key, [])
+                standard = original.instantiate(scene=scene)
+                custom = original.instantiate(scene=scene)
+                state = custom.get_component(PrefabInstanceState)
+                state.set_property_override(
+                    paving.uuid, component["source_id"], "static_batching", "bool",
+                    PrefabOverrideValue.from_python(False, kind="bool"),
+                )
+                old_revision = state.source_revision
+                standard_id, custom_id = standard.uuid, custom.uuid
+                assert manager.save_scene(key, scene_path)
+                assert manager.close_scene(key)
+
+                renderer.static_batching = True
+                renderer.cast_shadow = False
+                PrefabPersistence().save(paving, prefab_path)
+                updated = PrefabAsset.from_file(prefab_path)
+                new_revision = load_document(prefab_path).source_revision
+                assert updated.uuid == original.uuid
+                assert new_revision != old_revision
+
+                def check(scene, revision, batching, shadow):
+                    for uuid, expected_batching, overrides in (
+                        (standard_id, batching, 0), (custom_id, False, 1),
+                    ):
+                        root = scene.get_entity(uuid)
+                        state = root.get_component(PrefabInstanceState)
+                        assert state.mapping_valid and state.source_revision == revision
+                        assert state.property_override_count == overrides
+                        renderer = root.get_component(MeshRenderer)
+                        assert renderer.static_batching is expected_batching
+                        assert renderer.cast_shadow is shadow
+
+                scene = manager.load_scene(key, scene_path)
+                check(scene, old_revision, batching=False, shadow=True)
+                for root in find_live_instances(scene, updated.uuid):
+                    result = updated.apply_to_instance(root)
+                    assert result.ok and result.revision_updated
+                    assert result.overrides_applied == (1 if root.uuid == custom_id else 0)
+                check(scene, new_revision, batching=True, shadow=False)
+                assert manager.save_scene(key, scene_path)
+                assert manager.close_scene(key)
+                scene = manager.load_scene(key, scene_path)
+                check(scene, new_revision, batching=True, shadow=False)
+        finally:
+            manager.close_all_scenes()
+            source.destroy()
+            shutdown_player()
+        """
+    )
+
+
 def test_prefab_file_reload_uses_subscribers_current_scenes() -> None:
     _run_python(
         """

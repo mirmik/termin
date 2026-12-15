@@ -510,7 +510,9 @@ target_include_directories(termin_render_passes_builtin_shader_sources_test PRIV
         COMMAND termin_render_passes_color_pass_pixel_smoke
     )
     set_tests_properties(termin_render_passes_color_pass_pixel_smoke PROPERTIES
-        TIMEOUT 20
+        # A cold Mesa 26.2 lavapipe cache takes ~30 s to compile all
+        # forward shadow and lighting variants on a two-core runner.
+        TIMEOUT 90
         SKIP_REGULAR_EXPRESSION
             "Vulkan backend not compiled|Failed to create Vulkan device: Failed to create Vulkan instance|Failed to create Vulkan device: No Vulkan-capable GPU found"
     )

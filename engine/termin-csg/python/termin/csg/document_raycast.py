@@ -98,11 +98,10 @@ def sketch_plane_from_hit(hit: CsgRaycastHit) -> ProceduralPlane | None:
             continue
         y_axis = normal.cross(x_axis).try_normalized(1.0e-6)
         if y_axis is not None:
-            return ProceduralPlane(
-                origin=hit.point,
-                x_axis=_vec3_data(x_axis),
-                y_axis=_vec3_data(y_axis),
-            )
+            try:
+                return ProceduralPlane(hit.point, x_axis, y_axis)
+            except ValueError:
+                return None
 
     log.error("[CsgRaycast] cannot build sketch plane: hit triangle has no reliable tangent")
     return None
@@ -112,11 +111,10 @@ def ray_plane_intersection(
     ray: Ray3,
     plane: ProceduralPlane,
 ) -> Vec3Data | None:
-    plane_origin = Vec3(plane.origin)
-    plane_normal = Vec3(plane.normal)
+    frame = plane.frame
     point = ray.try_intersect_plane(
-        plane_origin,
-        plane_normal,
+        frame.translation,
+        frame.basis.z,
         forward_only=True,
         epsilon=1.0e-9,
     )

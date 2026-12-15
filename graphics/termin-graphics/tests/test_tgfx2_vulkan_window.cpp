@@ -17,6 +17,7 @@
 #endif
 
 #include <chrono>
+#include <clocale>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -51,6 +52,14 @@ int main(int argc, char** argv) {
     printf("Vulkan backend not compiled, skipping test\n");
     return 0;
 #else
+#if defined(__linux__)
+    // SDL2's X11 title conversion needs a UTF-8 character locale. A C++
+    // process starts in "C" regardless of LANG. Leave numeric parsing alone.
+    if (!std::setlocale(LC_CTYPE, "C.UTF-8")) {
+        std::fprintf(stderr, "Vulkan window smoke requires the C.UTF-8 locale for its Unicode title\n");
+        return 1;
+    }
+#endif
     if (SDL_Init(SDL_INIT_VIDEO) != 0) {
         fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
         return 1;

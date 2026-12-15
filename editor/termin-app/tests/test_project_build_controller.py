@@ -110,6 +110,7 @@ def test_build_selected_profile_uses_canonical_result_api(monkeypatch, tmp_path)
 
     assert saves == [True]
     assert calls[0][0] == profile
+    assert calls[0][1]["use_editor_resources"] is True
     calls[0][1]["log_callback"]("streamed output")
     assert "streamed output" in logs
     assert f"Build complete: {result.dist_dir}" in logs

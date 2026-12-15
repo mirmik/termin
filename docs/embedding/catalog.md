@@ -104,6 +104,7 @@ target_link_libraries(app PRIVATE
 | [Сервер](../diagnostics/graph-remote.md) | `termin_framegraph_remote_target` | `termin_framegraph_remote_target::termin_framegraph_remote_target` | — |
 | [Ввод](../interface/routing.md) | `termin_input` | `termin_input::termin_input` | — |
 | [Свет](../render/lighting.md) | `termin_lighting` | `termin_lighting::termin_lighting` | — |
+| [Перезагружаемые модули](https://mirmik.github.io/termin/termin-modules/) | `termin_modules` | `termin_modules::reloadable` | — |
 | [Модули](https://mirmik.github.io/termin/termin-modules/) | `termin_modules` | `termin_modules::termin_modules` | — |
 | [Модули](https://mirmik.github.io/termin/termin-modules/) | `termin_modules` | `termin_modules::termin_modules_python` | — |
 | [Навигация](../navigation/detour.md) | `termin_navmesh` | `termin_navmesh::Detour` | — |
