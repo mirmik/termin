@@ -393,7 +393,7 @@
         "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_texture_uploads.cpp",
         "profiles": ["pr", "linux-full"],
         "capabilities": ["vulkan"],
-        "reason": "Checks Vulkan texture uploads and image contents."
+        "reason": "Checks shared Vulkan texture and mesh uploads, fence ownership, cancellation and GPU contents."
       },
       {
         "path": "graphics/termin-graphics/tests/test_tgfx2_vulkan_pipeline_preparation.cpp",

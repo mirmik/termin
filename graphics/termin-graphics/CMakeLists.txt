@@ -300,7 +300,7 @@ if(TGFX2_ENABLE_VULKAN)
         src/tgfx2/vulkan/vulkan_spirv_reflection.cpp
         src/tgfx2/vulkan/vulkan_type_conversions.cpp
         src/tgfx2/vulkan/vulkan_transfer.cpp
-        src/tgfx2/vulkan/vulkan_texture_uploads.cpp
+        src/tgfx2/vulkan/vulkan_uploads.cpp
         src/tgfx2/vulkan/vulkan_pipeline_storage.cpp
         src/tgfx2/vulkan/vulkan_readback.cpp
         src/tgfx2/vulkan/vulkan_shader_compiler.cpp

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <termin/render/texture_upload_selection.hpp>
-#include <tgfx2/tc_texture_transfer.hpp>
+#include <tgfx2/tc_upload_queue.hpp>
 #include <exception>
 
 namespace termin::engine_detail {
@@ -10,12 +10,12 @@ namespace termin::engine_detail {
     class SceneUploadPoller {
     public:
         struct Watch {
-            tgfx::ITcTextureUploadQueue* queue;
+            tgfx::ITcUploadQueue* queue;
             std::weak_ptr<const void> lifetime;
             std::exception_ptr failure;
         };
 
-        std::shared_ptr<Watch> watch(tgfx::IRenderDevice& device, tgfx::ITcTextureUploadQueue& queue);
+        std::shared_ptr<Watch> watch(tgfx::IRenderDevice& device, tgfx::ITcUploadQueue& queue);
         void poll();
         bool pending() const { return !queues_.empty(); }
 
@@ -25,7 +25,7 @@ namespace termin::engine_detail {
 
     class SceneTexturePreparation {
         using Roots = std::span<const tc_graphics_resource>;
-        using Queue = tgfx::ITcTextureUploadQueue;
+        using Queue = tgfx::ITcUploadQueue;
 
     public:
         void select(tgfx::IRenderDevice* device, Roots roots);

@@ -2,7 +2,7 @@
 // specific to the C++ ABI of the local SDK. Never link it into the runtime.
 #include <tgfx2/vulkan/vulkan_render_device.hpp>
 #include <tgfx2/tc_texture_cache.hpp>
-#include <tgfx2/tc_texture_transfer.hpp>
+#include <tgfx2/tc_upload_queue.hpp>
 #include <tgfx2/tc_mesh_buffer_cache.hpp>
 #include "../../graphics/termin-render-core/src/render_item_mesh.hpp"
 #include "../../termin-thirdparty/vulkan-memory-allocator/include/vk_mem_alloc.h"
@@ -128,7 +128,7 @@ namespace {
     const bool trace_lighting = std::getenv("PROBE_LIGHTING") != nullptr;
     std::set<tgfx::TcTextureKey> used;
     const char* upload_mode = std::getenv("PROBE_UPLOADS");
-    tgfx::ITcTextureUploadQueue* uploads = nullptr;
+    tgfx::ITcUploadQueue* uploads = nullptr;
     VmaAllocator allocator = nullptr;
 
     void memory(const char* label, VmaAllocator owner) {
@@ -456,9 +456,9 @@ namespace tgfx {
         return handle;
     }
 
-    ITcTextureUploadQueue* VulkanRenderDevice::texture_upload_queue() {
-        static auto call = resolve<ITcTextureUploadQueue* (*)(VulkanRenderDevice*)>(
-            "_ZN4tgfx18VulkanRenderDevice20texture_upload_queueEv");
+    ITcUploadQueue* VulkanRenderDevice::upload_queue() {
+        static auto call = resolve<ITcUploadQueue* (*)(VulkanRenderDevice*)>(
+            "_ZN4tgfx18VulkanRenderDevice12upload_queueEv");
         if (upload_mode && !std::strcmp(upload_mode, "off"))
             return nullptr; // Same CPU preparation, synchronous first draw as reference.
         auto* queue = call(this);
@@ -604,7 +604,7 @@ extern "C" VkResult vkQueuePresentKHR(VkQueue queue, const VkPresentInfoKHR* inf
     if (uploads) {
         const auto s = uploads->stats();
         std::fprintf(stderr, "QUEUE %zu %lu %lu %lu %lu %lu %lu\n", s.in_flight, s.submissions, s.copies,
-                     s.copied_bytes, s.staging_capacity, s.staging_allocation_bytes, s.destination_allocation_bytes);
+                     s.texture_bytes, s.staging_capacity, s.staging_allocation_bytes, s.texture_allocation_bytes);
     }
     std::fprintf(stderr, "TRANSFER %u %lu %u %lu\n", frame.uploads, frame.images, frame.copies, frame.buffers);
     frame = {};

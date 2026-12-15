@@ -65,6 +65,8 @@ namespace tgfx {
         void clear(IRenderDevice& device);
 
     private:
+        friend class TcMeshTransfer;
+        struct PendingBuffers;
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };
