@@ -8,6 +8,7 @@ import sys
 import time
 from collections import Counter
 from pathlib import Path
+from typing import NamedTuple
 
 
 def monitor(device, output, command):
@@ -141,7 +142,7 @@ def transition(path):
                matches, duplicates, transfer[1], transfer[3]]
 
 
-def upload_summary(path):
+def upload_summary(path, *, allocations=False):
     """First automatic transition. Measure the upload interval between SDL polls."""
     rows = [dict(zip(TRANSITION_COLUMNS, row, strict=True)) for row in transition(path)]
     first = next(i for i, row in enumerate(rows) if row["scene"] == "ColdRelay")
@@ -155,7 +156,7 @@ def upload_summary(path):
     shaders = next(i for i, row in enumerate(menu) if row["shader_selection_ms"])
     rss = next((line.split()[-1] for line in path.read_text(errors="replace").splitlines()
                 if "Maximum resident set size (kbytes)" in line), "")
-    return {
+    result = {
         "run": path.stem,
         "enter_1_ms": mission[0]["returned_ms"],
         "enter_20_ms": mission[-1]["returned_ms"],
@@ -174,6 +175,78 @@ def upload_summary(path):
         "staging_peak_bytes": max(row["staging_bytes"] for row in menu),
         "destination_bytes": menu[-1]["destination_bytes"],
         "rss_peak_kib": rss,
+    }
+    if allocations:
+        result.update(allocation_summary(path, menu))
+    return result
+
+
+class ImageAllocation(NamedTuple):
+    size: int
+    blocks: int
+    allocated: int
+    begin: float
+    create: float
+    vma: float
+    driver: float
+    name: str
+
+
+def allocation_summary(path, menu):
+    """Attribute upload costs to nested calls and count live VMA blocks across the entire run."""
+    live = peak = blocks = peak_blocks = 0
+    preferred = None
+    images = []
+    image_frames = set()
+    frame = 0
+    first_packet = next(row["frame"] for row in menu if row["packets"])
+    menu_frames = {row["frame"]: row for row in menu}
+    for line in path.read_text(errors="replace").splitlines():
+        if line.startswith("ALLOC_DEVICE "):
+            preferred = int(line.split()[3])
+        elif line.startswith("ALLOC_BLOCK "):
+            _, size, _, _, _, status = line.split()
+            if int(status) == 0:
+                live += int(size)
+                blocks += 1
+                peak = max(peak, live)
+                peak_blocks = max(peak_blocks, blocks)
+        elif line.startswith("FREE_BLOCK "):
+            live -= int(line.split()[1])
+            blocks -= 1
+            if live < 0 or blocks < 0:
+                raise ValueError(f"{path}: unmatched device memory release")
+        elif line.startswith("MARK "):
+            frame += 1
+        elif line.startswith("ALLOC_IMAGE ") and frame in menu_frames:
+            _, _, _, size, count, allocated, begin, create, vma, driver, name = line.split(maxsplit=10)
+            if int(size):
+                image_frames.add(frame)
+                images.append(ImageAllocation(int(size), int(count), int(allocated), float(begin),
+                                              float(create), float(vma), float(driver), name))
+    if preferred is None or not images or blocks or live:
+        raise ValueError(f"{path}: missing allocation trace or unbalanced memory events")
+    if sum(image.size for image in images) != menu[-1]["destination_bytes"]:
+        raise ValueError(f"{path}: incomplete destination image trace")
+    slowest = max(images, key=lambda image: image.begin)
+    return {
+        "preferred_bytes": preferred,
+        "block_peak_bytes": peak,
+        "blocks_peak_count": peak_blocks,
+        "image_ticks": len(image_frames),
+        "ticks_before_packet": first_packet - min(image_frames),
+        "image_poll_max_ms": max(menu_frames[i]["next_poll_ms"] for i in image_frames),
+        "first_packet_poll_ms": menu_frames[first_packet]["next_poll_ms"],
+        "images": len(images),
+        "new_blocks": sum(image.blocks for image in images),
+        "new_bytes": sum(image.allocated for image in images),
+        "begin_ms": round(sum(image.begin for image in images), 4),
+        "create_ms": round(sum(image.create for image in images), 4),
+        "vma_ms": round(sum(image.vma for image in images), 4),
+        "allocate_ms": round(sum(image.driver for image in images), 4),
+        "slowest_image": slowest.name,
+        "begin_max_ms": slowest.begin,
+        "allocate_at_max_ms": slowest.driver,
     }
 
 
@@ -228,12 +301,13 @@ if __name__ == "__main__":
     report.add_argument("--selection", action="store_true", help="compare PROBE_TEXTURE_SELECTION records")
     report.add_argument("--transition", action="store_true", help="full transition CSV with upload and PCIe data")
     report.add_argument("--upload-summary", action="store_true", help="summarize the first queued texture upload")
+    report.add_argument("--allocations", action="store_true", help="summarize PROBE_IMAGE_ALLOCATIONS records")
     parser.add_argument("args", nargs="+", help="Player command after --, or probe logs")
     options = parser.parse_args()
     if options.monitor:
         monitor(*options.monitor, options.args)
-    elif options.upload_summary:
-        results = [upload_summary(Path(log)) for log in options.args]
+    elif options.upload_summary or options.allocations:
+        results = [upload_summary(Path(log), allocations=options.allocations) for log in options.args]
         writer = csv.DictWriter(sys.stdout, fieldnames=results[0].keys(), lineterminator="\n")
         writer.writeheader()
         writer.writerows(results)

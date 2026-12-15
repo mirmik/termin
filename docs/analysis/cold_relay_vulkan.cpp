@@ -20,6 +20,7 @@
 #include <cstring>
 #include <dlfcn.h>
 #include <set>
+#include <string>
 #include <unistd.h>
 
 namespace {
@@ -42,6 +43,41 @@ namespace {
     } frame;
 
     const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
+    const bool trace_allocations = std::getenv("PROBE_IMAGE_ALLOCATIONS") != nullptr;
+    using Clock = std::chrono::steady_clock;
+    double elapsed_ms(Clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+
+    // One device. Restrict nested measurements to the Player's owner thread.
+    struct Allocation {
+        uint64_t image_bytes = 0, block_bytes = 0;
+        unsigned blocks = 0;
+        double create_ms = 0, vma_ms = 0, allocate_ms = 0;
+    };
+    Allocation* current = nullptr;
+    PFN_vkAllocateMemory allocate_memory = nullptr;
+    VkResult measure_memory(VkDevice device, const VkMemoryAllocateInfo* info,
+                            const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
+        const auto start = Clock::now();
+        const auto result = allocate_memory(device, info, callbacks, memory);
+        const auto ms = elapsed_ms(start);
+        const bool image = gettid() == getpid() && current;
+        if (image)
+            current->allocate_ms += ms;
+        if (image && result == VK_SUCCESS) {
+            current->block_bytes += info->allocationSize;
+            ++current->blocks;
+        }
+        std::fprintf(stderr, "ALLOC_BLOCK %lu %u %.6f %d %d\n", info->allocationSize,
+                     info->memoryTypeIndex, ms, image, result);
+        return result;
+    }
+
+    void release_memory(VmaAllocator, uint32_t, VkDeviceMemory, VkDeviceSize size, void*) {
+        std::fprintf(stderr, "FREE_BLOCK %lu\n", size);
+    }
+
     const bool trace_shaders = std::getenv("PROBE_SHADER_SELECTION") != nullptr;
     const bool trace_bounds = std::getenv("PROBE_MESH_BOUNDS") != nullptr;
     const bool trace_lighting = std::getenv("PROBE_LIGHTING") != nullptr;
@@ -69,6 +105,47 @@ namespace {
         std::fprintf(stderr, "%s %u %u %u %zu %s\n", event, source->pool_index, source->pool_generation,
                      source->version, bytes, source->name ? source->name : source->uuid);
     }
+}
+
+extern "C" VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo* info, VmaAllocator* owner) {
+    static auto create = resolve<decltype(&vmaCreateAllocator)>("vmaCreateAllocator");
+    if (!trace_allocations)
+        return create(info, owner);
+    auto options = *info;
+    auto functions = *info->pVulkanFunctions;
+    if (const auto* mib = std::getenv("PROBE_BLOCK_MIB"))
+        options.preferredLargeHeapBlockSize = std::stoul(mib) << 20;
+    const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+        functions.vkGetInstanceProcAddr(info->instance, "vkGetPhysicalDeviceProperties"));
+    VkPhysicalDeviceProperties gpu{};
+    properties(info->physicalDevice, &gpu);
+    std::fprintf(stderr, "ALLOC_DEVICE %u %u %lu %s\n", gpu.deviceType, gpu.limits.maxMemoryAllocationCount,
+                 options.preferredLargeHeapBlockSize, gpu.deviceName);
+    const VmaDeviceMemoryCallbacks callbacks{nullptr, release_memory, nullptr};
+    options.pDeviceMemoryCallbacks = &callbacks;
+    // VMA resolves device calls dynamically. Override just the allocator's
+    // dispatch entry, leaving the loader and other Vulkan users untouched.
+    allocate_memory = reinterpret_cast<PFN_vkAllocateMemory>(
+        functions.vkGetDeviceProcAddr(info->device, "vkAllocateMemory"));
+    functions.vkAllocateMemory = measure_memory;
+    options.pVulkanFunctions = &functions;
+    return create(&options, owner);
+}
+
+extern "C" VkResult vmaCreateImage(VmaAllocator owner, const VkImageCreateInfo* image,
+                                    const VmaAllocationCreateInfo* options, VkImage* result,
+                                    VmaAllocation* allocation, VmaAllocationInfo* info) {
+    static auto create = resolve<decltype(&vmaCreateImage)>("vmaCreateImage");
+    if (!trace_allocations || gettid() != getpid() || !current)
+        return create(owner, image, options, result, allocation, info);
+    VmaAllocationInfo local{};
+    if (!info) info = &local;
+    const auto start = Clock::now();
+    const auto status = create(owner, image, options, result, allocation, info);
+    current->vma_ms += elapsed_ms(start);
+    if (status == VK_SUCCESS)
+        current->image_bytes += info->size;
+    return status;
 }
 
 extern "C" void vmaDestroyAllocator(VmaAllocator owner) {
@@ -219,6 +296,38 @@ extern "C" bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc
 }
 
 namespace tgfx {
+    TcTextureTransfer TcTextureCache::begin_upload(IRenderDevice& device, const tc_texture* source) {
+        static auto call = resolve<TcTextureTransfer (*)(TcTextureCache*, IRenderDevice&, const tc_texture*)>(
+            "_ZN4tgfx14TcTextureCache12begin_uploadERNS_13IRenderDeviceEPK10tc_texture");
+        if (!trace_allocations || gettid() != getpid())
+            return call(this, device, source);
+        Allocation sample;
+        current = &sample;
+        const auto start = Clock::now();
+        auto transfer = call(this, device, source);
+        const auto total = elapsed_ms(start);
+        current = nullptr;
+        std::fprintf(stderr, "ALLOC_IMAGE %u %u %lu %u %lu %.6f %.6f %.6f %.6f %s\n",
+                     source->width, source->height, sample.image_bytes, sample.blocks, sample.block_bytes,
+                     total, sample.create_ms, sample.vma_ms, sample.allocate_ms,
+                     source->name ? source->name : source->uuid);
+        return transfer;
+    }
+
+    // Defining the virtual key function would emit a second device vtable.
+    extern "C" TextureHandle measure_upload_image(VulkanRenderDevice*, const TextureDesc&)
+        asm("_ZN4tgfx18VulkanRenderDevice19create_upload_imageERKNS_11TextureDescE");
+    TextureHandle measure_upload_image(VulkanRenderDevice* device, const TextureDesc& desc) {
+        static auto call = resolve<TextureHandle (*)(VulkanRenderDevice*, const TextureDesc&)>(
+            "_ZN4tgfx18VulkanRenderDevice19create_upload_imageERKNS_11TextureDescE");
+        if (!trace_allocations || gettid() != getpid() || !current)
+            return call(device, desc);
+        const auto start = Clock::now();
+        const auto handle = call(device, desc);
+        current->create_ms += elapsed_ms(start);
+        return handle;
+    }
+
     ITcTextureUploadQueue* VulkanRenderDevice::texture_upload_queue() {
         static auto call = resolve<ITcTextureUploadQueue* (*)(VulkanRenderDevice*)>(
             "_ZN4tgfx18VulkanRenderDevice20texture_upload_queueEv");

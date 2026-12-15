@@ -177,6 +177,9 @@ namespace tgfx {
             vkDestroySurfaceKHR(instance_, surface_, nullptr);
             surface_ = VK_NULL_HANDLE;
         }
+        VkPhysicalDeviceProperties props{};
+        vkGetPhysicalDeviceProperties(physical_device_, &props);
+        adapter_info_.hardware_class = classify_vulkan_adapter(props.deviceType);
         create_allocator();
         create_command_pool();
         create_ring_ubo();
@@ -204,10 +207,6 @@ namespace tgfx {
                 *this, surface_, info.swapchain_width, info.swapchain_height, info.presentation_mode);
         }
 
-        // Query capabilities
-        VkPhysicalDeviceProperties props;
-        vkGetPhysicalDeviceProperties(physical_device_, &props);
-
         char driver_label[96]{};
         std::snprintf(driver_label,
                       sizeof(driver_label),
@@ -216,7 +215,6 @@ namespace tgfx {
                       props.deviceID,
                       props.driverVersion);
         adapter_info_.backend = BackendType::Vulkan;
-        adapter_info_.hardware_class = classify_vulkan_adapter(props.deviceType);
         adapter_info_.adapter_name = props.deviceName;
         adapter_info_.driver_name = driver_label;
 
@@ -743,6 +741,13 @@ namespace tgfx {
         functions.vkGetDeviceProcAddr = &vkGetDeviceProcAddr;
 
         VmaAllocatorCreateInfo ci{};
+#if defined(__linux__) && !defined(__ANDROID__)
+        // On integrated GPUs a fresh 256 MiB block can stall the window
+        // thread for most of a frame. Keep VMA's size heuristics for small
+        // heaps and dedicated allocations. See ColdRelay measurements #4419.
+        if (adapter_info_.hardware_class == AdapterClass::IntegratedGpu)
+            ci.preferredLargeHeapBlockSize = 128ull * 1024 * 1024;
+#endif
         ci.physicalDevice = physical_device_;
         ci.device = device_;
         ci.instance = instance_;
