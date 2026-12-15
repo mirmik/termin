@@ -35,12 +35,14 @@ def _clean_environment(sdk_root: Path) -> dict[str, str]:
         "PYTHONUSERBASE",
         "TERMIN_PYTHON_OVERLAY",
         "TERMIN_SDK",
+        "TERMIN_CORE_SDK",
+        "TERMIN_CORE_BUILD_ID",
     ):
         env.pop(name, None)
     library_path_name = "PATH" if os.name == "nt" else "LD_LIBRARY_PATH"
     runtime_paths = [sdk_root / "bin", sdk_root / "lib"]
     existing = env.get(library_path_name)
-    if existing:
+    if os.name == "nt" and existing:
         runtime_paths.append(Path(existing))
     env[library_path_name] = os.pathsep.join(str(path) for path in runtime_paths)
     return env

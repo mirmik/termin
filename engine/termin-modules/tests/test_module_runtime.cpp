@@ -1701,12 +1701,32 @@ TEST_CASE("a successful incremental cpp build need not relink the single output"
     CHECK_FALSE(std::filesystem::exists(calls));
     REQUIRE(editor.unload_module("shadow_test"));
 
+    const auto stamp = tmp.path / "build/.termin/shadow_test.module.last_incremental_build";
+    std::string ticks;
+    {
+        std::ifstream input(stamp);
+        REQUIRE(std::getline(input, ticks).good());
+    }
+    REQUIRE_FALSE(ticks.empty());
+    for (const auto& invalid : {std::string{}, ticks + "x", ticks + "\n0", std::string(50, '9')}) {
+        write_text_file(stamp, invalid + "\n");
+        CHECK(editor.needs_rebuild("shadow_test"));
+    }
+    write_text_file(stamp, ticks + "\n");
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
+
     // A replacement from an external build must be judged by its own date.
     std::filesystem::last_write_time(artifact, baseline - std::chrono::hours(1));
     CHECK(editor.needs_rebuild("shadow_test"));
     std::filesystem::last_write_time(artifact, baseline + std::chrono::minutes(90));
     CHECK_FALSE(editor.needs_rebuild("shadow_test"));
     std::filesystem::last_write_time(artifact, baseline);
+    const auto source = tmp.path / "native.cpp";
+    write_text_file(source, "int value = 2;\n");
+    std::filesystem::last_write_time(source, baseline + std::chrono::hours(3));
+    CHECK(editor.needs_rebuild("shadow_test"));
+    std::filesystem::last_write_time(source, baseline);
+    CHECK_FALSE(editor.needs_rebuild("shadow_test"));
     std::filesystem::last_write_time(descriptor, baseline + std::chrono::hours(3));
     CHECK(editor.needs_rebuild("shadow_test"));
 }

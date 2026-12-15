@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from .python_interpreter import resolve_python_executable
@@ -50,7 +52,27 @@ def _python_version_and_paths(py_exec: str) -> dict[str, object]:
     return json.loads(result.stdout)
 
 
-def _copy_tree_contents(source: Path, dest: Path, ignore_names: set[str]) -> None:
+def _copy_file_atomic(source: str | Path, destination: str | Path) -> None:
+    # Truncating a loaded extension can crash processes mapping the old inode,
+    # even when the new bytes are identical. Rename only a completed copy.
+    target = Path(destination)
+    fd, temporary = tempfile.mkstemp(dir=target.parent, prefix=".publish-")
+    try:
+        os.close(fd)
+        shutil.copy2(source, temporary)
+        os.replace(temporary, target)
+    finally:
+        Path(temporary).unlink(missing_ok=True)
+
+
+def _copy_tree_contents(
+    source: Path,
+    dest: Path,
+    ignore_names: set[str],
+    *,
+    atomic: bool = False,
+) -> None:
+    copy_file = _copy_file_atomic if atomic else shutil.copy2
     dest.mkdir(parents=True, exist_ok=True)
     for child in source.iterdir():
         if child.name in ignore_names:
@@ -63,10 +85,11 @@ def _copy_tree_contents(source: Path, dest: Path, ignore_names: set[str]) -> Non
                 child,
                 target,
                 dirs_exist_ok=True,
+                copy_function=copy_file,
                 ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo"),
             )
         else:
-            shutil.copy2(child, target)
+            copy_file(child, target)
 
 
 def _bundled_python_dir_name(version: str, *, free_threaded: bool) -> str:
@@ -179,6 +202,7 @@ def publish_cmake_python_install(
                 source_root,
                 site_packages,
                 set(),
+                atomic=not _is_windows(),
             )
         published_roots.append(source_root)
 

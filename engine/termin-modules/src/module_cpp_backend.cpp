@@ -8,6 +8,7 @@
 #include <array>
 #include <cctype>
 #include <cerrno>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -16,6 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <limits>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
@@ -237,6 +239,11 @@ namespace termin_modules {
             return descriptor.parent_path() / "build" / ".termin" / (descriptor.filename().string() + suffix);
         }
 
+        // libc++ can use 128-bit file clock ticks. Keep the decimal stamp in
+        // the clock's own representation, without narrowing through long long.
+        using FileTicks = std::filesystem::file_time_type::duration::rep;
+        constexpr int kMaxTickChars = std::numeric_limits<FileTicks>::digits10 + 2; // extra digit and sign
+
         std::filesystem::file_time_type single_output_time(const CppModuleConfig& config,
                                                            const std::filesystem::path& stamp) {
             const auto modified = std::filesystem::last_write_time(config.artifact_path);
@@ -245,8 +252,11 @@ namespace termin_modules {
             // Only acknowledge the library that the incremental command left in place.
             // An external build (or a restored older binary) has its own timestamp.
             std::ifstream file(stamp);
-            std::filesystem::file_time_type::duration::rep previous{};
-            if (!(file >> previous)) {
+            std::string text;
+            file >> std::setw(kMaxTickChars) >> text >> std::ws;
+            FileTicks previous{};
+            const auto [end, error] = std::from_chars(text.data(), text.data() + text.size(), previous);
+            if (!file.eof() || file.bad() || error != std::errc{} || end != text.data() + text.size()) {
                 tc::Log::warn("Cannot read incremental build stamp '%s'", stamp.string().c_str());
                 return modified;
             }
@@ -274,8 +284,15 @@ namespace termin_modules {
                     return true; // The library itself records the successful build.
                 std::filesystem::create_directories(stamp.parent_path());
                 std::ofstream file(temporary);
-                if (config.additional_outputs.empty())
-                    file << modified.time_since_epoch().count() << '\n';
+                if (config.additional_outputs.empty()) {
+                    char text[kMaxTickChars];
+                    const auto [end, error] =
+                        std::to_chars(text, text + sizeof(text), modified.time_since_epoch().count());
+                    if (error == std::errc{})
+                        file.write(text, end - text).put('\n');
+                    else
+                        file.setstate(std::ios::failbit);
+                }
                 file.close();
                 if (!file) {
                     record.error_message = "Cannot create build stamp '" + temporary.string() + "'";
