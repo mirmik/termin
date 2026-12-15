@@ -285,6 +285,7 @@ struct VertexInput {
             tc_shader_handle base_shader = tc_shader_handle_invalid();
             MaterialShaderVariantBatch variants{shadow_material_pass_contract()};
             const std::function<void(TcShader)>* emit = nullptr;
+            ScenePipelineSelection* selection = nullptr;
         };
 
         bool collect_shadow_drawable_shader_usages(tc_component* tc, void* user_data) {
@@ -324,6 +325,16 @@ struct VertexInput {
                 // dependencies retained in shader_usages for ownership and
                 // invalidation.
                 for (const RenderTask& task : tasks) {
+                    if (data->selection) {
+                        for (float slope : data->selection->inputs.shadow_slopes) {
+                            tgfx::RasterState raster;
+                            raster.cull = tgfx::CullMode::Front;
+                            raster.depth_bias_enabled = slope != 0.0f;
+                            raster.depth_bias_slope = slope;
+                            data->selection->add_mesh(task.final_shader_owner(), item,
+                                                      ScenePipelineUsage::Input::Position, raster);
+                        }
+                    }
                     for (uint32_t i = 0; i < task.shader_usage_count; ++i) {
                         const auto& shader = task.owned_shader_usages[i];
                         if (shader.is_executable()) {
@@ -389,6 +400,11 @@ struct VertexInput {
 
     void ShadowPass::collect_scene_shader_usages(tc_scene_handle scene,
                                                  const std::function<void(TcShader)>& emit) const {
+        collect_scene_render_usages(scene, emit, nullptr);
+    }
+
+    void ShadowPass::collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                                 ScenePipelineSelection* selection) const {
         if (!emit) {
             return;
         }
@@ -409,6 +425,7 @@ struct VertexInput {
         CollectShadowShaderUsagesData data;
         data.base_shader = shadow_shader_handle_;
         data.emit = &emit;
+        data.selection = selection;
 
         tc_scene_foreach_drawable(scene, collect_shadow_drawable_shader_usages, &data, TC_SCENE_FILTER_NONE, 0);
     }

@@ -4,6 +4,7 @@ GUARD_TEST_MAIN();
 
 #include "termin/materials/shader_parser.hpp"
 #include "termin/materials/slang_vertex_inputs.hpp"
+#include "termin/render/bloom_pass.hpp"
 #include "termin/render/color_pass.hpp"
 #include "termin/render/skybox_pass.hpp"
 #include "tgfx2/builtin_shader_sources.hpp"
@@ -789,6 +790,42 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
     REQUIRE(!skybox.source.empty());
     CHECK(skybox.source.find("@program Skybox") != std::string::npos);
 
+    tc_shader_shutdown();
+}
+
+TEST_CASE("Bloom prepares distinct fullscreen programs with internal and composite attachments") {
+    tc_shader_init();
+    for (int levels : {1, 5}) {
+        termin::BloomPass pass;
+        pass.mip_levels = levels;
+        tgfx::PipelineCacheKeyState output;
+        output.color_formats[0] = tgfx::PixelFormat::RGBA8_UNorm;
+        std::vector<termin::ScenePipelineUsage> usages;
+        termin::ScenePipelineSelection selection{output, usages};
+        for (int visit = 0; visit < 2; ++visit) {
+            size_t emitted = 0;
+            pass.collect_scene_render_usages(TC_SCENE_HANDLE_INVALID, [&](termin::TcShader shader) {
+                CHECK(shader.is_valid());
+                ++emitted;
+            }, &selection);
+            CHECK_EQ(emitted, levels == 1 ? 4u : 5u);
+            REQUIRE_EQ(usages.size(), emitted);
+        }
+        for (const auto& usage : usages) {
+            const auto& key = usage.state;
+            CHECK(usage.input == termin::ScenePipelineUsage::Input::Fullscreen);
+            CHECK(key.depth_format == tgfx::PixelFormat::Undefined);
+            CHECK_FALSE(key.depth_stencil.depth_test);
+            CHECK_FALSE(key.depth_stencil.depth_write);
+            CHECK(key.raster.cull == tgfx::CullMode::None);
+            REQUIRE_EQ(key.vertex_layouts.size(), 1u);
+            CHECK_EQ(key.vertex_layouts[0].stride, 4u * sizeof(float));
+            const auto shader = usage.shader.read();
+            REQUIRE(shader.get() != nullptr);
+            const bool composite = std::string_view(shader->name) == "BloomCompositeFS";
+            CHECK(key.color_formats[0] == (composite ? tgfx::PixelFormat::RGBA8_UNorm : tgfx::PixelFormat::RGBA16F));
+        }
+    }
     tc_shader_shutdown();
 }
 

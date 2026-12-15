@@ -4,6 +4,8 @@
 #include <tgfx2/vulkan/vulkan_render_device.hpp>
 #include <tgfx2/tc_shader_cache.hpp>
 #include <tgfx2/pipeline_cache.hpp>
+#include <termin/render/shader_usage_collector.hpp>
+#include <algorithm>
 #include <chrono>
 #include <tgfx/resources/tc_shader.h>
 #include <tcbase/profiler_scope.hpp>
@@ -109,6 +111,23 @@ namespace {
     }
 }
 
+// Keep shader selection and scene loading identical in the paired runs.
+// Drop only the new pipeline requests, before device-side resolution.
+namespace termin {
+    std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,
+                                                            tgfx::PixelFormat output,
+                                                            std::vector<ScenePipelineUsage>* plans,
+                                                            ScenePipelineInputs inputs) {
+        static auto call = resolve<decltype(&collect_render_usages_for_pipeline)>(
+            "_ZN6termin34collect_render_usages_for_pipelineE15tc_scene_handleRKNS_14RenderPipelineEN4tgfx11PixelFormatE"
+            "PSt6vectorINS_18ScenePipelineUsageESaIS7_EENS_19ScenePipelineInputsE", "libtermin_render.so");
+        auto shaders = call(scene, pipeline, output, plans, inputs);
+        if (plans && std::getenv("PROBE_COLOR_ONLY"))
+            std::erase_if(*plans, [](const auto& usage) { return usage.input != ScenePipelineUsage::Input::MaterialMesh; });
+        return shaders;
+    }
+}
+
 extern "C" VkResult vkCreateDevice(VkPhysicalDevice physical, const VkDeviceCreateInfo* info,
                                      const VkAllocationCallbacks* alloc, VkDevice* device) {
     static auto call = resolve<PFN_vkCreateDevice>("vkCreateDevice");
@@ -191,8 +210,10 @@ namespace tgfx {
             "_ZN4tgfx13PipelineCache7prepareESt6vectorINS_16PipelineCacheKeyESaIS2_EE", "libtermin_graphics2.so.0");
         static size_t serial = 0;
         for (const auto& key : keys) {
-            planned.emplace(key, ++serial);
-            std::fprintf(stderr, "PLAN\t%zu\t%zu\n", serial, PipelineCacheKeyHash{}(key));
+            // Explicit preload and transition may submit the same pending
+            // lookup twice. Only the first registration can produce a USED.
+            if (planned.emplace(key, ++serial).second)
+                std::fprintf(stderr, "PLAN\t%zu\t%zu\n", serial, PipelineCacheKeyHash{}(key));
         }
         return call(this, std::move(keys));
     }

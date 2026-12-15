@@ -1,5 +1,7 @@
 #include "scene_shader_preparation.hpp"
 #include "rendering_manager_utils.hpp"
+#include "scene_light_collector.hpp"
+#include <tgfx2/render_context.hpp>
 #include <chrono>
 #include <core/tc_scene_render_mount.h>
 #include <tcbase/profiler_scope.hpp>
@@ -67,8 +69,9 @@ namespace termin::engine_detail {
         return &usages_;
     }
 
-    bool ScenePipelinePreparation::advance(tgfx::IRenderDevice* device, tgfx::PipelineCache* cache) {
+    bool ScenePipelinePreparation::advance(tgfx::RenderContext2* context, tgfx::PipelineCache* cache) {
         if (usages_.empty()) return true;
+        auto* device = context ? &context->device() : nullptr;
         const tc::ProfilerScope scope("Scene pipeline preparation", tc_profiler_enabled());
         if (!cache || !device || lifetime_.expired() || device != device_ ||
             device->shader_artifact_revision() != artifact_revision_)
@@ -82,7 +85,7 @@ namespace termin::engine_detail {
             std::vector<tgfx::PipelineCacheKey> keys;
             keys.reserve(usages_.size());
             for (const auto& usage : usages_)
-                keys.push_back(usage.resolve(*device));
+                keys.push_back(usage.resolve(*context));
             batch_ = cache->prepare(std::move(keys));
         }
         const auto status = cache->advance(*batch_);
@@ -110,8 +113,17 @@ namespace termin::engine_detail {
             if (!config.enabled || !config.name || !*config.name) continue;
             Target target{config.pipeline_uuid ? config.pipeline_uuid : "",
                           config.pipeline_name ? config.pipeline_name : "", target_color(config)};
-            if (std::find(result.begin(), result.end(), target) == result.end())
+            // A pipeline shared by several cameras needs the union of their layers.
+            const auto mask = config.layer_mask ? config.layer_mask : UINT64_MAX;
+            auto same = std::find_if(result.begin(), result.end(), [&](const Target& t) {
+                return t.uuid == target.uuid && t.name == target.name && t.output == target.output;
+            });
+            if (same == result.end()) {
+                target.layer_mask = mask;
                 result.push_back(std::move(target));
+            } else {
+                same->layer_mask |= mask;
+            }
         }
         for (size_t i = 0; i < mount->pipeline_template_count; ++i) {
             const auto source = mount->pipeline_templates[i];
@@ -147,6 +159,15 @@ namespace termin::engine_detail {
             selection.device = device;
             selection.lifetime = device->lifetime_token();
             selection.targets = targets(scene);
+            if (plans && !selection.targets.empty()) {
+                for (const auto& light : rendering_manager_detail::collect_lights(scene)) {
+                    if (light.type != LightType::Directional || !light.shadows.enabled) continue;
+                    const auto slope = static_cast<float>(light.shadows.normal_bias);
+                    if (std::find(selection.shadow_slopes.begin(), selection.shadow_slopes.end(), slope) ==
+                        selection.shadow_slopes.end())
+                        selection.shadow_slopes.push_back(slope);
+                }
+            }
         } else if (selection.targets != targets(scene)) {
             throw std::runtime_error("render targets changed during shader selection");
         }
@@ -157,8 +178,14 @@ namespace termin::engine_detail {
         }
         auto& selected = selection.selected;
         auto& versions = selection.versions;
-        auto collect = [&](const RenderPipeline& pipeline, tgfx::PixelFormat output) {
-            auto usages = collect_render_usages_for_pipeline(scene, pipeline, output, plans);
+        auto collect = [&](const RenderPipeline& pipeline, const Target& item) {
+            ScenePipelineInputs inputs{item.layer_mask, selection.shadow_slopes};
+            if (plans) {
+                auto* ctx = manager.render_engine()->tgfx2_ctx();
+                inputs.depth_compare = ctx->depth_func();
+                inputs.blend = ctx->blend_state();
+            }
+            auto usages = collect_render_usages_for_pipeline(scene, pipeline, item.output, plans, inputs);
             if (!compile) return;
             for (const auto& usage : usages) {
                 auto shader = usage.read();
@@ -189,7 +216,7 @@ namespace termin::engine_detail {
                 if (pipeline.is_valid() && Clock::now() >= deadline) return false;
             }
             if (pipeline.is_valid()) {
-                collect(pipeline, item.output);
+                collect(pipeline, item);
                 pipeline.destroy();
             }
             ++selection.next;

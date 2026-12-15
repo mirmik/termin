@@ -493,7 +493,8 @@ namespace termin {
                             (work && prepared->next == Preparation::Stage::WaitingForLightmaps);
                         if (work) prepared->extra = loader->submit_resources(std::move(work));
                         const bool programs_ready = prepared->next == Preparation::Stage::Done && !prepared->extra &&
-                            prepared->pipelines.advance(device, engine ? engine->tgfx2_pipeline_cache() : nullptr);
+                            prepared->pipelines.advance(engine ? engine->tgfx2_ctx() : nullptr,
+                                                        engine ? engine->tgfx2_pipeline_cache() : nullptr);
                         using MeshPolicy = SceneUploadPreparation::MeshPolicy;
                         const auto mesh_policy = scene_request(_context).explicit_preload ? MeshPolicy::Preload :
                             prepared->pipelines.pending() ? MeshPolicy::PipelinesPending : MeshPolicy::FinishOnly;

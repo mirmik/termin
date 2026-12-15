@@ -81,16 +81,18 @@ namespace {
     struct PlannedPass final : CxxFramePass, RasterScopeProvider, SceneShaderUsageProvider {
         TcShader program;
         uint32_t views = 1;
+        RasterScopePlan::Scope scope = RasterScopePlan::Scope::Shared;
+        const char* resource = "color";
         explicit PlannedPass(TcShader program)
             : program(std::move(program)) {
             pass_name_set("Test color");
             tc_pass_set_side_effect(tc_pass_ptr(), true);
         }
         RasterScopePlan raster_scope_plan() const override {
-            return {"color", views};
+            return {resource, views, {}, {}, false, scope};
         }
         std::set<const char*> compute_writes() const override {
-            return {"color"};
+            return {resource};
         }
         void collect_scene_shader_usages(tc_scene_handle, const std::function<void(TcShader)>& emit) const override {
             emit(program);
@@ -232,6 +234,52 @@ TEST_CASE("Raster plans preserve formats, attachment presence, sample count and 
             CHECK(plan_raster_targets(pipeline, PixelFormat::Undefined).empty());
             pipeline.destroy();
         }
+    }
+}
+
+TEST_CASE("A standalone raster pass does not inherit a later resolve or the default viewport format") {
+    RenderPipeline pipeline("standalone");
+    auto* pass = new PlannedPass({});
+    pass->scope = RasterScopePlan::Scope::Standalone;
+    pipeline.add_pass(pass->tc_pass_ptr());
+    pipeline.add_pass((new Resolve(1))->tc_pass_ptr());
+    ResourceSpec source("color", "fbo");
+    source.format = "rgba16f";
+    source.samples = 4;
+    pipeline.add_spec(source);
+    source.resource = "resolved";
+    source.samples = 1;
+    pipeline.add_spec(source);
+    auto targets = plan_raster_targets(pipeline, PixelFormat::RGBA8_UNorm, CompareOp::LessEqual);
+    REQUIRE(targets.contains(pass->tc_pass_ptr()));
+    const auto& color = targets.at(pass->tc_pass_ptr());
+    CHECK_EQ(color.color_resolve_mask, 0u);
+    CHECK_EQ(color.sample_count, 4u);
+    CHECK(color.depth_stencil.depth_compare == CompareOp::LessEqual);
+    CHECK(color.color_formats[0] == PixelFormat::RGBA16F);
+    pipeline.destroy();
+}
+
+TEST_CASE("Raster plans distinguish the viewport from a depth-only shadow map") {
+    for (bool shadow : {false, true}) {
+        RenderPipeline pipeline("output");
+        auto* pass = new PlannedPass({});
+        pass->scope = shadow ? RasterScopePlan::Scope::DepthOnly : RasterScopePlan::Scope::Standalone;
+        pass->resource = shadow ? "shadow" : "RT_COLOR";
+        pipeline.add_pass(pass->tc_pass_ptr());
+        if (!shadow) {
+            ResourceSpec source("RT_COLOR", "fbo");
+            source.format = "rgba8";
+            source.has_depth = false;
+            pipeline.add_spec(source);
+        }
+        auto targets = plan_raster_targets(pipeline, PixelFormat::RGBA16F);
+        REQUIRE(targets.contains(pass->tc_pass_ptr()));
+        const auto& key = targets.at(pass->tc_pass_ptr());
+        CHECK_EQ(key.color_format_count, shadow ? 0u : 1u);
+        CHECK(key.depth_format == (shadow ? PixelFormat::D32F : PixelFormat::Undefined));
+        if (!shadow) CHECK(key.color_formats[0] == PixelFormat::RGBA16F);
+        pipeline.destroy();
     }
 }
 

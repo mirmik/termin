@@ -271,11 +271,12 @@ namespace termin {
 
     std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,
                                                             tgfx::PixelFormat output,
-                                                            std::vector<ScenePipelineUsage>* plans) {
+                                                            std::vector<ScenePipelineUsage>* plans,
+                                                            ScenePipelineInputs inputs) {
         static auto call = resolve<decltype(&collect_render_usages_for_pipeline)>(
             "_ZN6termin34collect_render_usages_for_pipelineE15tc_scene_handleRKNS_14RenderPipelineEN4tgfx11PixelFormatE"
-            "PSt6vectorINS_18ScenePipelineUsageESaIS7_EE", "libtermin_render.so");
-        auto usages = call(scene, pipeline, output, plans);
+            "PSt6vectorINS_18ScenePipelineUsageESaIS7_EENS_19ScenePipelineInputsE", "libtermin_render.so");
+        auto usages = call(scene, pipeline, output, plans, inputs);
         if (trace_shaders) {
             for (const auto& usage : usages) {
                 auto shader = usage.read();

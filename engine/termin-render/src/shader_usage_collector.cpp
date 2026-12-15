@@ -14,6 +14,9 @@
 #include <termin/render/render_pipeline.hpp>
 #include <termin/render/raster_plan.hpp>
 #include <termin/render/material_pipeline.hpp>
+#include <termin/render/render_item_collection.hpp>
+#include <tgfx2/render_context.hpp>
+#include <tgfx2/tc_mesh_bridge.hpp>
 #include <tgfx2/tc_shader_bridge.hpp>
 #include <stdexcept>
 #include <termin/render/scene_shader_usage_provider.hpp>
@@ -59,17 +62,64 @@ namespace termin {
 
     } // namespace
 
-    tgfx::PipelineCacheKey ScenePipelineUsage::resolve(tgfx::IRenderDevice& device) const {
+    void ScenePipelineSelection::add(const TcShader& shader, const tgfx::PipelineCacheLookupKey& key,
+                                     ScenePipelineUsage::Input input) const {
+        for (const auto& usage : usages)
+            if (usage.input == input && tc_shader_handle_eq(usage.shader.handle, shader.handle) &&
+                tgfx::PipelineCacheKeyEqual{}(usage.state, key))
+                return;
+        auto version = shader.read();
+        if (version && tc_shader_is_executable(version.get()))
+            usages.push_back({TcShader::snapshot(version.get()), tgfx::PipelineCacheKey(key), input});
+    }
+
+    void ScenePipelineSelection::add_mesh(const TcShader& shader, const tc_render_item& item,
+                                          ScenePipelineUsage::Input input, tgfx::RasterState raster) const {
+        if (item.kind != TC_RENDER_ITEM_KIND_MESH) return;
+        auto mesh = read_render_item_mesh(item.payload.mesh);
+        tgfx::VertexLayoutDesc layout{};
+        tgfx::PipelineCacheLookupKey key;
+        static_cast<tgfx::PipelineCacheKeyState&>(key) = target;
+        if (!mesh || !tgfx::describe_tc_submesh(mesh.get(), item.payload.mesh.submesh_index, layout, key.topology))
+            return;
+        key.raster = raster;
+        key.blend = inputs.blend;
+        key.blend.enabled = false;
+        key.depth_stencil.depth_test = key.depth_stencil.depth_write = key.depth_format != tgfx::PixelFormat::Undefined;
+        key.vertex_layouts = std::span(&layout, 1);
+        key.vertex_layouts_hash = tgfx::hash_vertex_layout_descs(&layout, 1);
+        add(shader, key, input);
+    }
+
+    void ScenePipelineSelection::add_fullscreen(const TcShader& shader) const {
+        tgfx::PipelineCacheLookupKey key;
+        static_cast<tgfx::PipelineCacheKeyState&>(key) = target;
+        key.depth_format = tgfx::PixelFormat::Undefined;
+        key.depth_stencil.depth_test = key.depth_stencil.depth_write = false;
+        key.raster.cull = tgfx::CullMode::None;
+        key.blend.src_alpha = key.blend.src_color;
+        key.blend.dst_alpha = key.blend.dst_color;
+        auto layout = tgfx::RenderContext2::fullscreen_quad_vertex_layout_desc();
+        key.vertex_layouts = std::span(&layout, 1);
+        key.vertex_layouts_hash = tgfx::hash_vertex_layout_descs(&layout, 1);
+        add(shader, key, ScenePipelineUsage::Input::Fullscreen);
+    }
+
+    tgfx::PipelineCacheKey ScenePipelineUsage::resolve(tgfx::RenderContext2& context) const {
         const auto source = shader.read();
         Tgfx2ShaderView view;
-        if (!source || !tc_shader_resolve_tgfx2(source.get(), &device, &view))
+        if (!source || !tc_shader_resolve_tgfx2(source.get(), &context.device(), &view))
             throw std::runtime_error("failed to resolve scene graphics pipeline shader");
         auto key = state;
-        key.vertex_shader = view.vertex_shader;
+        key.vertex_shader = input == Input::Fullscreen ? context.fsq_vertex_shader() : view.vertex_shader;
         key.fragment_shader = view.fragment_shader;
-        if (input == Input::MaterialMesh) {
-            const auto semantics = material_mesh_vertex_input_for_shader(view.resolved_shader.get(),
-                                                                          MaterialMeshVertexInput::FullMaterial);
+        if (!key.vertex_shader || !key.fragment_shader)
+            throw std::runtime_error(std::string("missing pipeline shader stage for ") + source->uuid);
+        if (input != Input::Exact && input != Input::Fullscreen) {
+            const auto base = input == Input::Position ? MaterialMeshVertexInput::Position :
+                              input == Input::PositionNormal ? MaterialMeshVertexInput::PositionNormal :
+                              MaterialMeshVertexInput::FullMaterial;
+            const auto semantics = material_mesh_vertex_input_for_shader(view.resolved_shader.get(), base);
             tgfx::VertexLayoutDesc filtered{};
             if (key.vertex_layouts.size() != 1 ||
                 !material_mesh_vertex_layout(key.vertex_layouts.front(), semantics, filtered))
@@ -103,7 +153,8 @@ namespace termin {
 
     std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,
                                                              tgfx::PixelFormat output,
-                                                             std::vector<ScenePipelineUsage>* plans) {
+                                                             std::vector<ScenePipelineUsage>* plans,
+                                                             ScenePipelineInputs inputs) {
         std::vector<TcShader> shaders;
         std::unordered_set<std::string> seen;
 
@@ -117,7 +168,7 @@ namespace termin {
         }
 
         ShaderUsageCollectContext ctx{&shaders, &seen, "collect_shader_usages_for_pipeline"};
-        const auto targets = plans ? plan_raster_targets(pipeline, output) : RasterTargets{};
+        const auto targets = plans ? plan_raster_targets(pipeline, output, inputs.depth_compare) : RasterTargets{};
         const size_t pass_count = pipeline.pass_count();
         for (size_t i = 0; i < pass_count; ++i) {
             const tc_pass* pass = pipeline.get_pass_at(i);
@@ -138,7 +189,7 @@ namespace termin {
             }
             auto emit = [&](TcShader shader) { append_shader_usage(shader, &ctx); };
             if (auto target = targets.find(pass); target != targets.end()) {
-                ScenePipelineSelection selection{target->second, *plans};
+                ScenePipelineSelection selection{target->second, *plans, inputs};
                 scene_provider->collect_scene_render_usages(scene, emit, &selection);
             } else {
                 scene_provider->collect_scene_shader_usages(scene, emit);

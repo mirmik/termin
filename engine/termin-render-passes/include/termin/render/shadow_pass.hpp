@@ -16,6 +16,7 @@
 #include "termin/render/render_scene_item_collector.hpp"
 #include "termin/render/resource_spec.hpp"
 #include "termin/render/scene_shader_usage_provider.hpp"
+#include <termin/render/raster_plan.hpp>
 #include "termin/render/shadow_camera.hpp"
 #include "termin/render_passes/export.h"
 #include "tgfx/render_state.hpp"
@@ -98,7 +99,7 @@ namespace termin {
      *
      * Returns list of ShadowMapResult for use by ColorPass.
      */
-    class TERMIN_RENDER_PASSES_API ShadowPass : public CxxFramePass, public SceneShaderUsageProvider {
+    class TERMIN_RENDER_PASSES_API ShadowPass : public CxxFramePass, public SceneShaderUsageProvider, public RasterScopeProvider {
     public:
         // Pass configuration
         std::string output_res = "shadow_maps";
@@ -157,6 +158,11 @@ namespace termin {
 
         // Override from CxxFramePass
         void execute(ExecuteContext& ctx) override;
+        RasterScopePlan raster_scope_plan() const override {
+            return {{}, 1, {}, {}, false, RasterScopePlan::Scope::DepthOnly};
+        }
+        void collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                         ScenePipelineSelection* selection) const override;
         void collect_scene_shader_usages(tc_scene_handle scene,
                                          const std::function<void(TcShader)>& emit) const override;
 

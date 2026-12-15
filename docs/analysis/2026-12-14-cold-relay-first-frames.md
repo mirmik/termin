@@ -1047,7 +1047,7 @@ TimeSpection 16,5, Shadow 15,0, ActorAttributePass 9,9 и Bloom 0,04.
 
 ```bash
 g++ -std=c++20 -DTGFX2_HAS_VULKAN -Wall -Wextra -O2 -shared -fPIC -Isdk/include \
-    docs/analysis/cold_relay_pipelines.cpp -Lsdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
+    -Isdk/include/tcbase docs/analysis/cold_relay_pipelines.cpp -Lsdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
     -ltermin_graphics -ltermin_base -ldl -o "$run/pipelines.so"
 mkdir "$run/driver" "$run/driver2"
 measure_relay_pipelines() {
@@ -1140,7 +1140,7 @@ Xvfb. Каждый замер начинается в новом процесс�
   пять в Bloom, три в Normal, два в Shadow, по одному в ActorAttributePass,
   TimeSpection, FogOfWar и NavMeshPost. В `auto` они заняли 114,1 мс
   внутри драйвера. Первое появление каждого такого ключа по-прежнему
-  синхронное. Их дальнейший разбор ведётся в #4385.
+  синхронное. [Результаты #4385 и проверка расширенного плана](#pipeline-coverage).
 * В `auto` и `restore` собственное время ColorPass составляет 145–149 мс,
   построение границ и индекса фаз RenderItem 71–73 мс, Skybox около
   68 мс. Эти области уже отслеживаются в #4365, #4367, #4366.
@@ -1274,8 +1274,110 @@ python3 docs/analysis/cold_relay_pipeline_preparation.py \
 
 ```bash
 measure_relay_pipelines control __GL_SHADER_DISK_CACHE=0 PROBE_SKIP_PIPELINE_PREPARATION=1
-measure_relay_pipelines keys_off __GL_SHADER_DISK_CACHE=0
-measure_relay_pipelines keys_warm __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_PATH="$run/nvidia"
+measure_relay_pipelines keys_off __GL_SHADER_DISK_CACHE=0 PROBE_COLOR_ONLY=1
+measure_relay_pipelines keys_warm __GL_SHADER_DISK_CACHE=1 __GL_SHADER_DISK_CACHE_PATH="$run/nvidia" PROBE_COLOR_ONLY=1
 python3 docs/analysis/cold_relay_pipeline_preparation.py --control-log "$run/control.log" \
     "$run"/{control,keys_off,keys_warm}.log
+```
+
+## Подготовка остальных проходов {#pipeline-coverage}
+
+15 декабря, #4385, #4432–4434. [Таблица всех 19 ключей](cold_relay_pipeline_coverage.csv)
+составлена по сохранённым трассам AionShad на `f758c1b65`. В `control`
+и `keys_off` артефакты проекта готовы, `__GL_SHADER_DISK_CACHE=0`.
+В первом процессе отключена вся подготовка конвейеров, во втором готов
+ColorPass. У всех 19 совпадают описания, отпечатки стадий и версии.
+Все созданы в первом кадре. На потоке окна полный путь создания занял
+123,02 и 126,71 мс, из них в Vulkan 111,37 и 114,07 мс. В `keys_warm`
+с прогретым кешем NVIDIA это 2,30 и 0,68 мс. Это исходные замеры до
+расширения плана. Новая сборка проверена на Radeon.
+
+| Проход | Ключей | Vulkan в keys_off, мс | Данные до активации |
+| --- | ---: | ---: | --- |
+| Normal | 3 | 21,29 | Выбранная программа, позиции и нормали. Шаг вершины 48, 56 или 80 байт |
+| FogOfWar | 1 | 20,38 | Фрагментная программа игры, полноэкранный прямоугольник и формат выхода |
+| Depth | 5 | 17,93 | Два статических входа для R16F, они же и скелетный вход для R32F |
+| TimeSpection | 1 | 17,11 | Фаза материала TimeModifier и полноэкранный прямоугольник |
+| Shadow | 2 | 14,06 | Статический и скелетный входы, D32F без цвета, отсечение передних граней и смещение от источника |
+| NavMeshPost | 1 | 13,92 | Фаза материала NavMeshPost и полноэкранный прямоугольник |
+| ActorAttributePass | 1 | 9,33 | Геометрия потомков ObjectController и вариант программы для скелетной анимации |
+| Bloom | 5 | 0,04 | Четыре промежуточные стадии RGBA16F и сборка результата в выход камеры |
+
+Основной выигрыш дают первые семь строк. Bloom использует тот же вход,
+что и прочие полноэкранные эффекты. Отдельная очередь для него не нужна.
+Для всех восьми полноэкранных ключей нужен реальный вершинный шейдер
+контекста. В CSV их поле `version` равно `-`, поскольку зонд привязывает
+версию программы к её вершинной стадии. В самом ключе есть отпечатки
+обеих стадий. [Планирование целей и входов](../architecture/2026-12-14-scene-loading.md#scene-pipelines)
+проходит без запуска игровой логики или рисования скрытой сцены.
+
+### Проверка на Aurora
+
+На контрольной копии с прежним набором проходов сравнили Termin
+`6fb574c48` и сборку с изменениями. При отключённом кеше Mesa за два
+входа из 19 синхронных созданий осталось **ноль**. Кадр 1 занял 149,34
+и 113,88 мс. Самый длинный шаг выбора программ вырос с 11,98 до 12,87 мс,
+разрешения ключей с 10,33 до 14,77 мс. В фоне подготовлены 29 ключей,
+включая статические предметы у персонажей. Этот дополнительный вариант
+занял 1,23 мс в драйвере и не понадобился в контрольных кадрах.
+Остальные 28 совпали с запуском без подготовки на той же сборке.
+
+В ChronoSquad `0fffa58` с изменениями игровых проходов этот статический
+вариант виден уже в кадре 1. В Depth добавился скелетный вход для R16F.
+Теперь вне ColorPass нужен **21** ключ. Для сравнения на одном SDK зонд
+с `PROBE_COLOR_ONLY=1` оставляет только планы ColorPass после общего
+выбора программ. Обе ветки получают одинаковые артефакты и данные сцены.
+В каждой паре отдельные процессы Xvfb 960×540, Vulkan, Radeon, 60 FPS.
+В чётных парах порядок обратный. В таблице медианы четырёх пар, все
+длительности в мс. [Все 16 запусков](cold_relay_pipeline_pairs.csv).
+
+| Кеш Mesa | Подготовка | Созданий в миссии | Vulkan в миссии | Выбор | Разрешение | Кадр 1 | Enter → кадр 20 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Отключён | Color | 21 | 30,96 | 20,35 | 10,76 | 171,44 | 6707 |
+| Отключён | Все проходы | 0 | 0 | 20,57 | 15,50 | 138,33 | 6660 |
+| Прогрет | Color | 21 | 3,06 | 20,20 | 10,93 | 186,46 | 5863 |
+| Прогрет | Все проходы | 0 | 0 | 20,64 | 15,60 | 151,71 | 5801 |
+
+Во всех восьми парах первый кадр стал короче. В прогретом режиме разница
+превышает стоимость самих вызовов Vulkan. Время подготовки влияет также на
+[передачу мешей до активации](2026-12-15-cold-relay-loading.md#mesh-uploads).
+По этим данным нельзя приписать всю разницу работе драйвера. Разброс
+времени до кадра 20 перекрывает изменение медиан. Максимальный интервал
+опроса SDL в меню при полном плане составил 29,38 мс.
+
+В полном плане 31 ключ. За два входа использованы 29, ровно как
+в контрольном запуске без подготовки. Два оставшихся варианта следов
+на снегу появляются при движении. Повторный вход не дал новых созданий
+на исполнителе или в кадре. С `--preload --repeat` все 31 вызов завершились
+до `PRELOADED`. С `--capture --fixed-step` кадры 1 и 20 обоих входов
+совпали побайтно в обеих версиях сцены со своими контрольными кадрами.
+Валидация Vulkan с `TGFX2_GPU_VALIDATION_REQUIRED=1` ошибок не обнаружила.
+
+### Повторение на актуальной сцене
+
+Используйте [библиотеки диагностики и функцию запуска](#pipeline-creation).
+Прогрейте кеши проекта и отдельный `MESA_SHADER_CACHE_DIR` перед серией.
+Флаги `PROBE_*` понимает только диагностическая библиотека. Передайте
+дополнительные отпечатки явно, если эти варианты присутствуют в плане
+и отсутствуют в контроле. При изменении сцены заново сверьте их с трассой.
+
+```bash
+measure_relay_pipelines realctrl PROBE_SKIP_PIPELINE_PREPARATION=1 MESA_SHADER_CACHE_DISABLE=true
+for i in 1 2 3 4; do
+    modes=(off warm)
+    groups=(color full)
+    if (( i % 2 == 0 )); then modes=(warm off); groups=(full color); fi
+    for mode in "${modes[@]}"; do
+        for group in "${groups[@]}"; do
+            flags=()
+            if [[ $mode == off ]]; then flags+=(MESA_SHADER_CACHE_DISABLE=true); fi
+            if [[ $group == color ]]; then flags+=(PROBE_COLOR_ONLY=1); fi
+            measure_relay_pipelines "${group}_${mode}_$i" "${flags[@]}"
+        done
+    done
+done
+check=(python3 docs/analysis/cold_relay_pipeline_preparation.py --control-log "$run/realctrl.log"
+       --extra-key e330f3eb1dc42110 --extra-key 455181aa3ec89635)
+"${check[@]}" --color-only "$run"/color_{off,warm}_{1..4}.log
+"${check[@]}" --all-passes "$run"/full_{off,warm}_{1..4}.log
 ```

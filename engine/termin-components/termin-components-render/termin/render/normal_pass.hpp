@@ -9,7 +9,7 @@ extern "C" {
 
 namespace termin {
 
-    class ENTITY_API NormalPass : public GeometryPassBase {
+    class ENTITY_API NormalPass : public GeometryPassBase, public RasterScopeProvider {
     private:
         // Lazy tgfx2 resources used by execute_with_data_tgfx2. Shader lives
         // on the tc_shader registry (hash-based dedup) so Play/Stop doesn't
@@ -52,6 +52,14 @@ namespace termin {
                                      const Mat44f& projection,
                                      uint64_t layer_mask = 0xFFFFFFFFFFFFFFFFULL,
                                      uint64_t render_category_mask = 0xFFFFFFFFFFFFFFFFULL);
+
+        RasterScopePlan raster_scope_plan() const override {
+            return {output_res, 1, {}, {}, false, RasterScopePlan::Scope::Standalone};
+        }
+        void collect_scene_render_usages(tc_scene_handle scene, const std::function<void(TcShader)>& emit,
+                                         ScenePipelineSelection* selection) const override {
+            collect_geometry_usages(scene, emit, selection, ScenePipelineUsage::Input::PositionNormal);
+        }
 
         void execute(ExecuteContext& ctx) override;
 

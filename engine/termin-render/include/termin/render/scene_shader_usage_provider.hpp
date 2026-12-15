@@ -1,6 +1,7 @@
 #pragma once
 
 #include <functional>
+#include <span>
 
 #include <termin/render/render_export.hpp>
 #include <tgfx/resources/tc_material.h>
@@ -10,7 +11,10 @@
 
 extern "C" {
 #include <core/tc_scene_pool.h>
+#include <core/tc_render_item.h>
 }
+
+namespace tgfx { class RenderContext2; }
 
 namespace termin {
 
@@ -19,15 +23,29 @@ namespace termin {
     struct RENDER_API ScenePipelineUsage {
         TcShader shader;
         tgfx::PipelineCacheKey state;
-        enum class Input { Exact, MaterialMesh };
+        enum class Input { Exact, MaterialMesh, Position, PositionNormal, Fullscreen };
         Input input = Input::Exact;
 
-        tgfx::PipelineCacheKey resolve(tgfx::IRenderDevice& device) const;
+        tgfx::PipelineCacheKey resolve(tgfx::RenderContext2& context) const;
     };
 
-    struct ScenePipelineSelection {
+    struct ScenePipelineInputs {
+        uint64_t layer_mask = UINT64_MAX;
+        std::span<const float> shadow_slopes{};
+        tgfx::CompareOp depth_compare = tgfx::CompareOp::Less;
+        tgfx::BlendState blend{};
+    };
+
+    struct RENDER_API ScenePipelineSelection {
         const tgfx::PipelineCacheKeyState& target;
         std::vector<ScenePipelineUsage>& usages;
+        ScenePipelineInputs inputs{};
+
+        void add(const TcShader& shader, const tgfx::PipelineCacheLookupKey& key,
+                 ScenePipelineUsage::Input input) const;
+        void add_mesh(const TcShader& shader, const tc_render_item& item,
+                      ScenePipelineUsage::Input input, tgfx::RasterState raster = {}) const;
+        void add_fullscreen(const TcShader& shader) const;
     };
 
     // Scene adapter for shader preparation and offline export. It intentionally lives
