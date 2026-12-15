@@ -28,12 +28,16 @@ namespace termin::engine_detail {
 
     namespace {
 
-        void compile_programs(const std::vector<TcShaderRead>& versions, const ShaderArtifactResolver& settings,
-                              tgfx::BackendType backend, tgfx::ShaderArtifactTarget target, std::stop_token stop) {
+        PreparedPrograms compile_programs(const std::vector<TcShaderRead>& versions,
+                                          const ShaderArtifactResolver& settings,
+                                          const tgfx::ShaderPreparationTarget& target,
+                                          bool keep_stages, std::stop_token stop) {
             // External compilers are CPU and memory intensive. Keep one core
             // available to the menu and cap the number of child processes.
             const auto cores = std::thread::hardware_concurrency();
             const auto count = std::min<size_t>({versions.size(), 4, cores > 1 ? cores - 1 : 1});
+            // Each worker writes only its own slot. Build the lookup table after all joins.
+            std::vector<std::shared_ptr<const tgfx::PreparedShader>> results(keep_stages ? versions.size() : 0);
             std::atomic<size_t> next{0};
             std::stop_source cancel;
             std::stop_callback on_stop(stop, [&] { cancel.request_stop(); });
@@ -45,10 +49,12 @@ namespace termin::engine_detail {
                     const size_t index = next.fetch_add(1, std::memory_order_relaxed);
                     if (index >= versions.size()) return;
                     const auto& shader = versions[index];
-                    if (!tgfx::prepare_shader_artifacts(resolver, backend, target, shader.get(), cancel.get_token())) {
+                    auto program = tgfx::prepare_shader_artifacts(resolver, target, shader.get(), cancel.get_token());
+                    if (!program) {
                         if (!cancel.request_stop()) return;
                         throw std::runtime_error(std::string("Cannot prepare shader ") + shader->uuid);
                     }
+                    if (keep_stages) results[index] = std::move(program);
                 }
             };
             // All joins are on the scene worker. Futures also join on unwind.
@@ -57,6 +63,15 @@ namespace termin::engine_detail {
                 workers.push_back(std::async(std::launch::async, run));
             run();
             for (auto& worker : workers) worker.get();
+            PreparedPrograms programs;
+            if (!stop.stop_requested()) {
+                for (size_t i = 0; i < results.size(); ++i) {
+                    const auto& source = versions[i];
+                    const tgfx::TcShaderKey key{source->pool_index, source->pool_generation, source->version};
+                    programs.emplace(key, std::move(results[i]));
+                }
+            }
+            return programs;
         }
     }
 
@@ -84,8 +99,12 @@ namespace termin::engine_detail {
             const tc::ProfilerScope resolve("Scene pipeline resolution", tc_profiler_enabled());
             std::vector<tgfx::PipelineCacheKey> keys;
             keys.reserve(usages_.size());
-            for (const auto& usage : usages_)
-                keys.push_back(usage.resolve(*context));
+            for (const auto& usage : usages_) {
+                const auto& shader = usage.shader;
+                const auto it = programs_.find({shader.handle.index, shader.handle.generation, shader.version()});
+                keys.push_back(usage.resolve(*context, it == programs_.end() ? nullptr : it->second.get()));
+            }
+            programs_.clear(); // The device cache now owns the handles and reflection.
             batch_ = cache->prepare(std::move(keys));
         }
         const auto status = cache->advance(*batch_);
@@ -227,14 +246,18 @@ namespace termin::engine_detail {
         // The worker has no access to the scene, passes or device. A copy of
         // the resolver keeps the menu's compile mutex independent of this job.
         for (const auto& shader : versions) ready_.erase(shader->uuid);
-        auto publish = [this, selected = std::move(selected)] {
+        auto publish = [this, &pipelines, selected = std::move(selected)](PreparedPrograms programs) {
+            pipelines.accept(std::move(programs));
             for (const auto& [uuid, program] : selected) ready_.insert_or_assign(uuid, program);
         };
-        work = [versions = std::move(versions), resolver, target, backend = device->backend_type(),
-                publish = std::move(publish)](std::stop_token stop) -> EngineCore::ScenePublication {
-            compile_programs(versions, resolver, backend, target, stop);
+        work = [versions = std::move(versions), resolver, publish = std::move(publish),
+                target = tgfx::ShaderPreparationTarget::capture(*device), keep = plans && !plans->empty()]
+               (std::stop_token stop) mutable -> EngineCore::ScenePublication {
+            auto programs = compile_programs(versions, resolver, target, keep, stop);
             if (stop.stop_requested()) return {};
-            return publish;
+            return [publish = std::move(publish), programs = std::move(programs)]() mutable {
+                publish(std::move(programs));
+            };
         };
         return true;
     }

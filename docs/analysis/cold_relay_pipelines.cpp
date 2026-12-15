@@ -3,6 +3,7 @@
 // Load instead of cold_relay_vulkan.cpp, alongside cold_relay_frames.c.
 #include <tgfx2/vulkan/vulkan_render_device.hpp>
 #include <tgfx2/tc_shader_cache.hpp>
+#include <tgfx2/tc_shader_bridge.hpp>
 #include <tgfx2/pipeline_cache.hpp>
 #include <termin/render/shader_usage_collector.hpp>
 #include <algorithm>
@@ -38,6 +39,16 @@ namespace {
     VkDevice owner = VK_NULL_HANDLE;
     std::unordered_map<VkShaderModule, uint64_t> modules;
     std::unordered_map<uint32_t, std::string> versions;
+    using Clock = std::chrono::steady_clock;
+    struct Resolution {
+        double ensure = 0, stages = 0;
+        unsigned loads = 0;
+    };
+    // Only the Player owner enters ScenePipelineUsage::resolve.
+    Resolution* current = nullptr;
+    double elapsed(Clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
 
     std::string identity(const tc_shader& shader) {
         return std::string(shader.uuid) + "/" + shader.source_hash + "/" + std::to_string(shader.version);
@@ -114,6 +125,43 @@ namespace {
 // Keep shader selection and scene loading identical in the paired runs.
 // Drop only the new pipeline requests, before device-side resolution.
 namespace termin {
+    tgfx::PipelineCacheKey ScenePipelineUsage::resolve(tgfx::RenderContext2& context,
+                                                       const tgfx::PreparedShader* prepared) const {
+        static auto call = ::resolve<tgfx::PipelineCacheKey (*)(const ScenePipelineUsage*, tgfx::RenderContext2&,
+                                                                const tgfx::PreparedShader*)>(
+            "_ZNK6termin18ScenePipelineUsage7resolveERN4tgfx14RenderContext2EPKNS1_14PreparedShaderE",
+            "libtermin_render.so");
+        static const bool reload = std::getenv("PROBE_RELOAD_STAGES") != nullptr;
+        Resolution item;
+        current = &item;
+        const auto start = Clock::now();
+        auto key = call(this, context, reload ? nullptr : prepared);
+        const auto total = elapsed(start);
+        current = nullptr;
+        const auto source = shader.read();
+        std::fprintf(stderr, "RESOLVE\t%d\t%.6f\t%.6f\t%.6f\t%u\t%s\t%s\n", int(input),
+                     total, item.ensure, item.stages, item.loads, identity(*source.get()).c_str(),
+                     source->name ? source->name : "");
+        return key;
+    }
+
+    bool tgfx2_load_or_compile_shader_artifact_for_target(const ShaderArtifactResolver& settings, tc_shader* shader,
+                                                         tgfx::ShaderArtifactTarget target, tgfx::ShaderStage stage,
+                                                         std::vector<uint8_t>& out, ShaderArtifactLoadStatus* status,
+                                                         std::string* layout) {
+        static auto call = resolve<decltype(&tgfx2_load_or_compile_shader_artifact_for_target)>(
+            "_ZN6termin48tgfx2_load_or_compile_shader_artifact_for_targetERKNS_22ShaderArtifactResolverEP9tc_shader"
+            "N4tgfx20ShaderArtifactTargetENS5_11ShaderStageERSt6vectorIhSaIhEEPNS_24ShaderArtifactLoadStatusE"
+            "PNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", "libtermin_graphics2.so.0");
+        if (gettid() != getpid() || !current)
+            return call(settings, shader, target, stage, out, status, layout);
+        const auto start = Clock::now();
+        auto ok = call(settings, shader, target, stage, out, status, layout);
+        current->stages += elapsed(start);
+        ++current->loads;
+        return ok;
+    }
+
     std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,
                                                             tgfx::PixelFormat output,
                                                             std::vector<ScenePipelineUsage>* plans,
@@ -174,23 +222,27 @@ extern "C" VkResult vkCreateShaderModule(VkDevice device, const VkShaderModuleCr
 }
 
 namespace tgfx {
-    bool prepare_shader_artifacts(const termin::ShaderArtifactResolver& resolver, BackendType backend,
-                                  ShaderArtifactTarget target, const tc_shader* source, std::stop_token stop) {
+    std::shared_ptr<const PreparedShader> prepare_shader_artifacts(
+        const termin::ShaderArtifactResolver& resolver, const ShaderPreparationTarget& target,
+        const tc_shader* source, std::stop_token stop) {
         static auto call = resolve<decltype(&prepare_shader_artifacts)>(
-            "_ZN4tgfx24prepare_shader_artifactsERKN6termin22ShaderArtifactResolverENS_11BackendTypeENS_20ShaderArtifactTargetEPK9tc_shaderSt10stop_token",
+            "_ZN4tgfx24prepare_shader_artifactsERKN6termin22ShaderArtifactResolverERKNS_23ShaderPreparationTargetEPK9tc_shaderSt10stop_token",
             "libtermin_graphics2.so.0");
-        const auto ok = call(resolver, backend, target, source, stop);
-        if (ok && source) std::fprintf(stderr, "PREPARED\t%s\n", identity(*source).c_str());
+        const auto ok = call(resolver, target, source, stop);
+        if (ok && source && gettid() != getpid()) std::fprintf(stderr, "PREPARED\t%s\n", identity(*source).c_str());
         return ok;
     }
 
     bool TcShaderCache::ensure(IRenderDevice& device, TcDependencyRetirements& retirements, const tc_shader* source,
-                               ShaderHandle* vs, ShaderHandle* fs, std::shared_ptr<const tc_shader>* resolved) {
+                               ShaderHandle* vs, ShaderHandle* fs, std::shared_ptr<const tc_shader>* resolved,
+                               const PreparedShader* prepared) {
         static auto call = resolve<bool (*)(TcShaderCache*, IRenderDevice&, TcDependencyRetirements&,
-            const tc_shader*, ShaderHandle*, ShaderHandle*, std::shared_ptr<const tc_shader>*)>(
-            "_ZN4tgfx13TcShaderCache6ensureERNS_13IRenderDeviceERNS_23TcDependencyRetirementsEPK9tc_shaderPNS_12ShaderHandleES9_PSt10shared_ptrIS6_E",
+            const tc_shader*, ShaderHandle*, ShaderHandle*, std::shared_ptr<const tc_shader>*, const PreparedShader*)>(
+            "_ZN4tgfx13TcShaderCache6ensureERNS_13IRenderDeviceERNS_23TcDependencyRetirementsEPK9tc_shaderPNS_12ShaderHandleES9_PSt10shared_ptrIS6_EPKNS_14PreparedShaderE",
             "libtermin_graphics2.so.0");
-        const auto ok = call(this, device, retirements, source, vs, fs, resolved);
+        const auto start = Clock::now();
+        const auto ok = call(this, device, retirements, source, vs, fs, resolved, prepared);
+        if (current) current->ensure += elapsed(start);
         if (ok && vs && *vs && source && !versions.contains(vs->id))
             versions.emplace(vs->id, identity(*source));
         return ok;
@@ -215,7 +267,10 @@ namespace tgfx {
             if (planned.emplace(key, ++serial).second)
                 std::fprintf(stderr, "PLAN\t%zu\t%zu\n", serial, PipelineCacheKeyHash{}(key));
         }
-        return call(this, std::move(keys));
+        const auto start = Clock::now();
+        auto batch = call(this, std::move(keys));
+        std::fprintf(stderr, "CACHE_PREPARE\t%.6f\n", elapsed(start));
+        return batch;
     }
 
     PipelineHandle PipelineCache::get(const PipelineCacheLookupKey& key) {

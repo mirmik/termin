@@ -794,8 +794,9 @@ namespace tgfx {
         bool ensure_tc_shader(const tc_shader* shader,
                               ShaderHandle* out_vs,
                               ShaderHandle* out_fs,
-                              std::shared_ptr<const tc_shader>* resolved = nullptr) override {
-            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved);
+                              std::shared_ptr<const tc_shader>* resolved = nullptr,
+                              const PreparedShader* prepared = nullptr) override {
+            return tc_shader_cache_.ensure(*this, tc_retirements_, shader, out_vs, out_fs, resolved, prepared);
         }
         void invalidate_tc_shader_cache(TcShaderKey key) override {
             tc_shader_cache_.invalidate(*this, key);

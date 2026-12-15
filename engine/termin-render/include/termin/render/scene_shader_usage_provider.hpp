@@ -14,7 +14,7 @@ extern "C" {
 #include <core/tc_render_item.h>
 }
 
-namespace tgfx { class RenderContext2; }
+namespace tgfx { class RenderContext2; struct PreparedShader; }
 
 namespace termin {
 
@@ -26,7 +26,8 @@ namespace termin {
         enum class Input { Exact, MaterialMesh, Position, PositionNormal, Fullscreen };
         Input input = Input::Exact;
 
-        tgfx::PipelineCacheKey resolve(tgfx::RenderContext2& context) const;
+        tgfx::PipelineCacheKey resolve(tgfx::RenderContext2& context,
+                                       const tgfx::PreparedShader* prepared = nullptr) const;
     };
 
     struct ScenePipelineInputs {

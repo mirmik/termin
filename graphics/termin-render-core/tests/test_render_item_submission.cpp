@@ -935,7 +935,8 @@ FragmentOutput fs_main() {
             return {tgfx::BufferHandle{1}, tgfx::BufferHandle{2}};
         }
         bool ensure_tc_shader(const tc_shader* source, tgfx::ShaderHandle* vs, tgfx::ShaderHandle* fs,
-                              std::shared_ptr<const tc_shader>* resolved) override {
+                              std::shared_ptr<const tc_shader>* resolved,
+                              const tgfx::PreparedShader*) override {
             bound = source;
             *vs = tgfx::ShaderHandle{1};
             *fs = tgfx::ShaderHandle{2};

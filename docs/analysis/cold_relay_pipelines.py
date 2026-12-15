@@ -43,12 +43,23 @@ def timings(path):
             yield int(frame), cpu, int(label.split()[1]), chain[-1], outer, costs
 
 
+def pipeline_lines(path):
+    # A worker's long shaderc command on stderr can surround one complete
+    # Python frame marker on stdout when both streams share a log.
+    for line in path.read_text(errors="replace").splitlines():
+        if line.startswith("SHADER ") and "MARK {'i': " in line:
+            start = line.index("MARK {'i': ")
+            yield line[:start]  # Thread IDs and timestamps precede the command.
+            line = line[start:]
+        yield line
+
+
 def rows(path):
     descriptors = {}
     ready = set()
     mission = {}
     entry = ordinal = 0
-    for line in path.read_text(errors="replace").splitlines():
+    for line in pipeline_lines(path):
         if line.startswith("PREPARED\t"):
             ready.add(line.split("\t")[1])
         elif line.startswith("PIPELINE\t"):

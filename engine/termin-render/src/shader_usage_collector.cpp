@@ -105,10 +105,11 @@ namespace termin {
         add(shader, key, ScenePipelineUsage::Input::Fullscreen);
     }
 
-    tgfx::PipelineCacheKey ScenePipelineUsage::resolve(tgfx::RenderContext2& context) const {
+    tgfx::PipelineCacheKey ScenePipelineUsage::resolve(tgfx::RenderContext2& context,
+                                                       const tgfx::PreparedShader* prepared) const {
         const auto source = shader.read();
         Tgfx2ShaderView view;
-        if (!source || !tc_shader_resolve_tgfx2(source.get(), &context.device(), &view))
+        if (!source || !tc_shader_resolve_tgfx2(source.get(), &context.device(), &view, prepared))
             throw std::runtime_error("failed to resolve scene graphics pipeline shader");
         auto key = state;
         key.vertex_shader = input == Input::Fullscreen ? context.fsq_vertex_shader() : view.vertex_shader;

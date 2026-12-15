@@ -7,7 +7,7 @@ import hashlib
 import sys
 from pathlib import Path
 
-from cold_relay_pipelines import rows
+from cold_relay_pipelines import pipeline_lines, rows
 from cold_relay_vulkan import sections
 
 
@@ -16,7 +16,7 @@ def summarize(log, reference, *, all_passes=False, extra_keys=(), control=False)
     asynchronous = set()
     first = []
     profiles = sections(log.with_suffix(".tree"))
-    for line in log.read_text(errors="replace").splitlines():
+    for line in pipeline_lines(log):
         if line.startswith("MARK "):
             mark = ast.literal_eval(line[5:])
             if mark["i"] != len(marks):

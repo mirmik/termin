@@ -510,7 +510,8 @@ namespace tgfx {
         virtual bool ensure_tc_shader(const tc_shader* /*shader*/,
                                       ShaderHandle* /*out_vs*/,
                                       ShaderHandle* /*out_fs*/,
-                                      std::shared_ptr<const tc_shader>* /*resolved*/ = nullptr) {
+                                      std::shared_ptr<const tc_shader>* /*resolved*/ = nullptr,
+                                      const PreparedShader* /*prepared*/ = nullptr) {
             return false;
         }
         // Device-side invalidation. Registry hooks enqueue a retirement,

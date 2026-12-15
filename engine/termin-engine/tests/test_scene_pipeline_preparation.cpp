@@ -30,6 +30,11 @@ namespace {
         std::vector<PipelineHandle> destroyed;
         bool release = false, reject = false;
         int starts = 0, waits = 0, draws = 0;
+        int prepared_uses = 0;
+
+        BackendType backend_type() const override {
+            return BackendType::Vulkan;
+        }
 
         void wait_idle() override {
             ++waits;
@@ -48,7 +53,9 @@ namespace {
         bool ensure_tc_shader(const tc_shader* source,
                               ShaderHandle* vs,
                               ShaderHandle* fs,
-                              std::shared_ptr<const tc_shader>* resolved) override {
+                              std::shared_ptr<const tc_shader>* resolved,
+                              const tgfx::PreparedShader* prepared) override {
+            if (prepared) ++prepared_uses;
             *vs = {1};
             *fs = {2};
             *resolved = std::shared_ptr<const tc_shader>(source, [pin = TcShaderRead::retain(source)](auto*) {});
@@ -425,6 +432,35 @@ TEST_CASE("A direct switch finishes just the mesh in flight when the pipeline be
     CHECK_EQ(queue.counters.mesh_bytes, test_mesh_bytes);
     CHECK_EQ(run.device.waits, 0);
     CHECK_EQ(run.device.draws, 0);
+}
+
+TEST_CASE("Scene compilation supplies prepared stages to every matching usage and respects host callbacks") {
+    for (bool callback : {false, true}) {
+        PipelineTransition run;
+        run.start();
+        ShaderArtifactResolver::ReadCallback read;
+        if (callback) read = [](std::string_view, std::vector<uint8_t>&) { return false; };
+        // Optional GLSL stages need no external compiler or writable artifact directory.
+        run.device.configure_shader_artifacts(ShaderArtifactResolver({}, {}, {}, true, false, std::move(read)));
+        REQUIRE(run.world.preload_scene(run.room.identity));
+        // Even with an inline scene provider, shader preparation runs on the resource worker.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!run.device.starts && run.world.scene_load_status().pending() &&
+               std::chrono::steady_clock::now() < deadline) {
+            run.engine.tick(0);
+            std::this_thread::yield();
+        }
+        run.submitted();
+        CHECK_EQ(run.device.prepared_uses, callback ? 0 : 2);
+        run.device.release = true;
+        run.engine.tick(0);
+        CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+        REQUIRE(run.world.transition_to(run.room.identity));
+        run.engine.tick(0);
+        CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+        CHECK_EQ(run.device.prepared_uses, callback ? 0 : 2);
+        CHECK_EQ(run.device.starts, 1);
+    }
 }
 
 TEST_CASE("A pending pipeline preload can be joined without blocking the owner") {

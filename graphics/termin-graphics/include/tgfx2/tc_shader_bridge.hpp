@@ -33,6 +33,7 @@ extern "C" {
 
 namespace tgfx {
     struct EngineShaderStageSource;
+    struct PreparedShader;
     class IRenderDevice;
 } // namespace tgfx
 
@@ -75,7 +76,8 @@ namespace termin {
 
     TGFX2_API bool tc_shader_resolve_tgfx2(const ::tc_shader* shader,
                                            tgfx::IRenderDevice* device,
-                                           Tgfx2ShaderView* out_view);
+                                           Tgfx2ShaderView* out_view,
+                                           const tgfx::PreparedShader* prepared = nullptr);
 
     // Resolve a process-lifetime built-in by UUID, reacquiring a generation-
     // stale registry handle and replacing the whole view atomically on
