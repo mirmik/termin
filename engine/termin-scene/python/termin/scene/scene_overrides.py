@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass
 from math import isfinite
 from typing import Any
 
 from .scene_document import SceneDocument
+from .scene_structure import (
+    FieldKind, Requirements, SceneStructure, flatten_addition, local_components, local_entity, validate_projection,
+)
 
-FieldKind = Callable[[str, str], str | None]
 TRANSFORM_DEFAULTS = {
     "transform.position": [0, 0, 0],
     "transform.rotation": [0, 0, 0, 1],
@@ -46,6 +48,13 @@ class _Layer:
     overrides: dict
 
 
+def _local_record(patch: dict, address: FieldAddress) -> dict | None:
+    if address.component:
+        components = local_components(patch, address.entity)
+        return next((item for item in components if item["type"] == address.component), None)
+    return local_entity(patch, address.entity)
+
+
 class SceneOverrides:
     """An ordered composition retaining the editable top layer and its base."""
 
@@ -69,8 +78,32 @@ class SceneOverrides:
             node = node[key]
         return True
 
+    def add_entity(self, entity: dict, parent: str | None) -> SceneOverrides:
+        patch = self.local
+        patch.setdefault("added_entities", []).extend(flatten_addition(entity, parent))
+        return self._replace_top(patch)
+
+    def add_component(self, uid: str, component: dict) -> SceneOverrides:
+        patch = self.local
+        local_components(patch, uid, create=True).append(deepcopy(component))
+        return self._replace_top(patch)
+
+    def owns(self, address: FieldAddress) -> bool:
+        return _local_record(self._layers[-1].overrides, address) is not None
+
     def set(self, address: FieldAddress, value: Any, *, source_id: str = "", kind: str = "") -> SceneOverrides:
         patch = self.local
+        record = _local_record(patch, address)
+        if address.field != "suppressed" and record is not None:
+            if address.component:
+                if record["source_id"] != source_id:
+                    raise ValueError(f"{address}: changed component source_id")
+                record["data"][address.field] = deepcopy(value)
+            else:
+                _check_entity_value(address, value)
+                target, key = _entity_slot(record, address.field)
+                target[key] = deepcopy(value)
+            return self._replace_top(patch)
         keys = address.keys()
         node = patch
         for key in keys[:-1]:
@@ -138,14 +171,14 @@ def _check_keys(data: dict, allowed: set[str], path: str) -> None:
 
 def _entries(layer: _Layer) -> Iterator[tuple[FieldAddress, str, str, Any]]:
     patch = layer.overrides
-    _check_keys(patch, {"settings", "entities"}, layer.source)
+    _check_keys(patch, {"settings", "entities", "added_entities"}, layer.source)
     for name, value in _object(patch.get("settings", {}), layer.source).items():
         yield FieldAddress("", None, name), "", "", value
     for uuid, record in _object(patch.get("entities", {}), layer.source).items():
         path = f"{layer.source} / {uuid}"
         if not uuid:
             raise ValueError(f"{path}: expected an entity UUID")
-        _check_keys(_object(record, path), {"fields", "components", "suppressed"}, path)
+        _check_keys(_object(record, path), {"fields", "components", "suppressed", "added_components"}, path)
         if "suppressed" in record:
             yield FieldAddress(uuid, None, "suppressed"), "", "", record["suppressed"]
         for field, value in _object(record.get("fields", {}), path).items():
@@ -169,41 +202,37 @@ def _number(value: object) -> bool:
     return type(value) in (float, int) and isfinite(value)
 
 
+def _check_entity_value(address: FieldAddress, value: Any) -> None:
+    field = address.field
+    if field not in _ENTITY_DEFAULTS:
+        raise ValueError(f"{address}: unknown entity field")
+    default = _ENTITY_DEFAULTS[field]
+    if field in TRANSFORM_DEFAULTS:
+        if not isinstance(value, list) or len(value) != len(default) or not all(map(_number, value)):
+            raise ValueError(f"{address}: invalid transform vector")
+    elif type(value) is not type(default):
+        raise ValueError(f"{address}: invalid entity field type")
+
+
 def _entity_slot(entity: dict, field: str) -> tuple[dict, str]:
     if field in ("transform.position", "transform.rotation"):
         return entity.setdefault("pose", {}), field.split(".")[1]
     return entity, "scale" if field == "transform.scale" else field
 
 
-class ResolvedSceneDocument:
+class ResolvedSceneDocument(SceneStructure):
     """The graph remains intact across layer applications, including hidden nodes."""
 
     def __init__(self, scene: dict, source: str):
-        self.data = deepcopy(scene)
+        super().__init__(scene, source)
         self.source = source
         self.origins: dict[FieldAddress, str] = {}
         self.diagnostics: list[Diagnostic] = []
         self.suppressed: set[tuple[str, str | None]] = set()
-        self.entities: dict[str, dict] = {}
-        self.components: dict[tuple[str, str], dict] = {}
-
-        def visit(nodes):
-            for node in nodes:
-                uuid = node.get("uuid")
-                if not isinstance(uuid, str) or not uuid or uuid in self.entities:
-                    raise ValueError(f"{source}: missing or duplicate entity UUID {uuid!r}")
-                self.entities[uuid] = node
-                for comp in node.get("components", []):
-                    name = comp["type"]
-                    if (uuid, name) in self.components:
-                        raise ValueError(f"{source}: duplicate component {uuid} / {name}")
-                    self.components[uuid, name] = comp
-                visit(node.get("children", []))
-
-        visit(self.data.get("entities", []))
 
     def origin(self, address: FieldAddress) -> str:
-        return self.origins.get(address, self.source)
+        owner = self.owners.get((address.entity, address.component), self.source)
+        return self.origins.get(address, owner)
 
     def value(self, address: FieldAddress) -> Any:
         uid, name, field = address.entity, address.component, address.field
@@ -220,7 +249,15 @@ class ResolvedSceneDocument:
         return deepcopy(target.get(key, _ENTITY_DEFAULTS[field]))
 
     def _apply_layer(self, layer: _Layer, kind_of: FieldKind | None) -> None:
-        for address, sid, kind, value in _entries(layer):
+        entries = list(_entries(layer))
+        for uid, name, reason in self.add_objects(layer.overrides, layer.source):
+            field = "parent" if name is None else "added_components"
+            self.diagnostics.append(Diagnostic(layer.source, FieldAddress(uid, name, field), reason))
+        for address, sid, kind, value in entries:
+            if address.entity and address.field != "suppressed":
+                record = _local_record(layer.overrides, address)
+                if record is not None and (not address.component or record["source_id"] == sid):
+                    raise ValueError(f"{layer.source}: edit local data directly instead of overriding {address}")
             reason = self._assign(address, sid, kind, value, kind_of)
             if reason:
                 self.diagnostics.append(Diagnostic(layer.source, address, reason))
@@ -260,17 +297,14 @@ class ResolvedSceneDocument:
         else:
             if field not in _ENTITY_DEFAULTS:
                 return "unknown entity field"
-            default = _ENTITY_DEFAULTS[field]
-            if field in TRANSFORM_DEFAULTS:
-                if not isinstance(value, list) or len(value) != len(default) or not all(map(_number, value)):
-                    raise ValueError(f"{address}: invalid transform vector")
-            elif type(value) is not type(default):
-                raise ValueError(f"{address}: invalid entity field type")
+            _check_entity_value(address, value)
             target, key = _entity_slot(self.entities[uid], field)
         target[key] = deepcopy(value)
         return None
 
-    def to_scene_data(self, uuid: str) -> dict:
+    def to_scene_data(
+        self, uuid: str, *, kind_of: FieldKind | None = None, requirements_of: Requirements | None = None,
+    ) -> dict:
         data = deepcopy(self.data)
         data["uuid"] = uuid
 
@@ -286,6 +320,7 @@ class ResolvedSceneDocument:
                     project(node["children"])
 
         project(data.get("entities", []))
+        validate_projection(data, kind_of, requirements_of)
         return data
 
 

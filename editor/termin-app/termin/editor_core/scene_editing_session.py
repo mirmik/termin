@@ -11,6 +11,7 @@ from termin.base import log
 from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3, Quat, Vec3
 from termin.inspect import InspectRegistry
+from termin.scene import ComponentRegistry
 from termin.scene.scene_document import SceneDocument, write_scene_document
 from termin.scene.scene_overrides import (
     FieldAddress, ResolvedSceneDocument, SceneOverrides, TRANSFORM_DEFAULTS, resolve_scene_chain,
@@ -55,12 +56,18 @@ class SceneEditingSession:
             self._kinds[name] = {info.path: info.kind for info in fields}
         return self._kinds[name].get(field)
 
+    def _project_layer(self, layer: SceneOverrides) -> tuple[dict, list]:
+        resolved = layer.apply(self.base, self._kind)
+        data = resolved.to_scene_data(
+            self.document.uuid, kind_of=self._kind, requirements_of=ComponentRegistry.instance().requirements_of,
+        )
+        return data, resolved.diagnostics
+
     def project(self) -> dict:
-        resolved = self.layer.apply(self.base, self._kind)
-        self.diagnostics = resolved.diagnostics
+        data, self.diagnostics = self._project_layer(self.layer)
         for issue in self.diagnostics:
             log.warn(f"[SceneOverrides] {issue.source} {issue.address}: {issue.reason}")
-        return resolved.to_scene_data(self.document.uuid)
+        return data
 
     def attach(self, scene) -> None:
         self.scene = scene
@@ -83,6 +90,7 @@ class SceneEditingSession:
         if path in self.ancestors:
             raise ValueError("Cannot overwrite a base scene")
         self.check_projection()
+        self._project_layer(self.layer)
         document = self.document.with_overrides(self.layer.local)
         if path != document.path:
             document = replace(document, path=path)
@@ -120,7 +128,12 @@ class SceneEditingSession:
         return _LayerEdit(self, {address: value}, "Reset to base" if reset else "Pin override", reset=reset)
 
     def wrap(self, command: UndoCommand) -> UndoCommand:
-        from termin.editor_core.editor_commands import SceneFieldCommand
+        from termin.editor_core.editor_commands import (
+            AddComponentCommand, AddEntityCommand, DuplicateEntityCommand, SceneFieldCommand,
+        )
+
+        if isinstance(command, (AddComponentCommand, AddEntityCommand, DuplicateEntityCommand)):
+            return _Addition(self, command)
 
         if not isinstance(command, SceneFieldCommand):
             return command
@@ -131,15 +144,20 @@ class SceneEditingSession:
 
     def _check_address(self, address: FieldAddress) -> None:
         if address.component:
-            if self.query(address.entity, address.component, address.field) is None:
+            local = self.layer.owns(address)
+            if local:
+                if self._kind(address.component, address.field) not in _SCALARS:
+                    raise ValueError(f"Unsupported local component field: {address}")
+            elif self.query(address.entity, address.component, address.field) is None:
                 raise ValueError(f"Unsupported field or missing stable component ID: {address}")
+            owner = self._expected if local else self.base
             ref = self.scene.get_entity(address.entity).get_tc_component(address.component)
-            if ref is None or ref.source_id != self.base.components[address.entity, address.component]["source_id"]:
+            if ref is None or ref.source_id != owner.components[address.entity, address.component]["source_id"]:
                 raise ValueError(f"Component was replaced: {address}")
         elif not address.entity:
             if address.field not in ("time_scale", "fixed_timestep"):
                 raise ValueError(f"Unsupported derived scene setting: {address.field}")
-        elif address.entity not in self.base.entities:
+        elif address.entity not in self._expected.entities:
             raise ValueError(f"Unknown entity: {address.entity}")
 
     def _write_live(self, address: FieldAddress, value: Any) -> None:
@@ -187,6 +205,79 @@ class SceneEditingSession:
             raise ValueError(f"Unsupported entity field {field}")
 
 
+class _Addition(UndoCommand):
+    """Record only the command's own subtree or new component set."""
+
+    def __init__(self, session, command):
+        super().__init__(command.text)
+        self.session = session
+        self.command = command
+        self.before = session.layer
+
+    def _capture(self):
+        from termin.editor_core.editor_commands import AddComponentCommand
+
+        entity = self.command.entity
+        if not self.session.scene.equal(entity.scene):
+            raise ValueError("Addition belongs to another document")
+        delta = SceneOverrides(str(self.session.document.path))
+        after = self.before
+        if isinstance(self.command, AddComponentCommand):
+            for record in self.command.added_components():
+                delta = delta.add_component(entity.uuid, record)
+                after = after.add_component(entity.uuid, record)
+        else:
+            parent = entity.parent
+            uid = parent.uuid if parent is not None else None
+            subtree = entity.serialize_hierarchy()
+            delta = delta.add_entity(subtree, uid)
+            after = after.add_entity(subtree, uid)
+        return delta, after
+
+    def do(self):
+        from termin.editor_core.editor_commands import AddComponentCommand
+
+        self.command.do()
+        try:
+            self.delta, after = self._capture()
+            _, diagnostics = self.session._project_layer(after)
+            expected = self.delta.apply(self.session._expected)
+            mismatch = _difference(expected.data, self.session.scene.serialize())
+            if mismatch:
+                raise ValueError(f"Unrecorded scene change at {mismatch} during {self.text}")
+        except Exception:
+            log.exception(f"[SceneOverrides] Cannot record {self.text}")
+            if isinstance(self.command, AddComponentCommand):
+                self.command.discard()
+            else:
+                self.command.undo()
+            raise
+        self.session.layer = after
+        self.session.diagnostics = diagnostics
+        self.session._expected = expected
+
+    def undo(self):
+        # The command snapshots its live targets for redo. Do not let an
+        # out-of-band edit disappear into that snapshot.
+        self.session.check_projection()
+        self.command.undo()
+        try:
+            observed = ResolvedSceneDocument(self.session.scene.serialize(), str(self.session.document.path))
+            # The inverse must remove exactly the captured addition. Never accept
+            # unrelated live changes as the new baseline of the save guard.
+            mismatch = _difference(self.delta.apply(observed).data, self.session._expected.data)
+            if mismatch:
+                raise ValueError(f"Unrecorded scene change at {mismatch} during undo of {self.text}")
+            _, diagnostics = self.session._project_layer(self.before)
+        except Exception:
+            log.exception(f"[SceneOverrides] Cannot undo {self.text}")
+            self.command.do()
+            raise
+        self.session.layer = self.before
+        self.session.diagnostics = diagnostics
+        self.session._expected = observed
+
+
 class _LayerEdit(UndoCommand):
     """Apply one explicit command to both projections, including merge and undo."""
 
@@ -203,7 +294,7 @@ class _LayerEdit(UndoCommand):
             if reset:
                 self.after = self.after.reset(address)
             elif address.component:
-                record = session.base.components[address.entity, address.component]
+                record = session._expected.components[address.entity, address.component]
                 self.after = self.after.set(
                     address, value, source_id=record["source_id"], kind=session._kind(address.component, address.field),
                 )

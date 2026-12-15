@@ -545,28 +545,56 @@ class AddComponentCommand(UndoCommand):
         self._scene = entity.scene
         self._entity_uuid = _entity_uuid(entity)
         self._type_name = type_name
-        self._data: dict | None = None
-        self._source_id = ""
+        self._added: dict[str, str] = {}
+        self._restore: list[dict] = []
 
-    def _current_entity(self) -> Entity:
+    @property
+    def entity(self) -> Entity:
         if _entity_is_valid(self._entity):
             return self._entity
         self._entity = _resolve_command_entity(self._scene, self._entity_uuid, self.text)
         return self._entity
 
+    def _added_refs(self) -> list[TcComponentRef]:
+        entity = self.entity
+        refs = []
+        for name, source_id in self._added.items():
+            ref = _component_by_source_type(entity, name)
+            if ref is None or ref.source_id != source_id:
+                _logger.error("Added component '%s' no longer matches entity '%s'", name, entity.uuid)
+                raise RuntimeError(f"cannot undo addition of '{name}'")
+            refs.append(ref)
+        return refs
+
+    def added_components(self) -> list[dict]:
+        return [ref.serialize() for ref in self._added_refs()]
+
     def do(self) -> None:
-        entity = self._current_entity()
-        ref = _add_command_component(entity, self._type_name, self._data, self._source_id)
-        self._source_id = ref.source_id
+        entity = self.entity
+        existing = {ref.source_type for ref in entity.tc_components}
+        try:
+            if self._restore:
+                for record in self._restore:
+                    _add_command_component(entity, record["type"], record["data"], record["source_id"])
+            else:
+                _add_command_component(entity, self._type_name, None, "")
+        except Exception:
+            _logger.exception("Failed to add '%s' on '%s'", self._type_name, entity.uuid)
+            for ref in reversed(list(entity.tc_components)):
+                if ref.source_type not in existing:
+                    entity.remove_component_ref(ref)
+            raise
+        # The registry can create required components before the requested one.
+        self._added = {ref.source_type: ref.source_id for ref in entity.tc_components
+                       if ref.source_type not in existing}
+
+    def discard(self) -> None:
+        for ref in reversed(self._added_refs()):
+            self.entity.remove_component_ref(ref)
 
     def undo(self) -> None:
-        entity = self._current_entity()
-        ref = _component_by_source_type(entity, self._type_name)
-        if ref is None or ref.source_id != self._source_id:
-            _logger.error("Added component '%s' no longer matches entity '%s'", self._type_name, entity.uuid)
-            raise RuntimeError(f"cannot undo addition of '{self._type_name}'")
-        self._data = ref.serialize_data()
-        entity.remove_component_ref(ref)
+        self._restore = self.added_components()
+        self.discard()
 
 
 class RemoveComponentCommand(UndoCommand):

@@ -35,7 +35,7 @@ def house(b, key, x, height, paint):
                scale=(0.69, 0.08, 0.78), color=INK)
 
 
-def generate(tall):
+def generate(tall, *, without_mint=False):
     with open_authoring_project(PROJECT) as project:
         b = SceneBuilder(project, "Scenes/City.generated.scene", scene_uuid=BASE_UUID)
         b.mesh("sidewalk", position=(0, 1, -0.15), scale=(12, 4.4, 0.30), color=(0.88, 0.80, 0.68))
@@ -44,7 +44,8 @@ def generate(tall):
             b.mesh(f"stripe/{x}", position=(x, -2.35, -0.07), scale=(1.05, 0.10, 0.02), color=CREAM)
 
         house(b, "house-coral", -2.9, 2.7, (0.93, 0.38, 0.27))
-        house(b, "house-mint", 0, 3.2, (0.24, 0.72, 0.67))
+        if not without_mint:
+            house(b, "house-mint", 0, 3.2, (0.24, 0.72, 0.67))
         house(b, "house-gold", 2.9, 2.5, (0.98, 0.68, 0.22))
 
         upright = Quat.from_axis_angle(Vec3(1, 0, 0), pi / 2)
@@ -80,4 +81,6 @@ def generate(tall):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tall", action="store_true", help="Move the base lamp east and scale it by 1.4.")
-    generate(parser.parse_args().tall)
+    parser.add_argument("--without-mint", action="store_true", help="Omit the middle house to test a missing parent.")
+    args = parser.parse_args()
+    generate(args.tall, without_mint=args.without_mint)

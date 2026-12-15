@@ -141,3 +141,166 @@ def test_failed_merge_leaves_old_undo_and_redo_intact(night, monkeypatch):
     stack.redo()
     assert night.scene.get_entity("lamp").transform.local_pose().lin.x == 2
     assert night.layer.local["entities"]["lamp"]["fields"]["transform.position"] == [2, 0, 0]
+
+
+def test_local_child_edits_and_inherited_reset(night, tmp_path):
+    from termin.editor_core.editor_commands import AddEntityCommand, DuplicateEntityCommand
+
+    stack = UndoStack()
+    inspector = inspector_for(night, stack)
+    child = night.scene.get_entity("lamp").create_child("balcony")
+    uid = child.uuid
+    stack.push(night.wrap(AddEntityCommand(night.scene, child)))
+    inspector.set_target(child)
+    inspector.set_transform((1, 2, 3), (0, 0, 0), (1, 1, 1))
+    inspector.add_component("LightComponent")
+    inspector.select_component(0)
+    inspector.fields.apply_value("intensity", 14.0, merge=True)
+    assert night.query(uid, None, "transform.position") is None
+    assert night.query(uid, "LightComponent", "intensity") is None
+    patch = night.layer.local
+    assert set(patch) == {"added_entities"}
+    item, = patch["added_entities"]
+    assert item["parent"] == "lamp"
+    assert item["entity"]["pose"]["position"] == [1, 2, 3]
+    assert item["entity"]["components"][0]["data"]["intensity"] == 14.0
+    night.check_projection()
+    for _ in range(4):
+        stack.undo()
+        night.check_projection()
+    assert night.scene.get_entity(uid) is None and not night.dirty
+    for _ in range(4):
+        stack.redo()
+        night.check_projection()
+    assert night.layer.local == patch
+    duplicate = DuplicateEntityCommand(night.scene, night.scene.get_entity("lamp"))
+    stack.push(night.wrap(duplicate))
+    entries = night.layer.local["added_entities"]
+    assert len(entries) == 3
+    assert entries[1]["parent"] is None
+    assert entries[2]["parent"] == duplicate.entity.uuid
+    assert entries[2]["entity"]["uuid"] != uid
+    stack.undo()
+    night.save(night.document.path)
+
+    upper = new_derived_document(tmp_path, "Upper.scene", night.document)
+    write_scene_document(upper)
+    session = SceneEditingSession(read_scene_chain(tmp_path, upper.path))
+    scene = TcScene.create("upper", upper.uuid)
+    try:
+        scene.load_from_data(session.project())
+        session.attach(scene)
+        assert session.query(uid, None, "transform.position") == (False, [1, 2, 3], "Night.scene")
+        assert session.query(uid, "LightComponent", "intensity") == (False, 14.0, "Night.scene")
+        stack = UndoStack()
+        inspector = inspector_for(session, stack)
+        inspector.set_target(scene.get_entity(uid))
+        inspector.set_transform((4, 5, 6), (0, 0, 0), (1, 1, 1))
+        assert session.layer.local == {"entities": {uid: {"fields": {"transform.position": [4, 5, 6]}}}}
+        stack.push(session.field_action(uid, None, "transform.position", reset=True))
+        assert scene.get_entity(uid).serialize()["pose"]["position"] == [1, 2, 3]
+        assert not session.dirty
+        session.check_projection()
+    finally:
+        scene.destroy()
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_added_component_undo_includes_only_its_new_dependencies(night, existing):
+    stack = UndoStack()
+    inspector = inspector_for(night, stack)
+    if existing:
+        inspector.add_component("MeshComponent")
+    previous = night.layer.local
+    inspector.add_component("MeshRenderer")
+    records = night.layer.local["entities"]["lamp"]["added_components"]
+    assert [it["type"] for it in records] == ["MeshComponent", "MeshRenderer"]
+    stack.undo()
+    assert night.layer.local == previous
+    assert (night.scene.get_entity("lamp").get_tc_component("MeshComponent") is not None) == existing
+    night.check_projection()
+    stack.redo()
+    night.check_projection()
+    assert night.layer.local["entities"]["lamp"]["added_components"] == records
+    night.save(night.document.path)
+
+
+def test_addition_cannot_absorb_unrecorded_changes(night):
+    from termin.editor_core.editor_commands import AddComponentCommand
+
+    lamp = night.scene.get_entity("lamp")
+    lamp.name = "Unrecorded"
+    with pytest.raises(ValueError, match="Unrecorded"):
+        night.wrap(AddComponentCommand(lamp, "MeshRenderer")).do()
+    assert [ref.source_type for ref in lamp.tc_components] == ["LightComponent"]
+    assert not night.dirty
+    with pytest.raises(ValueError, match="Unrecorded"):
+        night.save(night.document.path)
+
+
+def test_references_between_layers_resolve_both_ways_before_publication(tmp_path):
+    from termin.inspect import InspectField
+    from termin.scene import PythonComponent, publish_python_component
+    from termin.scene.scene_overrides import FieldAddress, SceneOverrides
+
+    class LayerLink(PythonComponent):
+        inspect_fields = {"target": InspectField(path="target", label="Target", kind="entity")}
+
+        def __init__(self):
+            super().__init__()
+            self.target = None
+
+    publish_python_component(LayerLink, owner="termin-app-tests")
+
+    def link(uid):
+        return {"type": "LayerLink", "source_id": uid, "data": {"target": {"uuid": "house", "name": "House"}}}
+
+    root = tmp_path / "Base.scene"
+    house = {"uuid": "house", "name": "House", "components": [link("original")]}
+    root.write_text(json.dumps({"scene": {"uuid": "base", "entities": [house]}}))
+    a, = read_scene_chain(tmp_path, root)
+    b = new_derived_document(tmp_path, "Derived.scene", a)
+    layer = SceneOverrides("B").add_entity({
+        "uuid": "balcony", "name": "Balcony", "components": [link("local")],
+    }, "house").set(FieldAddress("house", "LayerLink", "target"),
+                    {"uuid": "balcony", "name": "Balcony"}, kind="entity", source_id="original")
+    write_scene_document(b.with_overrides(layer.local))
+    session = SceneEditingSession(read_scene_chain(tmp_path, b.path))
+    scene = TcScene.create("links", b.uuid)
+    try:
+        scene.load_from_data(session.project())
+        session.attach(scene)
+        for src, dst in (("house", "balcony"), ("balcony", "house")):
+            assert scene.get_entity(src).get_python_component("LayerLink").target.uuid == dst
+        session.layer = layer.set(FieldAddress("balcony", None, "suppressed"), True)
+        with pytest.raises(ValueError, match="missing referenced entity"):
+            session.project()
+        assert scene.get_entity("balcony").parent.uuid == "house"
+    finally:
+        scene.destroy()
+
+
+def test_editor_refuses_auto_recreation_of_suppressed_dependency(night):
+    from termin.scene.scene_overrides import FieldAddress
+
+    inspector_for(night, UndoStack()).add_component("MeshRenderer")
+    mesh = night.scene.get_entity("lamp").get_tc_component("MeshComponent")
+    night.layer = night.layer.set(FieldAddress("lamp", "MeshComponent", "suppressed"), True,
+                                  source_id=mesh.source_id)
+    with pytest.raises(ValueError, match="missing required component MeshComponent"):
+        night.project()
+
+
+def test_undo_cannot_capture_unrecorded_changes_inside_added_branch(night):
+    from termin.editor_core.editor_commands import AddEntityCommand
+
+    stack = UndoStack()
+    child = night.scene.get_entity("lamp").create_child("local")
+    stack.push(night.wrap(AddEntityCommand(night.scene, child)))
+    child.name = "unrecorded"
+    with pytest.raises(ValueError, match="Unrecorded"):
+        stack.undo()
+    assert child.valid() and child.name == "unrecorded" and stack.can_undo
+    child.name = "local"
+    stack.undo()
+    assert not night.dirty

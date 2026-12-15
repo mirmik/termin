@@ -431,14 +431,16 @@ def _compose_native_editor(
 
     def push_undo_command(command, merge: bool = False) -> None:
         editing = scene_file_controller.editing if scene_file_controller is not None else None
-        if editing is not None:
-            try:
+        try:
+            if editing is not None:
                 command = editing.wrap(command)
-            except ValueError as error:
-                _logger.warning("Derived scene command rejected: %s", error)
-                dialog_service.show_error("Cannot edit derived scene", str(error))
-                return
-        undo_history_controller.stack.push(command, merge=merge)
+            undo_history_controller.stack.push(command, merge=merge)
+        except ValueError as error:
+            if editing is None:
+                raise
+            _logger.warning("Derived scene command rejected: %s", error)
+            dialog_service.show_error("Cannot edit derived scene", str(error))
+            return
         if editing is not None:
             update_window_title()
         undo_history_controller.refresh()

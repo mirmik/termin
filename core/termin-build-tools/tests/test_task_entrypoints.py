@@ -161,7 +161,10 @@ def test_native_test_graph_has_no_cached_derived_toggles() -> None:
 
     for cmake_path in sorted(REPO_ROOT.rglob("CMakeLists.txt")):
         relative_path = cmake_path.relative_to(REPO_ROOT)
-        if relative_path.parts[0] in {"build", "sdk", "termin-thirdparty"}:
+        # docs:build copies source examples into a temporary tree, then
+        # publishes it as _site. Neither copy belongs to the build graph.
+        root = relative_path.parts[0]
+        if root in {"build", "sdk", "termin-thirdparty", "_site"} or root.startswith(".termin-docs-build-"):
             continue
         for option_name in option_pattern.findall(cmake_path.read_text(encoding="utf-8")):
             discovered.setdefault(option_name, []).append(relative_path.as_posix())
