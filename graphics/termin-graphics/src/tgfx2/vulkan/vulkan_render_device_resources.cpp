@@ -480,6 +480,7 @@ namespace tgfx {
     }
 
     void VulkanRenderDevice::drain_pending_destroy(PendingDestroyQueue& q) {
+        discard_pipeline_work(false);
         for (auto h : q.buffers) {
             if (auto* r = buffers_.get(h.id)) {
                 if (r->buffer)
@@ -499,7 +500,7 @@ namespace tgfx {
         for (auto h : q.shaders) {
             if (auto* r = shaders_.get(h.id)) {
                 if (r->module)
-                    vkDestroyShaderModule(device_, r->module, nullptr);
+                    retire_shader_module(r->module);
                 shaders_.remove(h.id);
             }
         }

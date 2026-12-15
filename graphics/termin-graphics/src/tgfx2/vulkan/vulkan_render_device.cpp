@@ -257,9 +257,13 @@ namespace tgfx {
         caps_.max_multiview_views = max_multiview_views_;
         gpu_timestamp_frames_.fill(-1);
         create_gpu_timestamp_pools();
+        pipeline_storage_ = info.pipeline_storage;
+        init_pipeline_cache(props);
     }
 
     VulkanRenderDevice::~VulkanRenderDevice() {
+        discard_pipeline_work(true);
+        finish_pipeline_cache();
         // Shutdown is the one place where a full device-wide wait is actually
         // correct: everything queued must finish before we tear down VkImages,
         // VkBuffers, VkShaderModules etc. (freeing while in-flight is UB).

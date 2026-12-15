@@ -373,14 +373,14 @@ namespace termin {
                        (_engine._scene_loader && _engine._scene_loader->ready());
             }
 
-            bool has_texture_work() const {
-                return _preparing && _preparing->textures.pending();
+            bool has_gpu_work() const {
+                return _preparing && (_preparing->textures.pending() || _preparing->pipelines.pending());
             }
 
             void process_primary_scene_request() {
                 auto* loader = _engine._scene_loader.get();
                 auto job = loader ? loader->take() : nullptr;
-                if (_preparing && !_preparing->ready() && !has_texture_work()) return;
+                if (_preparing && !_preparing->ready() && !has_gpu_work()) return;
                 // Keep the roots and, for new scenes, the private allocation
                 // alive through registration and the entire switch transaction.
                 auto prepared = std::move(_preparing);
@@ -472,12 +472,14 @@ namespace termin {
                         if (!work && prepared->next == Preparation::Stage::Render) {
                             prepared->next = Preparation::Stage::Done;
                             prepared->textures.select(device, roots);
-                            work = _shaders.plan(rendering, candidate);
+                            work = _shaders.plan(rendering, candidate, prepared->pipelines);
                             if (!valid_target(request, candidate, job.get()))
                                 throw std::runtime_error("target changed during shader selection");
                         }
                         if (work) prepared->extra = loader->submit_resources(std::move(work));
-                        if (!prepared->textures.advance(device, _engine._loop_state->uploads, roots, !prepared->extra)) {
+                        const bool programs_ready = !prepared->extra && prepared->pipelines.advance(
+                            device, engine ? engine->tgfx2_pipeline_cache() : nullptr);
+                        if (!prepared->textures.advance(device, _engine._loop_state->uploads, roots, programs_ready)) {
                             prepared->request = std::move(request);
                             prepared->job = std::move(job);
                             _preparing = std::move(prepared);
@@ -511,6 +513,7 @@ namespace termin {
                 std::unique_ptr<SceneLoader::Job> job;
                 ResourcePreload resources;
                 SceneTexturePreparation textures;
+                ScenePipelinePreparation pipelines;
                 std::shared_ptr<SceneLoader::Extra> extra;
                 enum class Stage { Lightmaps, Render, Done };
                 Stage next = Stage::Done;
@@ -522,7 +525,7 @@ namespace termin {
                         if (!extra->done.load(std::memory_order_acquire)) return false;
                         if (extra->failure) return true;
                     }
-                    return status == TC_LOAD_LOADED && (extra || !textures.pending());
+                    return status == TC_LOAD_LOADED && (extra || (!textures.pending() && !pipelines.pending()));
                 }
 
                 ~Preparation() {
@@ -1325,7 +1328,7 @@ namespace termin {
         double next_frame = last_frame;
         double next_upload = last_frame;
         const auto upload_pending = [&] {
-            return _loop_state->uploads.pending() || (_runtime_session && _runtime_session->has_texture_work());
+            return _loop_state->uploads.pending() || (_runtime_session && _runtime_session->has_gpu_work());
         };
         double target_fps = _target_fps.load();
         bool frame_clock_active = false;

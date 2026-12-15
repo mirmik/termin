@@ -6,6 +6,7 @@
 #include "../../termin-thirdparty/vulkan-memory-allocator/include/vk_mem_alloc.h"
 #include <tgfx/resources/tc_texture_registry.h>
 #include <tgfx/resources/tc_mesh.h>
+#include <core/tc_baked_lighting.h>
 #include <termin/lighting/lightmap.hpp>
 #include <termin/lighting/sky_visibility.hpp>
 #include <termin/materials/shader_parser.hpp>
@@ -38,6 +39,7 @@ namespace {
     } frame;
 
     const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
+    const bool trace_lighting = std::getenv("PROBE_LIGHTING") != nullptr;
     std::set<tgfx::TcTextureKey> used;
     const char* upload_mode = std::getenv("PROBE_UPLOADS");
     tgfx::ITcTextureUploadQueue* uploads = nullptr;
@@ -100,7 +102,10 @@ namespace termin {
             "_ZN6termin15LightmapTexture7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibility",
             "libtermin_render_passes.so");
         const tc::ProfilerScope scope("Probe lightmap");
-        return call(this, device, field);
+        const auto ok = call(this, device, field);
+        if (trace_lighting && ok && field && field->lightmap)
+            std::fprintf(stderr, "FIELD lightmap %lu %u\n", field->revision, texture().id);
+        return ok;
     }
 
     bool SkyVisibilityAtlas::prepare(tgfx::IRenderDevice& device, const tc_sky_visibility* field, bool forward) {
@@ -108,7 +113,10 @@ namespace termin {
             "_ZN6termin18SkyVisibilityAtlas7prepareERN4tgfx13IRenderDeviceEPK17tc_sky_visibilityb",
             "libtermin_render_passes.so");
         const tc::ProfilerScope scope("Probe sky visibility");
-        return call(this, device, field, forward);
+        const auto ok = call(this, device, field, forward);
+        if (trace_lighting && ok && field)
+            std::fprintf(stderr, "FIELD sky %lu %u\n", field->revision, texture().id);
+        return ok;
     }
 
     ShaderMultyPhaseProgramm parse_shader_text(const std::string& text) {

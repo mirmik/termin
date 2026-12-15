@@ -16,6 +16,7 @@
 #include "termin/render/vertex_transform_contracts.hpp"
 #include "tgfx/tgfx_shader_handle.hpp"
 #include "tgfx2/handles.hpp"
+#include "tgfx2/vertex_layout.hpp"
 
 extern "C" {
 #include "tgfx/resources/tc_material.h"
@@ -167,6 +168,9 @@ namespace termin {
 
     RENDER_CORE_API bool
     draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input);
+
+    RENDER_CORE_API bool material_mesh_vertex_layout(const tgfx::VertexLayoutDesc& layout,
+                                                      MaterialMeshVertexInput input, tgfx::VertexLayoutDesc& out);
 
     RENDER_CORE_API bool draw_material_pipeline_submesh(tgfx::RenderContext2& ctx,
                                                         const tc_mesh* mesh,

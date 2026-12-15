@@ -30,6 +30,7 @@ namespace tgfx {
     class RenderContext2;
     class RenderContextFrameScope;
     class GraphicsHost;
+    class PipelineCache;
 } // namespace tgfx
 
 namespace termin {
@@ -123,6 +124,7 @@ namespace termin {
         // Access the tgfx2 render device that owns all texture/buffer
         // handles used by the engine. Lifetime-tied to the RenderEngine.
         tgfx::IRenderDevice* tgfx2_device();
+        tgfx::PipelineCache* tgfx2_pipeline_cache();
 
         void configure_shader_artifacts(const std::string& artifact_root,
                                         const std::string& cache_root,

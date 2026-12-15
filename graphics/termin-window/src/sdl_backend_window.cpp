@@ -624,6 +624,7 @@ namespace termin {
             }
 
             tgfx::VulkanDeviceCreateInfo info;
+            info.pipeline_storage = tgfx::vulkan_pipeline_storage_from_environment();
             const char* validation_env = std::getenv("TGFX2_VULKAN_VALIDATION");
             info.enable_validation = (validation_env && validation_env[0] == '1');
             info.instance_extensions = extensions;

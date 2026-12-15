@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <memory>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -65,22 +66,44 @@ namespace tgfx {
         std::vector<VertexLayoutDesc> vertex_layouts;
 
         PipelineCacheKey() = default;
-        explicit PipelineCacheKey(const PipelineCacheLookupKey& lookup);
+        TGFX2_API explicit PipelineCacheKey(const PipelineCacheLookupKey& lookup);
     };
 
-    struct PipelineCacheKeyHash {
+    struct TGFX2_API PipelineCacheKeyHash {
         using is_transparent = void;
 
         size_t operator()(const PipelineCacheKey& k) const;
         size_t operator()(const PipelineCacheLookupKey& k) const;
     };
 
-    struct PipelineCacheKeyEqual {
+    struct TGFX2_API PipelineCacheKeyEqual {
         using is_transparent = void;
 
         bool operator()(const PipelineCacheKey& a, const PipelineCacheKey& b) const;
         bool operator()(const PipelineCacheKey& a, const PipelineCacheLookupKey& b) const;
         bool operator()(const PipelineCacheLookupKey& a, const PipelineCacheKey& b) const;
+    };
+
+    struct PipelineTicket;
+    class PipelineCache;
+
+    enum class PipelineProgress { Pending, Complete, Stale };
+
+    // The keys are device-local. Discard the batch and resolve the logical
+    // plan again if the device or its shader generation changes.
+    class TGFX2_TYPE_API PipelineBatch {
+        friend class PipelineCache;
+        std::shared_ptr<PipelineTicket> ticket_;
+        std::weak_ptr<const void> device_lifetime_;
+        std::vector<PipelineCacheKey> keys_;
+        uint64_t revision_ = 0;
+        size_t submitted_ = 0;
+
+    public:
+        PipelineBatch() = default;
+        PipelineBatch(PipelineBatch&&) = default;
+        PipelineBatch& operator=(PipelineBatch&&) = default;
+        bool pending() const { return !keys_.empty(); }
     };
 
     struct PipelineCacheStats {
@@ -108,6 +131,10 @@ namespace tgfx {
 
         // Get or create a pipeline matching the given key.
         PipelineHandle get(const PipelineCacheLookupKey& key);
+
+        bool supports_preparation() const;
+        PipelineBatch prepare(std::vector<PipelineCacheKey> keys);
+        PipelineProgress advance(PipelineBatch& batch);
 
         // Clear all cached pipelines (e.g. on device lost).
         void clear();

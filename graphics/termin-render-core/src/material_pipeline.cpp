@@ -9,6 +9,7 @@
 #include "termin/render/tgfx2_bridge.hpp"
 #include "tgfx2/render_context.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
+#include "tgfx2/tc_mesh_bridge.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -600,65 +601,58 @@ namespace termin {
         return MaterialMeshVertexInput::Position;
     }
 
-    bool draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input) {
+    template<class Emit>
+    static bool with_material_input(MaterialMeshVertexInput input, Emit emit) {
         switch (input) {
         case MaterialMeshVertexInput::FullMaterial:
-            return ::termin::draw_tc_mesh(ctx, mesh);
+            return emit({});
         case MaterialMeshVertexInput::LightmappedMaterial:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
+            return emit({"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
         case MaterialMeshVertexInput::Position:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position"});
+            return emit({"position"});
         case MaterialMeshVertexInput::PositionPickId:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "pick_id"}, true);
+            return emit({"position", "pick_id"}, true);
         case MaterialMeshVertexInput::PositionUv:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "uv"}, true);
+            return emit({"position", "uv"}, true);
         case MaterialMeshVertexInput::PositionNormal:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal"});
+            return emit({"position", "normal"});
         case MaterialMeshVertexInput::SkinnedColoredMaterial:
-            return ::termin::draw_tc_mesh(
-                ctx, mesh, {"position", "normal", "uv", "tangent", "joints", "weights", "color"}, true);
+            return emit({"position", "normal", "uv", "tangent", "joints", "weights", "color"}, true);
         case MaterialMeshVertexInput::SkinnedFullMaterial:
-            return ::termin::draw_tc_mesh(
-                ctx, mesh, {"position", "normal", "uv", "tangent", "joints", "weights"}, true);
+            return emit({"position", "normal", "uv", "tangent", "joints", "weights"}, true);
         case MaterialMeshVertexInput::SkinnedPositionJointsWeights:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "joints", "weights"}, true);
+            return emit({"position", "joints", "weights"}, true);
         case MaterialMeshVertexInput::SkinnedPositionNormalJointsWeights:
-            return ::termin::draw_tc_mesh(ctx, mesh, {"position", "normal", "joints", "weights"}, true);
+            return emit({"position", "normal", "joints", "weights"}, true);
         }
         return false;
+    }
+
+    bool material_mesh_vertex_layout(const tgfx::VertexLayoutDesc& layout, MaterialMeshVertexInput input,
+                                     tgfx::VertexLayoutDesc& out) {
+        return with_material_input(input, [&](std::initializer_list<std::string_view> semantics, bool reflect = false) {
+            if (semantics.size())
+                return tgfx::try_filter_vertex_layout_to_semantics(layout, semantics, out, reflect);
+            out = layout;
+            return true;
+        });
+    }
+
+    bool draw_material_pipeline_mesh(tgfx::RenderContext2& ctx, const tc_mesh* mesh, MaterialMeshVertexInput input) {
+        return with_material_input(input, [&](std::initializer_list<std::string_view> semantics, bool reflect = false) {
+            return semantics.size() ? ::termin::draw_tc_mesh(ctx, mesh, semantics, reflect)
+                                    : ::termin::draw_tc_mesh(ctx, mesh);
+        });
     }
 
     bool draw_material_pipeline_submesh(tgfx::RenderContext2& ctx,
                                         const tc_mesh* mesh,
                                         size_t submesh_index,
                                         MaterialMeshVertexInput input) {
-        switch (input) {
-        case MaterialMeshVertexInput::FullMaterial:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index);
-        case MaterialMeshVertexInput::LightmappedMaterial:
-            return ::termin::draw_tc_submesh(
-                ctx, mesh, submesh_index, {"position", "normal", "uv", "tangent", "lightmap_uv"}, true);
-        case MaterialMeshVertexInput::Position:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position"});
-        case MaterialMeshVertexInput::PositionPickId:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "pick_id"}, true);
-        case MaterialMeshVertexInput::PositionUv:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "uv"}, true);
-        case MaterialMeshVertexInput::PositionNormal:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "normal"});
-        case MaterialMeshVertexInput::SkinnedColoredMaterial:
-            return ::termin::draw_tc_submesh(
-                ctx, mesh, submesh_index, {"position", "normal", "uv", "tangent", "joints", "weights", "color"}, true);
-        case MaterialMeshVertexInput::SkinnedFullMaterial:
-            return ::termin::draw_tc_submesh(
-                ctx, mesh, submesh_index, {"position", "normal", "uv", "tangent", "joints", "weights"}, true);
-        case MaterialMeshVertexInput::SkinnedPositionJointsWeights:
-            return ::termin::draw_tc_submesh(ctx, mesh, submesh_index, {"position", "joints", "weights"}, true);
-        case MaterialMeshVertexInput::SkinnedPositionNormalJointsWeights:
-            return ::termin::draw_tc_submesh(
-                ctx, mesh, submesh_index, {"position", "normal", "joints", "weights"}, true);
-        }
-        return false;
+        return with_material_input(input, [&](std::initializer_list<std::string_view> semantics, bool reflect = false) {
+            return semantics.size() ? ::termin::draw_tc_submesh(ctx, mesh, submesh_index, semantics, reflect)
+                                    : ::termin::draw_tc_submesh(ctx, mesh, submesh_index);
+        });
     }
 
     bool ensure_material_pipeline_shader(tgfx::RenderContext2& ctx,

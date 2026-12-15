@@ -54,6 +54,7 @@ TC_API bool tc_render_target_format_from_string(const char* name, tc_texture_for
 TC_API const char* tc_render_target_format_to_string(tc_texture_format format);
 
 TC_API void tc_render_target_set_color_format(tc_render_target_handle h, tc_texture_format format);
+TC_API tc_texture_format tc_render_target_default_color_format(void);
 TC_API tc_texture_format tc_render_target_get_color_format(tc_render_target_handle h);
 
 // Transfer encoding of the owned color texture. sRGB is currently valid only

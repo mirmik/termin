@@ -1,7 +1,10 @@
-// Linux diagnostic DSO. One Player device, graphics calls on the owner.
+// Linux diagnostic DSO. One Player device. Key snapshots stay on the owner,
+// worker calls log elapsed time without using the window's profiler stack.
 // Load instead of cold_relay_vulkan.cpp, alongside cold_relay_frames.c.
 #include <tgfx2/vulkan/vulkan_render_device.hpp>
 #include <tgfx2/tc_shader_cache.hpp>
+#include <tgfx2/pipeline_cache.hpp>
+#include <chrono>
 #include <tgfx/resources/tc_shader.h>
 #include <tcbase/profiler_scope.hpp>
 #include <cstdio>
@@ -174,6 +177,48 @@ namespace tgfx {
         return ok;
     }
 
+    // Erase on first use to avoid timing/logging the same key on every draw.
+    static std::unordered_map<PipelineCacheKey, size_t, PipelineCacheKeyHash, PipelineCacheKeyEqual> planned;
+
+    bool PipelineCache::supports_preparation() const {
+        static auto call = resolve<bool (*)(const PipelineCache*)>(
+            "_ZNK4tgfx13PipelineCache20supports_preparationEv", "libtermin_graphics2.so.0");
+        return !std::getenv("PROBE_SKIP_PIPELINE_PREPARATION") && call(this);
+    }
+
+    PipelineBatch PipelineCache::prepare(std::vector<PipelineCacheKey> keys) {
+        static auto call = resolve<PipelineBatch (*)(PipelineCache*, std::vector<PipelineCacheKey>)>(
+            "_ZN4tgfx13PipelineCache7prepareESt6vectorINS_16PipelineCacheKeyESaIS2_EE", "libtermin_graphics2.so.0");
+        static size_t serial = 0;
+        for (const auto& key : keys) {
+            planned.emplace(key, ++serial);
+            std::fprintf(stderr, "PLAN\t%zu\t%zu\n", serial, PipelineCacheKeyHash{}(key));
+        }
+        return call(this, std::move(keys));
+    }
+
+    PipelineHandle PipelineCache::get(const PipelineCacheLookupKey& key) {
+        static auto call = resolve<PipelineHandle (*)(PipelineCache*, const PipelineCacheLookupKey&)>(
+            "_ZN4tgfx13PipelineCache3getERKNS_22PipelineCacheLookupKeyE", "libtermin_graphics2.so.0");
+        if (!planned.empty()) {
+            auto it = planned.find(key);
+            if (it != planned.end()) {
+                std::fprintf(stderr, "USED\t%zu\t%zu\n", it->second, PipelineCacheKeyHash{}(key));
+                planned.erase(it);
+            }
+        }
+        return call(this, key);
+    }
+
+    static bool drawing = false;
+    bool VulkanRenderDevice::prepare_pipeline(const PipelineDesc& desc, PreparedPipeline& work) {
+        static auto call = resolve<bool (*)(VulkanRenderDevice*, const PipelineDesc&, PreparedPipeline&)>(
+            "_ZN4tgfx18VulkanRenderDevice16prepare_pipelineERKNS_12PipelineDescERNS0_16PreparedPipelineE",
+            "libtermin_graphics2.so.0");
+        if (!drawing) std::fprintf(stderr, "ASYNC\t%s\n", describe(*this, desc).c_str());
+        return call(this, desc, work);
+    }
+
     PipelineHandle VulkanRenderDevice::create_pipeline(const PipelineDesc& desc) {
         static auto call = resolve<PipelineHandle (*)(VulkanRenderDevice*, const PipelineDesc&)>(
             "_ZN4tgfx18VulkanRenderDevice15create_pipelineERKNS_12PipelineDescE", "libtermin_graphics2.so.0");
@@ -181,7 +226,10 @@ namespace tgfx {
         const auto label = "PSO " + std::to_string(++serial);
         std::fprintf(stderr, "PIPELINE\t%d\t%d\t%d\t%s\n", serial, getpid(), gettid(), describe(*this, desc).c_str());
         const tc::ProfilerScope scope(label.c_str());
-        return call(this, desc);
+        drawing = true;
+        auto handle = call(this, desc);
+        drawing = false;
+        return handle;
     }
 }
 
@@ -189,9 +237,17 @@ extern "C" VkResult vkCreateGraphicsPipelines(VkDevice device, VkPipelineCache a
                                                 const VkGraphicsPipelineCreateInfo* infos,
                                                 const VkAllocationCallbacks* alloc, VkPipeline* output) {
     static auto call = resolve<PFN_vkCreateGraphicsPipelines>("vkCreateGraphicsPipelines");
-    if (application_cache || count != 1 || ((seed || save) && device != owner)) fail("unexpected pipeline call");
+    if (count != 1 || ((seed || save) && (application_cache || device != owner))) fail("unexpected pipeline call");
+    const auto active = application_cache ? application_cache : cache;
+    if (gettid() != getpid()) {
+        const auto start = std::chrono::steady_clock::now();
+        auto result = call(device, active, count, infos, alloc, output);
+        const std::chrono::duration<double, std::milli> elapsed = std::chrono::steady_clock::now() - start;
+        std::fprintf(stderr, "WORKER\t%d\t%.6f\t%d\n", gettid(), elapsed.count(), int(result));
+        return result;
+    }
     const tc::ProfilerScope scope("vkCreateGraphicsPipelines");
-    return call(device, cache, count, infos, alloc, output);
+    return call(device, active, count, infos, alloc, output);
 }
 
 extern "C" VkResult vkCreateDescriptorSetLayout(VkDevice device, const VkDescriptorSetLayoutCreateInfo* info,

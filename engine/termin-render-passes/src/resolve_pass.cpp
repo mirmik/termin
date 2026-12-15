@@ -35,13 +35,8 @@ namespace termin {
 
             const tgfx::TextureDesc source_desc = ctx.ctx2->device().texture_desc(input->second);
             const tgfx::TextureDesc target_desc = ctx.ctx2->device().texture_desc(output->second);
-            if (source_desc.sample_count <= 1 || target_desc.sample_count != 1 ||
-                source_desc.width != target_desc.width || source_desc.height != target_desc.height ||
-                source_desc.format != target_desc.format || source_desc.array_layers != target_desc.array_layers ||
-                source_desc.array_layers != view_count || tgfx::is_depth_format(source_desc.format)) {
-                return false;
-            }
-            return true;
+            return source_desc.width == target_desc.width && source_desc.height == target_desc.height &&
+                   compatible_color_resolve(source_desc, target_desc, view_count);
         }
 
     } // namespace
@@ -100,7 +95,7 @@ namespace termin {
 
     bool ResolvePass::get_raster_resolve_contract(ExecuteContext& ctx,
                                                   tc_raster_resolve_contract& out_contract) const {
-        return query_color_resolve_contract(ctx, input_res, output_res, 1u, out_contract);
+        return query_color_resolve_contract(ctx, input_res, output_res, raster_scope_plan().views, out_contract);
     }
 
     void ResolvePass::destroy() {}
@@ -164,7 +159,7 @@ namespace termin {
 
     bool MultiviewResolvePass::get_raster_resolve_contract(ExecuteContext& ctx,
                                                            tc_raster_resolve_contract& out_contract) const {
-        return query_color_resolve_contract(ctx, input_res, output_res, 2u, out_contract);
+        return query_color_resolve_contract(ctx, input_res, output_res, raster_scope_plan().views, out_contract);
     }
 
     void MultiviewResolvePass::register_type() {
