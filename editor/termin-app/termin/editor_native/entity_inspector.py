@@ -9,8 +9,10 @@ import weakref
 from termin.editor_core.entity_inspector_model import (
     EntityInspectorController,
     EntityInspectorSnapshot,
+    SceneOverrideField,
 )
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
+from termin.editor_native.entity_inspector_overrides import SceneOverridePanel
 from termin.editor_native.inspector_fields import (
     ColorDialogHandler,
     LayerMaskDialogHandler,
@@ -46,6 +48,8 @@ class NativeEntityInspector:
     apply_layer_button: object
     flags_button: object
     transform_boxes: tuple[tuple[object, object, object], ...]
+    transform_overrides: SceneOverridePanel
+    component_overrides: SceneOverridePanel
     component_model: CollectionModel
     component_list: object
     add_component_model: CommandModel
@@ -109,9 +113,14 @@ class NativeEntityInspector:
             else:
                 self.component_list.clear_selection()
             self.fields.rebuild(snapshot.fields)
+            self.apply_overrides(snapshot.overrides)
         finally:
             self.updating = False
         self.request_render()
+
+    def apply_overrides(self, rows: tuple[SceneOverrideField, ...]) -> None:
+        self.transform_overrides.apply(tuple(row for row in rows if row.component_type is None))
+        self.component_overrides.apply(tuple(row for row in rows if row.component_type is not None))
 
     def set_target(self, target) -> None:
         self.controller.set_target(target)
@@ -297,6 +306,9 @@ def build_native_entity_inspector(
         transform_boxes.append(tuple(boxes))
         content.add_fixed_child(row, 30.0)
 
+    transform_overrides = SceneOverridePanel(document, controller, "transform")
+    content.add_preferred_child(transform_overrides.root)
+
     component_label = document.create_label("Components", "native-inspector-components-label")
     content.add_fixed_child(component_label, 26.0)
     component_model = CollectionModel()
@@ -323,6 +335,8 @@ def build_native_entity_inspector(
         resource_catalog=resource_catalog,
     )
     content.add_preferred_child(fields.root)
+    component_overrides = SceneOverridePanel(document, controller, "component")
+    content.add_preferred_child(component_overrides.root)
     extension_host = document.create_vstack("native-component-extension-host")
     extension_host.set_layout_spacing(4.0)
     extension_host.visible = False
@@ -339,6 +353,8 @@ def build_native_entity_inspector(
         apply_layer_button=apply_layer_button,
         flags_button=flags_button,
         transform_boxes=tuple(transform_boxes),
+        transform_overrides=transform_overrides,
+        component_overrides=component_overrides,
         component_model=component_model,
         component_list=component_list,
         add_component_model=add_component_model,
@@ -365,6 +381,12 @@ def build_native_entity_inspector(
         owner = current()
         if owner is not None:
             owner.apply_snapshot(snapshot)
+
+    def on_overrides_changed(rows: tuple[SceneOverrideField, ...]) -> None:
+        owner = current()
+        if owner is not None:
+            owner.apply_overrides(rows)
+            owner.request_render()
 
     def on_name_submitted(value: str) -> None:
         owner = current()
@@ -455,6 +477,7 @@ def build_native_entity_inspector(
     add_soa_component_menu.connect_activated(on_add_soa_component_activated)
     component_context_menu.connect_activated(on_component_context_activated)
     controller.set_snapshot_changed_handler(on_snapshot)
+    controller.set_overrides_changed_handler(on_overrides_changed)
     inspector.apply_snapshot(controller.snapshot)
     return inspector
 

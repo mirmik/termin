@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import copy
 import logging
+import math
 from typing import Any
 
 import numpy as np
@@ -10,6 +11,7 @@ from termin.editor_core.undo_stack import UndoCommand
 from termin.geombase import GeneralPose3
 from termin.kinematic.general_transform import GeneralTransform3
 from termin.scene import Entity, Component
+from termin.scene.scene_overrides import FieldAddress
 from termin.scene import TcComponentRef, TcScene
 from termin.inspect import InspectField
 from termin.render import scene_render_state
@@ -268,7 +270,14 @@ def _remove_entity_tree(scene, entity: Entity) -> None:
     scene.remove(entity)
 
 
-class TransformEditCommand(UndoCommand):
+class SceneFieldCommand(UndoCommand):
+    """Expose the explicit targets of a field edit to a derived scene."""
+
+    def scene_field_edits(self) -> tuple[TcScene, dict[FieldAddress, Any]]:
+        raise NotImplementedError
+
+
+class TransformEditCommand(SceneFieldCommand):
     """
     Команда изменения положения, ориентации и масштаба сущности
     через TransformInspector.
@@ -323,7 +332,7 @@ class TransformEditCommand(UndoCommand):
         transform.relocate(self._new_pose)
         try:
             if self._prefab_overrides:
-                values = self._new_override_values()
+                values = self._override_values(self._new_pose)
                 for capture, value in zip(self._prefab_overrides, values, strict=True):
                     capture.set(value)
         except Exception:
@@ -343,16 +352,34 @@ class TransformEditCommand(UndoCommand):
             _logger.exception("Failed to restore prefab transform override metadata")
             transform.relocate(self._new_pose)
             if self._prefab_overrides:
-                values = self._new_override_values()
+                values = self._override_values(self._new_pose)
                 for capture, value in zip(self._prefab_overrides, values, strict=True):
                     capture.set(value)
             raise
 
-    def _new_override_values(self) -> tuple[list[float], list[float], list[float]]:
+    def scene_field_edits(self):
+        before = self._override_values(self._old_pose)
+        after = self._override_values(self._new_pose)
+        changes = {}
+        fields = ("transform.position", "transform.rotation", "transform.scale")
+        for field, old, new in zip(fields, before, after, strict=True):
+            if old == new:
+                continue
+            # The inspector round-trips the orientation via Euler angles even
+            # when only X changed. Both signs describe the same quaternion.
+            if field == "transform.rotation" and any(
+                all(math.isclose(x, sign * y, rel_tol=0, abs_tol=1e-12) for x, y in zip(old, new, strict=True))
+                for sign in (-1, 1)
+            ):
+                continue
+            changes[FieldAddress(self._entity_uuid, None, field)] = new
+        return self._scene, changes
+
+    @staticmethod
+    def _override_values(pose) -> tuple[list[float], list[float], list[float]]:
         # Entity transform overrides use the scene pose wire format, including
         # xyzw rotation. Native Vec3/Quat are not generic Python kind payloads;
         # the component inspect quat serializer has a separate wxyz contract.
-        pose = self._new_pose
         return (
             [pose.lin.x, pose.lin.y, pose.lin.z],
             [pose.ang.x, pose.ang.y, pose.ang.z, pose.ang.w],
@@ -375,7 +402,7 @@ class TransformEditCommand(UndoCommand):
         return True
 
 
-class ComponentFieldEditCommand(UndoCommand):
+class ComponentFieldEditCommand(SceneFieldCommand):
     """
     Команда изменения значения одного поля компонента через инспектор.
 
@@ -425,6 +452,10 @@ class ComponentFieldEditCommand(UndoCommand):
             )
             raise RuntimeError("ComponentFieldEditCommand has no scene")
         raise RuntimeError("ComponentFieldEditCommand has no live component")
+
+    def scene_field_edits(self):
+        key = FieldAddress(self._entity_uuid, self._component_type_name, self._field.path)
+        return self._scene, {key: self._new_value}
 
     def do(self) -> None:
         # При каждом применении берём копию, чтобы не делиться
@@ -603,7 +634,7 @@ class RemoveComponentCommand(UndoCommand):
                 raise
 
 
-class EntityPropertyEditCommand(UndoCommand):
+class EntityPropertyEditCommand(SceneFieldCommand):
     """Команда изменения простых свойств entity."""
 
     def __init__(
@@ -654,6 +685,10 @@ class EntityPropertyEditCommand(UndoCommand):
             return
         _logger.error("Unsupported entity property for undo command: %s", self._property_name)
         raise RuntimeError(f"Unsupported entity property: {self._property_name}")
+
+    def scene_field_edits(self):
+        value = f"0x{self._new_value:016x}" if self._property_name == "flags" else self._new_value
+        return self._scene, {FieldAddress(self._entity_uuid, None, self._property_name): value}
 
     def do(self) -> None:
         self._apply(self._new_value)
@@ -812,7 +847,7 @@ class RemoveSoAComponentCommand(UndoCommand):
         entity.add_soa_by_name(self._soa_name)
 
 
-class ScenePropertyEditCommand(UndoCommand):
+class ScenePropertyEditCommand(SceneFieldCommand):
     """Команда изменения сериализуемого свойства сцены."""
 
     def __init__(
@@ -833,6 +868,9 @@ class ScenePropertyEditCommand(UndoCommand):
         self._property_name = property_name
         self._old_value = _clone_value(old_value)
         self._new_value = _clone_value(new_value)
+
+    def scene_field_edits(self):
+        return self._scene, {FieldAddress("", None, self._property_name): self._new_value}
 
     def do(self) -> None:
         _set_scene_property(self._scene, self._property_name, self._new_value)
@@ -1106,7 +1144,7 @@ __all__ = [
 ]
 
 
-class RenameEntityCommand(UndoCommand):
+class RenameEntityCommand(SceneFieldCommand):
     """
     Переименование сущности.
 
@@ -1141,6 +1179,9 @@ class RenameEntityCommand(UndoCommand):
             return self._entity
         self._entity = _resolve_command_entity(self._scene, self._entity_uuid, self.text)
         return self._entity
+
+    def scene_field_edits(self):
+        return self._scene, {FieldAddress(self._entity_uuid, None, "name"): self._new_name}
 
     def do(self) -> None:
         entity = self._current_entity()

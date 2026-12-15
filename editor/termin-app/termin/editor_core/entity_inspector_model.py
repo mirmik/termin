@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import logging
 import math
 from typing import Callable, Iterable
@@ -38,6 +38,8 @@ from termin.scene import Entity, TcComponentRef
 _logger = logging.getLogger(__name__)
 UndoHandler = Callable[[UndoCommand, bool], None]
 ComponentSelectionHandler = Callable[[Entity | None, object | None], None]
+SceneOverrideQuery = Callable[[str, str | None, str], tuple[bool, object, str] | None]
+SceneOverrideAction = Callable[[str, str | None, str, bool], None]
 _COMPONENT_CATEGORY_ORDER = (
     "Rendering",
     "Input",
@@ -131,6 +133,17 @@ def collect_soa_component_types() -> tuple[str, ...]:
 
 
 @dataclass(frozen=True)
+class SceneOverrideField:
+    entity_uuid: str
+    component_type: str | None
+    field: str
+    label: str
+    local: bool
+    base_value: object
+    base_source: str
+
+
+@dataclass(frozen=True)
 class EntityInspectorSnapshot:
     entity: Entity | None
     name: str
@@ -144,6 +157,7 @@ class EntityInspectorSnapshot:
     selected_component: int
     transform: EntityTransformSnapshot
     fields: InspectorFieldsSnapshot
+    overrides: tuple[SceneOverrideField, ...] = ()
 
 
 class EntityInspectorController:
@@ -166,6 +180,9 @@ class EntityInspectorController:
         self._snapshot_changed = snapshot_changed
         self._component_selection_changed = component_selection_changed
         self._component_field_changed: Callable[[], None] | None = None
+        self._override_query: SceneOverrideQuery | None = None
+        self._override_action: SceneOverrideAction | None = None
+        self._overrides_changed: Callable[[tuple[SceneOverrideField, ...]], None] | None = None
         self._component_type_collector = component_type_collector
         self._soa_component_type_collector = soa_component_type_collector
         self._classification_names = classification_names or (
@@ -197,6 +214,32 @@ class EntityInspectorController:
     def set_component_field_changed_handler(self, handler: Callable[[], None] | None) -> None:
         self._component_field_changed = handler
 
+    def set_scene_override_handlers(
+        self,
+        query: SceneOverrideQuery | None,
+        action: SceneOverrideAction | None,
+    ) -> None:
+        """Bind the document owner. A missing query result means the field is local or unsupported."""
+        self._override_query = query
+        self._override_action = action
+        self.refresh()
+
+    def set_overrides_changed_handler(
+        self, handler: Callable[[tuple[SceneOverrideField, ...]], None] | None,
+    ) -> None:
+        """Refresh badges during a field edit without replacing the active editor widget."""
+        self._overrides_changed = handler
+
+    def toggle_scene_override(self, item: SceneOverrideField) -> EntityInspectorSnapshot:
+        """Reset a local value or pin the inherited value, even when both are equal."""
+        if self._override_action is None or not any(row is item for row in self._snapshot.overrides):
+            _logger.error("Inspector override action no longer matches the current selection: %s", item.field)
+            raise ValueError(f"stale scene override action for '{item.field}'")
+        self._override_action(item.entity_uuid, item.component_type, item.field, item.local)
+        if item.component_type is not None and self._component_field_changed is not None:
+            self._component_field_changed()
+        return self.refresh()
+
     def set_scene(self, scene) -> EntityInspectorSnapshot:
         self._scene = scene
         return self.refresh()
@@ -220,6 +263,8 @@ class EntityInspectorController:
 
     def refresh(self) -> EntityInspectorSnapshot:
         self._reconcile_component_selection()
+        if self.fields.targets and self._snapshot.overrides:
+            self.fields.refresh()
         self._snapshot = self._build_snapshot()
         if self._snapshot_changed is not None:
             self._snapshot_changed(self._snapshot)
@@ -426,6 +471,12 @@ class EntityInspectorController:
             new_value=value,
         )
         self._execute(command, merge=merge)
+        if self._snapshot.overrides:
+            fields = self.fields.refresh()
+            overrides = self._scene_overrides(fields)
+            self._snapshot = replace(self._snapshot, fields=fields, overrides=overrides)
+            if self._overrides_changed is not None:
+                self._overrides_changed(overrides)
         if self._component_field_changed is not None:
             self._component_field_changed()
 
@@ -445,6 +496,32 @@ class EntityInspectorController:
                 continue
             output.append((child, int(child.layer)))
             self._collect_descendants(child, output)
+
+    def _scene_overrides(self, fields: InspectorFieldsSnapshot) -> tuple[SceneOverrideField, ...]:
+        if self._entity is None or self._override_query is None:
+            return ()
+        uuid = self._entity.uuid
+        rows: list[SceneOverrideField] = []
+
+        def append(component: str | None, path: str, label: str) -> None:
+            result = self._override_query(uuid, component, path)
+            if result is not None:
+                rows.append(SceneOverrideField(uuid, component, path, label, *result))
+
+        if self._entity.transform is not None:
+            append(None, "transform.position", "Position")
+            append(None, "transform.rotation", "Rotation (deg)")
+            append(None, "transform.scale", "Scale")
+        if self.fields.targets:
+            component_type = self.fields.targets[0].type_name
+            for row in fields.rows:
+                field = row.field
+                if (
+                    field is not None and row.visible and field.action is None
+                    and not field.read_only and field.is_serializable
+                ):
+                    append(component_type, row.key, row.label)
+        return tuple(rows)
 
     def _build_snapshot(self) -> EntityInspectorSnapshot:
         entity = self._entity
@@ -504,6 +581,7 @@ class EntityInspectorController:
             selected_component=self._selected_component,
             transform=self._transform_snapshot(entity),
             fields=self.fields.snapshot,
+            overrides=self._scene_overrides(self.fields.snapshot),
         )
 
     @staticmethod
@@ -576,6 +654,7 @@ __all__ = [
     "EntityInspectorController",
     "EntityInspectorSnapshot",
     "EntityTransformSnapshot",
+    "SceneOverrideField",
     "collect_component_types",
     "collect_soa_component_types",
 ]

@@ -38,6 +38,7 @@
 
 | Дата | Запись | В справочнике |
 | --- | --- | --- |
+| 16.12 | [Наследование сцен и ручные правки (прототип)](2026-12-16-scene-overrides.md) | [Генерация сцен](../scene-generation.md) |
 | 14.12 | [Фоновая загрузка сцены с передачей владения](2026-12-14-scene-loading.md) | [Менеджер сцен](../engine/scene-manager.md) |
 | 20.08 | [Мир вне сцен, WorldController и RuntimeSession](2026-08-20-game-application.md) | [Мир между двумя комнатами](../engine/world.md) |
 | 15.07 | [Задачи плеера и встраиваемой библиотеки](2026-07-15-player-and-runtime-boundary.md) | [Как запустить Engine в своей программе](../districts/engine/sdk.md) |

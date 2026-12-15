@@ -7,6 +7,7 @@ import logging
 from typing import Callable
 import weakref
 
+from termin.editor_core.entity_inspector_model import SceneOverrideAction, SceneOverrideQuery
 from termin.editor_core.scene_settings_model import (
     SHADOW_METHODS,
     SKYBOX_TYPES,
@@ -17,7 +18,7 @@ from termin.editor_core.scene_settings_model import (
     ShadowSettingsController,
     ShadowSettingsSnapshot,
 )
-from termin.gui_native import DialogAction, TcDocument, Rect, Size, WidgetRef
+from termin.gui_native import DialogAction, TcDocument, Rect, Size, SrgbColor, TextOverflow, WidgetRef
 
 from .dialog_service import NativeDialogService
 from .metrics import EDITOR_UI_METRICS
@@ -170,10 +171,46 @@ class NativeScenePropertiesDialog:
     debug_geometry_rows: WidgetRef
     viewport: Callable[[], Rect]
     request_render: Callable[[], None]
+    time_overrides: dict[str, tuple[object, object]]
+    _override_query: SceneOverrideQuery | None = None
+    _override_action: SceneOverrideAction | None = None
     debug_geometry_checkboxes: dict[str, object] = field(default_factory=dict)
     snapshot: ScenePropertiesSnapshot | None = None
     _updating: bool = False
     _closed: bool = False
+
+    def set_scene_override_handlers(
+        self, query: SceneOverrideQuery | None, action: SceneOverrideAction | None,
+    ) -> None:
+        self._override_query = query
+        self._override_action = action
+        self.refresh()
+
+    def refresh(self) -> None:
+        if not self._closed and self.dialog.open:
+            self.apply_snapshot(self.controller.load())
+
+    def _refresh_time_overrides(self) -> None:
+        for key, (label, button) in self.time_overrides.items():
+            state = self._override_query("", None, key) if self._override_query is not None else None
+            label.visible = button.widget.visible = state is not None
+            if state is None:
+                continue
+            local, value, source = state
+            base = f"{1.0 / float(value):.6g} Hz" if key == "fixed_timestep" else f"{float(value):.6g}"
+            label.text = f"{'• ' if local else ''}Base {base} · {source}"
+            label.set_color(
+                SrgbColor(0.50, 0.80, 1.0, 1.0) if local else SrgbColor(0.77, 0.79, 0.84, 1.0)
+            )
+            button.set_text("Reset" if local else "Pin")
+
+    def _toggle_time_override(self, key: str) -> None:
+        if self._updating or self._override_query is None or self._override_action is None:
+            return
+        state = self._override_query("", None, key)
+        if state is not None:
+            self._override_action("", None, key, state[0])
+            self.refresh()
 
     def show(self) -> bool:
         if self._closed:
@@ -192,6 +229,7 @@ class NativeScenePropertiesDialog:
         try:
             self.fixed_update_frequency.value = snapshot.fixed_update_frequency
             self.time_scale.value = snapshot.time_scale
+            self._refresh_time_overrides()
             self.background.set_text(_color_text(snapshot.background_color))
             self.ambient.set_text(_color_text(snapshot.ambient_color))
             self.intensity.value = snapshot.ambient_intensity
@@ -504,9 +542,22 @@ def build_native_scene_properties_dialog(
     gradient_curves.add_stretch_child(_ref(document, skybox_top_exponent))
     gradient_curves.add_fixed_child(document.create_label("Lower"), 44.0)
     gradient_curves.add_stretch_child(_ref(document, skybox_bottom_exponent))
+    time_overrides = {}
+    for key, title, control in (
+        ("fixed_timestep", "Fixed Update, Hz", fixed_update_frequency),
+        ("time_scale", "Simulation Time Scale", time_scale),
+    ):
+        row = _row(document, title, control)
+        label = document.create_label("", f"scene-settings-{key}-base")
+        label.set_overflow(TextOverflow.Ellipsis)
+        button = document.create_button("", f"scene-settings-{key}-override")
+        button.widget.stable_id = f"editor.scene-properties.overrides.{key}"
+        label.visible = button.widget.visible = False
+        row.add_fixed_child(label, 244.0)
+        row.add_fixed_child(button.widget, 58.0)
+        root.add_fixed_child(row, EDITOR_UI_METRICS.field_row)
+        time_overrides[key] = (label, button)
     for label, control in (
-        ("Fixed Update, Hz", fixed_update_frequency),
-        ("Simulation Time Scale", time_scale),
         ("Background", background),
         ("Ambient", ambient),
         ("Ambient Intensity", intensity),
@@ -555,11 +606,17 @@ def build_native_scene_properties_dialog(
         debug_geometry_rows,
         viewport,
         request_render,
+        time_overrides,
     )
     weak_result = weakref.ref(result)
 
     def owner() -> NativeScenePropertiesDialog | None:
         return weak_result()
+
+    for key, (_label, button) in time_overrides.items():
+        button.connect_clicked(
+            lambda selected=key: owner()._toggle_time_override(selected) if owner() is not None else None
+        )
 
     for button, color_field in (
         (background, "background"),

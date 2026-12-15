@@ -1,0 +1,19 @@
+{
+  "version": "1.0",
+  "derived_scene": {
+    "uuid": "8fd405d5-de0c-484b-8806-203fc2eb1ecf",
+    "base": {
+      "path": "Scenes/City.generated.scene",
+      "uuid": "7ca8f204-c080-46b4-9c13-4566cecbc3ff"
+    },
+    "overrides": {
+      "entities": {
+        "2b0a8012-70f6-559c-bae9-d05dfcbf18ce": {
+          "fields": {
+            "transform.position": [1.45, -0.9, 0]
+          }
+        }
+      }
+    }
+  }
+}

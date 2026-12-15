@@ -503,7 +503,6 @@ def test_successful_load_logs_realtime_stage_boundaries(monkeypatch, tmp_path) -
         "commit-detach-render",
         "commit-close-old-scene",
         "commit-register-scene",
-        "commit-project-settings",
         "commit-scene-tree",
         "commit-observe-scene",
         "commit-attach-editor",
@@ -511,6 +510,7 @@ def test_successful_load_logs_realtime_stage_boundaries(monkeypatch, tmp_path) -
         "commit-rendering-changed",
         "commit-viewport-update",
         "commit-window-title",
+        "commit-project-settings",
     ]
     begin_positions = [
         next(
@@ -533,3 +533,103 @@ def test_successful_load_logs_realtime_stage_boundaries(monkeypatch, tmp_path) -
         for stage in expected_stages
     )
     assert messages[-1].startswith("[SceneLoad] complete elapsed_ms=")
+
+
+def test_derived_scene_open_edit_refresh_save_and_recover(monkeypatch, tmp_path):
+    from termin.editor_core.scene_edit_service import EditorSceneEditService
+    from termin.editor_core.undo_stack import UndoStack
+
+    def regenerate(scale, uuid="base"):
+        base.write_text(json.dumps({"scene": {"uuid": uuid, "entities": [
+            {"uuid": "lamp", "name": "Lamp", "scale": [scale] * 3, "pose": {"position": [scale, 0, 0]}},
+        ]}}), encoding="utf-8")
+        return base.read_bytes()
+
+    base = tmp_path / "City.generated.scene"
+    city = tmp_path / "City.scene"
+    first = regenerate(1)
+    manager = SceneManager()
+    manager.create_scene(_authoring_key("old"))
+    calls = []
+    controller, _, active = _build_controller(monkeypatch, calls, project_root=tmp_path, manager=manager)
+    try:
+        assert controller.load_scene_from_file(str(base))
+        assert controller.editing is None
+        assert controller.create_derived_scene_to_file(str(city))
+        assert controller.editing.document.uuid != "base"
+        assert controller.editing.query("lamp", None, "transform.position") == (False, [1, 0, 0], base.name)
+        assert base.read_bytes() == first
+        initial = city.read_bytes()
+        stack = UndoStack()
+        service = EditorSceneEditService(
+            get_selected_entity=lambda: controller.editing.scene.get_entity("lamp"),
+            push_undo_command=lambda cmd, merge: stack.push(controller.editing.wrap(cmd), merge=merge),
+            request_viewport_update=lambda: None,
+        )
+        service.set_selected_local_transform(position=[2, 0, 0])
+        service.set_selected_local_transform(position=[3, 0, 0], merge=True)
+        assert len(stack) == 1
+        stack.undo()
+        assert not controller.editing.dirty
+        stack.redo()
+        assert controller.editing.dirty
+        old = controller.editing
+        regenerate(5, "wrong-id")
+        assert not controller.refresh_base()
+        assert controller.editing is old and old.scene.is_alive()
+        stack.undo()
+        stack.redo()
+        second = regenerate(4)
+        with monkeypatch.context() as patch:
+            def fail_attachment(key, *, restore_state):
+                if not restore_state:
+                    raise RuntimeError("staging attachment rejected")
+                return True
+
+            patch.setattr(controller, "_attach_editor_to_scene", fail_attachment)
+            assert not controller.refresh_base()
+            assert controller.editing is old and old.scene.is_alive()
+            assert len(manager.scene_entries()) == 1
+            stack.undo()
+            stack.redo()
+        assert controller.refresh_base()
+        assert not old.scene.is_alive()
+        updated = controller.editing
+        assert updated.dirty
+        assert updated.query("lamp", None, "transform.position") == (True, [4, 0, 0], base.name)
+        lamp = updated.scene.get_entity("lamp")
+        assert list(lamp.transform.local_pose().lin) == [3, 0, 0]
+        assert list(lamp.transform.local_pose().scale) == [4, 4, 4]
+        assert city.read_bytes() == initial
+        assert not controller.save_scene_to_file(str(base))
+        assert active[0] == city.name and controller.editing is updated
+        assert manager.get_scene_path(_authoring_key(city.name)) == str(city)
+        assert controller.save_scene_to_file(str(city))
+        assert not updated.dirty
+        assert json.loads(city.read_text())["derived_scene"]["overrides"] == {
+            "entities": {"lamp": {"fields": {"transform.position": [3, 0, 0]}}},
+        }
+        assert base.read_bytes() == second
+        assert controller.load_scene_from_file(str(city))
+        reopened = controller.editing
+        assert list(reopened.scene.get_entity("lamp").transform.local_pose().lin) == [3, 0, 0]
+        stack = UndoStack()
+        stack.push(reopened.field_action("lamp", None, "transform.position", reset=True))
+        assert list(reopened.scene.get_entity("lamp").transform.local_pose().lin) == [4, 0, 0]
+        assert reopened.layer.local == {}
+        stack.undo()
+        assert not reopened.dirty
+        stack.redo()
+        fork = tmp_path / "Fork.scene"
+        uuid = reopened.document.uuid
+        assert controller.save_scene_to_file(str(fork))
+        assert reopened.scene.uuid == reopened.document.uuid != uuid
+        assert json.loads(fork.read_text())["derived_scene"]["overrides"] == {}
+        unchanged = fork.read_bytes()
+        reopened.scene.get_entity("lamp").name = "Not recorded"
+        assert not controller.save_scene_to_file(str(fork))
+        assert unchanged == fork.read_bytes()
+        assert controller.load_scene_from_file(str(base))
+        assert controller.editing is None
+    finally:
+        manager.close_scene(_authoring_key(active[0]))

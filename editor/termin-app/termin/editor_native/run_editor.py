@@ -56,7 +56,7 @@ from termin.editor_core.scene_settings_model import EntityClassificationControll
 from termin.editor_core.project_settings_model import ProjectSettingsController
 from termin.editor_native.project_session_controller import NativeProjectSessionController
 from termin.editor_core.scene_file_controller import SceneFileController
-from termin.editor_core.editor_state_io import EditorStateIO
+from termin.editor_native.scene_file_composition import connect_scene_file_commands, native_editor_state_io
 from termin.editor_core.shader_runtime import resolve_slangc, resolve_termin_shaderc
 from termin.editor_core.game_mode_model import GameModeModel
 from termin.editor_core.game_mode_session_connectors import EditorGameModeConnector
@@ -427,8 +427,20 @@ def _compose_native_editor(
         shell.edit_menu_model.set_enabled(shell.undo_command, undo_history_controller.stack.can_undo)
         shell.edit_menu_model.set_enabled(shell.redo_command, undo_history_controller.stack.can_redo)
 
+    scene_file_controller: SceneFileController | None = None
+
     def push_undo_command(command, merge: bool = False) -> None:
+        editing = scene_file_controller.editing if scene_file_controller is not None else None
+        if editing is not None:
+            try:
+                command = editing.wrap(command)
+            except ValueError as error:
+                _logger.warning("Derived scene command rejected: %s", error)
+                dialog_service.show_error("Cannot edit derived scene", str(error))
+                return
         undo_history_controller.stack.push(command, merge=merge)
+        if editing is not None:
+            update_window_title()
         undo_history_controller.refresh()
         update_undo_commands()
 
@@ -1311,7 +1323,9 @@ def _compose_native_editor(
             return
         from termin.project.scene_paths import scene_display_label
 
-        session_presentation.update(scene_label=scene_display_label(scene_identity))
+        editing = scene_file_controller.editing if scene_file_controller is not None else None
+        suffix = " *" if editing is not None and editing.dirty else ""
+        session_presentation.update(scene_label=scene_display_label(scene_identity) + suffix)
 
     pre_prefab_scene_name: str | None = None
 
@@ -1385,17 +1399,7 @@ def _compose_native_editor(
 
     shell.prefab_tool_bar.connect_activated(on_prefab_toolbar)
 
-    editor_state_io = None
-    if native_viewport is not None:
-        editor_state_io = EditorStateIO(
-            native_viewport.attachment,
-            native_viewport.interaction,
-        )
-        editor_state_io.get_scene = current_scene
-        editor_state_io.on_entity_selected = scene_tree.select_object
-        editor_state_io.get_expanded_entity_uuids = scene_hierarchy_controller.get_expanded_entity_uuids
-        editor_state_io.set_expanded_entity_uuids = scene_hierarchy_controller.set_expanded_entity_uuids
-
+    editor_state_io = native_editor_state_io(native_viewport, current_scene, scene_tree, scene_hierarchy_controller)
     scene_file_controller = SceneFileController(
         scene_manager=engine.scene_manager,
         get_dialog_service=lambda: dialog_service,
@@ -1426,19 +1430,12 @@ def _compose_native_editor(
         update_window_title=update_window_title,
     )
 
-    scene_file_commands = {
-        shell.new_scene_command: scene_file_controller.new_scene,
-        shell.load_scene_command: scene_file_controller.load_scene,
-        shell.save_scene_command: scene_file_controller.save_scene,
-        shell.save_scene_as_command: scene_file_controller.save_scene_as,
-    }
-
-    def on_scene_file_command(_menu_index: int, command_id: int, _command) -> None:
-        callback = scene_file_commands.get(command_id)
-        if callback is not None:
-            callback()
-
-    file_menu.connect_activated(on_scene_file_command)
+    connect_scene_file_commands(
+        scene_file_controller, shell=shell, file_menu=file_menu, dialog_service=dialog_service,
+        scene_tree=scene_tree, entity_inspector_controller=entity_inspector_controller,
+        scene_properties_dialog=scene_properties_dialog, get_selected_entity=lambda: selected_entity,
+        current_scene=current_scene, push_undo_command=push_undo_command, request_editor_render=request_editor_render,
+    )
 
     lighting_bake, lighting_bake_dialog = configure_native_lighting_bake(
         project_file=project_file,
@@ -1637,10 +1634,14 @@ def _compose_native_editor(
 
     def apply_undo_redo(action) -> None:
         action()
+        if scene_file_controller.editing is not None:
+            update_window_title()
         undo_history_controller.refresh()
         update_undo_commands()
         scene_hierarchy_controller.rebuild()
         entity_inspector_controller.refresh()
+        if scene_properties_dialog is not None:
+            scene_properties_dialog.refresh()
         extension_session.refresh()
         request_editor_render()
 

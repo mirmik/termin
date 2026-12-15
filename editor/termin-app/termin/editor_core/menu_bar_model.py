@@ -31,6 +31,8 @@ class FileMenuActions:
     load_material: VoidCallback
     deploy_stdlib: VoidCallback
     exit: VoidCallback
+    create_derived_scene: VoidCallback
+    reload_base: VoidCallback
 
 
 @dataclass(frozen=True, slots=True)
@@ -221,6 +223,8 @@ def build_editor_menu_spec(config: EditorMenuSpecConfig) -> list[MenuSpec]:
                 None,
                 MenuItemSpec("Save Scene", actions.file.save_scene, shortcut="Ctrl+S"),
                 MenuItemSpec("Save Scene As...", actions.file.save_scene_as, shortcut="Ctrl+Shift+S"),
+                MenuItemSpec("Create Derived Scene...", actions.file.create_derived_scene),
+                MenuItemSpec("Reload Base...", actions.file.reload_base),
                 MenuItemSpec("Load Scene...", actions.file.load_scene, shortcut="Ctrl+O"),
                 MenuItemSpec("Close Scene", actions.file.close_scene, shortcut="Ctrl+W"),
                 None,
@@ -331,7 +335,7 @@ def build_editor_menu_inventory() -> list[MenuSpec]:
     return build_editor_menu_spec(
         EditorMenuSpecConfig(
             actions=EditorMenuActions(
-                file=FileMenuActions(*([noop] * 8)),
+                file=FileMenuActions(*([noop] * 10)),
                 edit=EditMenuActions(*([noop] * 5)),
                 view=ViewMenuActions(*([noop] * 2)),
                 scene=SceneMenuActions(*([noop] * 4)),
