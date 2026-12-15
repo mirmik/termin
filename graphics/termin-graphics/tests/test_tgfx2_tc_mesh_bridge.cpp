@@ -8,6 +8,7 @@
 #include "tgfx2/i_render_device.hpp"
 #include "tgfx2/tc_mesh_bridge.hpp"
 #include "tgfx2/tc_mesh_buffer_cache.hpp"
+#include "tgfx2/tc_mesh_transfer.hpp"
 #include "tgfx2/tc_shader_bridge.hpp"
 #include "tgfx2/tc_shader_cache.hpp"
 #include "tgfx2/tc_texture_cache.hpp"
@@ -376,6 +377,244 @@ TEST_CASE("mesh cache retries a failed index upload without leaking the vertex b
     CHECK(cache.ensure(device, held.get()) == buffers);
     cache.clear(device);
     CHECK_EQ(device.destroyed.size(), 3u);
+}
+
+namespace {
+    termin::TcMesh upload_triangle() {
+        auto owner = termin::TcMesh::adopt(tc_mesh_create("batched-triangle"));
+        const auto layout = tc_vertex_layout_pos();
+        const float vertices[] = {0, 0, 0, 1, 0, 0, 0, 1, 0};
+        const uint32_t indices[] = {0, 1, 2};
+        if (!tc_mesh_set_data(owner.handle, vertices, 3, &layout, indices, 3, nullptr))
+            return {};
+        return owner;
+    }
+} // namespace
+
+TEST_CASE("Mesh batches split both buffers and publish only after every completion") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    using Status = tgfx::TcMeshTransferStatus;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto read = owner.read();
+    REQUIRE(read);
+    auto upload = cache.begin_upload(device, read.get());
+    REQUIRE(upload.status() == Status::Recording);
+    CHECK_FALSE(cache.publish(upload).first);
+    CHECK_EQ(device.upload_buffer_count, 0);
+
+    // The limit allows 16 whole bytes per interior copy. Only eight
+    // index bytes fit after the last four vertex bytes in this slot.
+    Batch first(device, 46, 17);
+    for (int i = 0; i < 4; ++i)
+        REQUIRE(first.append(upload) == Batch::Result::Recorded);
+    CHECK(first.append(upload) == Batch::Result::Full);
+    CHECK_EQ(first.size_bytes(), 44u);
+    REQUIRE_EQ(first.count(), 4u);
+    const auto vbo = first.copy(0).destination;
+    const auto ibo = first.copy(3).destination;
+    REQUIRE(vbo && ibo && vbo != ibo);
+    for (size_t i = 0; i < 3; ++i) {
+        const auto copy = first.copy(i);
+        CHECK(copy.destination == vbo);
+        CHECK_EQ(copy.offset, i * 16);
+        CHECK_EQ(copy.destination_offset, i * 16);
+        CHECK_EQ(copy.bytes.size(), i == 2 ? 4u : 16u);
+        CHECK(copy.bytes.data() == static_cast<const uint8_t*>(read->vertices) + i * 16);
+    }
+    const auto* indices = reinterpret_cast<const uint8_t*>(read->indices);
+    CHECK_EQ(first.copy(3).offset, 36u);
+    CHECK_EQ(first.copy(3).destination_offset, 0u);
+    CHECK_EQ(first.copy(3).bytes.size(), 8u);
+    CHECK(first.copy(3).bytes.data() == indices);
+
+    Batch second(device, 16);
+    REQUIRE(second.append(upload) == Batch::Result::Recorded);
+    CHECK(second.copy(0).destination == ibo);
+    CHECK_EQ(second.copy(0).offset, 0u);
+    CHECK_EQ(second.copy(0).destination_offset, 8u);
+    CHECK_EQ(second.copy(0).bytes.size(), 4u);
+    CHECK(second.copy(0).bytes.data() == indices + 8);
+    REQUIRE(upload.status() == Status::Waiting);
+    second.finish(true);
+    CHECK(upload.status() == Status::Waiting);
+    CHECK_FALSE(cache.publish(upload).first);
+    first.finish(true);
+    REQUIRE(upload.status() == Status::Complete);
+    const auto pair = cache.publish(upload);
+    CHECK(pair.first == vbo && pair.second == ibo);
+
+    auto section = read->submeshes[0];
+    section.material_slot = 3;
+    REQUIRE(owner.set_submeshes({section}));
+    auto edited = owner.read();
+    REQUIRE(edited);
+    auto hit = cache.begin_upload(device, edited.get());
+    REQUIRE(hit.status() == Status::Complete);
+    CHECK(cache.publish(hit) == pair);
+    CHECK(cache.ensure(device, edited.get()) == pair);
+    CHECK_EQ(device.create_buffer_count, 2);
+    CHECK_EQ(device.upload_buffer_count, 0);
+    hit = {};
+    read = {};
+    edited = {};
+    owner = {};
+    cache.collect(device);
+    CHECK(device.destroyed.empty());
+    upload = {};
+    cache.collect(device);
+    cache.clear(device);
+    REQUIRE_EQ(device.destroyed.size(), 2u);
+    CHECK(device.destroyed[0] == vbo && device.destroyed[1] == ibo);
+}
+
+TEST_CASE("Failed and cancelled mesh batches never expose a partial pair") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    using Status = tgfx::TcMeshTransferStatus;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto read = owner.read();
+    REQUIRE(read);
+    device.fail_buffer_number = 2;
+    CHECK(cache.begin_upload(device, read.get()).status() == Status::Failed);
+    REQUIRE_EQ(device.destroyed.size(), 1u);
+    CHECK_EQ(device.destroyed.front().id, 101u);
+
+    Batch vertices(device, 36), indices(device, 12);
+    auto failed = cache.begin_upload(device, read.get());
+    REQUIRE(vertices.append(failed) == Batch::Result::Recorded);
+    REQUIRE(indices.append(failed) == Batch::Result::Recorded);
+    indices.finish(false);
+    CHECK(failed.status() == Status::Failed);
+    CHECK_FALSE(cache.publish(failed).first);
+    CHECK_EQ(device.destroyed.size(), 1u);
+    vertices.finish(true);
+    CHECK_EQ(device.destroyed.size(), 3u);
+    CHECK(failed.status() == Status::Failed);
+    failed = {};
+
+    auto cancelled = cache.begin_upload(device, read.get());
+    REQUIRE(vertices.append(cancelled) == Batch::Result::Recorded);
+    REQUIRE(indices.append(cancelled) == Batch::Result::Recorded);
+    cancelled = {};
+    vertices.finish(true);
+    CHECK_EQ(device.destroyed.size(), 3u);
+    indices.finish(true);
+    CHECK_EQ(device.destroyed.size(), 5u);
+    auto abandoned = cache.begin_upload(device, read.get());
+    {
+        Batch dropped(device, 48);
+        REQUIRE(dropped.append(abandoned) == Batch::Result::Recorded);
+    }
+    CHECK(abandoned.status() == Status::Failed);
+    abandoned = {};
+    CHECK_EQ(device.destroyed.size(), 7u);
+    auto pair = cache.ensure(device, read.get());
+    CHECK(pair.first && pair.second);
+    CHECK_EQ(device.upload_buffer_count, 2);
+    cache.clear(device);
+    CHECK_EQ(device.destroyed.size(), 9u);
+}
+
+TEST_CASE("Mesh copies respect vertex tails, staging alignment and the owning device") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    using Status = tgfx::TcMeshTransferStatus;
+    FakeRenderDevice device, other;
+    tgfx::TcMeshBufferCache cache, foreign;
+    auto owner = termin::TcMesh::adopt(tc_mesh_create("odd-stride"));
+    auto layout = tc_vertex_layout_pos();
+    layout.stride = 13;
+    const uint32_t indices[] = {0, 1, 2};
+    REQUIRE(tc_mesh_set_data(owner.handle, nullptr, 3, &layout, indices, 3, nullptr));
+    auto read = owner.read();
+    REQUIRE(read);
+    auto upload = cache.begin_upload(device, read.get());
+    Batch wrong(other, 52);
+    CHECK(wrong.append(upload) == Batch::Result::Failed);
+    CHECK_EQ(wrong.count(), 0u);
+    Batch batch(device, 52);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    CHECK_EQ(batch.copy(0).bytes.size(), 39u);
+    CHECK_EQ(batch.copy(1).offset, 40u);
+    CHECK_EQ(batch.copy(1).destination_offset, 0u);
+    CHECK_EQ(batch.copy(1).bytes.size(), 12u);
+    CHECK_EQ(batch.size_bytes(), 52u);
+    batch.finish(true);
+    REQUIRE(upload.status() == Status::Complete);
+    CHECK_FALSE(foreign.publish(upload).first);
+    CHECK(cache.publish(upload).first);
+    cache.clear(device);
+    CHECK_FALSE(cache.publish(upload).first);
+    CHECK(upload.status() == Status::Failed);
+    CHECK_EQ(device.destroyed.size(), 2u);
+    CHECK(other.destroyed.empty());
+}
+
+TEST_CASE("Synchronous mesh ensure can win while both private copies await completion") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto read = owner.read();
+    REQUIRE(read);
+    auto upload = cache.begin_upload(device, read.get());
+    Batch batch(device, 48);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    const auto vbo = batch.copy(0).destination;
+    const auto ibo = batch.copy(1).destination;
+    const auto winner = cache.ensure(device, read.get());
+    REQUIRE(winner.first && winner.second);
+    CHECK(winner.first != vbo && winner.second != ibo);
+    CHECK(device.destroyed.empty());
+    batch.finish(true);
+    CHECK(cache.publish(upload) == winner);
+    CHECK(cache.ensure(device, read.get()) == winner);
+    REQUIRE_EQ(device.destroyed.size(), 2u);
+    CHECK(device.destroyed[0] == vbo && device.destroyed[1] == ibo);
+    cache.clear(device);
+    REQUIRE_EQ(device.destroyed.size(), 4u);
+    CHECK(device.destroyed[2] == winner.first && device.destroyed[3] == winner.second);
+}
+
+TEST_CASE("An in-flight mesh read survives slot reuse and retires only its own buffers") {
+    using Batch = tgfx::TcMeshUploadBatch;
+    FakeRenderDevice device;
+    tgfx::TcMeshBufferCache cache;
+    auto owner = upload_triangle();
+    auto original = owner.read();
+    REQUIRE(original);
+    const auto key = tgfx::describe_mesh_buffers(original.get()).key;
+    auto upload = cache.begin_upload(device, original.get());
+    Batch batch(device, 48);
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    original = {};
+    owner = {};
+    owner = upload_triangle();
+    auto next = owner.read();
+    REQUIRE(next);
+    const auto next_key = tgfx::describe_mesh_buffers(next.get()).key;
+    REQUIRE_EQ(next_key.index, key.index);
+    REQUIRE(next_key.generation != key.generation);
+    REQUIRE_EQ(next_key.version, key.version);
+    const auto replacement = cache.ensure(device, next.get());
+    REQUIRE(batch.append(upload) == Batch::Result::Recorded);
+    batch.finish(true);
+    const auto old = cache.publish(upload);
+    REQUIRE(old.first && old.second);
+    CHECK(old.first != replacement.first && old.second != replacement.second);
+    cache.collect(device);
+    CHECK(device.destroyed.empty());
+    upload = {};
+    cache.collect(device);
+    REQUIRE_EQ(device.destroyed.size(), 2u);
+    CHECK(device.destroyed[0] == old.first && device.destroyed[1] == old.second);
+    CHECK(cache.ensure(device, next.get()) == replacement);
+    cache.clear(device);
+    CHECK_EQ(device.destroyed.size(), 4u);
 }
 
 TEST_CASE("Dependency retirement defers GPU calls and does not evict a reused slot twice") {

@@ -575,7 +575,7 @@ Nsight Systems 2025.3.2. Ни разгон, ни скорость линии п�
 ```bash
 g++ -std=c++20 -DTGFX2_HAS_VULKAN -Wall -Wextra -O2 -shared -fPIC -Isdk/include \
     -Isdk/include/tcbase docs/analysis/cold_relay_vulkan.cpp -Lsdk/lib -Wl,-rpath,"$PWD/sdk/lib" \
-    -ltermin_graphics -ltermin_base -ldl -o "$run/vulkan.so"
+    -ltermin_graphics -ltermin_mesh -ltermin_base -ldl -o "$run/vulkan.so"
 pci=/sys/bus/pci/devices/0000:01:00.0
 for name in link1 idle1; do
     flags=()
