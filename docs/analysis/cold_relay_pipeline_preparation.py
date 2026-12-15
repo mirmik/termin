@@ -1,5 +1,6 @@
-"""Summarize --repeat runs of the pipeline probe and check against the #4378 capture."""
+"""Check --repeat pipeline captures against #4378 or a control from the same build."""
 
+import argparse
 import ast
 import csv
 import hashlib
@@ -76,14 +77,24 @@ def summarize(log, reference):
 
 
 if __name__ == "__main__":
-    with Path(__file__).with_name("cold_relay_pipelines.csv").open() as source:
-        expected = {(r["key"], r["version"]) for r in csv.DictReader(source)
-                    if r["run"] == "clean" and r["entry"] == "1" and r["pass"] == "Color"}
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--control-log", type=Path, help="--repeat log with PROBE_SKIP_PIPELINE_PREPARATION=1")
+    parser.add_argument("logs", nargs="+", type=Path)
+    args = parser.parse_args()
+    if args.control_log:
+        colors = [r for r in rows(args.control_log) if r[6] == "Color"]
+        expected = {(r[13], r[14]) for r in colors if r[1] == 1}
+        if len(colors) != len(expected):
+            parser.error(f"{args.control_log}: duplicate or repeated Color creation")
+    else:
+        with Path(__file__).with_name("cold_relay_pipelines.csv").open() as source:
+            expected = {(r["key"], r["version"]) for r in csv.DictReader(source)
+                        if r["run"] == "clean" and r["entry"] == "1" and r["pass"] == "Color"}
     if len(expected) != 9:
-        raise ValueError("invalid reference")
+        parser.error(f"expected 9 Color keys in the reference, found {len(expected)}")
     out = csv.writer(sys.stdout, lineterminator="\n")
     out.writerow("run planned used color_misses sync_calls worker_ms sync_vk_ms selection_ms "
                  "resolution_ms preparation_ms menu_sdl_ms mission_sdl_ms first_ms second_ms "
                  "to_20_ms repeat_ms".split())
-    for name in sys.argv[1:]:
-        out.writerows(summarize(Path(name), expected))
+    for log in args.logs:
+        out.writerows(summarize(log, expected))
