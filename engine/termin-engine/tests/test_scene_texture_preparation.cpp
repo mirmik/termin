@@ -78,6 +78,7 @@ namespace {
     struct Transition {
         TextureRegistry registry;
         TcTexture image = TcTexture::adopt(tc_texture_create(nullptr));
+        std::vector<TcTexture> extra_images;
         std::unique_ptr<tgfx::GraphicsHost> host = tgfx::GraphicsHost::adopt_isolated_device(
             std::make_unique<DelayedDevice>());
         DelayedDevice& device = static_cast<DelayedDevice&>(host->device());
@@ -98,7 +99,10 @@ namespace {
             REQUIRE(engine.set_scene_load_provider([](const SceneKey&, tc_scene_handle, std::stop_token) {},
                 EngineCore::SceneLoadExecution::Inline, {}, nullptr,
                 [&](tc_scene_handle scene, ResourceSet& roots) -> EngineCore::SceneResourceWork {
-                    if (!tc_scene_handle_eq(scene, first)) roots.add(image);
+                    if (!tc_scene_handle_eq(scene, first)) {
+                        roots.add(image);
+                        for (const auto& extra : extra_images) roots.add(extra);
+                    }
                     return {};
                 }));
             if (active) {
@@ -144,6 +148,36 @@ TEST_CASE("Two texture packets share one tick's operation count and deadline wit
     CHECK_EQ(device.publications, 1);
     CHECK_EQ(device.waits, 0);
     CHECK_EQ(device.presents, 0);
+    CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
+}
+
+TEST_CASE("Remaining texture strips get the tick budget before the next allocation") {
+    Transition run;
+    run.start();
+    uint8_t pixels[4 * 2]{};
+    REQUIRE(run.image.set_data({pixels, sizeof(pixels), 4, 2, 1}));
+    for (unsigned i = 0; i < 32; ++i) {
+        auto image = TcTexture::adopt(tc_texture_create(nullptr));
+        REQUIRE(image.set_data({pixels, sizeof(pixels), 4, 2, 1}));
+        run.extra_images.push_back(std::move(image));
+    }
+    REQUIRE(run.world.transition_to(room.identity));
+    auto& device = run.device;
+    device.signal = true;
+    run.engine.tick(0); // 32 allocations, each image takes two strips.
+    REQUIRE_EQ(device.created_descriptions.size(), 32u);
+    CHECK_EQ(device.counters.copies, 0u);
+    run.engine.tick(0);
+    REQUIRE_EQ(device.counters.copies, 32u);
+    run.engine.tick(0); // Space for image 33, but 32 strips are ready.
+    CHECK_EQ(device.publications, 16);
+    CHECK_EQ(device.created_descriptions.size(), 32u);
+    CHECK_EQ(device.counters.copies, 64u);
+    run.engine.tick(0);
+    CHECK_EQ(device.created_descriptions.size(), 33u);
+    CHECK_EQ(device.counters.copies, 66u);
+    run.engine.tick(0);
+    CHECK_EQ(device.publications, 33);
     CHECK(run.world.scene_load_status().state == SceneLoadState::Ready);
 }
 

@@ -7,10 +7,10 @@
 #include <termin/engine/scene_resources.hpp>
 #include <termin/render/baked_lighting.hpp>
 #include <termin/render/lighting_pixels.hpp>
+#include <termin/render/mesh_upload_selection.hpp>
 #include "scene_texture_preparation.hpp"
 #include "world_context_internal.hpp"
 #include <tcbase/profiler_scope.hpp>
-#include <tgfx/tgfx_mesh_handle.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -576,26 +576,10 @@ namespace termin {
             static EngineCore::SceneResourceWork plan_mesh_bounds(tc_scene_handle scene, const ResourceSet& roots,
                                                                    EngineCore::SceneResourceWork compile) {
                 const tc::ProfilerScope scope("Scene mesh bounds selection", tc_profiler_enabled());
-                struct Inputs {
-                    const ResourceSet& roots;
-                    std::vector<TcMeshRead> meshes;
-
-                    void add(tc_mesh_handle handle) {
-                        auto mesh = TcMeshRead::read(handle);
-                        if (mesh && !tc_mesh_bounds_prepared(mesh.get()))
-                            meshes.push_back(std::move(mesh));
-                    }
-                } inputs{roots, {}};
-                for (const auto& root : roots.entries())
-                    if (root.kind == TC_GRAPHICS_MESH) inputs.add(root.handle);
-                auto collect = [](tc_mesh_handle source, tc_mesh_handle derived, void* user) {
-                    auto& inputs = *static_cast<Inputs*>(user);
-                    if (tc_resource_set_contains(inputs.roots.get(), {TC_GRAPHICS_MESH, source}))
-                        inputs.add(derived);
-                };
-                tc_scene_visit_lightmap_meshes(scene, collect, &inputs);
-                if (inputs.meshes.empty()) return compile;
-                return [meshes = std::move(inputs.meshes), compile = std::move(compile)](std::stop_token stop)
+                auto meshes = collect_scene_meshes(scene, roots.entries());
+                std::erase_if(meshes, [](const auto& mesh) { return tc_mesh_bounds_prepared(mesh.get()); });
+                if (meshes.empty()) return compile;
+                return [meshes = std::move(meshes), compile = std::move(compile)](std::stop_token stop)
                            -> EngineCore::ScenePublication {
                     auto cancelled = [](void* token) { return static_cast<std::stop_token*>(token)->stop_requested(); };
                     for (const auto& mesh : meshes) {

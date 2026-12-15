@@ -60,32 +60,42 @@ namespace termin::engine_detail {
         constexpr size_t max_operations = 32;
         const auto deadline = Queue::Clock::now() + std::chrono::milliseconds(2);
         size_t remaining = max_operations;
-        // Bound both the lookahead and the number of new allocations. Cache
-        // hits consume neither an allocation nor a copy.
-        while (next_ != sources_.end() && active_.size() < max_operations && remaining &&
-               Queue::Clock::now() < deadline) {
-            auto transfer = queue_->begin(next_->second.get());
-            ++next_;
-            if (publish(transfer)) continue;
-            active_.push_back(std::move(transfer));
-            --remaining;
-        }
+        auto recording = [&] {
+            return std::any_of(active_.begin(), active_.end(), [](const auto& t) {
+                return t.status() == Status::Recording;
+            });
+        };
+        auto prepare = [&] {
+            // Bound both the lookahead and the number of new allocations.
+            // Cache hits consume neither an allocation nor a copy.
+            while (next_ != sources_.end() && active_.size() < max_operations && remaining &&
+                   Queue::Clock::now() < deadline) {
+                auto transfer = queue_->begin(next_->second.get());
+                ++next_;
+                if (publish(transfer)) continue;
+                active_.push_back(std::move(transfer));
+                --remaining;
+            }
+        };
+        // A single device allocation can consume an entire tick. If a
+        // previous tick left data to copy, submit it before looking ahead.
+        const bool copy_first = recording();
+        if (!copy_first) prepare();
         // Fill a second free staging slot only with the time and operations
         // left from this tick. Never poll for space or wait between submits.
         for (unsigned packet = 0; packet < 2 && remaining && Queue::Clock::now() < deadline; ++packet) {
-            if (std::none_of(active_.begin(), active_.end(), [](const auto& t) {
-                    return t.status() == Status::Recording;
-                })) break;
+            if (!recording()) break;
             watch_ = poller.watch(*device, *queue_);
             const auto before = queue_->stats().copies;
             const auto result = queue_->submit(active_, remaining, deadline);
             if (result == Queue::Result::Failed)
                 throw std::runtime_error("texture upload submission failed");
-            if (result != Queue::Result::Submitted) break;
+            if (result != Queue::Result::Submitted) return false;
             const auto copies = queue_->stats().copies - before;
-            if (!copies || copies >= remaining) break;
+            if (!copies || copies >= remaining) return false;
             remaining -= static_cast<size_t>(copies);
         }
+        if (copy_first) prepare();
         if (pending() || !cpu_done) return false;
 
         // A material can point at a different image even if the project's

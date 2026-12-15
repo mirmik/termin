@@ -3,24 +3,31 @@
 #include <tgfx2/vulkan/vulkan_render_device.hpp>
 #include <tgfx2/tc_texture_cache.hpp>
 #include <tgfx2/tc_texture_transfer.hpp>
+#include <tgfx2/tc_mesh_buffer_cache.hpp>
+#include "../../graphics/termin-render-core/src/render_item_mesh.hpp"
 #include "../../termin-thirdparty/vulkan-memory-allocator/include/vk_mem_alloc.h"
 #include <tgfx/resources/tc_texture_registry.h>
-#include <tgfx/resources/tc_mesh.h>
+#include <tgfx/resources/tc_mesh_registry.h>
 #include <core/tc_baked_lighting.h>
+#include <core/tc_scene_render_state.h>
 #include <termin/lighting/lightmap.hpp>
 #include <termin/lighting/sky_visibility.hpp>
 #include <termin/materials/shader_parser.hpp>
+#include <termin/render/mesh_upload_selection.hpp>
 #include <termin/render/render_item_culling.hpp>
 #include <termin/render/shader_usage_collector.hpp>
 #include <termin/render/texture_upload_selection.hpp>
 #include <tcbase/profiler_scope.hpp>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <dlfcn.h>
 #include <set>
+#include <string>
 #include <unistd.h>
+#include <vector>
 
 namespace {
     template <class Function>
@@ -42,8 +49,82 @@ namespace {
     } frame;
 
     const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
+    const bool trace_allocations = std::getenv("PROBE_IMAGE_ALLOCATIONS") != nullptr;
+    using Clock = std::chrono::steady_clock;
+    double elapsed_ms(Clock::time_point start) {
+        return std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+    }
+
+    // One device. Restrict nested measurements to the Player's owner thread.
+    struct Allocation {
+        uint64_t image_bytes = 0, block_bytes = 0;
+        unsigned blocks = 0;
+        double create_ms = 0, vma_ms = 0, allocate_ms = 0;
+    };
+    Allocation* current = nullptr;
+    PFN_vkAllocateMemory allocate_memory = nullptr;
+    VkResult measure_memory(VkDevice device, const VkMemoryAllocateInfo* info,
+                            const VkAllocationCallbacks* callbacks, VkDeviceMemory* memory) {
+        const auto start = Clock::now();
+        const auto result = allocate_memory(device, info, callbacks, memory);
+        const auto ms = elapsed_ms(start);
+        const bool image = gettid() == getpid() && current;
+        if (image)
+            current->allocate_ms += ms;
+        if (image && result == VK_SUCCESS) {
+            current->block_bytes += info->allocationSize;
+            ++current->blocks;
+        }
+        std::fprintf(stderr, "ALLOC_BLOCK %lu %u %.6f %d %d\n", info->allocationSize,
+                     info->memoryTypeIndex, ms, image, result);
+        return result;
+    }
+
+    void release_memory(VmaAllocator, uint32_t, VkDeviceMemory, VkDeviceSize size, void*) {
+        std::fprintf(stderr, "FREE_BLOCK %lu\n", size);
+    }
+
     const bool trace_shaders = std::getenv("PROBE_SHADER_SELECTION") != nullptr;
     const bool trace_bounds = std::getenv("PROBE_MESH_BOUNDS") != nullptr;
+    const bool trace_geometry = std::getenv("PROBE_GEOMETRY") != nullptr;
+    const char* preload_mib = std::getenv("PROBE_GEOMETRY_MIB");
+    const size_t preload_minimum = preload_mib ? std::stoul(preload_mib) << 20 : 0;
+    tgfx::IRenderDevice* mesh_device = nullptr;
+    std::vector<tc_mesh_handle> mesh_roots;
+    const tc_render_item* draw = nullptr;
+    const char* draw_pass = nullptr;
+
+    uint32_t buffer_version(const tc_mesh* mesh) {
+        static auto version = resolve<decltype(&tc_mesh_buffer_version)>("tc_mesh_buffer_version", "libtermin_mesh.so.0");
+        return version(mesh);
+    }
+
+    void candidate(tc_mesh_handle handle, tc_mesh_handle source) {
+        static auto read = resolve<decltype(&tc_mesh_read)>("tc_mesh_read", "libtermin_mesh.so.0");
+        static auto release = resolve<decltype(&tc_mesh_read_release)>("tc_mesh_read_release", "libtermin_mesh.so.0");
+        const auto* mesh = read(handle);
+        if (!mesh) {
+            std::fprintf(stderr, "Missing planned mesh %u/%u\n", handle.index, handle.generation);
+            std::abort();
+        }
+        const auto vertices = tc_mesh_vertices_size(mesh);
+        const auto indices = tc_mesh_indices_size(mesh);
+        if (trace_geometry)
+            std::fprintf(stderr, "MESH_PLAN %u %u %u %u %zu %zu %zu %u %u %s\n",
+                         handle.index, handle.generation, buffer_version(mesh), mesh->header.version,
+                         vertices, indices, mesh->submesh_count, source.index, source.generation,
+                         mesh->header.name ? mesh->header.name : mesh->header.uuid);
+        // Diagnostic control only. Eager ensure deliberately moves the whole
+        // stall into one menu frame to measure the cost left on activation.
+        if (preload_minimum && vertices + indices >= preload_minimum) {
+            const auto [vbo, ibo] = mesh_device->ensure_tc_mesh(mesh);
+            if (!vbo || !ibo) {
+                std::fprintf(stderr, "Cannot prepare mesh %u/%u\n", handle.index, handle.generation);
+                std::abort();
+            }
+        }
+        release(mesh);
+    }
     const bool trace_lighting = std::getenv("PROBE_LIGHTING") != nullptr;
     std::set<tgfx::TcTextureKey> used;
     const char* upload_mode = std::getenv("PROBE_UPLOADS");
@@ -71,6 +152,47 @@ namespace {
     }
 }
 
+extern "C" VkResult vmaCreateAllocator(const VmaAllocatorCreateInfo* info, VmaAllocator* owner) {
+    static auto create = resolve<decltype(&vmaCreateAllocator)>("vmaCreateAllocator");
+    if (!trace_allocations)
+        return create(info, owner);
+    auto options = *info;
+    auto functions = *info->pVulkanFunctions;
+    if (const auto* mib = std::getenv("PROBE_BLOCK_MIB"))
+        options.preferredLargeHeapBlockSize = std::stoul(mib) << 20;
+    const auto properties = reinterpret_cast<PFN_vkGetPhysicalDeviceProperties>(
+        functions.vkGetInstanceProcAddr(info->instance, "vkGetPhysicalDeviceProperties"));
+    VkPhysicalDeviceProperties gpu{};
+    properties(info->physicalDevice, &gpu);
+    std::fprintf(stderr, "ALLOC_DEVICE %u %u %lu %s\n", gpu.deviceType, gpu.limits.maxMemoryAllocationCount,
+                 options.preferredLargeHeapBlockSize, gpu.deviceName);
+    const VmaDeviceMemoryCallbacks callbacks{nullptr, release_memory, nullptr};
+    options.pDeviceMemoryCallbacks = &callbacks;
+    // VMA resolves device calls dynamically. Override just the allocator's
+    // dispatch entry, leaving the loader and other Vulkan users untouched.
+    allocate_memory = reinterpret_cast<PFN_vkAllocateMemory>(
+        functions.vkGetDeviceProcAddr(info->device, "vkAllocateMemory"));
+    functions.vkAllocateMemory = measure_memory;
+    options.pVulkanFunctions = &functions;
+    return create(&options, owner);
+}
+
+extern "C" VkResult vmaCreateImage(VmaAllocator owner, const VkImageCreateInfo* image,
+                                    const VmaAllocationCreateInfo* options, VkImage* result,
+                                    VmaAllocation* allocation, VmaAllocationInfo* info) {
+    static auto create = resolve<decltype(&vmaCreateImage)>("vmaCreateImage");
+    if (!trace_allocations || gettid() != getpid() || !current)
+        return create(owner, image, options, result, allocation, info);
+    VmaAllocationInfo local{};
+    if (!info) info = &local;
+    const auto start = Clock::now();
+    const auto status = create(owner, image, options, result, allocation, info);
+    current->vma_ms += elapsed_ms(start);
+    if (status == VK_SUCCESS)
+        current->image_bytes += info->size;
+    return status;
+}
+
 extern "C" void vmaDestroyAllocator(VmaAllocator owner) {
     static auto destroy = resolve<decltype(&vmaDestroyAllocator)>("vmaDestroyAllocator");
     if (upload_mode && owner)
@@ -87,8 +209,50 @@ extern "C" void sample_memory() {
         memory("LIVE_VMA", allocator);
 }
 
+// The runtime visits already published variants when planning mesh bounds.
+// Observe the same subset without rebuilding UVs or invoking a provider.
+extern "C" void tc_scene_visit_lightmap_meshes(tc_scene_handle scene,
+                                               void (*visit)(tc_mesh_handle, tc_mesh_handle, void*), void* user) {
+    static auto call = resolve<decltype(&tc_scene_visit_lightmap_meshes)>(
+        "tc_scene_visit_lightmap_meshes", "libtermin_render.so");
+    if ((!trace_geometry && !preload_mib) || !visit)
+        return call(scene, visit, user);
+    if (preload_minimum && !mesh_device) {
+        std::fprintf(stderr, "No Vulkan device at mesh preparation\n");
+        std::abort();
+    }
+    std::fprintf(stderr, "MESH_SET %zu\n", mesh_roots.size());
+    for (auto handle : mesh_roots)
+        candidate(handle, handle);
+    struct Context {
+        decltype(visit) callback;
+        void* data;
+    } context{visit, user};
+    call(scene, [](tc_mesh_handle source, tc_mesh_handle derived, void* data) {
+        auto& ctx = *static_cast<Context*>(data);
+        if (std::any_of(mesh_roots.begin(), mesh_roots.end(), [source](auto h) { return tc_handle_eq(h, source); }))
+            candidate(derived, source);
+        ctx.callback(source, derived, ctx.data);
+    }, &context);
+}
+
 // A pass may contain expensive CPU preparation before the first device call.
 namespace termin {
+    bool encode_mesh_render_item_draw(tgfx::RenderContext2& ctx, const tc_render_item& item,
+                                      const MeshRenderItemEncodeRequest& request) {
+        static auto call = resolve<decltype(&encode_mesh_render_item_draw)>(
+            "_ZN6termin28encode_mesh_render_item_drawERN4tgfx14RenderContext2ERK14tc_render_itemRKNS_27MeshRenderItemEncodeRequestE",
+            "libtermin_render_core.so");
+        if (!trace_geometry)
+            return call(ctx, item, request);
+        draw = &item;
+        draw_pass = request.debug_pass_name;
+        const bool ok = call(ctx, item, request);
+        draw = nullptr;
+        draw_pass = nullptr;
+        return ok;
+    }
+
     void publish_render_item_culling_counters(const char* target, const char* pass, int view,
                                               const RenderItemCullingCounters& counters) {
         static auto call = resolve<decltype(&publish_render_item_culling_counters)>(
@@ -118,11 +282,35 @@ namespace termin {
         return usages;
     }
 
+    std::vector<TcMeshRead> collect_scene_meshes(tc_scene_handle scene, std::span<const tc_graphics_resource> roots) {
+        static auto call = resolve<decltype(&collect_scene_meshes)>(
+            "_ZN6termin20collect_scene_meshesE15tc_scene_handleSt4spanIK20tc_graphics_resourceLm18446744073709551615EE",
+            "libtermin_render.so");
+        auto meshes = call(scene, roots);
+        if (trace_geometry) {
+            static auto select = resolve<decltype(&collect_mesh_uploads)>(
+                "_ZN6termin20collect_mesh_uploadsESt4spanIKNS_10TcMeshReadELm18446744073709551615EEm",
+                "libtermin_render.so");
+            auto selected = select(meshes, 2 * 1024 * 1024);
+            std::fprintf(stderr, "MESH_SELECTION %zu\n", selected.size());
+            for (const auto& [key, read] : selected)
+                std::fprintf(stderr, "MESH_SELECTED %u %u %u %zu %zu\n", key.index, key.generation, key.version,
+                             tc_mesh_vertices_size(read.get()), tc_mesh_indices_size(read.get()));
+        }
+        return meshes;
+    }
+
     TextureUploadSelection collect_texture_uploads(std::span<const tc_graphics_resource> roots) {
         static auto call = resolve<decltype(&collect_texture_uploads)>(
             "_ZN6termin23collect_texture_uploadsESt4spanIK20tc_graphics_resourceLm18446744073709551615EE",
             "libtermin_render.so");
         auto selection = call(roots);
+        if (trace_geometry || preload_mib) {
+            mesh_roots.clear();
+            for (const auto& root : roots)
+                if (root.kind == TC_GRAPHICS_MESH)
+                    mesh_roots.push_back(root.handle);
+        }
         if (trace_bounds) {
             for (const auto& root : roots)
                 if (root.kind == TC_GRAPHICS_MESH)
@@ -219,12 +407,63 @@ extern "C" bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc
 }
 
 namespace tgfx {
+    std::pair<BufferHandle, BufferHandle> TcMeshBufferCache::ensure(IRenderDevice& device, const tc_mesh* mesh) {
+        using Call = std::pair<BufferHandle, BufferHandle> (*)(TcMeshBufferCache*, IRenderDevice&, const tc_mesh*);
+        static auto call = resolve<Call>("_ZN4tgfx17TcMeshBufferCache6ensureERNS_13IRenderDeviceEPK7tc_mesh");
+        if (!trace_geometry || !mesh)
+            return call(this, device, mesh);
+        const auto start = Clock::now();
+        const auto pair = call(this, device, mesh);
+        const auto ms = elapsed_ms(start);
+        std::fprintf(stderr, "MESH_USE %u %u %u %u %zu %zu %zu %u %u %zd %u %.6f %s %s\n",
+                     mesh->handle.index, mesh->handle.generation, buffer_version(mesh), mesh->header.version,
+                     tc_mesh_vertices_size(mesh), tc_mesh_indices_size(mesh), mesh->submesh_count,
+                     pair.first.id, pair.second.id, draw ? ssize_t(draw->payload.mesh.submesh_index) : -1,
+                     draw ? draw->payload.mesh.skinning_matrix_count : 0, ms, draw_pass ? draw_pass : "-",
+                     mesh->header.name ? mesh->header.name : mesh->header.uuid);
+        return pair;
+    }
+
+    TcTextureTransfer TcTextureCache::begin_upload(IRenderDevice& device, const tc_texture* source) {
+        static auto call = resolve<TcTextureTransfer (*)(TcTextureCache*, IRenderDevice&, const tc_texture*)>(
+            "_ZN4tgfx14TcTextureCache12begin_uploadERNS_13IRenderDeviceEPK10tc_texture");
+        if (!trace_allocations || gettid() != getpid())
+            return call(this, device, source);
+        Allocation sample;
+        current = &sample;
+        const auto start = Clock::now();
+        auto transfer = call(this, device, source);
+        const auto total = elapsed_ms(start);
+        current = nullptr;
+        std::fprintf(stderr, "ALLOC_IMAGE %u %u %lu %u %lu %.6f %.6f %.6f %.6f %s\n",
+                     source->width, source->height, sample.image_bytes, sample.blocks, sample.block_bytes,
+                     total, sample.create_ms, sample.vma_ms, sample.allocate_ms,
+                     source->name ? source->name : source->uuid);
+        return transfer;
+    }
+
+    // Defining the virtual key function would emit a second device vtable.
+    extern "C" TextureHandle measure_upload_image(VulkanRenderDevice*, const TextureDesc&)
+        asm("_ZN4tgfx18VulkanRenderDevice19create_upload_imageERKNS_11TextureDescE");
+    TextureHandle measure_upload_image(VulkanRenderDevice* device, const TextureDesc& desc) {
+        static auto call = resolve<TextureHandle (*)(VulkanRenderDevice*, const TextureDesc&)>(
+            "_ZN4tgfx18VulkanRenderDevice19create_upload_imageERKNS_11TextureDescE");
+        if (!trace_allocations || gettid() != getpid() || !current)
+            return call(device, desc);
+        const auto start = Clock::now();
+        const auto handle = call(device, desc);
+        current->create_ms += elapsed_ms(start);
+        return handle;
+    }
+
     ITcTextureUploadQueue* VulkanRenderDevice::texture_upload_queue() {
         static auto call = resolve<ITcTextureUploadQueue* (*)(VulkanRenderDevice*)>(
             "_ZN4tgfx18VulkanRenderDevice20texture_upload_queueEv");
         if (upload_mode && !std::strcmp(upload_mode, "off"))
             return nullptr; // Same CPU preparation, synchronous first draw as reference.
         auto* queue = call(this);
+        if (preload_mib)
+            mesh_device = this;
         if (upload_mode) {
             uploads = queue;
             ::allocator = this->allocator();
@@ -293,7 +532,10 @@ namespace tgfx {
         static auto call = resolve<void (*)(VulkanRenderDevice*, BufferHandle, std::span<const uint8_t>, uint64_t)>(
             "_ZN4tgfx18VulkanRenderDevice13upload_bufferENS_12BufferHandleESt4spanIKhLm18446744073709551615EEm");
         const tc::ProfilerScope scope("Probe upload buffer");
+        const auto before = frame.buffers;
         call(this, handle, data, offset);
+        if (trace_geometry)
+            std::fprintf(stderr, "MESH_WRITE %u %zu %lu\n", handle.id, data.size(), frame.buffers - before);
     }
 
     TextureHandle VulkanRenderDevice::create_texture(const TextureDesc& desc) {
@@ -311,7 +553,10 @@ namespace tgfx {
         static auto call = resolve<BufferHandle (*)(VulkanRenderDevice*, const BufferDesc&)>(
             "_ZN4tgfx18VulkanRenderDevice13create_bufferERKNS_10BufferDescE");
         const tc::ProfilerScope scope("Probe create buffer");
-        return call(this, desc);
+        const auto handle = call(this, desc);
+        if (trace_geometry)
+            std::fprintf(stderr, "MESH_BUFFER %u %u %d\n", handle.id, unsigned(desc.usage), desc.cpu_visible);
+        return handle;
     }
 
     PipelineHandle VulkanRenderDevice::create_pipeline(const PipelineDesc& desc) {
