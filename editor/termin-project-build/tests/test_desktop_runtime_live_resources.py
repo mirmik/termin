@@ -7,7 +7,6 @@ import pytest
 from termin.project_build import export_runtime_package
 
 from desktop_runtime_packager_test_support import (
-    write_fake_shader_compiler as _write_fake_shader_compiler,
     write_json as _write_json,
 )
 
@@ -17,7 +16,9 @@ full_runtime_package_exporter = pytest.mark.full(
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_uses_live_mesh_material_shader(tmp_path: Path) -> None:
+def test_export_runtime_package_uses_live_mesh_material_shader(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     import termin.graphics
     from termin.materials import TcMaterial
     from termin.geombase import SrgbColor
@@ -148,13 +149,12 @@ def test_export_runtime_package_uses_live_mesh_material_shader(tmp_path: Path) -
             ],
         },
     )
-    compiler = _write_fake_shader_compiler(tmp_path)
 
     result = export_runtime_package(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "android" / "LiveResourceGame" / "package",
-        shader_compiler=compiler,
+        shader_compiler=fake_shader_compiler,
     )
 
     mesh_data = json.loads((result.package_dir / "meshes" / f"{mesh_uuid}.tmesh.json").read_text(encoding="utf-8"))

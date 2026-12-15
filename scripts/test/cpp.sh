@@ -88,6 +88,7 @@ while (( $# > 0 )); do
             echo "  SDK_PREFIX        SDK prefix for installed dependencies (default: ./sdk)"
             echo "  BUILD_DIR         CMake build directory (default: ./build/<BUILD_TYPE>)"
             echo "  BUILD_JOBS        Parallel build jobs (default: nproc)"
+            echo "  CTEST_PARALLEL_LEVEL  Concurrent test processes (default: up to 4)"
             echo "  TERMIN_CMAKE_GENERATOR or CMAKE_GENERATOR_NAME"
             echo "                    CMake generator for a new build dir (default: CMake default)"
             exit 0
@@ -160,7 +161,6 @@ case "$WINDOW_TESTS_MODE" in
         ;;
 esac
 
-export LD_LIBRARY_PATH="${BUILD_DIR}/bin:${SDK_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 # Windowed SDK consumers also need installed runtime assets such as UI fonts.
 export TERMIN_SDK="$SDK_PREFIX"
 
@@ -251,16 +251,27 @@ if [[ "$SDK_PROFILE" != "core" && "$TERMIN_ENABLE_VULKAN" == "ON" ]]; then
 fi
 if [[ "$SDK_PROFILE" != "core" && "$TERMIN_ENABLE_OPENGL" == "ON" ]]; then
     TEST_SHADER_ARTIFACTS=ON
+    # Keep the SDK's modern GL artifacts in a shared build tree. Dropping
+    # a target deletes its outputs. A test-only tree still needs just GL 3.3.
+    if [[ -f "$BUILD_DIR/CMakeCache.txt" ]] &&
+            grep -Eq '^TERMIN_BUILTIN_SHADER_ARTIFACT_TARGETS:STRING=([^;]+;)*opengl(;|$)' "$BUILD_DIR/CMakeCache.txt"; then
+        TEST_SHADER_ARTIFACT_TARGETS="${TEST_SHADER_ARTIFACT_TARGETS:+${TEST_SHADER_ARTIFACT_TARGETS};}opengl"
+    fi
     TEST_SHADER_ARTIFACT_TARGETS="${TEST_SHADER_ARTIFACT_TARGETS:+${TEST_SHADER_ARTIFACT_TARGETS};}opengl330"
 fi
 
-# task build keeps the pinned Slang toolchain in the checkout.
-if [[ "$TEST_SHADER_ARTIFACTS" == "ON" && -z "${TERMIN_SLANGC:-}" ]] &&
-        ! command -v slangc >/dev/null && [[ -z "${VULKAN_SDK:-}" || ! -x "$VULKAN_SDK/Bin/slangc" ]]; then
-    TERMIN_SLANGC="$("$PY_EXEC" "$SCRIPT_DIR/scripts/install_slang_toolchain.py" \
-        --install-root "$SCRIPT_DIR/build/toolchains" --require-installed --no-configure --print-path)" || exit 1
-    export TERMIN_SLANGC
-    echo "Slang:       $TERMIN_SLANGC"
+# Prefer the SDK's pinned compiler over a different slangc on PATH. An
+# explicit override wins, and standalone builds can still use system Slang.
+if [[ "$TEST_SHADER_ARTIFACTS" == "ON" && -z "${TERMIN_SLANGC:-}" ]]; then
+    slang_version="$("$PY_EXEC" -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' \
+        "$SCRIPT_DIR/build-system/slang-toolchain-lock.json")" || exit 1
+    if [[ -d "$SCRIPT_DIR/build/toolchains/slang-$slang_version" ]] ||
+            { ! command -v slangc >/dev/null && [[ -z "${VULKAN_SDK:-}" || ! -x "$VULKAN_SDK/Bin/slangc" ]]; }; then
+        TERMIN_SLANGC="$("$PY_EXEC" "$SCRIPT_DIR/scripts/install_slang_toolchain.py" \
+            --install-root "$SCRIPT_DIR/build/toolchains" --require-installed --no-configure --print-path)" || exit 1
+        export TERMIN_SLANGC
+        echo "Slang:       $TERMIN_SLANGC"
+    fi
 fi
 
 if ! cmake -S "$SCRIPT_DIR" -B "$BUILD_DIR" "${cmake_args[@]}" \
@@ -361,6 +372,9 @@ if ! cmake --build "$BUILD_DIR" \
     exit 1
 fi
 
+# The compiler fingerprints LD_LIBRARY_PATH. Only the test executables
+# need this extra search path, so build with the same environment as the SDK.
+export LD_LIBRARY_PATH="${BUILD_DIR}/bin:${SDK_PREFIX}/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 CTEST_JUNIT="$BUILD_DIR/ctest-results.xml"
 # Keep test-owned temporary files and shader artifacts inside the build tree.
 # This makes CTest independent of user-profile ACLs and prevents automatic
@@ -378,6 +392,14 @@ export TERMIN_SHADER_ARTIFACT_ROOT="$BUILD_DIR/share/termin"
 # must never be reported as the result of a later successful run.
 rm -f -- "$CTEST_JUNIT"
 CTEST_EXIT=0
+# Most tests are small independent executables. Limit concurrency because
+# render tests can each use a pool of software rasterizer threads.
+if [[ -z "${CTEST_PARALLEL_LEVEL:-}" ]]; then
+    test_jobs="$(nproc)"
+    if ((test_jobs > 4)); then test_jobs=4; fi
+    export CTEST_PARALLEL_LEVEL="$test_jobs"
+fi
+echo "CTest parallelism: $CTEST_PARALLEL_LEVEL"
 ctest --test-dir "$BUILD_DIR" -R "$CTEST_REGEX" --output-on-failure \
     --output-junit "$CTEST_JUNIT" || CTEST_EXIT=$?
 if ! "${REPOSITORY_CONTROL[@]}" report-ctest \

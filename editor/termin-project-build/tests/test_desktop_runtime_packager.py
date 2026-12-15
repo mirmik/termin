@@ -1,4 +1,6 @@
 import json
+import os
+import venv
 from pathlib import Path
 
 import pytest
@@ -11,11 +13,18 @@ import termin.project_build.desktop_build as desktop_build
 
 from desktop_runtime_packager_test_support import (
     full_runtime_package_exporter,
-    write_fake_shader_compiler as _write_fake_shader_compiler,
     write_fake_distribution as _write_fake_distribution,
     write_fake_player_runtime_distributions as _write_fake_player_runtime_distributions,
     write_json as _write_json,
 )
+
+
+def _create_module_project(project: Path) -> None:
+    project.mkdir()
+    # Module discovery needs an isolated environment. The test SDK supplies
+    # every requirement, so these projects need no pip bootstrap.
+    venv.create(project / ".venv", with_pip=False, symlinks=os.name != "nt")
+
 
 def _write_fake_desktop_sdk(tmp_path: Path) -> Path:
     sdk = tmp_path / "fake-sdk"
@@ -145,9 +154,10 @@ def _write_fake_windows_desktop_sdk(tmp_path: Path) -> Path:
 def test_build_desktop_project_writes_bundle_contract(
     tmp_path: Path,
     vsync: bool,
+    fake_shader_compiler: Path,
 ) -> None:
     project = tmp_path / "DesktopGame"
-    project.mkdir()
+    _create_module_project(project)
     project_render_phase_names = ["gameplay_overlay", *([""] * 47)]
     _write_json(
         project / "project_settings" / "project.json",
@@ -201,7 +211,7 @@ def test_build_desktop_project_writes_bundle_contract(
         entry_scene="Main.scene",
         scenes=("Main.scene", "Menu.scene"),
         output_dir=legacy_output,
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=sdk_root,
         target_os="linux",
         target_arch="x86_64",
@@ -417,9 +427,10 @@ def test_build_desktop_project_writes_bundle_contract(
 @full_runtime_package_exporter
 def test_desktop_build_auto_packages_and_validates_selected_world_controller(
     tmp_path: Path,
+    fake_shader_compiler: Path,
 ) -> None:
     project = tmp_path / "ControllerGame"
-    project.mkdir()
+    _create_module_project(project)
     selection = {"module": "game", "type": "ProjectDirector"}
     _write_json(
         project / "project_settings" / "project.json",
@@ -450,7 +461,7 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=tmp_path / "bundle",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=_write_fake_desktop_sdk(tmp_path),
         target_os="linux",
         target_arch="x86_64",
@@ -479,7 +490,7 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
             project_root=project,
             entry_scene="Main.scene",
             output_dir=tmp_path / "broken-bundle",
-            shader_compiler=_write_fake_shader_compiler(tmp_path),
+            shader_compiler=fake_shader_compiler,
             sdk_root=_write_fake_desktop_sdk(tmp_path / "broken-sdk"),
             target_os="linux",
             target_arch="x86_64",
@@ -487,14 +498,16 @@ def test_desktop_build_auto_packages_and_validates_selected_world_controller(
 
 
 @full_runtime_package_exporter
-def test_build_desktop_project_accepts_selected_python_component_factory(tmp_path: Path) -> None:
+def test_build_desktop_project_accepts_selected_python_component_factory(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = _write_python_component_project(tmp_path)
 
     result = build_desktop_project(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "linux-dev",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=_write_fake_desktop_sdk(tmp_path),
         target_os="linux",
         target_arch="x86_64",
@@ -509,7 +522,9 @@ def test_build_desktop_project_accepts_selected_python_component_factory(tmp_pat
 
 
 @full_runtime_package_exporter
-def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_path: Path) -> None:
+def test_desktop_export_publishes_dependencies_before_the_selected_module(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = _write_python_component_project(tmp_path)
     descriptor = project / "gameplay.pymodule"
     data = json.loads(descriptor.read_text(encoding="utf-8"))
@@ -530,7 +545,7 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_pa
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "linux-dev",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         sdk_root=_write_fake_desktop_sdk(tmp_path),
         target_os="linux",
         target_arch="x86_64",
@@ -544,6 +559,7 @@ def test_desktop_export_publishes_dependencies_before_the_selected_module(tmp_pa
 @full_runtime_package_exporter
 def test_build_desktop_project_rejects_unselected_python_component_factory(
     tmp_path: Path,
+    fake_shader_compiler: Path,
 ) -> None:
     project = _write_python_component_project(tmp_path)
 
@@ -555,7 +571,7 @@ def test_build_desktop_project_rejects_unselected_python_component_factory(
             project_root=project,
             entry_scene="Main.scene",
             output_dir=project / "dist" / "linux-dev",
-            shader_compiler=_write_fake_shader_compiler(tmp_path),
+            shader_compiler=fake_shader_compiler,
             sdk_root=_write_fake_desktop_sdk(tmp_path),
             target_os="linux",
             target_arch="x86_64",
@@ -565,7 +581,7 @@ def test_build_desktop_project_rejects_unselected_python_component_factory(
 
 def _write_python_component_project(tmp_path: Path) -> Path:
     project = tmp_path / "PythonComponentGame"
-    project.mkdir()
+    _create_module_project(project)
     _write_json(
         project / "PythonComponentGame.terminproj",
         {"version": 1, "name": "PythonComponentGame"},
@@ -609,6 +625,7 @@ def _write_python_component_project(tmp_path: Path) -> Path:
 def test_build_desktop_project_rejects_target_package_error_diagnostics(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    fake_shader_compiler: Path,
 ) -> None:
     project = tmp_path / "BrokenDesktopGame"
     project.mkdir()
@@ -633,7 +650,7 @@ def test_build_desktop_project_rejects_target_package_error_diagnostics(
             project_root=project,
             entry_scene="Main.scene",
             output_dir=project / "dist" / "BrokenDesktopGame",
-            shader_compiler=_write_fake_shader_compiler(tmp_path),
+            shader_compiler=fake_shader_compiler,
             sdk_root=_write_fake_desktop_sdk(tmp_path),
         )
 

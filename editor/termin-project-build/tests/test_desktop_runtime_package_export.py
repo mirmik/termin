@@ -12,14 +12,15 @@ from termin.project_build.runtime_package_validator import validate_runtime_pack
 
 from desktop_runtime_packager_test_support import (
     full_runtime_package_exporter,
-    write_fake_shader_compiler as _write_fake_shader_compiler,
     write_json as _write_json,
     write_target_marking_shader_compiler as _write_target_marking_shader_compiler,
 )
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_writes_builtin_shader_catalog_artifacts(tmp_path: Path) -> None:
+def test_export_runtime_package_writes_builtin_shader_catalog_artifacts(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = tmp_path / "BuiltinShaderCatalogGame"
     project.mkdir()
     _write_json(project / "Main.scene", {"uuid": "root-scene", "entities": []})
@@ -28,7 +29,7 @@ def test_export_runtime_package_writes_builtin_shader_catalog_artifacts(tmp_path
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     fsq_source = (
@@ -205,6 +206,7 @@ def test_export_runtime_package_writes_builtin_shader_catalog_artifacts(tmp_path
 @full_runtime_package_exporter
 def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
     tmp_path: Path,
+    fake_shader_compiler: Path,
 ) -> None:
     source_project = (
         Path(__file__).resolve().parents[3]
@@ -257,7 +259,7 @@ def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         shader_targets=("vulkan",),
     )
 
@@ -268,7 +270,7 @@ def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
     shadow_specs = [
         (path, document)
         for path, document in shader_specs
-        if document.get("name") == "ShadowEngineModular"
+        if document.get("name") == "ShadowEngineFragmentSource_MaterialPipeline_static_shadow_shadow"
     ]
     assert len(shadow_specs) == 1
     _shadow_spec_path, shadow_spec = shadow_specs[0]
@@ -302,6 +304,7 @@ def test_export_runtime_package_compiles_default_pipeline_shadow_variants(
 @pytest.mark.parametrize("stdlib_synced", [False, True])
 def test_export_stdlib_deferred_prototype_routes_and_packages_shaders(
     tmp_path: Path, stdlib_synced: bool,
+    fake_shader_compiler: Path,
 ) -> None:
     from termin.default_assets.builtin_uuids import BUILTIN_UUIDS
     from termin.project_build.runtime_package.pipelines import find_pipeline_source
@@ -338,7 +341,7 @@ def test_export_stdlib_deferred_prototype_routes_and_packages_shaders(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=tmp_path / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
         shader_targets=("vulkan",),
     )
     assert not [diagnostic for diagnostic in result.diagnostics if diagnostic.level == "error"]
@@ -388,7 +391,9 @@ def test_export_rejects_collision_with_stdlib_pipeline(tmp_path: Path) -> None:
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_accepts_root_scene_json(tmp_path: Path) -> None:
+def test_export_runtime_package_accepts_root_scene_json(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = tmp_path / "RootSceneGame"
     project.mkdir()
     scene_path = project / "Main.scene"
@@ -398,7 +403,7 @@ def test_export_runtime_package_accepts_root_scene_json(tmp_path: Path) -> None:
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "android" / "RootSceneGame" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     scene_data = json.loads(result.scene_path.read_text(encoding="utf-8"))
@@ -507,7 +512,9 @@ def test_builtin_shader_catalog_requires_explicit_language(monkeypatch: pytest.M
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_writes_render_target_pipeline_asset(tmp_path: Path) -> None:
+def test_export_runtime_package_writes_render_target_pipeline_asset(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = tmp_path / "PipelineGame"
     project.mkdir()
     pipeline_uuid = "pipeline-uuid"
@@ -556,7 +563,7 @@ def test_export_runtime_package_writes_render_target_pipeline_asset(tmp_path: Pa
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "quest_openxr" / "PipelineGame" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     pipeline_path = result.package_dir / "pipelines" / f"{pipeline_uuid}.pipeline-template"
@@ -580,6 +587,7 @@ def test_export_runtime_package_writes_render_target_pipeline_asset(tmp_path: Pa
 def test_export_runtime_package_collects_pass_aware_line_shader_usages(
     tmp_path: Path,
     use_standard_pbr: bool,
+    fake_shader_compiler: Path,
 ) -> None:
     from termin.bootstrap import bootstrap_player
     from termin.geombase import Vec3
@@ -634,7 +642,7 @@ def test_export_runtime_package_collects_pass_aware_line_shader_usages(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     shader_specs = {
@@ -704,6 +712,7 @@ def test_export_runtime_package_collects_pass_aware_line_shader_usages(
 @full_runtime_package_exporter
 def test_export_runtime_package_collects_non_color_skinned_pipeline_shader_usage(
     tmp_path: Path,
+    fake_shader_compiler: Path,
 ) -> None:
     import termin.graphics
     from termin.bootstrap import bootstrap_player
@@ -885,7 +894,7 @@ def test_export_runtime_package_collects_non_color_skinned_pipeline_shader_usage
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     shader_specs = [
@@ -911,7 +920,9 @@ def test_export_runtime_package_collects_non_color_skinned_pipeline_shader_usage
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_reports_malformed_pipeline_meta(tmp_path: Path) -> None:
+def test_export_runtime_package_reports_malformed_pipeline_meta(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     project = tmp_path / "MalformedPipelineMetaGame"
     project.mkdir()
     pipeline_uuid = "pipeline-with-broken-meta"
@@ -960,7 +971,7 @@ def test_export_runtime_package_reports_malformed_pipeline_meta(tmp_path: Path) 
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "quest_openxr" / "MalformedPipelineMetaGame" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     assert (result.package_dir / "pipelines" / f"{pipeline_uuid}.pipeline-template").exists()
@@ -974,7 +985,9 @@ def test_export_runtime_package_reports_malformed_pipeline_meta(tmp_path: Path) 
 
 
 @full_runtime_package_exporter
-def test_export_runtime_package_includes_project_texture_referenced_by_material(tmp_path: Path) -> None:
+def test_export_runtime_package_includes_project_texture_referenced_by_material(
+    tmp_path: Path, fake_shader_compiler: Path,
+) -> None:
     import termin.graphics
     from termin.image import write_png_rgba8_file
     from termin.materials import TcMaterial
@@ -1049,7 +1062,7 @@ def test_export_runtime_package_includes_project_texture_referenced_by_material(
         project_root=project,
         entry_scene="Main.scene",
         output_dir=project / "dist" / "desktop" / "TexturedMaterialGame" / "package",
-        shader_compiler=_write_fake_shader_compiler(tmp_path),
+        shader_compiler=fake_shader_compiler,
     )
 
     material_spec = json.loads(
