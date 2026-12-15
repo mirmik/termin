@@ -201,6 +201,7 @@ try {
         Invoke-TestSuite "selected python" (@(
             "-m", "termin_build.repository_control", "--repo-root", $ScriptDir,
             "run-selected-pytest", "--sdk-profile", $SdkProfile, "--python", $PythonBin,
+            "--pytest-jobs", $parsedPytestJobs,
             "--python-arg=--termin-overlay", "--python-arg=$OverlayManifest"
         ) + $SelectedMarkArgs + @("--") + $PytestTargets.ToArray())
     } else {

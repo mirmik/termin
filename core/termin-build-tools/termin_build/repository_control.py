@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import concurrent.futures
 import fnmatch
-import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-import time
-import uuid
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -42,12 +38,8 @@ from .pytest_orchestration import (
     SelectedPytestSuite,
     host_platform as _host_platform,
     load_pytest_duration_cache as _load_pytest_duration_cache,
-    print_pytest_suite_header as _print_pytest_suite_header,
-    pytest_worker_environment as _pytest_worker_environment,
-    report_pytest_suite_result as _report_pytest_suite_result,
-    run_pytest_command as _run_pytest_command,
+    execute_pytest_suites,
     run_selected_pytest_suites as _run_selected_pytest_suites,
-    safe_suite_directory as _safe_suite_directory,
     updated_pytest_durations as _updated_pytest_durations,
     write_pytest_duration_cache as _write_pytest_duration_cache,
 )
@@ -59,21 +51,6 @@ from .source_size_policy import (
     load_source_size_policy,
 )
 from .sdk_test_context import TestSdkContextError, load_configured_test_sdk_profile
-
-
-def _run_timed_pytest_command(
-    command: list[str],
-    repo_root: Path,
-    environment: dict[str, str],
-    *,
-    stream_output: bool,
-) -> tuple[int, str, float]:
-    """Time a pytest invocation through the repository-level test hook."""
-    started_at = time.monotonic()
-    returncode, output = _run_pytest_command(
-        command, repo_root, environment, stream_output=stream_output
-    )
-    return returncode, output, time.monotonic() - started_at
 
 
 MODULE_MANIFEST = Path("build-system/modules.json")
@@ -1115,10 +1092,8 @@ def run_pytest_plan(
             skipped_suites.append((suite["id"], missing))
         else:
             pytest_suites.append(suite)
-    run_root = repo_root / "build" / "pt" / uuid.uuid4().hex[:8]
     cache_root = repo_root / "build" / "pytest-cache"
     duration_cache_path = cache_root / "suite-durations.json"
-    run_root.mkdir(parents=True, exist_ok=True)
     cache_root.mkdir(parents=True, exist_ok=True)
     duration_profiles = _load_pytest_duration_cache(duration_cache_path)
     duration_profile_key = f"{profile_id}/{platform}/{sdk_profile}"
@@ -1136,86 +1111,15 @@ def run_pytest_plan(
         f"{sum(suite['id'] in historical_durations for suite in pytest_suites)}"
         f"/{len(pytest_suites)} suites"
     )
-    print(f"Pytest temp root: {run_root}")
-
-    suite_runs = []
-    base_environment = os.environ.copy()
-    for manifest_index, suite in enumerate(pytest_suites):
-        suite_id = suite["id"]
-        safe_suite_id = _safe_suite_directory(suite_id)
-        suite_temp = run_root / hashlib.sha256(safe_suite_id.encode("utf-8")).hexdigest()[:8]
-        suite_cache = cache_root / safe_suite_id
-        suite_temp.mkdir(parents=True, exist_ok=True)
-        suite_cache.mkdir(parents=True, exist_ok=True)
-
-        command = [python_executable, *python_arguments, "-m", "pytest"]
-        if profile.pytest_mark_expression is not None:
-            command.extend(["-m", profile.pytest_mark_expression])
-        command.extend(suite["roots"])
-        for excluded_root in suite.get("excluded_roots", ()):
-            command.extend(["--ignore", excluded_root])
-        command.extend(
-            [
-                "--basetemp",
-                str(suite_temp),
-                "-o",
-                f"cache_dir={suite_cache}",
-                "-v",
-            ]
-        )
-        suite_runs.append(
-            (
-                suite_id,
-                command,
-                _pytest_worker_environment(base_environment, suite_temp),
-                manifest_index,
-            )
-        )
-    suite_runs.sort(
-        key=lambda run: (
-            -historical_durations.get(run[0], -1.0),
-            run[3],
-        )
+    suites = [
+        SelectedPytestSuite(suite["id"], tuple(suite["roots"]), tuple(suite.get("excluded_roots", ())))
+        for suite in pytest_suites
+    ]
+    # Stable sorting preserves manifest order for equal or unknown durations.
+    suites.sort(key=lambda suite: -historical_durations.get(suite.id, -1.0))
+    failed_suite_ids, measured_durations = execute_pytest_suites(
+        repo_root, suites, python_executable, python_arguments, profile.pytest_mark_expression, jobs
     )
-
-    failed_suite_ids = set()
-    measured_durations = {}
-    if jobs == 1:
-        for suite_id, command, environment, _ in suite_runs:
-            _print_pytest_suite_header(suite_id)
-            sys.stdout.flush()
-            returncode, output, duration = _run_timed_pytest_command(
-                command,
-                repo_root,
-                environment,
-                stream_output=True,
-            )
-            measured_durations[suite_id] = duration
-            if _report_pytest_suite_result(
-                suite_id, returncode, output, print_output=False
-            ):
-                failed_suite_ids.add(suite_id)
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as executor:
-            future_suites = {
-                executor.submit(
-                    _run_timed_pytest_command,
-                    command,
-                    repo_root,
-                    environment,
-                    stream_output=False,
-                ): suite_id
-                for suite_id, command, environment, _ in suite_runs
-            }
-            for future in concurrent.futures.as_completed(future_suites):
-                suite_id = future_suites[future]
-                returncode, output, duration = future.result()
-                measured_durations[suite_id] = duration
-                if _report_pytest_suite_result(
-                    suite_id, returncode, output, print_output=True
-                ):
-                    failed_suite_ids.add(suite_id)
-
     duration_profiles[duration_profile_key] = _updated_pytest_durations(
         historical_durations, measured_durations
     )
@@ -1431,16 +1335,7 @@ def _configured_sdk_profile(build_dir: Path, explicit_profile: str | None) -> st
     return configured
 
 
-def _cmd_check_ctest(
-    repo_root: Path,
-    build_dir: Path,
-    profile: str,
-    capabilities: tuple[str, ...],
-    config: str | None = None,
-    sdk_profile: str | None = None,
-) -> int:
-    sdk_profile = _configured_sdk_profile(build_dir, sdk_profile)
-    catalog = _load_valid_catalog(repo_root)
+def _discover_ctest(build_dir: Path, config: str | None) -> object:
     result = subprocess.run(
         _ctest_discovery_command(build_dir, config),
         check=False,
@@ -1453,9 +1348,36 @@ def _cmd_check_ctest(
             f"{build_dir}: {result.stderr.strip() or result.stdout.strip()}"
         )
     try:
-        payload = json.loads(result.stdout)
+        return json.loads(result.stdout)
     except json.JSONDecodeError as exc:
         raise ManifestError(f"invalid CTest JSON from {build_dir}: {exc}") from exc
+
+
+def _cmd_check_ctest(
+    repo_root: Path,
+    build_dir: Path,
+    profile: str,
+    capabilities: tuple[str, ...],
+    config: str | None = None,
+    sdk_profile: str | None = None,
+) -> int:
+    sdk_profile = _configured_sdk_profile(build_dir, sdk_profile)
+    catalog = _load_valid_catalog(repo_root)
+    payload = _discover_ctest(build_dir, config)
+    _validate_ctest_run(repo_root, build_dir, catalog, payload, profile, capabilities, sdk_profile)
+    print("CTest inventory OK")
+    return 0
+
+
+def _validate_ctest_run(
+    repo_root: Path,
+    build_dir: Path,
+    catalog: RepositoryCatalog,
+    payload: object,
+    profile: str,
+    capabilities: tuple[str, ...],
+    sdk_profile: str,
+) -> None:
     compile_commands = _load_configured_native_sources(build_dir)
     errors = validate_ctest_inventory(catalog, payload, sdk_profile)
     errors.extend(
@@ -1465,8 +1387,6 @@ def _cmd_check_ctest(
     )
     if errors:
         raise ManifestError("\n".join(errors))
-    print("CTest inventory OK")
-    return 0
 
 
 def _cmd_ctest_plan(
@@ -1481,30 +1401,24 @@ def _cmd_ctest_plan(
     build_aggregate_output: bool,
     config: str | None = None,
     sdk_profile: str | None = None,
+    prepare_run: Path | None = None,
 ) -> int:
     sdk_profile = _configured_sdk_profile(build_dir, sdk_profile)
     catalog = _load_valid_catalog(repo_root)
-    result = subprocess.run(
-        _ctest_discovery_command(build_dir, config),
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if result.returncode != 0:
-        raise ManifestError(
-            "CTest JSON discovery failed for "
-            f"{build_dir}: {result.stderr.strip() or result.stdout.strip()}"
-        )
-    try:
-        payload = json.loads(result.stdout)
-    except json.JSONDecodeError as exc:
-        raise ManifestError(f"invalid CTest JSON from {build_dir}: {exc}") from exc
+    payload = _discover_ctest(build_dir, config)
     plan = build_ctest_execution_plan(
         catalog, payload, profile, platform, capabilities, sdk_profile
     )
     if config:
         plan["configuration"] = config
-    if regex_output:
+    if prepare_run is not None:
+        _validate_ctest_run(repo_root, build_dir, catalog, payload, profile, capabilities, sdk_profile)
+        if not plan["selected"]:
+            raise ManifestError("CTest planner selected no tests")
+        aggregate = resolve_ctest_build_aggregate(build_dir, payload, plan, config)
+        prepare_run.write_text(json.dumps(plan, indent=2) + "\n", encoding="utf-8")
+        print(aggregate)
+    if regex_output or prepare_run is not None:
         names = [entry["name"] for entry in plan["selected"]]
         print("^(" + "|".join(re.escape(name) for name in names) + ")$")
     elif build_targets_output:
@@ -1894,6 +1808,7 @@ def main(argv: list[str] | None = None) -> int:
                 args.build_aggregate_output,
                 args.config,
                 args.sdk_profile,
+                args.prepare_run,
             )
         if args.command == "report-ctest":
             return _cmd_report_ctest(
@@ -1916,12 +1831,15 @@ def main(argv: list[str] | None = None) -> int:
             suites = _selected_pytest_suites(
                 repo_root, catalog, tuple(args.targets), args.sdk_profile
             )
+            if args.pytest_jobs < 1:
+                raise ManifestError("pytest jobs must be greater than zero")
             return _run_selected_pytest_suites(
                 repo_root,
                 suites,
                 args.python_executable,
                 tuple(args.python_arg),
                 args.mark_expression,
+                jobs=args.pytest_jobs,
             )
         if args.command == "run":
             pytest_jobs = args.pytest_jobs

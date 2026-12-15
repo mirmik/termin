@@ -329,13 +329,6 @@ if [[ -f "$BUILD_DIR/CMakeCache.txt" ]] \
     && grep -q '^TERMIN_TGFX2_GLFW_AVAILABLE:INTERNAL=TRUE$' "$BUILD_DIR/CMakeCache.txt"; then
     REPOSITORY_CAPABILITIES+=(--capability glfw)
 fi
-if ! "${REPOSITORY_CONTROL[@]}" check-ctest \
-    --build-dir "$BUILD_DIR" \
-    --profile "$REPOSITORY_PROFILE" --sdk-profile "$SDK_PROFILE" \
-    "${REPOSITORY_CAPABILITIES[@]}"; then
-    echo "ERROR: CTest inventory validation failed" >&2
-    exit 1
-fi
 CTEST_PLAN_COMMAND=(
     "${REPOSITORY_CONTROL[@]}"
     ctest-plan
@@ -346,24 +339,17 @@ CTEST_PLAN_COMMAND=(
     "${REPOSITORY_CAPABILITIES[@]}"
 )
 CTEST_SELECTION_JSON="$BUILD_DIR/ctest-selection.json"
-if ! "${CTEST_PLAN_COMMAND[@]}" --json > "$CTEST_SELECTION_JSON"; then
-    echo "ERROR: CTest planner selection failed" >&2
+if ! CTEST_RUN="$("${CTEST_PLAN_COMMAND[@]}" --prepare-run "$CTEST_SELECTION_JSON")"; then
+    echo "ERROR: CTest inventory validation or planning failed" >&2
     exit 1
 fi
-CTEST_REGEX="$("${CTEST_PLAN_COMMAND[@]}" --regex)"
-if [[ "$CTEST_REGEX" == "^()$" ]]; then
-    echo "ERROR: CTest planner selected no tests" >&2
+mapfile -t CTEST_FIELDS <<< "$CTEST_RUN"
+if [[ ${#CTEST_FIELDS[@]} -ne 2 || -z "${CTEST_FIELDS[0]}" || -z "${CTEST_FIELDS[1]}" ]]; then
+    echo "ERROR: invalid CTest planner output" >&2
     exit 1
 fi
-
-if ! CTEST_BUILD_AGGREGATE="$("${CTEST_PLAN_COMMAND[@]}" --build-aggregate)"; then
-    echo "ERROR: CTest build aggregate resolution failed" >&2
-    exit 1
-fi
-if [[ -z "$CTEST_BUILD_AGGREGATE" ]]; then
-    echo "ERROR: CTest planner resolved no CMake build aggregate" >&2
-    exit 1
-fi
+CTEST_BUILD_AGGREGATE="${CTEST_FIELDS[0]}"
+CTEST_REGEX="${CTEST_FIELDS[1]}"
 echo "Building selected CTest graph: $CTEST_BUILD_AGGREGATE"
 if ! cmake --build "$BUILD_DIR" \
     --target "$CTEST_BUILD_AGGREGATE" \

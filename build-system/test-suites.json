@@ -1409,7 +1409,24 @@
       "sdk_profiles": ["full"],
       "executor": "pytest",
       "roots": [
-        "editor/termin-cli/tests"
+        "editor/termin-cli/tests/test_bake_lighting.py"
+      ]
+    },
+    {
+      "id": "termin-cli-command-tests",
+      "module": "termin-cli",
+      "sdk_profiles": ["full"],
+      "executor": "pytest",
+      "roots": [
+        "editor/termin-cli/tests/test_first_camera_guide.py",
+        "editor/termin-cli/tests/test_setup_sdk_path.py",
+        "editor/termin-cli/tests/test_termin_agent_setup.py",
+        "editor/termin-cli/tests/test_termin_arguments.py",
+        "editor/termin-cli/tests/test_termin_init.py",
+        "editor/termin-cli/tests/test_termin_inspect.py",
+        "editor/termin-cli/tests/test_termin_play.py",
+        "editor/termin-cli/tests/test_termin_show.py",
+        "editor/termin-cli/tests/test_termin_validate.py"
       ]
     },
     {

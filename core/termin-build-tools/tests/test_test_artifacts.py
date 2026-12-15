@@ -197,9 +197,9 @@ def test_cpp_runners_build_exact_planner_selected_aggregate() -> None:
     linux_runner = (repo_root / "scripts/test/cpp.sh").read_text(encoding="utf-8")
     windows_runner = (repo_root / "scripts/test/cpp.ps1").read_text(encoding="utf-8")
 
-    assert "--build-aggregate" in linux_runner
+    assert "--prepare-run" in linux_runner
     assert '--target "$CTEST_BUILD_AGGREGATE"' in linux_runner
-    assert "--build-aggregate" in windows_runner
+    assert "--prepare-run" in windows_runner
     assert "-Target @($CtestBuildAggregate)" in windows_runner
 
 

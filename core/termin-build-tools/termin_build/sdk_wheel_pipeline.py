@@ -57,8 +57,8 @@ def _prepare_external_runtime_wheels(
         print(f"ERROR: {error}", file=sys.stderr)
         return 1
     wheel_dir.mkdir(parents=True, exist_ok=True)
-    if os.environ.get("TERMIN_PYTHON_RUNTIME_OFFLINE") == "1":
-        print(f"Using offline SDK runtime wheelhouse: {wheel_dir}")
+    offline = os.environ.get("TERMIN_PYTHON_RUNTIME_OFFLINE") == "1"
+    if offline or any(wheel_dir.glob("*.whl")):
         try:
             validate_locked_wheelhouse(
                 wheel_dir,
@@ -67,9 +67,13 @@ def _prepare_external_runtime_wheels(
                 supported_tags=target_tags,
             )
         except WheelhouseError as error:
-            print(f"ERROR: {error}", file=sys.stderr)
-            return 1
-        return 0
+            if offline:
+                print(f"ERROR: {error}", file=sys.stderr)
+                return 1
+            print(f"Refreshing SDK runtime wheelhouse: {error}", file=sys.stderr)
+        else:
+            print(f"Reusing validated SDK runtime wheels: {wheel_dir}")
+            return 0
     print(f"Preparing pinned SDK runtime wheels: {wheel_dir}")
     wheel_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(
@@ -226,7 +230,15 @@ def _build_local_package_wheels(
         repo_root,
         expected_python_abi=python_abi,
     )
+    try:
+        jobs = int(os.environ.get("TERMIN_WHEEL_JOBS", min(8, os.cpu_count() or 1)))
+        if jobs < 1:
+            raise ValueError
+    except ValueError:
+        print("ERROR: TERMIN_WHEEL_JOBS must be a positive integer", file=sys.stderr)
+        return 1
     result = build_local_wheel_artifact_set(
+        jobs=jobs,
         repo_root=repo_root,
         sdk_prefix=termin_sdk,
         bindings_dir=bindings_dir,

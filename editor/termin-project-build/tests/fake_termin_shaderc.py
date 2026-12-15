@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Small shaderc stand-in shared by CLI and in-process desktop package tests."""
+"""Small shaderc stand-in shared by CLI and in-process package tests."""
 
 import json
 from pathlib import Path
@@ -7,6 +7,8 @@ import sys
 
 
 def compile_stage(argv):
+    target = argv[argv.index("--target") + 1]
+    stage = argv[argv.index("--stage") + 1]
     source = Path(argv[argv.index("--input") + 1]).read_text(encoding="utf-8")
     output = Path(argv[argv.index("--output") + 1])
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -20,8 +22,14 @@ def compile_stage(argv):
     ):
         if declaration in source:
             resources.append({"name": name, "kind": kind, "scope": scope})
+    layout = {
+        "version": 3 if target == "webgpu" else 1,
+        "target": target,
+        "stage": stage,
+        "resources": resources,
+    }
     Path(f"{output}.layout.json").write_text(
-        json.dumps({"version": 1, "resources": resources}, indent=2), encoding="utf-8",
+        json.dumps(layout, indent=2), encoding="utf-8",
     )
 
 

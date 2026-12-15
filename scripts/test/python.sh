@@ -16,7 +16,11 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PYTEST_TARGETS=()
 FULL=0
 SDK_PROFILE=""
-PYTEST_JOBS="${TERMIN_PYTEST_JOBS:-1}"
+PYTEST_JOBS="${TERMIN_PYTEST_JOBS:-}"
+if [[ -z "$PYTEST_JOBS" ]]; then
+    PYTEST_JOBS="$(nproc)"
+    if (( PYTEST_JOBS > 4 )); then PYTEST_JOBS=4; fi
+fi
 
 while (( $# > 0 )); do
     arg="$1"
@@ -188,7 +192,7 @@ if (( ${#PYTEST_TARGETS[@]} > 0 )); then
         --repo-root "$SCRIPT_DIR" run-selected-pytest --sdk-profile "$SDK_PROFILE" \
         --python "$PYTHON_BIN" \
         --python-arg=--termin-overlay --python-arg="$OVERLAY_MANIFEST" \
-        "${SELECTED_MARK_ARGS[@]}" -- "${PYTEST_TARGETS[@]}"
+        --pytest-jobs "$PYTEST_JOBS" "${SELECTED_MARK_ARGS[@]}" -- "${PYTEST_TARGETS[@]}"
 else
     TEST_PROFILE="pr"
     if [[ "$FULL" -eq 1 ]]; then

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import hashlib
 import json
 import math
@@ -187,22 +188,22 @@ def report_pytest_suite_result(suite_id: str, returncode: int, output: str, *, p
     return returncode != 0 or nanobind_excerpt is not None
 
 
-def run_selected_pytest_suites(
+def execute_pytest_suites(
     repo_root: Path,
     suites: list[SelectedPytestSuite],
     python_executable: str,
-    python_arguments: tuple[str, ...] = (),
-    mark_expression: str | None = None,
-) -> int:
-    """Run explicit pytest targets with one process per manifest suite."""
+    python_arguments: tuple[str, ...],
+    mark_expression: str | None,
+    jobs: int,
+) -> tuple[set[str], dict[str, float]]:
+    """Stream serial runs and keep parallel worker output grouped by suite."""
     run_root = repo_root / "build" / "pt" / uuid.uuid4().hex[:8]
     cache_root = repo_root / "build" / "pytest-cache"
     run_root.mkdir(parents=True, exist_ok=True)
     cache_root.mkdir(parents=True, exist_ok=True)
 
-    print(f"Selected pytest suites: {len(suites)}")
-    print(f"Selected pytest temp root: {run_root}")
-    failures = []
+    print(f"Pytest temp root: {run_root}", flush=True)
+    suite_runs = []
     base_environment = os.environ.copy()
     for suite in suites:
         safe_suite_id = safe_suite_directory(suite.id)
@@ -229,18 +230,65 @@ def run_selected_pytest_suites(
             ]
         )
 
-        print_pytest_suite_header(suite.id)
-        sys.stdout.flush()
-        returncode, output = run_pytest_command(
-            command,
-            repo_root,
-            pytest_worker_environment(base_environment, suite_temp),
-            stream_output=True,
-        )
-        if report_pytest_suite_result(
-            suite.id, returncode, output, print_output=False
-        ):
-            failures.append(suite.id)
+        suite_runs.append((
+            suite.id, command, pytest_worker_environment(base_environment, suite_temp),
+        ))
+
+    failed_suite_ids = set()
+    measured_durations = {}
+    if jobs == 1 or len(suite_runs) == 1:
+        for suite_id, command, environment in suite_runs:
+            print_pytest_suite_header(suite_id)
+            sys.stdout.flush()
+            returncode, output, duration = run_timed_pytest_command(
+                command,
+                repo_root,
+                environment,
+                stream_output=True,
+            )
+            measured_durations[suite_id] = duration
+            if report_pytest_suite_result(
+                suite_id, returncode, output, print_output=False
+            ):
+                failed_suite_ids.add(suite_id)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=jobs) as executor:
+            future_suites = {
+                executor.submit(
+                    run_timed_pytest_command,
+                    command,
+                    repo_root,
+                    environment,
+                    stream_output=False,
+                ): suite_id
+                for suite_id, command, environment in suite_runs
+            }
+            for future in concurrent.futures.as_completed(future_suites):
+                suite_id = future_suites[future]
+                returncode, output, duration = future.result()
+                measured_durations[suite_id] = duration
+                if report_pytest_suite_result(
+                    suite_id, returncode, output, print_output=True
+                ):
+                    failed_suite_ids.add(suite_id)
+    return failed_suite_ids, measured_durations
+
+
+def run_selected_pytest_suites(
+    repo_root: Path,
+    suites: list[SelectedPytestSuite],
+    python_executable: str,
+    python_arguments: tuple[str, ...] = (),
+    mark_expression: str | None = None,
+    jobs: int = 1,
+) -> int:
+    """Run explicit pytest targets with one process per manifest suite."""
+    print(f"Selected pytest suites: {len(suites)}")
+    print(f"Pytest workers: {jobs}")
+    failed, _ = execute_pytest_suites(
+        repo_root, suites, python_executable, python_arguments, mark_expression, jobs
+    )
+    failures = [suite.id for suite in suites if suite.id in failed]
 
     if failures:
         print("", file=sys.stderr)
