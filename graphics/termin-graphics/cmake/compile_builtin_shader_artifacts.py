@@ -1,4 +1,5 @@
 import argparse
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import hashlib
 import json
 import os
@@ -299,7 +300,14 @@ def main() -> int:
     parser.add_argument("--source-dir", required=True)
     parser.add_argument("--output-root", required=True)
     parser.add_argument("--target", action="append", required=True)
+    parser.add_argument(
+        "--jobs", type=int,
+        default=os.environ.get("TERMIN_SHADER_JOBS", min(8, os.cpu_count() or 1)),
+        help="Concurrent shader compilers (default: TERMIN_SHADER_JOBS or up to 8 CPUs)",
+    )
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs / TERMIN_SHADER_JOBS must be positive")
 
     shaderc = pathlib.Path(args.shaderc)
     source_dir = pathlib.Path(args.source_dir)
@@ -336,6 +344,24 @@ def main() -> int:
     except (OSError, ValueError) as error:
         print(f"termin-graphics: failed to prepare built-in shader artifacts: {error}", file=sys.stderr)
         return 1
+
+
+def run_compilers(jobs, limit, compile_one) -> bool:
+    """Keep only active jobs in flight so interruption never drains a long queue."""
+    remaining = iter(jobs)
+    with ThreadPoolExecutor(max_workers=limit) as pool:
+        active = set()
+        while True:
+            while len(active) < limit:
+                job = next(remaining, None)
+                if job is None:
+                    break
+                active.add(pool.submit(compile_one, *job))
+            if not active:
+                return True
+            done, active = wait(active, return_when=FIRST_COMPLETED)
+            if not all(task.result() for task in done):
+                return False
 
 
 def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_path) -> int:
@@ -382,6 +408,7 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
     artifacts = []
     changed = []
     reused = 0
+    missing = []
     with tempfile.TemporaryDirectory(prefix=".builtin-shaders-", dir=output_root) as temporary:
         build_root = pathlib.Path(temporary)
         for index, (uuid, stage, spec, stage_paths, target, program_inputs) in enumerate(jobs, 1):
@@ -405,6 +432,13 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
                 reused += 1
                 continue
 
+            # Keep manifest order independent of the order compilers finish.
+            artifacts.append(identity)
+            missing.append((index, identity, spec, stage_paths))
+
+        def compile_one(index, entry, spec, stage_paths):
+            uuid, stage, target = entry["uuid"], entry["stage"], entry["target"]
+            path, layout = entry["path"], entry["layout"]
             print(
                 f"termin-graphics: [{index}/{len(jobs)}] compiling {uuid}:{stage} for {target} "
                 f"({time.monotonic() - start_time:.1f}s elapsed)",
@@ -433,12 +467,9 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
                     f"({target}), compiler exit={result.returncode}",
                     file=sys.stderr,
                 )
-                return 1
-            entry = {
-                **identity,
-                "sha256": file_sha256(output_path),
-                "layout_sha256": file_sha256(build_root / layout),
-            }
+                return False
+            entry["sha256"] = file_sha256(output_path)
+            entry["layout_sha256"] = file_sha256(build_root / layout)
             # Only a successfully completed pair gets a checkpoint. Keep the
             # previous published set intact until all stages have succeeded.
             record = pending / (path + ".ready.json")
@@ -447,7 +478,13 @@ def compile_artifacts(args, source_dir, output_root, targets, catalog, catalog_p
             output_path.replace(pending / path)
             (build_root / layout).replace(pending / layout)
             write_json_atomic(record, entry)
-            artifacts.append(entry)
+            return True
+
+        if missing:
+            limit = min(args.jobs, len(missing))
+            print(f"termin-graphics: {len(missing)} stages to compile, {limit} workers", flush=True)
+            if not run_compilers(missing, limit, compile_one):
+                return 1
 
         # Retain checkpoints through publication, including a possible Ctrl+C
         # between replacing the binaries and writing the final manifest.

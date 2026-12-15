@@ -3,6 +3,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import threading
 from pathlib import Path
 
 
@@ -144,6 +145,20 @@ def test_builtin_shader_compiler_writes_versioned_artifact_manifest(
     assert (output_root / "builtin_shaders/example.slang").is_file()
 
 
+def test_shader_workers_overlap_and_stop_scheduling_after_failure() -> None:
+    module = _catalog_module()
+    barrier = threading.Barrier(2, timeout=5)
+    started = []
+
+    def compile_one(index):
+        started.append(index)
+        barrier.wait()
+        return False
+
+    assert not module.run_compilers([(i,) for i in range(10)], 2, compile_one)
+    assert sorted(started) == [0, 1]
+
+
 def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_path: Path) -> None:
     source_root = tmp_path / "sources"
     source_root.mkdir()
@@ -188,12 +203,13 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
     compiler.chmod(0o755)
     output = tmp_path / "output"
 
-    def build(destination=output, *, expected=0, count=None):
+    def build(destination=output, *, expected=0, count=None, jobs=1):
         result = subprocess.run(
             [
                 sys.executable, str(_catalog_module().__file__),
                 "--shaderc", str(compiler), "--source-dir", str(source_root),
                 "--output-root", str(destination), "--target", "vulkan", "--target", "webgl2",
+                "--jobs", str(jobs),
             ],
             capture_output=True,
             text=True,
@@ -218,7 +234,7 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
     (source_root / "math.slang").write_text("// changed while stopped\n", encoding="utf-8")
     build(expected=1, count=3)
     stop.unlink()
-    build(count=4)
+    build(count=4, jobs=3)
     assert not pending.exists()
     manifest = output / "builtin-shader-artifacts.json"
     reused = output / "shaders/vulkan/other.vert.spv"
@@ -255,7 +271,7 @@ def test_builtin_shader_cache_tracks_program_inputs_and_recovers_outputs(tmp_pat
     stamp.write_text("retained until successful publication")
     original_artifact = (output / "shaders/vulkan/program.vert.spv").read_bytes()
     (source_root / "fragment.slang").write_text("BROKEN", encoding="utf-8")
-    build(expected=1)
+    build(expected=1, jobs=2)
     assert stamp.exists()
     assert manifest.read_bytes() == successful
     assert (output / "shaders/vulkan/program.vert.spv").read_bytes() == original_artifact
