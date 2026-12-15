@@ -133,8 +133,9 @@ class UndoStack:
         """
         if not self._done:
             return None
-        cmd = self._done.pop()
+        cmd = self._done[-1]
         cmd.undo()
+        self._done.pop()
         self._undone.append(cmd)
         return cmd
 
@@ -145,8 +146,9 @@ class UndoStack:
         """
         if not self._undone:
             return None
-        cmd = self._undone.pop()
+        cmd = self._undone[-1]
         cmd.do()
+        self._undone.pop()
         self._done.append(cmd)
 
         if self._max_depth > 0 and len(self._done) > self._max_depth:

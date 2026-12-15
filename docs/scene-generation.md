@@ -110,8 +110,8 @@ termin play Scenes/Demo.scene
   Импортируй `Quat` и `Vec3` из `termin.geombase`, `pi` из `math`.
 - `b.component` проверяет зависимости и значения через `set_field_checked`.
   При ошибке записи он убирает только что добавленный компонент.
-  Для нескольких компонентов одного типа и дополнительных камер доступны
-  исходная сущность, `b.scene` и `scene_render_mount`.
+  Для второго компонента того же типа создай дочернюю сущность со своим
+  стабильным ключом. Для дополнительных камер доступны `b.scene` и `scene_render_mount`.
 - Для префаба создай `source = SceneBuilder(project, scene_uuid=prefab_uuid)`
   без пути. Собери ветвь в `source`, задай `path = gen.output("Prefabs/Span.prefab")`,
   сохрани `PrefabPersistence().save(root, path, uuid=prefab_uuid)`

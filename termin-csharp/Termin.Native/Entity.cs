@@ -287,12 +287,12 @@ public readonly struct Entity
 
     /// <summary>
     /// Add a component by type name. Creates the component from registry.
-    /// Returns an empty reference if creation failed or an attachment hook
+    /// Returns an empty reference if the type is already present, creation failed or an attachment hook
     /// removed the component before this call returned.
     /// </summary>
     public ComponentRef AddComponentByName(string typeName)
     {
-        if (!IsValid || !TerminCore.ComponentRegistryHas(typeName))
+        if (!IsValid || !TerminCore.ComponentRegistryHas(typeName) || GetComponent(typeName).IsValid)
             return default;
 
         var componentPtr = TerminCore.ComponentRegistryCreate(typeName);

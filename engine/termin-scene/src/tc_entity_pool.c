@@ -1408,6 +1408,20 @@ tc_entity_pool_find_component_assignable_to(tc_entity_pool* pool, tc_entity_id i
     return NULL;
 }
 
+static bool component_slot_available(tc_entity_pool* pool, tc_entity_id id, tc_component* incoming,
+                                     const tc_component* replaced) {
+    const ComponentArray* components = &pool->components[id.index];
+    const char* type = tc_component_source_type(incoming);
+    for (size_t i = 0; i < components->count; ++i) {
+        tc_component* current = components->items[i];
+        if (current != replaced && strcmp(tc_component_source_type(current), type) == 0) {
+            tc_log_error("[Entity] '%s' already has component '%s'", tc_entity_pool_name(pool, id), type);
+            return false;
+        }
+    }
+    return true;
+}
+
 static void tc_entity_pool_add_component_raw(tc_entity_pool* pool, tc_entity_id id, tc_component* c) {
     if (!tc_entity_pool_alive(pool, id) || !c) {
         if (!tc_entity_pool_alive(pool, id))
@@ -1446,10 +1460,15 @@ static bool tc_entity_pool_add_component_with_requirements(
         return false;
     }
 
+    if (!component_slot_available(pool, id, c, NULL)) {
+        if (dependency_created)
+            tc_component_discard_unattached(c);
+        return false;
+    }
     tc_component_try_link_declared_type(c);
     if (!tc_component_ensure_source_id(c)) {
         if (dependency_created)
-            tc_component_drop(c);
+            tc_component_discard_unattached(c);
         return false;
     }
 
@@ -1457,7 +1476,7 @@ static bool tc_entity_pool_add_component_with_requirements(
     if (type_name && string_array_contains(resolving_stack, type_name)) {
         tc_log(TC_LOG_ERROR, "[tc_entity_pool_add_component] component dependency cycle detected for '%s'", type_name);
         if (dependency_created) {
-            tc_component_drop(c);
+            tc_component_discard_unattached(c);
         }
         return false;
     }
@@ -1467,7 +1486,7 @@ static bool tc_entity_pool_add_component_with_requirements(
         if (!string_array_push(resolving_stack, type_name)) {
             tc_log(TC_LOG_ERROR, "[tc_entity_pool_add_component] failed to grow dependency stack for '%s'", type_name);
             if (dependency_created) {
-                tc_component_drop(c);
+                tc_component_discard_unattached(c);
             }
             return false;
         }
@@ -1494,7 +1513,7 @@ static bool tc_entity_pool_add_component_with_requirements(
             if (pushed)
                 string_array_pop(resolving_stack);
             if (dependency_created) {
-                tc_component_drop(c);
+                tc_component_discard_unattached(c);
             }
             return false;
         }
@@ -1503,7 +1522,7 @@ static bool tc_entity_pool_add_component_with_requirements(
             if (pushed)
                 string_array_pop(resolving_stack);
             if (dependency_created) {
-                tc_component_drop(c);
+                tc_component_discard_unattached(c);
             }
             return false;
         }
@@ -1513,6 +1532,12 @@ static bool tc_entity_pool_add_component_with_requirements(
         string_array_pop(resolving_stack);
     }
 
+    // A dependency's on_added may have populated the slot while resolving requirements.
+    if (requirement_count && (!tc_entity_pool_alive(pool, id) || !component_slot_available(pool, id, c, NULL))) {
+        if (dependency_created)
+            tc_component_discard_unattached(c);
+        return false;
+    }
     tc_entity_pool_add_component_raw(pool, id, c);
     return true;
 }
@@ -1575,6 +1600,8 @@ bool tc_entity_pool_replace_component_at_checked(
         return false;
     }
 
+    if (!component_slot_available(pool, id, replacement, expected))
+        return false;
     tc_component_try_link_declared_type(replacement);
     if (!tc_component_ensure_source_id(replacement))
         return false;
@@ -1585,7 +1612,8 @@ bool tc_entity_pool_replace_component_at_checked(
 
     component_array_remove(components, expected);
     detach_entity_component(scene, expected);
-    if (!entity_survived_callback(pool, owner) || tc_entity_id_valid(replacement->owner.id)) {
+    if (!entity_survived_callback(pool, owner) || tc_entity_id_valid(replacement->owner.id) ||
+        !component_slot_available(pool, id, replacement, NULL)) {
         tc_component_release(expected);
         return false;
     }

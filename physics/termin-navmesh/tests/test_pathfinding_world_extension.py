@@ -81,7 +81,7 @@ def _bootstrap_runtime_extensions():
         termin.bootstrap.shutdown_player()
 
 
-def test_pathfinding_world_tracks_multiple_components_on_one_entity() -> None:
+def test_pathfinding_world_tracks_components_on_parent_and_child() -> None:
     scene = TcScene.create("pathfinding-world-multiple-components")
     try:
         entity = scene.create_entity("navmesh-owner")
@@ -91,7 +91,10 @@ def test_pathfinding_world_tracks_multiple_components_on_one_entity() -> None:
         assert world.candidates_for_world_point((0.0, 0.0, 0.0)) == []
 
         entity.add_component(DetourPathfindingWorldComponent())
-        entity.add_component(DetourPathfindingWorldComponent())
+        with pytest.raises(ValueError, match="DetourPathfindingWorldComponent"):
+            entity.add_component(DetourPathfindingWorldComponent())
+        assert world.size == 1
+        entity.create_child("second-surface").add_component(DetourPathfindingWorldComponent())
 
         assert world.size == 2
         world.rebuild_from_scene()

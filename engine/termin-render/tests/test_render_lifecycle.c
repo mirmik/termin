@@ -84,6 +84,7 @@ GUARD_C_TEST(test_render_lifecycle_is_balanced_for_dynamic_components) {
 
     probe early;
     GUARD_C_REQUIRE(probe_init(&early));
+    tc_component_set_declared_type_name(&early.component, "EarlyProbe");
     early.debug_type = debug_type;
     tc_entity_pool_add_component(pool, entity, &early.component);
 
@@ -100,6 +101,7 @@ GUARD_C_TEST(test_render_lifecycle_is_balanced_for_dynamic_components) {
 
     probe late;
     GUARD_C_REQUIRE(probe_init(&late));
+    tc_component_set_declared_type_name(&late.component, "LateProbe");
     late.debug_type = debug_type;
     tc_entity_pool_add_component(pool, entity, &late.component);
     GUARD_C_CHECK_EQ_INT(1, late.attach_count);

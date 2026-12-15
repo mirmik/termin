@@ -664,6 +664,7 @@ namespace termin {
             tc::Log::error("[Entity] hierarchy deserialization failed: data must be a dict");
             return Entity();
         }
+        check_component_types(data);
         tc_entity_pool* target_pool =
             tc_scene_handle_valid(scene) ? tc_scene_entity_pool(scene) : Entity::standalone_pool();
         if (target_pool == nullptr) {
@@ -685,8 +686,12 @@ namespace termin {
             return Entity();
         }
 
-        for (auto& [entity, entity_data] : entity_data_pairs) {
-            entity.deserialize_components_trent(entity_data, scene);
+        try {
+            for (auto& [entity, entity_data] : entity_data_pairs)
+                entity.deserialize_components_trent(entity_data, scene);
+        } catch (...) {
+            rollback_deserialized_entities(entity_data_pairs);
+            throw;
         }
 
         return cloned_root;
@@ -1078,47 +1083,29 @@ namespace termin {
                 continue;
             const std::string source_id = comp_data["source_id"].as_string_default("");
 
-            if (mode == ComponentDeserializationMode::UnknownOnly) {
-                tc_component* unk = tc_component_registry_create("UnknownComponent");
-                if (unk == nullptr) {
-                    tc::Log::warn("[Entity] Failed to create UnknownComponent for %s", type_name.c_str());
-                    continue;
+            auto attach = [&](tc_component* component) {
+                if (!add_component_ptr_checked(component)) {
+                    tc_component_discard_unattached(component);
+                    throw std::runtime_error("Cannot attach component '" + type_name + "' to entity '" + name() + "'");
                 }
+            };
 
+            if (mode == ComponentDeserializationMode::UnknownOnly || !tc_component_registry_has(type_name.c_str())) {
+                if (mode != ComponentDeserializationMode::UnknownOnly)
+                    tc::Log::warn("[Entity] Unknown component type: %s (creating placeholder)", type_name.c_str());
+                tc_component* unk = tc_component_registry_create("UnknownComponent");
+                auto* unknown = dynamic_cast<UnknownComponent*>(CxxComponent::from_tc(unk));
+                if (!unknown) {
+                    tc_component_discard_unattached(unk);
+                    tc::Log::error("[Entity] Failed to create UnknownComponent for %s", type_name.c_str());
+                    throw std::runtime_error("Cannot create placeholder for " + type_name);
+                }
                 tc_component_set_source_id(unk, source_id.c_str());
-                add_component_ptr(unk);
-                auto* unknown_obj = (unk->kind == TC_CXX_COMPONENT)
-                                        ? dynamic_cast<UnknownComponent*>(CxxComponent::from_tc(unk))
-                                        : nullptr;
-                if (unknown_obj != nullptr) {
-                    unknown_obj->original_type = type_name;
-                    tc_value_free(&unknown_obj->original_data);
-                    unknown_obj->original_data =
-                        comp_data.contains("data") ? tc::trent_to_tc_value(comp_data["data"]) : tc_value_dict_new();
-                }
-
-                continue;
-            }
-
-            // Check if type is registered
-            if (!tc_component_registry_has(type_name.c_str())) {
-                tc::Log::warn("[Entity] Unknown component type: %s (creating placeholder)", type_name.c_str());
-                // Create UnknownComponent placeholder
-                tc_component* unk = tc_component_registry_create("UnknownComponent");
-                if (unk) {
-                    tc_component_set_source_id(unk, source_id.c_str());
-                    add_component_ptr(unk);
-                    // Store original type and data
-                    auto* unknown_obj = (unk->kind == TC_CXX_COMPONENT)
-                                            ? dynamic_cast<UnknownComponent*>(CxxComponent::from_tc(unk))
-                                            : nullptr;
-                    if (unknown_obj) {
-                        unknown_obj->original_type = type_name;
-                        tc_value_free(&unknown_obj->original_data);
-                        unknown_obj->original_data =
-                            comp_data.contains("data") ? tc::trent_to_tc_value(comp_data["data"]) : tc_value_dict_new();
-                    }
-                }
+                unknown->original_type = type_name;
+                tc_value_free(&unknown->original_data);
+                unknown->original_data =
+                    comp_data.contains("data") ? tc::trent_to_tc_value(comp_data["data"]) : tc_value_dict_new();
+                attach(unk);
                 continue;
             }
 
@@ -1149,7 +1136,7 @@ namespace termin {
             }
 
             // Add to entity (triggers on_added with deserialized fields)
-            add_component_ptr(tc);
+            attach(tc);
         }
     }
 

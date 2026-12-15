@@ -10,8 +10,6 @@ from termin.editor_core.entity_inspector_model import (
     EntityInspectorController,
     EntityInspectorSnapshot,
 )
-
-InputDialogHandler = Callable[[str, str, str, Callable[[str | None], None]], None]
 from termin.editor_core.inspector_resources import InspectorResourceCatalog
 from termin.editor_native.inspector_fields import (
     ColorDialogHandler,
@@ -62,7 +60,6 @@ class NativeEntityInspector:
     fields: NativeInspectorFields
     viewport: Callable[[], Rect]
     request_render: Callable[[], None]
-    show_input: InputDialogHandler | None
     add_component_types: dict[str, str]
     add_soa_component_types: dict[str, str]
     context_menu_position: Point | None = None
@@ -181,8 +178,6 @@ class NativeEntityInspector:
         commands = []
         if index >= 0:
             component = snapshot.components[index]
-            if not component.soa and self.show_input is not None:
-                commands.append(CommandData("rename-component", "Rename Component..."))
             commands.append(
                 CommandData(
                     "remove-component",
@@ -196,20 +191,6 @@ class NativeEntityInspector:
         if not self.component_context_menu.show(Point(x, y), self.viewport()):
             raise RuntimeError("failed to show native component context menu")
         self.request_render()
-
-    def rename_selected_component(self) -> None:
-        if self.show_input is None:
-            raise RuntimeError("native component rename requested without an input dialog service")
-        self.show_input(
-            "Rename Component",
-            "Name:",
-            self.controller.selected_component_display_name(),
-            self._apply_component_rename,
-        )
-
-    def _apply_component_rename(self, value: str | None) -> None:
-        if value is not None:
-            self.controller.rename_selected_component(value)
 
     def set_extension_panel(self, panel: WidgetRef | None) -> None:
         self.clear_extension_panel()
@@ -240,7 +221,6 @@ def build_native_entity_inspector(
     show_layer_mask_dialog: LayerMaskDialogHandler | None = None,
     show_texture_preview: TexturePreviewHandler | None = None,
     resource_catalog: InspectorResourceCatalog | None = None,
-    show_input: InputDialogHandler | None = None,
 ) -> NativeEntityInspector:
     root = document.create_vstack("native-entity-inspector")
     root.stable_id = "editor.inspector.entity"
@@ -373,7 +353,6 @@ def build_native_entity_inspector(
         fields=fields,
         viewport=viewport,
         request_render=request_render,
-        show_input=show_input,
         add_component_types={},
         add_soa_component_types={},
     )
@@ -458,8 +437,6 @@ def build_native_entity_inspector(
             return
         if command.stable_id == "remove-component":
             owner.controller.remove_selected_component()
-        elif command.stable_id == "rename-component":
-            owner.rename_selected_component()
         elif command.stable_id == "add-component":
             owner.show_add_component_menu(owner.context_menu_position)
         elif command.stable_id == "add-soa-component":

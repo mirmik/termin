@@ -168,6 +168,12 @@ def _component_type_name(component: Component | TcComponentRef) -> str:
     return component.type_name()
 
 
+def _require_editable_component_type(type_name: str) -> None:
+    if type_name == "UnknownComponent":
+        _logger.error("Cannot edit an unresolved component")
+        raise ValueError("UnknownComponent is a read-only placeholder")
+
+
 def _snapshot_entity(entity: Entity) -> dict:
     data = entity.serialize()
     if data is None:
@@ -390,6 +396,7 @@ class ComponentFieldEditCommand(UndoCommand):
         self._scene = entity.scene if entity is not None else None
         self._entity_uuid = _entity_uuid(entity)
         self._component_type_name = _component_type_name(component)
+        _require_editable_component_type(self._component_type_name)
         self._component = component
         self._field = field
         self._old_value = _clone_value(old_value)
@@ -465,6 +472,28 @@ class ComponentFieldEditCommand(UndoCommand):
         return True
 
 
+def _component_by_source_type(entity: Entity, type_name: str) -> TcComponentRef | None:
+    return next((ref for ref in entity.tc_components if ref.source_type == type_name), None)
+
+
+def _add_command_component(
+    entity: Entity, type_name: str, data: dict | None, source_id: str,
+) -> TcComponentRef:
+    if _component_by_source_type(entity, type_name) is not None:
+        _logger.error("Entity '%s' already has component '%s'", entity.uuid, type_name)
+        raise ValueError(f"entity '{entity.uuid}' already has component '{type_name}'")
+    if not source_id:
+        return entity.add_component_by_name(type_name)
+    # Restore the same serialized type, even if its module is currently unloaded.
+    record = {"type": type_name, "source_id": source_id, "data": data}
+    Entity.deserialize_components(entity, {"components": [record]}, scene=entity.scene)
+    ref = _component_by_source_type(entity, type_name)
+    if ref is None or ref.source_id != source_id:
+        _logger.error("Failed to restore component '%s' on entity '%s'", type_name, entity.uuid)
+        raise RuntimeError(f"cannot restore '{type_name}'")
+    return ref
+
+
 class AddComponentCommand(UndoCommand):
     """
     Добавление компонента к сущности.
@@ -477,17 +506,16 @@ class AddComponentCommand(UndoCommand):
         self,
         entity: Entity,
         type_name: str,
-        ref: TcComponentRef | None = None,
         text: str = "Add component",
     ) -> None:
         super().__init__(text)
+        _require_editable_component_type(type_name)
         self._entity = entity
         self._scene = entity.scene
         self._entity_uuid = _entity_uuid(entity)
         self._type_name = type_name
-        self._ref = ref
         self._data: dict | None = None
-        self._source_id = ref.source_id if ref is not None and ref.valid else ""
+        self._source_id = ""
 
     def _current_entity(self) -> Entity:
         if _entity_is_valid(self._entity):
@@ -497,42 +525,17 @@ class AddComponentCommand(UndoCommand):
 
     def do(self) -> None:
         entity = self._current_entity()
-        # Проверяем, есть ли уже компонент этого типа
-        if entity.has_tc_component(self._type_name):
-            self._ref = entity.get_tc_component(self._type_name)
-            return
-
-        # Создаём и добавляем компонент
-        self._ref = entity.add_component_by_name(self._type_name)
-        if self._ref.type_name != self._type_name:
-            actual_type = self._ref.type_name
-            _logger.error(
-                "Component registry created '%s' while '%s' was requested",
-                actual_type,
-                self._type_name,
-            )
-            entity.remove_component_ref(self._ref)
-            self._ref = None
-            raise RuntimeError(
-                f"component registry returned '{actual_type}' for '{self._type_name}'"
-            )
-
-        # Применяем сохранённые данные (при redo)
-        if self._data is not None and self._ref.valid:
-            self._ref.deserialize_data(self._data)
-        if self._source_id and self._ref.valid:
-            self._ref.source_id = self._source_id
+        ref = _add_command_component(entity, self._type_name, self._data, self._source_id)
+        self._source_id = ref.source_id
 
     def undo(self) -> None:
         entity = self._current_entity()
-        self._ref = entity.get_tc_component(self._type_name)
-
-        if self._ref is not None and self._ref.valid:
-            # Сохраняем данные перед удалением (для redo)
-            self._data = self._ref.serialize_data()
-            self._source_id = self._ref.source_id
-            entity.remove_component_ref(self._ref)
-            self._ref = None
+        ref = _component_by_source_type(entity, self._type_name)
+        if ref is None or ref.source_id != self._source_id:
+            _logger.error("Added component '%s' no longer matches entity '%s'", self._type_name, entity.uuid)
+            raise RuntimeError(f"cannot undo addition of '{self._type_name}'")
+        self._data = ref.serialize_data()
+        entity.remove_component_ref(ref)
 
 
 class RemoveComponentCommand(UndoCommand):
@@ -550,17 +553,18 @@ class RemoveComponentCommand(UndoCommand):
         text: str = "Remove component",
     ) -> None:
         super().__init__(text)
+        _require_editable_component_type(type_name)
         self._entity = entity
         self._scene = entity.scene
         self._entity_uuid = _entity_uuid(entity)
         self._type_name = type_name
         self._data: dict | None = None
-        existing = entity.get_tc_component(type_name)
-        self._source_id = existing.source_id if existing is not None and existing.valid else ""
-        self._prefab_suppression = (
-            capture_component_suppression(existing)
-            if existing is not None and existing.valid else None
-        )
+        existing = _component_by_source_type(entity, type_name)
+        if existing is None:
+            _logger.error("Entity '%s' has no component '%s' to remove", entity.uuid, type_name)
+            raise ValueError(f"entity '{entity.uuid}' has no component '{type_name}'")
+        self._source_id = existing.source_id
+        self._prefab_suppression = capture_component_suppression(existing)
 
     def _current_entity(self) -> Entity:
         if _entity_is_valid(self._entity):
@@ -570,35 +574,24 @@ class RemoveComponentCommand(UndoCommand):
 
     def do(self) -> None:
         entity = self._current_entity()
-        ref = entity.get_tc_component(self._type_name)
-        if ref is not None and ref.valid:
-            # Сохраняем данные перед удалением (для undo)
-            self._data = ref.serialize_data()
-            self._source_id = ref.source_id
+        ref = _component_by_source_type(entity, self._type_name)
+        if ref is None or ref.source_id != self._source_id:
+            _logger.error("Component '%s' no longer matches entity '%s'", self._type_name, entity.uuid)
+            raise RuntimeError(f"cannot remove '{self._type_name}'")
+        self._data = ref.serialize_data()
+        if self._prefab_suppression is not None:
+            suppress_component(self._prefab_suppression)
+        try:
+            entity.remove_component_ref(ref)
+        except Exception:
+            _logger.exception("Failed to remove component '%s'", self._type_name)
             if self._prefab_suppression is not None:
-                suppress_component(self._prefab_suppression)
-            try:
-                entity.remove_component_ref(ref)
-            except Exception:
-                _logger.exception("Failed to remove source-owned prefab component")
-                if self._prefab_suppression is not None:
-                    self._prefab_suppression.restore()
-                raise
+                self._prefab_suppression.restore()
+            raise
 
     def undo(self) -> None:
         entity = self._current_entity()
-        # Проверяем, что компонента нет
-        if entity.has_tc_component(self._type_name):
-            return
-
-        # Создаём компонент заново
-        ref = entity.add_component_by_name(self._type_name)
-
-        # Восстанавливаем данные
-        if self._data is not None and ref.valid:
-            ref.deserialize_data(self._data)
-        if self._source_id and ref.valid:
-            ref.source_id = self._source_id
+        ref = _add_command_component(entity, self._type_name, self._data, self._source_id)
         if self._prefab_suppression is not None:
             try:
                 self._prefab_suppression.state.rebind_component_mapping(
@@ -607,70 +600,6 @@ class RemoveComponentCommand(UndoCommand):
             except Exception:
                 _logger.exception("Failed to restore prefab component suppression metadata")
                 entity.remove_component_ref(ref)
-                raise
-
-
-class ComponentDisplayNameEditCommand(UndoCommand):
-    """Команда изменения display_name у tc component."""
-
-    def __init__(
-        self,
-        component: TcComponentRef,
-        old_name: str,
-        new_name: str,
-        text: str = "Rename component",
-    ) -> None:
-        super().__init__(text)
-        entity = _component_entity(component)
-        self._scene = entity.scene if entity is not None else None
-        self._entity_uuid = _entity_uuid(entity)
-        self._component_type_name = _component_type_name(component)
-        self._component = component
-        self._old_name = old_name
-        self._new_name = new_name
-        self._prefab_override = capture_component_property(
-            component, "display_name", "string")
-
-    def _current_component(self) -> TcComponentRef:
-        if self._scene is not None:
-            self._component = _resolve_command_component(
-                self._scene,
-                self._entity_uuid,
-                self._component_type_name,
-                self.text,
-            )
-            return self._component
-        if self._component.valid:
-            return self._component
-        _logger.error(
-            "ComponentDisplayNameEditCommand has no live component entity=%s component=%s",
-            self._entity_uuid,
-            self._component_type_name,
-        )
-        raise RuntimeError("ComponentDisplayNameEditCommand has no live component")
-
-    def do(self) -> None:
-        component = self._current_component()
-        component.set_field("display_name", self._new_name)
-        if self._prefab_override is not None:
-            try:
-                self._prefab_override.set(self._new_name)
-            except Exception:
-                _logger.exception("Failed to record prefab component display-name override")
-                component.set_field("display_name", self._old_name)
-                self._prefab_override.restore()
-                raise
-
-    def undo(self) -> None:
-        component = self._current_component()
-        component.set_field("display_name", self._old_name)
-        if self._prefab_override is not None:
-            try:
-                self._prefab_override.restore()
-            except Exception:
-                _logger.exception("Failed to restore prefab component display-name metadata")
-                component.set_field("display_name", self._new_name)
-                self._prefab_override.set(self._new_name)
                 raise
 
 
@@ -838,7 +767,8 @@ class AddSoAComponentCommand(UndoCommand):
     def do(self) -> None:
         entity = self._current_entity()
         if self._soa_name in entity.soa_component_names:
-            return
+            _logger.error("Entity '%s' already has SoA component '%s'", entity.uuid, self._soa_name)
+            raise ValueError(f"entity '{entity.uuid}' already has SoA component '{self._soa_name}'")
         entity.add_soa_by_name(self._soa_name)
 
     def undo(self) -> None:
@@ -1162,7 +1092,6 @@ __all__ = [
     "ComponentFieldEditCommand",
     "AddComponentCommand",
     "RemoveComponentCommand",
-    "ComponentDisplayNameEditCommand",
     "EntityPropertyEditCommand",
     "RecursiveLayerChangeCommand",
     "AddSoAComponentCommand",

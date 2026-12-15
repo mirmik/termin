@@ -94,10 +94,11 @@ def test_audio_follows_execution_and_preserves_manual_pause():
             scene.update(0.01)
             assert not source.is_playing
             late = AudioSource(clip=clip, play_on_awake=True, loop=True)
-            owner.add_component(late)
+            late_owner = owner.create_child("late")
+            late_owner.add_component(late)
             scene.update(0.01)
             assert late.is_playing
-            owner.remove_component(late)
+            late_owner.remove_component(late)
             assert not late.is_playing
         finally:
             scene.destroy()

@@ -9,8 +9,8 @@ class DrawableComponent(PythonComponent):
     component_category = "Rendering"
     is_drawable: bool = True
 
-    def __init__(self, enabled: bool = True, display_name: str = ""):
-        super().__init__(enabled=enabled, display_name=display_name)
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled=enabled)
         install_drawable_vtable(self._tc.c_ptr_int())
 
     def __init_subclass__(cls, **kwargs):

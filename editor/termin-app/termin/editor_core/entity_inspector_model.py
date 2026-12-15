@@ -10,7 +10,6 @@ from typing import Callable, Iterable
 from termin.editor_core.editor_commands import (
     AddComponentCommand,
     AddSoAComponentCommand,
-    ComponentDisplayNameEditCommand,
     ComponentFieldEditCommand,
     EntityPropertyEditCommand,
     RemoveComponentCommand,
@@ -98,7 +97,7 @@ def collect_component_types() -> tuple[EntityInspectorComponentType, ...]:
         if bool(info.get("is_abstract", False)):
             continue
         type_name = str(info.get("name") or "")
-        if not type_name:
+        if not type_name or type_name == "UnknownComponent":
             continue
         display_name = str(info.get("display_name") or type_name)
         category = str(info.get("category") or "Other").strip() or "Other"
@@ -297,7 +296,7 @@ class EntityInspectorController:
             self._notify_component_selection(None)
             return self.refresh()
         components = self._entity.tc_components
-        if index >= len(components):
+        if index >= len(components) or components[index].type_name == "UnknownComponent":
             self._selected_component = index
             self.fields.set_targets(())
             self._notify_component_selection(None)
@@ -308,10 +307,16 @@ class EntityInspectorController:
         return self.refresh()
 
     def available_component_types(self) -> tuple[EntityInspectorComponentType, ...]:
-        return self._component_type_collector()
+        if self._entity is None:
+            return ()
+        attached = {component.source_type for component in self._entity.tc_components}
+        return tuple(item for item in self._component_type_collector() if item.type_name not in attached)
 
     def available_soa_component_types(self) -> tuple[str, ...]:
-        return self._soa_component_type_collector()
+        if self._entity is None:
+            return ()
+        attached = set(self._entity.soa_component_names)
+        return tuple(name for name in self._soa_component_type_collector() if name not in attached)
 
     def add_component(self, type_name: str) -> EntityInspectorSnapshot:
         if self._entity is None:
@@ -341,7 +346,7 @@ class EntityInspectorController:
             return self._snapshot
         components = entity.tc_components
         if index < len(components):
-            self._execute(RemoveComponentCommand(entity, components[index].type_name))
+            self._execute(RemoveComponentCommand(entity, components[index].source_type))
         else:
             soa_index = index - len(components)
             soa_names = entity.soa_component_names
@@ -352,25 +357,6 @@ class EntityInspectorController:
         self._selected_component = -1
         self.fields.set_targets(())
         self._notify_component_selection(None)
-        return self.refresh()
-
-    def selected_component_display_name(self) -> str:
-        entity = self._entity
-        index = self._selected_component
-        if entity is None or index < 0 or index >= len(entity.tc_components):
-            return ""
-        return str(entity.tc_components[index].get_field("display_name") or "")
-
-    def rename_selected_component(self, value: str) -> EntityInspectorSnapshot:
-        entity = self._entity
-        index = self._selected_component
-        if entity is None or index < 0 or index >= len(entity.tc_components):
-            return self._snapshot
-        component = entity.tc_components[index]
-        old_name = self.selected_component_display_name()
-        new_name = value.strip()
-        if new_name != old_name:
-            self._execute(ComponentDisplayNameEditCommand(component, old_name, new_name))
         return self.refresh()
 
     def add_soa_component(self, type_name: str) -> EntityInspectorSnapshot:
@@ -405,7 +391,7 @@ class EntityInspectorController:
             self.fields.set_targets(())
             self._notify_component_selection(None)
             return
-        if index >= len(components):
+        if index >= len(components) or components[index].type_name == "UnknownComponent":
             if self.fields.targets:
                 self.fields.set_targets(())
             return
@@ -485,9 +471,10 @@ class EntityInspectorController:
             )
         components = []
         for index, component in enumerate(entity.tc_components):
-            display_name = component.get_field("display_name")
             type_name = component.type_name
-            label = f"{display_name} ({type_name})" if display_name else type_name
+            label = type_name
+            if type_name == "UnknownComponent":
+                label = f"[Missing] {component.source_type}"
             components.append(
                 EntityInspectorComponent(
                     stable_id=f"component:{index}:{type_name}",

@@ -570,7 +570,6 @@ def _compose_native_editor(
         show_color_dialog=dialog_service.show_color,
         show_layer_mask_dialog=dialog_service.show_layer_mask,
         show_texture_preview=host.register_image_preview,
-        show_input=dialog_service.show_input,
         resource_catalog=inspector_resource_catalog,
     )
     workspace_stage.add_cleanup(

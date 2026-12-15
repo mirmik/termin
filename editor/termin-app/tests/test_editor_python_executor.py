@@ -91,9 +91,9 @@ def test_editor_python_executor_uses_language_neutral_component_traversal():
     try:
         entity = scene.create_entity("mixed")
         native = entity.add_component_by_name("UnknownComponent")
-        native.display_name = "Native without wrapper"
+        native.enabled = False
         python = entity.add_component(PythonComponent())
-        python.display_name = "Python component"
+        python.enabled = True
         executor = EditorPythonExecutor(lambda: {"scene": scene})
 
         result = executor.execute_script(
@@ -103,7 +103,7 @@ def test_editor_python_executor_uses_language_neutral_component_traversal():
             "        rows.append((\n"
             "            entity.name,\n"
             "            component.type_name,\n"
-            "            component.require_field('display_name'),\n"
+            "            component.require_field('enabled'),\n"
             "            component.to_python() is not None,\n"
             "        ))\n"
             "print(rows)\n"
@@ -111,8 +111,8 @@ def test_editor_python_executor_uses_language_neutral_component_traversal():
 
         assert result.ok
         assert result.output == (
-            "[('mixed', 'UnknownComponent', 'Native without wrapper', False), "
-            "('mixed', 'PythonComponent', 'Python component', True)]\n"
+            "[('mixed', 'UnknownComponent', False, False), "
+            "('mixed', 'PythonComponent', True, True)]\n"
         )
 
         wrapper_only = executor.execute_script(

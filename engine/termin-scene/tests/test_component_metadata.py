@@ -39,6 +39,7 @@ def _component_runtime():
 
 
 def test_python_component_metadata_is_registered() -> None:
+    from termin.inspect import InspectRegistry
     from termin.scene import ComponentRegistry, PythonComponent, publish_python_component
 
     class MetadataProbeComponent(PythonComponent):
@@ -55,8 +56,68 @@ def test_python_component_metadata_is_registered() -> None:
         assert info["display_name"] == "Metadata Probe"
         assert info["kind"] == "python"
         assert not info["is_abstract"]
+
+        fields = InspectRegistry.instance().all_fields("MetadataProbeComponent")
+        assert "display_name" not in {field.path for field in fields}
+        assert "display_name" not in MetadataProbeComponent().serialize_data()
+        with pytest.raises(TypeError, match="display_name"):
+            MetadataProbeComponent(display_name="Instance")
     finally:
         registry.unregister_python("MetadataProbeComponent")
+
+
+def test_one_exact_component_type_per_entity() -> None:
+    from termin.scene import ComponentRegistry, PythonComponent, TcScene, publish_python_component
+
+    class SingleSlotProbe(PythonComponent):
+        pass
+
+    publish_python_component(SingleSlotProbe, owner="single-component-test")
+    scene = TcScene.create("unique-types")
+    try:
+        parent = scene.create_entity("parent")
+        original = SingleSlotProbe()
+        parent.add_component(original)
+        candidate = SingleSlotProbe()
+        for add in (
+            lambda: parent.add_component(candidate),
+            lambda: parent.add_component("SingleSlotProbe"),
+            lambda: parent.add_component_by_name("SingleSlotProbe"),
+        ):
+            with pytest.raises(ValueError, match="SingleSlotProbe"):
+                add()
+            assert parent.components == [original]
+        assert candidate.entity is None
+        child = parent.create_child("second")
+        child.add_component(candidate)
+        assert child.components == [candidate]
+        parent.remove_component(original)
+        parent.add_component_by_name("SingleSlotProbe")
+        assert len(parent.components) == 1
+    finally:
+        scene.destroy()
+        ComponentRegistry.instance().unregister_python("SingleSlotProbe")
+
+
+def test_duplicate_types_rejected_before_scene_load() -> None:
+    from termin.scene import TcScene
+    from termin.scene.scene_file import extract_scene_data
+
+    child = {"uuid": "child", "components": [
+        {"type": "MissingClock", "source_id": "a"},
+        {"type": "MissingClock", "source_id": "b"},
+    ]}
+    data = {"entities": [{"uuid": "root", "children": [child]}], "time_scale": 4.0}
+    with pytest.raises(ValueError, match="duplicate component type 'MissingClock'"):
+        extract_scene_data(data, "duplicate.scene")
+    scene = TcScene.create("reject-duplicates")
+    try:
+        before = scene.serialize()
+        with pytest.raises(ValueError, match="duplicate component type 'MissingClock'"):
+            scene.load_from_data(data)
+        assert scene.serialize() == before
+    finally:
+        scene.destroy()
 
 
 def test_python_component_category_inherits_from_base() -> None:

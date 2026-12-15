@@ -120,9 +120,10 @@ def test_installed_validate_accepts_project_components_and_lazy_resources(tmp_pa
     scene_path = project / "Scenes" / "Main.scene"
     document = json.loads(scene_path.read_text(encoding="utf-8"))
     scene = document["scene"]
-    scene["entities"][0]["components"].append(
+    lazy = {"uuid": "lazy-object", "name": "Lazy", "components": [
         {"type": "MeshComponent", "data": {"mesh": _mesh_ref("lazy-mesh")}},
-    )
+    ]}
+    scene["entities"].append(lazy)
     project_file = project / "KinematicPointTracking.terminproj"
     scene_path.write_text(json.dumps(scene), encoding="utf-8")
 
@@ -133,7 +134,7 @@ def test_installed_validate_accepts_project_components_and_lazy_resources(tmp_pa
     assert "project native stdout" in completed.stderr
     assert "[AssetRuntimeLoad]" not in completed.stderr
 
-    scene["entities"][0]["components"].append({
+    lazy["components"].append({
         "type": "MeshRenderer",
         "data": {"materials": [{"type": "uuid", "role": "material", "uuid": "missing-material"}]},
     })

@@ -208,12 +208,15 @@ def test_scene_activity_follows_membership_and_survives_callback_mutations() -> 
             def update(self, dt):
                 ticks.append(self.label)
 
+        class MutatingProbe(Probe):
+            pass
+
         late = Probe('late')
         discarded = Probe('discarded')
         def mutate():
             entity.remove_component(discarded)
             entity.add_component(late)
-        first = Probe('first', mutate)
+        first = MutatingProbe('first', mutate)
         for component in (first, discarded):
             entity.add_component(component)
         assert not scene.is_active and not scene.is_playing

@@ -792,8 +792,9 @@ TEST_CASE("scene articulation compiler rejects contradictory base layouts") {
     floating.scene.destroy();
 
     FloatingTreeScene multiple = make_floating_tree_scene();
-    multiple.root.add_component(new FEMRigidBodyComponent());
-    CHECK(compile_fem_articulation_scene(multiple.root).diagnostic == FEMArticulationSceneDiagnostic::MultipleBodies);
+    FEMRigidBodyComponent duplicate;
+    CHECK_FALSE(multiple.root.add_component_ptr_checked(duplicate.c_component()));
+    CHECK(compile_fem_articulation_scene(multiple.root).base_body == multiple.base);
     multiple.scene.destroy();
 }
 

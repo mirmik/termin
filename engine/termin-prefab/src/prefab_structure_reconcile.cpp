@@ -141,10 +141,7 @@ namespace termin::prefab {
             for (const PrefabPropertyOverride& item : overrides) {
                 if (item.source_component_id != component_id)
                     continue;
-                if (item.field_path == "display_name") {
-                    if (item.target_kind == "string")
-                        continue;
-                } else if (item.field_path == "enabled" || item.field_path == "active_in_editor") {
+                if (item.field_path == "enabled" || item.field_path == "active_in_editor") {
                     if (item.target_kind == "bool")
                         continue;
                 } else {
@@ -235,10 +232,6 @@ namespace termin::prefab {
             data = synthetic["components"].as_list()[0]["data"];
 
             if (data.is_dict()) {
-                if (data.contains("display_name") && data["display_name"].is_string()) {
-                    tc_component_set_display_name(component, data["display_name"].as_string().c_str());
-                    data.as_dict().erase("display_name");
-                }
                 if (data.contains("enabled") && data["enabled"].is_bool()) {
                     tc_component_set_enabled(component, data["enabled"].as_bool());
                     data.as_dict().erase("enabled");
@@ -256,7 +249,7 @@ namespace termin::prefab {
             tc_value_free(&serialized);
             if (applied.status != TC_INSPECT_APPLY_OK) {
                 message = "checked deserialization rejected source component type '" + type + "'";
-                tc_component_drop(component);
+                tc_component_discard_unattached(component);
                 return nullptr;
             }
             return component;
@@ -564,6 +557,23 @@ namespace termin::prefab {
                         continue;
                     }
                 }
+                // A regenerated source can replace a component with a new source ID
+                // of the same type. Reuse its slot only if the old mapping can go.
+                tc_component* occupied = owner.get_component_by_type_name(desired_type);
+                std::string retired_id;
+                if (occupied != nullptr) {
+                    retired_id = source_for_component(owner, tc_component_get_source_id(occupied));
+                    if (retired_id.empty() || index.components.contains(retired_id) ||
+                        property_targets_component(_property_overrides, retired_id) ||
+                        component_placements.contains(retired_id) || find_component(owner, retired_id) != occupied) {
+                        add_failure(result,
+                                    Error::AttachmentFailed,
+                                    entity_id,
+                                    component_id,
+                                    "entity already has a component of type '" + desired_type + "'");
+                        continue;
+                    }
+                }
                 ++result.structure_operation_count;
                 std::string message;
                 tc_component* replacement = create_component_checked(owner, source_component, uuid_remap, message);
@@ -571,8 +581,12 @@ namespace termin::prefab {
                     add_failure(result, Error::FactoryUnavailable, entity_id, component_id, std::move(message));
                     continue;
                 }
-                if (!owner.add_component_ptr_checked(replacement)) {
-                    tc_component_drop(replacement);
+                const bool attached = occupied != nullptr
+                                          ? owner.replace_component_at_checked(
+                                                owner.component_index(occupied), occupied, replacement)
+                                          : owner.add_component_ptr_checked(replacement);
+                if (!attached) {
+                    tc_component_discard_unattached(replacement);
                     add_failure(result,
                                 Error::AttachmentFailed,
                                 entity_id,
@@ -580,6 +594,8 @@ namespace termin::prefab {
                                 "checked component attachment failed");
                     continue;
                 }
+                if (!retired_id.empty())
+                    erase_component_mapping(retired_id);
                 const size_t old_index = current != nullptr ? mapped_owner.component_index(current) : SIZE_MAX;
                 if (current != nullptr)
                     mapped_owner.remove_component_ptr(current);

@@ -309,13 +309,6 @@ namespace termin::prefab {
                     item, Error::FieldNotFound, "current source component has no serialized value for the field");
             }
             const nos::trent& component_data = (*source_component)["data"];
-            if (item.field_path == "display_name") {
-                if (item.target_kind != "string" || !component_data[item.field_path].is_string()) {
-                    return failure(item, Error::InvalidSourceValue, "component display_name must be a string");
-                }
-                tc_component_set_display_name(runtime_component, component_data[item.field_path].as_string().c_str());
-                return std::nullopt;
-            }
             if (item.field_path == "enabled" || item.field_path == "active_in_editor") {
                 if (item.target_kind != "bool" || !component_data[item.field_path].is_bool()) {
                     return failure(item, Error::InvalidSourceValue, "component lifecycle field must be a boolean");
@@ -530,9 +523,7 @@ namespace termin::prefab {
                 for (const auto& [path, value] : (*component)["data"].as_dict()) {
                     (void)value;
                     std::string kind;
-                    if (path == "display_name")
-                        kind = "string";
-                    else if (path == "enabled" || path == "active_in_editor")
+                    if (path == "enabled" || path == "active_in_editor")
                         kind = "bool";
                     else {
                         tc_field_info field{};
@@ -649,13 +640,6 @@ namespace termin::prefab {
                 return failure(item,
                                Error::ComponentTypeMismatch,
                                "override target component type drifted from the source document");
-            }
-            if (item.field_path == "display_name") {
-                if (item.target_kind != "string" || !materialized->is_string()) {
-                    return failure(item, Error::KindMismatch, "display_name override must materialize as string");
-                }
-                tc_component_set_display_name(component, materialized->as_c_str());
-                return std::nullopt;
             }
             if (item.field_path == "enabled" || item.field_path == "active_in_editor") {
                 if (item.target_kind != "bool" || !materialized->is_bool()) {

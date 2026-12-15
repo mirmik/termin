@@ -358,9 +358,9 @@ TEST_CASE("NavMesh registry setting controls native overlays while preserving li
     const tc_navmesh_tile stored{0, 0, 0, tile.data.data(), tile.data.size()};
     REQUIRE(tc_navmesh_set_tiles(tc_navmesh_get(handle), &stored, 1));
 
-    auto* keeper = new NavMeshKeeperComponent();
+    auto* keeper = entity.get_component<NavMeshKeeperComponent>();
+    REQUIRE(keeper != nullptr);
     keeper->navmesh_uuid = "navigation-debug-test";
-    entity.add_component(keeper);
     auto* link = new OffMeshLinkComponent();
     entity.add_component(link);
     link->prepare_render(RenderPrepareContext(scene.handle()));

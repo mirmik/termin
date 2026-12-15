@@ -432,6 +432,10 @@ namespace termin {
                                    ComponentDeserializationMode mode,
                                    const UnknownUpgradeStrategy& strategy,
                                    bool auto_upgrade_unknown) {
+        if (data.contains("entities") && data["entities"].is_list()) {
+            for (const auto& root : data["entities"].as_list())
+                check_component_types(root);
+        }
         if (update_settings) {
             if (data.contains("fixed_timestep")) {
                 const double dt = data["fixed_timestep"].as_numer();

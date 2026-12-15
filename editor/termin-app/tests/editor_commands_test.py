@@ -4,6 +4,7 @@ import math
 import numpy as np
 
 from termin.editor_core.editor_commands import (
+    AddComponentCommand,
     AddEntityCommand,
     DeleteEntityCommand,
     DuplicateEntityCommand,
@@ -705,6 +706,34 @@ class TestEditorUndoCommands(unittest.TestCase):
             self.assertEqual(child.parent, instance)
         finally:
             source_scene.destroy()
+
+    def test_component_history_does_not_replace_an_existing_component(self) -> None:
+        entity = self.scene.create_entity("target")
+        stack = UndoStack()
+        type_name = "EditorPrefabProbe"
+        stack.push(AddComponentCommand(entity, type_name))
+        original_id = entity.get_tc_component(type_name).source_id
+        stack.undo()
+        replacement = entity.add_component_by_name(type_name)
+        replacement_id = replacement.source_id
+        with self.assertRaisesRegex(ValueError, "already has component"):
+            stack.redo()
+        self.assertTrue(stack.can_redo)
+        self.assertEqual(entity.get_tc_component(type_name).source_id, replacement_id)
+        entity.remove_component_ref(replacement)
+        stack.redo()
+        self.assertEqual(entity.get_tc_component(type_name).source_id, original_id)
+
+        stack.push(RemoveComponentCommand(entity, type_name))
+        replacement = entity.add_component_by_name(type_name)
+        replacement_id = replacement.source_id
+        with self.assertRaisesRegex(ValueError, "already has component"):
+            stack.undo()
+        self.assertEqual(len(stack), 2)
+        self.assertEqual(entity.get_tc_component(type_name).source_id, replacement_id)
+        entity.remove_component_ref(replacement)
+        stack.undo()
+        self.assertEqual(entity.get_tc_component(type_name).source_id, original_id)
 
     def test_prefab_component_remove_undo_rebinds_mapping_after_refresh(self) -> None:
         source_scene, asset, instance, (child_source_id, component_source_id) = (

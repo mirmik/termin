@@ -93,13 +93,13 @@ def test_missing_components_survive_scene_save_reopen_and_upgrade(tmp_path):
     from termin.inspect import InspectField
     from termin.scene import PythonComponent, publish_python_component, upgrade_unknown_components
 
-    def chime(count):
-        return {"type": "MissingChime", "source_id": f"chime-{count}", "data": {"count": count}}
+    def chime(count, type_name="MissingChime"):
+        return {"type": type_name, "source_id": f"chime-{count}", "data": {"count": count}}
 
     tower = {
         "name": "Tower",
         "uuid": "tower",
-        "components": [chime(1), chime(2)],
+        "components": [chime(1), chime(2, "MissingHourChime")],
         "children": [{"name": "Bell", "uuid": "bell", "components": [chime(3)]}],
     }
 
@@ -130,8 +130,12 @@ def test_missing_components_survive_scene_save_reopen_and_upgrade(tmp_path):
                 super().__init__()
                 self.count = 0
 
+        class MissingHourChime(MissingChime):
+            pass
+
         publish_python_component(MissingChime, owner="scene-file-test")
-        assert upgrade_unknown_components(reopened, ["MissingChime"]).upgraded == 3
+        publish_python_component(MissingHourChime, owner="scene-file-test")
+        assert upgrade_unknown_components(reopened, ["MissingChime", "MissingHourChime"]).upgraded == 3
         for uuid, counts in (("tower", [1, 2]), ("bell", [3])):
             components = reopened.get_entity(uuid).components
             assert [(c.count, c.source_id) for c in components] == [(n, f"chime-{n}") for n in counts]

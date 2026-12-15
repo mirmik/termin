@@ -274,6 +274,9 @@ GUARD_C_TEST(test_scene_capability_priority_iteration) {
     tc_component_init(&low, NULL);
     tc_component_init(&high, NULL);
     tc_component_init(&mid, NULL);
+    tc_component_set_declared_type_name(&low, "LowProbe");
+    tc_component_set_declared_type_name(&high, "HighProbe");
+    tc_component_set_declared_type_name(&mid, "MidProbe");
 
     int low_payload = 1;
     int high_payload = 2;
@@ -336,6 +339,9 @@ GUARD_C_TEST(test_scene_capability_detach_repairs_intrusive_index) {
     tc_component_init(&low, NULL);
     tc_component_init(&high, NULL);
     tc_component_init(&mid, NULL);
+    tc_component_set_declared_type_name(&low, "LowProbe");
+    tc_component_set_declared_type_name(&high, "HighProbe");
+    tc_component_set_declared_type_name(&mid, "MidProbe");
 
     int low_destroy_count = 0;
     int high_destroy_count = 0;
@@ -430,6 +436,29 @@ GUARD_C_TEST(test_component_removal_lifecycle_runs_once_in_order) {
     GUARD_C_CHECK_EQ_INT(1, entity_probe.removed_from_entity_count);
     GUARD_C_CHECK_EQ_INT(2, entity_probe.last_event);
 
+    tc_scene_free(scene);
+    return 0;
+}
+
+GUARD_C_TEST(test_duplicate_component_type_does_not_replace_another_slot) {
+    tc_scene_handle scene = tc_scene_new_named("unique-types");
+    tc_entity_pool* pool = tc_scene_entity_pool(scene);
+    tc_entity_id entity = tc_entity_pool_alloc(pool, "owner");
+    tc_component first, second, duplicate;
+    tc_component_init(&first, NULL);
+    tc_component_init(&second, NULL);
+    tc_component_init(&duplicate, NULL);
+    tc_component_set_declared_type_name(&first, "First");
+    tc_component_set_declared_type_name(&second, "Second");
+    tc_component_set_declared_type_name(&duplicate, "First");
+    GUARD_C_REQUIRE(tc_entity_pool_add_component_checked(pool, entity, &first));
+    GUARD_C_REQUIRE(tc_entity_pool_add_component_checked(pool, entity, &second));
+    GUARD_C_CHECK(!tc_entity_pool_add_component_checked(pool, entity, &duplicate));
+    GUARD_C_CHECK(!tc_entity_pool_replace_component_at_checked(pool, entity, 1, &second, &duplicate));
+    GUARD_C_CHECK(!tc_entity_id_valid(duplicate.owner.id));
+    GUARD_C_CHECK_EQ_UINT(2, tc_entity_pool_component_count(pool, entity));
+    GUARD_C_CHECK_PTR_EQ(&first, tc_entity_pool_component_at(pool, entity, 0));
+    GUARD_C_CHECK_PTR_EQ(&second, tc_entity_pool_component_at(pool, entity, 1));
     tc_scene_free(scene);
     return 0;
 }
@@ -724,6 +753,9 @@ GUARD_C_TEST(test_lifecycle_priorities_are_per_component_and_per_stage) {
     scheduler_probe_init(&first);
     scheduler_probe_init(&second);
     scheduler_probe_init(&third);
+    tc_component_set_declared_type_name(&first.component, "FirstProbe");
+    tc_component_set_declared_type_name(&second.component, "SecondProbe");
+    tc_component_set_declared_type_name(&third.component, "ThirdProbe");
 
     tc_component_set_lifecycle_capabilities(&first.component, true, true, true);
     tc_component_set_lifecycle_capabilities(&second.component, true, true, true);
@@ -977,6 +1009,9 @@ GUARD_C_TEST(test_component_reorder_preserves_attachment_and_lifecycle) {
     lifecycle_probe_init(&first);
     lifecycle_probe_init(&second);
     lifecycle_probe_init(&third);
+    tc_component_set_declared_type_name(&first.component, "FirstProbe");
+    tc_component_set_declared_type_name(&second.component, "SecondProbe");
+    tc_component_set_declared_type_name(&third.component, "ThirdProbe");
     tc_entity_pool_add_component(pool, entity, &first.component);
     tc_entity_pool_add_component(pool, entity, &second.component);
     tc_entity_pool_add_component(pool, entity, &third.component);
@@ -1024,6 +1059,7 @@ int main(int argc, char** argv) {
     GUARD_C_RUN(test_scene_capability_iteration);
     GUARD_C_RUN(test_scene_capability_priority_iteration);
     GUARD_C_RUN(test_component_removal_lifecycle_runs_once_in_order);
+    GUARD_C_RUN(test_duplicate_component_type_does_not_replace_another_slot);
     GUARD_C_RUN(test_component_activity_on_replacement_and_scene_migration);
     GUARD_C_RUN(test_migration_activates_components_after_soa_transfer);
     GUARD_C_RUN(test_activation_keeps_self_removing_component_alive_through_its_callback);

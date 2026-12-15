@@ -213,15 +213,54 @@ def test_entity_inspector_component_catalog_add_remove_and_undo(scene):
         assert [component.type_name for component in snapshot.components] == [type_name]
         assert snapshot.selected_component == 0
         assert entity.has_tc_component(type_name)
+        source_id = entity.get_tc_component(type_name).source_id
+        assert controller.available_component_types() == ()
+        with pytest.raises(ValueError, match="already has component"):
+            controller.add_component(type_name)
+        assert len(stack) == 1
+        assert entity.get_tc_component(type_name).source_id == source_id
 
         snapshot = controller.remove_selected_component()
         assert snapshot.components == ()
         assert snapshot.selected_component == -1
         assert not entity.has_tc_component(type_name)
+        assert controller.available_component_types() == component_types
 
         stack.undo()
-        assert entity.has_tc_component(type_name)
+        assert entity.get_tc_component(type_name).source_id == source_id
         stack.undo()
+        assert not entity.has_tc_component(type_name)
+        stack.redo()
+        assert entity.get_tc_component(type_name).source_id == source_id
+        stack.redo()
         assert not entity.has_tc_component(type_name)
     finally:
         ComponentRegistry.instance().unregister_python(type_name)
+
+
+def test_missing_components_can_be_removed_and_restored_by_original_type(scene):
+    scene.load_from_data({
+        "entities": [{
+            "name": "missing",
+            "uuid": "missing-entity",
+            "components": [
+                {"type": "MissingA", "source_id": "a", "data": {}},
+                {"type": "MissingB", "source_id": "b", "data": {"weight": 42}},
+            ],
+        }],
+    })
+    stack = UndoStack()
+    controller = EntityInspectorController(undo_handler=stack.push)
+    snapshot = controller.set_target(scene.get_entity("missing-entity"))
+    assert [item.label for item in snapshot.components] == ["[Missing] MissingA", "[Missing] MissingB"]
+    assert "UnknownComponent" not in {item.type_name for item in controller.available_component_types()}
+    controller.select_component(1)
+    assert not controller.fields.targets
+    before = snapshot.entity.serialize_hierarchy()
+    controller.remove_selected_component()
+    assert snapshot.entity.serialize_hierarchy()["components"] == before["components"][:1]
+    stack.undo()
+    assert snapshot.entity.serialize_hierarchy() == before
+    with pytest.raises(ValueError, match="read-only"):
+        controller.add_component("UnknownComponent")
+    assert len(snapshot.entity.tc_components) == 2

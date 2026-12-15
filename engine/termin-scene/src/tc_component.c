@@ -453,6 +453,10 @@ tc_component_registry_get_types_with_capability(tc_component_cap_id cap_id, cons
 void tc_component_set_declared_type_name(tc_component* c, const char* type_name) {
     if (!c)
         return;
+    if (tc_entity_id_valid(c->owner.id)) {
+        tc_log_error("[Component] Cannot change the declared type of an attached component");
+        return;
+    }
     c->declared_type_name = type_name && type_name[0] ? tc_intern_string(type_name) : NULL;
 }
 
@@ -528,20 +532,6 @@ const char* tc_component_ensure_source_id(tc_component* c) {
         c->source_id = tc_intern_string(uuid);
     }
     return c->source_id;
-}
-
-const char* tc_component_get_display_name(const tc_component* c) {
-    return (c && c->display_name) ? c->display_name : "";
-}
-
-void tc_component_set_display_name(tc_component* c, const char* display_name) {
-    if (!c)
-        return;
-    if (!display_name || display_name[0] == '\0') {
-        c->display_name = NULL;
-        return;
-    }
-    c->display_name = tc_intern_string(display_name);
 }
 
 bool tc_component_get_enabled(const tc_component* c) {

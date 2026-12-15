@@ -23,7 +23,7 @@ class DuplicateEntityUuidError(ValueError):
         super().__init__(f"{path}: duplicate entity UUID {uuid!r} at {entity_path}, first declared at {first_path}")
 
 
-def _check_entity_uuids(entities: object, field: str, path: str | Path) -> None:
+def _check_entity_tree(entities: object, field: str, path: str | Path) -> None:
     seen: dict[str, str] = {}
 
     def walk(nodes: object, array_path: str) -> None:
@@ -40,6 +40,18 @@ def _check_entity_uuids(entities: object, field: str, path: str | Path) -> None:
                 if uuid in seen:
                     raise DuplicateEntityUuidError(path, uuid, seen[uuid], entity_path)
                 seen[uuid] = entity_path
+            components = entity.get("components")
+            if isinstance(components, list):
+                types: set[str] = set()
+                for component in components:
+                    if not isinstance(component, dict):
+                        continue
+                    name = component.get("type")
+                    if not isinstance(name, str) or not name:
+                        continue
+                    if name in types:
+                        raise ValueError(f"{path}: duplicate component type {name!r} at {entity_path}")
+                    types.add(name)
             walk(entity.get("children"), f"{entity_path}.children")
 
     walk(entities, field)
@@ -76,7 +88,7 @@ def extract_scene_data(document: object, path: str | Path) -> dict[str, Any]:
     uuid = scene.get("uuid", "")
     if not isinstance(uuid, str) or "\0" in uuid:
         raise ValueError(f"{path}: Scene UUID must be a string without NUL characters")
-    _check_entity_uuids(scene.get("entities"), f"{field}.entities", path)
+    _check_entity_tree(scene.get("entities"), f"{field}.entities", path)
     return scene
 
 

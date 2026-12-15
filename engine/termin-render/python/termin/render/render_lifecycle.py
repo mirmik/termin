@@ -10,8 +10,8 @@ from termin.render._render_native import (
 class RenderLifecycleComponent(PythonComponent):
     """Python component participating in render attach/prepare/detach."""
 
-    def __init__(self, enabled: bool = True, display_name: str = ""):
-        super().__init__(enabled=enabled, display_name=display_name)
+    def __init__(self, enabled: bool = True):
+        super().__init__(enabled=enabled)
         install_render_lifecycle(self._tc.c_ptr_int())
 
     def __init_subclass__(cls, **kwargs):

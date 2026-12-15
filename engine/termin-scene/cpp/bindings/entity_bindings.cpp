@@ -147,9 +147,24 @@ namespace termin {
         return target_type;
     }
 
-    // Forward-declare TcComponentRef (defined in tc_component_ref_bindings.cpp, registered in same module)
-    // We use tc_component* directly here since TcComponentRef is a local class in that TU.
-    // For add_component_by_name etc., we return nb::object and let nanobind find the registered type.
+    static nb::object attach_component(Entity& entity, tc_component* component, bool from_factory) {
+        if (!entity.add_component_ptr_checked(component)) {
+            const std::string type = tc_component_source_type(component);
+            if (from_factory)
+                tc_component_discard_unattached(component);
+            const char* owner = entity.valid() ? entity.name() : "<invalid>";
+            throw std::invalid_argument("Cannot attach component '" + type + "' to entity '" + owner + "'");
+        }
+        return nb::module_::import_("termin.scene._scene_native")
+            .attr("TcComponentRef")(reinterpret_cast<uintptr_t>(component));
+    }
+
+    static nb::object add_component_by_name(Entity& entity, const std::string& type_name) {
+        tc_component* component = ComponentRegistryPython::create_tc_component(type_name);
+        if (!component)
+            throw std::runtime_error("Failed to create component: " + type_name);
+        return attach_component(entity, component, true);
+    }
 
     void bind_entity_class(nb::module_& m) {
         // Ancestor iterator
@@ -298,36 +313,8 @@ namespace termin {
             .def("is_pickable", [](Entity& e) { return e.pickable() && e.visible() && e.enabled(); })
 
             // Component management
-            .def(
-                "add_component_by_name",
-                [](Entity& e, const std::string& type_name) -> nb::object {
-                    tc_component* tc = ComponentRegistryPython::create_tc_component(type_name);
-                    if (!tc) {
-                        throw std::runtime_error("Failed to create component: " + type_name);
-                    }
-                    e.add_component_ptr(tc);
-                    // Return as nb::object — nanobind will find TcComponentRef type
-                    // Use module import to construct TcComponentRef
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
-                },
-                nb::arg("type_name"))
-
-            .def(
-                "add_component",
-                [](Entity& e, const std::string& type_name) -> nb::object {
-                    tc_component* tc = ComponentRegistryPython::create_tc_component(type_name);
-                    if (!tc) {
-                        throw std::runtime_error("Failed to create component: " + type_name);
-                    }
-                    e.add_component_ptr(tc);
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
-                },
-                nb::arg("component"))
-
+            .def("add_component_by_name", &add_component_by_name, nb::arg("type_name"))
+            .def("add_component", &add_component_by_name, nb::arg("component"))
             .def(
                 "add_component",
                 [](Entity& e, CxxComponent& comp) -> nb::object {
@@ -335,10 +322,7 @@ namespace termin {
                     if (!tc) {
                         throw std::runtime_error("CxxComponent has no tc_component");
                     }
-                    e.add_component_ptr(tc);
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
+                    return attach_component(e, tc, false);
                 },
                 nb::arg("component"))
 
@@ -351,10 +335,7 @@ namespace termin {
                     if (!tc) {
                         throw std::runtime_error("Component has no tc_component");
                     }
-                    e.add_component_ptr(tc);
-                    nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                    nb::object cls = mod.attr("TcComponentRef");
-                    return cls(reinterpret_cast<uintptr_t>(tc));
+                    return attach_component(e, tc, false);
                 },
                 nb::arg("component"))
 
@@ -741,10 +722,8 @@ namespace termin {
                         }
 
                         tc_entity_pool* pool = nullptr;
-                        TcSceneRef c_scene;
                         if (!scene.is_none()) {
                             pool = entity_pool_from_py_scene(scene);
-                            c_scene = TcSceneRef(scene_handle_from_py(scene));
                         }
                         if (!pool)
                             pool = get_standalone_pool();
@@ -810,59 +789,13 @@ namespace termin {
                             }
                         }
 
-                        // Deserialize components
-                        if (dict_data.contains("components")) {
-                            nb::object comp_list_obj = dict_data["components"];
-                            if (nb::isinstance<nb::list>(comp_list_obj)) {
-                                nb::list components = nb::cast<nb::list>(comp_list_obj);
-                                for (size_t i = 0; i < nb::len(components); ++i) {
-                                    nb::object comp_data_item = components[i];
-                                    if (!nb::isinstance<nb::dict>(comp_data_item))
-                                        continue;
-                                    nb::dict comp_data = nb::cast<nb::dict>(comp_data_item);
-                                    if (!comp_data.contains("type"))
-                                        continue;
-
-                                    std::string type_name = nb::cast<std::string>(comp_data["type"]);
-                                    nb::object data_field = comp_data.contains("data") ? nb::borrow(comp_data["data"])
-                                                                                       : nb::cast(nb::dict());
-
-                                    if (!ComponentRegistry::instance().has(type_name)) {
-                                        tc::Log::warn("Unknown component type: %s (creating placeholder)",
-                                                      type_name.c_str());
-                                        try {
-                                            tc_component* tc = tc_component_registry_create("UnknownComponent");
-                                            if (tc) {
-                                                ent.add_component_ptr(tc);
-                                                nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                                                nb::object ref =
-                                                    mod.attr("TcComponentRef")(reinterpret_cast<uintptr_t>(tc));
-                                                ref.attr("set_field")(
-                                                    "original_type", nb::str(type_name.c_str()), c_scene);
-                                                ref.attr("set_field")("original_data", data_field, c_scene);
-                                            }
-                                        } catch (const std::exception& ex) {
-                                            tc::Log::error(
-                                                ex, "Failed to create UnknownComponent for %s", type_name.c_str());
-                                        }
-                                        continue;
-                                    }
-
-                                    try {
-                                        tc_component* tc = ComponentRegistryPython::create_tc_component(type_name);
-                                        if (!tc) {
-                                            tc::Log::warn("Failed to create component: %s", type_name.c_str());
-                                            continue;
-                                        }
-                                        ent.add_component_ptr(tc);
-                                        nb::module_ mod = nb::module_::import_("termin.scene._scene_native");
-                                        nb::object ref = mod.attr("TcComponentRef")(reinterpret_cast<uintptr_t>(tc));
-                                        ref.attr("deserialize_data")(data_field, c_scene);
-                                    } catch (const std::exception& ex) {
-                                        tc::Log::warn(ex, "Failed to deserialize component %s", type_name.c_str());
-                                    }
-                                }
-                            }
+                        try {
+                            if (dict_data.contains("components"))
+                                ent.deserialize_components_trent(py_object_to_trent(dict_data), scene_handle_from_py(scene));
+                        } catch (...) {
+                            if (ent.valid())
+                                tc_entity_free(ent.handle());
+                            throw;
                         }
                         return nb::cast(ent);
                     } catch (const std::exception& ex) {
@@ -967,66 +900,9 @@ namespace termin {
 
             .def_static(
                 "deserialize_components",
-                [](nb::object py_entity, nb::object data, nb::object context, nb::object scene) {
-                    try {
-                        if (py_entity.is_none() || data.is_none())
-                            return;
-                        Entity ent = nb::cast<Entity>(py_entity);
-                        if (!ent.valid())
-                            return;
-
-                        nb::dict dict_data = nb::cast<nb::dict>(data);
-                        if (!dict_data.contains("components"))
-                            return;
-                        nb::object comp_list_obj = dict_data["components"];
-                        if (!nb::isinstance<nb::list>(comp_list_obj))
-                            return;
-                        nb::list components = nb::cast<nb::list>(comp_list_obj);
-
-                        TcSceneRef scene_ref;
-                        if (!scene.is_none()) {
-                            scene_ref = TcSceneRef(scene_handle_from_py(scene));
-                        }
-
-                        for (size_t i = 0; i < nb::len(components); ++i) {
-                            nb::object comp_data_item = components[i];
-                            if (!nb::isinstance<nb::dict>(comp_data_item))
-                                continue;
-                            nb::dict comp_data = nb::cast<nb::dict>(comp_data_item);
-                            if (!comp_data.contains("type"))
-                                continue;
-                            std::string type_name = nb::cast<std::string>(comp_data["type"]);
-                            nb::object data_field =
-                                comp_data.contains("data") ? nb::borrow(comp_data["data"]) : nb::cast(nb::dict());
-
-                            if (!ComponentRegistry::instance().has(type_name)) {
-                                tc::Log::warn("Unknown component type: %s (creating placeholder)", type_name.c_str());
-                                try {
-                                    nb::object ref = py_entity.attr("add_component_by_name")("UnknownComponent");
-                                    if (nb::cast<bool>(ref)) {
-                                        ref.attr("set_field")("original_type", nb::str(type_name.c_str()), scene_ref);
-                                        ref.attr("set_field")("original_data", data_field, scene_ref);
-                                    }
-                                } catch (const std::exception& ex) {
-                                    tc::Log::error(ex, "Failed to create UnknownComponent for %s", type_name.c_str());
-                                }
-                                continue;
-                            }
-
-                            try {
-                                nb::object ref = py_entity.attr("add_component_by_name")(type_name);
-                                if (!nb::cast<bool>(ref)) {
-                                    tc::Log::warn("Failed to create component: %s", type_name.c_str());
-                                    continue;
-                                }
-                                ref.attr("deserialize_data")(data_field, scene_ref);
-                            } catch (const std::exception& ex) {
-                                tc::Log::warn(ex, "Failed to deserialize component %s", type_name.c_str());
-                            }
-                        }
-                    } catch (const std::exception& ex) {
-                        tc::Log::error(ex, "Entity::deserialize_components");
-                    }
+                [](Entity& entity, nb::object data, nb::object context, nb::object scene) {
+                    if (entity.valid() && !data.is_none())
+                        entity.deserialize_components_trent(py_object_to_trent(data), scene_handle_from_py(scene));
                 },
                 nb::arg("entity"),
                 nb::arg("data"),

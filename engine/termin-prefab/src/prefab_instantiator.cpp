@@ -75,6 +75,7 @@ namespace termin::prefab {
                 return false;
             }
             if (node.contains("components")) {
+                std::unordered_set<std::string> component_types;
                 size_t index = 0;
                 for (const nos::trent& component : node["components"].as_list()) {
                     const std::string component_path = path + ".components[" + std::to_string(index) + "]";
@@ -82,13 +83,18 @@ namespace termin::prefab {
                         message = component_path + " must be an object";
                         return false;
                     }
-                    if (component["type"].as_string_default("").empty()) {
+                    const std::string type_name = component["type"].as_string_default("");
+                    if (type_name.empty()) {
                         message = component_path + ".type must be a non-empty string";
                         return false;
                     }
                     const std::string source_id = component["source_id"].as_string_default("");
                     if (!source_id.empty() && !component_source_ids.insert(source_id).second) {
                         message = component_path + ".source_id duplicates component source id '" + source_id + "'";
+                        return false;
+                    }
+                    if (!component_types.insert(type_name).second) {
+                        message = component_path + ".type duplicates component type '" + type_name + "' on this entity";
                         return false;
                     }
                     ++index;

@@ -61,9 +61,6 @@ namespace termin {
             if (component->declared_type_name) {
                 return component->declared_type_name;
             }
-            if (component->display_name) {
-                return component->display_name;
-            }
             return "<unknown>";
         }
 
