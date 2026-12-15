@@ -35,6 +35,7 @@ namespace termin {
         std::string source_identity;
         MaterialFragmentInterface required_fragment_input;
         std::vector<MaterialPipelineResourceDecl> resources;
+        bool supports_vertex_color = false;
     };
 
     struct MaterialPipelinePassContract {

@@ -193,6 +193,22 @@ namespace tgfx {
             std::fprintf(stderr, "LARGE %u %u %zu\n", handle.id, mip, data.size());
     }
 
+    void VulkanRenderDevice::upload_texture_region(TextureHandle handle, uint32_t x, uint32_t y,
+                                                    uint32_t w, uint32_t h,
+                                                    std::span<const uint8_t> data, uint32_t mip) {
+        static auto call = resolve<void (*)(VulkanRenderDevice*, TextureHandle, uint32_t, uint32_t,
+                                             uint32_t, uint32_t, std::span<const uint8_t>, uint32_t)>(
+            "_ZN4tgfx18VulkanRenderDevice21upload_texture_regionENS_13TextureHandleEjjjjSt4spanIKhLm18446744073709551615EEj");
+        call(this, handle, x, y, w, h, data, mip);
+        // Full uploads pass through this method too. Count those only in upload_texture.
+        const auto desc = texture_desc(handle);
+        if (mip == 0 && (w != desc.width || h != desc.height)) {
+            frame.images += data.size();
+            ++frame.uploads;
+            std::fprintf(stderr, "REGION %u %u %u %u %u %zu\n", handle.id, x, y, w, h, data.size());
+        }
+    }
+
     void VulkanRenderDevice::upload_buffer(BufferHandle handle, std::span<const uint8_t> data, uint64_t offset) {
         static auto call = resolve<void (*)(VulkanRenderDevice*, BufferHandle, std::span<const uint8_t>, uint64_t)>(
             "_ZN4tgfx18VulkanRenderDevice13upload_bufferENS_12BufferHandleESt4spanIKhLm18446744073709551615EEm");

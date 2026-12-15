@@ -792,6 +792,49 @@ TEST_CASE("built-in shader catalog resolves migrated live engine shaders from ca
     tc_shader_shutdown();
 }
 
+TEST_CASE("skybox scene preparation reuses a publication and refreshes the authored layout") {
+    tc_shader_init();
+    const auto source = tgfx::load_builtin_shader_program_from_catalog("termin-engine-skybox");
+    REQUIRE(!source.source.empty());
+    const auto prepare = [] {
+        termin::SkyBoxPass pass;
+        termin::TcShaderRead result;
+        pass.collect_scene_shader_usages(TC_SCENE_HANDLE_INVALID, [&](termin::TcShader shader) {
+            result = shader.read();
+        });
+        return result;
+    };
+    {
+        const auto first = prepare();
+        REQUIRE(first.get() != nullptr);
+        REQUIRE(first->material_ubo_entry_count > 0);
+        const auto repeated = prepare();
+        CHECK_EQ(repeated.get(), first.get());
+        std::string modified = source.source;
+        modified.insert(modified.find("@stage vertex"), "@property Mat4 u_extra_transform\n");
+        // Only properties referenced by a stage participate in its std140 block.
+        modified.insert(modified.find("output.dir ="), "near_h = mul(material.u_extra_transform, near_h);\n");
+        tgfx::set_builtin_shader_read_callback([&](std::string_view path, std::string& text) {
+            if (!path.ends_with("termin-engine-skybox.shader"))
+                return false;
+            text = modified;
+            return true;
+        });
+        const auto changed = prepare();
+        tgfx::set_builtin_shader_read_callback({});
+        REQUIRE(changed.get() != nullptr);
+        CHECK(changed->version > first->version);
+        CHECK_EQ(changed->material_ubo_entry_count, first->material_ubo_entry_count + 1);
+        CHECK(changed->material_ubo_block_size > first->material_ubo_block_size);
+        const auto restored = prepare();
+        REQUIRE(restored.get() != nullptr);
+        CHECK_EQ(restored->material_ubo_block_size, first->material_ubo_block_size);
+        const auto reused = prepare();
+        CHECK_EQ(reused.get(), restored.get());
+    }
+    tc_shader_shutdown();
+}
+
 TEST_CASE("built-in skybox shader is explicit Slang material shader") {
     tgfx::BuiltinShaderProgramSource skybox = tgfx::load_builtin_shader_program_from_catalog("termin-engine-skybox");
     REQUIRE(!skybox.source.empty());

@@ -87,9 +87,15 @@ struct FragmentOutput {
 FragmentOutput termin_standard_pbr_forward(FragmentInput input
 #ifdef TERMIN_LIGHTMAPPED
     , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
+#elif defined(TERMIN_VERTEX_COLOR)
+    , [[vk::location(6)]] float4 vertex_color : TEXCOORD6
 #endif
 ) {
     TerminStandardSurfaceV1 material_surface = evaluate_standard_surface(input);
+#ifdef TERMIN_VERTEX_COLOR
+    material_surface.base_color *= vertex_color.rgb;
+    material_surface.opacity *= vertex_color.a;
+#endif
     StandardPbrLighting surface = prepare_standard_pbr_lighting(
         material_surface.base_color, material_surface.normal_world, material_surface.metallic,
         material_surface.perceptual_roughness, material_surface.occlusion, input.world_pos);
@@ -221,7 +227,8 @@ FragmentOutput termin_standard_pbr_forward(FragmentInput input
             };
             consumer.consumer_source = STANDARD_PBR_FORWARD_CONSUMER;
             consumer.fragment_entry = "termin_standard_pbr_forward";
-            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v6";
+            consumer.supports_vertex_color = true;
+            consumer.source_identity = "termin.surface.standard-pbr@1:forward-consumer:v7";
             consumer.required_fragment_input.semantics.push_back({"world_pos", MaterialPipelineValueType::Float3});
             consumer.resources = {
                 material_pipeline_abi_resource_decl(ShaderAbiResourceId::Lighting,

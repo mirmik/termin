@@ -865,11 +865,7 @@ def _build_texture_lookup(
     """Create a (glTF texture index, encoding) to TcTexture map."""
     from termin.base import log
 
-    texture_names = rm.list_runtime_asset_names(TEXTURE_ASSET_TYPE)
-    log.info(
-        f"[glb_instantiator] building glTF texture lookup: "
-        f"textures={len(scene_data.textures)} registered_texture_assets={len(texture_names)}"
-    )
+    log.info(f"[glb_instantiator] building glTF texture lookup: textures={len(scene_data.textures)}")
     textures_by_index = {texture.index: texture for texture in scene_data.textures}
     imports = _plan_texture_imports(scene_data)
     textures: dict[tuple[int, TextureEncodingName], object] = {}
@@ -899,12 +895,10 @@ def _build_texture_lookup(
         if tc_texture is not None and tc_texture.is_valid:
             for texture_index in texture_import.texture_indices:
                 textures[(texture_index, texture_import.encoding)] = tc_texture
-            resolved_name = _find_texture_name_for_tc_texture(rm, tc_texture)
             log.info(
                 f"[glb_instantiator] glTF texture lookup entry: "
                 f"indices={texture_import.texture_indices} encoding={texture_import.encoding} "
-                f"glTF_name='{texture.name}' resolved_asset_name='{resolved_name}' "
-                f"tc_uuid={tc_texture.uuid} tc_name='{tc_texture.name}'"
+                f"glTF_name='{texture.name}' tc_uuid={tc_texture.uuid} tc_name='{tc_texture.name}'"
             )
         else:
             log.error(
@@ -912,17 +906,6 @@ def _build_texture_lookup(
                 f"index={texture.index} name='{texture.name}' source_path={texture.source_path}"
             )
     return textures
-
-
-def _find_texture_name_for_tc_texture(rm, tc_texture) -> str | None:
-    for name in rm.list_runtime_asset_names(TEXTURE_ASSET_TYPE):
-        asset = rm.get_runtime_asset(TEXTURE_ASSET_TYPE, name)
-        if asset is None:
-            continue
-        cached_texture = asset.cached_data
-        if cached_texture is not None and cached_texture._same_record(tc_texture):
-            return name
-    return None
 
 
 def _texture_for_index(

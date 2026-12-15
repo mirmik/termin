@@ -1,6 +1,7 @@
 #include "tgfx2/builtin_shader_sources.hpp"
 #include "tgfx/tgfx_shader_handle.hpp"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -31,6 +32,7 @@ namespace tgfx {
     namespace {
 
         struct BuiltinShaderRootState {
+            std::atomic<uint64_t> revision{1};
             std::mutex mutex;
             std::filesystem::path explicit_root;
             BuiltinShaderReadCallback read_callback;
@@ -101,16 +103,22 @@ namespace tgfx {
 
     } // anonymous namespace
 
+    uint64_t builtin_shader_catalog_revision() {
+        return builtin_shader_root_state().revision.load();
+    }
+
     void set_builtin_shader_root(const char* root) {
         BuiltinShaderRootState& state = builtin_shader_root_state();
         std::lock_guard<std::mutex> lock(state.mutex);
         state.explicit_root = root ? std::filesystem::path(root) : std::filesystem::path();
+        ++state.revision;
     }
 
     void set_builtin_shader_read_callback(BuiltinShaderReadCallback callback) {
         BuiltinShaderRootState& state = builtin_shader_root_state();
         std::lock_guard<std::mutex> lock(state.mutex);
         state.read_callback = std::move(callback);
+        ++state.revision;
     }
 
     std::string get_builtin_shader_root() {

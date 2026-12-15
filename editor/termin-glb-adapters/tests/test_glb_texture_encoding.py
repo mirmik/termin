@@ -358,6 +358,16 @@ def test_unambiguous_lookup_does_not_add_encoding_to_name_or_uuid() -> None:
     assert lookup[(0, "linear")].uuid == _stable_glb_texture_uuid(texture)
 
 
+def test_embedded_texture_lookup_does_not_resolve_unrelated_project_names() -> None:
+    class Manager(_RuntimeTextureManager):
+        def list_runtime_asset_names(self, asset_type):
+            raise AssertionError("Embedded textures do not need a scan of unrelated, possibly ambiguous names")
+
+    scene = _scene([_texture(0)], [GLBMaterialData("Base", base_color_texture=0)])
+    lookup = _build_texture_lookup(Manager(), scene)
+    assert lookup[(0, "srgb")].is_valid
+
+
 def test_shared_same_encoding_lookup_reuses_one_native_asset() -> None:
     scene = _scene(
         [_texture(0), _texture(1)],

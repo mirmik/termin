@@ -54,9 +54,15 @@ struct TerminStandardGBufferOutput {
 TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
 #ifdef TERMIN_LIGHTMAPPED
     , [[vk::location(6)]] float2 lightmap_uv : TEXCOORD6
+#elif defined(TERMIN_VERTEX_COLOR)
+    , [[vk::location(6)]] float4 vertex_color : TEXCOORD6
 #endif
 ) {
     TerminStandardSurfaceV1 surface = evaluate_standard_surface(input);
+#ifdef TERMIN_VERTEX_COLOR
+    surface.base_color *= vertex_color.rgb;
+    surface.opacity *= vertex_color.a;
+#endif
     TerminStandardGBufferOutput output;
 #ifdef TERMIN_LIGHTMAPPED
     // Lighting resolves the lightmapped diffuse contribution exactly once
@@ -207,7 +213,8 @@ TerminStandardGBufferOutput termin_standard_gbuffer_fs(FragmentInput input
         };
         consumer.consumer_source = STANDARD_GBUFFER_CONSUMER;
         consumer.fragment_entry = "termin_standard_gbuffer_fs";
-        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v2";
+        consumer.supports_vertex_color = true;
+        consumer.source_identity = "termin.surface.standard-pbr@1:gbuffer-consumer:v3";
         contract.surface_consumer = std::move(consumer);
         return contract;
     }

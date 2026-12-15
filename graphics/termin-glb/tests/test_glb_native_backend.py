@@ -361,6 +361,8 @@ def _write_directional_triangle_glb(
     indices=(0, 1, 2),
     skinned=False,
     secondary_primitive_uvs=None,
+    colors=None,
+    color_type=5126,
     normal_map=False,
     image_uri=None,
 ) -> Path:
@@ -400,6 +402,10 @@ def _write_directional_triangle_glb(
     if secondary_primitive_uvs is not None:
         secondary_attributes = {**attributes, "TEXCOORD_0": append_accessor(secondary_primitive_uvs)}
         primitives.append({"attributes": secondary_attributes, "indices": index_accessor, "mode": 4})
+    if colors is not None:
+        index = append_accessor(colors, color_type, {5126: "f", 5121: "B", 5123: "H"}[color_type])
+        accessors[index]["normalized"] = color_type != 5126
+        attributes["COLOR_0"] = index
     document = {
         "asset": {"version": "2.0"},
         "bufferViews": views,
@@ -814,6 +820,108 @@ def test_native_static_mesh_keeps_uvs_but_omits_incomplete_optional_tangent_fram
     np.testing.assert_array_equal(vertices[:, 6:8], uv_triangle * 2 + incomplete_uvs)
     np.testing.assert_array_equal(vertices[:6, 8:12], [(1.0, 0.0, 0.0, 1.0)] * 6)
     np.testing.assert_array_equal(vertices[6:, 8:12], np.zeros((6, 4)))
+
+
+@pytest.mark.parametrize("kind,rgba,denominator", [
+    (5126, (0.25, 0.125, 0.75), 1.0),
+    (5121, (64, 32, 192, 128), 255.0),
+    (5123, (65535, 32768, 0, 16384), 65535.0),
+])
+def test_native_skinned_mesh_color_and_neutral_primitive(tmp_path, kind, rgba, denominator):
+    path = _write_directional_triangle_glb(
+        tmp_path / "skinned-color.glb", skinned=True, colors=(rgba,) * 3, color_type=kind,
+        secondary_primitive_uvs=((0., 0.), (1., 0.), (0., 1.)),
+    )
+    mesh = NativeStaticMeshDocument(path).build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
+    assert mesh.stride == 96
+    vertices = np.asarray(mesh.mesh.get_vertices_buffer()).reshape(6, 24)
+    expected = np.ones((6, 4))
+    expected[:3, :len(rgba)] = np.asarray(rgba) / denominator
+    np.testing.assert_allclose(vertices[:, 20:], expected)
+
+
+def test_native_skinned_mesh_rejects_nonfinite_color(tmp_path):
+    path = _write_directional_triangle_glb(
+        tmp_path / "bad-color.glb", skinned=True, colors=((0., float("nan"), 1.),) * 3,
+    )
+    document = NativeStaticMeshDocument(path)
+    with pytest.raises(RuntimeError, match="COLOR_0"):
+        document.build_mesh(0, str(uuid.uuid4()), convert_to_z_up=False)
+
+
+def _write_animated_color_glb(path):
+    binary = bytearray()
+    views = []
+    accessors = []
+
+    def store(rows, shape, dtype="<f4"):
+        data = np.asarray(rows, dtype=dtype).tobytes()
+        binary.extend(b"\0" * (-len(binary) % 4))
+        views.append({"buffer": 0, "byteOffset": len(binary), "byteLength": len(data)})
+        binary.extend(data)
+        accessors.append({"bufferView": len(views) - 1, "count": len(rows),
+                          "componentType": 5126 if dtype == "<f4" else 5123, "type": shape})
+        return len(accessors) - 1
+
+    common = {
+        "NORMAL": store([(0, 0, 1)] * 3, "VEC3"),
+        "TEXCOORD_0": store([(0, 0), (1, 0), (0.5, 1)], "VEC2"),
+        "JOINTS_0": store([(0, 0, 0, 0)] * 3, "VEC4", "<u2"),
+        "WEIGHTS_0": store([(1, 0, 0, 0)] * 3, "VEC4"),
+    }
+    primitives = []
+    # Left and centre share a material. On the right, a second material
+    # supplies the expected product as a reference through the same PBR path.
+    for index, x in enumerate((-1., 0., 1.)):
+        positions = [(x - .4, -.65, 0), (x + .4, -.65, 0), (x, .35, 0)]
+        attrs = {**common, "POSITION": store(positions, "VEC3")}
+        if index == 0:
+            attrs["COLOR_0"] = store([(.8, .25, 0)] * 3, "VEC3")
+        primitives.append({"attributes": attrs, "material": int(index == 2), "mode": 4})
+
+    return _write_glb(path, {
+        "asset": {"version": "2.0"}, "scene": 0, "scenes": [{"nodes": [0]}],
+        "nodes": [{"name": "Root", "children": [1, 2]},
+                  {"name": "Body", "mesh": 0, "skin": 0}, {"name": "Joint"}],
+        "skins": [{"joints": [2], "skeleton": 0}],
+        "meshes": [{"name": "Body", "primitives": primitives}],
+        "materials": [{"name": name, "doubleSided": True, "pbrMetallicRoughness": {
+            "baseColorFactor": color, "metallicFactor": 0.0, "roughnessFactor": 1.0,
+        }} for name, color in [("Base", [.25, .8, .6, 1]), ("Product", [.2, .2, 0, 1])]],
+        "animations": [{"name": "Move", "samplers": [{
+            "input": store([0, 1], "SCALAR"), "output": store([(0, 0, 0), (0, .8, 0)], "VEC3"),
+            "interpolation": "LINEAR",
+        }], "channels": [{"sampler": 0, "target": {"node": 2, "path": "translation"}}]}],
+        "bufferViews": views, "accessors": accessors,
+    }, binary)
+
+
+def test_skinned_color_in_player(tmp_path):
+    import os
+    import subprocess
+    import sys
+
+    if sys.platform.startswith("linux") and not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+        pytest.skip("Windowed GLB pixel test requires a desktop or xvfb-run")
+    _write_animated_color_glb(tmp_path / "colors.glb")
+    subprocess.run([sys.executable, Path(__file__).with_name("skinned_color_player.py"), tmp_path],
+                   check=True, timeout=90)
+    centers = []
+    for index in range(2):
+        rgb = np.load(tmp_path / f"frame{index}.npy")
+        samples = []
+        heights = []
+        for strip in np.split(rgb, 3, axis=1):
+            mask = strip.max(axis=2) > 0.05
+            assert mask.sum() > 200
+            heights.append(np.nonzero(mask)[0].mean())
+            samples.append(np.median(strip[mask], axis=0))
+        left, neutral, expected = samples
+        np.testing.assert_allclose(left, expected, atol=.02)
+        assert neutral[1] > neutral[0] * 1.25 and neutral[2] > .1
+        assert left[0] > .05 and left[2] < .02
+        centers.append(np.array(heights))
+    assert np.all(np.abs(centers[1] - centers[0]) > 15)
 
 
 def test_native_skinned_mesh_keeps_missing_tangent_generation_policy(tmp_path):
