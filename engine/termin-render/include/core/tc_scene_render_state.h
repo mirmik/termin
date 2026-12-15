@@ -64,6 +64,12 @@ TC_API bool tc_lightmap_plan_build(tc_lightmap_plan* plan, bool (*cancelled)(voi
 TC_API size_t tc_lightmap_plan_publish(tc_lightmap_plan* plan);
 TC_API void tc_lightmap_plan_free(tc_lightmap_plan* plan);
 
+// Owner: visit cached UV meshes whose source version is still current.
+// Both handles are borrowed. Does not load or build missing geometry.
+TC_API void tc_scene_visit_lightmap_meshes(tc_scene_handle scene,
+                                            void (*visit)(tc_mesh_handle source, tc_mesh_handle derived, void*),
+                                            void* user);
+
 // During serial scene collection, resolve UVs for the exact geometry held by
 // the caller. A missing or incompatible binding leaves the section unchanged.
 // The derived mesh is borrowed until this receiver changes geometry or the

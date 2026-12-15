@@ -286,9 +286,15 @@ TEST_CASE("Shader selection resumes once or discards the temporary pipeline on c
     }
 }
 
-TEST_CASE("Only automatic preparation packs immutable lighting without a render device") {
+TEST_CASE("Only automatic preparation packs lighting and scans mesh bounds without a render device") {
     tc_scene_render_state_extension_init();
+    tc_mesh_init();
     for (int mode = 0; mode < 3; ++mode) {
+        auto source = TcMesh::adopt(tc_mesh_create(nullptr));
+        const auto layout = tc_vertex_layout_pos();
+        const float vertices[][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
+        const uint32_t indices[] = {0, 1, 2};
+        REQUIRE(tc_mesh_set_data(source.handle, vertices, 3, &layout, indices, 3, "test triangle"));
         EngineCore engine;
         REQUIRE(engine.begin_session());
         const SceneKey menu{"menu", SceneRole::Runtime};
@@ -304,10 +310,18 @@ TEST_CASE("Only automatic preparation packs immutable lighting without a render 
                 field.values = &sample;
                 if (!tc_scene_set_sky_visibility(scene, &field))
                     throw std::runtime_error("could not attach test lighting");
-            }, EngineCore::SceneLoadExecution::Inline));
+            }, EngineCore::SceneLoadExecution::Inline, {}, nullptr,
+            [&](tc_scene_handle, ResourceSet& roots) -> EngineCore::SceneResourceWork {
+                roots.add(source);
+                return {};
+            }));
         auto policy = !mode       ? SceneResourcePolicy{}
                       : mode == 1 ? SceneResourcePolicy::skip()
-                                  : SceneResourcePolicy::custom([](tc_scene_handle) { return ResourceSet{}; });
+                                  : SceneResourcePolicy::custom([&](tc_scene_handle) {
+                                        ResourceSet roots;
+                                        roots.add(source);
+                                        return roots;
+                                    });
         REQUIRE(world.transition_to("room", policy));
         auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         do {
@@ -321,7 +335,11 @@ TEST_CASE("Only automatic preparation packs immutable lighting without a render 
         auto pixels = prepared_lighting_pixels(read.get(), 4096);
         REQUIRE(bool(pixels) == (mode == 0));
         if (pixels) CHECK(pixels->sky == std::vector<uint8_t>{117});
+        auto mesh = source.read();
+        REQUIRE(mesh);
+        CHECK(tc_mesh_bounds_prepared(mesh.get()) == (mode == 0));
     }
+    tc_mesh_shutdown();
 }
 
 TEST_CASE("A pending pipeline preload can be joined without blocking the owner") {

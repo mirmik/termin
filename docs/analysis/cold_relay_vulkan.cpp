@@ -10,9 +10,11 @@
 #include <termin/lighting/lightmap.hpp>
 #include <termin/lighting/sky_visibility.hpp>
 #include <termin/materials/shader_parser.hpp>
+#include <termin/render/render_item_culling.hpp>
 #include <termin/render/shader_usage_collector.hpp>
 #include <termin/render/texture_upload_selection.hpp>
 #include <tcbase/profiler_scope.hpp>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +43,7 @@ namespace {
 
     const bool trace_selection = std::getenv("PROBE_TEXTURE_SELECTION") != nullptr;
     const bool trace_shaders = std::getenv("PROBE_SHADER_SELECTION") != nullptr;
+    const bool trace_bounds = std::getenv("PROBE_MESH_BOUNDS") != nullptr;
     const bool trace_lighting = std::getenv("PROBE_LIGHTING") != nullptr;
     std::set<tgfx::TcTextureKey> used;
     const char* upload_mode = std::getenv("PROBE_UPLOADS");
@@ -86,6 +89,18 @@ extern "C" void sample_memory() {
 
 // A pass may contain expensive CPU preparation before the first device call.
 namespace termin {
+    void publish_render_item_culling_counters(const char* target, const char* pass, int view,
+                                              const RenderItemCullingCounters& counters) {
+        static auto call = resolve<decltype(&publish_render_item_culling_counters)>(
+            "_ZN6termin36publish_render_item_culling_countersEPKcS1_iRKNS_25RenderItemCullingCountersE",
+            "libtermin_render_core.so");
+        call(target, pass, view, counters);
+        if (trace_bounds)
+            std::fprintf(stderr, "CULL %d %lu %lu %lu %lu %lu %s %s\n", view, counters.candidates, counters.tested,
+                         counters.culled, counters.without_bounds, counters.mesh_draws, target ? target : "",
+                         pass ? pass : "");
+    }
+
     std::vector<TcShader> collect_render_usages_for_pipeline(tc_scene_handle scene, const RenderPipeline& pipeline,
                                                             tgfx::PixelFormat output,
                                                             std::vector<ScenePipelineUsage>* plans) {
@@ -108,6 +123,11 @@ namespace termin {
             "_ZN6termin23collect_texture_uploadsESt4spanIK20tc_graphics_resourceLm18446744073709551615EE",
             "libtermin_render.so");
         auto selection = call(roots);
+        if (trace_bounds) {
+            for (const auto& root : roots)
+                if (root.kind == TC_GRAPHICS_MESH)
+                    std::fprintf(stderr, "MESH_ROOT %u %u\n", root.handle.index, root.handle.generation);
+        }
         if (trace_selection) {
             std::fprintf(stderr, "SELECTION %zu %zu\n", roots.size(), selection.size());
             for (const auto& [key, read] : selection)
@@ -163,12 +183,39 @@ extern "C" const tc_texture* tc_texture_read_loaded(tc_texture_handle handle) {
     return call(handle);
 }
 
+extern "C" bool tc_mesh_prepare_bounds(const tc_mesh* mesh, bool (*cancelled)(void*), void* user) {
+    static auto call = resolve<decltype(&tc_mesh_prepare_bounds)>("tc_mesh_prepare_bounds", "libtermin_mesh.so.0");
+    if (!trace_bounds || !mesh)
+        return call(mesh, cancelled, user);
+    const auto start = std::chrono::steady_clock::now();
+    const bool ready = call(mesh, cancelled, user);
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+    std::fprintf(stderr, "PREPARED_BOUNDS %u %u %u %.3f %d %d\n", mesh->handle.index, mesh->handle.generation,
+                 mesh->header.version, us, ready, gettid() == getpid());
+    return ready;
+}
+
 extern "C" bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc_aabb* bounds) {
     static auto call = resolve<decltype(&tc_mesh_get_submesh_bounds)>("tc_mesh_get_submesh_bounds", "libtermin_mesh.so.0");
     if (gettid() != getpid())
         return call(mesh, index, bounds);
     const tc::ProfilerScope scope("Probe submesh bounds");
-    return call(mesh, index, bounds);
+    if (!trace_bounds || !mesh)
+        return call(mesh, index, bounds);
+    // Older SDKs have no cache inspection API. Their calls still provide the reference boxes.
+    static auto prepared = reinterpret_cast<bool (*)(const tc_mesh*)>(
+        dlsym(dlopen("libtermin_mesh.so.0", RTLD_LAZY | RTLD_NOLOAD), "tc_mesh_bounds_prepared"));
+    if (prepared && !prepared(mesh))
+        std::fprintf(stderr, "BOUNDS_MISS %u %u %u\n", mesh->handle.index, mesh->handle.generation, mesh->header.version);
+    const auto start = std::chrono::steady_clock::now();
+    const bool found = call(mesh, index, bounds);
+    const double us = std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start).count();
+    const auto box = found ? *bounds : tc_aabb{};
+    std::fprintf(stderr, "BOUNDS %u %u %u %zu %.3f %zu %d %a %a %a %a %a %a %s\n",
+                 mesh->handle.index, mesh->handle.generation, mesh->header.version, index, us, mesh->index_count,
+                 found, box.min_point.x, box.min_point.y, box.min_point.z, box.max_point.x, box.max_point.y,
+                 box.max_point.z, mesh->header.name ? mesh->header.name : "");
+    return found;
 }
 
 namespace tgfx {

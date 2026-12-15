@@ -46,7 +46,17 @@ TEST_CASE("Lightmap preparation pins inputs and publishes only current receivers
             return std::unique_ptr<tc_lightmap_plan, decltype(&tc_lightmap_plan_free)>(
                 tc_scene_plan_lightmaps(handle, nullptr, nullptr), tc_lightmap_plan_free);
         };
+        auto cached_count = [&] {
+            size_t count = 0;
+            tc_scene_visit_lightmap_meshes(handle, [](tc_mesh_handle source, tc_mesh_handle derived, void* user) {
+                CHECK(tc_mesh_is_loaded(source));
+                CHECK(tc_mesh_is_loaded(derived));
+                ++*static_cast<size_t*>(user);
+            }, &count);
+            return count;
+        };
         CHECK_FALSE(plan());
+        CHECK_EQ(cached_count(), 0u);
         CHECK_FALSE(tc_mesh_is_loaded(source.handle));
         const auto layout = tc_vertex_layout_pos();
         const float vertices[][3] = {{0, 0, 0}, {1, 0, 0}, {0, 1, 0}};
@@ -62,6 +72,7 @@ TEST_CASE("Lightmap preparation pins inputs and publishes only current receivers
             CHECK_FALSE(tc_lightmap_plan_build(cancelled.get(), stop, &calls));
             CHECK_EQ(tc_mesh_count(), baseline + 2);
             CHECK_EQ(tc_lightmap_plan_publish(cancelled.get()), 0u);
+            CHECK_EQ(cached_count(), 0u);
         }
         CHECK_EQ(tc_mesh_count(), baseline + 1);
         {
@@ -84,10 +95,14 @@ TEST_CASE("Lightmap preparation pins inputs and publishes only current receivers
             worker.join();
             REQUIRE(built);
             CHECK_EQ(tc_mesh_count(), baseline + 3);
+            CHECK_EQ(cached_count(), 0u);
             CHECK_EQ(tc_lightmap_plan_publish(prepared.get()), 1u);
+            CHECK_EQ(cached_count(), 1u);
             CHECK_FALSE(plan());
         }
         CHECK_EQ(tc_mesh_count(), baseline + 2);
+        REQUIRE(publish());
+        CHECK_EQ(cached_count(), 0u);
         right->bake_static = true;
         auto last = plan();
         scene.destroy();

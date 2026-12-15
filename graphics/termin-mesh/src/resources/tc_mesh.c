@@ -86,10 +86,17 @@ static bool include_vertex_influences(const uint8_t* vertex,
     return true;
 }
 
+typedef struct bounds_cancellation {
+    bool (*requested)(void*);
+    void* user;
+    bool stopped;
+} bounds_cancellation;
+
 static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
                                            const tc_submesh* section,
                                            const tc_vertex_attrib* position,
-                                           tc_mesh_bounds_cache_entry* entry) {
+                                           tc_mesh_bounds_cache_entry* entry,
+                                           bounds_cancellation* cancel) {
     if ((size_t)section->first_index > mesh->index_count ||
         (size_t)section->index_count > mesh->index_count - section->first_index) {
         return false;
@@ -99,6 +106,10 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
     entry->valid_influences = fits_float4(&mesh->layout, joints) && fits_float4(&mesh->layout, weights);
     tc_aabb bounds = tc_aabb_zero();
     for (size_t i = 0; i < section->index_count; ++i) {
+        if (cancel && (i & 0x3fffu) == 0 && cancel->requested(cancel->user)) {
+            cancel->stopped = true;
+            return false;
+        }
         const int64_t vertex_index = (int64_t)mesh->indices[(size_t)section->first_index + i] +
                                      (int64_t)section->vertex_offset;
         if (vertex_index < 0 || (uint64_t)vertex_index >= mesh->vertex_count) {
@@ -123,7 +134,8 @@ static bool tc_mesh_compute_section_bounds(const tc_mesh* mesh,
     return true;
 }
 
-static const char* tc_mesh_refresh_bounds_cache(const tc_mesh* mesh, tc_mesh_query_cache* cache) {
+static const char* tc_mesh_refresh_bounds_cache(const tc_mesh* mesh, tc_mesh_query_cache* cache,
+                                               bounds_cancellation* cancel) {
     cache->initialized = true;
 
     if (mesh->submesh_count == 0) {
@@ -165,13 +177,63 @@ static const char* tc_mesh_refresh_bounds_cache(const tc_mesh* mesh, tc_mesh_que
             continue;
         }
         tc_mesh_bounds_cache_entry* entry = &cache->entries[i];
-        entry->available = tc_mesh_compute_section_bounds(mesh, &mesh->submeshes[i], position, entry);
+        entry->available = tc_mesh_compute_section_bounds(mesh, &mesh->submeshes[i], position, entry, cancel);
+        if (cancel && cancel->stopped)
+            return NULL;
         if (!entry->available && !invalid_reason) {
             invalid_reason = "submesh index range, referenced vertex or position is invalid";
         }
     }
 invalid:
     return invalid_reason;
+}
+
+static void report_bounds_error(const tc_mesh* mesh, const char* reason) {
+    if (reason)
+        tc_log_error("tc_mesh_get_submesh_bounds: mesh '%s' version=%u: %s; unavailable bounds disable culling",
+                     mesh->header.name ? mesh->header.name : mesh->header.uuid, mesh->header.version, reason);
+}
+
+bool tc_mesh_bounds_prepared(const tc_mesh* mesh) {
+    if (!mesh || !mesh->_cache)
+        return false;
+    tc_mesh_query_cache* cache = mesh->_cache;
+    mesh_lock(&cache->mutex);
+    const bool ready = cache->initialized;
+    mesh_unlock(&cache->mutex);
+    return ready;
+}
+
+bool tc_mesh_prepare_bounds(const tc_mesh* mesh, bool (*cancelled)(void*), void* user) {
+    if (!mesh || !mesh->_cache || !mesh->header.is_loaded || (cancelled && cancelled(user)))
+        return false;
+    if (tc_mesh_bounds_prepared(mesh))
+        return true;
+
+    // The active scene can be using this geometry too. Never hold its
+    // query lock during a background scan or a cancellation callback.
+    tc_mesh_query_cache local = {0};
+    bounds_cancellation cancel = {cancelled, user, false};
+    const char* reason = tc_mesh_refresh_bounds_cache(mesh, &local, cancelled ? &cancel : NULL);
+    if (cancel.stopped || (cancelled && cancelled(user))) {
+        free(local.entries);
+        return false;
+    }
+
+    tc_mesh_query_cache* cache = mesh->_cache;
+    mesh_lock(&cache->mutex);
+    if (!cache->initialized) {
+        cache->entries = local.entries;
+        cache->count = local.count;
+        cache->initialized = true;
+        local.entries = NULL;
+    } else {
+        reason = NULL;
+    }
+    mesh_unlock(&cache->mutex);
+    free(local.entries);
+    report_bounds_error(mesh, reason);
+    return true;
 }
 
 // Copy the result before unlocking. Logging can reenter any mesh query.
@@ -183,7 +245,7 @@ static bool query_section(const tc_mesh* mesh, size_t index, tc_mesh_bounds_cach
     if (mesh->_cache)
         mesh_lock(&cache->mutex);
     if (!cache->initialized)
-        *reason = tc_mesh_refresh_bounds_cache(mesh, cache);
+        *reason = tc_mesh_refresh_bounds_cache(mesh, cache, NULL);
     bool found = index < cache->count;
     if (found) {
         tc_mesh_bounds_cache_entry* entry = &cache->entries[index];
@@ -231,9 +293,7 @@ bool tc_mesh_get_submesh_bounds(const tc_mesh* mesh, size_t index, tc_aabb* out_
     bool available = query_section(mesh, index, &entry, &reason, 0, 0, false) && entry.available;
     if (available)
         *out_bounds = entry.bounds;
-    if (reason)
-        tc_log_error("tc_mesh_get_submesh_bounds: mesh '%s' version=%u: %s; unavailable bounds disable culling",
-                     mesh->header.name ? mesh->header.name : mesh->header.uuid, mesh->header.version, reason);
+    report_bounds_error(mesh, reason);
     return available;
 }
 

@@ -371,6 +371,19 @@ void tc_lightmap_plan_free(tc_lightmap_plan* plan) {
     free(plan);
 }
 
+void tc_scene_visit_lightmap_meshes(tc_scene_handle scene,
+                                    void (*visit)(tc_mesh_handle, tc_mesh_handle, void*), void* user) {
+    const tc_scene_render_state* state = tc_scene_render_state_get(scene);
+    const struct tc_scene_lightmaps* maps = state ? state->lightmaps : NULL;
+    if (!maps || !visit)
+        return;
+    for (size_t i = 0; i < maps->count; ++i) {
+        const lightmap_instance* instance = &maps->instances[i];
+        if (!tc_mesh_handle_is_invalid(instance->derived) && tc_mesh_version(instance->source) == instance->version)
+            visit(instance->source, instance->derived, user);
+    }
+}
+
 void tc_scene_lightmaps_destroy(struct tc_scene_lightmaps* maps) {
     if (!maps)
         return;
