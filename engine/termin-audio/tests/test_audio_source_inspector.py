@@ -74,9 +74,16 @@ def test_audio_follows_execution_and_preserves_manual_pause():
             assert clip.is_loaded and source.is_playing
             scene.set_mode(SceneMode.STOP)
             assert source.is_paused
+            replacement = TcAudioClip.declare("other-tone", "other", sys.argv[1])
+            source.set_clip(replacement)
+            assert source.is_paused and not source.is_playing
+            assert replacement.is_loaded and clip.unload()
             scene.set_mode(SceneMode.PLAY)
             assert source.is_playing
             source.pause()
+            source.set_clip(clip)
+            assert source.is_paused and not source.is_playing
+            assert clip.is_loaded and replacement.unload()
             scene.set_mode(SceneMode.STOP)
             scene.set_mode(SceneMode.PLAY)
             assert source.is_paused

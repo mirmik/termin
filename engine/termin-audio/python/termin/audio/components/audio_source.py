@@ -53,6 +53,18 @@ class AudioSource(PythonComponent):
             getter=_inspect_audio_clip,
             setter=_set_inspect_audio_clip,
         ),
+        "play": InspectField(
+            label="Play",
+            kind="button",
+            action=lambda source: source.play(),
+            is_serializable=False,
+        ),
+        "stop": InspectField(
+            label="Stop",
+            kind="button",
+            action=lambda source: source.stop(),
+            is_serializable=False,
+        ),
         "volume": InspectField(
             path="volume",
             label="Volume",
@@ -130,13 +142,19 @@ class AudioSource(PythonComponent):
         self._voice: TcAudioVoice | None = None
         self._mode_subscription = None
         self._paused_by_scene = False
+        self._enabled_editor_updates = False
         self._awaiting_first_play = True
 
     def set_clip(self, clip: TcAudioClip | None) -> None:
-        """Set the audio clip. Stops playback if currently playing."""
-        if self._voice is not None:
-            self.stop()
+        """Replace the recording, preserving playback or pause from frame zero."""
+        playing = self.is_playing
+        paused = self.is_paused
+        paused_by_scene = self._paused_by_scene
+        self.stop()
         self.clip = clip
+        if clip is not None and (playing or paused):
+            self._start_voice(paused=paused)
+            self._paused_by_scene = paused_by_scene and self.is_paused
 
     def on_scene_inactive(self) -> None:
         self.stop()
@@ -169,6 +187,9 @@ class AudioSource(PythonComponent):
 
     def play(self) -> None:
         """Start playing the audio clip."""
+        self._start_voice(paused=False)
+
+    def _start_voice(self, *, paused: bool) -> None:
         if self.clip is None:
             return
 
@@ -198,13 +219,20 @@ class AudioSource(PythonComponent):
                 listener._apply_to_engine(engine, force_volume=opening_engine)
                 if self.spatial_blend > 0.0:
                     self._update_spatial_audio(listener, voice)
-        if not voice.start():
-            log.error(f"[AudioSource] Failed to start voice for clip '{self.clip.uuid}'")
+        # A newly created voice can be paused before it reaches the mixer.
+        ready = voice.pause() if paused else voice.start()
+        if not ready:
+            log.error(f"[AudioSource] Failed to prepare voice for clip '{self.clip.uuid}'")
             voice.destroy()
             return
         self._voice = voice
         scene = self.scene
         if scene is not None:
+            # Keep previews responsive to edits and release finished voices
+            # without ticking every idle source in the editor.
+            if not scene.is_playing and not self.active_in_editor:
+                self.active_in_editor = True
+                self._enabled_editor_updates = True
             self._mode_subscription = scene.subscribe_event("tc.scene.mode_changed", self._on_scene_mode_changed)
 
     def stop(self, fade_out_ms: int = 0) -> None:
@@ -216,6 +244,9 @@ class AudioSource(PythonComponent):
             self._release_voice()
 
     def _release_voice(self) -> None:
+        if self._enabled_editor_updates:
+            self.active_in_editor = False
+            self._enabled_editor_updates = False
         if self._mode_subscription is not None:
             self._mode_subscription.unsubscribe()
             self._mode_subscription = None

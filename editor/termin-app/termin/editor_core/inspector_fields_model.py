@@ -84,11 +84,7 @@ def collect_inspect_fields(target: Any) -> dict[str, InspectField]:
                 return component.get_field(path)
 
             def setter(component, value, path=info.path):
-                entity = component.entity
-                if entity is not None and entity.valid():
-                    component.set_field(path, value, entity.scene)
-                else:
-                    component.set_field(path, value)
+                component.set_field_checked(path, value)
 
             def action(component, path=info.path):
                 component.action_field(path)
